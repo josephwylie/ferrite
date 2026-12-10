@@ -49,6 +49,8 @@ pub(crate) struct Mirror {
 struct Facts {
     generation: u64,
     provider: Provider,
+    /// `None` for an account of a kind this window does not know.
+    account: Option<ferrite_core::account::Account>,
     project: Option<ferrite_core::project::ProjectId>,
     model: Option<String>,
     effort: Option<String>,
@@ -100,6 +102,7 @@ impl From<ThreadState> for Facts {
         Self {
             generation: state.generation,
             provider: state.provider,
+            account: (&state.account).try_into().ok(),
             project: state.project,
             model: state.model,
             effort: state.effort,
@@ -683,6 +686,12 @@ impl<'a> ThreadView<'a> {
     /// Which backend serves this Thread.
     pub fn provider(&self) -> Provider {
         self.facts.provider
+    }
+
+    /// The account its Session runs on (ADR 0055); `None` for one of a
+    /// kind this window does not know.
+    pub fn account(&self) -> Option<&'a ferrite_core::account::Account> {
+        self.facts.account.as_ref()
     }
 
     pub fn project_id(&self) -> Option<ferrite_core::project::ProjectId> {

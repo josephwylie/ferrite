@@ -1759,6 +1759,7 @@ mod tests {
             completed_at: "8:53 pm".into(),
             input_tokens: None,
             output_tokens: None,
+            account: None,
         });
         transcript.apply(Input::Notice("send failed: broken pipe".into()));
         for answer in answers.try_iter() {

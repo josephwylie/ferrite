@@ -2254,12 +2254,23 @@ impl Cockpit {
         self.shared(machine).announced_models(provider)
     }
 
+    /// The usage windows of one account of `provider` on `machine`, as its
+    /// Server last read them.
     pub fn account_limits(
         &self,
         machine: MachineId,
         provider: Provider,
+        account: &ferrite_core::account::Account,
     ) -> ferrite_core::transcript::RateLimits {
-        self.shared(machine).account_limits(provider)
+        self.shared(machine).account_limits(provider, account)
+    }
+
+    /// Every account `machine`'s Server said it heard from, by provider.
+    pub fn accounts(
+        &self,
+        machine: MachineId,
+    ) -> impl Iterator<Item = &ferrite_core::protocol::WireAccountState> {
+        self.shared(machine).accounts()
     }
 
     /// Whether a Server said anything since the last ask: a message, a

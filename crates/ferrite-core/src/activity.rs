@@ -1749,6 +1749,7 @@ impl Activity {
                         completed_at: completed_at.clone(),
                         input_tokens: *input_tokens,
                         output_tokens: *output_tokens,
+                        account: None,
                     },
                     None,
                     None,
@@ -2849,7 +2850,7 @@ fn reports(input: &Input) -> bool {
                 | SessionEvent::ContextDetails { .. }
                 | SessionEvent::RateLimits { .. }
                 | SessionEvent::ThinkingTokens { .. }
-                | SessionEvent::AccountPlan { .. }
+                | SessionEvent::AccountLabel(_)
                 | SessionEvent::Handshake { .. }
                 | SessionEvent::HookRan { .. }
                 | SessionEvent::ControlRefused { .. }

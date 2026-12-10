@@ -925,7 +925,13 @@ impl Engine {
             }
         }
         for (sub_id, handoff) in subagents {
-            let Some(managed) = thread.managed_subagents.get_mut(&sub_id) else {
+            let account = thread
+                .managed_subagents
+                .get(&sub_id)
+                .map(|managed| thread.account_for(managed.provider));
+            let (Some(account), Some(managed)) =
+                (account, thread.managed_subagents.get_mut(&sub_id))
+            else {
                 self.given.end(handoff);
                 continue;
             };
@@ -943,6 +949,7 @@ impl Engine {
             let request = SpawnRequest {
                 thread: None,
                 provider: managed.provider,
+                account,
                 model: managed.model.as_deref(),
                 effort: managed.effort.as_deref(),
                 resume: None,

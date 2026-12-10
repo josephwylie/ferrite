@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
+use ferrite_core::account::Account;
 use ferrite_core::doorbell::Sender;
 use ferrite_core::git_read;
 
@@ -118,6 +119,9 @@ pub struct SpawnRequest<'a> {
     /// thread-less sessions such as remote hosted subagents.
     pub thread: Option<ThreadId>,
     pub provider: Provider,
+    /// Whose credential the Session runs on (ADR 0055). Always the
+    /// Machine's own CLI sign-in until Ferrite holds accounts.
+    pub account: Account,
     /// The Thread's chosen model, verbatim as the provider announced it.
     /// `None` is the provider's own default.
     pub model: Option<&'a str>,
@@ -536,6 +540,9 @@ struct Thread {
     replacement: Option<Replacement>,
     writer: ThreadWriter,
     provider: Provider,
+    /// The account its Sessions run on (ADR 0055): its readings and label
+    /// are this account's, and so is each turn its log records.
+    account: Account,
     /// The model this Thread chose before its first prompt (#25), verbatim
     /// as the provider announced it. `None` — most Threads — is the
     /// provider's default. Every respawn reads it, so the choice holds for
@@ -662,6 +669,17 @@ struct Thread {
 }
 
 impl Thread {
+    /// The account a Session of `provider` runs on for this Thread: its
+    /// own, or for another Provider, whose accounts are its own, that
+    /// Provider's CLI sign-in. A Subagent runs on it too (ADR 0055).
+    fn account_for(&self, provider: Provider) -> Account {
+        if provider == self.provider {
+            self.account.clone()
+        } else {
+            Account::Cli
+        }
+    }
+
     /// What a Session of `provider` starts with beyond Ferrite's own: what
     /// the Thread was started with, for its Provider only.
     fn agent_launch(&self, provider: Provider) -> AgentLaunch<'_> {
@@ -682,6 +700,7 @@ impl Thread {
         SpawnRequest {
             thread: Some(id),
             provider: self.provider,
+            account: self.account.clone(),
             model: self.model.as_deref(),
             effort: self.effort.as_deref(),
             resume: self.resume.as_deref(),
@@ -735,6 +754,7 @@ impl Thread {
             replacement: None,
             writer,
             provider,
+            account: Account::Cli,
             model,
             effort,
             title: None,
@@ -902,6 +922,7 @@ impl Thread {
             owner: self.owner.clone(),
             workspace: self.workspace.as_ref().map(Into::into),
             session_project_root: self.session_project_root.clone(),
+            account: (&self.account).into(),
             first_prompt_sent: self.first_prompt_sent,
             has_prompt_history: self.prompt_history.has_entries(),
             starting: self.starting(),
@@ -1818,6 +1839,7 @@ impl Engine {
         let request = SpawnRequest {
             thread: Some(id),
             provider,
+            account: Account::Cli,
             model: model.as_deref(),
             effort: effort.as_deref(),
             resume: resume.as_deref(),
@@ -2152,6 +2174,7 @@ impl Engine {
             state.session_project_root.as_deref(),
             state.workspace.as_ref(),
         );
+        let account = state.account_for(provider);
         let session = if state.session.is_none() {
             None
         } else {
@@ -2171,6 +2194,7 @@ impl Engine {
                 SpawnRequest {
                     thread: Some(thread),
                     provider,
+                    account: account.clone(),
                     model: model.as_deref(),
                     effort: effort.as_deref(),
                     resume,
@@ -2328,6 +2352,7 @@ impl Engine {
             Some(session) => state.begin_session(session),
             None => state.end_session(),
         }
+        state.account = state.account_for(provider);
         state.provider = provider;
         state.model = model;
         state.effort = effort;
@@ -4267,12 +4292,16 @@ impl Engine {
         self.model_cache.get(provider).to_vec()
     }
 
-    /// The subscription windows in force for `provider` — the live
-    /// Session's latest report, else the one a previous Session or launch
-    /// left behind, and unknown once a remembered window has rolled over.
-    /// Account-wide, so every Thread on the provider reads the same meter.
-    pub fn account_limits(&self, provider: Provider) -> ferrite_core::transcript::RateLimits {
-        self.limit_cache.get(provider)
+    /// The subscription windows in force for one account of `provider` —
+    /// the live Session's latest report, else the one a previous Session
+    /// or launch left behind, and unknown once a remembered window has
+    /// rolled over. Every Thread on the account reads the same meter.
+    pub fn account_limits(
+        &self,
+        provider: Provider,
+        account: &Account,
+    ) -> ferrite_core::transcript::RateLimits {
+        self.limit_cache.get(provider, account)
     }
 
     /// What the settings say of the Engine: whether completed turns
@@ -4822,7 +4851,8 @@ impl Engine {
                 provider,
                 live_sessions: self.live_sessions(provider),
                 models: self.announced_models(provider),
-                limits: Some(self.account_limits(provider).into()),
+                limits: Some(self.account_limits(provider, &Account::Cli).into()),
+                accounts: self.limit_cache.wire(provider),
             })
             .collect()
     }
@@ -5071,6 +5101,8 @@ impl Engine {
         for warning in self.allowance_warnings.drain(..) {
             self.outbox.push(ServerMessage::AllowanceWarning {
                 provider: warning.provider,
+                account: (&warning.account).into(),
+                name: warning.name,
                 window: warning.window.into(),
                 threshold: warning.threshold,
                 used_fraction: warning.used_fraction,

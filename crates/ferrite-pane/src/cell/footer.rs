@@ -177,6 +177,7 @@ pub(super) fn toolbar(
                     model.read(cx).account_limits(
                         binding.binding.project().machine(),
                         binding.binding.provider().provider,
+                        &ferrite_core::account::Account::Cli,
                     ),
                     None,
                     controls.usage_popover_held,
@@ -223,7 +224,12 @@ pub(super) fn toolbar(
             let ring = open.and_then(|open| {
                 pane::plan_usage_ring(
                     ("plan-usage-ring", thread.thread().get() as usize),
-                    model.read(cx).account_limits(thread.machine(), open.provider()),
+                    open.account()
+                        .map(|account| {
+                            let machine = thread.machine();
+                            model.read(cx).account_limits(machine, open.provider(), account)
+                        })
+                        .unwrap_or_default(),
                     open.transcript().plan().map(SharedString::from),
                     controls.usage_popover_held,
                     cx,

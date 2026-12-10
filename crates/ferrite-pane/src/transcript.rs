@@ -2031,6 +2031,7 @@ mod tests {
             completed_at: "2026-11-09T20:01:30+00:00".into(),
             input_tokens: None,
             output_tokens: None,
+            account: None,
         });
         show_live(&view, &transcript, 2, cx);
         let folding = |cx: &mut gpui::VisualTestContext| {

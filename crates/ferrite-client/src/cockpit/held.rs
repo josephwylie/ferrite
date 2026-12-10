@@ -194,15 +194,19 @@ impl HeldMachine {
         }
         if let ServerMessage::AllowanceWarning {
             provider,
+            account,
+            name,
             window,
             threshold,
             used_fraction,
         } = &message
         {
-            if let Ok(window) = (*window).try_into() {
+            if let (Ok(window), Ok(account)) = ((*window).try_into(), account.try_into()) {
                 said.allowance_warnings
                     .push(ferrite_core::allowance::AllowanceWarning {
                         provider: *provider,
+                        account,
+                        name: name.clone(),
                         window,
                         threshold: *threshold,
                         used_fraction: *used_fraction,

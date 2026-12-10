@@ -1,0 +1,1 @@
+{"type":"allowance_warning","provider":"claude","account":{"kind":"held","id":"work"},"name":"work@example.com","window":"weekly","threshold":95,"used_fraction":0.96}

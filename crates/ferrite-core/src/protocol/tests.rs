@@ -294,6 +294,13 @@ fn state() -> ThreadState {
         wants_listing: false,
         history_errors: vec![],
         titling: false,
+        account: WireAccount::Cli,
+    }
+}
+
+fn held_account() -> WireAccount {
+    WireAccount::Held {
+        id: crate::account::AccountId::new("work"),
     }
 }
 
@@ -1939,9 +1946,11 @@ fn samples() -> Vec<(&'static str, Sample)> {
                         five_hour: Some(WireRateWindow {
                             used_fraction: 0.5,
                             resets_at: Some(1_760_003_600),
+                            saved_at: None,
                         }),
                         weekly: None,
                     }),
+                    accounts: vec![],
                 }]),
                 parked: None,
                 digests: None,
@@ -2517,6 +2526,16 @@ fn samples() -> Vec<(&'static str, Sample)> {
             }),
         ),
         (
+            "thread_held_account",
+            Sample::Server(ServerMessage::Thread {
+                revision: 18,
+                state: ThreadState {
+                    account: held_account(),
+                    ..state()
+                },
+            }),
+        ),
+        (
             "thread_titling",
             Sample::Server(ServerMessage::Thread {
                 revision: 17,
@@ -2554,9 +2573,22 @@ fn samples() -> Vec<(&'static str, Sample)> {
             "allowance_warning",
             Sample::Server(ServerMessage::AllowanceWarning {
                 provider: Provider::Claude,
+                account: WireAccount::Cli,
+                name: None,
                 window: WireLimitWindow::FiveHour,
                 threshold: 80,
                 used_fraction: 0.5,
+            }),
+        ),
+        (
+            "allowance_warning_named",
+            Sample::Server(ServerMessage::AllowanceWarning {
+                provider: Provider::Claude,
+                account: held_account(),
+                name: Some("work@example.com".into()),
+                window: WireLimitWindow::Weekly,
+                threshold: 95,
+                used_fraction: 0.96,
             }),
         ),
         (
@@ -2683,6 +2715,55 @@ fn samples() -> Vec<(&'static str, Sample)> {
                     live_sessions: 0,
                     models: vec![model("gpt-5.6")],
                     limits: None,
+                    accounts: vec![],
+                }],
+            }),
+        ),
+        (
+            "providers_accounts",
+            Sample::Server(ServerMessage::Providers {
+                revision: 19,
+                providers: vec![ProviderState {
+                    provider: Provider::Claude,
+                    live_sessions: 2,
+                    models: vec![],
+                    limits: Some(WireRateLimits {
+                        five_hour: Some(WireRateWindow {
+                            used_fraction: 0.5,
+                            resets_at: Some(1_760_003_600),
+                            saved_at: Some(1_760_000_000),
+                        }),
+                        weekly: None,
+                    }),
+                    accounts: vec![
+                        WireAccountState {
+                            account: WireAccount::Cli,
+                            label: crate::account::AccountLabel::default(),
+                            limits: WireRateLimits {
+                                five_hour: Some(WireRateWindow {
+                                    used_fraction: 0.5,
+                                    resets_at: Some(1_760_003_600),
+                                    saved_at: Some(1_760_000_000),
+                                }),
+                                weekly: None,
+                            },
+                        },
+                        WireAccountState {
+                            account: held_account(),
+                            label: crate::account::AccountLabel {
+                                name: Some("work@example.com".into()),
+                                plan: Some("Max".into()),
+                            },
+                            limits: WireRateLimits {
+                                five_hour: None,
+                                weekly: Some(WireRateWindow {
+                                    used_fraction: 0.9,
+                                    resets_at: None,
+                                    saved_at: Some(1_760_000_100),
+                                }),
+                            },
+                        },
+                    ],
                 }],
             }),
         ),
@@ -3165,6 +3246,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                         weekly: Some(WireRateWindow {
                             used_fraction: 0.25,
                             resets_at: None,
+                            saved_at: None,
                         }),
                     },
                 },
@@ -3409,6 +3491,62 @@ fn a_cli_status_from_a_newer_server_decodes_to_unknown() {
     .unwrap();
     assert_eq!(report.status, Some(CliStatus::Unknown));
     assert_eq!(report.status.and_then(CliStatus::known), None);
+}
+
+/// A Server before accounts sends one provider's `limits`, which every
+/// Session then took on the CLI's own sign-in.
+#[test]
+fn a_server_before_accounts_has_its_limits_read_as_the_cli_accounts() {
+    let ServerMessage::Providers { providers, .. } = decode(
+        br#"{"type":"providers","revision":1,"providers":[{"provider":"claude","live_sessions":0,"limits":{"five_hour":{"used_fraction":0.4}}}]}"#,
+    )
+    .unwrap() else {
+        panic!("a providers message");
+    };
+    let cli = crate::account::Account::Cli;
+    let held = crate::account::Account::Held(crate::account::AccountId::new("work"));
+    let five_hour = |limits: Option<WireRateLimits>| limits.and_then(|limits| limits.five_hour);
+    let window = five_hour(providers[0].limits_of(&cli)).unwrap();
+    assert_eq!((window.used_fraction, window.saved_at), (0.4, None));
+    assert_eq!(providers[0].limits_of(&held), None);
+}
+
+/// A Server with accounts gives each its own limits, whatever the `limits`
+/// it keeps for a window before accounts.
+#[test]
+fn each_account_reads_its_own_limits() {
+    let Sample::Server(ServerMessage::Providers { providers, .. }) = samples()
+        .into_iter()
+        .find(|(name, _)| *name == "providers_accounts")
+        .unwrap()
+        .1
+    else {
+        panic!("a providers sample");
+    };
+    let held = crate::account::Account::Held(crate::account::AccountId::new("work"));
+    let state = &providers[0];
+    assert_eq!(
+        state.limits_of(&held).and_then(|limits| limits.weekly).map(|window| window.used_fraction),
+        Some(0.9)
+    );
+    assert_eq!(
+        state.limits_of(&crate::account::Account::Cli).and_then(|limits| limits.weekly),
+        None
+    );
+    let other = crate::account::Account::Held(crate::account::AccountId::new("home"));
+    assert_eq!(state.limits_of(&other), None);
+}
+
+#[test]
+fn an_account_of_a_kind_from_a_newer_server_is_unknown_and_shown_nowhere() {
+    let ServerMessage::Providers { providers, .. } = decode(
+        br#"{"type":"providers","revision":1,"providers":[{"provider":"claude","live_sessions":0,"accounts":[{"account":{"kind":"api_key","key_id":"k"},"limits":{"five_hour":{"used_fraction":0.4}}}]}]}"#,
+    )
+    .unwrap() else {
+        panic!("a providers message");
+    };
+    assert_eq!(providers[0].accounts[0].account, WireAccount::Unknown);
+    assert_eq!(providers[0].limits_of(&crate::account::Account::Cli), None);
 }
 
 #[test]

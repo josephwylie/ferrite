@@ -3,6 +3,7 @@
 //! operator's thresholds. Reading and remembering them are the Server's
 //! (`providers::limits`).
 
+use crate::account::Account;
 use crate::provider::Provider;
 
 /// One of a provider's two subscription windows.
@@ -12,10 +13,14 @@ pub enum LimitWindow {
     Weekly,
 }
 
-/// A window's use rising across one of the operator's thresholds.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A window's use rising across one of the operator's thresholds, on one
+/// account of the provider (ADR 0055).
+#[derive(Clone, Debug, PartialEq)]
 pub struct AllowanceWarning {
     pub provider: Provider,
+    pub account: Account,
+    /// The account's name, when its CLI reported one.
+    pub name: Option<String>,
     pub window: LimitWindow,
     /// The highest threshold crossed, in percent.
     pub threshold: u8,

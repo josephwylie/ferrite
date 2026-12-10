@@ -244,9 +244,10 @@ pub struct ClaudeCapabilities {
     /// are missing here — their servers have not connected this early —
     /// and join by a later `Commands` once they have (see `menu`).
     pub commands: Vec<ferrite_core::SessionCommand>,
-    /// The account's plan (`account.subscriptionType`, `Claude Max` read
-    /// as `Max`), for the usage popover's head.
-    pub plan: Option<String>,
+    /// Who the account is: `account.email`, and its plan
+    /// (`account.subscriptionType`, `Claude Max` read as `Max`) for the
+    /// usage popover's head.
+    pub account: ferrite_core::account::AccountLabel,
 }
 
 type SettingReply = Arc<Mutex<Option<(String, SyncSender<io::Result<()>>)>>>;
@@ -1283,9 +1284,10 @@ impl Reader {
                         },
                     )?;
                 }
-                // And the plan, for the usage popover's head.
-                if let Some(name) = capabilities.plan.clone() {
-                    send(sender, SessionEvent::AccountPlan { name })?;
+                // And who the account is: its label, and the plan for the
+                // usage popover's head.
+                if capabilities.account != ferrite_core::account::AccountLabel::default() {
+                    send(sender, SessionEvent::AccountLabel(capabilities.account.clone()))?;
                 }
                 // A second control response is not mistaken for it.
                 *handshaking = false;

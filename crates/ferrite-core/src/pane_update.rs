@@ -106,7 +106,7 @@ pub fn event_changes_content(event: &SessionEvent) -> bool {
         | SessionEvent::McpServers { .. }
         | SessionEvent::McpAuthorization { .. }
         | SessionEvent::ThinkingTokens { .. }
-        | SessionEvent::AccountPlan { .. }
+        | SessionEvent::AccountLabel(_)
         | SessionEvent::Handshake { .. }
         | SessionEvent::HookRan { .. }
         | SessionEvent::ControlRefused { .. }

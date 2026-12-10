@@ -1459,9 +1459,16 @@ pub enum ServerMessage {
         revision: u64,
         threads: Vec<ParkedThread>,
     },
-    /// A provider's allowance rose past one of the operator's thresholds.
+    /// A provider's allowance rose past one of the operator's thresholds,
+    /// on one of its accounts (ADR 0055).
     AllowanceWarning {
         provider: Provider,
+        /// Absent from a Server before accounts: the CLI's own sign-in.
+        #[serde(default, skip_serializing_if = "WireAccount::is_cli")]
+        account: WireAccount,
+        /// The account's name, when its CLI reported one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
         window: WireLimitWindow,
         /// The highest threshold crossed, in percent.
         threshold: u8,
@@ -2021,6 +2028,36 @@ pub enum WireLimitWindow {
     Unknown,
 }
 
+/// Whose credential a Session runs on (`crate::account::Account`), as the
+/// wire carries it. A kind from a newer Server is `Unknown`, shown nowhere.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum WireAccount {
+    #[default]
+    Cli,
+    Held {
+        id: crate::account::AccountId,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+impl WireAccount {
+    pub fn is_cli(&self) -> bool {
+        *self == Self::Cli
+    }
+}
+
+/// One account of a provider as a window shows it: who it is, and its
+/// windows as last read.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WireAccountState {
+    pub account: WireAccount,
+    #[serde(default)]
+    pub label: crate::account::AccountLabel,
+    pub limits: WireRateLimits,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WireFile {
     pub path: String,
@@ -2119,6 +2156,10 @@ pub struct ThreadState {
     /// The Server's titler is writing its title from its first prompt.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub titling: bool,
+    /// The account its Session runs on. Absent from a Server before
+    /// accounts, whose Sessions all ran on the CLI's own sign-in.
+    #[serde(default, skip_serializing_if = "WireAccount::is_cli")]
+    pub account: WireAccount,
 }
 
 impl ThreadState {
@@ -2292,15 +2333,33 @@ pub enum WireOutcome {
 }
 
 /// What a window shows about one provider: live Sessions, the models it
-/// announced, the account's limits.
+/// announced, and each account's label and limits (ADR 0055).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProviderState {
     pub provider: Provider,
     pub live_sessions: usize,
     #[serde(default)]
     pub models: Vec<crate::ModelInfo>,
+    /// The CLI sign-in's limits, for a window before accounts. A Server
+    /// before accounts sends only these.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<WireRateLimits>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accounts: Vec<WireAccountState>,
+}
+
+impl ProviderState {
+    /// The limits a window shows for `account`: its own, or for the CLI
+    /// sign-in from a Server before accounts, the provider's.
+    pub fn limits_of(&self, account: &crate::account::Account) -> Option<WireRateLimits> {
+        if self.accounts.is_empty() {
+            return self.limits.filter(|_| *account == crate::account::Account::Cli);
+        }
+        self.accounts
+            .iter()
+            .find(|state| crate::account::Account::try_from(&state.account).as_ref() == Ok(account))
+            .map(|state| state.limits)
+    }
 }
 
 // ------------------------------------------------------------- inputs
@@ -2642,6 +2701,10 @@ pub struct WireRateWindow {
     pub used_fraction: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<u64>,
+    /// When the Server took the reading, in unix seconds. Absent from a
+    /// Session's own report and from a Server before accounts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2884,9 +2947,12 @@ fn main_outgoing(input: &Input, duration: Option<Duration>) -> Outgoing {
         Input::Event(SessionEvent::ThinkingTokens { estimated }) => Live::ThinkingTokens {
             estimated: *estimated,
         },
-        Input::Event(SessionEvent::AccountPlan { name }) => {
-            Live::AccountPlan { name: name.clone() }
-        }
+        // A window's transcript reads the plan alone: who the account is
+        // reaches it with the account (`ProviderState::accounts`).
+        Input::Event(SessionEvent::AccountLabel(label)) => match &label.plan {
+            Some(plan) => Live::AccountPlan { name: plan.clone() },
+            None => return Outgoing::Local,
+        },
         Input::Event(SessionEvent::Handshake { version, tools }) => Live::Handshake {
             version: version.clone(),
             tools: tools.clone(),
@@ -3059,7 +3125,10 @@ pub fn incoming(
                     estimated: *estimated,
                 }),
                 Live::AccountPlan { name } => {
-                    main(SessionEvent::AccountPlan { name: name.clone() })
+                    main(SessionEvent::AccountLabel(crate::account::AccountLabel {
+                        name: None,
+                        plan: Some(name.clone()),
+                    }))
                 }
                 Live::Handshake { version, tools } => main(SessionEvent::Handshake {
                     version: version.clone(),
@@ -3546,6 +3615,7 @@ impl From<crate::RateLimitWindow> for WireRateWindow {
         Self {
             used_fraction: window.used_fraction,
             resets_at: window.resets_at,
+            saved_at: None,
         }
     }
 }
@@ -3781,6 +3851,26 @@ impl TryFrom<WireLimitWindow> for crate::allowance::LimitWindow {
             WireLimitWindow::FiveHour => Self::FiveHour,
             WireLimitWindow::Weekly => Self::Weekly,
             WireLimitWindow::Unknown => return Err(Unknown),
+        })
+    }
+}
+
+impl From<&crate::account::Account> for WireAccount {
+    fn from(account: &crate::account::Account) -> Self {
+        match account {
+            crate::account::Account::Cli => Self::Cli,
+            crate::account::Account::Held(id) => Self::Held { id: id.clone() },
+        }
+    }
+}
+
+impl TryFrom<&WireAccount> for crate::account::Account {
+    type Error = Unknown;
+    fn try_from(account: &WireAccount) -> Result<Self, Unknown> {
+        Ok(match account {
+            WireAccount::Cli => Self::Cli,
+            WireAccount::Held { id } => Self::Held(id.clone()),
+            WireAccount::Unknown => return Err(Unknown),
         })
     }
 }

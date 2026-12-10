@@ -3072,14 +3072,16 @@ impl Drop for ThreadWriter {
     }
 }
 
-/// What a live turn's end observed: its elapsed, the stamp's clock, and its
-/// token counts (`None` where the provider reported none).
+/// What a live turn's end observed: its elapsed, the stamp's clock, its
+/// token counts (`None` where the provider reported none), and the account
+/// its Session ran on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompletionFacts {
     pub elapsed_ms: u64,
     pub completed_at: String,
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
+    pub account: ferrite_core::account::Account,
 }
 
 /// Appends one Thread's records. Buffered: nothing reaches the disk until a
@@ -3237,6 +3239,7 @@ impl WriterState {
                 completed_at: observed.completed_at.clone(),
                 input_tokens: observed.input_tokens,
                 output_tokens: observed.output_tokens,
+                account: Some(observed.account.clone()),
             },
             ferrite_core::activity::Subject::Subagent(_) => Record::Activity {
                 observation: PersistedActivity::from_live(
@@ -4908,6 +4911,7 @@ mod tests {
                     completed_at: "7:32 pm".into(),
                     input_tokens: Some(3_200),
                     output_tokens: Some(1_100),
+                    account: ferrite_core::account::Account::Cli,
                 },
             )
             .unwrap();

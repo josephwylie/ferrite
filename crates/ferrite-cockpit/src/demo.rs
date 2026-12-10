@@ -1343,6 +1343,7 @@ mod tests {
             .spawn(SpawnRequest {
                 thread: Some(ferrite_core::ThreadId::new(1)),
                 provider: Provider::Claude,
+                account: ferrite_core::account::Account::Cli,
                 model: None,
                 effort: None,
                 resume: Some("4f2a"),

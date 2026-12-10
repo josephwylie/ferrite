@@ -532,6 +532,7 @@ mod tests {
         let request = |provider, owner| SpawnRequest {
             thread: Some(ThreadId::new(12)),
             provider,
+            account: ferrite_core::account::Account::Cli,
             model: None,
             effort: None,
             resume: None,
@@ -621,6 +622,7 @@ mod tests {
         let request = |provider, owner| SpawnRequest {
             thread: Some(ThreadId::new(12)),
             provider,
+            account: ferrite_core::account::Account::Cli,
             model: None,
             effort: None,
             resume: None,
@@ -675,6 +677,7 @@ mod tests {
             let request = SpawnRequest {
                 thread,
                 provider: Provider::Claude,
+                account: ferrite_core::account::Account::Cli,
                 model: None,
                 effort: None,
                 resume: None,
@@ -707,6 +710,7 @@ mod tests {
         let request = |provider| SpawnRequest {
             thread: Some(ThreadId::new(12)),
             provider,
+            account: ferrite_core::account::Account::Cli,
             model: None,
             effort: None,
             resume: None,
@@ -758,6 +762,7 @@ mod tests {
         let request = |provider, permission_mode, cap| SpawnRequest {
             thread: Some(ThreadId::new(12)),
             provider,
+            account: ferrite_core::account::Account::Cli,
             model: None,
             effort: None,
             resume: None,
@@ -816,6 +821,7 @@ mod tests {
         let request = SpawnRequest {
             thread: Some(ThreadId::new(12)),
             provider,
+            account: ferrite_core::account::Account::Cli,
             model: None,
             effort: None,
             resume: None,

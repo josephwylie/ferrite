@@ -386,6 +386,7 @@ impl CockpitView {
     /// A provider's 5-hour or weekly window rising past one of the
     /// operator's thresholds: one toast per crossing, left up — the
     /// allowance is the account's, and every Thread on it draws it down.
+    /// It names the account where its CLI reported a name (ADR 0055).
     /// The prototype drew none: it is a request card's words in the
     /// card's frame (`decision::notice`), which allowance in its `WARN`
     /// eyebrow, how much is used as its title.
@@ -402,9 +403,10 @@ impl CockpitView {
             let provider = ferrite_ui::provider::title(warning.provider);
             let eyebrow = SharedString::from(format!("{provider} {span} allowance"));
             let title = SharedString::from(format!("{:.0}% used", warning.used_fraction * 100.0));
-            let note = SharedString::from(format!(
-                "Past your {}% warning. Every {provider} Thread draws on it.",
-                warning.threshold
+            let note = SharedString::from(allowance_note(
+                warning.threshold,
+                provider,
+                warning.name.as_deref(),
             ));
             window.push_notification(
                 Notification::new()
@@ -725,6 +727,16 @@ impl CockpitView {
     }
 }
 
+/// What an allowance warning's toast says under its use: the threshold it
+/// passed, and who draws on the allowance.
+fn allowance_note(threshold: u8, provider: &str, account: Option<&str>) -> String {
+    let who = match account {
+        Some(name) => format!("Thread on {name}"),
+        None => format!("{provider} Thread"),
+    };
+    format!("Past your {threshold}% warning. Every {who} draws on it.")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -733,6 +745,18 @@ mod tests {
 
     fn rect(x: f32, y: f32, w: f32, h: f32) -> layout::Rect {
         layout::Rect { x, y, w, h }
+    }
+
+    #[test]
+    fn a_warning_says_its_account_where_one_is_named() {
+        assert_eq!(
+            allowance_note(80, "Claude", Some("work@example.com")),
+            "Past your 80% warning. Every Thread on work@example.com draws on it."
+        );
+        assert_eq!(
+            allowance_note(80, "Claude", None),
+            "Past your 80% warning. Every Claude Thread draws on it."
+        );
     }
 
     /// A column split in two whose right edges a split's rounding sets a

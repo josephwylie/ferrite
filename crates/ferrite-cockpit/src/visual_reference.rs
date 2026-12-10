@@ -196,7 +196,10 @@ impl Feed {
     /// real use. Every Session reports it, whatever its mode.
     fn account(&self, provider: Provider) -> &Self {
         if provider == Provider::Claude {
-            self.ev(SessionEvent::AccountPlan { name: "Max".into() });
+            self.ev(SessionEvent::AccountLabel(ferrite_core::account::AccountLabel {
+                name: None,
+                plan: Some("Max".into()),
+            }));
         }
         let resets =
             ferrite_core::clock::system_time() + std::time::Duration::from_secs(4 * 86_400);

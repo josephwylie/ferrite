@@ -5,7 +5,8 @@
 
 use ferrite_core::notifications::Notifications;
 use ferrite_core::project::Projects;
-use ferrite_core::protocol::{ProviderState, ServerMessage, Snapshot};
+use ferrite_core::account::Account;
+use ferrite_core::protocol::{ProviderState, ServerMessage, Snapshot, WireAccountState};
 use ferrite_core::provider::Provider;
 use ferrite_core::transcript::RateLimits;
 use ferrite_core::{ModelInfo, ThreadId};
@@ -114,11 +115,17 @@ impl Shared {
             .unwrap_or_default()
     }
 
-    pub(crate) fn account_limits(&self, provider: Provider) -> RateLimits {
+    pub(crate) fn account_limits(&self, provider: Provider, account: &Account) -> RateLimits {
         self.provider(provider)
-            .and_then(|state| state.limits)
+            .and_then(|state| state.limits_of(account))
             .map(Into::into)
             .unwrap_or_default()
+    }
+
+    /// Each account the Server reported, with its label and readings, for
+    /// every provider.
+    pub(crate) fn accounts(&self) -> impl Iterator<Item = &WireAccountState> {
+        self.providers.iter().flat_map(|state| &state.accounts)
     }
 
     pub(crate) fn take_models_changed(&mut self) -> bool {

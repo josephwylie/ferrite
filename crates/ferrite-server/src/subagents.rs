@@ -95,6 +95,7 @@ impl HostedLaunch {
         SpawnRequest {
             thread: None,
             provider: self.provider,
+            account: ferrite_core::account::Account::Cli,
             model: self.model.as_deref(),
             effort: self.effort.as_deref(),
             resume: None,

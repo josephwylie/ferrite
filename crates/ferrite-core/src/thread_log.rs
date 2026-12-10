@@ -89,7 +89,10 @@ use activity::PersistedActivity;
 /// - **19** — a `wake` record: a prompt the Server sent the agent on its
 ///   own (`crate::wake`), such as a watched PR's news. A v1–v18 log has
 ///   none.
-pub const SCHEMA_VERSION: u32 = 19;
+/// - **20** — Main's `completion_observation` names the account its turn
+///   ran on (ADR 0055). A v1–v19 log names none: its Sessions all ran on
+///   the CLI's own sign-in, and its turns read as `Account::Cli`.
+pub const SCHEMA_VERSION: u32 = 20;
 
 /// The first line of every log: what wrote it, for what provider, working
 /// where.
@@ -454,6 +457,10 @@ pub enum Record {
         input_tokens: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output_tokens: Option<u64>,
+        /// Schema 20: the account Main's turn ran on. Absent from older
+        /// logs (see `LogRecord::turn_account`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<crate::account::Account>,
     },
     /// When the prompt before it was sent (`7:31 pm`), recorded right after
     /// it. A log from before it was kept has none, and its prompts draw no
@@ -586,11 +593,13 @@ impl LogRecord {
                 completed_at,
                 input_tokens,
                 output_tokens,
+                account,
             } => Record::CompletionObservation {
                 elapsed_ms: *elapsed_ms,
                 completed_at: completed_at.clone(),
                 input_tokens: *input_tokens,
                 output_tokens: *output_tokens,
+                account: account.clone(),
             },
             Input::Notice(_)
             | Input::Answered { .. }
@@ -603,6 +612,18 @@ impl LogRecord {
     /// one (a run of deltas): what lets a waiting client take one line.
     pub fn coalesce(&mut self, next: &LogRecord) -> bool {
         self.0.coalesce(&next.0)
+    }
+
+    /// The account the turn this line ends ran on, when it ends Main's
+    /// turn. A log from before accounts names none, and every Session then
+    /// ran on the CLI's own sign-in.
+    pub fn turn_account(&self) -> Option<crate::account::Account> {
+        match &self.0 {
+            Record::CompletionObservation { account, .. } => {
+                Some(account.clone().unwrap_or(crate::account::Account::Cli))
+            }
+            _ => None,
+        }
     }
 
     /// What this line replays as; `None` for the store's own bookkeeping
@@ -1344,7 +1365,7 @@ impl Record {
             // An estimate for the live line; the turn's usage is its record.
             SessionEvent::ThinkingTokens { .. } => return None,
             // Every Session says it again at its handshake.
-            SessionEvent::AccountPlan { .. }
+            SessionEvent::AccountLabel(_)
             | SessionEvent::Handshake { .. }
             | SessionEvent::HookRan { .. } => return None,
             // The provider's late no to a control: live, not history.
@@ -1471,11 +1492,13 @@ impl Record {
                 completed_at,
                 input_tokens,
                 output_tokens,
+                account,
             } => Input::CompletionObservation {
                 elapsed_ms: *elapsed_ms,
                 completed_at: completed_at.clone(),
                 input_tokens: *input_tokens,
                 output_tokens: *output_tokens,
+                account: account.clone(),
             },
             Record::PromptObservation { sent_at, prompt_id } => Input::PromptObservation {
                 sent_at: sent_at.clone(),
@@ -1618,3 +1641,50 @@ impl Record {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::account::{Account, AccountId};
+
+    #[test]
+    fn a_turns_record_names_its_account() {
+        let held = Account::Held(AccountId::new("work"));
+        let record = LogRecord::of(
+            &Input::CompletionObservation {
+                elapsed_ms: 900,
+                completed_at: "7:32 pm".into(),
+                input_tokens: None,
+                output_tokens: None,
+                account: Some(held.clone()),
+            },
+            None,
+        )
+        .unwrap();
+        let line = serde_json::to_string(&record).unwrap();
+        assert_eq!(
+            line,
+            r#"{"type":"completion_observation","elapsed_ms":900,"completed_at":"7:32 pm","account":{"kind":"held","id":"work"}}"#
+        );
+        let read: LogRecord = serde_json::from_str(&line).unwrap();
+        assert_eq!(read.turn_account(), Some(held));
+    }
+
+    /// Every Session before schema 20 ran on the CLI's own sign-in.
+    #[test]
+    fn a_turn_in_an_old_log_reads_as_the_cli_account() {
+        let old: LogRecord = serde_json::from_str(
+            r#"{"type":"completion_observation","elapsed_ms":3000,"completed_at":"9:03 am","input_tokens":900,"output_tokens":120}"#,
+        )
+        .unwrap();
+        assert_eq!(old.turn_account(), Some(Account::Cli));
+        assert!(matches!(
+            old.input(),
+            Some(Input::CompletionObservation {
+                elapsed_ms: 3000,
+                account: None,
+                ..
+            })
+        ));
+    }
+}

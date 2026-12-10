@@ -1202,9 +1202,10 @@ impl HeldMachine {
                 self.shared.live_sessions(provider),
                 engine.live_sessions(provider)
             );
+            let cli = ferrite_core::account::Account::Cli;
             assert_eq!(
-                self.shared.account_limits(provider),
-                engine.account_limits(provider)
+                self.shared.account_limits(provider, &cli),
+                engine.account_limits(provider, &cli)
             );
         }
         for &thread in engine.open_threads() {
