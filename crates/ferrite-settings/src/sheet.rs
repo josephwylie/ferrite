@@ -1,7 +1,7 @@
 //! The Settings sheet (ADR 0041), made when it opens and dropped once it
 //! has gone (ADR 0042). It owns what only the sheet reads: the page shown,
-//! whether the diagnostics were copied, its focus, and the Connections and
-//! Projects pages' own views. What it shows of the window it reads through a
+//! whether the diagnostics were copied, its focus, and the Accounts,
+//! Connections and Projects pages' own views. What it shows of the window it reads through a
 //! `Source` (`SettingsInputs`), asked for each frame, so the window's own
 //! notify still redraws it; what the operator asks of the window it says
 //! as a `SettingsEvent`, which the window answers once the sheet's own
@@ -22,6 +22,7 @@ use gpui::{
     Window,
 };
 
+use crate::accounts::{AccountsInputs, AccountsView};
 use crate::connections::{ConnectionsInputs, ConnectionsView, PageEvent};
 use crate::projects::{ListedProject, ProjectsView};
 
@@ -34,6 +35,7 @@ pub struct SettingsView {
     /// sheet closes.
     copied: bool,
     focus: FocusHandle,
+    accounts: Entity<AccountsView>,
     connections: Entity<ConnectionsView>,
     projects: Entity<ProjectsView>,
     /// What the Connections page asks of the sheet, heard from the first
@@ -124,10 +126,12 @@ impl EventEmitter<SettingsEvent> for SettingsView {}
 impl SettingsView {
     pub fn new(
         inputs: Source<SettingsInputs, ()>,
+        accounts: Source<AccountsInputs, ()>,
         connections: Source<ConnectionsInputs, ()>,
         projects: Source<Vec<ListedProject>, ()>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let accounts = cx.new(|_| AccountsView::new(accounts));
         let connections = cx.new(|_| ConnectionsView::new(connections));
         let projects = cx.new(|_| ProjectsView::new(projects));
         Self {
@@ -135,6 +139,7 @@ impl SettingsView {
             page: PageKey::default(),
             copied: false,
             focus: cx.focus_handle(),
+            accounts,
             connections,
             projects,
             page_events: None,
@@ -149,6 +154,11 @@ impl SettingsView {
     /// The diagnostics are on the clipboard, until the sheet closes.
     pub fn copied(&self) -> bool {
         self.copied
+    }
+
+    /// The Accounts page, which the window answers itself.
+    pub fn accounts(&self) -> &Entity<AccountsView> {
+        &self.accounts
     }
 
     /// The Connections page, which the window answers itself.
@@ -244,7 +254,14 @@ impl SettingsView {
             .connections
             .update(cx, |connections, cx| connections.groups(window, cx));
         let projects = self.projects.update(cx, |projects, cx| projects.groups(cx));
-        let pages = self.pages(inputs, connections, projects, cx);
+        let accounts = self.accounts.update(cx, |accounts, cx| accounts.page(cx));
+        let mut pages = self.pages(inputs, connections, projects, cx);
+        // The sidebar's order is `PageKey::ALL`'s; the sheet finds a page by its key.
+        pages.push(settings::Page {
+            key: PageKey::Accounts,
+            body: settings::Body::Accounts(accounts),
+            scope: None,
+        });
         let select = {
             let view = cx.entity().downgrade();
             move |page: PageKey, _: &mut Window, cx: &mut App| {
@@ -991,8 +1008,9 @@ mod tests {
             kept.0.as_ref().map(|_| ConnectionsInputs::default())
         });
         let projects = Source::of(&kept, |kept: &Kept, _: &(), _| kept.0.as_ref().map(|_| Vec::new()));
+        let accounts = Source::of(&kept, |kept: &Kept, _: &(), _| kept.0.as_ref().map(|_| AccountsInputs::default()));
         let (host, cx) = mount(cx, move |_, cx| Host {
-            sheet: cx.new(|cx| SettingsView::new(source, connections, projects, cx)),
+            sheet: cx.new(|cx| SettingsView::new(source, accounts, connections, projects, cx)),
         });
         cx.simulate_resize(gpui::size(px(1000.), px(700.)));
         cx.run_until_parked();
@@ -1058,7 +1076,7 @@ mod tests {
         assert_eq!(page(&sheet, cx), PageKey::Permissions);
         assert!(shows(cx, "settings-codex-sandbox"));
         assert!(!shows(cx, "settings-provider"));
-        cx.simulate_keystrokes("down down down down down down down");
+        cx.simulate_keystrokes("down down down down down down down down");
         cx.run_until_parked();
         assert_eq!(page(&sheet, cx), PageKey::About, "held at the foot");
         cx.simulate_keystrokes("up");
@@ -1068,7 +1086,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(page(&sheet, cx), PageKey::Labs);
         assert!(shows(cx, "settings-linked-machines"));
-        cx.simulate_keystrokes("up up up up");
+        cx.simulate_keystrokes("up up up up up");
         cx.run_until_parked();
         assert_eq!(page(&sheet, cx), PageKey::Behaviour);
         cx.simulate_keystrokes("up up up up");

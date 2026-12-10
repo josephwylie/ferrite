@@ -7,12 +7,14 @@
 //! this computer's from its file, another machine's through its Server
 //! (`Op::ServerDefaults`, `Op::Cli`), showing the file's own answer, never
 //! this computer's. Another machine's CLI that is not signed in is signed
-//! in there, from here (`Op::SignIn`, ADR 0051).
+//! in there, from here (`Op::SignIn`, ADR 0051). Whether each CLI is signed
+//! in is asked of every machine, for Settings › Accounts (ADR 0055).
 
 use super::*;
 use ferrite_client::cockpit::ServerState;
 use ferrite_core::protocol::{CliAction, CliBinary, Done, SignInStep};
 use ferrite_core::settings::ServerDefaults;
+use ferrite_settings::accounts::SignIn;
 use ferrite_settings::sign_in::{SignInEvent, SignInView};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -47,10 +49,8 @@ pub(crate) struct Environment {
     versions: Option<Answer<Done>>,
     check: Option<Answer<Done>>,
     updates: Vec<(Provider, Answer<Done>)>,
-    /// Whether each CLI is signed in there, asked with its version.
-    sign_ins: Vec<Answer<Done>>,
-    /// The CLIs the machine last said are not signed in.
-    signed_out: Vec<Provider>,
+    /// Whether each CLI is signed in, asked of each machine.
+    sign_ins: SignIns,
     /// The CLIs' versions as the machine last said (`--version`), for
     /// Settings › About, in `Provider::ALL` order.
     pub(super) cli_versions: Option<[SharedString; Provider::ALL.len()]>,
@@ -59,14 +59,32 @@ pub(crate) struct Environment {
 
 impl Environment {
     /// Settings edits `machine` from now: what was asked of the one before
-    /// and heard from it is forgotten.
+    /// and heard from it is forgotten, but for what every machine said.
     fn edit(&mut self, machine: MachineId) {
         let machine_defaults = std::mem::take(&mut self.machine_defaults);
+        let sign_ins = std::mem::take(&mut self.sign_ins);
         *self = Self {
             machine: Some(machine),
             machine_defaults,
+            sign_ins,
             ..Self::default()
         };
+    }
+}
+
+/// Whether each machine's CLIs are signed in: the asks out, and what each
+/// last said.
+#[derive(Default)]
+pub(crate) struct SignIns {
+    asked: Vec<(MachineId, Provider, Answer<Done>)>,
+    said: HashMap<(MachineId, Provider), SignIn>,
+}
+
+impl SignIns {
+    /// Whether `provider`'s CLI on `machine` is signed in, as far as the
+    /// window knows; `None` until it is asked.
+    pub(super) fn of(&self, machine: MachineId, provider: Provider) -> Option<SignIn> {
+        self.said.get(&(machine, provider)).copied()
     }
 }
 
@@ -113,6 +131,7 @@ impl CockpitView {
         self.environment.edit(machine);
         self.ask_server_defaults(cx);
         self.probe_cli_versions(cx);
+        self.probe_sign_ins(cx);
         cx.notify();
     }
 
@@ -253,8 +272,7 @@ impl CockpitView {
         self.cockpit.update(cx, |cockpit, _| cockpit.cli(machine, action))
     }
 
-    /// Ask the machine's CLIs their versions and, on a machine other than
-    /// this computer, whether each is signed in.
+    /// Ask the machine's CLIs their versions.
     pub(super) fn probe_cli_versions(&mut self, cx: &mut Context<Self>) {
         match self.ask_clis(CliAction::Versions, cx) {
             Ok(answer) => self.environment.versions = Some(answer),
@@ -263,13 +281,27 @@ impl CockpitView {
                 self.environment.cli_versions = None;
             }
         }
-        if let Some(machine) = self.settings_machine(cx).filter(|machine| self.elsewhere(*machine, cx)) {
+        cx.notify();
+    }
+
+    /// Ask every machine the window reaches whether each CLI is signed in
+    /// there, but for one already being asked.
+    pub(super) fn probe_sign_ins(&mut self, cx: &mut Context<Self>) {
+        let machines: Vec<MachineId> = self.cockpit.read(cx).machines().collect();
+        for machine in machines {
             for provider in Provider::ALL {
+                if self.environment.sign_ins.of(machine, provider) == Some(SignIn::Checking) {
+                    continue;
+                }
                 let asked = self
                     .cockpit
                     .update(cx, |cockpit, _| cockpit.sign_in(machine, provider, SignInStep::Status));
                 match asked {
-                    Ok(answer) => self.environment.sign_ins.push(answer),
+                    Ok(answer) => {
+                        let sign_ins = &mut self.environment.sign_ins;
+                        sign_ins.asked.push((machine, provider, answer));
+                        sign_ins.said.insert((machine, provider), SignIn::Checking);
+                    }
                     Err(error) => ferrite_core::log!("could not ask whether {provider} is signed in: {error}"),
                 }
             }
@@ -277,10 +309,17 @@ impl CockpitView {
         cx.notify();
     }
 
-    /// Whether the machine Settings is about last said `provider`'s CLI is
-    /// not signed in.
-    pub(super) fn cli_signed_out(&self, provider: Provider) -> bool {
-        self.environment.signed_out.contains(&provider)
+    /// Whether every machine's CLIs are signed in, as far as the window knows.
+    pub(super) fn sign_ins(&self) -> &SignIns {
+        &self.environment.sign_ins
+    }
+
+    /// Whether `machine`, when it is another machine, last said
+    /// `provider`'s CLI is not signed in: Settings offers its sign-in there.
+    pub(super) fn cli_signed_out(&self, machine: Option<MachineId>, provider: Provider, cx: &gpui::App) -> bool {
+        machine.is_some_and(|machine| {
+            self.elsewhere(machine, cx) && self.environment.sign_ins.of(machine, provider) == Some(SignIn::SignedOut)
+        })
     }
 
     /// Put up the sheet that signs `provider`'s CLI in on `machine`, with
@@ -294,9 +333,8 @@ impl CockpitView {
         let sheet = cx.new(|cx| SignInView::new(provider, place, ask, cx));
         cx.subscribe(&sheet, move |root, _, event: &SignInEvent, cx| match event {
             SignInEvent::SignedIn => {
-                if root.settings_machine(cx) == Some(machine) {
-                    root.environment.signed_out.retain(|out| *out != provider);
-                }
+                root.environment.sign_ins.said.insert((machine, provider), SignIn::SignedIn);
+                cx.notify();
             }
             SignInEvent::Close => {
                 root.hide_sheet(cx);
@@ -583,26 +621,33 @@ impl CockpitView {
         if let Some(sheet) = self.sheets.read(cx).sign_in().cloned() {
             sheet.update(cx, |sheet, cx| sheet.poll(cx));
         }
+        let sign_ins = &mut self.environment.sign_ins;
         let mut statuses = Vec::new();
-        self.environment.sign_ins.retain(|answer| match try_answer(answer) {
+        sign_ins.asked.retain(|(machine, provider, answer)| match try_answer(answer) {
             None => true,
             Some(status) => {
-                statuses.push(status);
+                statuses.push((*machine, *provider, status));
                 false
             }
         });
-        for status in statuses {
+        for (machine, provider, status) in statuses {
             heard = true;
-            match status {
-                Ok(Done::SignInStatus { provider, signed_in }) => {
-                    self.environment.signed_out.retain(|out| *out != provider);
-                    if signed_in == Some(false) {
-                        self.environment.signed_out.push(provider);
-                    }
+            let said = match status {
+                Ok(Done::SignInStatus { signed_in, .. }) => match signed_in {
+                    Some(true) => SignIn::SignedIn,
+                    Some(false) => SignIn::SignedOut,
+                    None => SignIn::Unknown,
+                },
+                Ok(_) => {
+                    ferrite_core::log!("the machine answered a sign-in's status with something else");
+                    SignIn::Unknown
                 }
-                Ok(_) => ferrite_core::log!("the machine answered a sign-in's status with something else"),
-                Err(error) => ferrite_core::log!("could not tell whether a CLI is signed in: {error}"),
-            }
+                Err(error) => {
+                    ferrite_core::log!("could not tell whether a CLI is signed in: {error}");
+                    SignIn::Unknown
+                }
+            };
+            sign_ins.said.insert((machine, provider), said);
         }
         if let Some(answer) = take_answer(&mut self.environment.versions) {
             heard = true;

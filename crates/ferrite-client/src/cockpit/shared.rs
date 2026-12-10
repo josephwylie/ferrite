@@ -140,8 +140,10 @@ impl Shared {
 
     /// Each account the Server reported, with its label and readings, for
     /// every provider.
-    pub(crate) fn accounts(&self) -> impl Iterator<Item = &WireAccountState> {
-        self.providers.iter().flat_map(|state| &state.accounts)
+    pub(crate) fn accounts(&self) -> impl Iterator<Item = (Provider, &WireAccountState)> {
+        self.providers
+            .iter()
+            .flat_map(|state| state.accounts.iter().map(|account| (state.provider, account)))
     }
 
     pub(crate) fn held_accounts(&self) -> &[WireHeldAccount] {

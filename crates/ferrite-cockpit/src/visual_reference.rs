@@ -19,6 +19,9 @@ mod feature_scenes;
 #[path = "cockpit/visual_reference/project_scenes.rs"]
 mod project_scenes;
 
+#[path = "cockpit/visual_reference/account_scenes.rs"]
+mod account_scenes;
+
 #[path = "cockpit/visual_reference/live.rs"]
 mod live;
 pub use live::capture as live_capture;
@@ -420,11 +423,12 @@ impl Scene {
 
 /// Sizes by label: the two transcript widths the references began with,
 /// the real default window, and the UI refresh mockups' window.
-const SIZES: [(&str, f32, f32); 4] = [
+const SIZES: [(&str, f32, f32); 5] = [
     ("narrow", 720., 1400.),
     ("wide", 1000., 1400.),
     ("app", 1440., 900.),
     ("refresh", 1600., 960.),
+    ("hd", 1920., 1080.),
 ];
 
 /// Every state, with the sizes it renders at by default.
@@ -559,14 +563,23 @@ const PANEL_CLOSED: &[&str] = &[
     "palettefilter",
 ];
 
-/// Every state: the table's, then the feature scenes' at the app size.
+/// Every state: the table's, then the feature scenes' at the app size,
+/// then Settings › Accounts' at 1920 × 1080.
 fn all_states() -> impl Iterator<Item = (&'static str, &'static [&'static str])> {
-    STATES.iter().copied().chain(
-        feature_scenes::STATES
-            .iter()
-            .chain(project_scenes::STATES)
-            .map(|state| (*state, &["app"] as &'static [&'static str])),
-    )
+    STATES
+        .iter()
+        .copied()
+        .chain(
+            feature_scenes::STATES
+                .iter()
+                .chain(project_scenes::STATES)
+                .map(|state| (*state, &["app"] as &'static [&'static str])),
+        )
+        .chain(
+            account_scenes::STATES
+                .iter()
+                .map(|state| (*state, &["hd"] as &'static [&'static str])),
+        )
 }
 
 /// A comma list from the environment; `None` is "everything".
@@ -769,6 +782,7 @@ fn build(state: &str, label: &str) -> (Scene, Setup) {
         state if mockup_scenes::handles(state) => mockup_scenes::build(state),
         state if feature_scenes::handles(state) => feature_scenes::build(state),
         state if project_scenes::handles(state) => project_scenes::build(state),
+        state if account_scenes::handles(state) => account_scenes::build(state),
         "conversation" => (conversation(label), none),
         "running" => (running_turn(false), none),
         "answer" => (running_turn(true), none),

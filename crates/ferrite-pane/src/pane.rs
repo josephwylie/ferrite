@@ -46,7 +46,8 @@ pub use prompt::{prompt_text, PromptText};
 pub(crate) use text::{collect_block_text, collect_group_text, group_live, group_tools, is_agent_steps};
 pub use turn_end::{failure_strip, strip_button};
 pub use usage::{
-    compact_count, context_ink, context_reading, plan_usage_fraction, plan_usage_popover, plan_usage_ring, usage_ink,
+    compact_count, context_ink, context_reading, plan_usage_fraction, plan_usage_popover, plan_usage_ring, reset_label,
+    usage_ink,
 };
 pub(crate) use work_row::{StepControl, StepPress};
 pub(crate) use working::{turn_fold, FoldFace, TurnHeading};
@@ -56,7 +57,6 @@ pub(crate) use next_steps::render_next_steps;
 use {
     composer::{composer_fixed_height, composer_queue_height, placeholder, queued_preview},
     output::{changed_words, result_highlights},
-    usage::reset_label,
     working::starting_line,
 };
 
