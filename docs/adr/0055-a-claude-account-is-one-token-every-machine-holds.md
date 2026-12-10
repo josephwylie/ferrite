@@ -114,6 +114,105 @@ for a new field:
 - An account of a kind a window does not know reads as `Unknown` and is
   shown nowhere.
 
+The window's protocol (`Op`) has one more command, `accounts {step}`,
+each step answered once. No API method reaches it.
+
+- `list`: the accounts held there (`held_accounts`), each with its label,
+  when its token was made, when it expires, and its status: `active`,
+  `expiring` (within 14 days) or `expired`. The Server also sends
+  `held_accounts` as a window connects and whenever they change.
+- `start`, `finish {code}`, `cancel`: an account added there, as ADR
+  0051's sign-in walks its page. `finish` answers `account_added` with the
+  new account, under an id the Server makes, or `code_refused`.
+- `take {id}`: its token (`account_token`), as `Withheld`, for the window
+  to put on another Machine.
+- `put {id, provider, label, made_ms, token}`: keep it. The same id again
+  replaces it, which is how a token is renewed.
+- `remove {id}`: forget it there alone, and end its Sessions there as a
+  sign-in ends stale ones.
+- `account_expiring {id, provider, name, expires_ms, days}`: sent once per
+  threshold, 14 and 3 days before the expiry. The window toasts it in the
+  allowance warning's frame: "Expires within 14 days. work@example.com on
+  josephpc. Add it again before then, or its Threads stop."
+
+A Server from before it reads `accounts` as an op it does not know and
+answers `unsupported`.
+
+## Setting up a token
+
+Read on a Windows computer, 2026-12-10, with `claude` 2.1.341, as far as
+its page. No sign-in was finished.
+
+- `claude setup-token` is an Ink screen. On a pipe it writes nothing at
+  all, with its input closed or held open. On a terminal it draws a
+  welcome, "This will guide you through long-lived (1-year) auth token
+  setup for your Claude account. Claude subscription required.", "Browser
+  didn't open? Use the URL below to sign in", a `https://claude.ai/oauth/
+  authorize?…` address and "Paste code here if prompted >". It draws each
+  space as a cursor move.
+- What follows the code is read from the CLI's own strings, not seen:
+  "Long-lived authentication token created", "Your OAuth token (valid for
+  1 year):", the token, "Store this token securely. You won't be able to
+  see it again." and "Use this token by setting: export
+  CLAUDE_CODE_OAUTH_TOKEN=<token>". The docs say it "does not save the
+  token anywhere". The CLI's strings mark an OAuth token by `sk-ant-oat`.
+
+So the Server runs it on a terminal of its own (`portable-pty`, 400
+columns), with ADR 0051's sign-in and its process-tree cancel: a Job on
+Windows, the terminal's session on Unix. It hands the code with a
+carriage return, a terminal's Enter. Windows' own pseudo console asks where its
+cursor is as it starts, and draws nothing until answered, so the Server
+answers it as a terminal would. The token is the first word in the
+CLI's whole lines after the code that starts with `sk-ant-`. Once it is
+read the CLI is stopped, since it would only wait for a key. No error or
+refusal a token run answers holds a line with `sk-ant-` in it.
+
+## Where a token is kept
+
+Each Machine's Server owns its held accounts. The records are
+`<settings>/accounts/accounts.json`: id, provider, label, when made, and
+the expiry warnings given. Each token is kept in the system credential
+store with the `keyring` crate, under service `app.ferrite.accounts` and
+the account's id: the Credential Manager on Windows, the Keychain on
+macOS, the Secret Service on Linux. The remote link's secret
+(`app.ferrite.remote`) has no answer for a Machine without one, and fails.
+Here a Machine whose store cannot be written, such as a headless Linux
+`ferrited`, keeps the token in `<settings>/accounts/<id>.token`, written
+as `write_private` writes: mode 0600 in a 0700 folder on Unix. A test's
+Server keeps its tokens in that file alone.
+
+The token travels only in the window's protocol, as `Withheld`, whose
+`Debug` prints nothing. No log line or error holds it.
+
+## Running a Session on a held account
+
+The Server sets `CLAUDE_CODE_OAUTH_TOKEN` in a Claude Session's
+environment when its account is `Held`, on its own path after the
+caller's environment, which no caller sets or reads. A Thread whose
+account this Machine does not hold fails its start, naming the account
+and the Machine. It never falls back to the CLI's sign-in. A restart's
+hand-off carries the Thread's account. `Engine::set_account` sets it for
+the next Session start.
+
+Claude Code's order of credentials (code.claude.com/docs/en/
+authentication, "Authentication precedence"): a cloud provider
+(`CLAUDE_CODE_USE_BEDROCK`, `_VERTEX`, `_FOUNDRY`), `ANTHROPIC_AUTH_TOKEN`,
+`ANTHROPIC_API_KEY`, `apiKeyHelper`, `CLAUDE_CODE_OAUTH_TOKEN`, profile and
+federation credentials, then `/login`. A signed-in Claude apps gateway
+outranks them all. The Server takes the first five variables out of a
+held account's Session. It cannot take out an `apiKeyHelper` in the
+shared settings, a managed `forceLoginMethod` of `gateway`, or `--bare`
+in a Thread's own arguments, which reads no OAuth token. Any of them
+would run that Session on something other than its account.
+
+A token works for one year: the CLI's page says "1-year" and the docs a
+"one-year OAuth token". The token cannot be read for its expiry, so the
+Server reckons it from when the token was made.
+
+**Known and accepted.** The CLI passes its environment to the tools it
+runs, so an agent's shell can read the token, as it can read the CLI's
+own credentials file today.
+
 ## The cache and the log
 
 The limits cache keeps `<store>/rate-limits/{provider}.json` at schema 3:
@@ -134,3 +233,18 @@ its `account`. A log before it names none, and its turns read as `Cli`.
   the operator gave it.
 - Whether Anthropic can revoke one setup token, or only all of an
   account's. A Machine that is lost holds every account's token.
+- A whole `setup-token` run. The tests run a script standing in for it on
+  a terminal. The live run stopped at its page. Not seen: the screen after
+  a right code, that the token is on it whole at 400 columns, how it
+  refuses a code cut short or wrong, and that the refusal rule of ADR 0051
+  (a line, then 3 s quiet) reads it.
+- That a Session on `CLAUDE_CODE_OAUTH_TOKEN` runs on that account, and
+  not on the CLI's stored sign-in, in this CLI release.
+- A one-year lifetime for every account. The CLI prints the lifetime it
+  was given ("valid for 1 year", or "less than a day"), which Ferrite
+  does not read.
+- The Keychain asking again once `ferrited` is replaced by an update. A
+  `ferrited` running as a service cannot answer, so its accounts would
+  read as missing there until put again.
+- A held account has no name until the operator gives one: `setup-token`
+  reports no email.

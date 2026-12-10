@@ -22,10 +22,11 @@ impl AccountId {
 
 /// Whose credential a Session runs on. Every Session before Ferrite held
 /// accounts ran on `Cli`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(from = "Kind", into = "Kind")]
 pub enum Account {
     /// The Machine's own CLI sign-in, whoever that is.
+    #[default]
     Cli,
     /// An account Ferrite holds a credential for.
     Held(AccountId),

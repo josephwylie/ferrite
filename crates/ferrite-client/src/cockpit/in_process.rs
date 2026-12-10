@@ -556,6 +556,14 @@ impl Link for InProcess {
         ))
     }
 
+    /// Only a Server holds accounts.
+    fn accounts(&mut self, _: ferrite_core::protocol::AccountsStep) -> io::Result<Receiver<io::Result<Done>>> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "a window that runs its own agents holds no accounts",
+        ))
+    }
+
     fn in_process(&mut self) -> Option<&mut InProcess> {
         Some(self)
     }

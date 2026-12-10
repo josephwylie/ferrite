@@ -1599,6 +1599,28 @@ impl Engine {
         self.stale_sessions.extend(live.map(|(id, _)| *id));
     }
 
+    /// `account` went from this machine: each Session on it ends once it
+    /// is settled, as a stale one does, and its Thread's next start fails
+    /// rather than run on another account.
+    pub fn end_account_sessions(&mut self, account: &Account) {
+        let live = self.threads.iter().filter(|(_, state)| {
+            state.account == *account && (state.session.is_some() || state.replacement.is_some())
+        });
+        self.stale_sessions.extend(live.map(|(id, _)| *id));
+    }
+
+    /// Have the open Thread `thread` run on `account` from its next
+    /// Session start (ADR 0055): a Session running keeps the one it has.
+    /// Whether it is open.
+    pub fn set_account(&mut self, thread: ThreadId, account: Account) -> bool {
+        let Some(state) = self.threads.get_mut(&thread) else {
+            return false;
+        };
+        state.account = account;
+        state.state_changed = true;
+        true
+    }
+
     /// End each Session its Thread has no use for (ADR 0032). Nothing
     /// shows it: the Thread keeps its transcript, status and generation,
     /// and its next use starts a Session on the same conversation.

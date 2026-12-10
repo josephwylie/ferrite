@@ -41,6 +41,7 @@ mod progress;
 mod publish;
 mod setup_sync;
 mod sign_in;
+mod accounts;
 mod starts;
 mod stop;
 mod subagents;

@@ -282,6 +282,7 @@ impl Engine {
             | Op::ServerDefaults { .. }
             | Op::Cli { .. }
             | Op::SignIn { .. }
+            | Op::Accounts { .. }
             | Op::Bootstrap { .. }
             | Op::CancelBootstrap { .. }
             | Op::SearchFiles { .. }

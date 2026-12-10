@@ -6,7 +6,7 @@
 use ferrite_core::notifications::Notifications;
 use ferrite_core::project::Projects;
 use ferrite_core::account::Account;
-use ferrite_core::protocol::{ProviderState, ServerMessage, Snapshot, WireAccountState};
+use ferrite_core::protocol::{ProviderState, ServerMessage, Snapshot, WireAccountState, WireHeldAccount};
 use ferrite_core::provider::Provider;
 use ferrite_core::transcript::RateLimits;
 use ferrite_core::{ModelInfo, ThreadId};
@@ -23,6 +23,8 @@ pub(crate) struct Shared {
     /// the window last asked.
     pub(crate) factory: ferrite_core::factory_board::Board,
     factory_changed: bool,
+    /// The accounts the machine holds (ADR 0055), as its Server last said.
+    held: Vec<WireHeldAccount>,
 }
 
 impl Shared {
@@ -36,6 +38,7 @@ impl Shared {
             models_changed: false,
             factory: Default::default(),
             factory_changed: false,
+            held: Vec::new(),
         }
     }
 
@@ -87,6 +90,7 @@ impl Shared {
                 self.models_changed |= models(&self.providers) != models(providers);
                 self.providers = providers.clone();
             }
+            ServerMessage::HeldAccounts { accounts } => self.held = accounts.clone(),
             _ => {}
         }
     }
@@ -126,6 +130,10 @@ impl Shared {
     /// every provider.
     pub(crate) fn accounts(&self) -> impl Iterator<Item = &WireAccountState> {
         self.providers.iter().flat_map(|state| &state.accounts)
+    }
+
+    pub(crate) fn held_accounts(&self) -> &[WireHeldAccount] {
+        &self.held
     }
 
     pub(crate) fn take_models_changed(&mut self) -> bool {

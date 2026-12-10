@@ -650,7 +650,7 @@ fn started(parent: ThreadId, delegate: &Delegate) -> Value {
 
 /// What this computer is called, for the Thread there to say where it came
 /// from.
-fn this_computer() -> String {
+pub(crate) fn this_computer() -> String {
     std::env::var("HOSTNAME")
         .or_else(|_| std::env::var("COMPUTERNAME"))
         .unwrap_or_else(|_| "another machine".into())

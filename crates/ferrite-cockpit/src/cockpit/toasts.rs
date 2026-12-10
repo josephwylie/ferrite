@@ -423,6 +423,39 @@ impl CockpitView {
         }
     }
 
+    /// A held account's token nearing its expiry on a machine (ADR 0055):
+    /// one toast per warning, in the allowance warning's frame and words,
+    /// naming the account and the machine.
+    pub(super) fn present_account_expiries(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use ferrite_ui::theme::{FLOAT, HAIRLINE_W, LINE_2, R_CARD, S5};
+        use gpui::component::notification::Notification;
+        use gpui::component::WindowExt as _;
+        for expiring in self.cockpit.update(cx, |cockpit, _| cockpit.take_account_expiries()) {
+            let provider = ferrite_ui::provider::title(expiring.provider);
+            let machine = self
+                .machine_label(expiring.machine, cx)
+                .unwrap_or_else(|| "this computer".into());
+            let eyebrow = SharedString::from(format!("{provider} account"));
+            let title = SharedString::from(format!("Expires within {} days", expiring.days));
+            let note = SharedString::from(expiry_note(
+                expiring.name.as_deref().unwrap_or(expiring.id.as_str()),
+                &machine,
+            ));
+            window.push_notification(
+                Notification::new()
+                    .content(move |_, _, _| {
+                        ferrite_pane::decision::notice(eyebrow.clone(), title.clone(), note.clone()).into_any_element()
+                    })
+                    .p(px(S5 - HAIRLINE_W))
+                    .rounded(px(R_CARD))
+                    .bg(rgb(FLOAT))
+                    .border_color(LINE_2)
+                    .autohide(false),
+                cx,
+            );
+        }
+    }
+
     /// ⌘I (and the Bar's needs-you count): the list takes the keys on its
     /// first card (ADR 0040); again, they go back to the board.
     pub(super) fn toggle_notifications(
@@ -737,6 +770,11 @@ fn allowance_note(threshold: u8, provider: &str, account: Option<&str>) -> Strin
     format!("Past your {threshold}% warning. Every {who} draws on it.")
 }
 
+/// What an expiry toast says of the account and the machine it is on.
+fn expiry_note(account: &str, machine: &str) -> String {
+    format!("{account} on {machine}. Add it again before then, or its Threads stop.")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -756,6 +794,14 @@ mod tests {
         assert_eq!(
             allowance_note(80, "Claude", None),
             "Past your 80% warning. Every Claude Thread draws on it."
+        );
+    }
+
+    #[test]
+    fn an_expiry_names_its_account_and_machine() {
+        assert_eq!(
+            expiry_note("work@example.com", "josephpc"),
+            "work@example.com on josephpc. Add it again before then, or its Threads stop."
         );
     }
 

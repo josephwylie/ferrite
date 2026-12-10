@@ -65,11 +65,11 @@ impl Server {
                     Some(running) => running.sign_in.finish(code.clone(), move |finished| {
                         answer(
                             finished
-                                .map(|finished| {
-                                    Some(match finished {
-                                        Finished::SignedIn => Done::SignedIn { provider },
-                                        Finished::Refused(said) => Done::CodeRefused { provider, said },
-                                    })
+                                .and_then(|finished| match finished {
+                                    Finished::SignedIn => Ok(Some(Done::SignedIn { provider })),
+                                    Finished::Refused(said) => Ok(Some(Done::CodeRefused { provider, said })),
+                                    // Only an account's setup token makes one.
+                                    Finished::Token(_) => Err(format!("{provider} made a token, and signed nothing in")),
                                 })
                                 .map_err(failed),
                         )
@@ -106,6 +106,9 @@ impl Server {
         if let Ok(Some(Done::SignedIn { provider })) = &answer {
             self.engine.end_stale_sessions(*provider);
             self.engine.rediscover_models();
+        }
+        if let Ok(Some(Done::AccountAdded { .. })) = &answer {
+            self.tell_held_accounts();
         }
         if matches!(&answer, Ok(Some(Done::Tree { .. })))
             && self.trees.get(&client).is_some_and(super::tree::Lane::take_settings_changed)

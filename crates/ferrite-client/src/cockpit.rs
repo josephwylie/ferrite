@@ -133,8 +133,22 @@ struct Said {
     /// The browser messages, each with the Thread its page is of.
     browser: Vec<(ThreadKey, ServerMessage)>,
     allowance_warnings: Vec<ferrite_core::allowance::AllowanceWarning>,
+    account_expiries: Vec<AccountExpiring>,
     /// What API callers asked of the windows, oldest first.
     asked: Vec<Asked>,
+}
+
+/// A held account on a machine nears its token's expiry (ADR 0055).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountExpiring {
+    pub machine: MachineId,
+    pub id: ferrite_core::account::AccountId,
+    pub provider: Provider,
+    /// The account's name, when its CLI reported one.
+    pub name: Option<String>,
+    pub expires_ms: i64,
+    /// The warning's threshold, in days.
+    pub days: u16,
 }
 
 /// What one machine's Server said that every window shares — its registry,
@@ -2246,6 +2260,23 @@ impl Cockpit {
         self.held_mut(machine)?.link.sign_in(provider, step)
     }
 
+    /// A step of the accounts `machine` holds (ADR 0055): only another
+    /// machine's Server holds one. The answer is `Done::HeldAccounts`,
+    /// `Done::SignInPage`, `Done::AccountAdded`, `Done::CodeRefused`,
+    /// `Done::AccountToken` or `Done::Changed`.
+    pub fn account_step(
+        &mut self,
+        machine: MachineId,
+        step: ferrite_core::protocol::AccountsStep,
+    ) -> io::Result<Receiver<io::Result<Done>>> {
+        self.held_mut(machine)?.link.accounts(step)
+    }
+
+    /// The accounts `machine` holds, as its Server last said.
+    pub fn held_accounts(&self, machine: MachineId) -> &[ferrite_core::protocol::WireHeldAccount] {
+        self.shared(machine).held_accounts()
+    }
+
     pub fn live_sessions(&self, machine: MachineId, provider: Provider) -> usize {
         self.shared(machine).live_sessions(provider)
     }
@@ -2317,6 +2348,12 @@ impl Cockpit {
     /// The allowance warnings due since the last take, oldest first.
     pub fn take_allowance_warnings(&mut self) -> Vec<ferrite_core::allowance::AllowanceWarning> {
         std::mem::take(&mut self.said.allowance_warnings)
+    }
+
+    /// The held accounts' expiry warnings due since the last take, oldest
+    /// first.
+    pub fn take_account_expiries(&mut self) -> Vec<AccountExpiring> {
+        std::mem::take(&mut self.said.account_expiries)
     }
 
     /// What API callers asked of the windows since the last take.

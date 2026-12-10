@@ -460,6 +460,12 @@ pub enum Op {
         provider: Provider,
         step: SignInStep,
     },
+    /// The accounts the Server's machine holds a credential for (ADR 0055),
+    /// a step at a time. Only a window asks it: no API method reaches it,
+    /// since `take` answers with a token.
+    Accounts {
+        step: AccountsStep,
+    },
     /// Git's worktree list for a Thread's repo, read `age_ms` before it was
     /// sent: a binding follows its agent into a worktree it made.
     WorktreesListed {
@@ -715,6 +721,7 @@ impl Op {
             | Op::Cli { .. }
             | Op::CliReplaced { .. }
             | Op::SignIn { .. }
+            | Op::Accounts { .. }
             | Op::Focused { .. }
             | Op::ListDir { .. }
             | Op::FileOperation { .. }
@@ -1166,8 +1173,76 @@ pub enum SignInStep {
     Unknown,
 }
 
+/// One step of an `accounts` (ADR 0055), each answered by one reply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AccountsStep {
+    /// The accounts held there. Replied `held_accounts`.
+    List,
+    /// End any account being added there and start `claude setup-token`.
+    /// Replied `sign_in_page` once the CLI says where to sign in.
+    Start,
+    /// Hand the CLI the code its page showed and keep the token it makes,
+    /// under a new id. Replied `account_added`, or `code_refused`.
+    Finish {
+        code: Withheld,
+    },
+    /// Stop the CLI and all it started. Replied `changed`.
+    Cancel,
+    /// An account's token, for the window to put on another machine.
+    /// Replied `account_token`.
+    Take {
+        id: crate::account::AccountId,
+    },
+    /// Keep `token` as the account `id`: the same id again replaces it,
+    /// which is how a token is renewed. Replied `changed`.
+    Put {
+        id: crate::account::AccountId,
+        provider: Provider,
+        #[serde(default)]
+        label: crate::account::AccountLabel,
+        /// When the token was made, in milliseconds since the epoch.
+        made_ms: i64,
+        token: Withheld,
+    },
+    /// Forget the account there, and end its Sessions there. Replied
+    /// `changed`: whether it was held.
+    Remove {
+        id: crate::account::AccountId,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+/// An account a machine holds, as a window shows it: never its token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireHeldAccount {
+    pub id: crate::account::AccountId,
+    pub provider: Provider,
+    #[serde(default)]
+    pub label: crate::account::AccountLabel,
+    /// When its token was made, in milliseconds since the epoch.
+    pub made_ms: i64,
+    /// When its token stops working, likewise.
+    pub expires_ms: i64,
+    pub status: WireHeldStatus,
+}
+
+/// How a held account's token stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireHeldStatus {
+    Active,
+    /// It expires within the first warning's days.
+    Expiring,
+    Expired,
+    #[serde(other)]
+    Unknown,
+}
+
 /// A code a sign-in passes on: what the operator pasted, or what the page
-/// asks for. Its `Debug` withholds it, so no log shows one.
+/// asks for; or a held account's token. Its `Debug` withholds it, so no
+/// log shows one.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Withheld(String);
@@ -1473,6 +1548,22 @@ pub enum ServerMessage {
         /// The highest threshold crossed, in percent.
         threshold: u8,
         used_fraction: f32,
+    },
+    /// The accounts this machine holds (ADR 0055): sent as a window
+    /// connects and whenever they change.
+    HeldAccounts {
+        accounts: Vec<WireHeldAccount>,
+    },
+    /// A held account's token expires within `days`: said once per
+    /// threshold, the Server remembering it across restarts.
+    AccountExpiring {
+        id: crate::account::AccountId,
+        provider: Provider,
+        /// The account's name, when its CLI reported one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        expires_ms: i64,
+        days: u16,
     },
     /// A Visual to draw, for the one `render_visual` client chosen.
     Render {
@@ -1917,6 +2008,19 @@ pub enum Done {
     CodeRefused {
         provider: Provider,
         said: String,
+    },
+    /// An `accounts` list: the accounts the machine holds.
+    HeldAccounts {
+        accounts: Vec<WireHeldAccount>,
+    },
+    /// An `accounts` finish: the account it made and now holds.
+    AccountAdded {
+        account: WireHeldAccount,
+    },
+    /// An `accounts` take: the account's token, withheld from any log.
+    AccountToken {
+        id: crate::account::AccountId,
+        token: Withheld,
     },
     /// A `pull_request`'s reading: `gh pr view`'s JSON as `gh` printed it
     /// (`workspace::pr_view`), or none when `gh` had nothing to say — no

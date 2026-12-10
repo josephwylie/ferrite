@@ -213,6 +213,23 @@ impl HeldMachine {
                     });
             }
         }
+        if let ServerMessage::AccountExpiring {
+            id,
+            provider,
+            name,
+            expires_ms,
+            days,
+        } = &message
+        {
+            said.account_expiries.push(super::AccountExpiring {
+                machine: self.id,
+                id: id.clone(),
+                provider: *provider,
+                name: name.clone(),
+                expires_ms: *expires_ms,
+                days: *days,
+            });
+        }
         match &message {
             ServerMessage::Focus { thread, fork_of } => said.asked.push(Asked::Focus {
                 thread: self.key(*thread),
@@ -565,6 +582,10 @@ pub(super) trait Link {
         provider: Provider,
         step: ferrite_core::protocol::SignInStep,
     ) -> io::Result<Receiver<io::Result<Done>>>;
+
+    /// A step of the accounts its machine holds (ADR 0055), as its Server
+    /// answers it.
+    fn accounts(&mut self, step: ferrite_core::protocol::AccountsStep) -> io::Result<Receiver<io::Result<Done>>>;
 
     /// Its Server, when it is one.
     fn remote(&mut self) -> Option<&mut remote::Remote> {

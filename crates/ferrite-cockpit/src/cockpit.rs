@@ -1591,6 +1591,7 @@ impl CockpitView {
         self.present_unreadable_settings(window, cx);
         self.present_user_commands(window, cx);
         self.present_allowance_warnings(window, cx);
+        self.present_account_expiries(window, cx);
         self.present_asked(window, cx);
         self.retire_task_toasts(window, cx);
         self.place_toasts(window, cx);

@@ -6,6 +6,10 @@
 //! Nothing comes from another computer: the machine gets a sign-in of its
 //! own.
 //!
+//! `claude setup-token` signs in the same way and makes a long-lived token
+//! instead, which it shows once and keeps nowhere (ADR 0055): the token is
+//! handed back. It draws its page only on a terminal, so it runs on one.
+//!
 //! One thread runs each sign-in, from finding the CLI to its end. What the
 //! CLI writes and the step that finishes it reach that thread on one
 //! channel. The CLI's process tree sits in a slot the handle shares, so
@@ -13,7 +17,7 @@
 
 use std::io::{self, Read, Write};
 use std::path::Path;
-use std::process::{ChildStdin, Command, ExitStatus, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -23,7 +27,7 @@ use ferrite_core::protocol::Withheld;
 use ferrite_core::provider::Provider;
 
 use crate::providers::clis::Clis;
-use crate::providers::process::{within, Process, DRAIN};
+use crate::providers::process::{within, Process, Terminal, DRAIN};
 
 /// How long a CLI has to say where to sign in.
 const PAGE: Duration = Duration::from_secs(60);
@@ -42,6 +46,25 @@ const ASKING: Duration = Duration::from_secs(3);
 const CHUNK: usize = 4096;
 /// What a step hears when the sign-in ends before answering it.
 const STOPPED: &str = "The sign-in stopped";
+/// How wide the terminal `claude setup-token` runs on is: wide enough that
+/// no address or token it shows is wrapped.
+const COLUMNS: u16 = 400;
+/// What a terminal is asked where its cursor is, and its answer: Windows'
+/// own pseudo console asks once as it starts and draws nothing until
+/// answered.
+const WHERE: &[u8] = b"\x1b[6n";
+const HERE: &[u8] = b"\x1b[1;1R";
+/// How a setup token starts (`sk-ant-oat01-…`, ADR 0055).
+const TOKEN: &str = "sk-ant-";
+
+/// What a sign-in leaves behind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Makes {
+    /// The CLI's own sign-in, on the machine.
+    SignIn,
+    /// A long-lived token, handed back: `claude setup-token`.
+    Token,
+}
 
 /// Where a started sign-in goes on, as its CLI said it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,7 +76,10 @@ pub struct Page {
     pub paste: bool,
 }
 
-fn login_args(provider: Provider) -> &'static [&'static str] {
+fn login_args(provider: Provider, makes: Makes) -> &'static [&'static str] {
+    if makes == Makes::Token {
+        return &["setup-token"];
+    }
     match provider {
         Provider::Claude => &["auth", "login"],
         // Plain `codex login` waits on a callback to localhost, which only
@@ -187,11 +213,24 @@ fn whole_last_line(said: &[u8]) -> Option<String> {
     last_line(plain.rsplit_once('\n')?.0)
 }
 
+/// The token `claude setup-token` showed once it made it, read from whole
+/// lines: `sk-ant-` and the rest of its word.
+fn token(said: &[u8]) -> Option<Withheld> {
+    let plain = plain(&String::from_utf8_lossy(said));
+    let (whole, _) = plain.rsplit_once('\n')?;
+    whole
+        .split(|char: char| !(char.is_ascii_alphanumeric() || char == '-' || char == '_'))
+        .find(|word| word.starts_with(TOKEN) && word.len() > TOKEN.len() + 16)
+        .map(Withheld::new)
+}
+
 /// How a `finish` ended, short of failing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Finished {
     /// The CLI ended, and says it is signed in.
     SignedIn,
+    /// `claude setup-token` made this token, and was stopped.
+    Token(Withheld),
     /// The CLI refused the code on sight, as it said, and waits for another.
     Refused(String),
 }
@@ -211,10 +250,26 @@ impl SignIn {
         clis: Arc<dyn Clis>,
         started: impl FnOnce(Result<Page, String>) + Send + 'static,
     ) -> Self {
+        Self::begin(provider, Makes::SignIn, clis, started)
+    }
+
+    /// Start `claude setup-token`, on a terminal, as `start` does: its
+    /// finish answers the token it made (`Finished::Token`).
+    pub fn token(clis: Arc<dyn Clis>, started: impl FnOnce(Result<Page, String>) + Send + 'static) -> Self {
+        Self::begin(Provider::Claude, Makes::Token, clis, started)
+    }
+
+    fn begin(
+        provider: Provider,
+        makes: Makes,
+        clis: Arc<dyn Clis>,
+        started: impl FnOnce(Result<Page, String>) + Send + 'static,
+    ) -> Self {
         let (steps, heard) = mpsc::channel();
         let tree = Arc::new(Mutex::new(Slot::Unstarted));
         let run = Run {
             provider,
+            makes,
             tree: Arc::clone(&tree),
             heard,
             said: Vec::new(),
@@ -245,7 +300,12 @@ impl Drop for SignIn {
 enum Slot {
     /// The thread is still finding the CLI.
     Unstarted,
-    Running(Process),
+    /// The CLI, and the terminal it runs on when it runs on one: the
+    /// tree ends before the terminal closes.
+    Running {
+        tree: Process,
+        _terminal: Option<Box<dyn portable_pty::MasterPty + Send>>,
+    },
     /// The handle went: nothing may run.
     Stopped,
 }
@@ -296,14 +356,16 @@ enum Now {
 /// One sign-in, as its thread runs it.
 struct Run {
     provider: Provider,
+    makes: Makes,
     tree: Arc<Mutex<Slot>>,
     heard: Receiver<Heard>,
     /// All the CLI wrote, both streams as they came.
     said: Vec<u8>,
     /// Its streams not yet ended.
     open: usize,
-    /// Kept open to the end: the CLI may read its code at any time.
-    stdin: Option<ChildStdin>,
+    /// Kept open to the end: the CLI may read its code at any time. Its
+    /// terminal's keyboard, when it runs on one.
+    stdin: Option<Box<dyn Write + Send>>,
 }
 
 impl Run {
@@ -338,17 +400,29 @@ impl Run {
     /// Start the CLI's sign-in, its streams read into the thread's channel,
     /// unless the handle went while the CLI was being found.
     fn spawn(&mut self, program: &Path, tell: Sender<Heard>) -> Result<(), String> {
-        let mut command = cli(program, login_args(self.provider));
-        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let (tree, (stdin, stdout, stderr)) = Process::tree(command).map_err(|error| match error.kind() {
+        let mut command = cli(program, login_args(self.provider, self.makes));
+        let not_started = |error: io::Error| match error.kind() {
             io::ErrorKind::NotFound => self.missing(),
             _ => format!("{} could not start: {error}", self.provider.cli_name()),
-        })?;
-        self.stdin = stdin;
-        let pipes: [Option<Box<dyn Read + Send>>; 2] = [
-            stdout.map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
-            stderr.map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
-        ];
+        };
+        let (tree, terminal, pipes): (_, _, [Option<Box<dyn Read + Send>>; 2]) = match self.makes {
+            Makes::SignIn => {
+                command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+                let (tree, (stdin, stdout, stderr)) = Process::tree(command).map_err(not_started)?;
+                self.stdin = stdin.map(|pipe| Box::new(pipe) as Box<dyn Write + Send>);
+                let pipes = [
+                    stdout.map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
+                    stderr.map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
+                ];
+                (tree, None, pipes)
+            }
+            Makes::Token => {
+                let (tree, Terminal { master, reader, writer }) =
+                    Process::on_terminal(&command, COLUMNS).map_err(not_started)?;
+                self.stdin = Some(writer);
+                (tree, Some(master), [Some(reader), None])
+            }
+        };
         for pipe in pipes.into_iter().flatten() {
             self.open += 1;
             read(pipe, tell.clone());
@@ -357,7 +431,7 @@ impl Run {
         if matches!(*slot, Slot::Stopped) {
             return Err(STOPPED.into());
         }
-        *slot = Slot::Running(tree);
+        *slot = Slot::Running { tree, _terminal: terminal };
         Ok(())
     }
 
@@ -407,11 +481,20 @@ impl Run {
         let name = self.provider.cli_name();
         let since = self.said.len();
         let pasted = code.is_some();
+        // A terminal's Enter is a carriage return.
+        let enter = if self.makes == Makes::Token { "\r" } else { "\n" };
         if let (Some(stdin), Some(code)) = (self.stdin.as_mut(), code) {
-            let _ = writeln!(stdin, "{}", code.reveal()).and_then(|()| stdin.flush());
+            let _ = write!(stdin, "{}{enter}", code.reveal()).and_then(|()| stdin.flush());
         }
         let mut heard_at = Instant::now();
         let status = loop {
+            if self.makes == Makes::Token {
+                if let Some(token) = token(&self.said[since..]) {
+                    // It has shown all it will: it would only wait on a key.
+                    self.stop();
+                    return Ok(Finished::Token(token));
+                }
+            }
             match self.now() {
                 Now::Ended(status) => break status,
                 Now::Stopped => return Err(STOPPED.into()),
@@ -420,7 +503,8 @@ impl Run {
                     return Err(format!("{name} did not finish signing in in time, so it was stopped"));
                 }
                 Now::Running if pasted && heard_at.elapsed() >= ASKING => {
-                    if let Some(said) = whole_last_line(&self.said[since..]) {
+                    let said = whole_last_line(&self.said[since..]).filter(|said| !said.contains(TOKEN));
+                    if let Some(said) = said {
                         return Ok(Finished::Refused(said));
                     }
                 }
@@ -435,6 +519,13 @@ impl Run {
             }
         };
         self.drain();
+        if self.makes == Makes::Token {
+            return match token(&self.said[since..]) {
+                Some(token) => Ok(Finished::Token(token)),
+                None if status.success() => Err(format!("{name} ended without making a token")),
+                None => Err(self.why(since)),
+            };
+        }
         if !status.success() {
             return Err(self.why(since));
         }
@@ -448,7 +539,14 @@ impl Run {
     /// kept, and a finish is handed back.
     fn hear(&mut self, wait: Duration) -> Option<(Option<Withheld>, Answer<Finished>)> {
         match self.heard.recv_timeout(wait) {
-            Ok(Heard::Said(bytes)) => self.said.extend_from_slice(&bytes),
+            Ok(Heard::Said(bytes)) => {
+                if self.makes == Makes::Token && bytes.windows(WHERE.len()).any(|asked| asked == WHERE) {
+                    if let Some(stdin) = self.stdin.as_mut() {
+                        let _ = stdin.write_all(HERE).and_then(|()| stdin.flush());
+                    }
+                }
+                self.said.extend_from_slice(&bytes);
+            }
             Ok(Heard::Shut) => self.open = self.open.saturating_sub(1),
             Ok(Heard::Finish(code, answer)) => return Some((code, answer)),
             Err(RecvTimeoutError::Timeout) => {}
@@ -468,7 +566,9 @@ impl Run {
     /// Why the CLI ended, as the last line it wrote since `since` says,
     /// else the last it wrote at all.
     fn why(&self, since: usize) -> String {
-        let said = |bytes: &[u8]| last_line(&plain(&String::from_utf8_lossy(bytes)));
+        let said = |bytes: &[u8]| {
+            last_line(&plain(&String::from_utf8_lossy(bytes))).filter(|line| !line.contains(TOKEN))
+        };
         said(&self.said[since..])
             .or_else(|| said(&self.said))
             .unwrap_or_else(|| format!("{} could not sign in", self.provider.cli_name()))
@@ -476,7 +576,7 @@ impl Run {
 
     fn now(&self) -> Now {
         match &mut *lock(&self.tree) {
-            Slot::Running(tree) => match tree.try_wait() {
+            Slot::Running { tree, .. } => match tree.try_wait() {
                 Ok(Some(status)) => Now::Ended(status),
                 Ok(None) | Err(_) => Now::Running,
             },
@@ -486,7 +586,7 @@ impl Run {
     }
 
     fn stop(&self) {
-        if let Slot::Running(tree) = &mut *lock(&self.tree) {
+        if let Slot::Running { tree, .. } = &mut *lock(&self.tree) {
             tree.end();
         }
     }
@@ -550,7 +650,7 @@ mod tests {
                 paste: false,
             })
         );
-        assert_eq!(login_args(Provider::Grok), ["login", "--device-code"]);
+        assert_eq!(login_args(Provider::Grok, Makes::SignIn), ["login", "--device-code"]);
     }
 
     /// `agy acp --login` on 1.5.23, its query cut short.
@@ -566,7 +666,23 @@ mod tests {
                 paste: true,
             })
         );
-        assert_eq!(login_args(Provider::Gemini), ["acp", "--login"]);
+        assert_eq!(login_args(Provider::Gemini, Makes::SignIn), ["acp", "--login"]);
+    }
+
+    /// The end of `claude setup-token`'s screen on 2.1.341, as a terminal
+    /// draws it: each space a cursor move. The token is made up.
+    const MADE: &str = "\x1b[2GYour\x1b[7GOAuth\x1b[13Gtoken\x1b[19G(valid\x1b[26Gfor\x1b[30G1\x1b[32Gyear):\r\r\n\r\r\n\x1b[2G\x1b[38;2;153;153;153msk-ant-oat01-made-up-for-a-test-0123456789\x1b[39m\r\r\n\r\r\n\x1b[2GUse\x1b[6Gthis\x1b[11Gtoken\x1b[17Gby\x1b[20Gsetting:\x1b[29Gexport\x1b[36GCLAUDE_CODE_OAUTH_TOKEN=<token>\r\r\n";
+
+    #[test]
+    fn a_setup_tokens_token_is_read_once_its_line_is_whole() {
+        assert_eq!(
+            token(MADE.as_bytes()),
+            Some(Withheld::new("sk-ant-oat01-made-up-for-a-test-0123456789"))
+        );
+        let cut = MADE.find("0123").unwrap();
+        assert_eq!(token(&MADE.as_bytes()[..cut]), None, "a token cut short");
+        assert_eq!(token(b"export CLAUDE_CODE_OAUTH_TOKEN=<token>\n"), None);
+        assert_eq!(login_args(Provider::Claude, Makes::Token), ["setup-token"]);
     }
 
     #[test]

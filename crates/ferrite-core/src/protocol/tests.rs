@@ -298,6 +298,20 @@ fn state() -> ThreadState {
     }
 }
 
+fn held_wire_account() -> WireHeldAccount {
+    WireHeldAccount {
+        id: crate::account::AccountId::new("work"),
+        provider: Provider::Claude,
+        label: crate::account::AccountLabel {
+            name: Some("work@example.com".into()),
+            plan: None,
+        },
+        made_ms: 1_796_000_000_000,
+        expires_ms: 1_827_536_000_000,
+        status: WireHeldStatus::Active,
+    }
+}
+
 fn held_account() -> WireAccount {
     WireAccount::Held {
         id: crate::account::AccountId::new("work"),
@@ -1635,6 +1649,107 @@ fn samples() -> Vec<(&'static str, Sample)> {
                     said: "That doesn't look like the full code.".into(),
                 }),
                 error: None,
+            }),
+        ),
+        ("command_accounts_list", command(250, Op::Accounts { step: AccountsStep::List })),
+        ("command_accounts_start", command(251, Op::Accounts { step: AccountsStep::Start })),
+        (
+            "command_accounts_finish",
+            command(
+                252,
+                Op::Accounts {
+                    step: AccountsStep::Finish {
+                        code: Withheld::new("pasted-code#state"),
+                    },
+                },
+            ),
+        ),
+        ("command_accounts_cancel", command(253, Op::Accounts { step: AccountsStep::Cancel })),
+        (
+            "command_accounts_take",
+            command(
+                254,
+                Op::Accounts {
+                    step: AccountsStep::Take {
+                        id: crate::account::AccountId::new("work"),
+                    },
+                },
+            ),
+        ),
+        (
+            "command_accounts_put",
+            command(
+                255,
+                Op::Accounts {
+                    step: AccountsStep::Put {
+                        id: crate::account::AccountId::new("work"),
+                        provider: Provider::Claude,
+                        label: crate::account::AccountLabel {
+                            name: Some("work@example.com".into()),
+                            plan: Some("Max".into()),
+                        },
+                        made_ms: 1_796_000_000_000,
+                        token: Withheld::new("not-a-real-token"),
+                    },
+                },
+            ),
+        ),
+        (
+            "command_accounts_remove",
+            command(
+                256,
+                Op::Accounts {
+                    step: AccountsStep::Remove {
+                        id: crate::account::AccountId::new("work"),
+                    },
+                },
+            ),
+        ),
+        (
+            "reply_held_accounts",
+            Sample::Server(ServerMessage::Reply {
+                id: 250,
+                ok: Some(Done::HeldAccounts {
+                    accounts: vec![held_wire_account()],
+                }),
+                error: None,
+            }),
+        ),
+        (
+            "reply_account_added",
+            Sample::Server(ServerMessage::Reply {
+                id: 252,
+                ok: Some(Done::AccountAdded {
+                    account: held_wire_account(),
+                }),
+                error: None,
+            }),
+        ),
+        (
+            "reply_account_token",
+            Sample::Server(ServerMessage::Reply {
+                id: 254,
+                ok: Some(Done::AccountToken {
+                    id: crate::account::AccountId::new("work"),
+                    token: Withheld::new("not-a-real-token"),
+                }),
+                error: None,
+            }),
+        ),
+        (
+            "held_accounts",
+            Sample::Server(ServerMessage::HeldAccounts {
+                accounts: vec![held_wire_account()],
+            }),
+        ),
+        (
+            "account_expiring",
+            Sample::Server(ServerMessage::AccountExpiring {
+                id: crate::account::AccountId::new("work"),
+                provider: Provider::Claude,
+                name: Some("work@example.com".into()),
+                expires_ms: 1_827_536_000_000,
+                days: 14,
             }),
         ),
         (
@@ -3562,6 +3677,49 @@ fn a_sign_in_step_from_a_newer_window_decodes_to_unknown_and_keeps_its_command()
             },
         })
     );
+}
+
+/// A Server from before accounts reads the op as one it does not know,
+/// and answers it `unsupported` (`Op::Unknown`).
+#[test]
+fn an_accounts_op_reads_as_unknown_to_a_server_before_it() {
+    #[derive(Deserialize)]
+    #[serde(tag = "op", rename_all = "snake_case")]
+    enum Older {
+        SignIn {},
+        #[serde(other)]
+        Unknown,
+    }
+    let line = serde_json::to_string(&Op::Accounts { step: AccountsStep::List }).unwrap();
+    assert!(matches!(serde_json::from_str::<Older>(&line).unwrap(), Older::Unknown));
+    let newer = br#"{"type":"command","id":9,"op":"accounts","step":{"kind":"rename","id":"work"}}"#;
+    assert_eq!(
+        decode::<ClientMessage>(newer).unwrap(),
+        ClientMessage::Command(Command {
+            id: 9,
+            op: Op::Accounts {
+                step: AccountsStep::Unknown
+            },
+        })
+    );
+}
+
+#[test]
+fn a_held_accounts_token_never_reaches_a_log() {
+    let token = "sk-ant-oat01-not-a-real-token";
+    let put = AccountsStep::Put {
+        id: crate::account::AccountId::new("work"),
+        provider: Provider::Claude,
+        label: Default::default(),
+        made_ms: 0,
+        token: Withheld::new(token),
+    };
+    let taken = Done::AccountToken {
+        id: crate::account::AccountId::new("work"),
+        token: Withheld::new(token),
+    };
+    assert!(!format!("{put:?}").contains("not-a-real"));
+    assert!(!format!("{taken:?}").contains("not-a-real"));
 }
 
 #[test]

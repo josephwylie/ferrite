@@ -1858,6 +1858,12 @@ impl Link for Remote {
         self.ask(Op::SignIn { provider, step }, Some)
     }
 
+    /// A step of the accounts the Server's machine holds: an older Server
+    /// answers `unsupported`.
+    fn accounts(&mut self, step: ferrite_core::protocol::AccountsStep) -> io::Result<Receiver<io::Result<Done>>> {
+        self.ask(Op::Accounts { step }, Some)
+    }
+
     fn remote(&mut self) -> Option<&mut Remote> {
         Some(self)
     }
