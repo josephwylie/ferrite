@@ -284,6 +284,10 @@ impl CockpitView {
                     _ => {}
                 }
             }
+            PaneAsk::UsageCard => {
+                self.focus_pane(index, cx);
+                self.toggle_usage_card(identity, cx);
+            }
             ask => {
                 if let Some(thread) = identity.thread() {
                     self.on_thread_pane_ask(index, thread, ask, window, cx);
@@ -361,7 +365,8 @@ impl CockpitView {
             | PaneAsk::AttachPick(_)
             | PaneAsk::PluginCommand(_)
             | PaneAsk::ModeMenu { .. }
-            | PaneAsk::ModelPicker => {}
+            | PaneAsk::ModelPicker
+            | PaneAsk::UsageCard => {}
         }
     }
 
@@ -406,7 +411,7 @@ impl CockpitView {
                     },
                     None => self.bar_place(cx),
                 },
-                usage_popover_held: self.usage_popover_held,
+                usage: self.plan_usage(identity, cx).unwrap_or_default(),
                 effort_default: provider
                     .and_then(|provider| self.prefs.settings.effort_for(provider))
                     .map(|effort| effort.to_string()),
@@ -458,6 +463,12 @@ impl CockpitView {
                 door(
                     self.mode_menu().is_some_and(|menu| menu.pane() == identity),
                     ferrite_pane::cell::mode_chip_trigger(identity),
+                )
+            }),
+            usage: controls.then(|| {
+                door(
+                    self.usage_card().is_some_and(|card| card.pane == identity),
+                    ferrite_pane::cell::usage_ring_trigger(identity),
                 )
             }),
         }

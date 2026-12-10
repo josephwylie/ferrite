@@ -2,57 +2,117 @@
 //! Composer footer's plan-usage ring with its popover.
 
 use super::*;
+use ferrite_core::account::Account;
 use ferrite_core::transcript::RateLimits;
+use ferrite_ui::components::MenuItem;
 use ferrite_core::{ContextDetails, RateLimitWindow};
 
-/// The footer's plan-usage ring (Claude's): the fullest account window the
-/// provider reported, drawn round a `CONTEXT_RING` circle in an icon
-/// button's square (`components::icon_frame`, the prototype's `.ib`). Under the pointer its tooltip reads that window in one line
-/// (`Weekly · all models: 17% · Resets Tue 3:30 pm`); a click opens the
-/// popover above it (`plan_usage_card`, headed with the account's `plan`
-/// where the provider named it), which the box wears as selected while it
-/// is open. None while the provider reports no window: no reading is
-/// invented. Context fill is the side panel's. `held` keeps the
-/// popover open whatever is clicked (a visual-reference scene's).
+/// What a Composer's usage ring and its card read: the windows of the
+/// account shown, its plan where it was named, and the accounts its Thread
+/// could run on while it has a choice.
+#[derive(Clone, Default)]
+pub struct PlanUsage {
+    pub limits: RateLimits,
+    pub plan: Option<SharedString>,
+    pub accounts: Option<AccountChoices>,
+}
+
+/// A Thread's choice of account (ADR 0055): `Follow active`, then each
+/// account it could run on. Only where there is a choice: one account to
+/// run on is none.
+#[derive(Clone)]
+pub struct AccountChoices {
+    /// The active account's name, after `Follow active`.
+    active: SharedString,
+    accounts: Vec<AccountChoice>,
+    /// The account it is pinned to; `None` follows the active account.
+    pin: Option<Account>,
+}
+
+/// One account a Thread could run on, named as Settings › Accounts names it.
+#[derive(Clone)]
+pub struct AccountChoice {
+    pub account: Account,
+    pub name: SharedString,
+    /// Its weekly use, where it reported one.
+    pub weekly: Option<f32>,
+}
+
+impl AccountChoices {
+    /// The choice among `accounts`, none with fewer than two.
+    pub fn offered(active: SharedString, accounts: Vec<AccountChoice>, pin: Option<Account>) -> Option<Self> {
+        (accounts.len() > 1).then_some(Self { active, accounts, pin })
+    }
+
+    /// How many rows: `Follow active` and each account.
+    pub fn rows(&self) -> usize {
+        self.accounts.len() + 1
+    }
+
+    /// What pressing row `at` pins: `Some(None)` follows.
+    pub fn pick(&self, at: usize) -> Option<Option<Account>> {
+        match at {
+            0 => Some(None),
+            at => Some(Some(self.accounts.get(at - 1)?.account.clone())),
+        }
+    }
+
+    /// The row ticked: the pinned account's, else `Follow active`.
+    pub fn ticked(&self) -> usize {
+        self.pin
+            .as_ref()
+            .and_then(|pin| self.accounts.iter().position(|choice| &choice.account == pin))
+            .map_or(0, |at| at + 1)
+    }
+}
+
+/// The footer's plan-usage ring (Claude's): the fullest window of the
+/// account shown, drawn round a `CONTEXT_RING` circle in an icon button's
+/// square (`components::icon_frame`, the prototype's `.ib`). Under the
+/// pointer its tooltip reads that window in one line (`Weekly · all
+/// models: 17% · Resets Tue 3:30 pm`); `press` opens its card
+/// (`plan_usage_card`) through `door`, which the box wears while it is up.
+/// None while no window is reported and there is no account to choose: no
+/// reading is invented. Context fill is the side panel's.
 pub fn plan_usage_ring(
     id: impl Into<gpui::ElementId>,
-    limits: RateLimits,
-    plan: Option<SharedString>,
-    held: bool,
+    usage: &PlanUsage,
+    door: components::MenuDoor,
+    press: impl Fn(&gpui::MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static,
     cx: &gpui::App,
 ) -> Option<impl IntoElement> {
     let now = ferrite_core::clock::system_time();
-    let (name, fullest, span) =
-        plan_windows(limits).max_by(|a, b| a.1.used_fraction.total_cmp(&b.1.used_fraction))?;
-    let used = fullest.used_fraction.clamp(0., 1.);
-    let tip = std::iter::once(format!("{name}: {}", percent(used)))
-        .chain(reset_label(fullest.resets_at, span, now).map(|reset| reset.to_string()))
-        .collect::<Vec<_>>()
-        .join(" \u{b7} ");
+    let fullest =
+        plan_windows(usage.limits).max_by(|a, b| a.1.used_fraction.total_cmp(&b.1.used_fraction));
+    if fullest.is_none() && usage.accounts.is_none() {
+        return None;
+    }
+    let used = fullest.map_or(0., |(_, limit, _)| limit.used_fraction.clamp(0., 1.));
+    let tip = match fullest {
+        Some((name, limit, span)) => std::iter::once(format!("{name}: {}", percent(used)))
+            .chain(reset_label(limit.resets_at, span, now).map(|reset| reset.to_string()))
+            .collect::<Vec<_>>()
+            .join(" \u{b7} "),
+        None => "Plan usage".into(),
+    };
     let id = id.into();
     let ring = gpui::ElementId::NamedChild(std::sync::Arc::new(id.clone()), "ring".into());
+    let state = match door.up() {
+        true => components::IconState::Open,
+        false => components::IconState::Plain,
+    };
     let trigger = components::icon_frame(
         SharedString::from(id.to_string()),
         components::IconSize::Standard,
         "Plan usage",
-        components::IconState::Plain,
+        state,
         cx,
         |_| UsageRing { id: ring, fraction: used }.into_any_element(),
     )
     .debug_selector(|| "plan-usage-ring".into())
-    .tip(tip);
-    let popover = gpui::component::popover::Popover::new(gpui::ElementId::NamedChild(
-        std::sync::Arc::new(id),
-        "popover".into(),
-    ))
-    // The card is its own surface; the kit's would frame it again.
-    .appearance(false)
-    // Up from the box's left edge, its foot `S3` over the box's top.
-    .anchor(gpui::Anchor::BottomLeft)
-    .bottom(px(theme::S3))
-    .trigger(trigger)
-    .content(move |_, _, _| plan_usage_card(limits, plan.clone(), now));
-    Some(if held { popover.open(true) } else { popover })
+    .tip_unless_open(door.up(), tip)
+    .on_mouse_down(gpui::MouseButton::Left, press);
+    Some(door.hung(div().flex().child(trigger)))
 }
 
 /// A plan-usage card opened from `trigger` (the nav foot's Usage button):
@@ -68,7 +128,7 @@ pub fn plan_usage_popover(
         .anchor(gpui::Anchor::BottomLeft)
         .bottom(px(theme::S4))
         .trigger(PlainTrigger(trigger.into_any_element()))
-        .content(move |_, _, _| plan_usage_card(limits, None, now))
+        .content(move |_, _, _| plan_usage_card(limits, None, now, None))
 }
 
 /// A popover's trigger drawn as it is, never in the kit's selected face.
@@ -122,8 +182,16 @@ fn percent(fraction: f32) -> String {
 /// reported window (`.urow`) — its name and the share used in `TEXT_3`,
 /// its meter (`components::meter`) in `usage_bar_ink`, and when it resets
 /// (`Resets Tue 3:30 pm`) in 11px `TEXT_3`, all inside the float's
-/// `USAGE_POP_W` column. No `See all`: nothing in Ferrite stands behind it.
-fn plan_usage_card(limits: RateLimits, plan: Option<SharedString>, now: SystemTime) -> Div {
+/// `USAGE_POP_W` column, wider where an account's name needs it, then
+/// `accounts`, a Thread's Account section
+/// (`account_section`), where it has one. No `See all`: nothing in Ferrite
+/// stands behind it.
+pub fn plan_usage_card(
+    limits: RateLimits,
+    plan: Option<SharedString>,
+    now: SystemTime,
+    accounts: Option<Div>,
+) -> Div {
     let window = |(name, limit, span): (&'static str, RateLimitWindow, Duration)| {
         let used = limit.used_fraction.clamp(0., 1.);
         let reading = percent(used);
@@ -166,7 +234,7 @@ fn plan_usage_card(limits: RateLimits, plan: Option<SharedString>, now: SystemTi
             div()
                 .flex()
                 .flex_col()
-                .w(px(theme::USAGE_POP_W))
+                .min_w(px(theme::USAGE_POP_W))
                 .pt(px(theme::S2))
                 .px(px(theme::S2))
                 .pb(px(theme::S3))
@@ -178,8 +246,55 @@ fn plan_usage_card(limits: RateLimits, plan: Option<SharedString>, now: SystemTi
                     None,
                     None,
                 ))
-                .children(plan_windows(limits).map(window)),
+                .children(plan_windows(limits).map(window))
+                .children(accounts),
         )
+}
+
+/// A Thread's Account section in its usage card, the menus' grammar
+/// (`menu::item_row`): a rule, the `Account` heading, `Follow active` with
+/// the active account's name quiet after it, a rule, then a row per
+/// account, its weekly use at the right (`WARN` from `USAGE_TIGHT`). The
+/// row the Thread runs by is ticked; `cursor` is the keyboard's row, lit.
+/// `press(at)` is what a press on row `at` does (`AccountChoices::pick`).
+pub fn account_section(
+    choices: &AccountChoices,
+    cursor: usize,
+    press: impl Fn(usize) -> Box<dyn Fn(&gpui::MouseDownEvent, &mut gpui::Window, &mut gpui::App)>,
+) -> Div {
+    use ferrite_ui::menu;
+    let ticked = choices.ticked();
+    let follow = MenuItem::new("Follow active");
+    let follow = match choices.active.is_empty() {
+        true => follow,
+        false => follow.aside(choices.active.clone()),
+    };
+    let accounts = choices.accounts.iter().map(|choice| {
+        let item = MenuItem::new(choice.name.clone());
+        match choice.weekly {
+            Some(used) => {
+                let ink = if used >= theme::USAGE_TIGHT { WARN } else { theme::TEXT_3 };
+                item.reading(percent(used), ink)
+            }
+            None => item,
+        }
+    });
+    let row = |at: usize, item: MenuItem| {
+        let selector = format!("account-row-{at}");
+        let item = item.checked(at == ticked);
+        menu::item_row(SharedString::from(selector.clone()), &item, at == cursor, false)
+            .debug_selector(move || selector.clone())
+            .on_mouse_down(gpui::MouseButton::Left, press(at))
+    };
+    div()
+        .debug_selector(|| "plan-usage-accounts".into())
+        .flex()
+        .flex_col()
+        .child(menu::rule())
+        .child(menu::section("Account", None, None))
+        .child(row(0, follow))
+        .child(menu::rule())
+        .children(accounts.enumerate().map(|(at, item)| row(at + 1, item)))
 }
 
 /// A usage ring, the prototype's `ring` icon in a `CONTEXT_RING` box

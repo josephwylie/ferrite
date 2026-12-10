@@ -365,9 +365,9 @@ pub struct CockpitView {
     panel: panel::Panel,
     /// Back and forward through where the operator has been (`history`).
     history: history::History,
-    /// Holds every footer's plan-usage popover open, its ring's own clicks
-    /// aside: a visual-reference scene's (`usagepopover`), never the app's.
-    usage_popover_held: bool,
+    /// The accounts a visual-reference scene or a test shows in place of
+    /// what the machines say (`accounts_inputs`), never the app's.
+    accounts_shown: Option<ferrite_settings::accounts::AccountsInputs>,
     /// Why the last Session control was refused (`session_control`).
     session_control_error: session_control::SessionControlError,
     /// The board's bounds as the last frame laid it out: what an act
@@ -789,7 +789,7 @@ impl CockpitView {
             popups,
             panel,
             history: Default::default(),
-            usage_popover_held: false,
+            accounts_shown: None,
             session_control_error: Default::default(),
             facts: Facts::with_auto_title(prefs.settings.auto_title),
             board: std::cell::Cell::new(layout::Rect::default()),
@@ -2101,7 +2101,7 @@ impl CockpitView {
                 } else if let Some(index) = view.menu_mnemonic(key) {
                     cx.stop_propagation();
                     view.press_menu_row(index, window, cx);
-                } else if view.menu_navigate(key, window, cx) {
+                } else if view.menu_navigate(key, window, cx) || view.usage_card_navigate(key, cx) {
                     cx.stop_propagation();
                 }
             }))

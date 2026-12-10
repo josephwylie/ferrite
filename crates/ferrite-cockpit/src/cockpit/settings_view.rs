@@ -67,6 +67,9 @@ impl CockpitView {
     /// says of it: this computer first, then in the order Settings lists
     /// them.
     pub(super) fn accounts_inputs(&self, cx: &App) -> AccountsInputs {
+        if let Some(shown) = &self.accounts_shown {
+            return shown.clone();
+        }
         let cockpit = self.cockpit.read(cx);
         let here = cockpit.this_computer();
         let listed = |machine| self.machines.as_ref().and_then(|machines| machines.listed_as(machine));

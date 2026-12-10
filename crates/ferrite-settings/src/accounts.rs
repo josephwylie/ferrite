@@ -415,6 +415,46 @@ fn listed(inputs: &AccountsInputs, now: SystemTime) -> Vec<Listed> {
     rows
 }
 
+/// An account a Thread could run on, named and read as the page lists it.
+pub struct Runnable {
+    pub account: Account,
+    pub name: SharedString,
+    pub plan: Option<SharedString>,
+    /// Its provider's active account.
+    pub active: bool,
+    pub limits: WireRateLimits,
+}
+
+/// The accounts a Thread of `provider` on `machine` could run on, as the
+/// page lists them: the provider's held accounts, then `machine`'s own CLI
+/// sign-in, unless it is signed out there.
+pub fn runnable(inputs: &AccountsInputs, provider: Provider, machine: MachineId, now: SystemTime) -> Vec<Runnable> {
+    let there = inputs.machines.iter().find(|each| each.key == machine);
+    let signed_out = there.is_some_and(|there| there.sign_ins.contains(&(provider, SignIn::SignedOut)));
+    let signed_in_as = there.and_then(|there| cli_label(there, provider)?.name);
+    listed(inputs, now)
+        .into_iter()
+        .filter(|row| row.provider == provider)
+        .filter_map(|row| {
+            let account = match row.key {
+                Key::Held(id) => Account::Held(id),
+                Key::Cli(_, name) if name == signed_in_as && !signed_out => Account::Cli,
+                Key::Cli(..) => return None,
+            };
+            Some(Runnable {
+                account,
+                name: row.name,
+                plan: row.plan,
+                active: row.active,
+                limits: WireRateLimits {
+                    five_hour: row.five_hour,
+                    weekly: row.weekly,
+                },
+            })
+        })
+        .collect()
+}
+
 /// A held account with no name yet: `Account 3f9a`, from its id.
 fn stand_in(id: &AccountId) -> SharedString {
     let short: String = id.as_str().chars().filter(char::is_ascii_alphanumeric).take(4).collect();

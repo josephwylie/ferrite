@@ -1209,7 +1209,10 @@ fn build(state: &str, label: &str) -> (Scene, Setup) {
         // The account's plan and window are every booted Session's (`boot`).
         "usagepopover" => {
             let scene = conversation(label);
-            let setup: Setup = Box::new(|view, _, _| view.usage_popover_held = true);
+            let setup: Setup = Box::new(|view, _, cx| {
+                let pane = view.panes[0].identity;
+                view.toggle_usage_card(pane, cx);
+            });
             (scene, setup)
         }
         // (end WP-D)
