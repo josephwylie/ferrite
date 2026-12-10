@@ -317,6 +317,20 @@ pub fn item_row(id: impl Into<ElementId>, item: &Item, cursor: bool, armed: bool
         .when_some(item.why.clone(), |row, why| row.tooltip(tooltip(why)))
 }
 
+/// [`item_row`] that runs `press` on a left press while it is live: the
+/// row feature code presses through (ADR 0044).
+pub fn pressed_row(
+    id: impl Into<ElementId>,
+    item: &Item,
+    cursor: bool,
+    armed: bool,
+    press: impl Fn(&gpui::MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> Stateful<Div> {
+    let live = !(item.disabled || armed);
+    item_row(id, item, cursor, armed)
+        .when(live, |row| row.on_mouse_down(gpui::MouseButton::Left, press))
+}
+
 /// An inert line in a float (loading, empty, a refusal): one row in
 /// `TEXT_2` on the rows' text edge.
 pub fn note(text: impl Into<SharedString>) -> Div {

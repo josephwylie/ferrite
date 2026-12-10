@@ -1526,6 +1526,21 @@ pub fn icon_button_as(
     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
+/// [`icon_frame`] that runs `press` on a left press: a Popup's trigger
+/// (the Composer's plan-usage ring), which opens on the press down as the
+/// menus do (ADR 0044).
+pub fn icon_trigger(
+    id: impl Into<SharedString>,
+    size: IconSize,
+    label: impl Into<SharedString>,
+    state: IconState,
+    cx: &App,
+    mark: impl FnOnce(Hsla) -> AnyElement,
+    press: impl Fn(&gpui::MouseDownEvent, &mut gpui::Window, &mut App) + 'static,
+) -> Button {
+    icon_frame(id, size, label, state, cx, mark).on_mouse_down(gpui::MouseButton::Left, press)
+}
+
 /// [`icon_button_as`] around a mark the caller draws (`mark`, handed the
 /// glyph's ink of the moment): a live reading in the `.ib` square, as the
 /// Composer's plan-usage ring is. Its press goes on to what holds it, so it

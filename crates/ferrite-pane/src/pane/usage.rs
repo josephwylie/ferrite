@@ -101,17 +101,17 @@ pub fn plan_usage_ring(
         true => components::IconState::Open,
         false => components::IconState::Plain,
     };
-    let trigger = components::icon_frame(
+    let trigger = components::icon_trigger(
         SharedString::from(id.to_string()),
         components::IconSize::Standard,
         "Plan usage",
         state,
         cx,
         |_| UsageRing { id: ring, fraction: used }.into_any_element(),
+        press,
     )
     .debug_selector(|| "plan-usage-ring".into())
-    .tip_unless_open(door.up(), tip)
-    .on_mouse_down(gpui::MouseButton::Left, press);
+    .tip_unless_open(door.up(), tip);
     Some(door.hung(div().flex().child(trigger)))
 }
 
@@ -282,9 +282,8 @@ pub fn account_section(
     let row = |at: usize, item: MenuItem| {
         let selector = format!("account-row-{at}");
         let item = item.checked(at == ticked);
-        menu::item_row(SharedString::from(selector.clone()), &item, at == cursor, false)
+        menu::pressed_row(SharedString::from(selector.clone()), &item, at == cursor, false, press(at))
             .debug_selector(move || selector.clone())
-            .on_mouse_down(gpui::MouseButton::Left, press(at))
     };
     div()
         .debug_selector(|| "plan-usage-accounts".into())
