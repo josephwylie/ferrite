@@ -22,7 +22,7 @@ Seeding, with no model and no network:
   prompt from fixtures/turns.json: streamed text, thinking, tool steps with
   diffs, subagents, permission and question Decisions, elicitations,
   Ferrite's own next_steps tool, a TodoWrite plan, rate limits. A Thread started
-  with LOOK_SCENE=<name> in its env gets that scene's version of a prompt.
+  with `--look-scene <name>` in its CLI args gets that scene's version of a prompt.
   A turn can hold mid-step until scenes.py touches a signal file. A stand-in
   `codex` (fixtures/bin/codex) only answers --version: it outranks the
   installed Codex, so the model picker shows Ferrite's own Codex list. Both
@@ -299,7 +299,7 @@ class Look:
         if focus:
             args.append("--focus")
         if scene:
-            args += ["--env", json.dumps({"LOOK_SCENE": scene})]
+            args += ["--args=--look-scene", f"--args={scene}"]
         tid = self.run.cli(*args)["thread"]["thread"]
         self.threads[title] = tid
         if prompt:
