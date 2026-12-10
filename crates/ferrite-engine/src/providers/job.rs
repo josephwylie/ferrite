@@ -55,9 +55,9 @@ impl SessionJob {
     /// Called with the handle fresh from spawn: CreateProcess returns before
     /// the child has run, so membership lands before a `.cmd` shim can start
     /// the real CLI, and every process the tree ever forks inherits it.
-    pub(crate) fn assign(child: &Child) -> io::Result<Self> {
-        // SAFETY: the raw process handle stays valid for the `&Child`
-        // borrow; the job handle is null-checked before use.
+    /// Put `process`, and all it starts from here on, in a job of its own.
+    pub(crate) fn assign(process: &impl AsRawHandle) -> io::Result<Self> {
+        // SAFETY: the raw process handle stays valid for the borrow; the job handle is null-checked before use.
         unsafe {
             let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
             if handle.is_null() {
@@ -78,7 +78,7 @@ impl SessionJob {
             {
                 return Err(io::Error::last_os_error());
             }
-            if AssignProcessToJobObject(job.raw(), child.as_raw_handle()) == 0 {
+            if AssignProcessToJobObject(job.raw(), process.as_raw_handle()) == 0 {
                 return Err(io::Error::last_os_error());
             }
             Ok(job)
@@ -113,7 +113,7 @@ impl SessionJob {
     /// cannot be jailed is reaped on the spot. Killing it here reaches only
     /// the wrapper — which is exactly why such a Session is refused.
     pub(crate) fn assign_or_reap(child: &mut Child) -> io::Result<Self> {
-        let assigned = Self::assign(child);
+        let assigned = Self::assign(&*child);
         if assigned.is_err() {
             let _ = child.kill();
             let _ = child.wait();

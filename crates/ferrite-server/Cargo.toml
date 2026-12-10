@@ -26,6 +26,9 @@ axum-server = { version = "0.7", features = ["tls-rustls"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "io-util", "macros"] }
 futures-util = { version = "0.3", features = ["sink"] }
 portable-pty = "0.9"
+# The tokens of the accounts this machine holds (`accounts`, ADR 0055), in
+# its credential store as a remote link's secret is (ferrite-core).
+keyring = { version = "3.6", features = ["apple-native", "windows-native", "linux-native-sync-persistent", "crypto-rust"] }
 sha2 = "0.10"
 subtle = "2"
 

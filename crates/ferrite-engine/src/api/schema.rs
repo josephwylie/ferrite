@@ -1150,6 +1150,11 @@ pub struct SubagentHostStartParams {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<RuntimeMode>,
+    /// The held account its parent runs on, on its provider (ADR 0055):
+    /// it runs on it, and does not start where it is not held. Absent: the
+    /// provider's active account here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<ferrite_core::account::AccountId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

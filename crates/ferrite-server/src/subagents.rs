@@ -83,6 +83,10 @@ struct HostedSubagent {
 #[derive(Serialize, Deserialize)]
 struct HostedLaunch {
     provider: Provider,
+    /// The account its Session runs on (ADR 0055). Absent from a Server
+    /// before accounts: the CLI's own sign-in.
+    #[serde(default)]
+    account: ferrite_core::account::Account,
     model: Option<String>,
     effort: Option<String>,
     title: Option<String>,
@@ -95,7 +99,7 @@ impl HostedLaunch {
         SpawnRequest {
             thread: None,
             provider: self.provider,
-            account: ferrite_core::account::Account::Cli,
+            account: self.account.clone(),
             model: self.model.as_deref(),
             effort: self.effort.as_deref(),
             resume: None,
@@ -402,6 +406,8 @@ struct RemoteLaunchSpec {
     provider: Provider,
     model: Option<String>,
     effort: Option<String>,
+    /// The held account it runs on there: its parent's, on its provider.
+    account: Option<ferrite_core::account::AccountId>,
     title: Option<String>,
     mode: Option<RuntimeMode>,
 }
@@ -694,6 +700,7 @@ impl Follower {
             effort: spec.effort,
             title: spec.title,
             mode: spec.mode,
+            account: spec.account,
         });
         let started = match self.peers.call(&peer.server, start).map_err(PeerFailure::from) {
             Ok(val) => val,
@@ -945,16 +952,8 @@ impl Server {
         }
         let (inherited, reach) = self.inheritance(parent);
         let cap = delegates::check_mode(params.mode, reach)?;
-        let provider = params.provider.unwrap_or(inherited.provider);
-        let same_provider = provider == inherited.provider;
-        let model = params
-            .model
-            .or_else(|| same_provider.then(|| inherited.model.clone()).flatten());
-        let effort = params.effort.or_else(|| {
-            (same_provider && model == inherited.model)
-                .then(|| inherited.effort.clone())
-                .flatten()
-        });
+        let runs = inherited.child(params.provider, params.model, params.effort.map(Some));
+        let (provider, model, effort) = (runs.provider, runs.model.clone(), runs.effort.clone());
 
         let machine = params
             .machine
@@ -982,6 +981,7 @@ impl Server {
                         provider,
                         model: model.clone(),
                         effort: effort.clone(),
+                        account: runs.held(),
                         title: params.title.clone(),
                         mode: Some(cap),
                     },
@@ -1120,8 +1120,17 @@ impl Server {
         }
         let provider = params.provider.unwrap_or(self.default_provider);
         let model = params.model.clone();
+        // Its parent's held account, which it never runs without; else
+        // the provider's active account here.
+        if let Some(refusal) = params.account.as_ref().and_then(|id| self.held.lacks(id)) {
+            return Err(ApiError::new(Code::Failed, refusal));
+        }
+        let account = params
+            .account
+            .map_or_else(|| self.held.active().of(provider), ferrite_core::account::Account::Held);
         let launch = HostedLaunch {
             provider,
+            account,
             model: params.model,
             effort: params.effort,
             title: params.title,

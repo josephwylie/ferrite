@@ -804,3 +804,81 @@ fn the_agents_own_tools_delegate_to_a_linked_machine() {
         (&"result_available".into(), &"All green.".into())
     );
 }
+
+/// Ask `harness` the accounts step `step` as a window does, and check it
+/// was done.
+fn accounts(harness: &Harness, step: ferrite_core::protocol::AccountsStep) {
+    let reply = attach(&harness.address).command(1, Op::Accounts { step });
+    assert!(matches!(reply, ServerMessage::Reply { error: None, .. }), "{reply:?}");
+}
+
+/// AC (ADR 0055): a Delegate on its parent's provider runs on the held
+/// account its parent runs on, carried there by its id; one on another
+/// provider follows its own provider's active account there; and a
+/// machine that does not hold the account refuses the start, naming it,
+/// rather than run it on its own sign-in.
+#[test]
+fn a_delegate_on_its_parents_provider_runs_on_its_parents_account() {
+    use ferrite_core::account::{Account, AccountId};
+    use ferrite_core::protocol::{AccountsStep, Withheld};
+    let peer = peer("delegates-account-peer");
+    let link = Link::to(&peer);
+    let parent = parent_in(scratch("delegates-account"), &link);
+    let work = AccountId::new("work");
+    let put = || AccountsStep::Put {
+        id: work.clone(),
+        provider: Provider::Claude,
+        label: Default::default(),
+        made_ms: ferrite_core::clock::now().timestamp_millis(),
+        token: Withheld::new("not-a-real-token"),
+        changed_ms: None,
+    };
+    accounts(&parent, put());
+    accounts(&peer, put());
+    accounts(
+        &parent,
+        AccountsStep::Activate {
+            provider: Provider::Claude,
+            account: (&Account::Held(work.clone())).into(),
+            set_ms: None,
+        },
+    );
+    let mut window = attach(&parent.address);
+    let (thread, agent) = open(&mut window, &parent);
+    let world = World {
+        peer,
+        link,
+        parent,
+        window,
+        thread,
+        agent,
+    };
+    assert_eq!(world.parent.told.lock().unwrap().accounts, vec![Account::Held(work.clone())]);
+
+    world.delegate();
+    let codex = world.as_agent(
+        "delegate.start",
+        serde_json::json!({
+            "machine": "pc", "task": "x", "checkout": world.peer.dir,
+            "provider": "codex", "model": "gpt-test", "request": "k-2",
+        }),
+    );
+    assert!(codex["error"].is_null(), "{codex}");
+    assert_eq!(
+        world.peer.told.lock().unwrap().accounts,
+        vec![Account::Held(work.clone()), Account::Cli],
+        "the Claude Delegate on its parent's account; the Codex one on Codex's active one there"
+    );
+
+    accounts(&world.peer, AccountsStep::Remove { id: work, changed_ms: None });
+    let refused = world.as_agent(
+        "delegate.start",
+        serde_json::json!({ "machine": "pc", "task": "x", "checkout": world.peer.dir, "request": "k-3" }),
+    );
+    let message = refused["error"]["message"].as_str().unwrap_or_else(|| panic!("{refused}"));
+    assert!(
+        message.contains("work") && message.contains("does not hold") && message.contains(&crate::delegates::this_computer()),
+        "{message}"
+    );
+    assert_eq!(world.peer.told.lock().unwrap().accounts.len(), 2, "nothing started there");
+}

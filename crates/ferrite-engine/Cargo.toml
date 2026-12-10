@@ -26,6 +26,9 @@ schemars = "1"
 # Canonical paths without Windows' `\\?\` verbatim prefix, which git
 # rejects: project roots, worktree placement and cwd identity.
 dunce = "1"
+# `claude setup-token` draws its page only on a terminal (ADR 0055):
+# the sign-in runs it on one (`providers::sign_in`).
+portable-pty = "0.9"
 
 # A plugin installer setup sync stops is stopped with its process group
 # (`providers::plugins`); a provider's process and pipes, reaped and

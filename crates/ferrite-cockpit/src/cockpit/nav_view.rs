@@ -283,17 +283,15 @@ fn nav_inputs(
         .map(|open| open.provider())
         .unwrap_or(view.launch.provider());
     // The foot's limits are the shown Thread's account's on its machine,
-    // else this computer's CLI sign-in's.
-    let cli = ferrite_core::account::Account::Cli;
+    // else this computer's active account's.
+    let machine = shown.map(|key| key.machine()).or(model.this_computer());
     let account = match &shown_thread {
-        Some(thread) => thread.account(),
-        None => Some(&cli),
+        Some(thread) => thread.account().cloned(),
+        None => machine.map(|machine| model.active_account(machine, provider)),
     };
-    let limits = shown
-        .map(|key| key.machine())
-        .or(model.this_computer())
+    let limits = machine
         .zip(account)
-        .map(|(machine, account)| model.account_limits(machine, provider, account))
+        .map(|(machine, account)| model.account_limits(machine, provider, &account))
         .unwrap_or_default();
     let update = match view.ferrite_update.state() {
         State::Ready { version, .. } => Some(format!("Restart to update to {version}").into()),

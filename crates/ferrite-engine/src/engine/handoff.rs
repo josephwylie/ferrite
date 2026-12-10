@@ -170,6 +170,10 @@ struct ThreadLive {
     visible_subject: Option<Subject>,
     /// Its CLI was replaced on disk: its Session ends once at rest.
     stale: bool,
+    /// The account its Session runs on (ADR 0055). Absent from a Server
+    /// before accounts: the CLI's own sign-in.
+    #[serde(default)]
+    account: ferrite_core::account::Account,
 }
 
 /// Why an open Thread cannot be frozen now. Each passes (`passes`) but a
@@ -673,6 +677,7 @@ impl Engine {
             next_subagent: thread.next_subagent,
             visible_subject: self.visible_subjects.get(&id).cloned(),
             stale: self.stale_sessions.contains(&id),
+            account: thread.account.clone(),
         }
     }
 
@@ -836,6 +841,7 @@ impl Engine {
         state.owner = snapshot.owner().cloned();
         state.delegated_from = snapshot.delegated_from().cloned();
         state.cap = snapshot.cap();
+        state.pin = snapshot.pin().cloned();
         state.pr_watch = snapshot.pr_watch().clone();
         state.delegates = snapshot.delegates().clone();
         state.project = snapshot.project_id();
@@ -866,6 +872,7 @@ impl Engine {
         state.suggestion = live.suggestion;
         state.suggestion_revision = live.suggestion_revision;
         state.agent_args = live.agent_args;
+        state.account = live.account;
         state.managed_subagents = managed_subagents;
         state.next_subagent = live.next_subagent;
         // What the Server holds of it, as its Activity told it there.
@@ -928,7 +935,7 @@ impl Engine {
             let account = thread
                 .managed_subagents
                 .get(&sub_id)
-                .map(|managed| thread.account_for(managed.provider));
+                .map(|managed| thread.account_for(managed.provider, &self.active_accounts));
             let (Some(account), Some(managed)) =
                 (account, thread.managed_subagents.get_mut(&sub_id))
             else {

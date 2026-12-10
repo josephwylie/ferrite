@@ -43,6 +43,7 @@ use ferrite_engine::spawner::{ProcessRss, Spawn, RSS_LIMIT};
 use ferrite_engine::store::Store;
 use ferrite_core::ThreadId;
 
+mod accounts;
 mod bridge;
 mod browser;
 mod calls;
@@ -228,10 +229,12 @@ pub fn run(options: Options) -> i32 {
     let (heard, hear) = mpsc::channel();
     let tools = Tools::new(heard.clone());
     let peers = Arc::new(peers::Peers::new(options.settings_dir.clone()));
+    let held = Arc::new(accounts::Accounts::open(&options.settings_dir, accounts::Vault::System));
     let spawner = Spawn {
         browser: Some(browser_client),
         api: api.is_some().then(|| api_address.clone()),
         api_tools: Some(tools.clone()),
+        credentials: Some(held.clone()),
         ..Spawn::new(defaults.clone(), Some(Arc::new(renderer)))
     };
     let given = subagents::given(Arc::clone(&peers));
@@ -260,6 +263,7 @@ pub fn run(options: Options) -> i32 {
     };
     let mut server = Server::new(engine, info, id, renders, defaults, options.settings_dir, heard);
     server.delegation = delegates::Delegation::new(peers);
+    server.held = held;
     server.browser_requests = browser_requests;
     server.tools = tools;
     server.accepting = accepting;
@@ -602,6 +606,11 @@ struct Server {
     clis: Arc<dyn Clis>,
     /// The sign-ins of this machine's CLIs running for a window (ADR 0051).
     sign_ins: Vec<sign_in::Running>,
+    /// The accounts this machine holds (ADR 0055), whose tokens its
+    /// Sessions' spawner reads.
+    held: Arc<accounts::Accounts>,
+    /// An account being added for a window: `claude setup-token` running.
+    adding: Option<accounts::Adding>,
     /// GitHub reads still out.
     github_reads: Vec<github::Reading>,
     /// Task PR head reads still out (#223).
@@ -697,6 +706,10 @@ impl Server {
             github: Arc::new(Gh),
             clis: Arc::new(Host),
             sign_ins: Vec::new(),
+            // A machine run for a test keeps no token in the operator's
+            // credential store: `run` gives the system's.
+            held: Arc::new(accounts::Accounts::open(&settings_dir, accounts::Vault::Files)),
+            adding: None,
             github_reads: Vec::new(),
             head_reads: Vec::new(),
             skills_seen: Vec::new(),
@@ -715,6 +728,7 @@ impl Server {
 
     fn serve(mut self, hear: Receiver<Heard>) -> i32 {
         ferrite_core::spawn::serve_the_operator();
+        self.engine.set_active_accounts(self.held.active());
         let mut bell = Bell::new(self.heard.clone());
         let mut wait = self.pace.busy;
         loop {
@@ -759,6 +773,7 @@ impl Server {
             self.serve_delegates();
             self.serve_subagents();
             self.serve_wakes();
+            self.warn_expiring();
             if self.swept.elapsed() >= SWEEP_INTERVAL {
                 self.swept = Instant::now();
                 self.engine.sweep();
@@ -867,6 +882,8 @@ impl Server {
                         .collect();
                     snapshot.factory = Some(self.factory.board());
                     self.send(id, ServerMessage::Snapshot(snapshot));
+                    let held = self.held_now();
+                    self.send(id, held);
                 }
             }
             return;
@@ -1087,6 +1104,10 @@ impl Server {
             }
             Op::SignIn { provider, step } => {
                 self.sign_in(id, request, *provider, step);
+                return;
+            }
+            Op::Accounts { step } => {
+                self.accounts(id, request, step);
                 return;
             }
             Op::SettingsChanged => match Settings::load(&self.settings_dir) {
@@ -1803,6 +1824,9 @@ impl Server {
         self.undriven(id);
         self.browser_owner_gone(id);
         self.sign_ins.retain(|running| running.client != id);
+        if self.adding.as_ref().is_some_and(|adding| adding.client == id) {
+            self.adding = None;
+        }
     }
 
     /// Flush every writer and end every Session without parking it: the
@@ -1831,6 +1855,7 @@ impl Server {
     fn halt(&mut self) {
         self.engine.halt_sessions();
         self.sign_ins.clear();
+        self.adding = None;
         self.let_clients_go();
     }
 

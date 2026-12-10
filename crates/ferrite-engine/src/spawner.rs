@@ -25,6 +25,14 @@ use ferrite_core::ThreadId;
 /// a busy agent legitimately grows, and a restart costs the operator context.
 pub const RSS_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
 
+/// The tokens of the accounts this machine holds (ADR 0055): the Server
+/// keeps them.
+pub trait Credentials: Send + Sync {
+    /// `id`'s token on this machine; or, when it has none, why, in words
+    /// that name the account and the machine.
+    fn token(&self, id: &ferrite_core::account::AccountId) -> Result<ferrite_core::protocol::Withheld, String>;
+}
+
 /// How the app starts Sessions: the Thread's stored choice becomes a
 /// provider CLI process working in its binding.
 pub struct Spawn {
@@ -41,6 +49,9 @@ pub struct Spawn {
     /// Thread's PR watch, and an owned one's Factory tools. `None`: they are
     /// not offered, and its agent uses the CLI.
     pub api_tools: Option<crate::api::tools::Tools>,
+    /// The tokens of the accounts this machine holds. `None`: it holds
+    /// none, and a Session on a held account does not start.
+    pub credentials: Option<Arc<dyn Credentials>>,
 }
 
 impl Spawn {
@@ -54,7 +65,28 @@ impl Spawn {
             browser: None,
             api: None,
             api_tools: None,
+            credentials: None,
         }
+    }
+
+    /// The token a Claude Session on `account` runs on: none for the CLI's
+    /// own sign-in. A held account this machine lacks fails the start, and
+    /// never falls back to the CLI's sign-in, which would draw on another
+    /// account's allowance unseen.
+    fn credential(
+        &self,
+        account: &ferrite_core::account::Account,
+    ) -> io::Result<Option<ferrite_core::protocol::Withheld>> {
+        let ferrite_core::account::Account::Held(id) = account else {
+            return Ok(None);
+        };
+        let credentials = self.credentials.as_ref().ok_or_else(|| {
+            io::Error::other(format!(
+                "This Thread runs on the Claude account {}, and this window holds no accounts.",
+                id.as_str()
+            ))
+        })?;
+        credentials.token(id).map(Some).map_err(io::Error::other)
     }
 
     /// The tool as this spawn offers it: the operator's level and the
@@ -197,7 +229,7 @@ impl Spawner for Spawn {
     }
 
     fn spawn(&mut self, request: SpawnRequest) -> io::Result<Box<dyn Session>> {
-        self.config(request)
+        self.config(request)?
             .spawn()
             .map(|session| session as Box<dyn Session>)
     }
@@ -207,7 +239,7 @@ impl Spawner for Spawn {
         request: SpawnRequest,
         handoff: crate::providers::handoff::SessionHandoff,
     ) -> io::Result<Box<dyn Session>> {
-        self.config(request).thaw(handoff)
+        self.config(request)?.thaw(handoff)
     }
 
     fn default_effort(&self, provider: Provider) -> Option<String> {
@@ -225,7 +257,7 @@ impl Spawner for Spawn {
         prepare: Preparation,
         request: SpawnRequest,
     ) -> io::Result<SessionLifecycle> {
-        let config = self.config(request);
+        let config = self.config(request)?;
         SessionLifecycle::background(move || {
             prepare()?;
             config.spawn()
@@ -285,7 +317,7 @@ impl SessionConfig {
 }
 
 impl Spawn {
-    fn config(&self, request: SpawnRequest) -> SessionConfig {
+    fn config(&self, request: SpawnRequest) -> io::Result<SessionConfig> {
         // The Thread's workspace binding decides where the Session works; a
         // Thread from before bindings falls back to where Ferrite started.
         let cwd = request
@@ -333,8 +365,9 @@ impl Spawn {
             .chain(api_tools.as_ref().map(crate::api::tools::ThreadTools::instructions))
             .collect();
         let instructions = (!told.is_empty()).then(|| told.join("\n\n"));
-        match request.provider {
+        Ok(match request.provider {
             Provider::Claude => SessionConfig::Claude(ClaudeConfig {
+                credential: self.credential(&request.account)?,
                 program: program.clone(),
                 cwd,
                 model,
@@ -456,7 +489,7 @@ impl Spawn {
                     ..AcpConfig::new(provider)
                 })
             }
-        }
+        })
     }
 }
 
@@ -546,19 +579,19 @@ mod tests {
             cap: None,
             delegated_from: None,
         };
-        let SessionConfig::Claude(claude) = served.config(request(Provider::Claude, Some(&worker)))
+        let SessionConfig::Claude(claude) = served.config(request(Provider::Claude, Some(&worker))).unwrap()
         else {
             panic!("a Claude config");
         };
         assert!(claude
             .api_tools
             .is_some_and(|tools| tools.offers("report_outcome")));
-        let SessionConfig::Codex(codex) = served.config(request(Provider::Codex, Some(&worker)))
+        let SessionConfig::Codex(codex) = served.config(request(Provider::Codex, Some(&worker))).unwrap()
         else {
             panic!("a Codex config");
         };
         assert!(codex.api_tools.is_some());
-        let SessionConfig::Claude(ordinary) = served.config(request(Provider::Claude, None)) else {
+        let SessionConfig::Claude(ordinary) = served.config(request(Provider::Claude, None)).unwrap() else {
             panic!("a Claude config");
         };
         let told = ordinary.instructions.expect("told of its PR tools");
@@ -578,7 +611,7 @@ mod tests {
             api_tools: Some(crate::api::tools::Tools::new(mpsc::channel().0)),
             ..Spawn::new(Arc::default(), None)
         };
-        let SessionConfig::Acp(acp) = served_with_api.config(request(Provider::Gemini, None)) else {
+        let SessionConfig::Acp(acp) = served_with_api.config(request(Provider::Gemini, None)).unwrap() else {
             panic!("an ACP config");
         };
         let mcp = acp.mcp_server.expect("ACP gets Ferrite MCP server");
@@ -592,7 +625,7 @@ mod tests {
 
         let mut ephemeral = request(Provider::Gemini, None);
         ephemeral.thread = None;
-        let SessionConfig::Acp(hosted) = served_with_api.config(ephemeral) else {
+        let SessionConfig::Acp(hosted) = served_with_api.config(ephemeral).unwrap() else {
             panic!("an ACP config");
         };
         assert!(hosted.mcp_server.is_none());
@@ -601,7 +634,7 @@ mod tests {
         // Turned on, a Session started after offers the Delegate tools,
         // and is told of them and of the linked machines.
         served.defaults.lock().unwrap().linked_machines = true;
-        let SessionConfig::Codex(linked) = served.config(request(Provider::Codex, None)) else {
+        let SessionConfig::Codex(linked) = served.config(request(Provider::Codex, None)).unwrap() else {
             panic!("a Codex config");
         };
         let told = linked.instructions.expect("told of its tools");
@@ -637,12 +670,12 @@ mod tests {
             delegated_from: None,
         };
         let SessionConfig::Claude(claude) =
-            served.config(request(Provider::Claude, Some(&coordinator)))
+            served.config(request(Provider::Claude, Some(&coordinator))).unwrap()
         else {
             panic!("a Claude config");
         };
         let SessionConfig::Codex(codex) =
-            served.config(request(Provider::Codex, Some(&coordinator)))
+            served.config(request(Provider::Codex, Some(&coordinator))).unwrap()
         else {
             panic!("a Codex config");
         };
@@ -652,7 +685,7 @@ mod tests {
             assert!(told.contains("`proposal_raise`"), "{told}");
         }
         for owner in [Some(&worker), None] {
-            let SessionConfig::Claude(claude) = served.config(request(Provider::Claude, owner))
+            let SessionConfig::Claude(claude) = served.config(request(Provider::Claude, owner)).unwrap()
             else {
                 panic!("a Claude config");
             };
@@ -672,6 +705,7 @@ mod tests {
             label: "mac".into(),
             thread: ThreadId::new(3),
             title: "Release checklist".into(),
+            account: None,
         };
         let reads = |thread, owner, delegated_from| {
             let request = SpawnRequest {
@@ -691,7 +725,7 @@ mod tests {
                 cap: None,
                 delegated_from,
             };
-            match served.config(request) {
+            match served.config(request).unwrap() {
                 SessionConfig::Claude(config) => config.operator_reads,
                 SessionConfig::Codex(_) | SessionConfig::Acp(_) => unreachable!(),
             }
@@ -728,7 +762,7 @@ mod tests {
             api: Some(PathBuf::from("/store/api.sock")),
             ..Spawn::new(Arc::default(), None)
         };
-        let SessionConfig::Codex(codex) = served.config(request(Provider::Codex)) else {
+        let SessionConfig::Codex(codex) = served.config(request(Provider::Codex)).unwrap() else {
             panic!("a Codex request makes a Codex config");
         };
         let names: Vec<&str> = codex.env.iter().map(|(name, _)| name.as_str()).collect();
@@ -740,7 +774,7 @@ mod tests {
         assert_eq!(codex.env[1].1, "/store/api.sock");
 
         let alone = Spawn::new(Arc::default(), None);
-        let SessionConfig::Claude(claude) = alone.config(request(Provider::Claude)) else {
+        let SessionConfig::Claude(claude) = alone.config(request(Provider::Claude)).unwrap() else {
             panic!("a Claude request makes a Claude config");
         };
         assert_eq!(claude.env, [("FERRITE_THREAD_ID".to_string(), "12".into())]);
@@ -780,11 +814,11 @@ mod tests {
             Provider::Claude,
             permission_mode,
             cap,
-        )) {
+        )).unwrap() {
             SessionConfig::Claude(config) => config.permission_mode,
             SessionConfig::Codex(_) | SessionConfig::Acp(_) => unreachable!(),
         };
-        let codex = |cap| match spawn.config(request(Provider::Codex, None, cap)) {
+        let codex = |cap| match spawn.config(request(Provider::Codex, None, cap)).unwrap() {
             SessionConfig::Codex(config) => (config.approval_policy, config.sandbox),
             SessionConfig::Claude(_) | SessionConfig::Acp(_) => unreachable!(),
         };
@@ -835,7 +869,7 @@ mod tests {
             cap,
             delegated_from: None,
         };
-        match spawn.config(request) {
+        match spawn.config(request).unwrap() {
             SessionConfig::Claude(config) => (config.permission_mode, None),
             SessionConfig::Codex(config) => (config.approval_policy, config.sandbox),
             SessionConfig::Acp(config) => (config.permission_mode, None),
@@ -981,5 +1015,70 @@ mod tests {
             std::thread::yield_now();
         }
         panic!("background sample was not adopted");
+    }
+
+    /// What a machine holds, standing in for its Server's keep: one
+    /// account, `work`.
+    struct Holds;
+
+    impl Credentials for Holds {
+        fn token(
+            &self,
+            id: &ferrite_core::account::AccountId,
+        ) -> Result<ferrite_core::protocol::Withheld, String> {
+            match id.as_str() {
+                "work" => Ok(ferrite_core::protocol::Withheld::new("not-a-real-token")),
+                other => Err(format!("The Claude account {other} is not on box.")),
+            }
+        }
+    }
+
+    /// A Claude Session runs on a held account's token, and on none for
+    /// the CLI's own sign-in; one this machine lacks does not start, and
+    /// says which account and where. A capped start is no different.
+    #[test]
+    fn a_claude_session_runs_on_its_held_accounts_token_only() {
+        use ferrite_core::account::{Account, AccountId};
+        let spawn = Spawn {
+            credentials: Some(Arc::new(Holds)),
+            ..Spawn::new(Arc::default(), None)
+        };
+        let request = |account, cap| SpawnRequest {
+            thread: Some(ThreadId::new(12)),
+            provider: Provider::Claude,
+            account,
+            model: None,
+            effort: None,
+            resume: None,
+            resume_at: None,
+            permission_mode: None,
+            name: None,
+            cwd: None,
+            additional_directories: Vec::new(),
+            launch: Default::default(),
+            owner: None,
+            cap,
+            delegated_from: None,
+        };
+        let credential = |account, cap| match spawn.config(request(account, cap)) {
+            Ok(SessionConfig::Claude(config)) => Ok(config.credential.map(|token| token.reveal().to_string())),
+            Ok(_) => unreachable!(),
+            Err(error) => Err(error.to_string()),
+        };
+        let work = Account::Held(AccountId::new("work"));
+        assert_eq!(credential(Account::Cli, None), Ok(None));
+        assert_eq!(credential(work.clone(), None), Ok(Some("not-a-real-token".into())));
+        assert_eq!(
+            credential(work, Some(RuntimeMode::ApprovalRequired)),
+            Ok(Some("not-a-real-token".into())),
+            "a capped start spawns on it too"
+        );
+        assert_eq!(
+            credential(Account::Held(AccountId::new("home")), None),
+            Err("The Claude account home is not on box.".into())
+        );
+        let alone = Spawn::new(Arc::default(), None);
+        let lacking = alone.config(request(Account::Held(AccountId::new("home")), None));
+        assert!(lacking.is_err_and(|error| error.to_string().contains("home")));
     }
 }

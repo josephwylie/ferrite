@@ -366,6 +366,13 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort: Option<String>,
     },
+    /// Pin a Thread to `account` from its next turn (ADR 0055); none
+    /// clears the pin, and it follows its provider's active account again.
+    PinAccount {
+        thread: ThreadId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<WireAccount>,
+    },
     SetProvider {
         thread: ThreadId,
         provider: Provider,
@@ -459,6 +466,12 @@ pub enum Op {
     SignIn {
         provider: Provider,
         step: SignInStep,
+    },
+    /// The accounts the Server's machine holds a credential for (ADR 0055),
+    /// a step at a time. Only a window asks it: no API method reaches it,
+    /// since `take` answers with a token.
+    Accounts {
+        step: AccountsStep,
     },
     /// Git's worktree list for a Thread's repo, read `age_ms` before it was
     /// sent: a binding follows its agent into a worktree it made.
@@ -681,6 +694,7 @@ impl Op {
             | Op::Control { thread, .. }
             | Op::SetModel { thread, .. }
             | Op::SetEffort { thread, .. }
+            | Op::PinAccount { thread, .. }
             | Op::SetProvider { thread, .. }
             | Op::StartFresh { thread, .. }
             | Op::Snooze { thread, .. }
@@ -715,6 +729,7 @@ impl Op {
             | Op::Cli { .. }
             | Op::CliReplaced { .. }
             | Op::SignIn { .. }
+            | Op::Accounts { .. }
             | Op::Focused { .. }
             | Op::ListDir { .. }
             | Op::FileOperation { .. }
@@ -1166,8 +1181,128 @@ pub enum SignInStep {
     Unknown,
 }
 
+/// One step of an `accounts` (ADR 0055), each answered by one reply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AccountsStep {
+    /// The accounts held there. Replied `held_accounts`.
+    List,
+    /// End any account being added there and start `claude setup-token`.
+    /// Replied `sign_in_page` once the CLI says where to sign in.
+    Start,
+    /// Hand the CLI the code its page showed and keep the token it makes,
+    /// under a new id. Replied `account_added`, or `code_refused`.
+    Finish {
+        code: Withheld,
+    },
+    /// Stop the CLI and all it started. Replied `changed`.
+    Cancel,
+    /// An account's token, for the window to put on another machine.
+    /// Replied `account_token`.
+    Take {
+        id: crate::account::AccountId,
+    },
+    /// Keep `token` as the account `id`, unless its record there changed
+    /// later. Replied `changed`: whether it was kept.
+    Put {
+        id: crate::account::AccountId,
+        provider: Provider,
+        #[serde(default)]
+        label: crate::account::AccountLabel,
+        /// When the token was made, in milliseconds since the epoch.
+        made_ms: i64,
+        token: Withheld,
+        /// When its record last changed, as the window carries it from
+        /// another machine. Absent: now, a change made there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        changed_ms: Option<i64>,
+    },
+    /// Remove the account there: its token is deleted, its Sessions there
+    /// end, and a marker of the removal stays so it reaches every machine.
+    /// Replied `changed`: whether it was taken.
+    Remove {
+        id: crate::account::AccountId,
+        /// When it was removed, as the window carries it from another
+        /// machine, which marks it removed there even if never held.
+        /// Absent: now, and only an account held there is removed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        changed_ms: Option<i64>,
+    },
+    /// Make `account` `provider`'s active one there, unless a later
+    /// setting stands: what each Thread that pins none runs on from its
+    /// next turn. `cli` is each machine's own sign-in. Replied `changed`.
+    Activate {
+        provider: Provider,
+        account: WireAccount,
+        /// When it was set, as the window carries it from another machine.
+        /// Absent: now, a change made there, and a held account it does
+        /// not hold is refused by name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        set_ms: Option<i64>,
+    },
+    /// End any account being added there and start `claude setup-token`
+    /// for a new token of the account `id`, which `finish` keeps in its
+    /// place. Replied `sign_in_page`. A Server before it answers
+    /// `unsupported`.
+    Renew {
+        id: crate::account::AccountId,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+/// A provider's active account on a machine, as it was set.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireActiveAccount {
+    pub provider: Provider,
+    pub account: WireAccount,
+    /// When it was set, in milliseconds since the epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set_ms: Option<i64>,
+}
+
+/// An account a machine holds, as a window shows it: never its token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireHeldAccount {
+    pub id: crate::account::AccountId,
+    pub provider: Provider,
+    #[serde(default)]
+    pub label: crate::account::AccountLabel,
+    /// When its token was made, in milliseconds since the epoch.
+    pub made_ms: i64,
+    /// When its token stops working, likewise.
+    pub expires_ms: i64,
+    /// How its token stands there: this machine's own.
+    pub status: WireHeldStatus,
+    /// When its record last changed. Absent: when its token was made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_ms: Option<i64>,
+}
+
+/// An account removed from the set every machine holds, kept as a marker
+/// so the removal reaches each one: never with a token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireRemovedAccount {
+    pub id: crate::account::AccountId,
+    /// When it was removed, in milliseconds since the epoch.
+    pub changed_ms: i64,
+}
+
+/// How a held account's token stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireHeldStatus {
+    Active,
+    /// It expires within the first warning's days.
+    Expiring,
+    Expired,
+    #[serde(other)]
+    Unknown,
+}
+
 /// A code a sign-in passes on: what the operator pasted, or what the page
-/// asks for. Its `Debug` withholds it, so no log shows one.
+/// asks for; or a held account's token. Its `Debug` withholds it, so no
+/// log shows one.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Withheld(String);
@@ -1473,6 +1608,32 @@ pub enum ServerMessage {
         /// The highest threshold crossed, in percent.
         threshold: u8,
         used_fraction: f32,
+    },
+    /// The accounts this machine holds (ADR 0055), and each provider's
+    /// active account there: its copy of the set every machine holds,
+    /// sent as a window connects and whenever it changes.
+    HeldAccounts {
+        accounts: Vec<WireHeldAccount>,
+        /// Each provider that was set. A Server before it sends none:
+        /// every provider is on `cli` there.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        active: Vec<WireActiveAccount>,
+        /// The accounts removed, kept as markers. A Server that sends it,
+        /// empty or not, shares its set; one before it sends none and is
+        /// left to its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        removed: Option<Vec<WireRemovedAccount>>,
+    },
+    /// A held account's token expires within `days`: said once per
+    /// threshold, the Server remembering it across restarts.
+    AccountExpiring {
+        id: crate::account::AccountId,
+        provider: Provider,
+        /// The account's name, when its CLI reported one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        expires_ms: i64,
+        days: u16,
     },
     /// A Visual to draw, for the one `render_visual` client chosen.
     Render {
@@ -1918,6 +2079,22 @@ pub enum Done {
         provider: Provider,
         said: String,
     },
+    /// An `accounts` list: the accounts the machine holds, and each
+    /// provider's active account there that was set.
+    HeldAccounts {
+        accounts: Vec<WireHeldAccount>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        active: Vec<WireActiveAccount>,
+    },
+    /// An `accounts` finish: the account it made and now holds.
+    AccountAdded {
+        account: WireHeldAccount,
+    },
+    /// An `accounts` take: the account's token, withheld from any log.
+    AccountToken {
+        id: crate::account::AccountId,
+        token: Withheld,
+    },
     /// A `pull_request`'s reading: `gh pr view`'s JSON as `gh` printed it
     /// (`workspace::pr_view`), or none when `gh` had nothing to say — no
     /// `gh`, not logged in, no PR for the branch.
@@ -2156,10 +2333,15 @@ pub struct ThreadState {
     /// The Server's titler is writing its title from its first prompt.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub titling: bool,
-    /// The account its Session runs on. Absent from a Server before
-    /// accounts, whose Sessions all ran on the CLI's own sign-in.
+    /// The account its Session runs on, or with none, the one its next
+    /// turn runs on. Absent from a Server before accounts, whose Sessions
+    /// all ran on the CLI's own sign-in.
     #[serde(default, skip_serializing_if = "WireAccount::is_cli")]
     pub account: WireAccount,
+    /// The account it is pinned to (`pin_account`). Absent: it follows its
+    /// provider's active account on its machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<WireAccount>,
 }
 
 impl ThreadState {
@@ -3861,6 +4043,68 @@ impl From<&crate::account::Account> for WireAccount {
             crate::account::Account::Cli => Self::Cli,
             crate::account::Account::Held(id) => Self::Held { id: id.clone() },
         }
+    }
+}
+
+impl From<&crate::account::ActiveAccounts> for Vec<WireActiveAccount> {
+    fn from(active: &crate::account::ActiveAccounts) -> Self {
+        active
+            .iter()
+            .map(|(provider, account, set_ms)| WireActiveAccount {
+                provider,
+                account: account.into(),
+                set_ms: Some(set_ms),
+            })
+            .collect()
+    }
+}
+
+impl crate::account::AccountSet {
+    /// The set a machine sent in `held_accounts`: `None` from a Server that
+    /// does not share its set (one that sends no `removed`). An account or
+    /// active setting of a kind this build does not know is left out.
+    pub fn from_wire(
+        accounts: &[WireHeldAccount],
+        removed: Option<&[WireRemovedAccount]>,
+        active: &[WireActiveAccount],
+    ) -> Option<Self> {
+        use crate::account::{Held, Record};
+        let mut set = Self::default();
+        for account in accounts {
+            set.apply(Record {
+                id: account.id.clone(),
+                changed_ms: account.changed_ms.unwrap_or(account.made_ms),
+                held: Some(Held {
+                    provider: account.provider,
+                    label: account.label.clone(),
+                    made_ms: account.made_ms,
+                }),
+            });
+        }
+        for marker in removed? {
+            set.apply(Record {
+                id: marker.id.clone(),
+                changed_ms: marker.changed_ms,
+                held: None,
+            });
+        }
+        for each in active {
+            if let Ok(account) = (&each.account).try_into() {
+                set.activate(each.provider, account, each.set_ms.unwrap_or_default());
+            }
+        }
+        Some(set)
+    }
+
+    /// Its removals, as `held_accounts` sends them.
+    pub fn removed_wire(&self) -> Vec<WireRemovedAccount> {
+        self.records()
+            .filter(|record| record.held.is_none())
+            .map(|record| WireRemovedAccount {
+                id: record.id.clone(),
+                changed_ms: record.changed_ms,
+            })
+            .collect()
     }
 }
 

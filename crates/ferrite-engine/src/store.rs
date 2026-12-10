@@ -1124,6 +1124,7 @@ impl Store {
             cap: origin.cap,
             pr_watch: Default::default(),
             delegates: Default::default(),
+            pin: origin.pin,
         };
         let written = line(&header)?;
         file.write_all(written.as_bytes())?;
@@ -1685,6 +1686,10 @@ impl Store {
         writer: Option<&mut ThreadWriter>,
     ) -> Result<(), LoadError> {
         self.amend(id, writer, |facts| {
+            // A pin is an account of the provider it was made on.
+            if facts.provider != provider {
+                facts.pin = None;
+            }
             facts.provider = provider;
             facts.model = model;
             facts.effort = effort;
@@ -1771,6 +1776,7 @@ impl Store {
         facts.provider = provider;
         facts.model = model.clone();
         facts.effort = None;
+        facts.pin = None;
         writer.commit(Record::Handover {
             from,
             to: provider,
@@ -1850,6 +1856,17 @@ impl Store {
         writer: Option<&mut ThreadWriter>,
     ) -> Result<(), LoadError> {
         self.amend(id, writer, |facts| facts.delegates = delegates)
+    }
+
+    /// Pin a Thread to an account, or with `None` let it follow its
+    /// provider's active account again (ADR 0055), open or parked.
+    pub fn set_pin(
+        &self,
+        id: ThreadId,
+        pin: Option<ferrite_core::account::Account>,
+        writer: Option<&mut ThreadWriter>,
+    ) -> Result<(), LoadError> {
+        self.amend(id, writer, |facts| facts.pin = pin)
     }
 
     pub fn set_title(
@@ -2341,6 +2358,9 @@ pub(crate) struct Origin {
     pub delegated_from: Option<ferrite_core::DelegatedFrom>,
     pub request: Option<String>,
     pub cap: Option<ferrite_core::runtime_mode::RuntimeMode>,
+    /// The account it is pinned to from its start: a Delegate's, its
+    /// parent's (ADR 0055).
+    pub pin: Option<ferrite_core::account::Account>,
 }
 
 /// What a revive replays and resumes from (`Store::revive`): the Thread's
@@ -2435,6 +2455,7 @@ pub struct ThreadSnapshot {
     cap: Option<ferrite_core::runtime_mode::RuntimeMode>,
     pr_watch: ferrite_core::pull_request::WatchFact,
     delegates: ferrite_core::delegate::Delegates,
+    pin: Option<ferrite_core::account::Account>,
     records: Vec<Record>,
 }
 
@@ -2565,6 +2586,7 @@ impl ThreadSnapshot {
             cap: facts.cap,
             pr_watch: facts.pr_watch,
             delegates: facts.delegates,
+            pin: facts.pin,
             records,
         }
     }
@@ -2585,6 +2607,7 @@ impl ThreadSnapshot {
             cap: self.cap,
             pr_watch: self.pr_watch.clone(),
             delegates: self.delegates.clone(),
+            pin: self.pin.clone(),
         }
     }
 
@@ -2630,6 +2653,12 @@ impl ThreadSnapshot {
     /// The Threads its agent started on other machines (ADR 0047).
     pub fn delegates(&self) -> &ferrite_core::delegate::Delegates {
         &self.delegates
+    }
+
+    /// The account it is pinned to (ADR 0055); `None` follows its
+    /// provider's active account.
+    pub fn pin(&self) -> Option<&ferrite_core::account::Account> {
+        self.pin.as_ref()
     }
 
     /// Whose the Thread is when not the operator's (ADR 0037).
@@ -3625,6 +3654,7 @@ fn parse(id: ThreadId, bytes: &[u8]) -> Result<Parsed, LoadError> {
             cap: facts.cap,
             pr_watch: facts.pr_watch,
             delegates: facts.delegates,
+            pin: facts.pin,
             records,
         },
         offsets,

@@ -214,7 +214,7 @@ impl RenderOnce for UsageRing {
 /// 3:30 pm` today, `Resets Tue 3:30 pm` later in the week. Providers
 /// disagree on the field's units, so only a future value inside the
 /// window's own span is read as a Unix instant: a guess is worse than none.
-pub(super) fn reset_label(
+pub fn reset_label(
     resets_at: Option<u64>,
     span: Duration,
     now: SystemTime,

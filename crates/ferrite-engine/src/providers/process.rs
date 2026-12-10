@@ -57,6 +57,14 @@ pub(crate) struct Process {
 /// A child's pipes, each one its command piped.
 pub(crate) type Pipes = (Option<ChildStdin>, Option<ChildStdout>, Option<ChildStderr>);
 
+/// The terminal a child runs on (`Process::on_terminal`): what it wrote,
+/// both streams in one, and its keyboard. Dropped, the terminal closes.
+pub(crate) struct Terminal {
+    pub(crate) master: Box<dyn portable_pty::MasterPty + Send>,
+    pub(crate) reader: Box<dyn Read + Send>,
+    pub(crate) writer: Box<dyn std::io::Write + Send>,
+}
+
 impl Process {
     /// A child this Server spawned into `job`, its pipes already taken.
     #[cfg(windows)]
@@ -104,6 +112,72 @@ impl Process {
             released: false,
         };
         Ok((process, pipes))
+    }
+
+    /// Spawn `command` on a terminal of its own, `columns` wide, with all
+    /// it will start, as `tree` does: on Unix the terminal makes it lead a
+    /// session, so its group is its own. Answers the terminal, which must
+    /// outlive it, what it writes, and its keyboard.
+    pub(crate) fn on_terminal(command: &Command, columns: u16) -> io::Result<(Self, Terminal)> {
+        let size = portable_pty::PtySize {
+            rows: 50,
+            cols: columns,
+            pixel_width: 0,
+            pixel_height: 0,
+        };
+        let pair = portable_pty::native_pty_system()
+            .openpty(size)
+            .map_err(io::Error::other)?;
+        let mut builder = portable_pty::CommandBuilder::new(command.get_program());
+        builder.args(command.get_args());
+        for (key, value) in command.get_envs() {
+            match value {
+                Some(value) => builder.env(key, value),
+                None => builder.env_remove(key),
+            }
+        }
+        match command.get_current_dir() {
+            Some(dir) => builder.cwd(dir),
+            None => builder.cwd(std::env::current_dir()?),
+        }
+        let child = pair.slave.spawn_command(builder).map_err(io::Error::other)?;
+        // The terminal ends once the child and all it started let go of it.
+        drop(pair.slave);
+        let pid = child.process_id().ok_or_else(|| io::Error::other("the terminal's child has no pid"))?;
+        #[cfg(windows)]
+        let handle = {
+            let raw = child
+                .as_raw_handle()
+                .ok_or_else(|| io::Error::other("the terminal's child has no handle"))?;
+            // SAFETY: `child` holds the handle open for this borrow.
+            unsafe { std::os::windows::io::BorrowedHandle::borrow_raw(raw) }.try_clone_to_owned()?
+        };
+        #[cfg(windows)]
+        let job = SessionJob::assign(&handle).ok();
+        // This process reaps it, by its pid: dropping the box neither
+        // waits nor kills.
+        drop(child);
+        let reader = pair.master.try_clone_reader().map_err(io::Error::other)?;
+        let writer = pair.master.take_writer().map_err(io::Error::other)?;
+        let process = Self {
+            pid,
+            #[cfg(windows)]
+            handle,
+            #[cfg(windows)]
+            job,
+            #[cfg(unix)]
+            group: true,
+            status: None,
+            released: false,
+        };
+        Ok((
+            process,
+            Terminal {
+                master: pair.master,
+                reader,
+                writer,
+            },
+        ))
     }
 
     /// The process a hand-off carried, and its stdin, stdout and stderr.

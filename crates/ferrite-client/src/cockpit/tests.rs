@@ -5412,6 +5412,7 @@ fn a_threads_delegates_reach_its_window_by_its_digest() {
         label: "mac".into(),
         thread: ThreadId::new(3),
         title: "Ship it".into(),
+        account: None,
     };
     cockpit.fixture_delegated_from(thread, from.clone());
     cockpit.pump();

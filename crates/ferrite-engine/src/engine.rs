@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use ferrite_core::account::Account;
+use ferrite_core::account::{Account, ActiveAccounts};
 use ferrite_core::doorbell::Sender;
 use ferrite_core::git_read;
 
@@ -45,6 +45,8 @@ use crate::workspace::follow::{Follow, Move};
 use crate::workspace::registry::{self, Registry};
 use ferrite_core::{Decision, DecisionAnswer, ModelInfo, SessionEvent, ThreadId};
 
+#[cfg(test)]
+mod account_tests;
 mod announced;
 mod commands;
 #[cfg(test)]
@@ -108,6 +110,10 @@ pub struct Launch {
     /// The permission mode the Session starts in (a draft's picker);
     /// `None` starts at the cap, else follows the machine's defaults.
     pub permission_mode: Option<String>,
+    /// The account it is pinned to from its start, as a Thread Ferrite
+    /// starts for a parent is (ADR 0055); `None` follows its provider's
+    /// active account.
+    pub pin: Option<Account>,
 }
 
 /// Everything one spawn needs, in one struct: every path that starts a
@@ -540,9 +546,15 @@ struct Thread {
     replacement: Option<Replacement>,
     writer: ThreadWriter,
     provider: Provider,
-    /// The account its Sessions run on (ADR 0055): its readings and label
-    /// are this account's, and so is each turn its log records.
+    /// The account its Session runs on (ADR 0055), or with none, the one
+    /// its next turn runs on: its readings and label are this account's,
+    /// and so is each turn its log records. Never chosen here: it is the
+    /// pin, else its provider's active account, read as a turn starts
+    /// (`Engine::follow_account`).
     account: Account,
+    /// The account it is pinned to, a fact of its log; `None` follows its
+    /// provider's active account on this machine.
+    pin: Option<Account>,
     /// The model this Thread chose before its first prompt (#25), verbatim
     /// as the provider announced it. `None` — most Threads — is the
     /// provider's default. Every respawn reads it, so the choice holds for
@@ -671,12 +683,28 @@ struct Thread {
 impl Thread {
     /// The account a Session of `provider` runs on for this Thread: its
     /// own, or for another Provider, whose accounts are its own, that
-    /// Provider's CLI sign-in. A Subagent runs on it too (ADR 0055).
-    fn account_for(&self, provider: Provider) -> Account {
+    /// Provider's active one. A Subagent runs on it too (ADR 0055).
+    fn account_for(&self, provider: Provider, active: &ActiveAccounts) -> Account {
         if provider == self.provider {
             self.account.clone()
         } else {
-            Account::Cli
+            active.of(provider)
+        }
+    }
+
+    /// The account its next turn runs on (ADR 0055): its pin, else its
+    /// provider's active account on this machine.
+    fn next_account(&self, active: &ActiveAccounts) -> Account {
+        self.pin.clone().unwrap_or_else(|| active.of(self.provider))
+    }
+
+    /// Run its next Session on the account its next turn runs on, when it
+    /// has no Session now: one running keeps its own.
+    fn follow(&mut self, active: &ActiveAccounts) {
+        let account = self.next_account(active);
+        if self.session.is_none() && self.replacement.is_none() && self.account != account {
+            self.account = account;
+            self.state_changed = true;
         }
     }
 
@@ -755,6 +783,7 @@ impl Thread {
             writer,
             provider,
             account: Account::Cli,
+            pin: None,
             model,
             effort,
             title: None,
@@ -923,6 +952,7 @@ impl Thread {
             workspace: self.workspace.as_ref().map(Into::into),
             session_project_root: self.session_project_root.clone(),
             account: (&self.account).into(),
+            pin: self.pin.as_ref().map(Into::into),
             first_prompt_sent: self.first_prompt_sent,
             has_prompt_history: self.prompt_history.has_entries(),
             starting: self.starting(),
@@ -1322,6 +1352,9 @@ pub struct Engine {
     /// The use, in percent, at which a window rising past it warns the
     /// operator (`Settings::allowance_warnings`); and the warnings due.
     allowance_thresholds: Vec<u8>,
+    /// Each provider's active account on this machine (ADR 0055), as its
+    /// Server keeps it: what a Thread that pins none runs on.
+    active_accounts: ActiveAccounts,
     allowance_warnings: Vec<ferrite_core::allowance::AllowanceWarning>,
     models_changed: bool,
     bootstraps: HashMap<ThreadId, PendingBootstrap>,
@@ -1411,6 +1444,7 @@ impl Engine {
             model_cache,
             limit_cache,
             allowance_thresholds: Vec::new(),
+            active_accounts: ActiveAccounts::default(),
             allowance_warnings: Vec::new(),
             models_changed: false,
             bootstraps: HashMap::new(),
@@ -1599,6 +1633,66 @@ impl Engine {
         self.stale_sessions.extend(live.map(|(id, _)| *id));
     }
 
+    /// `account` went from this machine: each Session on it ends once it
+    /// is settled, as a stale one does, and its Thread's next start fails
+    /// rather than run on another account.
+    pub fn end_account_sessions(&mut self, account: &Account) {
+        let live = self.threads.iter().filter(|(_, state)| {
+            state.account == *account && (state.session.is_some() || state.replacement.is_some())
+        });
+        self.stale_sessions.extend(live.map(|(id, _)| *id));
+    }
+
+    /// Each provider's active account on this machine, as its Server
+    /// keeps it (ADR 0055): every Thread that pins none runs on it from its
+    /// next turn, and a Session running keeps the one it has.
+    pub fn set_active_accounts(&mut self, active: ActiveAccounts) {
+        self.active_accounts = active;
+        for (_, state) in self.threads.walk_mut() {
+            state.follow(&self.active_accounts);
+        }
+    }
+
+    /// Pin `thread` to `pin` from its next turn, or with `None` let it
+    /// follow its provider's active account again (ADR 0055): a fact of
+    /// its log, as its model is. A turn running finishes on the account it
+    /// started on.
+    pub fn pin_account(&mut self, thread: ThreadId, pin: Option<Account>) -> Result<(), LoadError> {
+        let Some(state) = self.threads.get_mut(&thread) else {
+            return self.store.set_pin(thread, pin, None);
+        };
+        if state.pin == pin {
+            return Ok(());
+        }
+        self.store.set_pin(thread, pin.clone(), Some(&mut state.writer))?;
+        state.pin = pin;
+        state.state_changed = true;
+        state.follow(&self.active_accounts);
+        Ok(())
+    }
+
+    /// A turn of `thread` starts (ADR 0055): a Session at rest on another
+    /// account than the turn's ends, as an unused one does (ADR 0032), so
+    /// the start that follows resumes its conversation on the turn's
+    /// account. A Session at work keeps its own, and takes the turn.
+    fn follow_account(&mut self, thread: ThreadId) {
+        let Some(state) = self.threads.get_mut(&thread) else {
+            return;
+        };
+        if state.account == state.next_account(&self.active_accounts)
+            || state.replacement.is_some()
+            || state.session.as_ref().is_some_and(|_| state.at_work())
+        {
+            return;
+        }
+        if state.session.is_some() {
+            ferrite_core::log!("thread {thread}: session ended: its account changed");
+            state.end_session();
+            self.stale_sessions.remove(&thread);
+        }
+        state.follow(&self.active_accounts);
+    }
+
     /// End each Session its Thread has no use for (ADR 0032). Nothing
     /// shows it: the Thread keeps its transcript, status and generation,
     /// and its next use starts a Session on the same conversation.
@@ -1708,8 +1802,10 @@ impl Engine {
             request,
             cap,
             permission_mode,
+            pin,
             ..
         } = launch;
+        let account = pin.clone().unwrap_or_else(|| self.active_accounts.of(provider));
         let root =
             match &workspace {
                 WorkspaceChoice::Main { checkout } => checkout,
@@ -1795,6 +1891,7 @@ impl Engine {
                 delegated_from: delegated_from.clone(),
                 request,
                 cap,
+                pin: pin.clone(),
             },
         );
         let (id, mut writer) = match created {
@@ -1839,7 +1936,7 @@ impl Engine {
         let request = SpawnRequest {
             thread: Some(id),
             provider,
-            account: Account::Cli,
+            account: account.clone(),
             model: model.as_deref(),
             effort: effort.as_deref(),
             resume: resume.as_deref(),
@@ -1896,6 +1993,8 @@ impl Engine {
             state.owner = owner;
             state.delegated_from = delegated_from;
             state.cap = cap;
+            state.account = account;
+            state.pin = pin;
             state.reserved_worktree = reserved;
         }
         self.note_open(id);
@@ -2174,7 +2273,7 @@ impl Engine {
             state.session_project_root.as_deref(),
             state.workspace.as_ref(),
         );
-        let account = state.account_for(provider);
+        let account = state.account_for(provider, &self.active_accounts);
         let session = if state.session.is_none() {
             None
         } else {
@@ -2352,7 +2451,11 @@ impl Engine {
             Some(session) => state.begin_session(session),
             None => state.end_session(),
         }
-        state.account = state.account_for(provider);
+        if state.provider != provider {
+            // A pin is an account of the provider it was made on.
+            state.pin = None;
+        }
+        state.account = state.account_for(provider, &self.active_accounts);
         state.provider = provider;
         state.model = model;
         state.effort = effort;
@@ -2575,6 +2678,7 @@ impl Engine {
         {
             self.visible_subjects.remove(&thread);
         }
+        self.follow_account(thread);
         let Some(state) = self.threads.get_mut(&thread) else {
             return Admission::Refused("no such Thread".into());
         };
@@ -2675,6 +2779,7 @@ impl Engine {
             state.workspace.as_ref(),
             thread,
         );
+        state.follow(&self.active_accounts);
         let launch = match first {
             Some(args) => launch_args::for_provider(Some(args), state.provider),
             None => state.agent_launch(state.provider),
@@ -3331,6 +3436,8 @@ impl Engine {
         {
             return WakeTaken::NotYet;
         }
+        self.follow_account(thread);
+        let state = self.threads.get(&thread).expect("checked");
         if state.session.is_none() {
             return match self.start_session_or_say(thread, "wake failed") {
                 Ok(()) => WakeTaken::NotYet,
@@ -5615,6 +5722,12 @@ impl<'a> ThreadView<'a> {
     /// Which backend serves this Thread.
     pub fn provider(&self) -> Provider {
         self.state.provider
+    }
+
+    /// The account its Session runs on, or with none, the one its next
+    /// turn runs on (ADR 0055).
+    pub fn account(&self) -> &'a Account {
+        &self.state.account
     }
 
     /// The model this Thread chose, in the window or by its launch

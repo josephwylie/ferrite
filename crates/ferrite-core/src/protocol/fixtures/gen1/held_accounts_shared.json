@@ -1,0 +1,1 @@
+{"type":"held_accounts","accounts":[{"id":"work","provider":"claude","label":{"name":"work@example.com"},"made_ms":1796000000000,"expires_ms":1827536000000,"status":"active","changed_ms":1796000000500}],"active":[{"provider":"claude","account":{"kind":"cli"},"set_ms":1796000001000}],"removed":[{"id":"home","changed_ms":1796000002000}]}
