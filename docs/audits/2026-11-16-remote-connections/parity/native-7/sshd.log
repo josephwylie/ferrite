@@ -4,20 +4,20 @@ kex_exchange_identification: Connection closed by remote host [preauth]
 Connection closed by 127.0.0.1 port 56342 [preauth]
 srclimit_penalise: ipv4: new 127.0.0.1/32 deferred penalty of 1.000 seconds for penalty: connections without attempting authentication
 Connection from 127.0.0.1 port 56343 on 127.0.0.1 port 56341
-Accepted key ED25519 SHA256:L9d1ew2xO3y6+RWKOjF9Boi+B7H9rqjBMtH7gvKiRG8 found at /Users/operator/Desktop/Projects/ferrite-remote-connections/docs/audits/2026-11-16-remote-connections/parity/native-7/ssh_authorized_keys:1
+Accepted key ED25519 SHA256:EXAMPLE1FINGERPRINTxxxxxxxxxxxxxxxxxxxxxxxx found at /Users/operator/Desktop/Projects/ferrite-remote-connections/docs/audits/2026-11-16-remote-connections/parity/native-7/ssh_authorized_keys:1
 Postponed publickey for operator from 127.0.0.1 port 56343 ssh2 [preauth]
-Accepted key ED25519 SHA256:L9d1ew2xO3y6+RWKOjF9Boi+B7H9rqjBMtH7gvKiRG8 found at /Users/operator/Desktop/Projects/ferrite-remote-connections/docs/audits/2026-11-16-remote-connections/parity/native-7/ssh_authorized_keys:1
-Accepted publickey for operator from 127.0.0.1 port 56343 ssh2: ED25519 SHA256:L9d1ew2xO3y6+RWKOjF9Boi+B7H9rqjBMtH7gvKiRG8
+Accepted key ED25519 SHA256:EXAMPLE1FINGERPRINTxxxxxxxxxxxxxxxxxxxxxxxx found at /Users/operator/Desktop/Projects/ferrite-remote-connections/docs/audits/2026-11-16-remote-connections/parity/native-7/ssh_authorized_keys:1
+Accepted publickey for operator from 127.0.0.1 port 56343 ssh2: ED25519 SHA256:EXAMPLE1FINGERPRINTxxxxxxxxxxxxxxxxxxxxxxxx
 BSM audit: bsm_audit_session_setup: setaudit_addr failed: Operation not permitted
 User child is on pid 87593
 Starting session: forced-command (config) '/Users/operator/.venvs/main/bin/python3 /Users/operator/Desktop/Projects/ferrite-remote-connections/scripts/verify-remote-parity.py --output /Users/operator/Desktop/Projects/ferrite-remote-connections/docs/audits/2026-11-16-remote-connections/parity/native-7 remote-entry' for operator from 127.0.0.1 port 56343 id 0
 Received disconnect from 127.0.0.1 port 56343:11: disconnected by user
 Disconnected from user operator 127.0.0.1 port 56343
 Connection from 127.0.0.1 port 56367 on 127.0.0.1 port 56341
-Accepted key ED25519 SHA256:73zP8mxG6DNUA7gSHm8z238IyeDeK96b+xfJDpokXC8 found at /Users/operator/Desktop/Projects/ferrite-remote-connections/docs/audits/2026-11-16-remote-connections/parity/native-7/ssh_authorized_keys:2
+Accepted key ED25519 SHA256:EXAMPLE2FINGERPRINTxxxxxxxxxxxxxxxxxxxxxxxx found at /Users/operator/Desktop/Projects/ferrite-remote-connections/docs/audits/2026-11-16-remote-connections/parity/native-7/ssh_authorized_keys:2
 Postponed publickey for operator from 127.0.0.1 port 56367 ssh2 [preauth]
-Accepted key ED25519 SHA256:73zP8mxG6DNUA7gSHm8z238IyeDeK96b+xfJDpokXC8 found at /Users/operator/Desktop/Projects/ferrite-remote-connections/docs/audits/2026-11-16-remote-connections/parity/native-7/ssh_authorized_keys:2
-Accepted publickey for operator from 127.0.0.1 port 56367 ssh2: ED25519 SHA256:73zP8mxG6DNUA7gSHm8z238IyeDeK96b+xfJDpokXC8
+Accepted key ED25519 SHA256:EXAMPLE2FINGERPRINTxxxxxxxxxxxxxxxxxxxxxxxx found at /Users/operator/Desktop/Projects/ferrite-remote-connections/docs/audits/2026-11-16-remote-connections/parity/native-7/ssh_authorized_keys:2
+Accepted publickey for operator from 127.0.0.1 port 56367 ssh2: ED25519 SHA256:EXAMPLE2FINGERPRINTxxxxxxxxxxxxxxxxxxxxxxxx
 BSM audit: bsm_audit_session_setup: setaudit_addr failed: Operation not permitted
 User child is on pid 99937
 Starting session: forced-command (config) '/Users/operator/.venvs/main/bin/python3 /Users/operator/Desktop/Projects/ferrite-remote-connections/scripts/verify-remote-parity.py --output /Users/operator/Desktop/Projects/ferrite-remote-connections/docs/audits/2026-11-16-remote-connections/parity/native-7 remote-entry' for operator from 127.0.0.1 port 56367 id 0
