@@ -15,12 +15,12 @@ import threading
 import time
 import uuid
 
-REPO = Path('/Users/josephwylie/Desktop/Projects/ferrite-remote-connections')
+REPO = Path('/Users/operator/Desktop/Projects/ferrite-remote-connections')
 SPEC = importlib.util.spec_from_file_location('parity', REPO / 'scripts/verify-remote-parity.py')
 P = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(P)
 B = P.BASE
-CODEX = Path('/Users/josephwylie/.nvm/versions/node/v25.9.0/bin/codex')
+CODEX = Path('/Users/operator/.nvm/versions/node/v25.9.0/bin/codex')
 NODE = CODEX.parent / 'node'
 
 

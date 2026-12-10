@@ -82,15 +82,15 @@ These are the `/pstack-poteto-mode` principles applied to concrete decisions in 
 
 | Principle | Decision it changed |
 |---|---|
-| [Boundary Discipline](/Users/josephwylie/.codex/pstack/skills/principle-boundary-discipline/SKILL.md) | Give panel persistence and native dispatch explicit owners, then reject dependency edges that reverse the intended layers. |
-| [Model the Domain](/Users/josephwylie/.codex/pstack/skills/principle-model-the-domain/SKILL.md) | Represent browser work as queued or authorized, and use pane identity rather than a shifting array position. |
-| [Subtract Before You Add](/Users/josephwylie/.codex/pstack/skills/principle-subtract-before-you-add/SKILL.md) | Replace duplicated refresh keys and dirty flags with the owning state, rather than adding another coordination layer. |
-| [Migrate Callers, Then Delete Legacy APIs](/Users/josephwylie/.codex/pstack/skills/principle-migrate-callers-then-delete-legacy-apis/SKILL.md) | Move all transcript callers to reconciliation and remove the old key, match, and sync entry points. |
-| [Laziness Protocol](/Users/josephwylie/.codex/pstack/skills/principle-laziness-protocol/SKILL.md) | Borrow the presentation metadata and build expensive transcript content only when it changes. |
-| [Encode Lessons in Structure](/Users/josephwylie/.codex/pstack/skills/principle-encode-lessons-in-structure/SKILL.md) | Make revisions, single-use dispatch grants, and dependency checks enforce rules that agents previously had to remember. |
-| [Fix Root Causes](/Users/josephwylie/.codex/pstack/skills/principle-fix-root-causes/SKILL.md) | Fix the sticky prompt redraw lifecycle after reproducing it, while retaining the original full-image assertion. |
-| [Test Behavior, Not Implementation](/Users/josephwylie/.codex/pstack/skills/principle-test-behavior-not-implementation/SKILL.md) | Check rendered prompt visibility, exact sent drafts, restored tabs, and independently recorded browser writes. |
-| [Prove It Works](/Users/josephwylie/.codex/pstack/skills/principle-prove-it-works/SKILL.md) | Pair the architecture claims with regressions, source review, and isolated application evidence. |
+| [Boundary Discipline](/Users/operator/.codex/pstack/skills/principle-boundary-discipline/SKILL.md) | Give panel persistence and native dispatch explicit owners, then reject dependency edges that reverse the intended layers. |
+| [Model the Domain](/Users/operator/.codex/pstack/skills/principle-model-the-domain/SKILL.md) | Represent browser work as queued or authorized, and use pane identity rather than a shifting array position. |
+| [Subtract Before You Add](/Users/operator/.codex/pstack/skills/principle-subtract-before-you-add/SKILL.md) | Replace duplicated refresh keys and dirty flags with the owning state, rather than adding another coordination layer. |
+| [Migrate Callers, Then Delete Legacy APIs](/Users/operator/.codex/pstack/skills/principle-migrate-callers-then-delete-legacy-apis/SKILL.md) | Move all transcript callers to reconciliation and remove the old key, match, and sync entry points. |
+| [Laziness Protocol](/Users/operator/.codex/pstack/skills/principle-laziness-protocol/SKILL.md) | Borrow the presentation metadata and build expensive transcript content only when it changes. |
+| [Encode Lessons in Structure](/Users/operator/.codex/pstack/skills/principle-encode-lessons-in-structure/SKILL.md) | Make revisions, single-use dispatch grants, and dependency checks enforce rules that agents previously had to remember. |
+| [Fix Root Causes](/Users/operator/.codex/pstack/skills/principle-fix-root-causes/SKILL.md) | Fix the sticky prompt redraw lifecycle after reproducing it, while retaining the original full-image assertion. |
+| [Test Behavior, Not Implementation](/Users/operator/.codex/pstack/skills/principle-test-behavior-not-implementation/SKILL.md) | Check rendered prompt visibility, exact sent drafts, restored tabs, and independently recorded browser writes. |
+| [Prove It Works](/Users/operator/.codex/pstack/skills/principle-prove-it-works/SKILL.md) | Pair the architecture claims with regressions, source review, and isolated application evidence. |
 
 ## What this does not prove
 

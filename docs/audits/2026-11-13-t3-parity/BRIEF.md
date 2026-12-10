@@ -6,12 +6,12 @@ This is an investigation. Do not change application code, settings, dependencies
 
 ## Sources
 
-- Ferrite root is `/Users/josephwylie/Desktop/Projects/ferrite`.
+- Ferrite root is `/Users/operator/Desktop/Projects/ferrite`.
 - Ferrite baseline is `62947f91d5cd6ee494aaae9ed09d794a853e5bab`.
 - Current T3 source is `/tmp/ferrite-t3-audit-source-20261113` at `74573fc29b901bafbf8f1dbb2eb29606da1fa448`.
 - Older Ferrite comparison specifications are in `docs/design/t3-reference/`. They used T3 `bcee0f5d`. Treat them as historical intent, not current implementation evidence.
 - Ferrite ADRs 0038, 0039, and 0040 explain recent intent. The September audits may contain useful regressions, but require fresh verification.
-- Read `/Users/josephwylie/.codex/pstack/docs/harness/codex.md` and the relevant investigation instructions in `/Users/josephwylie/.codex/pstack/skills/poteto-mode/SKILL.md`. This swarm uses general-purpose explorer roles. The parent owns the workflow. Read `/Users/josephwylie/.codex/pstack/skills/unslop/SKILL.md` before writing.
+- Read `/Users/operator/.codex/pstack/docs/harness/codex.md` and the relevant investigation instructions in `/Users/operator/.codex/pstack/skills/poteto-mode/SKILL.md`. This swarm uses general-purpose explorer roles. The parent owns the workflow. Read `/Users/operator/.codex/pstack/skills/unslop/SKILL.md` before writing.
 
 ## Method
 

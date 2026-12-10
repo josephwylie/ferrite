@@ -46,8 +46,8 @@ pub use prompt::{prompt_text, PromptText};
 pub(crate) use text::{collect_block_text, collect_group_text, group_live, group_tools, is_agent_steps};
 pub use turn_end::{failure_strip, strip_button};
 pub use usage::{
-    compact_count, context_ink, context_reading, plan_usage_fraction, plan_usage_popover, plan_usage_ring, reset_label,
-    usage_ink,
+    account_section, compact_count, context_ink, context_reading, plan_usage_card, plan_usage_fraction,
+    plan_usage_popover, plan_usage_ring, reset_label, usage_ink, AccountChoice, AccountChoices, PlanUsage,
 };
 pub(crate) use work_row::{StepControl, StepPress};
 pub(crate) use working::{turn_fold, FoldFace, TurnHeading};

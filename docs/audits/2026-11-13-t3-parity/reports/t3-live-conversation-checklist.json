@@ -19,17 +19,17 @@
   "source_runtime_rule": "Record the installed build/version first. If it differs from the pinned commit, retain the discrepancy and resolve the actual observed behavior against the corresponding source before attributing a defect.",
   "throughput_checkpoint": "throughput checkpoint: n/a, read-only investigation",
   "skills_read": [
-    "/Users/josephwylie/.codex/pstack/docs/harness/codex.md",
-    "/Users/josephwylie/.codex/skills/pstack-poteto-mode/SKILL.md",
-    "/Users/josephwylie/.codex/pstack/skills/poteto-mode/playbooks/investigation.md",
-    "/Users/josephwylie/.codex/pstack/skills/how/SKILL.md",
-    "/Users/josephwylie/.codex/pstack/skills/unslop/SKILL.md",
-    "/Users/josephwylie/.codex/pstack/skills/technical-writing/SKILL.md",
-    "/Users/josephwylie/.codex/pstack/skills/principle-prove-it-works/SKILL.md",
-    "/Users/josephwylie/.codex/pstack/skills/principle-experience-first/SKILL.md",
-    "/Users/josephwylie/.codex/pstack/skills/principle-sequence-verifiable-units/SKILL.md",
-    "/Users/josephwylie/.codex/pstack/skills/principle-build-the-lever/SKILL.md",
-    "/Users/josephwylie/.codex/pstack-models.md"
+    "/Users/operator/.codex/pstack/docs/harness/codex.md",
+    "/Users/operator/.codex/skills/pstack-poteto-mode/SKILL.md",
+    "/Users/operator/.codex/pstack/skills/poteto-mode/playbooks/investigation.md",
+    "/Users/operator/.codex/pstack/skills/how/SKILL.md",
+    "/Users/operator/.codex/pstack/skills/unslop/SKILL.md",
+    "/Users/operator/.codex/pstack/skills/technical-writing/SKILL.md",
+    "/Users/operator/.codex/pstack/skills/principle-prove-it-works/SKILL.md",
+    "/Users/operator/.codex/pstack/skills/principle-experience-first/SKILL.md",
+    "/Users/operator/.codex/pstack/skills/principle-sequence-verifiable-units/SKILL.md",
+    "/Users/operator/.codex/pstack/skills/principle-build-the-lever/SKILL.md",
+    "/Users/operator/.codex/pstack-models.md"
   ],
   "principles_applied": {
     "Experience First": "Each case begins with an actual user action and visible outcome, including ordinary input and return paths.",

@@ -3321,11 +3321,11 @@
   ],
   "throughput_checkpoint": "n/a, read-only investigation",
   "skill_application": {
-    "skill": "/Users/josephwylie/.codex/skills/pstack-poteto-mode/SKILL.md",
+    "skill": "/Users/operator/.codex/skills/pstack-poteto-mode/SKILL.md",
     "principles": [
       {
         "name": "Prove It Works",
-        "source": "/Users/josephwylie/.codex/pstack/skills/principle-prove-it-works/SKILL.md",
+        "source": "/Users/operator/.codex/pstack/skills/principle-prove-it-works/SKILL.md",
         "choice": "Every case stays not-run until the parent observes its asserted UI result. Source existence cannot produce a pass."
       }
     ],

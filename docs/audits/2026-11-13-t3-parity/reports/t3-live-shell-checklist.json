@@ -3575,12 +3575,12 @@
   "applied_principles": [
     {
       "name": "Experience First",
-      "skill": "/Users/josephwylie/.codex/pstack/skills/principle-experience-first/SKILL.md",
+      "skill": "/Users/operator/.codex/pstack/skills/principle-experience-first/SKILL.md",
       "choice": "Test complete interactions, motion, focus, spacing, loading and recovery rather than treating visible feature labels as completion."
     },
     {
       "name": "Prove It Works",
-      "skill": "/Users/josephwylie/.codex/pstack/skills/principle-prove-it-works/SKILL.md",
+      "skill": "/Users/operator/.codex/pstack/skills/principle-prove-it-works/SKILL.md",
       "choice": "Require fresh post-action evidence matched to source transitions. Keep all 107 runtime cases unexercised until parent records real outcomes."
     }
   ],

@@ -13,6 +13,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Instant;
+pub(super) use usage_card::UsageCard;
+
+mod usage_card;
 
 /// A popup the slot can hold. The set is closed: one variant per kind.
 pub(super) enum Popup {
@@ -29,6 +32,8 @@ pub(super) enum Popup {
     /// The Composer's `+` menu on one Pane, the keyboard on `focus`. The
     /// kit draws it beside its `+` and reads its own keys.
     Attach { pane: PaneIdentity, focus: FocusHandle },
+    /// The plan-usage card over a Composer's ring.
+    Usage(UsageCard),
 }
 
 /// Where the keyboard is while a popup is up.
@@ -76,6 +81,7 @@ impl Popup {
                 Target::Coordinator { chip, .. } => chip.bounds().is_some_and(|chip| chip.contains(&at)),
             },
             Popup::Band(menu) => hit(&band_trigger(menu.kind.chip)),
+            Popup::Usage(card) => hit(&ferrite_pane::cell::usage_ring_trigger(card.pane)),
             Popup::ContextMenu(menu) => {
                 menu.sub.is_some() && hit(context_menu::SUBMENU)
                     || menu.from_door && hit(&menu_button::Door::key(menu.target))
@@ -372,6 +378,18 @@ impl CockpitView {
             && !self.sheet_up(cx)
     }
 
+    /// Whether a popup over `pane`'s Composer still stands: its Pane is
+    /// the one shown and its Thread or draft lives.
+    fn composer_popup_stands(&self, pane: PaneIdentity, cx: &gpui::App) -> bool {
+        let lives = match pane {
+            PaneIdentity::Thread(thread) => self.cockpit.read(cx).thread(thread).is_some(),
+            PaneIdentity::Draft(_) => self
+                .index_of(pane)
+                .is_some_and(|index| self.panes[index].read(cx).draft().is_some()),
+        };
+        self.pane_shown_alone(pane, cx) && lives
+    }
+
     /// A popup closes once it no longer stands rather than hold the
     /// keyboard with nothing drawn, or come back later: a Thread's or a
     /// Pane's popup with it no longer focused or under a sheet, a
@@ -413,14 +431,9 @@ impl CockpitView {
                 let Some(pane) = picker.pane() else {
                     return;
                 };
-                let lives = match pane {
-                    PaneIdentity::Thread(thread) => self.cockpit.read(cx).thread(thread).is_some(),
-                    PaneIdentity::Draft(_) => self
-                        .index_of(pane)
-                        .is_some_and(|index| self.panes[index].read(cx).draft().is_some()),
-                };
-                self.pane_shown_alone(pane, cx) && lives
+                self.composer_popup_stands(pane, cx)
             }
+            Some(Popup::Usage(card)) => self.composer_popup_stands(card.pane, cx),
             Some(Popup::Checks(thread)) => {
                 on(*thread, None) && self.facts.pr(*thread).is_some_and(|pr| pr.checks.is_some())
             }
@@ -460,6 +473,7 @@ impl CockpitView {
             Popup::ModelPicker(picker) => self.model_picker_element(picker, face, window, cx),
             Popup::Band(menu) => self.band_menu_element(menu, face, window, cx),
             Popup::Attach { .. } => None,
+            Popup::Usage(card) => self.usage_card_element(card, face, window, cx),
         }?;
         Some(
             deferred(element)
@@ -690,5 +704,157 @@ impl CockpitView {
                 ))
                 .into_any_element(),
         )
+    }
+}
+
+impl CockpitView {
+    pub(super) fn usage_card(&self) -> Option<&UsageCard> {
+        match self.popups.up() {
+            Some(Popup::Usage(card)) => Some(card),
+            _ => None,
+        }
+    }
+
+    /// Open the plan-usage card over `pane`'s ring, its cursor on the row
+    /// ticked, or shut it.
+    pub(super) fn toggle_usage_card(&mut self, pane: PaneIdentity, cx: &mut Context<Self>) {
+        if self.usage_card().is_some_and(|card| card.pane == pane) {
+            self.close_popup(cx);
+            return;
+        }
+        let cursor = self
+            .plan_usage(pane, cx)
+            .and_then(|usage| usage.accounts)
+            .map_or(0, |choices| choices.ticked());
+        self.show_popup(Popup::Usage(UsageCard { pane, cursor }), cx);
+    }
+
+    /// What `pane`'s ring and card read. A draft's are its provider's
+    /// active account's on its machine, as the Thread it becomes will read
+    /// them. A Thread's, with a choice of account, are those of the account
+    /// its tick is on, read as Settings › Accounts reads them
+    /// (`accounts_inputs`); with none, those of the account its Session
+    /// runs on, under the plan the Session reported.
+    pub(super) fn plan_usage(&self, pane: PaneIdentity, cx: &gpui::App) -> Option<pane::PlanUsage> {
+        let cockpit = self.cockpit.read(cx);
+        let thread = match pane {
+            PaneIdentity::Thread(thread) => thread,
+            PaneIdentity::Draft(_) => {
+                let draft = self.panes[self.index_of(pane)?].read(cx).draft()?;
+                let machine = draft.binding.project().machine();
+                let provider = draft.binding.provider().provider;
+                let active = cockpit.active_account(machine, provider);
+                return Some(pane::PlanUsage {
+                    limits: cockpit.account_limits(machine, provider, &active),
+                    ..Default::default()
+                });
+            }
+        };
+        let open = cockpit.thread(thread)?;
+        let (machine, provider) = (thread.machine(), open.provider());
+        let now = ferrite_core::clock::system_time();
+        let runnable = ferrite_settings::accounts::runnable(&self.accounts_inputs(cx), provider, machine, now);
+        Some(usage_card::thread_usage(runnable, open.pin(), || pane::PlanUsage {
+            limits: open
+                .account()
+                .map(|account| cockpit.account_limits(machine, provider, account))
+                .unwrap_or_default(),
+            plan: open.transcript().plan().map(SharedString::from),
+            accounts: None,
+        }))
+    }
+
+    /// The card over its ring, from the ring's left.
+    fn usage_card_element(
+        &self,
+        card: &UsageCard,
+        face: Face,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let trigger = self.hang_from(&ferrite_pane::cell::usage_ring_trigger(card.pane), window)?;
+        let usage = self.plan_usage(card.pane, cx)?;
+        let pane = card.pane;
+        let section = usage.accounts.as_ref().map(|choices| {
+            pane::account_section(choices, card.cursor, |at| {
+                Box::new(cx.listener(move |view, _: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    view.press_account_row(pane, at, cx);
+                }))
+            })
+        });
+        let now = ferrite_core::clock::system_time();
+        let surface = pane::plan_usage_card(usage.limits, usage.plan, now, section);
+        Some(
+            anchored()
+                .anchor(gpui::Anchor::BottomLeft)
+                .position(gpui::point(trigger.left(), trigger.top() - px(ferrite_ui::theme::S3)))
+                .snap_to_window_with_margin(px(ferrite_ui::theme::WINDOW_PAD))
+                .child(self.popup_face(face, "usage-card-in", surface, Opens::Up, cx))
+                .into_any_element(),
+        )
+    }
+
+    /// ↑ ↓ ⏎ on the usage card's Account section: ↑ ↓ walk its rows and
+    /// wrap, ⏎ presses the cursor's. True when the key was the card's.
+    pub(super) fn usage_card_navigate(&mut self, keystroke: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
+        let Some(card) = self.usage_card().filter(|_| !keystroke.modifiers.modified()) else {
+            return false;
+        };
+        let (pane, cursor) = (card.pane, card.cursor);
+        let Some(choices) = self.plan_usage(pane, cx).and_then(|usage| usage.accounts) else {
+            return false;
+        };
+        if keystroke.key == "enter" {
+            self.press_account_row(pane, cursor, cx);
+            return true;
+        }
+        let Some(next) = card.step(&keystroke.key, choices.rows()) else {
+            return false;
+        };
+        if let Some(Popup::Usage(card)) = self.popups.up_mut() {
+            card.cursor = next;
+        }
+        cx.notify();
+        true
+    }
+
+    /// Row `at` of `pane`'s Account section pressed: its Thread pinned to
+    /// the row's account from its next turn, or following again, and the
+    /// cursor on the row. The card stays up, its meters on the account.
+    fn press_account_row(&mut self, pane: PaneIdentity, at: usize, cx: &mut Context<Self>) {
+        let Some(thread) = pane.thread() else {
+            return;
+        };
+        let Some(pin) = self
+            .plan_usage(pane, cx)
+            .and_then(|usage| usage.accounts)
+            .and_then(|choices| choices.pick(at))
+        else {
+            return;
+        };
+        if let Some(Popup::Usage(card)) = self.popups.up_mut() {
+            card.cursor = at;
+        }
+        cx.notify();
+        let standing = self
+            .cockpit
+            .read(cx)
+            .thread(thread)
+            .is_some_and(|open| open.pin() == pin.as_ref());
+        if standing {
+            return;
+        }
+        let ask = self.cockpit.update(cx, |cockpit, _| cockpit.pin_account(thread, pin));
+        self.when_answered(
+            ask,
+            |view, answered, cx| {
+                if let Err(error) = answered {
+                    view.nav_notice.problem(format!("Account: {error}"));
+                    cx.notify();
+                }
+            },
+            cx,
+        );
     }
 }

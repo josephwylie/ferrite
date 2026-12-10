@@ -1,18 +1,18 @@
-   Compiling ferrite-core v0.3.0 (/Users/josephwylie/Desktop/Projects/ferrite/.worktrees/ui-polish-2026-09-15/crates/ferrite-core)
-   Compiling taffy v0.13.0 (/Users/josephwylie/Desktop/Projects/ferrite/.worktrees/ui-polish-2026-09-15/vendor/taffy)
-   Compiling ferrite v0.3.0 (/Users/josephwylie/Desktop/Projects/ferrite/.worktrees/ui-polish-2026-09-15/crates/ferrite)
+   Compiling ferrite-core v0.3.0 (/Users/operator/Desktop/Projects/ferrite/.worktrees/ui-polish-2026-09-15/crates/ferrite-core)
+   Compiling taffy v0.13.0 (/Users/operator/Desktop/Projects/ferrite/.worktrees/ui-polish-2026-09-15/vendor/taffy)
+   Compiling ferrite v0.3.0 (/Users/operator/Desktop/Projects/ferrite/.worktrees/ui-polish-2026-09-15/crates/ferrite)
    Compiling gpui-pre v0.3.3
    Compiling gpui-pre-apple v0.3.3
    Compiling gpui-kit-assets v0.6.0
    Compiling gpui-pre-macos v0.3.3
    Compiling gpui-pre-platform v0.3.3
-   Compiling gpui-base v0.6.0 (/Users/josephwylie/Desktop/Projects/ferrite/.worktrees/ui-polish-2026-09-15/vendor/gpui-base)
+   Compiling gpui-base v0.6.0 (/Users/operator/Desktop/Projects/ferrite/.worktrees/ui-polish-2026-09-15/vendor/gpui-base)
    Compiling gpui-component v0.6.0
    Compiling gpui-kit v0.6.0
     Finished `test` profile [unoptimized + debuginfo] target(s) in 53.20s
 warning: the following packages contain code that will be rejected by a future version of Rust: block v0.1.6
 note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
-     Running unittests src/main.rs (/Users/josephwylie/Desktop/Projects/ferrite/target/debug/deps/ferrite-97c6c8b36e1fdb9c)
+     Running unittests src/main.rs (/Users/operator/Desktop/Projects/ferrite/target/debug/deps/ferrite-97c6c8b36e1fdb9c)
 
 running 352 tests
 test cockpit::tests::a_draft_pane_shows_the_usage_meter_and_its_card ... ok

@@ -1,8 +1,12 @@
 //! Settings › Accounts (`ferrite_settings::accounts`) at 1920 × 1080: the
 //! page with many accounts on four computers, and with one account only.
+//! Then a Thread's plan-usage card with its Account section: a Claude
+//! Thread pinned to its second of three accounts, the same Thread
+//! following the active one, and a Codex Thread, which has no choice.
 //! The window is real; what the page reads is a fixture handed to its
-//! `Source`, as no scene runs four Servers that hold accounts. Seeded like
-//! the rest: nothing of the operator's.
+//! `Source`, and the card's accounts a fixture in place of the machines'
+//! (`accounts_shown`), as no scene runs Servers that hold accounts. Seeded
+//! like the rest: nothing of the operator's.
 
 use ferrite_core::account::{Account, AccountId, AccountLabel, AccountSet, Held, Record};
 use ferrite_core::protocol::{WireHeldAccount, WireHeldStatus, WireRateLimits, WireRateWindow};
@@ -15,7 +19,13 @@ use ferrite_ui::source::Source;
 use super::{Scene, Setup};
 
 /// Every state this module draws.
-pub(super) const STATES: &[&str] = &["settings-accounts", "settings-accounts-one"];
+pub(super) const STATES: &[&str] = &[
+    "settings-accounts",
+    "settings-accounts-one",
+    "usage-pinned",
+    "usage-following",
+    "usage-codex",
+];
 
 pub(super) fn handles(state: &str) -> bool {
     STATES.contains(&state)
@@ -25,6 +35,9 @@ pub(super) fn handles(state: &str) -> bool {
 const SHOWN: &str = "studio@work.example";
 
 pub(super) fn build(state: &str) -> (Scene, Setup) {
+    if state.starts_with("usage-") {
+        return usage(state);
+    }
     let inputs = match state {
         "settings-accounts-one" => one(),
         _ => many(),
@@ -212,6 +225,95 @@ fn one() -> AccountsInputs {
             weekly: window(0.36, 3 * 86_400, 300),
         },
     )];
+    AccountsInputs {
+        set,
+        machines: vec![here],
+    }
+}
+
+/// A Thread's plan-usage card up over its ring. `usage-pinned` pins the
+/// Claude Thread to `studio@work.example` first.
+fn usage(state: &str) -> (Scene, Setup) {
+    let provider = match state {
+        "usage-codex" => Provider::Codex,
+        _ => Provider::Claude,
+    };
+    let mut scene = Scene::new(state);
+    let shop = scene.project("shop");
+    let (thread, feed) = scene.open(provider, &shop, "Checkout keeps the cart on a failed card");
+    let _ = scene
+        .core
+        .send(thread, "A declined card empties the cart. Keep the cart.".into());
+    feed.boot(provider, 40_000)
+        .text("The cart now survives a declined card, and a test covers it.")
+        .end(0.04);
+    scene.core.pump();
+    if state == "usage-pinned" {
+        let ask = scene
+            .core
+            .pin_account(thread, Some(Account::Held(AccountId::new("b2-studio"))));
+        let _ = scene.core.wait_for(ask);
+    }
+    let setup: Setup = Box::new(|view, _, cx| {
+        let mut inputs = three();
+        if let Some(here) = view.cockpit.read(cx).this_computer() {
+            inputs.machines[0].key = here;
+        }
+        view.accounts_shown = Some(inputs);
+        let pane = view.panes[0].identity;
+        view.toggle_usage_card(pane, cx);
+    });
+    (scene, setup)
+}
+
+/// Three Claude accounts on this computer: two held, `joseph@work.example`
+/// active and `studio@work.example` past 80% of its week, and the CLI
+/// signed in as `personal@home.example`, with no reading; Codex's CLI.
+fn three() -> AccountsInputs {
+    let mut set = AccountSet::default();
+    set.apply(held("a1-work", 200));
+    set.apply(held("b2-studio", 120));
+    let work = Account::Held(AccountId::new("a1-work"));
+    set.activate(Provider::Claude, work.clone(), 1);
+    let mut here = machine("This computer", true);
+    here.held = vec![
+        holding("a1-work", 165, WireHeldStatus::Active),
+        holding("b2-studio", 245, WireHeldStatus::Active),
+    ];
+    let none = WireRateLimits {
+        five_hour: None,
+        weekly: None,
+    };
+    here.accounts = vec![
+        (
+            Provider::Claude,
+            work,
+            named("joseph@work.example", "Max 20x"),
+            WireRateLimits {
+                five_hour: window(0.22, 2 * 3_600, 120),
+                weekly: window(0.71, 4 * 86_400, 120),
+            },
+        ),
+        (
+            Provider::Claude,
+            Account::Held(AccountId::new("b2-studio")),
+            named(SHOWN, "Max 5x"),
+            WireRateLimits {
+                five_hour: window(0.08, 3 * 3_600, 600),
+                weekly: window(0.93, 2 * 86_400, 600),
+            },
+        ),
+        (Provider::Claude, Account::Cli, named("personal@home.example", "Pro"), none),
+        (
+            Provider::Codex,
+            Account::Cli,
+            AccountLabel::default(),
+            WireRateLimits {
+                five_hour: window(0.35, 3_600, 600),
+                weekly: window(0.62, 5 * 86_400, 600),
+            },
+        ),
+    ];
     AccountsInputs {
         set,
         machines: vec![here],

@@ -169,23 +169,9 @@ pub(super) fn toolbar(
     let (head, model_chip, mode, ring, waits) = match kind {
         Kind::Draft(draft) => {
             // A draft has no Session to ask: its mode is the one a new
-            // Thread starts in (Settings), and its ring the limits of its
-            // provider's active account on its machine, as the Thread it
-            // becomes will read them.
-            let ring = pane.read(cx).draft().and_then(|binding| {
-                let (machine, provider) = (binding.binding.project().machine(), binding.binding.provider().provider);
-                let limits = {
-                    let model = model.read(cx);
-                    model.account_limits(machine, provider, &model.active_account(machine, provider))
-                };
-                pane::plan_usage_ring(
-                    ("draft-usage-ring", index),
-                    limits,
-                    None,
-                    controls.usage_popover_held,
-                    cx,
-                )
-            });
+            // Thread starts in (Settings), and its ring what the window
+            // reads for it (`ControlsInputs::usage`).
+            let ring = usage_ring(("draft-usage-ring", index), controls, doors, asks, cx);
             let provider = pane
                 .read(cx)
                 .draft()
@@ -200,7 +186,7 @@ pub(super) fn toolbar(
                     .take()
                     .and_then(|door| draft_model_chip(controls, door, pane, model, asks, cx)),
                 mode,
-                ring.map(IntoElement::into_any_element),
+                ring,
                 draft.copy_live.is_some(),
             )
         }
@@ -223,20 +209,8 @@ pub(super) fn toolbar(
                         .collect()
                 })
                 .unwrap_or_default();
-            let ring = open.and_then(|open| {
-                pane::plan_usage_ring(
-                    ("plan-usage-ring", thread.thread().get() as usize),
-                    open.account()
-                        .map(|account| {
-                            let machine = thread.machine();
-                            model.read(cx).account_limits(machine, open.provider(), account)
-                        })
-                        .unwrap_or_default(),
-                    open.transcript().plan().map(SharedString::from),
-                    controls.usage_popover_held,
-                    cx,
-                )
-            });
+            let ring = open
+                .and_then(|_| usage_ring(("plan-usage-ring", thread.thread().get() as usize), controls, doors, asks, cx));
             let chip = open.and_then(|open| ModeChip::of(thread, open));
             (
                 head,
@@ -245,7 +219,7 @@ pub(super) fn toolbar(
                     .take()
                     .and_then(|door| model_chip(thread, controls, door, model, asks, cx)),
                 chip.zip(doors.mode.take()).map(|(chip, door)| chip.render(door, asks, cx)),
-                ring.map(IntoElement::into_any_element),
+                ring,
                 false,
             )
         }
@@ -261,6 +235,20 @@ pub(super) fn toolbar(
         head,
         queue,
     }
+}
+
+/// The plan-usage ring, through its door: a press asks for its card, or
+/// its shutting (`PaneAsk::UsageCard`).
+fn usage_ring(
+    id: impl Into<gpui::ElementId>,
+    controls: &ControlsInputs,
+    doors: &mut Doors,
+    asks: &PaneAsks,
+    cx: &App,
+) -> Option<AnyElement> {
+    let door = doors.usage.take()?;
+    let ring = pane::plan_usage_ring(id, &controls.usage, door, asks.press(PaneAsk::UsageCard), cx)?;
+    Some(ring.into_any_element())
 }
 
 /// Whether this Pane's turn runs, and whether its line is empty: what

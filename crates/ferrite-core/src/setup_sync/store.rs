@@ -1030,10 +1030,10 @@ mod tests {
     fn windows_reads_the_home_from_userprofile_before_home() {
         let vars = |name: &str| match name {
             "HOME" => Some(OsString::from("/c/Users/git-bash")),
-            "USERPROFILE" => Some(OsString::from(r"C:\Users\josep")),
+            "USERPROFILE" => Some(OsString::from(r"C:\Users\operator")),
             _ => None,
         };
-        assert_eq!(home_dir(vars, true), Some(PathBuf::from(r"C:\Users\josep")));
+        assert_eq!(home_dir(vars, true), Some(PathBuf::from(r"C:\Users\operator")));
         assert_eq!(home_dir(vars, false), Some(PathBuf::from("/c/Users/git-bash")));
         let only_home = |name: &str| (name == "HOME").then(|| OsString::from("/home/me"));
         assert_eq!(home_dir(only_home, true), Some(PathBuf::from("/home/me")));

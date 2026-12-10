@@ -195,20 +195,20 @@ mod tests {
         };
         sent.unmade.push(unmade("dist/app.js", tree::Entry::File { size: 1, sha256: String::new(), mode: None, modified: None, text: None }, failed));
         assert_eq!(
-            not_copied(&sent, &["notes.md".into()], "josephpc"),
+            not_copied(&sent, &["notes.md".into()], "operator-pc"),
             [
                 "server.log \u{b7} in use here",
-                "313 links in apps lead outside the Project and were not made on josephpc",
-                ".env \u{b7} a link to nothing on josephpc, not made",
-                "src/aux \u{b7} a name josephpc cannot hold",
-                "dist/app.js \u{b7} not made on josephpc: access is denied",
-                "notes.md \u{b7} changed on josephpc",
+                "313 links in apps lead outside the Project and were not made on operator-pc",
+                ".env \u{b7} a link to nothing on operator-pc, not made",
+                "src/aux \u{b7} a name operator-pc cannot hold",
+                "dist/app.js \u{b7} not made on operator-pc: access is denied",
+                "notes.md \u{b7} changed on operator-pc",
             ]
         );
         sent.unmade.truncate(312);
         assert_eq!(
-            not_copied(&Sent { problems: Vec::new(), ..sent }, &[], "josephpc"),
-            ["312 links in apps/web/node_modules/@scope lead outside the Project and were not made on josephpc"]
+            not_copied(&Sent { problems: Vec::new(), ..sent }, &[], "operator-pc"),
+            ["312 links in apps/web/node_modules/@scope lead outside the Project and were not made on operator-pc"]
         );
     }
 

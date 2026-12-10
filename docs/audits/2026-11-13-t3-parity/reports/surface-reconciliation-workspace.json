@@ -1031,7 +1031,7 @@
       "symbol": "SurfaceId",
       "claim": "Ferrite has shared outer tabs but Files and Browser are singleton hosts; PR identity is number only.",
       "commit": "62947f91d5cd6ee494aaae9ed09d794a853e5bab",
-      "url": "/Users/josephwylie/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/surfaces.rs:28",
+      "url": "/Users/operator/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/surfaces.rs:28",
       "line_sha256": "9ff4226629994a991532aaed0c7828d1dfb33f0069dd3ff587f2bc01ddda7a57",
       "file_sha256": "205394d1e024b7bc983ab2f7ed9b372bf2e648c129ef846df36c6551c32d64af"
     },
@@ -1042,7 +1042,7 @@
       "symbol": "ThreadSurfaces",
       "claim": "Per-thread active tab, width, maximize and remembered closed tabs.",
       "commit": "62947f91d5cd6ee494aaae9ed09d794a853e5bab",
-      "url": "/Users/josephwylie/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/surfaces.rs:88",
+      "url": "/Users/operator/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/surfaces.rs:88",
       "line_sha256": "08d774caacc828f23482b66eeb65be089ba92021b8ef113421a31422f37f0e96",
       "file_sha256": "205394d1e024b7bc983ab2f7ed9b372bf2e648c129ef846df36c6551c32d64af"
     },
@@ -1053,7 +1053,7 @@
       "symbol": "panel_element",
       "claim": "Absolute right panel with shared outer strip and active body.",
       "commit": "62947f91d5cd6ee494aaae9ed09d794a853e5bab",
-      "url": "/Users/josephwylie/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/panel.rs:550",
+      "url": "/Users/operator/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/panel.rs:550",
       "line_sha256": "d6c844b4fccf2b06b339e85b581c19be559b2a2908e278ab0d98718eba88f3b3",
       "file_sha256": "f95a3a9e7a7bae8b0f56fb108d2b7d283fd654b9d282dc1c0c8014546deca653"
     },
@@ -1064,7 +1064,7 @@
       "symbol": "floor_w",
       "claim": "Per-tool automatic minimums differ, including Files/Changes share of available window.",
       "commit": "62947f91d5cd6ee494aaae9ed09d794a853e5bab",
-      "url": "/Users/josephwylie/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/panel.rs:149",
+      "url": "/Users/operator/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/panel.rs:149",
       "line_sha256": "45982df87572da590a89e606c20bf6e365b587698a0655ba3412432fecc9f064",
       "file_sha256": "f95a3a9e7a7bae8b0f56fb108d2b7d283fd654b9d282dc1c0c8014546deca653"
     },
@@ -1075,7 +1075,7 @@
       "symbol": "tend_panel",
       "claim": "Writes larger tool floor into saved thread width.",
       "commit": "62947f91d5cd6ee494aaae9ed09d794a853e5bab",
-      "url": "/Users/josephwylie/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/panel.rs:368",
+      "url": "/Users/operator/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/panel.rs:368",
       "line_sha256": "b828a31608e1831b958ff84ff3a8bbf7c848961c739b63b45758485a5c99be2c",
       "file_sha256": "f95a3a9e7a7bae8b0f56fb108d2b7d283fd654b9d282dc1c0c8014546deca653"
     },
@@ -1086,7 +1086,7 @@
       "symbol": "survives_restart",
       "claim": "Restore excludes live Browser, terminal, side-chat and agent surfaces.",
       "commit": "62947f91d5cd6ee494aaae9ed09d794a853e5bab",
-      "url": "/Users/josephwylie/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/panel.rs:130",
+      "url": "/Users/operator/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/panel.rs:130",
       "line_sha256": "3ae51376a37a70325badce00e39f9a77d21c4a63697aa9f58751b4445993e084",
       "file_sha256": "f95a3a9e7a7bae8b0f56fb108d2b7d283fd654b9d282dc1c0c8014546deca653"
     },
@@ -1097,7 +1097,7 @@
       "symbol": "release_surface",
       "claim": "Close destroys tool-specific resource; side chat invokes close_side_tab.",
       "commit": "62947f91d5cd6ee494aaae9ed09d794a853e5bab",
-      "url": "/Users/josephwylie/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/panel.rs:313",
+      "url": "/Users/operator/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/panel.rs:313",
       "line_sha256": "5d9b546fca63253b1052411917d7b97c4f95d53a6ae41e77f1974c48d3bf3b9b",
       "file_sha256": "f95a3a9e7a7bae8b0f56fb108d2b7d283fd654b9d282dc1c0c8014546deca653"
     },
@@ -1108,7 +1108,7 @@
       "symbol": "surface_body",
       "claim": "Actual rendered counterpart map for every Ferrite panel kind.",
       "commit": "62947f91d5cd6ee494aaae9ed09d794a853e5bab",
-      "url": "/Users/josephwylie/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/panel.rs:627",
+      "url": "/Users/operator/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/panel.rs:627",
       "line_sha256": "75c191a353b6b5040d1aee0c020fb863493f619bf119461078527d7ca60331d1",
       "file_sha256": "f95a3a9e7a7bae8b0f56fb108d2b7d283fd654b9d282dc1c0c8014546deca653"
     },
@@ -1119,7 +1119,7 @@
       "symbol": "opener_unavailable / run_opener",
       "claim": "Plus/empty launcher routes through one surface opener and explains local-checkout gating.",
       "commit": "62947f91d5cd6ee494aaae9ed09d794a853e5bab",
-      "url": "/Users/josephwylie/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/panel/strip.rs:134",
+      "url": "/Users/operator/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/panel/strip.rs:134",
       "line_sha256": "870d148292a60bb61d7c2632d69066ad8cd0c8cc2f8238612061e78fb30e128a",
       "file_sha256": "c7e59ae787866379697e3319cc185a8982d85f904afd23870a3b91bfb2b7ab15"
     },
@@ -1130,7 +1130,7 @@
       "symbol": "toggle_terminal",
       "claim": "Cmd-J activates an existing right-panel terminal or creates one, not a bottom drawer.",
       "commit": "62947f91d5cd6ee494aaae9ed09d794a853e5bab",
-      "url": "/Users/josephwylie/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/tools.rs:43",
+      "url": "/Users/operator/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/tools.rs:43",
       "line_sha256": "0abdb3e6bf4bd72e930a1b5e8db419e1ed828556a6af55cebc441953984acd1d",
       "file_sha256": "722c90d1c3dc6b1c3f5fd1acc5d5cef9bf17f6eb35e14b7b2c5bad82658ab7ef"
     },
@@ -1141,7 +1141,7 @@
       "symbol": "Files",
       "claim": "Singleton Files keeps an independent inner file-tab vector and selected index.",
       "commit": "62947f91d5cd6ee494aaae9ed09d794a853e5bab",
-      "url": "/Users/josephwylie/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/tools/files.rs:89",
+      "url": "/Users/operator/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/tools/files.rs:89",
       "line_sha256": "a6e3afba20b2a1c52276811aaad96a9f8740128a811c3e4c95460fd9b64869ca",
       "file_sha256": "1440e32c66d8e4cb86b35add67978df8ed94b586b3fc32c61032fb7fb329f1c8"
     },
@@ -1152,7 +1152,7 @@
       "symbol": "open_in_files",
       "claim": "File opens and line reveals go into the nested Files state.",
       "commit": "62947f91d5cd6ee494aaae9ed09d794a853e5bab",
-      "url": "/Users/josephwylie/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/tools/files.rs:159",
+      "url": "/Users/operator/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/tools/files.rs:159",
       "line_sha256": "4ed204a0c439d097e60851d19ac5619c28891dcc8eab171c226731582349e153",
       "file_sha256": "1440e32c66d8e4cb86b35add67978df8ed94b586b3fc32c61032fb7fb329f1c8"
     },
@@ -1163,7 +1163,7 @@
       "symbol": "tab_body",
       "claim": "UTF-8 text routes to prose or code; non-text is rejected rather than unified rich preview dispatch.",
       "commit": "62947f91d5cd6ee494aaae9ed09d794a853e5bab",
-      "url": "/Users/josephwylie/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/tools/files.rs:201",
+      "url": "/Users/operator/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/tools/files.rs:201",
       "line_sha256": "99feef7581bffaa15339c764050aadccde210d170bbd0845f56e44200298881c",
       "file_sha256": "1440e32c66d8e4cb86b35add67978df8ed94b586b3fc32c61032fb7fb329f1c8"
     },
@@ -1174,7 +1174,7 @@
       "symbol": "Files inner strip",
       "claim": "Inner tabs render separately from the shared outer strip.",
       "commit": "62947f91d5cd6ee494aaae9ed09d794a853e5bab",
-      "url": "/Users/josephwylie/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/tools/files.rs:469",
+      "url": "/Users/operator/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/tools/files.rs:469",
       "line_sha256": "b58336f8c0a3c177b14624bd4eb6fdf5714480131bdbf79011bb1528997e3869",
       "file_sha256": "1440e32c66d8e4cb86b35add67978df8ed94b586b3fc32c61032fb7fb329f1c8"
     },
@@ -1185,7 +1185,7 @@
       "symbol": "go_to_file",
       "claim": "Go to file exposes and focuses tree filter instead of a project-content search modal.",
       "commit": "62947f91d5cd6ee494aaae9ed09d794a853e5bab",
-      "url": "/Users/josephwylie/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/tools/files.rs:297",
+      "url": "/Users/operator/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/tools/files.rs:297",
       "line_sha256": "2f0600a6119662c427fdfaffb09e355fadc066c1b65ac99af939000a3a7796d0",
       "file_sha256": "1440e32c66d8e4cb86b35add67978df8ed94b586b3fc32c61032fb7fb329f1c8"
     },
@@ -1196,7 +1196,7 @@
       "symbol": "Editor save",
       "claim": "File write path is separate from the workspace preview reader.",
       "commit": "62947f91d5cd6ee494aaae9ed09d794a853e5bab",
-      "url": "/Users/josephwylie/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/tools/editor.rs:135",
+      "url": "/Users/operator/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/tools/editor.rs:135",
       "line_sha256": "fcbc017acc78c76738b461d866c667715cc06845bec019742624c0507f507116",
       "file_sha256": "9480f70c4ec756e9fc6cb061d55d798bcc0c40fa18c68bcd743b1a98657cd991"
     },
@@ -1207,7 +1207,7 @@
       "symbol": "Diff / scope model",
       "claim": "Changes panel has its own scope and review state.",
       "commit": "62947f91d5cd6ee494aaae9ed09d794a853e5bab",
-      "url": "/Users/josephwylie/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/tools/changes.rs:36",
+      "url": "/Users/operator/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/tools/changes.rs:36",
       "line_sha256": "39f5d8cece0d3a1508c23e82a15cfcfbbdd7ea64a1c1704734a95082b414cf2b",
       "file_sha256": "a948736a850cb78b0c9dde425d0e1a948d3656eecec4e58cb6add5da36e1d87c"
     },
@@ -1218,7 +1218,7 @@
       "symbol": "MAX_LINES",
       "claim": "Panel diff deliberately caps displayed rows at 120 per file.",
       "commit": "62947f91d5cd6ee494aaae9ed09d794a853e5bab",
-      "url": "/Users/josephwylie/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/panel/hunks.rs:26",
+      "url": "/Users/operator/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/panel/hunks.rs:26",
       "line_sha256": "ee87257989939a40b69a0df465aa1e762cff91bc232ae258a07a3c3f19633b65",
       "file_sha256": "7cf0608ad913bd0c01698d410df90498c3487cb6c17898dbdd29739aa9e7d8fc"
     },
@@ -1229,7 +1229,7 @@
       "symbol": "open_review",
       "claim": "Full review occupies a board reader slot and has independent focus, not a workspace tab.",
       "commit": "62947f91d5cd6ee494aaae9ed09d794a853e5bab",
-      "url": "/Users/josephwylie/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/beside.rs:224",
+      "url": "/Users/operator/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/beside.rs:224",
       "line_sha256": "086d4fee646878f356123408d70ce925019c3b2d12f09aaecfa36f43244f1300",
       "file_sha256": "e9afbd5575311d33c846f295498bdbb820712e6783a3a12afbbe74241e90a0ca"
     },
@@ -1240,7 +1240,7 @@
       "symbol": "ReviewSlot motion contract",
       "claim": "Reader slot has its own documented open/close animation and restoration contract.",
       "commit": "62947f91d5cd6ee494aaae9ed09d794a853e5bab",
-      "url": "/Users/josephwylie/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/beside.rs:12",
+      "url": "/Users/operator/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/beside.rs:12",
       "line_sha256": "82ab855e8d968d3b536fb88eb57fa0323af7e5b30adbdfa8fe6c89ac9173ade8",
       "file_sha256": "e9afbd5575311d33c846f295498bdbb820712e6783a3a12afbbe74241e90a0ca"
     },
@@ -1251,7 +1251,7 @@
       "symbol": "open_search",
       "claim": "Repository review search is an existing separate presentation; it is not Files explorer search.",
       "commit": "62947f91d5cd6ee494aaae9ed09d794a853e5bab",
-      "url": "/Users/josephwylie/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/review.rs:1175",
+      "url": "/Users/operator/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/review.rs:1175",
       "line_sha256": "fa476f6eb22c62680206d17bd7143c22a214ab026b2557ad4df86ceac37875a1",
       "file_sha256": "927a6c53bcea861c5f8fc9f85d63ee292b19634706c3f1328363a86ec28db884"
     },
@@ -1262,7 +1262,7 @@
       "symbol": "new_terminal_surface",
       "claim": "Native PTY creates one panel tab per shell; spawn failure returns without visible surface.",
       "commit": "62947f91d5cd6ee494aaae9ed09d794a853e5bab",
-      "url": "/Users/josephwylie/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/tools/terminal.rs:93",
+      "url": "/Users/operator/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/tools/terminal.rs:93",
       "line_sha256": "d0519cd92a306ec6883552cf4a12f7569802135e9573c859b7e9c977af675b9a",
       "file_sha256": "88793c5fdf9f4e4b327eacbc08a778240bce6b145bbf28ef091d702560920c15"
     },
@@ -1273,7 +1273,7 @@
       "symbol": "tend_terminal",
       "claim": "Terminal has a real delayed focus handoff.",
       "commit": "62947f91d5cd6ee494aaae9ed09d794a853e5bab",
-      "url": "/Users/josephwylie/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/tools/terminal.rs:200",
+      "url": "/Users/operator/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/tools/terminal.rs:200",
       "line_sha256": "257c5953f8297db64f938a1f5fc0614e4ecd45312cc9141100ded157a97ca500",
       "file_sha256": "88793c5fdf9f4e4b327eacbc08a778240bce6b145bbf28ef091d702560920c15"
     },
@@ -1284,7 +1284,7 @@
       "symbol": "open_side_chat",
       "claim": "Side chat is a panel tool with backing fork and own composer.",
       "commit": "62947f91d5cd6ee494aaae9ed09d794a853e5bab",
-      "url": "/Users/josephwylie/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/side_chat.rs:169",
+      "url": "/Users/operator/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/side_chat.rs:169",
       "line_sha256": "a1ca2dd5c8b9bd1187fb63b050981f6f1b006b69f2691dfe505c1fcb2db55512",
       "file_sha256": "15c9371a17f092aa0d8d34b6a5ee8c1372d7187c8df9ca558100000ed2cfc0eb"
     },
@@ -1295,7 +1295,7 @@
       "symbol": "close_side_tab",
       "claim": "Ordinary tab close removes side-chat state and retires its backing thread.",
       "commit": "62947f91d5cd6ee494aaae9ed09d794a853e5bab",
-      "url": "/Users/josephwylie/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/side_chat.rs:308",
+      "url": "/Users/operator/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/side_chat.rs:308",
       "line_sha256": "85c5ef196a89d70681dd09a2c3a544810ecb5c504befedb49e1fca53e14e53ae",
       "file_sha256": "15c9371a17f092aa0d8d34b6a5ee8c1372d7187c8df9ca558100000ed2cfc0eb"
     },
@@ -1306,7 +1306,7 @@
       "symbol": "open_pr",
       "claim": "Common PR opener sends URL to browser action.",
       "commit": "62947f91d5cd6ee494aaae9ed09d794a853e5bab",
-      "url": "/Users/josephwylie/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit.rs:1827",
+      "url": "/Users/operator/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit.rs:1827",
       "line_sha256": "67e715357e11f9b4f0ed58d9620d3317a3aed44bd2adb5fb3e14bde56323e481",
       "file_sha256": "5d93de49ceee4ff3ec58bb1447bcb5267d4940b9b560bbd50945e5c264f7e804"
     },
@@ -1317,7 +1317,7 @@
       "symbol": "pr_surface",
       "claim": "Native PR detail exists behind a separate entry path.",
       "commit": "62947f91d5cd6ee494aaae9ed09d794a853e5bab",
-      "url": "/Users/josephwylie/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/panel/pull_request.rs:453",
+      "url": "/Users/operator/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit/panel/pull_request.rs:453",
       "line_sha256": "d8ae0fe362ef425ca02d22241dda1059393ee85e2ca201aef15eebe9a6426fa4",
       "file_sha256": "2feae82d7def613841d3d629014696b4b2f4a5f5d577a1304407f9c0cec66d5d"
     },
@@ -1328,7 +1328,7 @@
       "symbol": "root focus ownership",
       "claim": "Current focus reconciliation must be considered with Files native-control ownership.",
       "commit": "62947f91d5cd6ee494aaae9ed09d794a853e5bab",
-      "url": "/Users/josephwylie/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit.rs:10220",
+      "url": "/Users/operator/Desktop/Projects/ferrite/crates/ferrite-cockpit/src/cockpit.rs:10220",
       "line_sha256": "5c3355b6e39f98d593a6aede2b753180ffcb2d04da5e1572c143c53822d8b0bf",
       "file_sha256": "5d93de49ceee4ff3ec58bb1447bcb5267d4940b9b560bbd50945e5c264f7e804"
     }

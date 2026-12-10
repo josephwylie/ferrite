@@ -1,6 +1,6 @@
 # Ferrite audit reproduction evidence
 
-Original source: `/Users/josephwylie/Desktop/Projects/ferrite/.worktrees/ux-audit-2026-09-14`, HEAD `fbc03f3`, branch `audit/full-ux-2026-09-14`.
+Original source: `/Users/operator/Desktop/Projects/ferrite/.worktrees/ux-audit-2026-09-14`, HEAD `fbc03f3`, branch `audit/full-ux-2026-09-14`.
 
 Only a throwaway copy was changed: `/var/folders/5y/hnh41b2j29z8kqxy7ftzfdn80000gn/T/ferrite-ux-decisions-kwkw0hkm` (macOS canonical path starts `/private/var/…`). The directory is also recorded in `/tmp/ferrite-ux-decisions-checkout`. Real provider actions were never sent. All Sessions are the existing test fake. The live Ferrite window was not controlled.
 
@@ -16,11 +16,11 @@ Only a throwaway copy was changed: `/var/folders/5y/hnh41b2j29z8kqxy7ftzfdn80000
 Both commands ran in `/var/folders/5y/hnh41b2j29z8kqxy7ftzfdn80000gn/T/ferrite-ux-decisions-kwkw0hkm`:
 
 ```sh
-CARGO_TARGET_DIR=/Users/josephwylie/Desktop/Projects/ferrite/target cargo test -p ferrite audit_settings_ -- --nocapture 2>&1 | tee /tmp/ferrite-ux-settings-probes.log
+CARGO_TARGET_DIR=/Users/operator/Desktop/Projects/ferrite/target cargo test -p ferrite audit_settings_ -- --nocapture 2>&1 | tee /tmp/ferrite-ux-settings-probes.log
 ```
 
 ```sh
-CARGO_TARGET_DIR=/Users/josephwylie/Desktop/Projects/ferrite/target cargo test -p ferrite audit_ -- --nocapture 2>&1 | tee /tmp/ferrite-ux-all-probes.log
+CARGO_TARGET_DIR=/Users/operator/Desktop/Projects/ferrite/target cargo test -p ferrite audit_ -- --nocapture 2>&1 | tee /tmp/ferrite-ux-all-probes.log
 ```
 
 The pipeline's outer shell exit status is tee's success; Cargo reports test failure in the log. These probes intentionally assert desired UX outcomes and fail against current behavior. This is not a claim that existing repository tests failed. The eight-test run finished: `0 passed; 8 failed; 0 ignored; 0 measured; 352 filtered out` in 0.37s after a 9.62s incremental test build.

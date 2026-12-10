@@ -16,7 +16,7 @@ The JSON companion is an empty array because these observations belong to existi
 | --- | --- |
 | Ferrite source | `62947f91d5cd6ee494aaae9ed09d794a853e5bab` |
 | Build | Parent ran `cargo build --locked -p ferrite --features headless`; exit 0, dev profile, 14m03s. This worker waited for explicit completion and ran no builds or tests. |
-| Executable | `/Users/josephwylie/Desktop/Projects/ferrite/target/debug/ferrite` |
+| Executable | `/Users/operator/Desktop/Projects/ferrite/target/debug/ferrite` |
 | Executable SHA-256 | `8f47873505f48c90a267ef5b02913a345b72e390d17b78cd3a72c552497a2b98` |
 | T3 comparison source | `74573fc29b901bafbf8f1dbb2eb29606da1fa448`; source comparison only, no T3 runtime exercise in this slice |
 | Fresh store | `/tmp/ferrite-audit-runtime-g7gkzsau/threads` |
