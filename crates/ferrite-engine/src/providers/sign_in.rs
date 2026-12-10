@@ -42,6 +42,8 @@ const TICK: Duration = Duration::from_millis(50);
 /// before it is taken to be asking for the code again: Claude refuses a
 /// code cut short at once, then waits.
 const ASKING: Duration = Duration::from_secs(3);
+/// How long a terminal's CLI is given to take a pasted code before Enter.
+const PASTED: Duration = Duration::from_millis(400);
 /// What a pipe is read in: Claude's prompt ends no line.
 const CHUNK: usize = 4096;
 /// What a step hears when the sign-in ends before answering it.
@@ -164,8 +166,9 @@ fn user_code(line: &str) -> bool {
         .is_some_and(|(head, tail)| part(head, 4..=4) && part(tail, 4..=6))
 }
 
-/// `text` without its terminal escapes: CSI sequences, colours among them,
-/// and OSC strings.
+/// `text` without its terminal escapes: CSI sequences, colours among them
+/// and a cursor move read as the space it draws, character sets, and OSC
+/// strings.
 fn plain(text: &str) -> String {
     let mut plain = String::with_capacity(text.len());
     let mut chars = text.chars();
@@ -178,10 +181,16 @@ fn plain(text: &str) -> String {
             Some('[') => {
                 for char in chars.by_ref() {
                     if ('@'..='~').contains(&char) {
+                        // A terminal's CLI moves the cursor for each space.
+                        if matches!(char, 'C' | 'G') {
+                            plain.push(' ');
+                        }
                         break;
                     }
                 }
             }
+            // A character set, named by one more character.
+            Some('(' | ')') => drop(chars.next()),
             Some(']') => {
                 while let Some(char) = chars.next() {
                     if char == '\x07' {
@@ -211,6 +220,15 @@ fn last_line(text: &str) -> Option<String> {
 fn whole_last_line(said: &[u8]) -> Option<String> {
     let plain = plain(&String::from_utf8_lossy(said));
     last_line(plain.rsplit_once('\n')?.0)
+}
+
+/// Why `claude setup-token` would start its sign-in over, as it said
+/// before offering to (`Press Enter to retry`): it took the code whole and
+/// its service refused it.
+fn retry(said: &[u8]) -> Option<String> {
+    let plain = plain(&String::from_utf8_lossy(said));
+    let (before, _) = plain.split_once("Press Enter to retry")?;
+    Some(last_line(before).unwrap_or_else(|| "Claude did not accept that code".into()))
 }
 
 /// The token `claude setup-token` showed once it made it, read from whole
@@ -417,6 +435,10 @@ impl Run {
                 (tree, None, pipes)
             }
             Makes::Token => {
+                // The window opens the page. Claude would open one of its
+                // own beside it, whose sign-in gives no code to paste.
+                #[cfg(unix)]
+                command.env("BROWSER", "true");
                 let (tree, Terminal { master, reader, writer }) =
                     Process::on_terminal(&command, COLUMNS).map_err(not_started)?;
                 self.stdin = Some(writer);
@@ -481,10 +503,8 @@ impl Run {
         let name = self.provider.cli_name();
         let since = self.said.len();
         let pasted = code.is_some();
-        // A terminal's Enter is a carriage return.
-        let enter = if self.makes == Makes::Token { "\r" } else { "\n" };
-        if let (Some(stdin), Some(code)) = (self.stdin.as_mut(), code) {
-            let _ = write!(stdin, "{}{enter}", code.reveal()).and_then(|()| stdin.flush());
+        if let Some(code) = code {
+            self.hand(&code);
         }
         let mut heard_at = Instant::now();
         let status = loop {
@@ -503,6 +523,12 @@ impl Run {
                     return Err(format!("{name} did not finish signing in in time, so it was stopped"));
                 }
                 Now::Running if pasted && heard_at.elapsed() >= ASKING => {
+                    if let Some(error) = retry(&self.said[since..]) {
+                        // Its next code would be another sign-in's: the
+                        // page shown is spent.
+                        self.stop();
+                        return Err(error);
+                    }
                     let said = whole_last_line(&self.said[since..]).filter(|said| !said.contains(TOKEN));
                     if let Some(said) = said {
                         return Ok(Finished::Refused(said));
@@ -532,6 +558,28 @@ impl Run {
         match self::status(self.provider, program) {
             Some(true) => Ok(Finished::SignedIn),
             _ => Err(format!("{name} ended, but it is not signed in")),
+        }
+    }
+
+    /// Type `code` and press Enter. On a terminal Enter is a carriage
+    /// return and a key of its own, pressed once the code is taken: Claude
+    /// reads a code and an Enter that arrive together as one paste, and
+    /// waits on.
+    fn hand(&mut self, code: &Withheld) {
+        let Some(stdin) = self.stdin.as_mut() else { return };
+        if self.makes != Makes::Token {
+            let _ = writeln!(stdin, "{}", code.reveal()).and_then(|()| stdin.flush());
+            return;
+        }
+        let _ = stdin.write_all(code.reveal().as_bytes()).and_then(|()| stdin.flush());
+        let by = Instant::now() + PASTED;
+        while Instant::now() < by {
+            if let Some((_, again)) = self.hear(TICK) {
+                again.give(Err("The sign-in is already finishing".into()));
+            }
+        }
+        if let Some(stdin) = self.stdin.as_mut() {
+            let _ = stdin.write_all(b"\r").and_then(|()| stdin.flush());
         }
     }
 
@@ -686,6 +734,16 @@ mod tests {
     }
 
     #[test]
+    fn a_code_claude_would_retry_after_is_refused_in_its_words() {
+        let said = "\x1b(B\r ****\r\r\n \r \u{2718}\x1b[4GOAuth\x1b[10Gerror:\x1b[17GThat\x1b[22Gcode\x1b[27Gwasn't\x1b[34Gaccepted.\r\r\n\r\r\n\x1b[2GPress\x1b[8GEnter\x1b[14Gto\x1b[17Gretry\r\r\n";
+        assert_eq!(
+            retry(said.as_bytes()),
+            Some("\u{2718} OAuth error: That code wasn't accepted.".into())
+        );
+        assert_eq!(retry(b"That doesn't look like the full code.\n"), None);
+    }
+
+    #[test]
     fn no_page_until_its_lines_are_whole() {
         let cut = CLAUDE.find("s3nt").unwrap();
         assert_eq!(page(Provider::Claude, &CLAUDE[..cut]), None, "an address cut short");
@@ -704,6 +762,7 @@ mod tests {
     #[test]
     fn what_a_cli_writes_reads_without_its_escapes() {
         assert_eq!(plain("\x1b[94mhttps://a\x1b[0m"), "https://a");
+        assert_eq!(plain("\x1b(B\x1b[2GThat\x1b[7Gcode"), " That code");
         assert_eq!(plain("\x1b]8;;https://a\x07link\x1b]8;;\x1b\\"), "link");
         assert_eq!(last_line("Couldn't log in: bad code\n\n"), Some("Couldn't log in: bad code".into()));
         assert_eq!(whole_last_line(b"Cut short.\nPaste code here > "), Some("Cut short.".into()));
