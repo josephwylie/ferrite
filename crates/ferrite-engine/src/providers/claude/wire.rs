@@ -167,13 +167,20 @@ pub(in crate::providers) fn parse_capabilities(
             .and_then(Value::as_array)
             .map(|commands| commands.iter().filter_map(command_entry).collect())
             .unwrap_or_default(),
-        // `Claude Max`: the popover's head names the plan alone, as
-        // Claude's does (`Plan usage limits · Max`).
-        plan: body["account"]["subscriptionType"]
-            .as_str()
-            .map(|plan| plan.trim().trim_start_matches("Claude ").trim())
-            .filter(|plan| !plan.is_empty())
-            .map(str::to_owned),
+        account: ferrite_core::account::AccountLabel {
+            name: body["account"]["email"]
+                .as_str()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned),
+            // `Claude Max`: the popover's head names the plan alone, as
+            // Claude's does (`Plan usage limits · Max`).
+            plan: body["account"]["subscriptionType"]
+                .as_str()
+                .map(|plan| plan.trim().trim_start_matches("Claude ").trim())
+                .filter(|plan| !plan.is_empty())
+                .map(str::to_owned),
+        },
     })
 }
 
@@ -1990,8 +1997,8 @@ mod tests {
             // `a_thinking_estimate_rides_beside_the_thinking_phase`.
             SessionEvent::ThinkingTokens { .. } => return None,
             // Rides the initialize handshake, read by the reader like the
-            // model menu; proved by `the_handshake_names_the_plan`.
-            SessionEvent::AccountPlan { .. } => return None,
+            // model menu; proved by `the_handshake_names_the_account_and_its_plan`.
+            SessionEvent::AccountLabel(_) => return None,
             // Read from `init` by the Activity decoder; proved on a capture there.
             SessionEvent::Handshake { .. } => return None,
             SessionEvent::HookRan { .. } => "HookRan",
@@ -2456,15 +2463,17 @@ mod tests {
         assert!(haiku.efforts.is_empty(), "Haiku announces no effort levels");
     }
 
-    /// The handshake names the account's plan, for the usage popover.
+    /// The handshake names the account and its plan, for the usage
+    /// popover.
     #[test]
-    fn the_handshake_names_the_plan() {
+    fn the_handshake_names_the_account_and_its_plan() {
         let capabilities = parse_capabilities(
             include_str!("../../../tests/fixtures/claude-initialize-2.1.259.jsonl").trim_end(),
             "req_1",
         )
         .expect("the capture answers req_1");
-        assert_eq!(capabilities.plan.as_deref(), Some("Max"));
+        assert_eq!(capabilities.account.plan.as_deref(), Some("Max"));
+        assert!(capabilities.account.name.is_some_and(|name| name.contains('@')));
     }
 
     /// The 2.1.259 handshake: every row's effort ladder rides

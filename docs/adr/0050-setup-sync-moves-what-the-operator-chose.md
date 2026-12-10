@@ -104,6 +104,11 @@ differently on each side", is gone. A sign-in already on either side stays
 as it is: none is moved, removed or put back, whatever a base says. Setup
 sync no longer reads the Keychain. Each computer is signed in on its own.
 
+**Amended 2026-12-10 by ADR 0055.** This holds for each CLI's own
+sign-in, which renews itself. A Claude setup token does not renew, so
+Ferrite holds one for each Claude account and hands the same token to
+every Machine. Setup sync still moves no credential.
+
 ## What of an Each key travels
 
 An entry of an `Each` key travels only when what it names is there on

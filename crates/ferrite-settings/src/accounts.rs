@@ -1,0 +1,875 @@
+//! Accounts (ADR 0055): the Settings page that lists every account Ferrite
+//! holds and each provider's CLI sign-in, the same on every linked
+//! computer, beside the one selected. It owns which account is selected and
+//! which one's Remove waits for its confirm. What it lists it reads through
+//! a `Source` (`AccountsInputs`: the set as the window merges it, and what
+//! each Machine says of it); what the operator asks it says as an
+//! `AccountsEvent`, which the window carries out on the whole set.
+//!
+//! A row is a held account, or a provider's own CLI sign-in. Claude's
+//! sign-in reports a name, so computers signed in as one name are one row;
+//! the other providers report none, so each has one row for its sign-in.
+//! Its usage is the newest reading among the computers it stands for.
+
+use std::rc::Rc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use ferrite_core::account::{Account, AccountId, AccountLabel, AccountSet};
+use ferrite_core::protocol::{WireHeldAccount, WireHeldStatus, WireRateLimits, WireRateWindow};
+use ferrite_core::provider::Provider;
+use ferrite_core::MachineId;
+use ferrite_ui::frame::settings::{self, AccountMenu, ConnectionAction, Tone};
+use ferrite_ui::source::Source;
+use gpui::{App, Context, EventEmitter, SharedString, Window};
+
+/// What the page draws from, as the window has it this frame.
+#[derive(Clone, Debug, Default)]
+pub struct AccountsInputs {
+    /// The set, as the window merges every Machine's copy.
+    pub set: AccountSet,
+    /// This computer first, then every other Machine the window holds.
+    pub machines: Vec<MachineFacts>,
+}
+
+/// What one Machine says of the accounts.
+#[derive(Clone, Debug)]
+pub struct MachineFacts {
+    pub key: MachineId,
+    pub name: SharedString,
+    /// This computer.
+    pub here: bool,
+    /// The window reaches its Server.
+    pub reachable: bool,
+    /// The held accounts it holds, with how each token stands there.
+    pub held: Vec<WireHeldAccount>,
+    /// Each account its Server heard from, with its label and readings.
+    pub accounts: Vec<(Provider, Account, AccountLabel, WireRateLimits)>,
+    /// Whether each provider's CLI is signed in there, once asked.
+    pub sign_ins: Vec<(Provider, SignIn)>,
+    /// Why it could not be given what its copy lacks.
+    pub failure: Option<SharedString>,
+}
+
+/// Whether a Machine's CLI is signed in, as far as the window knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignIn {
+    /// Asked, not answered yet.
+    Checking,
+    SignedIn,
+    SignedOut,
+    /// The CLI cannot tell.
+    Unknown,
+}
+
+/// What the page asks of the window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AccountsEvent {
+    /// Add a Claude account, through the sign-in sheet.
+    Add,
+    /// Make `account` the provider's active account everywhere.
+    Activate(Provider, Account),
+    /// A new token for the account, named as its row is, through the
+    /// sign-in sheet.
+    Renew(AccountId, SharedString),
+    /// Remove the account from the set, on every Machine.
+    Remove(AccountId),
+    /// Sign the provider's CLI in on the Machine (ADR 0051).
+    SignIn(MachineId, Provider),
+}
+
+/// Which row is which, from one frame to the next.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Key {
+    Held(AccountId),
+    /// A provider's CLI sign-in; Claude's by the name it reports.
+    Cli(Provider, Option<String>),
+}
+
+/// One row, as the page lists it.
+struct Listed {
+    key: Key,
+    provider: Provider,
+    name: SharedString,
+    plan: Option<SharedString>,
+    active: bool,
+    five_hour: Option<WireRateWindow>,
+    weekly: Option<WireRateWindow>,
+    machines: Vec<Standing>,
+}
+
+/// Where the account stands on one Machine.
+struct Standing {
+    name: SharedString,
+    tone: Tone,
+    status: SharedString,
+    sign_in: Option<(MachineId, Provider)>,
+}
+
+/// What the CLI sign-in row is called, with no name to give it.
+const CLI_SIGN_IN: &str = "CLI sign-in";
+/// The usage line with no reading.
+const NOT_REPORTED: &str = "Not reported";
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+pub struct AccountsView {
+    inputs: Source<AccountsInputs, ()>,
+    selected: Option<Key>,
+    /// The account whose Remove waits for its confirm.
+    asking: Option<AccountId>,
+}
+
+impl EventEmitter<AccountsEvent> for AccountsView {}
+
+fn action(
+    cx: &Context<AccountsView>,
+    act: impl Fn(&mut AccountsView, &mut Context<AccountsView>) + 'static,
+) -> settings::WindowAct {
+    let view = cx.entity().downgrade();
+    Rc::new(move |_: &mut Window, cx: &mut App| {
+        let _ = view.update(cx, |view, cx| act(view, cx));
+    })
+}
+
+impl AccountsView {
+    pub fn new(inputs: Source<AccountsInputs, ()>) -> Self {
+        Self {
+            inputs,
+            selected: None,
+            asking: None,
+        }
+    }
+
+    /// Read from `inputs` from now: a visual reference's fixture.
+    pub fn read_from(&mut self, inputs: Source<AccountsInputs, ()>, cx: &mut Context<Self>) {
+        self.inputs = inputs;
+        cx.notify();
+    }
+
+    /// The page, for the Settings sheet.
+    pub fn page(&mut self, cx: &mut Context<Self>) -> settings::AccountsPage {
+        let inputs = self.inputs.read(&(), cx).unwrap_or_default();
+        let now = ferrite_core::clock::system_time();
+        let listed = listed(&inputs, now);
+        if !listed.iter().any(|row| Some(&row.key) == self.selected.as_ref()) {
+            self.selected = listed.first().map(|row| row.key.clone());
+        }
+        if !listed
+            .iter()
+            .any(|row| matches!(&row.key, Key::Held(id) if Some(id) == self.asking.as_ref()))
+        {
+            self.asking = None;
+        }
+        let here = inputs
+            .machines
+            .iter()
+            .find(|machine| machine.here)
+            .or_else(|| inputs.machines.iter().find(|machine| machine.reachable))
+            .map(|machine| machine.key);
+        let groups = Provider::ALL
+            .into_iter()
+            .map(|provider| settings::AccountGroup {
+                provider,
+                add: action(cx, move |_, cx| match (provider, here) {
+                    (Provider::Claude, _) => cx.emit(AccountsEvent::Add),
+                    (_, Some(here)) => cx.emit(AccountsEvent::SignIn(here, provider)),
+                    (_, None) => {}
+                }),
+                rows: listed
+                    .iter()
+                    .filter(|row| row.provider == provider)
+                    .map(|row| {
+                        let key = row.key.clone();
+                        settings::AccountRow {
+                            name: row.name.clone(),
+                            active: row.active,
+                            tight: row
+                                .weekly
+                                .filter(|weekly| tight(weekly.used_fraction))
+                                .map(|weekly| percent(weekly.used_fraction)),
+                            selected: Some(&row.key) == self.selected.as_ref(),
+                            select: action(cx, move |view, cx| {
+                                view.selected = Some(key.clone());
+                                view.asking = None;
+                                cx.notify();
+                            }),
+                        }
+                    })
+                    .collect(),
+            })
+            .collect();
+        let detail = listed
+            .into_iter()
+            .find(|row| Some(&row.key) == self.selected.as_ref())
+            .map(|row| self.detail(row, now, cx));
+        settings::AccountsPage { groups, detail }
+    }
+
+    fn detail(&self, row: Listed, now: SystemTime, cx: &Context<Self>) -> settings::AccountDetail {
+        let Listed {
+            key,
+            provider,
+            name,
+            plan,
+            active,
+            five_hour,
+            weekly,
+            machines,
+        } = row;
+        let account = match &key {
+            Key::Held(id) => Account::Held(id.clone()),
+            Key::Cli(..) => Account::Cli,
+        };
+        let make_active = (!active).then(|| {
+            action(cx, move |_, cx| cx.emit(AccountsEvent::Activate(provider, account.clone())))
+        });
+        let menu = match key {
+            Key::Cli(..) => AccountMenu::None,
+            Key::Held(id) if self.asking.as_ref() == Some(&id) => AccountMenu::Confirm {
+                cancel: action(cx, |view, cx| {
+                    view.asking = None;
+                    cx.notify();
+                }),
+                confirm: action(cx, move |view, cx| {
+                    view.asking = None;
+                    cx.emit(AccountsEvent::Remove(id.clone()));
+                    cx.notify();
+                }),
+            },
+            Key::Held(id) => {
+                let renew = (id.clone(), name.clone());
+                AccountMenu::Actions(vec![
+                    ConnectionAction {
+                        id: "account-renew".into(),
+                        label: "Renew".into(),
+                        enabled: true,
+                        act: action(cx, move |_, cx| {
+                            let (id, name) = renew.clone();
+                            cx.emit(AccountsEvent::Renew(id, name))
+                        }),
+                    },
+                    ConnectionAction {
+                        id: "account-remove".into(),
+                        label: "Remove".into(),
+                        enabled: true,
+                        act: action(cx, move |view, cx| {
+                            view.asking = Some(id.clone());
+                            cx.notify();
+                        }),
+                    },
+                ])
+            }
+        };
+        let read = [five_hour, weekly]
+            .into_iter()
+            .flatten()
+            .filter_map(|window| window.saved_at)
+            .max()
+            .map(|at| {
+                let ago = ferrite_ui::age::since_label(UNIX_EPOCH + Duration::from_secs(at), now);
+                if ago.is_empty() {
+                    SharedString::from("Read just now")
+                } else {
+                    format!("Read {ago} ago").into()
+                }
+            });
+        let windows: Vec<_> = [("5-hour", five_hour, 5 * 3_600), ("Weekly", weekly, 7 * 86_400)]
+            .into_iter()
+            .filter_map(|(name, window, span)| {
+                let window = window?;
+                let used = window.used_fraction.clamp(0., 1.);
+                Some(settings::UsageWindow {
+                    name,
+                    used,
+                    percent: percent(used),
+                    tight: tight(used),
+                    resets: ferrite_pane::pane::reset_label(window.resets_at, Duration::from_secs(span), now),
+                })
+            })
+            .collect();
+        let read = match read {
+            Some(read) => read,
+            None if windows.is_empty() => NOT_REPORTED.into(),
+            None => SharedString::default(),
+        };
+        settings::AccountDetail {
+            provider,
+            name,
+            plan,
+            make_active,
+            menu,
+            read,
+            windows,
+            machines: machines
+                .into_iter()
+                .map(|standing| settings::AccountMachine {
+                    name: standing.name,
+                    tone: standing.tone,
+                    status: standing.status,
+                    sign_in: standing.sign_in.map(|(machine, provider)| {
+                        action(cx, move |_, cx| cx.emit(AccountsEvent::SignIn(machine, provider)))
+                    }),
+                })
+                .collect(),
+        }
+    }
+}
+
+/// A share as the usage surfaces print it: `93%`.
+fn percent(fraction: f32) -> SharedString {
+    format!("{}%", (fraction.clamp(0., 1.) * 100.).round() as u32).into()
+}
+
+/// A window that runs tight: the warning's colour.
+fn tight(fraction: f32) -> bool {
+    fraction >= ferrite_ui::theme::USAGE_TIGHT
+}
+
+/// The newer of two readings of one window.
+fn newer(a: Option<WireRateWindow>, b: Option<WireRateWindow>) -> Option<WireRateWindow> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(if b.saved_at > a.saved_at { b } else { a }),
+        (a, b) => a.or(b),
+    }
+}
+
+/// Every row, by provider in `Provider::ALL` order: held accounts by when
+/// they were made, then the CLI sign-in's.
+fn listed(inputs: &AccountsInputs, now: SystemTime) -> Vec<Listed> {
+    let in_effect = inputs.set.in_effect();
+    let now_ms = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64;
+    let mut rows = Vec::new();
+    for provider in Provider::ALL {
+        let active = in_effect.of(provider);
+        let mut held: Vec<_> = inputs
+            .set
+            .records()
+            .filter_map(|record| Some((&record.id, record.held.as_ref()?)))
+            .filter(|(_, held)| held.provider == provider)
+            .collect();
+        held.sort_by_key(|(id, held)| (held.made_ms, (*id).clone()));
+        for (id, record) in held {
+            let account = Account::Held(id.clone());
+            let label = reported_label(inputs, provider, &account).unwrap_or_else(|| record.label.clone());
+            let (five_hour, weekly) = readings(inputs, provider, &account, |_| true);
+            rows.push(Listed {
+                key: Key::Held(id.clone()),
+                provider,
+                name: label
+                    .name
+                    .clone()
+                    .map(SharedString::from)
+                    .unwrap_or_else(|| stand_in(id)),
+                plan: label.plan.map(SharedString::from),
+                active: active == account,
+                five_hour,
+                weekly,
+                machines: inputs
+                    .machines
+                    .iter()
+                    .map(|machine| held_standing(machine, id, now_ms))
+                    .collect(),
+            });
+        }
+        // Claude's sign-in by the names it reports; another's as one.
+        let mut names: Vec<String> = match provider {
+            Provider::Claude => inputs
+                .machines
+                .iter()
+                .filter_map(|machine| cli_label(machine, provider)?.name)
+                .collect(),
+            _ => Vec::new(),
+        };
+        names.sort();
+        names.dedup();
+        let names: Vec<Option<String>> = if names.is_empty() {
+            vec![None]
+        } else {
+            names.into_iter().map(Some).collect()
+        };
+        for name in names {
+            let signed_in_as = |machine: &MachineFacts| {
+                name.is_none() || cli_label(machine, provider).and_then(|label| label.name) == name
+            };
+            let (five_hour, weekly) = readings(inputs, provider, &Account::Cli, signed_in_as);
+            let plan = inputs
+                .machines
+                .iter()
+                .filter(|machine| signed_in_as(machine))
+                .find_map(|machine| cli_label(machine, provider)?.plan);
+            rows.push(Listed {
+                key: Key::Cli(provider, name.clone()),
+                provider,
+                name: name.clone().map_or(CLI_SIGN_IN.into(), SharedString::from),
+                plan: plan.map(SharedString::from),
+                active: active == Account::Cli,
+                five_hour,
+                weekly,
+                machines: inputs
+                    .machines
+                    .iter()
+                    .map(|machine| cli_standing(machine, provider, name.as_deref()))
+                    .collect(),
+            });
+        }
+    }
+    rows
+}
+
+/// An account a Thread could run on, named and read as the page lists it.
+pub struct Runnable {
+    pub account: Account,
+    pub name: SharedString,
+    pub plan: Option<SharedString>,
+    /// Its provider's active account.
+    pub active: bool,
+    pub limits: WireRateLimits,
+}
+
+/// The accounts a Thread of `provider` on `machine` could run on, as the
+/// page lists them: the provider's held accounts, then `machine`'s own CLI
+/// sign-in, unless it is signed out there.
+pub fn runnable(inputs: &AccountsInputs, provider: Provider, machine: MachineId, now: SystemTime) -> Vec<Runnable> {
+    let there = inputs.machines.iter().find(|each| each.key == machine);
+    let signed_out = there.is_some_and(|there| there.sign_ins.contains(&(provider, SignIn::SignedOut)));
+    let signed_in_as = there.and_then(|there| cli_label(there, provider)?.name);
+    listed(inputs, now)
+        .into_iter()
+        .filter(|row| row.provider == provider)
+        .filter_map(|row| {
+            let account = match row.key {
+                Key::Held(id) => Account::Held(id),
+                Key::Cli(_, name) if name == signed_in_as && !signed_out => Account::Cli,
+                Key::Cli(..) => return None,
+            };
+            Some(Runnable {
+                account,
+                name: row.name,
+                plan: row.plan,
+                active: row.active,
+                limits: WireRateLimits {
+                    five_hour: row.five_hour,
+                    weekly: row.weekly,
+                },
+            })
+        })
+        .collect()
+}
+
+/// A held account with no name yet: `Account 3f9a`, from its id.
+fn stand_in(id: &AccountId) -> SharedString {
+    let short: String = id.as_str().chars().filter(char::is_ascii_alphanumeric).take(4).collect();
+    format!("Account {short}").into()
+}
+
+/// The label a Machine's Server last heard `account` report.
+fn reported_label(inputs: &AccountsInputs, provider: Provider, account: &Account) -> Option<AccountLabel> {
+    inputs
+        .machines
+        .iter()
+        .flat_map(|machine| &machine.accounts)
+        .find(|(each, kind, label, _)| *each == provider && kind == account && label.name.is_some())
+        .map(|(_, _, label, _)| label.clone())
+}
+
+/// What a Machine's own CLI sign-in reported itself as.
+fn cli_label(machine: &MachineFacts, provider: Provider) -> Option<AccountLabel> {
+    machine
+        .accounts
+        .iter()
+        .find(|(each, account, ..)| *each == provider && *account == Account::Cli)
+        .map(|(_, _, label, _)| label.clone())
+}
+
+/// The newest reading of each window of `account`, among the Machines
+/// `counts` keeps.
+fn readings(
+    inputs: &AccountsInputs,
+    provider: Provider,
+    account: &Account,
+    counts: impl Fn(&MachineFacts) -> bool,
+) -> (Option<WireRateWindow>, Option<WireRateWindow>) {
+    inputs
+        .machines
+        .iter()
+        .filter(|machine| counts(machine))
+        .flat_map(|machine| &machine.accounts)
+        .filter(|(each, kind, ..)| *each == provider && kind == account)
+        .fold((None, None), |(five_hour, weekly), (.., limits)| {
+            (newer(five_hour, limits.five_hour), newer(weekly, limits.weekly))
+        })
+}
+
+/// Where a held account stands on `machine`.
+fn held_standing(machine: &MachineFacts, id: &AccountId, now_ms: i64) -> Standing {
+    let (tone, status): (Tone, SharedString) = if !machine.reachable {
+        (Tone::Quiet, "Not reachable".into())
+    } else {
+        match machine.held.iter().find(|held| &held.id == id) {
+            Some(held) => match held.status {
+                WireHeldStatus::Active => (Tone::Good, "Signed in".into()),
+                WireHeldStatus::Expiring => {
+                    let days = ((held.expires_ms - now_ms).max(0) + DAY_MS - 1) / DAY_MS;
+                    let days = if days == 1 { "1 day".to_string() } else { format!("{days} days") };
+                    (Tone::Warn, format!("Token expires in {days}").into())
+                }
+                WireHeldStatus::Expired => (Tone::Bad, "Expired".into()),
+                WireHeldStatus::Unknown => (Tone::Quiet, "Unknown".into()),
+            },
+            None => match &machine.failure {
+                Some(failure) => (Tone::Bad, failure.clone()),
+                None => (Tone::Quiet, "Not here yet".into()),
+            },
+        }
+    };
+    Standing {
+        name: machine.name.clone(),
+        tone,
+        status,
+        sign_in: None,
+    }
+}
+
+/// Where a provider's CLI sign-in stands on `machine`, for the row of the
+/// name `name`, or of every name.
+fn cli_standing(machine: &MachineFacts, provider: Provider, name: Option<&str>) -> Standing {
+    let standing = |tone, status: &str| Standing {
+        name: machine.name.clone(),
+        tone,
+        status: status.to_string().into(),
+        sign_in: None,
+    };
+    if !machine.reachable {
+        return standing(Tone::Quiet, "Not reachable");
+    }
+    let sign_in = machine
+        .sign_ins
+        .iter()
+        .find(|(each, _)| *each == provider)
+        .map(|(_, sign_in)| *sign_in);
+    let reported = cli_label(machine, provider).and_then(|label| label.name);
+    match (sign_in, name, reported) {
+        (Some(SignIn::SignedOut), ..) => Standing {
+            sign_in: Some((machine.key, provider)),
+            ..standing(Tone::Bad, "Signed out")
+        },
+        (_, Some(name), Some(reported)) if name != reported => {
+            standing(Tone::Quiet, &format!("Signed in as {reported}"))
+        }
+        (_, _, Some(_)) | (Some(SignIn::SignedIn), ..) => standing(Tone::Good, "Signed in"),
+        (Some(SignIn::Checking), ..) => standing(Tone::Quiet, "Checking\u{2026}"),
+        (Some(SignIn::Unknown) | None, ..) => standing(Tone::Quiet, "Not known"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferrite_core::account::{Held, Record};
+    use ferrite_ui::testing::{click, mount, record, shows, Heard};
+    use gpui::prelude::*;
+    use gpui::{div, px, Entity, FocusHandle, TestAppContext, VisualTestContext};
+
+    /// The Settings sheet's part in it: the Accounts page, drawn as the app
+    /// draws the sheet (`ferrite_frame`).
+    struct Host {
+        page: Entity<AccountsView>,
+        focus: FocusHandle,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let page = self.page.update(cx, |page, cx| page.page(cx));
+            let sheet = ferrite_ui::frame::SettingsSheet {
+                pages: vec![settings::Page {
+                    key: settings::PageKey::Accounts,
+                    body: settings::Body::Accounts(page),
+                    scope: None,
+                }],
+                selected: settings::PageKey::Accounts,
+                focus: self.focus.clone(),
+                select: Rc::new(|_, _, _| {}),
+                step: Box::new(|_, _, _| {}),
+            };
+            let drawn = ferrite_ui::frame::active().settings(sheet, window, cx);
+            div()
+                .size_full()
+                .relative()
+                .child(ferrite_ui::sheet::veil().child(drawn.card))
+        }
+    }
+
+    /// The accounts as the window keeps them.
+    struct Kept(AccountsInputs);
+
+    fn now_s() -> u64 {
+        ferrite_core::clock::system_time()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    }
+
+    fn label(name: Option<&str>) -> AccountLabel {
+        AccountLabel {
+            name: name.map(str::to_string),
+            plan: name.map(|_| "Max".to_string()),
+        }
+    }
+
+    fn held(id: &str, made_ms: i64) -> Record {
+        Record {
+            id: AccountId::new(id),
+            changed_ms: made_ms,
+            held: Some(Held {
+                provider: Provider::Claude,
+                label: AccountLabel::default(),
+                made_ms,
+            }),
+        }
+    }
+
+    fn holding(id: &str, status: WireHeldStatus) -> WireHeldAccount {
+        WireHeldAccount {
+            id: AccountId::new(id),
+            provider: Provider::Claude,
+            label: AccountLabel::default(),
+            made_ms: 1,
+            expires_ms: (now_s() as i64 + 9 * 86_400) * 1000,
+            status,
+            changed_ms: None,
+        }
+    }
+
+    fn weekly(used: f32) -> WireRateLimits {
+        WireRateLimits {
+            five_hour: None,
+            weekly: Some(WireRateWindow {
+                used_fraction: used,
+                resets_at: None,
+                saved_at: Some(now_s() - 120),
+            }),
+        }
+    }
+
+    fn machine(name: &str, here: bool) -> MachineFacts {
+        MachineFacts {
+            key: MachineId::mint(),
+            name: name.to_string().into(),
+            here,
+            reachable: true,
+            held: vec![holding("work", WireHeldStatus::Active), holding("spare", WireHeldStatus::Active)],
+            accounts: Vec::new(),
+            sign_ins: Provider::ALL.map(|provider| (provider, SignIn::SignedIn)).to_vec(),
+            failure: None,
+        }
+    }
+
+    /// Two held Claude accounts, `work@example.com` (active, 93% of its
+    /// week) and one with no name or reading yet, on this computer and
+    /// `box`, where Codex is signed out.
+    fn two() -> AccountsInputs {
+        let mut set = AccountSet::default();
+        set.apply(held("work", 1));
+        set.apply(held("spare", 2));
+        set.activate(Provider::Claude, Account::Held(AccountId::new("work")), 3);
+        let mut here = machine("This computer", true);
+        let work = Account::Held(AccountId::new("work"));
+        here.accounts
+            .push((Provider::Claude, work, label(Some("work@example.com")), weekly(0.93)));
+        let mut away = machine("box", false);
+        away.sign_ins = vec![(Provider::Codex, SignIn::SignedOut)];
+        AccountsInputs {
+            set,
+            machines: vec![here, away],
+        }
+    }
+
+    fn open(inputs: AccountsInputs, cx: &mut TestAppContext) -> (Entity<Host>, Entity<Kept>, &mut VisualTestContext) {
+        ferrite_ui::frame::install(ferrite_frame::Frame { menus: Vec::new });
+        let kept = cx.new(|_| Kept(inputs));
+        let source = Source::of(&kept, |kept: &Kept, _: &(), _| Some(kept.0.clone()));
+        let (host, cx) = mount(cx, move |_, cx| Host {
+            page: cx.new(|_| AccountsView::new(source)),
+            focus: cx.focus_handle(),
+        });
+        cx.simulate_resize(gpui::size(px(1000.), px(700.)));
+        cx.run_until_parked();
+        (host, kept, cx)
+    }
+
+    fn heard(host: &Entity<Host>, cx: &mut VisualTestContext) -> Heard<AccountsEvent> {
+        let page = host.read_with(cx, |host, _| host.page.clone());
+        record(cx, &page, |event: &AccountsEvent| event.clone())
+    }
+
+    /// The words drawn as `selector`.
+    fn text(cx: &mut VisualTestContext, selector: &str) -> String {
+        cx.update(|window, _| window.debug_text(selector))
+            .unwrap_or_default()
+            .join(" ")
+    }
+
+    fn keep(kept: &Entity<Kept>, cx: &mut VisualTestContext, change: impl FnOnce(&mut AccountsInputs)) {
+        kept.update(cx, |kept, cx| {
+            change(&mut kept.0);
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    /// A row per account, grouped by provider: Claude's held accounts by
+    /// name or a stand-in, then its sign-in; each other provider's sign-in.
+    /// The active one is ticked, and a week past 80% is said in the row.
+    #[gpui::test]
+    fn each_account_is_a_row_under_its_provider(cx: &mut TestAppContext) {
+        let (_host, _kept, cx) = open(two(), cx);
+        assert!(text(cx, "account-row-claude-0").starts_with("work@example.com"));
+        assert_eq!(text(cx, "account-tight-claude-0"), "93%");
+        assert_eq!(text(cx, "account-row-claude-1"), "Account spar");
+        assert_eq!(text(cx, "account-row-claude-2"), "CLI sign-in");
+        assert!(!shows(cx, "account-row-claude-3"));
+        for provider in ["codex", "grok", "gemini"] {
+            assert_eq!(text(cx, &format!("account-row-{provider}-0")), "CLI sign-in");
+            assert!(shows(cx, &format!("account-add-{provider}")));
+        }
+        assert!(shows(cx, "account-active-claude-0"));
+        assert!(!shows(cx, "account-active-claude-1"));
+        assert!(!shows(cx, "account-tight-claude-1"));
+        assert!(shows(cx, "account-active-codex-0"), "Codex runs on its sign-in");
+    }
+
+    /// Make active says so to the window; once the set has it, the tick
+    /// moves and the account reads as active.
+    #[gpui::test]
+    fn make_active_asks_the_window_and_the_tick_follows(cx: &mut TestAppContext) {
+        let (host, kept, cx) = open(two(), cx);
+        let heard = heard(&host, cx);
+        assert!(shows(cx, "account-is-active"), "the first row is selected, and active");
+        click(cx, "account-row-claude-1");
+        assert_eq!(text(cx, "account-name"), "Account spar");
+        assert!(!shows(cx, "account-is-active"));
+        click(cx, "account-make-active");
+        let spare = Account::Held(AccountId::new("spare"));
+        assert_eq!(heard.take(), [AccountsEvent::Activate(Provider::Claude, spare.clone())]);
+
+        keep(&kept, cx, |inputs| {
+            inputs.set.activate(Provider::Claude, spare, 4);
+        });
+        assert!(shows(cx, "account-is-active"));
+        assert!(!shows(cx, "account-make-active"));
+        assert!(shows(cx, "account-active-claude-1"));
+        assert!(!shows(cx, "account-active-claude-0"), "one active account a provider");
+    }
+
+    /// Remove asks in the account's own head first; Cancel removes nothing
+    /// and only the confirm says it to the window. A CLI sign-in has no
+    /// menu.
+    #[gpui::test]
+    fn remove_asks_first(cx: &mut TestAppContext) {
+        let (host, _kept, cx) = open(two(), cx);
+        let heard = heard(&host, cx);
+        click(cx, "account-row-claude-1");
+        click(cx, "account-menu");
+        click(cx, "account-remove");
+        assert!(heard.take().is_empty(), "Remove alone removes nothing");
+        assert_eq!(text(cx, "account-remove-confirm"), "Remove");
+        click(cx, "account-remove-cancel");
+        assert!(!shows(cx, "account-remove-confirm"));
+        assert!(heard.take().is_empty(), "Cancel removes nothing");
+
+        click(cx, "account-menu");
+        click(cx, "account-remove");
+        click(cx, "account-remove-confirm");
+        assert_eq!(heard.take(), [AccountsEvent::Remove(AccountId::new("spare"))]);
+
+        click(cx, "account-row-claude-2");
+        assert!(!shows(cx, "account-menu"), "a CLI sign-in is not Ferrite's to remove");
+    }
+
+    /// An account with a reading says how long ago it was read, with each
+    /// window's share; one with none says so, with no meters.
+    #[gpui::test]
+    fn usage_says_not_reported_with_no_reading(cx: &mut TestAppContext) {
+        let (_host, _kept, cx) = open(two(), cx);
+        assert_eq!(text(cx, "account-usage-read"), "Read 2m ago");
+        assert!(text(cx, "account-usage-weekly").contains("93%"));
+        assert!(!shows(cx, "account-usage-5-hour"), "no 5-hour reading, no 5-hour meter");
+        click(cx, "account-row-claude-1");
+        assert_eq!(text(cx, "account-usage-read"), "Not reported");
+        assert!(!shows(cx, "account-usage-weekly"));
+    }
+
+    /// Each Machine says where the account stands there; a computer whose
+    /// CLI is signed out offers its sign-in, which the window is asked for.
+    #[gpui::test]
+    fn a_signed_out_computer_offers_sign_in(cx: &mut TestAppContext) {
+        let mut inputs = two();
+        inputs.machines[1].held[0].status = WireHeldStatus::Expiring;
+        let away = inputs.machines[1].key;
+        let (host, kept, cx) = open(inputs, cx);
+        let heard = heard(&host, cx);
+        assert_eq!(text(cx, "account-machine-status-0"), "Signed in");
+        assert_eq!(text(cx, "account-machine-status-1"), "Token expires in 9 days");
+
+        click(cx, "account-row-codex-0");
+        assert_eq!(text(cx, "account-machine-status-0"), "Signed in");
+        assert!(!shows(cx, "account-sign-in-0"));
+        assert_eq!(text(cx, "account-machine-status-1"), "Signed out");
+        click(cx, "account-sign-in-1");
+        assert_eq!(heard.take(), [AccountsEvent::SignIn(away, Provider::Codex)]);
+
+        keep(&kept, cx, |inputs| inputs.machines[1].reachable = false);
+        assert_eq!(text(cx, "account-machine-status-1"), "Not reachable");
+        assert!(!shows(cx, "account-sign-in-1"));
+    }
+
+    /// Claude's `+` adds an account; another provider's signs its CLI in
+    /// on this computer, the way it is switched for now.
+    #[gpui::test]
+    fn the_plus_adds_or_signs_in(cx: &mut TestAppContext) {
+        let inputs = two();
+        let here = inputs.machines[0].key;
+        let (host, _kept, cx) = open(inputs, cx);
+        let heard = heard(&host, cx);
+        click(cx, "account-add-claude");
+        click(cx, "account-add-gemini");
+        assert_eq!(
+            heard.take(),
+            [AccountsEvent::Add, AccountsEvent::SignIn(here, Provider::Gemini)]
+        );
+    }
+
+    /// Claude's sign-in is one row per name it reports, its usage the
+    /// newest reading among the computers signed in as that name.
+    #[test]
+    fn claudes_sign_in_is_a_row_per_name() {
+        let now = ferrite_core::clock::system_time();
+        let mut inputs = two();
+        let reading = |used, ago| WireRateLimits {
+            five_hour: Some(WireRateWindow {
+                used_fraction: used,
+                resets_at: None,
+                saved_at: Some(now_s() - ago),
+            }),
+            weekly: None,
+        };
+        inputs.machines[0]
+            .accounts
+            .push((Provider::Claude, Account::Cli, label(Some("me@home.example")), reading(0.1, 600)));
+        inputs.machines[1]
+            .accounts
+            .push((Provider::Claude, Account::Cli, label(Some("me@home.example")), reading(0.4, 60)));
+        let mut third = machine("studio", false);
+        third
+            .accounts
+            .push((Provider::Claude, Account::Cli, label(Some("studio@work.example")), reading(0.9, 1)));
+        inputs.machines.push(third);
+        let rows = listed(&inputs, now);
+        let cli: Vec<_> = rows.iter().filter(|row| matches!(row.key, Key::Cli(Provider::Claude, _))).collect();
+        assert_eq!(cli.len(), 2);
+        assert_eq!(cli[0].name, "me@home.example");
+        assert_eq!(cli[0].five_hour.unwrap().used_fraction, 0.4, "the newer of its two computers'");
+        assert_eq!(cli[0].machines[2].status, "Signed in as studio@work.example");
+        assert_eq!(cli[1].name, "studio@work.example");
+        assert_eq!(cli[1].machines[2].status, "Signed in");
+    }
+}

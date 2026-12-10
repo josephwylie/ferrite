@@ -152,6 +152,7 @@ fn main_input(rng: &mut Rng) -> Input {
             completed_at: "7:31 pm".into(),
             input_tokens: Some(rng.below(1000)),
             output_tokens: None,
+            account: None,
         },
         14 => {
             if rng.chance(50) {

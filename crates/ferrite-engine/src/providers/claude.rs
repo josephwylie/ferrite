@@ -138,6 +138,10 @@ pub struct ClaudeConfig {
     /// Ferrite's caller context for the agent (`api::caller_environment`):
     /// set over whatever the CLI inherited.
     pub env: Vec<(String, std::ffi::OsString)>,
+    /// The token of the held account it runs on (ADR 0055), set on its own
+    /// path after `env`, so no caller sets or sees it. `None`: the CLI's
+    /// own sign-in.
+    pub credential: Option<ferrite_core::protocol::Withheld>,
     /// Extra arguments, after Ferrite's own (`thread.start --args`).
     pub args: Vec<String>,
     /// How long spawn waits for the initialize answer: five seconds,
@@ -166,10 +170,32 @@ impl Default for ClaudeConfig {
             api_tools: None,
             instructions: None,
             env: Vec::new(),
+            credential: None,
             args: Vec::new(),
             handshake_timeout: HANDSHAKE_TIMEOUT,
         }
     }
+}
+
+/// What outranks `CLAUDE_CODE_OAUTH_TOKEN` in Claude Code's order of
+/// credentials, from the environment the Server gives its Sessions: a cloud
+/// provider, then `ANTHROPIC_AUTH_TOKEN`, then `ANTHROPIC_API_KEY`
+/// (code.claude.com/docs/en/authentication, ADR 0055).
+const OUTRANKING: [&str; 5] = [
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_API_KEY",
+];
+
+/// Have `command` run on a held account's `token`, and on nothing that
+/// would outrank it.
+fn run_on(command: &mut std::process::Command, token: &ferrite_core::protocol::Withheld) {
+    for name in OUTRANKING {
+        command.env_remove(name);
+    }
+    command.env("CLAUDE_CODE_OAUTH_TOKEN", token.reveal());
 }
 
 /// Spawn failed before a Session existed.
@@ -244,9 +270,10 @@ pub struct ClaudeCapabilities {
     /// are missing here — their servers have not connected this early —
     /// and join by a later `Commands` once they have (see `menu`).
     pub commands: Vec<ferrite_core::SessionCommand>,
-    /// The account's plan (`account.subscriptionType`, `Claude Max` read
-    /// as `Max`), for the usage popover's head.
-    pub plan: Option<String>,
+    /// Who the account is: `account.email`, and its plan
+    /// (`account.subscriptionType`, `Claude Max` read as `Max`) for the
+    /// usage popover's head.
+    pub account: ferrite_core::account::AccountLabel,
 }
 
 type SettingReply = Arc<Mutex<Option<(String, SyncSender<io::Result<()>>)>>>;
@@ -365,6 +392,9 @@ impl ClaudeSession {
             ("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "1"),
         ]);
         command.envs(config.env.iter().cloned());
+        if let Some(token) = &config.credential {
+            run_on(&mut command, token);
+        }
         command.args([
             "-p",
             "--input-format",
@@ -1283,9 +1313,10 @@ impl Reader {
                         },
                     )?;
                 }
-                // And the plan, for the usage popover's head.
-                if let Some(name) = capabilities.plan.clone() {
-                    send(sender, SessionEvent::AccountPlan { name })?;
+                // And who the account is: its label, and the plan for the
+                // usage popover's head.
+                if capabilities.account != ferrite_core::account::AccountLabel::default() {
+                    send(sender, SessionEvent::AccountLabel(capabilities.account.clone()))?;
                 }
                 // A second control response is not mistaken for it.
                 *handshaking = false;
@@ -1582,6 +1613,29 @@ pub mod title {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A held account's CLI gets its token, and loses whatever would have
+    /// outranked it; nothing it prints shows the token.
+    #[test]
+    fn a_held_account_runs_on_its_token_and_nothing_above_it() {
+        let token = ferrite_core::protocol::Withheld::new("not-a-real-token");
+        let mut command = std::process::Command::new("claude");
+        command.env("ANTHROPIC_API_KEY", "from-the-caller");
+        run_on(&mut command, &token);
+        let env: std::collections::HashMap<_, _> = command
+            .get_envs()
+            .map(|(name, value)| (name.to_string_lossy().into_owned(), value.map(|v| v.to_string_lossy().into_owned())))
+            .collect();
+        assert_eq!(env["CLAUDE_CODE_OAUTH_TOKEN"].as_deref(), Some("not-a-real-token"));
+        for name in OUTRANKING {
+            assert_eq!(env[name], None, "{name} is taken away");
+        }
+        let config = ClaudeConfig {
+            credential: Some(token),
+            ..ClaudeConfig::default()
+        };
+        assert!(!format!("{config:?}").contains("not-a-real"));
+    }
 
     /// T3 Code's spawn (`ClaudeAdapterV2.ts` at 0fd48228, through the
     /// Agent SDK 0.3.321's argv), for every effort. The model changes

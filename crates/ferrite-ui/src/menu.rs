@@ -154,8 +154,8 @@ pub fn row_frame(filled: bool) -> Div {
 }
 
 /// A row's face with no id and no pointer role, in its `row_frame`: a
-/// leading mark, the label (strong on its fuzzy matches), the description
-/// after it, the 12px ringed check (the prototype's `check`) on the
+/// leading mark, the label (strong on its fuzzy matches) and its quiet
+/// aside, the description after it, a reading, the 12px ringed check (the prototype's `check`) on the
 /// standing choice in the row's ink, and the key hard right (`.kbd`). A
 /// note takes the row's width under its label, `T_XS` on `LH_XS` and
 /// wrapping, the label on `LH_MD`, and the row stands
@@ -164,16 +164,22 @@ pub fn row_frame(filled: bool) -> Div {
 pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
     let inks = components::row_inks(item, cursor, armed);
     let (ink, dim) = (inks.label, inks.detail);
-    let (label, highlights): (SharedString, _) = if armed {
-        let at = item.label.len();
-        let text = format!("{}{ARMED_SEAM}{ARMED_ASK}", item.label);
-        let seam = HighlightStyle {
-            color: Some(rgb(TEXT_3).into()),
-            ..Default::default()
-        };
-        (text.into(), vec![(at..at + ARMED_SEAM.len(), seam)])
-    } else {
-        (item.label.clone(), Vec::new())
+    let quiet = HighlightStyle {
+        color: Some(rgb(TEXT_3).into()),
+        ..Default::default()
+    };
+    let at = item.label.len();
+    let (label, highlights): (SharedString, _) = match &item.aside {
+        _ if armed => {
+            let text = format!("{}{ARMED_SEAM}{ARMED_ASK}", item.label);
+            (text.into(), vec![(at..at + ARMED_SEAM.len(), quiet)])
+        }
+        Some(aside) => {
+            let text = format!("{}{ARMED_SEAM}{aside}", item.label);
+            let end = text.len();
+            (text.into(), vec![(at..end, quiet)])
+        }
+        None => (item.label.clone(), Vec::new()),
     };
     let label = div()
         .min_w_0()
@@ -247,6 +253,15 @@ pub fn row_face(item: &Item, cursor: bool, armed: bool) -> Div {
             None => row,
         })
         .when_some(item.tag.clone(), |row, tag| row.child(badge_face(tag)))
+        .when_some(item.reading.clone(), |row, (figure, ink)| {
+            row.child(components::tabular(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(T_XS))
+                    .text_color(rgb(ink))
+                    .child(figure),
+            ))
+        })
         .when(item.checked, |row| {
             row.child(
                 div()
@@ -300,6 +315,20 @@ pub fn item_row(id: impl Into<ElementId>, item: &Item, cursor: bool, armed: bool
     let lit = cursor || crate::motion::hover_t(&crate::pointer::hover_key(&id)) > 0.0;
     with_role(id, row_face(item, lit, armed), cursor, !(item.disabled || armed))
         .when_some(item.why.clone(), |row, why| row.tooltip(tooltip(why)))
+}
+
+/// [`item_row`] that runs `press` on a left press while it is live: the
+/// row feature code presses through (ADR 0044).
+pub fn pressed_row(
+    id: impl Into<ElementId>,
+    item: &Item,
+    cursor: bool,
+    armed: bool,
+    press: impl Fn(&gpui::MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> Stateful<Div> {
+    let live = !(item.disabled || armed);
+    item_row(id, item, cursor, armed)
+        .when(live, |row| row.on_mouse_down(gpui::MouseButton::Left, press))
 }
 
 /// An inert line in a float (loading, empty, a refusal): one row in

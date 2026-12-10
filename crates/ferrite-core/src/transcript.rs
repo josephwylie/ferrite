@@ -944,6 +944,10 @@ pub enum Input {
         /// The turn's token counts, as observed; `None` in older logs.
         input_tokens: Option<u64>,
         output_tokens: Option<u64>,
+        /// The account Main's turn ran on, which its log line keeps.
+        /// `None` for a Subagent's turn, which runs on its Thread's, and in
+        /// older logs.
+        account: Option<crate::account::Account>,
     },
     /// When the prompt just before it was sent (`7:31 pm`), observed live
     /// and recorded right after the prompt. Replay restores the stored
@@ -1039,7 +1043,7 @@ pub struct Transcript {
     mcp_servers: Vec<crate::McpServer>,
     mcp_authorizations: std::collections::BTreeMap<String, String>,
     rate_limits: RateLimits,
-    /// The account's plan, as the provider names it (`SessionEvent::AccountPlan`).
+    /// The account's plan, as the provider names it (`SessionEvent::AccountLabel`).
     plan: Option<String>,
     /// The CLI's version, as the live Session announced it (HD75).
     cli_version: Option<String>,
@@ -1949,6 +1953,7 @@ impl Transcript {
                 completed_at,
                 input_tokens,
                 output_tokens,
+                account: _,
             } => {
                 // An interrupted or failed turn already left its row; the
                 // observation times it. A completed turn ends without a row,
@@ -2309,8 +2314,10 @@ impl Transcript {
                 self.rate_limits = RateLimits { five_hour, weekly };
                 Update::default()
             }
-            Input::Event(SessionEvent::AccountPlan { name }) => {
-                self.plan = Some(name);
+            Input::Event(SessionEvent::AccountLabel(label)) => {
+                if label.plan.is_some() {
+                    self.plan = label.plan;
+                }
                 Update::default()
             }
             Input::Event(SessionEvent::HookRan { id, name, outcome }) => {
@@ -4027,6 +4034,7 @@ mod tests {
             completed_at: "7:19 pm".into(),
             input_tokens: Some(1_800),
             output_tokens: Some(620),
+            account: None,
         });
         transcript.apply(Input::Prompt("second".into()));
         transcript.apply(Input::PromptObservation {
@@ -5964,6 +5972,7 @@ mod tests {
                 completed_at: "8:53 pm".into(),
                 input_tokens: None,
                 output_tokens: None,
+                account: None,
             });
             let ends: Vec<_> = transcript
                 .blocks()

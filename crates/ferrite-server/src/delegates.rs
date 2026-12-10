@@ -238,6 +238,7 @@ impl Server {
             title: view
                 .title()
                 .map_or_else(|| format!("Thread {parent}"), str::to_string),
+            account: runs.held(),
         };
         // Its `cwd` and `project` are where `place` puts it there.
         let start = ThreadStartParams {
@@ -296,10 +297,10 @@ impl Server {
     }
 
     /// What the open Thread `parent` hands a Delegate that names nothing:
-    /// the provider, model and effort it runs on, and its own reach, the
-    /// mode the Delegate starts in and is capped at (G-A6): what its
-    /// provider announced last, else this machine's default, never past
-    /// its own cap.
+    /// the provider, model, effort and account it runs on, and its own
+    /// reach, the mode the Delegate starts in and is capped at (G-A6):
+    /// what its provider announced last, else this machine's default,
+    /// never past its own cap.
     pub(super) fn inheritance(&self, parent: ThreadId) -> (Runs, RuntimeMode) {
         let view = self.engine.thread(parent).expect("open");
         let defaults = self.defaults.lock().map(|defaults| defaults.clone()).unwrap_or_default();
@@ -314,6 +315,7 @@ impl Server {
             provider: view.provider(),
             model: view.running_model().map(str::to_string),
             effort: view.effort().map(str::to_string),
+            account: Some(view.account().clone()),
         };
         (runs, reach)
     }
@@ -650,7 +652,7 @@ fn started(parent: ThreadId, delegate: &Delegate) -> Value {
 
 /// What this computer is called, for the Thread there to say where it came
 /// from.
-fn this_computer() -> String {
+pub(crate) fn this_computer() -> String {
     std::env::var("HOSTNAME")
         .or_else(|_| std::env::var("COMPUTERNAME"))
         .unwrap_or_else(|_| "another machine".into())

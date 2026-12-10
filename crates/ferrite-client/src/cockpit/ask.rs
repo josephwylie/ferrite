@@ -17,8 +17,9 @@ pub struct Ask<T> {
 }
 
 impl<T> Ask<T> {
-    /// The answer `answer` will carry.
-    pub(crate) fn of(answer: Receiver<io::Result<T>>) -> Self {
+    /// The answer `answer` will carry: a step of the accounts the window
+    /// asks (`Cockpit::activate_account`), among the rest.
+    pub fn of(answer: Receiver<io::Result<T>>) -> Self {
         Self { answer }
     }
 

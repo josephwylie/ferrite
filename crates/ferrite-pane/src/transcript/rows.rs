@@ -1237,6 +1237,7 @@ mod tests {
             completed_at: "2026-11-09T20:01:30+00:00".into(),
             input_tokens: None,
             output_tokens: None,
+            account: None,
         });
     }
 
@@ -1559,6 +1560,7 @@ mod tests {
                 completed_at: "2026-11-09T20:01:30+00:00".into(),
                 input_tokens: None,
                 output_tokens: None,
+                account: None,
             });
         };
         prompt(&mut transcript, "go");

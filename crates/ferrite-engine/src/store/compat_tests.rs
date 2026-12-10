@@ -359,7 +359,9 @@ pub(crate) const FIXTURES: &[(&str, &str, usize, u64)] = &[
     // Repinned for HD70: a tool row carries `findings` (`[]` here).
     // Repinned when a finished turn stopped keeping a plan block: loading
     // shows `Progress` without `plan_touched`.
-    ("v11-activity", V11_ACTIVITY, 31, 13161241863812010406),
+    // Repinned for accounts (ADR 0055): a completion observation
+    // carries `account` (`None` here). Without it, each hashes to its old pin.
+    ("v11-activity", V11_ACTIVITY, 31, 13027517741875055641),
     // Repinned at schema 15: its observation now reads `prompt_id: None`.
     // Repinned for update_plan: progress carries `before_wrap_up` (`None`).
     // All four fixtures repinned for 39785ffd (a turn that ends in its answer
@@ -369,8 +371,12 @@ pub(crate) const FIXTURES: &[(&str, &str, usize, u64)] = &[
     // since. Nothing a log holds changed, only what loading it shows.
     // Repinned when a finished turn stopped keeping a plan block: loading
     // shows `Progress` without `plan_touched`.
-    ("v12-torn", V12_TORN, 10, 10737764367258628794),
-    ("v19-plan-tool", V19_PLAN_TOOL, 14, 9402793784054930384),
+    // Repinned for accounts (ADR 0055): a completion observation
+    // carries `account` (`None` here). Without it, each hashes to its old pin.
+    ("v12-torn", V12_TORN, 10, 17787481077819318637),
+    // Repinned for accounts (ADR 0055): a completion observation
+    // carries `account` (`None` here). Without it, each hashes to its old pin.
+    ("v19-plan-tool", V19_PLAN_TOOL, 14, 2691873835123259475),
 ];
 
 /// Old logs load to exactly what they always showed — and still do after a
@@ -511,6 +517,9 @@ fn invariant_every_logged_event_is_still_logged_in_order() {
                     completed_at: "7:32 pm".into(),
                     input_tokens: Some(10),
                     output_tokens: Some(5),
+                    account: ferrite_core::account::Account::Held(
+                        ferrite_core::account::AccountId::new("work"),
+                    ),
                 },
             )
             .unwrap();
@@ -545,7 +554,7 @@ fn invariant_every_logged_event_is_still_logged_in_order() {
             ),
             r#"{"type":"activity","observation":{"kind":"content","key":"[\"claude\",\"sess-1\",\"agent-1\"]","id":"m1","event":{"kind":"text","text":"child says"}}}"#.to_string(),
             r#"{"type":"turn_ended","outcome":"completed","cost_usd":0.5}"#.to_string(),
-            r#"{"type":"completion_observation","elapsed_ms":900,"completed_at":"7:32 pm","input_tokens":10,"output_tokens":5}"#.to_string(),
+            r#"{"type":"completion_observation","elapsed_ms":900,"completed_at":"7:32 pm","input_tokens":10,"output_tokens":5,"account":{"kind":"held","id":"work"}}"#.to_string(),
         ]
     };
     let mut expected = round(1);

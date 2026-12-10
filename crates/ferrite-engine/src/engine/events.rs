@@ -5,9 +5,10 @@
 
 use super::*;
 
-/// What a Session's event reaches beyond its Thread: the account's limits
-/// and the models each provider offers, which every Thread of a provider
-/// shares, and the Store a move of the Thread's checkout is written to.
+/// What a Session's event reaches beyond its Thread: its account's limits
+/// and label, which every Thread on that account shares, the models each
+/// provider offers, and the Store a move of the Thread's checkout is
+/// written to.
 pub(super) struct Hearing<'a> {
     pub(super) store: &'a Store,
     pub(super) limit_cache: &'a mut crate::providers::limits::LimitCache,
@@ -87,10 +88,12 @@ impl Hearing<'_> {
             update.activity_changed = true;
             return;
         }
+        let (provider, account) = (thread.provider, &thread.account);
         if let SessionEvent::RateLimits { five_hour, weekly } = &event {
-            let before = self.limit_cache.get(thread.provider);
+            let before = self.limit_cache.get(provider, account);
             let changed = self.limit_cache.remember(
-                thread.provider,
+                provider,
+                account,
                 ferrite_core::transcript::RateLimits {
                     five_hour: *five_hour,
                     weekly: *weekly,
@@ -99,12 +102,17 @@ impl Hearing<'_> {
             if changed {
                 self.allowance_warnings
                     .extend(crate::providers::limits::warnings(
-                        thread.provider,
+                        provider,
+                        account,
+                        self.limit_cache.name(provider, account),
                         before,
-                        self.limit_cache.get(thread.provider),
-                        &self.allowance_thresholds,
+                        self.limit_cache.get(provider, account),
+                        self.allowance_thresholds,
                     ));
             }
+        }
+        if let SessionEvent::AccountLabel(label) = &event {
+            self.limit_cache.label(provider, account, label.clone());
         }
         if let SessionEvent::Models { models } = &event {
             self.model_cache.remember(thread.provider, models);
@@ -205,6 +213,7 @@ impl Hearing<'_> {
                             completed_at: observed_facts.completed_at.clone(),
                             input_tokens: observed_facts.input_tokens,
                             output_tokens: observed_facts.output_tokens,
+                            account: Some(observed_facts.account.clone()),
                         },
                         at: ferrite_core::clock::instant(),
                     }),
@@ -341,6 +350,7 @@ fn completion_observation(
             completed_at,
             input_tokens: reported.then_some(input),
             output_tokens: reported.then_some(output),
+            account: thread.account.clone(),
         },
     ))
 }

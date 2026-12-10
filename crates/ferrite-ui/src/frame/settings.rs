@@ -17,6 +17,9 @@ pub enum PageKey {
     Permissions,
     Behaviour,
     Notifications,
+    /// Every account Ferrite holds and each provider's CLI sign-in, the
+    /// same on every linked computer (ADR 0055).
+    Accounts,
     Server,
     Connections,
     /// What is still being tried, off until turned on (T3 Code's Labs).
@@ -27,11 +30,12 @@ pub enum PageKey {
 }
 
 impl PageKey {
-    pub const ALL: [PageKey; 9] = [
+    pub const ALL: [PageKey; 10] = [
         PageKey::NewThreads,
         PageKey::Permissions,
         PageKey::Behaviour,
         PageKey::Notifications,
+        PageKey::Accounts,
         PageKey::Server,
         PageKey::Connections,
         PageKey::Labs,
@@ -45,6 +49,7 @@ impl PageKey {
             PageKey::Permissions => "Permissions",
             PageKey::Behaviour => "Behaviour",
             PageKey::Notifications => "Notifications",
+            PageKey::Accounts => "Accounts",
             PageKey::Server => "Server",
             PageKey::Connections => "Connections",
             PageKey::Labs => "Labs",
@@ -60,6 +65,7 @@ impl PageKey {
             PageKey::Permissions => "settings-page-permissions",
             PageKey::Behaviour => "settings-page-behaviour",
             PageKey::Notifications => "settings-page-notifications",
+            PageKey::Accounts => "settings-page-accounts",
             PageKey::Server => "settings-page-server",
             PageKey::Connections => "settings-page-connections",
             PageKey::Labs => "settings-page-labs",
@@ -391,7 +397,7 @@ impl Group {
 
 pub struct Page {
     pub key: PageKey,
-    pub groups: Vec<Group>,
+    pub body: Body,
     /// The other machine the page's settings apply to, said atop it in
     /// `TEXT_3` (`Applying settings on box`); about this computer, nothing.
     /// A group that alone applies to a machine says so under its label
@@ -399,10 +405,17 @@ pub struct Page {
     pub scope: Option<SharedString>,
 }
 
+/// What a page holds: groups of setting cards under its heading, or
+/// Accounts' list beside the account it selects, which fills the page.
+pub enum Body {
+    Groups(Vec<Group>),
+    Accounts(AccountsPage),
+}
+
 pub fn page(key: PageKey, groups: Vec<Group>) -> Page {
     Page {
         key,
-        groups,
+        body: Body::Groups(groups),
         scope: None,
     }
 }
@@ -412,6 +425,101 @@ impl Page {
         self.scope = scope;
         self
     }
+
+    /// Its groups; none on a page of its own shape.
+    pub fn groups(&self) -> &[Group] {
+        match &self.body {
+            Body::Groups(groups) => groups,
+            Body::Accounts(_) => &[],
+        }
+    }
+}
+
+/// Settings › Accounts (ADR 0055): each provider's accounts, beside the one
+/// selected.
+#[derive(Clone)]
+pub struct AccountsPage {
+    pub groups: Vec<AccountGroup>,
+    pub detail: Option<AccountDetail>,
+}
+
+/// One provider's accounts, under its badge and its `+`.
+#[derive(Clone)]
+pub struct AccountGroup {
+    pub provider: ferrite_core::provider::Provider,
+    pub add: WindowAct,
+    pub rows: Vec<AccountRow>,
+}
+
+/// An account in the list: its name, a tick while it is its provider's
+/// active one, and its weekly use once that runs tight.
+#[derive(Clone)]
+pub struct AccountRow {
+    pub name: SharedString,
+    pub active: bool,
+    /// `93%`, once its weekly use is at or past `USAGE_TIGHT`.
+    pub tight: Option<SharedString>,
+    pub selected: bool,
+    pub select: WindowAct,
+}
+
+/// The selected account: who it is, whether it is active, its usage and
+/// where each Machine stands with it.
+#[derive(Clone)]
+pub struct AccountDetail {
+    pub provider: ferrite_core::provider::Provider,
+    pub name: SharedString,
+    pub plan: Option<SharedString>,
+    /// Its Make active press; `None` while it is the active one.
+    pub make_active: Option<WindowAct>,
+    pub menu: AccountMenu,
+    /// `Read 2m ago`, or `Not reported` with no reading.
+    pub read: SharedString,
+    /// Its 5-hour and Weekly windows; none with no reading.
+    pub windows: Vec<UsageWindow>,
+    pub machines: Vec<AccountMachine>,
+}
+
+#[derive(Clone)]
+pub enum AccountMenu {
+    /// A CLI sign-in: nothing to renew or remove.
+    None,
+    /// Its `⋯`: Renew and Remove.
+    Actions(Vec<ConnectionAction>),
+    /// Remove pressed: Cancel, and the button that removes it.
+    Confirm { cancel: WindowAct, confirm: WindowAct },
+}
+
+/// One usage window: its name, the share used, its meter and when it
+/// resets.
+#[derive(Clone)]
+pub struct UsageWindow {
+    pub name: &'static str,
+    pub used: f32,
+    /// `93%`.
+    pub percent: SharedString,
+    pub tight: bool,
+    /// `Resets Thu 2:00 pm`, when the reading says.
+    pub resets: Option<SharedString>,
+}
+
+/// A Machine's line in the detail: its mark, its name, where the account
+/// stands there, and a sign-in where its CLI is signed out.
+#[derive(Clone)]
+pub struct AccountMachine {
+    pub name: SharedString,
+    pub tone: Tone,
+    pub status: SharedString,
+    pub sign_in: Option<WindowAct>,
+}
+
+/// How a status reads: well, needing attention soon, failing, or not known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Good,
+    Warn,
+    Bad,
+    Quiet,
 }
 
 /// `options`' labels and chosen flags, and a pick by index that changes
@@ -631,14 +739,15 @@ mod tests {
     fn pages_step_in_sidebar_order_and_hold_at_the_ends() {
         assert_eq!(PageKey::NewThreads.step(1), PageKey::Permissions);
         assert_eq!(PageKey::Behaviour.step(1), PageKey::Notifications);
-        assert_eq!(PageKey::Notifications.step(1), PageKey::Server);
+        assert_eq!(PageKey::Notifications.step(1), PageKey::Accounts);
+        assert_eq!(PageKey::Accounts.step(1), PageKey::Server);
         assert_eq!(PageKey::About.step(1), PageKey::About);
         assert_eq!(PageKey::NewThreads.step(-1), PageKey::NewThreads);
         assert_eq!(PageKey::Server.step(1), PageKey::Connections);
         assert_eq!(PageKey::Connections.step(1), PageKey::Labs);
         assert_eq!(PageKey::Labs.step(1), PageKey::Projects);
         assert_eq!(PageKey::Projects.step(1), PageKey::About);
-        assert_eq!(PageKey::About.step(-8), PageKey::NewThreads);
+        assert_eq!(PageKey::About.step(-9), PageKey::NewThreads);
         assert_eq!(PageKey::default(), PageKey::NewThreads);
     }
 

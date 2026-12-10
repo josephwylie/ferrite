@@ -149,12 +149,11 @@ pub enum SessionEvent {
         /// The model's context window, when the provider states it.
         context_window: Option<u64>,
     },
-    /// The account's plan as the provider names it (Claude's initialize
-    /// `account.subscriptionType`, `Claude Max` → `Max`): the usage
-    /// popover's head. Said again by every Session; never persisted.
-    AccountPlan {
-        name: String,
-    },
+    /// Who the Session's account is, as its CLI says at its start
+    /// (Claude's initialize `account.email`, and `account.subscriptionType`,
+    /// `Claude Max` → `Max`): the account's label, and its plan the usage
+    /// popover's head. Said again by every Session; never in the log.
+    AccountLabel(crate::account::AccountLabel),
     /// What the CLI says of itself at its handshake (Claude's `system/init`,
     /// HD75, HD14): its own version, and the tools it has loaded (the
     /// deferred ones are not in the list), kept with the Session so a report

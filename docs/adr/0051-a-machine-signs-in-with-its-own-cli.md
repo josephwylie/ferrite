@@ -52,6 +52,11 @@ Both open one sheet (`ferrite_settings::sign_in::SignInView`). A Server
 from before this answers `unsupported`, and the sheet says to update
 Ferrite there.
 
+**Amended 2026-12-10 by ADR 0055.** The sign-in this makes is the
+Machine's `Cli` account. Codex, Grok and Gemini run on it alone. Claude
+runs on an account Ferrite holds, one token handed to every Machine, and
+falls back to this sign-in where Ferrite holds none.
+
 ## The two shapes
 
 A. The Server owns the running sign-in, as above.

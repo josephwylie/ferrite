@@ -77,6 +77,8 @@ pub enum PaneAsk {
     ModeMenu { generation: Option<u64> },
     /// The model chip: the picker opens, or shuts.
     ModelPicker,
+    /// The plan-usage ring: its card opens, or shuts.
+    UsageCard,
     /// The details card's context menu, at `at`.
     DetailsMenu { at: Point<Pixels> },
     /// A press outside the details card standing over the transcript,
@@ -151,8 +153,8 @@ pub struct ControlsInputs {
     /// Where the `+` menu stands: over the Composer once it is laid out,
     /// else over the window's bar.
     pub attach_place: FloatPlace,
-    /// The plan-usage ring's popover is held open.
-    pub usage_popover_held: bool,
+    /// What the plan-usage ring and its card read.
+    pub usage: pane::PlanUsage,
     /// The operator's effort for the Pane's provider (Settings).
     pub effort_default: Option<String>,
 }
@@ -168,6 +170,8 @@ pub struct Doors {
     pub model: Option<MenuDoor>,
     /// A Main Composer's mode chip's: the permission menu.
     pub mode: Option<MenuDoor>,
+    /// A Main Composer's plan-usage ring's: its card.
+    pub usage: Option<MenuDoor>,
 }
 
 impl Doors {
@@ -223,6 +227,11 @@ pub fn model_chip_trigger(pane: PaneIdentity) -> SharedString {
 /// The key a Pane's mode chip records its bounds under.
 pub fn mode_chip_trigger(pane: PaneIdentity) -> SharedString {
     format!("mode-chip-{pane:?}").into()
+}
+
+/// The key a Pane's plan-usage ring records its bounds under.
+pub fn usage_ring_trigger(pane: PaneIdentity) -> SharedString {
+    format!("usage-ring-{pane:?}").into()
 }
 
 /// What the details card asks of the window: its sections for the Thread,

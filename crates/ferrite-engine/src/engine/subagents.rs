@@ -179,6 +179,7 @@ impl Engine {
         let (
             sub_id,
             parent_provider,
+            account,
             parent_root,
             parent_cwd,
             resolved_call_id,
@@ -238,6 +239,7 @@ impl Engine {
             (
                 sub_id,
                 parent_provider,
+                thread.account_for(spec.provider, &self.active_accounts),
                 parent_root,
                 parent_cwd,
                 resolved_call_id,
@@ -254,6 +256,7 @@ impl Engine {
             None => self.spawner.start(SpawnRequest {
                 thread: None,
                 provider: spec.provider,
+                account,
                 model: spec.model.as_deref(),
                 effort: spec.effort.as_deref(),
                 resume: None,

@@ -46,6 +46,7 @@ pub use remote::{Attach, Endpoint, ServerRestart, ServerState};
 #[cfg(any(test, feature = "test-support"))]
 pub use remote::waits;
 
+mod account_sync;
 mod ask;
 mod held;
 #[cfg(any(test, feature = "test-support"))]
@@ -94,6 +95,8 @@ pub struct Cockpit {
     /// The Threads whose Composer in this window holds unsent text, as the
     /// window says (`set_composing`).
     composing: BTreeSet<ThreadKey>,
+    /// The changes to the accounts being carried between machines.
+    account_sync: account_sync::AccountSync,
 }
 
 /// What the model does of its own once an act is answered (ADR 0041): the
@@ -133,8 +136,22 @@ struct Said {
     /// The browser messages, each with the Thread its page is of.
     browser: Vec<(ThreadKey, ServerMessage)>,
     allowance_warnings: Vec<ferrite_core::allowance::AllowanceWarning>,
+    account_expiries: Vec<AccountExpiring>,
     /// What API callers asked of the windows, oldest first.
     asked: Vec<Asked>,
+}
+
+/// A held account on a machine nears its token's expiry (ADR 0055).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountExpiring {
+    pub machine: MachineId,
+    pub id: ferrite_core::account::AccountId,
+    pub provider: Provider,
+    /// The account's name, when its CLI reported one.
+    pub name: Option<String>,
+    pub expires_ms: i64,
+    /// The warning's threshold, in days.
+    pub days: u16,
 }
 
 /// What one machine's Server said that every window shares — its registry,
@@ -224,6 +241,7 @@ impl Cockpit {
             visible_subjects: BTreeMap::new(),
             window_active: true,
             composing: BTreeSet::new(),
+            account_sync: Default::default(),
         }
     }
 
@@ -940,6 +958,7 @@ impl Cockpit {
             machine.link.pump();
         }
         self.receive();
+        self.sync_accounts();
         // What is on screen while the window has focus is seen. Here
         // rather than only at the focus doors, so a Thread that finishes in
         // view, or a focus moved by a close, reads the same.
@@ -2246,6 +2265,23 @@ impl Cockpit {
         self.held_mut(machine)?.link.sign_in(provider, step)
     }
 
+    /// A step of the accounts `machine` holds (ADR 0055): only another
+    /// machine's Server holds one. The answer is `Done::HeldAccounts`,
+    /// `Done::SignInPage`, `Done::AccountAdded`, `Done::CodeRefused`,
+    /// `Done::AccountToken` or `Done::Changed`.
+    pub fn account_step(
+        &mut self,
+        machine: MachineId,
+        step: ferrite_core::protocol::AccountsStep,
+    ) -> io::Result<Receiver<io::Result<Done>>> {
+        self.held_mut(machine)?.link.accounts(step)
+    }
+
+    /// The accounts `machine` holds, as its Server last said.
+    pub fn held_accounts(&self, machine: MachineId) -> &[ferrite_core::protocol::WireHeldAccount] {
+        self.shared(machine).held_accounts()
+    }
+
     pub fn live_sessions(&self, machine: MachineId, provider: Provider) -> usize {
         self.shared(machine).live_sessions(provider)
     }
@@ -2254,12 +2290,45 @@ impl Cockpit {
         self.shared(machine).announced_models(provider)
     }
 
+    /// The usage windows of one account of `provider` on `machine`, as its
+    /// Server last read them.
     pub fn account_limits(
         &self,
         machine: MachineId,
         provider: Provider,
+        account: &ferrite_core::account::Account,
     ) -> ferrite_core::transcript::RateLimits {
-        self.shared(machine).account_limits(provider)
+        self.shared(machine).account_limits(provider, account)
+    }
+
+    /// Every account `machine`'s Server said it heard from, by provider.
+    pub fn accounts(
+        &self,
+        machine: MachineId,
+    ) -> impl Iterator<Item = (Provider, &ferrite_core::protocol::WireAccountState)> {
+        self.shared(machine).accounts()
+    }
+
+    /// Every Machine's usage windows and accounts as one string, which
+    /// changes when any of them does: what a window compares to know its
+    /// meters need drawing again.
+    pub fn usage_fingerprint(&self) -> String {
+        let cli = ferrite_core::account::Account::Cli;
+        let limits: Vec<_> = self
+            .machines()
+            .flat_map(|machine| {
+                Provider::ALL.map(|provider| self.account_limits(machine, provider, &cli))
+            })
+            .collect();
+        let accounts: Vec<_> = self
+            .machines()
+            .flat_map(|machine| self.accounts(machine))
+            .collect();
+        let active: Vec<_> = self
+            .machines()
+            .map(|machine| self.shared(machine).account_set())
+            .collect();
+        format!("{limits:?} {accounts:?} {active:?}")
     }
 
     /// Whether a Server said anything since the last ask: a message, a
@@ -2288,6 +2357,12 @@ impl Cockpit {
     /// The allowance warnings due since the last take, oldest first.
     pub fn take_allowance_warnings(&mut self) -> Vec<ferrite_core::allowance::AllowanceWarning> {
         std::mem::take(&mut self.said.allowance_warnings)
+    }
+
+    /// The held accounts' expiry warnings due since the last take, oldest
+    /// first.
+    pub fn take_account_expiries(&mut self) -> Vec<AccountExpiring> {
+        std::mem::take(&mut self.said.account_expiries)
     }
 
     /// What API callers asked of the windows since the last take.
@@ -2405,6 +2480,13 @@ impl Cockpit {
 
     pub fn set_effort(&mut self, thread: ThreadKey, effort: Option<String>) -> Ask<()> {
         self.ask_on(thread, |thread| Op::SetEffort { thread, effort }, done)
+    }
+
+    /// Pin `thread` to `pin` from its next turn, or with `None` let it
+    /// follow its provider's active account on its machine (ADR 0055).
+    pub fn pin_account(&mut self, thread: ThreadKey, pin: Option<ferrite_core::account::Account>) -> Ask<()> {
+        let account = pin.as_ref().map(Into::into);
+        self.ask_on(thread, |thread| Op::PinAccount { thread, account }, done)
     }
 
     pub fn next_blocked(&self, from: Option<ThreadKey>) -> Option<ThreadKey> {

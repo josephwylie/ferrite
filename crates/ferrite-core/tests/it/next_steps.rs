@@ -277,6 +277,7 @@ fn a_stopped_turns_next_steps_stand_over_its_end() {
         completed_at: "7:31 pm".into(),
         input_tokens: None,
         output_tokens: None,
+        account: None,
     });
     assert_eq!(
         read(&transcript),

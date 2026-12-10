@@ -383,13 +383,21 @@ impl CockpitView {
         }
     }
 
+    /// What the Servers warned of an account since the last frame: an
+    /// allowance past a threshold, a token near its end.
+    pub(super) fn present_account_warnings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.present_allowance_warnings(window, cx);
+        self.present_account_expiries(window, cx);
+    }
+
     /// A provider's 5-hour or weekly window rising past one of the
     /// operator's thresholds: one toast per crossing, left up — the
     /// allowance is the account's, and every Thread on it draws it down.
+    /// It names the account where its CLI reported a name (ADR 0055).
     /// The prototype drew none: it is a request card's words in the
     /// card's frame (`decision::notice`), which allowance in its `WARN`
     /// eyebrow, how much is used as its title.
-    pub(super) fn present_allowance_warnings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn present_allowance_warnings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use ferrite_core::allowance::LimitWindow;
         use ferrite_ui::theme::{FLOAT, HAIRLINE_W, LINE_2, R_CARD, S5};
         use gpui::component::notification::Notification;
@@ -402,9 +410,43 @@ impl CockpitView {
             let provider = ferrite_ui::provider::title(warning.provider);
             let eyebrow = SharedString::from(format!("{provider} {span} allowance"));
             let title = SharedString::from(format!("{:.0}% used", warning.used_fraction * 100.0));
-            let note = SharedString::from(format!(
-                "Past your {}% warning. Every {provider} Thread draws on it.",
-                warning.threshold
+            let note = SharedString::from(allowance_note(
+                warning.threshold,
+                provider,
+                warning.name.as_deref(),
+            ));
+            window.push_notification(
+                Notification::new()
+                    .content(move |_, _, _| {
+                        ferrite_pane::decision::notice(eyebrow.clone(), title.clone(), note.clone()).into_any_element()
+                    })
+                    .p(px(S5 - HAIRLINE_W))
+                    .rounded(px(R_CARD))
+                    .bg(rgb(FLOAT))
+                    .border_color(LINE_2)
+                    .autohide(false),
+                cx,
+            );
+        }
+    }
+
+    /// A held account's token nearing its expiry on a machine (ADR 0055):
+    /// one toast per warning, in the allowance warning's frame and words,
+    /// naming the account and the machine.
+    fn present_account_expiries(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use ferrite_ui::theme::{FLOAT, HAIRLINE_W, LINE_2, R_CARD, S5};
+        use gpui::component::notification::Notification;
+        use gpui::component::WindowExt as _;
+        for expiring in self.cockpit.update(cx, |cockpit, _| cockpit.take_account_expiries()) {
+            let provider = ferrite_ui::provider::title(expiring.provider);
+            let machine = self
+                .machine_label(expiring.machine, cx)
+                .unwrap_or_else(|| "this computer".into());
+            let eyebrow = SharedString::from(format!("{provider} account"));
+            let title = SharedString::from(format!("Expires within {} days", expiring.days));
+            let note = SharedString::from(expiry_note(
+                expiring.name.as_deref().unwrap_or(expiring.id.as_str()),
+                &machine,
             ));
             window.push_notification(
                 Notification::new()
@@ -725,6 +767,21 @@ impl CockpitView {
     }
 }
 
+/// What an allowance warning's toast says under its use: the threshold it
+/// passed, and who draws on the allowance.
+fn allowance_note(threshold: u8, provider: &str, account: Option<&str>) -> String {
+    let who = match account {
+        Some(name) => format!("Thread on {name}"),
+        None => format!("{provider} Thread"),
+    };
+    format!("Past your {threshold}% warning. Every {who} draws on it.")
+}
+
+/// What an expiry toast says of the account and the machine it is on.
+fn expiry_note(account: &str, machine: &str) -> String {
+    format!("{account} on {machine}. Add it again before then, or its Threads stop.")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -733,6 +790,26 @@ mod tests {
 
     fn rect(x: f32, y: f32, w: f32, h: f32) -> layout::Rect {
         layout::Rect { x, y, w, h }
+    }
+
+    #[test]
+    fn a_warning_says_its_account_where_one_is_named() {
+        assert_eq!(
+            allowance_note(80, "Claude", Some("work@example.com")),
+            "Past your 80% warning. Every Thread on work@example.com draws on it."
+        );
+        assert_eq!(
+            allowance_note(80, "Claude", None),
+            "Past your 80% warning. Every Claude Thread draws on it."
+        );
+    }
+
+    #[test]
+    fn an_expiry_names_its_account_and_machine() {
+        assert_eq!(
+            expiry_note("work@example.com", "josephpc"),
+            "work@example.com on josephpc. Add it again before then, or its Threads stop."
+        );
     }
 
     /// A column split in two whose right edges a split's rounding sets a

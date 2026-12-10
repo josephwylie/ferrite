@@ -194,20 +194,41 @@ impl HeldMachine {
         }
         if let ServerMessage::AllowanceWarning {
             provider,
+            account,
+            name,
             window,
             threshold,
             used_fraction,
         } = &message
         {
-            if let Ok(window) = (*window).try_into() {
+            if let (Ok(window), Ok(account)) = ((*window).try_into(), account.try_into()) {
                 said.allowance_warnings
                     .push(ferrite_core::allowance::AllowanceWarning {
                         provider: *provider,
+                        account,
+                        name: name.clone(),
                         window,
                         threshold: *threshold,
                         used_fraction: *used_fraction,
                     });
             }
+        }
+        if let ServerMessage::AccountExpiring {
+            id,
+            provider,
+            name,
+            expires_ms,
+            days,
+        } = &message
+        {
+            said.account_expiries.push(super::AccountExpiring {
+                machine: self.id,
+                id: id.clone(),
+                provider: *provider,
+                name: name.clone(),
+                expires_ms: *expires_ms,
+                days: *days,
+            });
         }
         match &message {
             ServerMessage::Focus { thread, fork_of } => said.asked.push(Asked::Focus {
@@ -561,6 +582,10 @@ pub(super) trait Link {
         provider: Provider,
         step: ferrite_core::protocol::SignInStep,
     ) -> io::Result<Receiver<io::Result<Done>>>;
+
+    /// A step of the accounts its machine holds (ADR 0055), as its Server
+    /// answers it.
+    fn accounts(&mut self, step: ferrite_core::protocol::AccountsStep) -> io::Result<Receiver<io::Result<Done>>>;
 
     /// Its Server, when it is one.
     fn remote(&mut self) -> Option<&mut remote::Remote> {

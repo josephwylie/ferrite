@@ -1,18 +1,26 @@
 //! The chips under the Composer and the menus they hang.
 #[allow(unused_imports)]
 use super::*;
+use ferrite_core::account::{Account, AccountId, AccountLabel, AccountSet, Held, Record};
+use ferrite_core::protocol::{WireRateLimits, WireRateWindow};
+use ferrite_settings::accounts::{AccountsInputs, MachineFacts, SignIn};
 
 /// The panel's Context section reads the Session's reported context
 /// window, following live readings and never inventing a window. Account
 /// windows are not the panel's: the Composer's ring reads them, and a
 /// click opens the prototype's `Plan usage limits` float over it — its
-/// foot `S3` above the ring's box, their left edges level.
+/// foot `S3` above the ring's box, their left edges level. One account
+/// to run on is no choice, so the card has no Account section; with three
+/// (ADR 0055) it has, its tick on `Follow active` and its meters on the
+/// active account's readings. A press on an account pins the Thread to it
+/// and the meters read that account; ↑ and ⏎ pick as a press does, and
+/// `Follow active` clears the pin.
 #[gpui::test]
 fn the_context_section_reads_the_window_and_the_ring_the_plan(cx: &mut TestAppContext) {
     use ferrite_ui::theme::{S2, S3};
     let (core, fake) = cockpit("context-tab", 1);
     bind_production_keys(cx);
-    let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1600.), px(900.)));
     let usage = |total_tokens: u64, context_window: Option<u64>| SessionEvent::TokenUsage {
         total_tokens,
@@ -69,7 +77,7 @@ fn the_context_section_reads_the_window_and_the_ring_the_plan(cx: &mut TestAppCo
         "shut until pressed"
     );
     cx.simulate_click(ring.center(), gpui::Modifiers::none());
-    cx.run_until_parked();
+    tick(cx);
     let card = cx
         .debug_bounds("plan-usage-card")
         .expect("a press opens it");
@@ -88,6 +96,118 @@ fn the_context_section_reads_the_window_and_the_ring_the_plan(cx: &mut TestAppCo
         cx.debug_bounds("context-usage-maximum-200000").is_some(),
         "a report without a window keeps the one last named (e3543a31)"
     );
+    assert!(
+        cx.debug_bounds("plan-usage-accounts").is_none(),
+        "one account to run on: no Account section"
+    );
+    let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
+    view.update(cx, |view, cx| {
+        view.close_popup(cx);
+        view.accounts_shown = Some(three_accounts(thread.machine()));
+    });
+    tick(cx);
+    cx.simulate_click(ring.center(), gpui::Modifiers::none());
+    tick(cx);
+    assert!(cx.debug_bounds("plan-usage-accounts").is_some(), "three accounts: a choice");
+    for at in 0..4 {
+        assert!(debug_bounds(cx, format!("account-row-{at}")).is_some(), "row {at}");
+    }
+    assert_eq!(ticked(cx), Some(0), "no pin: the tick on Follow active");
+    assert!(cx.debug_bounds("plan-usage-71").is_some(), "the active account's week");
+    assert!(cx.debug_bounds("plan-usage-22").is_some(), "the active account's 5 hours");
+    let studio_row = cx.debug_bounds("account-row-2").expect("studio's row");
+    cx.simulate_click(studio_row.center(), gpui::Modifiers::none());
+    tick(cx);
+    assert_eq!(pin(&view, thread, cx), Some(studio()), "a press pins the Thread");
+    assert!(cx.debug_bounds("plan-usage-card").is_some(), "the card stays up");
+    assert_eq!(ticked(cx), Some(2), "the tick on the account pinned");
+    assert!(cx.debug_bounds("plan-usage-93").is_some(), "the pinned account's week");
+    assert!(cx.debug_bounds("plan-usage-8").is_some(), "the pinned account's 5 hours");
+    cx.simulate_keystrokes("up enter");
+    tick(cx);
+    assert_eq!(pin(&view, thread, cx), Some(work()), "↑ then ⏎ pins the row above");
+    cx.simulate_keystrokes("up enter");
+    tick(cx);
+    assert_eq!(pin(&view, thread, cx), None, "Follow active clears the pin");
+    assert_eq!(ticked(cx), Some(0));
+}
+
+/// Two held Claude accounts, `work` active at 71% of its week and `studio`
+/// at 93%, and the CLI signed in as `personal`, unread, on `machine`.
+fn three_accounts(machine: MachineId) -> AccountsInputs {
+    let mut set = AccountSet::default();
+    for (id, made_ms) in [("a1-work", 1), ("b2-studio", 2)] {
+        set.apply(Record {
+            id: AccountId::new(id),
+            changed_ms: made_ms,
+            held: Some(Held {
+                provider: Provider::Claude,
+                label: AccountLabel::default(),
+                made_ms,
+            }),
+        });
+    }
+    set.activate(Provider::Claude, work(), 3);
+    let label = |name: &str, plan: &str| AccountLabel {
+        name: Some(name.into()),
+        plan: Some(plan.into()),
+    };
+    let read = |five_hour: f32, weekly: f32| {
+        let window = |used_fraction| {
+            Some(WireRateWindow {
+                used_fraction,
+                resets_at: None,
+                saved_at: Some(1),
+            })
+        };
+        WireRateLimits {
+            five_hour: window(five_hour),
+            weekly: window(weekly),
+        }
+    };
+    let unread = WireRateLimits {
+        five_hour: None,
+        weekly: None,
+    };
+    AccountsInputs {
+        set,
+        machines: vec![MachineFacts {
+            key: machine,
+            name: "This computer".into(),
+            here: true,
+            reachable: true,
+            held: Vec::new(),
+            accounts: vec![
+                (Provider::Claude, work(), label("joseph@work.example", "Max 20x"), read(0.22, 0.71)),
+                (Provider::Claude, studio(), label("studio@work.example", "Max 5x"), read(0.08, 0.93)),
+                (Provider::Claude, Account::Cli, label("personal@home.example", "Pro"), unread),
+                (Provider::Codex, Account::Cli, AccountLabel::default(), read(0.35, 0.62)),
+            ],
+            sign_ins: Provider::ALL.map(|provider| (provider, SignIn::SignedIn)).to_vec(),
+            failure: None,
+        }],
+    }
+}
+
+fn work() -> Account {
+    Account::Held(AccountId::new("a1-work"))
+}
+
+fn studio() -> Account {
+    Account::Held(AccountId::new("b2-studio"))
+}
+
+/// The Account section's row whose bounds hold the tick.
+fn ticked(cx: &mut gpui::VisualTestContext) -> Option<usize> {
+    let tick = cx.debug_bounds("float-check")?;
+    (0..8).find(|at| {
+        debug_bounds(cx, format!("account-row-{at}"))
+            .is_some_and(|row| row.contains(&tick.center()))
+    })
+}
+
+fn pin(view: &Entity<CockpitView>, thread: ThreadKey, cx: &mut gpui::VisualTestContext) -> Option<Account> {
+    view.read_with(cx, |view, cx| view.cockpit.read(cx).thread(thread)?.pin().cloned())
 }
 
 /// The model picker hangs from the Composer's foot as the prototype's

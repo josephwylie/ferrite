@@ -1528,6 +1528,21 @@ pub fn icon_button_as(
     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
+/// [`icon_frame`] that runs `press` on a left press: a Popup's trigger
+/// (the Composer's plan-usage ring), which opens on the press down as the
+/// menus do (ADR 0044).
+pub fn icon_trigger(
+    id: impl Into<SharedString>,
+    size: IconSize,
+    label: impl Into<SharedString>,
+    state: IconState,
+    cx: &App,
+    mark: impl FnOnce(Hsla) -> AnyElement,
+    press: impl Fn(&gpui::MouseDownEvent, &mut gpui::Window, &mut App) + 'static,
+) -> Button {
+    icon_frame(id, size, label, state, cx, mark).on_mouse_down(gpui::MouseButton::Left, press)
+}
+
 /// [`icon_button_as`] around a mark the caller draws (`mark`, handed the
 /// glyph's ink of the moment): a live reading in the `.ib` square, as the
 /// Composer's plan-usage ring is. Its press goes on to what holds it, so it
@@ -1759,6 +1774,12 @@ pub struct MenuItem {
     /// `30m, 3h, 2d or a date…`): `T_SM` in `TEXT_3`, as the prototype's
     /// `.mi.t3`.
     pub hint: bool,
+    /// Who the label means, after it and a `·` in `TEXT_3`, cut with it
+    /// (`Follow active · joseph@work.example`).
+    pub aside: Option<SharedString>,
+    /// A figure at the right edge, before the check, `T_XS` tabular in its
+    /// own ink (an account's weekly use, `93%`).
+    pub reading: Option<(SharedString, u32)>,
 }
 
 impl MenuItem {
@@ -1788,6 +1809,14 @@ impl MenuItem {
     }
     pub fn checked(mut self, checked: bool) -> Self {
         self.checked = checked;
+        self
+    }
+    pub fn aside(mut self, text: impl Into<SharedString>) -> Self {
+        self.aside = Some(text.into());
+        self
+    }
+    pub fn reading(mut self, text: impl Into<SharedString>, ink: u32) -> Self {
+        self.reading = Some((text.into(), ink));
         self
     }
     pub fn note(mut self, text: impl Into<SharedString>) -> Self {

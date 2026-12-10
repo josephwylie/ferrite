@@ -1,0 +1,1 @@
+{"type":"command","id":255,"op":"accounts","step":{"kind":"put","id":"work","provider":"claude","label":{"name":"work@example.com","plan":"Max"},"made_ms":1796000000000,"token":"not-a-real-token"}}

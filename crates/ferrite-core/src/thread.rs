@@ -217,6 +217,13 @@ pub struct DelegatedFrom {
     /// The delegating Thread, by that Server's id for it.
     pub thread: ThreadId,
     pub title: String,
+    /// The held account the delegating Thread ran on, when the Thread here
+    /// is on its provider (ADR 0055): the Thread here is pinned to it, and
+    /// does not start where it is not held. Absent: it follows its
+    /// provider's active account here, as a CLI sign-in is no Machine's
+    /// but its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<crate::account::AccountId>,
 }
 
 #[cfg(test)]

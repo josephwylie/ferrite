@@ -5,7 +5,9 @@
 //! code shown here on the page. The view owns where the sign-in stands, as
 //! one state. What it asks of the Machine goes through its `Ask`, which the
 //! Cockpit makes over that Machine's Server and a test over answers of its
-//! own; it holds no window and no Server.
+//! own; it holds no window and no Server. Adding or renewing a held
+//! account (ADR 0055) walks the same page and code on this computer, under
+//! its own words.
 
 use std::io;
 use std::rc::Rc;
@@ -35,6 +37,8 @@ pub struct SignInView {
     provider: Provider,
     /// The Machine, as its name says it.
     place: SharedString,
+    /// Its head, and what it says once done.
+    words: Words,
     ask: Ask,
     flow: Flow,
     /// The code Claude's page shows, pasted.
@@ -64,6 +68,12 @@ struct Page {
     paste: bool,
 }
 
+/// The sheet's head and what it says once done.
+struct Words {
+    title: SharedString,
+    done: SharedString,
+}
+
 /// What the sheet asks of the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SignInEvent {
@@ -79,12 +89,38 @@ impl SignInView {
     /// The sheet for `provider`'s CLI on the Machine `place` names, asking
     /// through `ask`: its sign-in starts at once.
     pub fn new(provider: Provider, place: SharedString, ask: Ask, cx: &mut Context<Self>) -> Self {
+        let words = Words {
+            title: format!("Sign in to {provider} on {place}").into(),
+            done: format!("{provider} is signed in on {place}").into(),
+        };
+        Self::walk(provider, place, words, ask, cx)
+    }
+
+    /// The sheet that adds a `provider` account to the set, or renews
+    /// `renewing`'s token, through `ask` on this computer: its page and
+    /// code are a sign-in's.
+    pub fn account(provider: Provider, renewing: Option<SharedString>, ask: Ask, cx: &mut Context<Self>) -> Self {
+        let words = match renewing {
+            Some(name) => Words {
+                title: format!("Renew {name}").into(),
+                done: format!("{name} is renewed on every computer").into(),
+            },
+            None => Words {
+                title: format!("Add a {provider} account").into(),
+                done: "The account is added on every computer".into(),
+            },
+        };
+        Self::walk(provider, "this computer".into(), words, ask, cx)
+    }
+
+    fn walk(provider: Provider, place: SharedString, words: Words, ask: Ask, cx: &mut Context<Self>) -> Self {
         let code = cx.new(Composer::new);
         code.update(cx, |code, cx| code.set_role(Role::Field(Some(KEY_CONTEXT)), cx));
         Self {
             provider,
             flow: started(&ask, &place, cx),
             place,
+            words,
             ask,
             code,
             focus: cx.focus_handle(),
@@ -184,7 +220,7 @@ impl SignInView {
                 }
                 self.code.update(cx, |code, cx| code.set(String::new(), cx));
             }
-            Ok(Done::SignedIn { .. }) => {
+            Ok(Done::SignedIn { .. } | Done::AccountAdded { .. }) => {
                 self.flow = Flow::SignedIn;
                 cx.emit(SignInEvent::SignedIn);
             }
@@ -203,7 +239,7 @@ impl SignInView {
     }
 
     fn title(&self) -> SharedString {
-        format!("Sign in to {} on {}", self.provider, self.place).into()
+        self.words.title.clone()
     }
 
     /// A button that closes the sheet.
@@ -313,7 +349,7 @@ impl SignInView {
                         })),
                 );
                 body.debug_selector(|| "sign-in-signed-in".into())
-                    .child(note(format!("{} is signed in on {}", self.provider, self.place)))
+                    .child(note(self.words.done.clone()))
             }
             Flow::Failed(why) => {
                 right = right.child(self.closer("sign-in-close", "Close", cx)).child(

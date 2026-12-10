@@ -8,6 +8,7 @@
 #[cfg(test)]
 mod test_temp;
 
+pub mod account;
 pub mod activity;
 pub mod allowance;
 pub mod attachment;

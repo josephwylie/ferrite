@@ -14,6 +14,7 @@ enum Kind {
     Picker,
     Attach,
     Band,
+    Usage,
 }
 
 /// Every popup a Thread's window can open.
@@ -36,6 +37,7 @@ impl Kind {
             Kind::Picker => "model-picker",
             Kind::Attach => "choice-menu",
             Kind::Band => "composer-menu",
+            Kind::Usage => "plan-usage-card",
         }
     }
 }
@@ -52,6 +54,7 @@ fn up(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> Vec<Kind>
                 Popup::ModelPicker(_) => Kind::Picker,
                 Popup::Band(_) => Kind::Band,
                 Popup::Attach { .. } => Kind::Attach,
+                Popup::Usage(_) => Kind::Usage,
             })
             .into_iter()
             .collect()
@@ -100,7 +103,7 @@ fn open(view: &Entity<CockpitView>, kind: Kind, cx: &mut gpui::VisualTestContext
             }
             Kind::Checks => view.open_checks(window, cx),
             Kind::Session => view.run_command(crate::palette::Command::BackgroundTasks, window, cx),
-            Kind::Picker | Kind::Attach | Kind::Band => unreachable!(),
+            Kind::Picker | Kind::Attach | Kind::Band | Kind::Usage => unreachable!(),
         })
     });
     tick(cx);

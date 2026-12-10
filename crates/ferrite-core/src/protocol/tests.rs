@@ -294,6 +294,29 @@ fn state() -> ThreadState {
         wants_listing: false,
         history_errors: vec![],
         titling: false,
+        account: WireAccount::Cli,
+        pin: None,
+    }
+}
+
+fn held_wire_account() -> WireHeldAccount {
+    WireHeldAccount {
+        id: crate::account::AccountId::new("work"),
+        provider: Provider::Claude,
+        label: crate::account::AccountLabel {
+            name: Some("work@example.com".into()),
+            plan: None,
+        },
+        made_ms: 1_796_000_000_000,
+        expires_ms: 1_827_536_000_000,
+        status: WireHeldStatus::Active,
+        changed_ms: None,
+    }
+}
+
+fn held_account() -> WireAccount {
+    WireAccount::Held {
+        id: crate::account::AccountId::new("work"),
     }
 }
 
@@ -1630,6 +1653,234 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 error: None,
             }),
         ),
+        ("command_accounts_list", command(250, Op::Accounts { step: AccountsStep::List })),
+        ("command_accounts_start", command(251, Op::Accounts { step: AccountsStep::Start })),
+        (
+            "command_accounts_finish",
+            command(
+                252,
+                Op::Accounts {
+                    step: AccountsStep::Finish {
+                        code: Withheld::new("pasted-code#state"),
+                    },
+                },
+            ),
+        ),
+        ("command_accounts_cancel", command(253, Op::Accounts { step: AccountsStep::Cancel })),
+        (
+            "command_accounts_take",
+            command(
+                254,
+                Op::Accounts {
+                    step: AccountsStep::Take {
+                        id: crate::account::AccountId::new("work"),
+                    },
+                },
+            ),
+        ),
+        (
+            "command_accounts_put",
+            command(
+                255,
+                Op::Accounts {
+                    step: AccountsStep::Put {
+                        id: crate::account::AccountId::new("work"),
+                        provider: Provider::Claude,
+                        label: crate::account::AccountLabel {
+                            name: Some("work@example.com".into()),
+                            plan: Some("Max".into()),
+                        },
+                        made_ms: 1_796_000_000_000,
+                        token: Withheld::new("not-a-real-token"),
+                        changed_ms: None,
+                    },
+                },
+            ),
+        ),
+        (
+            "command_accounts_remove",
+            command(
+                256,
+                Op::Accounts {
+                    step: AccountsStep::Remove {
+                        id: crate::account::AccountId::new("work"),
+                        changed_ms: None,
+                    },
+                },
+            ),
+        ),
+        (
+            "reply_held_accounts",
+            Sample::Server(ServerMessage::Reply {
+                id: 250,
+                ok: Some(Done::HeldAccounts {
+                    accounts: vec![held_wire_account()],
+                    active: vec![],
+                }),
+                error: None,
+            }),
+        ),
+        (
+            "reply_account_added",
+            Sample::Server(ServerMessage::Reply {
+                id: 252,
+                ok: Some(Done::AccountAdded {
+                    account: held_wire_account(),
+                }),
+                error: None,
+            }),
+        ),
+        (
+            "reply_account_token",
+            Sample::Server(ServerMessage::Reply {
+                id: 254,
+                ok: Some(Done::AccountToken {
+                    id: crate::account::AccountId::new("work"),
+                    token: Withheld::new("not-a-real-token"),
+                }),
+                error: None,
+            }),
+        ),
+        (
+            "held_accounts",
+            Sample::Server(ServerMessage::HeldAccounts {
+                accounts: vec![held_wire_account()],
+                active: vec![],
+                removed: None,
+            }),
+        ),
+        (
+            "held_accounts_active",
+            Sample::Server(ServerMessage::HeldAccounts {
+                accounts: vec![held_wire_account()],
+                active: vec![WireActiveAccount {
+                    provider: Provider::Claude,
+                    account: held_account(),
+                    set_ms: None,
+                }],
+                removed: None,
+            }),
+        ),
+        (
+            "command_accounts_activate",
+            command(
+                257,
+                Op::Accounts {
+                    step: AccountsStep::Activate {
+                        provider: Provider::Claude,
+                        account: held_account(),
+                        set_ms: None,
+                    },
+                },
+            ),
+        ),
+        (
+            "command_accounts_activate_cli",
+            command(
+                258,
+                Op::Accounts {
+                    step: AccountsStep::Activate {
+                        provider: Provider::Claude,
+                        account: WireAccount::Cli,
+                        set_ms: None,
+                    },
+                },
+            ),
+        ),
+        (
+            "held_accounts_shared",
+            Sample::Server(ServerMessage::HeldAccounts {
+                accounts: vec![WireHeldAccount {
+                    changed_ms: Some(1_796_000_000_500),
+                    ..held_wire_account()
+                }],
+                active: vec![WireActiveAccount {
+                    provider: Provider::Claude,
+                    account: WireAccount::Cli,
+                    set_ms: Some(1_796_000_001_000),
+                }],
+                removed: Some(vec![WireRemovedAccount {
+                    id: crate::account::AccountId::new("home"),
+                    changed_ms: 1_796_000_002_000,
+                }]),
+            }),
+        ),
+        (
+            "command_accounts_put_changed",
+            command(
+                260,
+                Op::Accounts {
+                    step: AccountsStep::Put {
+                        id: crate::account::AccountId::new("work"),
+                        provider: Provider::Claude,
+                        label: Default::default(),
+                        made_ms: 1_796_000_000_000,
+                        token: Withheld::new("not-a-real-token"),
+                        changed_ms: Some(1_796_000_000_500),
+                    },
+                },
+            ),
+        ),
+        (
+            "command_accounts_remove_changed",
+            command(
+                261,
+                Op::Accounts {
+                    step: AccountsStep::Remove {
+                        id: crate::account::AccountId::new("home"),
+                        changed_ms: Some(1_796_000_002_000),
+                    },
+                },
+            ),
+        ),
+        (
+            "command_accounts_activate_set",
+            command(
+                262,
+                Op::Accounts {
+                    step: AccountsStep::Activate {
+                        provider: Provider::Claude,
+                        account: held_account(),
+                        set_ms: Some(1_796_000_001_000),
+                    },
+                },
+            ),
+        ),
+        (
+            "command_accounts_renew",
+            command(
+                263,
+                Op::Accounts {
+                    step: AccountsStep::Renew {
+                        id: crate::account::AccountId::new("work"),
+                    },
+                },
+            ),
+        ),
+        (
+            "command_pin_account",
+            command(
+                259,
+                Op::PinAccount {
+                    thread,
+                    account: Some(held_account()),
+                },
+            ),
+        ),
+        (
+            "command_pin_account_cleared",
+            command(260, Op::PinAccount { thread, account: None }),
+        ),
+        (
+            "account_expiring",
+            Sample::Server(ServerMessage::AccountExpiring {
+                id: crate::account::AccountId::new("work"),
+                provider: Provider::Claude,
+                name: Some("work@example.com".into()),
+                expires_ms: 1_827_536_000_000,
+                days: 14,
+            }),
+        ),
         (
             "command_search_files",
             command(
@@ -1939,9 +2190,11 @@ fn samples() -> Vec<(&'static str, Sample)> {
                         five_hour: Some(WireRateWindow {
                             used_fraction: 0.5,
                             resets_at: Some(1_760_003_600),
+                            saved_at: None,
                         }),
                         weekly: None,
                     }),
+                    accounts: vec![],
                 }]),
                 parked: None,
                 digests: None,
@@ -2474,6 +2727,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                         label: "mac".into(),
                         thread: ThreadId::new(3),
                         title: "Ship it".into(),
+                        account: None,
                     }),
                     ..digest()
                 },
@@ -2517,6 +2771,27 @@ fn samples() -> Vec<(&'static str, Sample)> {
             }),
         ),
         (
+            "thread_held_account",
+            Sample::Server(ServerMessage::Thread {
+                revision: 18,
+                state: ThreadState {
+                    account: held_account(),
+                    ..state()
+                },
+            }),
+        ),
+        (
+            "thread_pinned_account",
+            Sample::Server(ServerMessage::Thread {
+                revision: 19,
+                state: ThreadState {
+                    account: held_account(),
+                    pin: Some(held_account()),
+                    ..state()
+                },
+            }),
+        ),
+        (
             "thread_titling",
             Sample::Server(ServerMessage::Thread {
                 revision: 17,
@@ -2554,9 +2829,22 @@ fn samples() -> Vec<(&'static str, Sample)> {
             "allowance_warning",
             Sample::Server(ServerMessage::AllowanceWarning {
                 provider: Provider::Claude,
+                account: WireAccount::Cli,
+                name: None,
                 window: WireLimitWindow::FiveHour,
                 threshold: 80,
                 used_fraction: 0.5,
+            }),
+        ),
+        (
+            "allowance_warning_named",
+            Sample::Server(ServerMessage::AllowanceWarning {
+                provider: Provider::Claude,
+                account: held_account(),
+                name: Some("work@example.com".into()),
+                window: WireLimitWindow::Weekly,
+                threshold: 95,
+                used_fraction: 0.96,
             }),
         ),
         (
@@ -2683,6 +2971,55 @@ fn samples() -> Vec<(&'static str, Sample)> {
                     live_sessions: 0,
                     models: vec![model("gpt-5.6")],
                     limits: None,
+                    accounts: vec![],
+                }],
+            }),
+        ),
+        (
+            "providers_accounts",
+            Sample::Server(ServerMessage::Providers {
+                revision: 19,
+                providers: vec![ProviderState {
+                    provider: Provider::Claude,
+                    live_sessions: 2,
+                    models: vec![],
+                    limits: Some(WireRateLimits {
+                        five_hour: Some(WireRateWindow {
+                            used_fraction: 0.5,
+                            resets_at: Some(1_760_003_600),
+                            saved_at: Some(1_760_000_000),
+                        }),
+                        weekly: None,
+                    }),
+                    accounts: vec![
+                        WireAccountState {
+                            account: WireAccount::Cli,
+                            label: crate::account::AccountLabel::default(),
+                            limits: WireRateLimits {
+                                five_hour: Some(WireRateWindow {
+                                    used_fraction: 0.5,
+                                    resets_at: Some(1_760_003_600),
+                                    saved_at: Some(1_760_000_000),
+                                }),
+                                weekly: None,
+                            },
+                        },
+                        WireAccountState {
+                            account: held_account(),
+                            label: crate::account::AccountLabel {
+                                name: Some("work@example.com".into()),
+                                plan: Some("Max".into()),
+                            },
+                            limits: WireRateLimits {
+                                five_hour: None,
+                                weekly: Some(WireRateWindow {
+                                    used_fraction: 0.9,
+                                    resets_at: None,
+                                    saved_at: Some(1_760_000_100),
+                                }),
+                            },
+                        },
+                    ],
                 }],
             }),
         ),
@@ -3165,6 +3502,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                         weekly: Some(WireRateWindow {
                             used_fraction: 0.25,
                             resets_at: None,
+                            saved_at: None,
                         }),
                     },
                 },
@@ -3411,6 +3749,62 @@ fn a_cli_status_from_a_newer_server_decodes_to_unknown() {
     assert_eq!(report.status.and_then(CliStatus::known), None);
 }
 
+/// A Server before accounts sends one provider's `limits`, which every
+/// Session then took on the CLI's own sign-in.
+#[test]
+fn a_server_before_accounts_has_its_limits_read_as_the_cli_accounts() {
+    let ServerMessage::Providers { providers, .. } = decode(
+        br#"{"type":"providers","revision":1,"providers":[{"provider":"claude","live_sessions":0,"limits":{"five_hour":{"used_fraction":0.4}}}]}"#,
+    )
+    .unwrap() else {
+        panic!("a providers message");
+    };
+    let cli = crate::account::Account::Cli;
+    let held = crate::account::Account::Held(crate::account::AccountId::new("work"));
+    let five_hour = |limits: Option<WireRateLimits>| limits.and_then(|limits| limits.five_hour);
+    let window = five_hour(providers[0].limits_of(&cli)).unwrap();
+    assert_eq!((window.used_fraction, window.saved_at), (0.4, None));
+    assert_eq!(providers[0].limits_of(&held), None);
+}
+
+/// A Server with accounts gives each its own limits, whatever the `limits`
+/// it keeps for a window before accounts.
+#[test]
+fn each_account_reads_its_own_limits() {
+    let Sample::Server(ServerMessage::Providers { providers, .. }) = samples()
+        .into_iter()
+        .find(|(name, _)| *name == "providers_accounts")
+        .unwrap()
+        .1
+    else {
+        panic!("a providers sample");
+    };
+    let held = crate::account::Account::Held(crate::account::AccountId::new("work"));
+    let state = &providers[0];
+    assert_eq!(
+        state.limits_of(&held).and_then(|limits| limits.weekly).map(|window| window.used_fraction),
+        Some(0.9)
+    );
+    assert_eq!(
+        state.limits_of(&crate::account::Account::Cli).and_then(|limits| limits.weekly),
+        None
+    );
+    let other = crate::account::Account::Held(crate::account::AccountId::new("home"));
+    assert_eq!(state.limits_of(&other), None);
+}
+
+#[test]
+fn an_account_of_a_kind_from_a_newer_server_is_unknown_and_shown_nowhere() {
+    let ServerMessage::Providers { providers, .. } = decode(
+        br#"{"type":"providers","revision":1,"providers":[{"provider":"claude","live_sessions":0,"accounts":[{"account":{"kind":"api_key","key_id":"k"},"limits":{"five_hour":{"used_fraction":0.4}}}]}]}"#,
+    )
+    .unwrap() else {
+        panic!("a providers message");
+    };
+    assert_eq!(providers[0].accounts[0].account, WireAccount::Unknown);
+    assert_eq!(providers[0].limits_of(&crate::account::Account::Cli), None);
+}
+
 #[test]
 fn a_sign_in_step_from_a_newer_window_decodes_to_unknown_and_keeps_its_command() {
     let line = br#"{"type":"command","id":9,"op":"sign_in","provider":"claude","step":{"kind":"api_key","key":"sk"}}"#;
@@ -3424,6 +3818,127 @@ fn a_sign_in_step_from_a_newer_window_decodes_to_unknown_and_keeps_its_command()
             },
         })
     );
+}
+
+/// A Server from before accounts reads the op as one it does not know,
+/// and answers it `unsupported` (`Op::Unknown`).
+#[test]
+fn an_accounts_op_reads_as_unknown_to_a_server_before_it() {
+    #[derive(Deserialize)]
+    #[serde(tag = "op", rename_all = "snake_case")]
+    enum Older {
+        SignIn {},
+        #[serde(other)]
+        Unknown,
+    }
+    let line = serde_json::to_string(&Op::Accounts { step: AccountsStep::List }).unwrap();
+    assert!(matches!(serde_json::from_str::<Older>(&line).unwrap(), Older::Unknown));
+    let newer = br#"{"type":"command","id":9,"op":"accounts","step":{"kind":"rename","id":"work"}}"#;
+    assert_eq!(
+        decode::<ClientMessage>(newer).unwrap(),
+        ClientMessage::Command(Command {
+            id: 9,
+            op: Op::Accounts {
+                step: AccountsStep::Unknown
+            },
+        })
+    );
+}
+
+/// A Server from before the active account reads `activate` as a step it
+/// does not know, and `pin_account` as an op it does not know: both are
+/// answered `unsupported`. A window before them reads the active accounts
+/// and a Thread's pin as nothing.
+#[test]
+fn activating_and_pinning_read_as_unknown_to_a_server_before_them() {
+    #[derive(Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    enum OlderStep {
+        List,
+        Remove {},
+        #[serde(other)]
+        Unknown,
+    }
+    let activate = AccountsStep::Activate {
+        provider: Provider::Claude,
+        account: held_account(),
+        set_ms: None,
+    };
+    let line = serde_json::to_string(&activate).unwrap();
+    assert!(matches!(serde_json::from_str::<OlderStep>(&line).unwrap(), OlderStep::Unknown));
+    let renew = AccountsStep::Renew {
+        id: crate::account::AccountId::new("work"),
+    };
+    let line = serde_json::to_string(&renew).unwrap();
+    assert!(matches!(serde_json::from_str::<OlderStep>(&line).unwrap(), OlderStep::Unknown));
+
+    #[derive(Deserialize)]
+    #[serde(tag = "op", rename_all = "snake_case")]
+    enum OlderOp {
+        SetModel {},
+        #[serde(other)]
+        Unknown,
+    }
+    let pin = Op::PinAccount {
+        thread: ThreadId::new(4),
+        account: Some(held_account()),
+    };
+    let line = serde_json::to_string(&pin).unwrap();
+    assert!(matches!(serde_json::from_str::<OlderOp>(&line).unwrap(), OlderOp::Unknown));
+
+    #[derive(Deserialize)]
+    struct OlderHeld {
+        accounts: Vec<WireHeldAccount>,
+    }
+    let held = ServerMessage::HeldAccounts {
+        accounts: vec![held_wire_account()],
+        active: vec![WireActiveAccount {
+            provider: Provider::Claude,
+            account: held_account(),
+            set_ms: None,
+        }],
+        removed: None,
+    };
+    let older: OlderHeld = serde_json::from_value(serde_json::to_value(&held).unwrap()).unwrap();
+    assert_eq!(older.accounts, vec![held_wire_account()]);
+    let before: ServerMessage =
+        serde_json::from_str(r#"{"type":"held_accounts","accounts":[]}"#).unwrap();
+    assert_eq!(
+        before,
+        ServerMessage::HeldAccounts {
+            accounts: vec![],
+            active: vec![],
+            removed: None,
+        },
+        "a Server before it: every provider on its CLI"
+    );
+    assert_eq!(
+        crate::account::AccountSet::from_wire(&[held_wire_account()], None, &[]),
+        None,
+        "a Server that sends no removals does not share its set"
+    );
+    let shared = crate::account::AccountSet::from_wire(&[held_wire_account()], Some(&[]), &[]).unwrap();
+    let work = crate::account::AccountId::new("work");
+    assert_eq!(shared.record(&work).map(|record| record.changed_ms), Some(1_796_000_000_000), "changed when made");
+}
+
+#[test]
+fn a_held_accounts_token_never_reaches_a_log() {
+    let token = "sk-ant-oat01-not-a-real-token";
+    let put = AccountsStep::Put {
+        id: crate::account::AccountId::new("work"),
+        provider: Provider::Claude,
+        label: Default::default(),
+        made_ms: 0,
+        token: Withheld::new(token),
+        changed_ms: None,
+    };
+    let taken = Done::AccountToken {
+        id: crate::account::AccountId::new("work"),
+        token: Withheld::new(token),
+    };
+    assert!(!format!("{put:?}").contains("not-a-real"));
+    assert!(!format!("{taken:?}").contains("not-a-real"));
 }
 
 #[test]

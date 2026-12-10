@@ -214,6 +214,7 @@ mod tests {
                 completed_at: at.into(),
                 input_tokens: None,
                 output_tokens: None,
+                account: None,
             });
         }
     }

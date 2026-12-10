@@ -1,8 +1,9 @@
-//! The last subscription windows a provider reported, remembered across
-//! Sessions and launches.
+//! The last subscription windows each account reported, and who it said it
+//! was, remembered across Sessions and launches (ADR 0055).
 //!
 //! Rate limits are an account fact, not a Thread's: the same 5-hour and
-//! weekly budget covers every Thread on that provider. The transcript log
+//! weekly budget covers every Thread whose Session runs on that account,
+//! and two accounts of one provider have budgets of their own. The transcript log
 //! deliberately does not replay them (a percentage from an old log is a
 //! lie), so without this cache the meter reads "Not reported" on every
 //! launch until the first turn of the first Thread happens to report.
@@ -26,7 +27,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use ferrite_core::account::{Account, AccountLabel};
 use ferrite_core::allowance::{AllowanceWarning, LimitWindow};
+use ferrite_core::protocol::{WireAccountState, WireRateLimits, WireRateWindow};
 use ferrite_core::provider::Provider;
 use ferrite_core::transcript::RateLimits;
 use ferrite_core::RateLimitWindow;
@@ -37,8 +40,9 @@ use ferrite_core::RateLimitWindow;
 const FIVE_HOUR: u64 = 5 * 60 * 60;
 const WEEKLY: u64 = 7 * 24 * 60 * 60;
 
-/// The cache file's shape. 2: each window keeps its own `saved_at`.
-const SCHEMA: u32 = 2;
+/// The cache file's shape. 2: each window keeps its own `saved_at`. 3: a
+/// list of accounts, each with its label and windows (ADR 0055).
+const SCHEMA: u32 = 3;
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq)]
 struct Window {
@@ -49,20 +53,33 @@ struct Window {
     saved_at: u64,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq)]
-struct Snapshot {
-    schema: u32,
+/// What one account of a provider last said: who it is, and its windows.
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+struct Heard {
+    account: Account,
+    #[serde(default)]
+    label: AccountLabel,
     five_hour: Option<Window>,
     weekly: Option<Window>,
 }
 
-/// The warnings one change of reading earns: per window, the highest
-/// threshold `before` was under and `after` reaches — one, however many a
-/// jump passes. A window unknown before (the first reading, or a fresh
-/// window after the last rolled over) counts from nothing; one unknown
-/// after says nothing.
+/// A provider's file: each account it heard from.
+#[derive(Serialize)]
+struct File<'a> {
+    schema: u32,
+    accounts: Vec<&'a Heard>,
+}
+
+/// The warnings one change of an account's reading earns: per window, the
+/// highest threshold `before` was under and `after` reaches — one, however
+/// many a jump passes. A window unknown before (the first reading, or a
+/// fresh window after the last rolled over) counts from nothing; one
+/// unknown after says nothing. Each names the account, and its `name` when
+/// its CLI reported one.
 pub(crate) fn warnings(
     provider: Provider,
+    account: &Account,
+    name: Option<&str>,
     before: RateLimits,
     after: RateLimits,
     thresholds: &[u8],
@@ -85,6 +102,8 @@ pub(crate) fn warnings(
             .max()?;
         Some(AllowanceWarning {
             provider,
+            account: account.clone(),
+            name: name.map(str::to_owned),
             window,
             threshold,
             used_fraction: after,
@@ -93,55 +112,85 @@ pub(crate) fn warnings(
     .collect()
 }
 
+/// Every account's last windows and label, by provider. One file per
+/// provider, `rate-limits/{provider}.json`, lists its accounts.
 pub(crate) struct LimitCache {
     dir: PathBuf,
-    claude: Option<Snapshot>,
-    codex: Option<Snapshot>,
-    grok: Option<Snapshot>,
-    gemini: Option<Snapshot>,
+    heard: Vec<(Provider, Heard)>,
 }
 
 impl LimitCache {
-    /// Missing, corrupt, or newer-schema caches leave that provider
-    /// unknown. Loading never writes.
+    /// Missing, corrupt, or newer-schema caches leave that provider's
+    /// accounts unknown. Loading never writes.
     pub(crate) fn load(store: &Path) -> Self {
         let dir = store.join("rate-limits");
-        Self {
-            claude: read(&dir.join("claude.json")),
-            codex: read(&dir.join("codex.json")),
-            grok: read(&dir.join("grok.json")),
-            gemini: read(&dir.join("gemini.json")),
-            dir,
-        }
+        let heard = Provider::ALL
+            .into_iter()
+            .flat_map(|provider| {
+                read(&dir.join(file_name(provider)))
+                    .into_iter()
+                    .map(move |heard| (provider, heard))
+            })
+            .collect();
+        Self { dir, heard }
     }
 
-    /// What this provider last reported, with any window that can no
+    /// What this account last reported, with any window that can no
     /// longer be the one measured dropped back to unknown.
-    pub(crate) fn get(&self, provider: Provider) -> RateLimits {
-        let Some(snapshot) = self.snapshot(provider) else {
+    pub(crate) fn get(&self, provider: Provider, account: &Account) -> RateLimits {
+        let Some(heard) = self.find(provider, account) else {
             return RateLimits::default();
         };
         let now = now();
         RateLimits {
-            five_hour: window(snapshot.five_hour, FIVE_HOUR, now),
-            weekly: window(snapshot.weekly, WEEKLY, now),
+            five_hour: window(heard.five_hour, FIVE_HOUR, now),
+            weekly: window(heard.weekly, WEEKLY, now),
         }
+    }
+
+    /// The account's name, when its CLI reported one.
+    pub(crate) fn name(&self, provider: Provider, account: &Account) -> Option<&str> {
+        self.find(provider, account)?.label.name.as_deref()
+    }
+
+    /// What a window shows of each account of `provider`: its label, and
+    /// each window still served with when it was taken.
+    pub(crate) fn wire(&self, provider: Provider) -> Vec<WireAccountState> {
+        let now = now();
+        let wire = |saved: Option<Window>, span| {
+            served(saved, span, now).map(|saved| WireRateWindow {
+                used_fraction: saved.used_fraction,
+                resets_at: saved.resets_at,
+                saved_at: Some(saved.saved_at),
+            })
+        };
+        self.heard
+            .iter()
+            .filter(|(of, _)| *of == provider)
+            .map(|(_, heard)| WireAccountState {
+                account: (&heard.account).into(),
+                label: heard.label.clone(),
+                limits: WireRateLimits {
+                    five_hour: wire(heard.five_hour, FIVE_HOUR),
+                    weekly: wire(heard.weekly, WEEKLY),
+                },
+            })
+            .collect()
     }
 
     /// A reported window replaces the one remembered; a window the report
     /// does not name is kept, so a report with neither says nothing and one
     /// announcement cannot erase a usable reading. Disk failure must not
     /// discard the live answer.
-    pub(crate) fn remember(&mut self, provider: Provider, limits: RateLimits) -> bool {
+    pub(crate) fn remember(
+        &mut self,
+        provider: Provider,
+        account: &Account,
+        limits: RateLimits,
+    ) -> bool {
         if limits.five_hour.is_none() && limits.weekly.is_none() {
             return false;
         }
-        let (known, name) = match provider {
-            Provider::Claude => (&mut self.claude, "claude.json"),
-            Provider::Codex => (&mut self.codex, "codex.json"),
-            Provider::Grok => (&mut self.grok, "grok.json"),
-            Provider::Gemini => (&mut self.gemini, "gemini.json"),
-        };
         let now = now();
         // A repeat of a reading still served is that reading, first
         // sighting and all: the window has certainly rolled over a span
@@ -153,34 +202,86 @@ impl LimitCache {
             Some(reported) => Some(store_window(reported, now)),
             None => kept,
         };
-        let snapshot = Snapshot {
-            schema: SCHEMA,
-            five_hour: merged(
-                limits.five_hour,
-                known.and_then(|known| known.five_hour),
-                FIVE_HOUR,
-            ),
-            weekly: merged(limits.weekly, known.and_then(|known| known.weekly), WEEKLY),
+        self.change(provider, account, |heard| {
+            heard.five_hour = merged(limits.five_hour, heard.five_hour, FIVE_HOUR);
+            heard.weekly = merged(limits.weekly, heard.weekly, WEEKLY);
+        })
+    }
+
+    /// Who the account is, as its Session reported it: replaces what was
+    /// known, since a CLI's own sign-in may have become someone else.
+    pub(crate) fn label(
+        &mut self,
+        provider: Provider,
+        account: &Account,
+        label: AccountLabel,
+    ) -> bool {
+        self.change(provider, account, |heard| heard.label = label)
+    }
+
+    /// Apply `change` to the account's entry, made empty if it has none,
+    /// and write the provider's file when it changed anything. Providers
+    /// repeat the same report every turn; only a changed one is worth the
+    /// write, and only a changed one is worth a repaint.
+    fn change(
+        &mut self,
+        provider: Provider,
+        account: &Account,
+        change: impl FnOnce(&mut Heard),
+    ) -> bool {
+        let at = match self
+            .heard
+            .iter()
+            .position(|(of, heard)| *of == provider && heard.account == *account)
+        {
+            Some(at) => at,
+            None => {
+                self.heard.push((
+                    provider,
+                    Heard {
+                        account: account.clone(),
+                        label: AccountLabel::default(),
+                        five_hour: None,
+                        weekly: None,
+                    },
+                ));
+                self.heard.len() - 1
+            }
         };
-        // Providers repeat the same reading every turn; only a changed one
-        // is worth the write, and only a changed one is worth a repaint.
-        if *known == Some(snapshot) {
+        let before = self.heard[at].1.clone();
+        change(&mut self.heard[at].1);
+        if self.heard[at].1 == before {
             return false;
         }
-        *known = Some(snapshot);
-        if let Err(error) = save(&self.dir.join(name), &snapshot) {
+        let file = File {
+            schema: SCHEMA,
+            accounts: self
+                .heard
+                .iter()
+                .filter(|(of, _)| *of == provider)
+                .map(|(_, heard)| heard)
+                .collect(),
+        };
+        if let Err(error) = save(&self.dir.join(file_name(provider)), &file) {
             ferrite_core::log!("could not save {provider:?} rate limits: {error}");
         }
         true
     }
 
-    fn snapshot(&self, provider: Provider) -> Option<Snapshot> {
-        match provider {
-            Provider::Claude => self.claude,
-            Provider::Codex => self.codex,
-            Provider::Grok => self.grok,
-            Provider::Gemini => self.gemini,
-        }
+    fn find(&self, provider: Provider, account: &Account) -> Option<&Heard> {
+        self.heard
+            .iter()
+            .find(|(of, heard)| *of == provider && heard.account == *account)
+            .map(|(_, heard)| heard)
+    }
+}
+
+fn file_name(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Claude => "claude.json",
+        Provider::Codex => "codex.json",
+        Provider::Grok => "grok.json",
+        Provider::Gemini => "gemini.json",
     }
 }
 
@@ -192,16 +293,20 @@ impl LimitCache {
 /// the window's own rolling span is the outer bound: a 5-hour reading is
 /// certainly stale five hours later, whatever the provider meant.
 fn window(saved: Option<Window>, span: u64, now: u64) -> Option<RateLimitWindow> {
+    served(saved, span, now).map(|saved| RateLimitWindow {
+        used_fraction: saved.used_fraction,
+        resets_at: saved.resets_at,
+    })
+}
+
+fn served(saved: Option<Window>, span: u64, now: u64) -> Option<Window> {
     let saved = saved?;
     let saved_at = saved.saved_at;
     let expires = match saved.resets_at {
         Some(resets_at) if resets_at > saved_at => resets_at.min(saved_at.saturating_add(span)),
         _ => saved_at.saturating_add(span),
     };
-    (now < expires).then_some(RateLimitWindow {
-        used_fraction: saved.used_fraction,
-        resets_at: saved.resets_at,
-    })
+    (now < expires).then_some(saved)
 }
 
 fn store_window(window: RateLimitWindow, saved_at: u64) -> Window {
@@ -219,14 +324,46 @@ fn now() -> u64 {
         .unwrap_or_default()
 }
 
-fn read(path: &Path) -> Option<Snapshot> {
-    fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Snapshot>(&bytes).ok())
-        .filter(|snapshot| snapshot.schema == SCHEMA)
+/// A provider's accounts as its file holds them. A schema 2 file is one
+/// provider's windows from before accounts, when every Session ran on the
+/// CLI's own sign-in: it is the `Cli` account's, written as schema 3 at its
+/// next change.
+fn read(path: &Path) -> Vec<Heard> {
+    #[derive(Deserialize)]
+    struct Schema {
+        schema: u32,
+    }
+    #[derive(Deserialize)]
+    struct Accounts {
+        accounts: Vec<Heard>,
+    }
+    #[derive(Deserialize)]
+    struct BeforeAccounts {
+        five_hour: Option<Window>,
+        weekly: Option<Window>,
+    }
+    let Ok(bytes) = fs::read(path) else {
+        return Vec::new();
+    };
+    match serde_json::from_slice::<Schema>(&bytes).map(|file| file.schema) {
+        Ok(SCHEMA) => serde_json::from_slice::<Accounts>(&bytes)
+            .map(|file| file.accounts)
+            .unwrap_or_default(),
+        Ok(2) => serde_json::from_slice::<BeforeAccounts>(&bytes)
+            .map(|file| {
+                vec![Heard {
+                    account: Account::Cli,
+                    label: AccountLabel::default(),
+                    five_hour: file.five_hour,
+                    weekly: file.weekly,
+                }]
+            })
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
 }
 
-fn save(path: &Path, snapshot: &Snapshot) -> io::Result<()> {
+fn save(path: &Path, file: &File) -> io::Result<()> {
     static NEXT_WRITE: AtomicU64 = AtomicU64::new(0);
     fs::create_dir_all(path.parent().expect("a cache file has a directory"))?;
     // One file per provider; independent app processes never share a temp
@@ -237,10 +374,7 @@ fn save(path: &Path, snapshot: &Snapshot) -> io::Result<()> {
         NEXT_WRITE.fetch_add(1, Ordering::Relaxed)
     ));
     let result = (|| {
-        fs::write(
-            &tmp,
-            serde_json::to_vec(snapshot).map_err(io::Error::other)?,
-        )?;
+        fs::write(&tmp, serde_json::to_vec(file).map_err(io::Error::other)?)?;
         fs::rename(&tmp, path)
     })();
     if result.is_err() {
@@ -252,6 +386,13 @@ fn save(path: &Path, snapshot: &Snapshot) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferrite_core::account::AccountId;
+
+    const CLI: &Account = &Account::Cli;
+
+    fn held(id: &str) -> Account {
+        Account::Held(AccountId::new(id))
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let dir =
@@ -263,30 +404,117 @@ mod tests {
 
     fn limits(five: f32, weekly: f32) -> RateLimits {
         RateLimits {
-            five_hour: Some(RateLimitWindow {
-                used_fraction: five,
-                resets_at: None,
-            }),
-            weekly: Some(RateLimitWindow {
-                used_fraction: weekly,
-                resets_at: None,
-            }),
+            five_hour: window_at(five),
+            weekly: window_at(weekly),
         }
+    }
+
+    fn window_at(used_fraction: f32) -> Option<RateLimitWindow> {
+        Some(RateLimitWindow {
+            used_fraction,
+            resets_at: None,
+        })
     }
 
     #[test]
     fn a_reported_reading_survives_a_relaunch() {
         let dir = scratch("relaunch");
         let mut cache = LimitCache::load(&dir);
-        assert_eq!(cache.get(Provider::Claude), RateLimits::default());
-        assert!(cache.remember(Provider::Claude, limits(0.52, 0.08)));
+        assert_eq!(cache.get(Provider::Claude, CLI), RateLimits::default());
+        assert!(cache.remember(Provider::Claude, CLI, limits(0.52, 0.08)));
         // The same reading again is not a change worth a repaint.
-        assert!(!cache.remember(Provider::Claude, limits(0.52, 0.08)));
+        assert!(!cache.remember(Provider::Claude, CLI, limits(0.52, 0.08)));
 
         let loaded = LimitCache::load(&dir);
-        assert_eq!(loaded.get(Provider::Claude), limits(0.52, 0.08));
+        assert_eq!(loaded.get(Provider::Claude, CLI), limits(0.52, 0.08));
         // One provider's cache says nothing about the other.
-        assert_eq!(loaded.get(Provider::Codex), RateLimits::default());
+        assert_eq!(loaded.get(Provider::Codex, CLI), RateLimits::default());
+    }
+
+    #[test]
+    fn two_accounts_of_one_provider_keep_separate_readings() {
+        let dir = scratch("two-accounts");
+        let mut cache = LimitCache::load(&dir);
+        let (work, home) = (held("work"), held("home"));
+        cache.remember(Provider::Claude, &work, limits(0.9, 0.4));
+        cache.remember(Provider::Claude, &home, limits(0.1, 0.2));
+        cache.label(
+            Provider::Claude,
+            &home,
+            AccountLabel {
+                name: Some("home@example.com".into()),
+                plan: Some("Pro".into()),
+            },
+        );
+
+        let loaded = LimitCache::load(&dir);
+        assert_eq!(loaded.get(Provider::Claude, &work), limits(0.9, 0.4));
+        assert_eq!(loaded.get(Provider::Claude, &home), limits(0.1, 0.2));
+        assert_eq!(loaded.get(Provider::Claude, CLI), RateLimits::default());
+        assert_eq!(
+            loaded.name(Provider::Claude, &home),
+            Some("home@example.com")
+        );
+        assert_eq!(loaded.name(Provider::Claude, &work), None);
+        let shown: Vec<_> = loaded
+            .wire(Provider::Claude)
+            .into_iter()
+            .map(|state| {
+                (
+                    state.account,
+                    state.label.name,
+                    state.limits.five_hour.map(|w| w.used_fraction),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ((&work).into(), None, Some(0.9)),
+                ((&home).into(), Some("home@example.com".into()), Some(0.1)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_reading_on_the_wire_says_when_it_was_taken() {
+        let dir = scratch("taken");
+        let mut cache = LimitCache::load(&dir);
+        let before = now();
+        cache.remember(Provider::Codex, CLI, limits(0.3, 0.1));
+        let [state] = cache.wire(Provider::Codex).try_into().ok().unwrap();
+        let taken = state.limits.five_hour.unwrap().saved_at.unwrap();
+        assert!((before..=now()).contains(&taken));
+    }
+
+    /// Every Session before accounts ran on the CLI's own sign-in, so a
+    /// schema 2 file is that account's, and a reading of another account
+    /// keeps it.
+    #[test]
+    fn an_old_cache_file_is_read_as_the_cli_accounts() {
+        let dir = scratch("schema-2");
+        let path = dir.join("rate-limits/claude.json");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let saved_at = now() - 60;
+        fs::write(
+            &path,
+            format!(
+                r#"{{"schema":2,"five_hour":{{"used_fraction":0.52,"resets_at":null,"saved_at":{saved_at}}},"weekly":{{"used_fraction":0.08,"resets_at":null,"saved_at":{saved_at}}}}}"#
+            ),
+        )
+        .unwrap();
+
+        let mut cache = LimitCache::load(&dir);
+        assert_eq!(cache.get(Provider::Claude, CLI), limits(0.52, 0.08));
+        assert_eq!(
+            cache.get(Provider::Claude, &held("a")),
+            RateLimits::default()
+        );
+
+        cache.remember(Provider::Claude, &held("a"), limits(0.3, 0.3));
+        let loaded = LimitCache::load(&dir);
+        assert_eq!(loaded.get(Provider::Claude, CLI), limits(0.52, 0.08));
+        assert_eq!(loaded.get(Provider::Claude, &held("a")), limits(0.3, 0.3));
     }
 
     #[test]
@@ -329,14 +557,14 @@ mod tests {
     fn a_corrupt_cache_leaves_the_provider_unknown_and_is_not_overwritten() {
         let dir = scratch("corrupt");
         let mut cache = LimitCache::load(&dir);
-        cache.remember(Provider::Claude, limits(0.5, 0.1));
-        cache.remember(Provider::Codex, limits(0.2, 0.3));
+        cache.remember(Provider::Claude, CLI, limits(0.5, 0.1));
+        cache.remember(Provider::Codex, CLI, limits(0.2, 0.3));
         let path = dir.join("rate-limits/claude.json");
         for bad in ["truncated", r#"{"schema":99}"#] {
             fs::write(&path, bad).unwrap();
             let loaded = LimitCache::load(&dir);
-            assert_eq!(loaded.get(Provider::Claude), RateLimits::default());
-            assert_eq!(loaded.get(Provider::Codex), limits(0.2, 0.3));
+            assert_eq!(loaded.get(Provider::Claude, CLI), RateLimits::default());
+            assert_eq!(loaded.get(Provider::Codex, CLI), limits(0.2, 0.3));
             assert_eq!(
                 fs::read_to_string(&path).unwrap(),
                 bad,
@@ -349,9 +577,9 @@ mod tests {
     fn an_empty_report_cannot_erase_a_usable_reading() {
         let dir = scratch("empty");
         let mut cache = LimitCache::load(&dir);
-        cache.remember(Provider::Claude, limits(0.5, 0.1));
-        assert!(!cache.remember(Provider::Claude, RateLimits::default()));
-        assert_eq!(cache.get(Provider::Claude), limits(0.5, 0.1));
+        cache.remember(Provider::Claude, CLI, limits(0.5, 0.1));
+        assert!(!cache.remember(Provider::Claude, CLI, RateLimits::default()));
+        assert_eq!(cache.get(Provider::Claude, CLI), limits(0.5, 0.1));
     }
 
     /// A report naming one window keeps the other, so the next report of
@@ -360,18 +588,18 @@ mod tests {
     fn a_one_window_report_keeps_the_other_and_does_not_rewarn() {
         let dir = scratch("one-window");
         let mut cache = LimitCache::load(&dir);
-        cache.remember(Provider::Claude, limits(0.85, 0.1));
+        cache.remember(Provider::Claude, CLI, limits(0.85, 0.1));
         let weekly_only = RateLimits {
             five_hour: None,
             weekly: window_at(0.2),
         };
-        assert!(cache.remember(Provider::Claude, weekly_only));
-        assert_eq!(cache.get(Provider::Claude), limits(0.85, 0.2));
+        assert!(cache.remember(Provider::Claude, CLI, weekly_only));
+        assert_eq!(cache.get(Provider::Claude, CLI), limits(0.85, 0.2));
 
-        let before = cache.get(Provider::Claude);
-        cache.remember(Provider::Claude, limits(0.85, 0.2));
-        let after = cache.get(Provider::Claude);
-        assert!(warnings(Provider::Claude, before, after, &[80, 95]).is_empty());
+        let before = cache.get(Provider::Claude, CLI);
+        cache.remember(Provider::Claude, CLI, limits(0.85, 0.2));
+        let after = cache.get(Provider::Claude, CLI);
+        assert!(warnings(Provider::Claude, CLI, None, before, after, &[80, 95]).is_empty());
     }
 
     /// A repeat keeps the first sighting, on disk as in memory; once that
@@ -381,23 +609,24 @@ mod tests {
     fn a_repeat_of_an_expired_window_is_a_new_reading() {
         let dir = scratch("expired-repeat");
         let mut cache = LimitCache::load(&dir);
-        cache.remember(Provider::Claude, limits(0.85, 0.1));
-        let first = cache.claude;
-        assert!(!cache.remember(Provider::Claude, limits(0.85, 0.1)));
-        assert!(LimitCache::load(&dir).claude == first);
+        cache.remember(Provider::Claude, CLI, limits(0.85, 0.1));
+        let on_disk = || fs::read(dir.join("rate-limits/claude.json")).unwrap();
+        let first = on_disk();
+        assert!(!cache.remember(Provider::Claude, CLI, limits(0.85, 0.1)));
+        assert_eq!(on_disk(), first);
 
         let rolled_over = now() - FIVE_HOUR - 1;
-        if let Some(snapshot) = cache.claude.as_mut() {
-            snapshot.five_hour = snapshot.five_hour.map(|window| Window {
+        for (_, heard) in &mut cache.heard {
+            heard.five_hour = heard.five_hour.map(|window| Window {
                 saved_at: rolled_over,
                 ..window
             });
         }
-        let before = cache.get(Provider::Claude);
-        assert!(cache.remember(Provider::Claude, limits(0.85, 0.1)));
-        let after = cache.get(Provider::Claude);
+        let before = cache.get(Provider::Claude, CLI);
+        assert!(cache.remember(Provider::Claude, CLI, limits(0.85, 0.1)));
+        let after = cache.get(Provider::Claude, CLI);
         assert_eq!(
-            warnings(Provider::Claude, before, after, &[80, 95])
+            warnings(Provider::Claude, CLI, None, before, after, &[80, 95])
                 .into_iter()
                 .map(|warning| (warning.window, warning.threshold))
                 .collect::<Vec<_>>(),
@@ -405,43 +634,60 @@ mod tests {
         );
     }
 
-    fn window_at(used_fraction: f32) -> Option<RateLimitWindow> {
-        Some(RateLimitWindow {
-            used_fraction,
-            resets_at: None,
-        })
-    }
-
     #[test]
     fn a_rising_window_warns_once_per_threshold_it_crosses() {
         let thresholds = [80, 95];
-        let reading = |five, weekly| RateLimits {
-            five_hour: window_at(five),
-            weekly: window_at(weekly),
-        };
         let crossed = |before, after| {
-            warnings(Provider::Claude, before, after, &thresholds)
+            warnings(Provider::Claude, CLI, None, before, after, &thresholds)
                 .into_iter()
                 .map(|warning| (warning.window, warning.threshold))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(crossed(reading(0.5, 0.1), reading(0.79, 0.1)), []);
+        assert_eq!(crossed(limits(0.5, 0.1), limits(0.79, 0.1)), []);
         assert_eq!(
-            crossed(reading(0.79, 0.1), reading(0.8, 0.1)),
+            crossed(limits(0.79, 0.1), limits(0.8, 0.1)),
             [(LimitWindow::FiveHour, 80)]
         );
         // Already past it: the next report is not a second crossing.
-        assert_eq!(crossed(reading(0.8, 0.1), reading(0.9, 0.1)), []);
+        assert_eq!(crossed(limits(0.8, 0.1), limits(0.9, 0.1)), []);
         // A jump past both says the higher one, once.
         assert_eq!(
-            crossed(reading(0.5, 0.5), reading(0.5, 0.97)),
+            crossed(limits(0.5, 0.5), limits(0.5, 0.97)),
             [(LimitWindow::Weekly, 95)]
         );
         // Falling back (a reset) is no warning; rising again is a new one.
-        assert_eq!(crossed(reading(0.9, 0.1), reading(0.1, 0.1)), []);
+        assert_eq!(crossed(limits(0.9, 0.1), limits(0.1, 0.1)), []);
         assert_eq!(
-            crossed(reading(0.1, 0.1), reading(0.85, 0.1)),
+            crossed(limits(0.1, 0.1), limits(0.85, 0.1)),
             [(LimitWindow::FiveHour, 80)]
+        );
+    }
+
+    #[test]
+    fn a_warning_names_its_account() {
+        let first = RateLimits {
+            five_hour: window_at(0.83),
+            weekly: None,
+        };
+        let work = held("work");
+        let warned = warnings(
+            Provider::Claude,
+            &work,
+            Some("work@example.com"),
+            RateLimits::default(),
+            first,
+            &[80, 95],
+        );
+        assert_eq!(
+            warned,
+            [AllowanceWarning {
+                provider: Provider::Claude,
+                account: work,
+                name: Some("work@example.com".into()),
+                window: LimitWindow::FiveHour,
+                threshold: 80,
+                used_fraction: 0.83,
+            }]
         );
     }
 
@@ -451,18 +697,43 @@ mod tests {
             five_hour: window_at(0.83),
             weekly: None,
         };
-        let warned = warnings(Provider::Codex, RateLimits::default(), first, &[80, 95]);
+        let warned = warnings(
+            Provider::Codex,
+            CLI,
+            None,
+            RateLimits::default(),
+            first,
+            &[80, 95],
+        );
         assert_eq!(
             warned,
             [AllowanceWarning {
                 provider: Provider::Codex,
+                account: Account::Cli,
+                name: None,
                 window: LimitWindow::FiveHour,
                 threshold: 80,
                 used_fraction: 0.83,
             }]
         );
-        assert!(warnings(Provider::Codex, first, RateLimits::default(), &[80]).is_empty());
+        assert!(warnings(
+            Provider::Codex,
+            CLI,
+            None,
+            first,
+            RateLimits::default(),
+            &[80]
+        )
+        .is_empty());
         // No thresholds: the warnings are off.
-        assert!(warnings(Provider::Codex, RateLimits::default(), first, &[]).is_empty());
+        assert!(warnings(
+            Provider::Codex,
+            CLI,
+            None,
+            RateLimits::default(),
+            first,
+            &[]
+        )
+        .is_empty());
     }
 }

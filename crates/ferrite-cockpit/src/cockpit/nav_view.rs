@@ -277,16 +277,21 @@ fn nav_inputs(
         })
         .collect();
     let shown = view.focused_thread(cx);
-    let provider = shown
-        .and_then(|key| model.thread(key))
+    let shown_thread = shown.and_then(|key| model.thread(key));
+    let provider = shown_thread
+        .as_ref()
         .map(|open| open.provider())
         .unwrap_or(view.launch.provider());
-    // The foot's limits are the shown Thread's machine's, else this
-    // computer's.
-    let limits = shown
-        .map(|key| key.machine())
-        .or(model.this_computer())
-        .map(|machine| model.account_limits(machine, provider))
+    // The foot's limits are the shown Thread's account's on its machine,
+    // else this computer's active account's.
+    let machine = shown.map(|key| key.machine()).or(model.this_computer());
+    let account = match &shown_thread {
+        Some(thread) => thread.account().cloned(),
+        None => machine.map(|machine| model.active_account(machine, provider)),
+    };
+    let limits = machine
+        .zip(account)
+        .map(|(machine, account)| model.account_limits(machine, provider, &account))
         .unwrap_or_default();
     let update = match view.ferrite_update.state() {
         State::Ready { version, .. } => Some(format!("Restart to update to {version}").into()),

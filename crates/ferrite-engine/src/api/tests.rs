@@ -732,6 +732,7 @@ fn samples() -> Vec<Request> {
             effort: Some("high".into()),
             title: Some("Test runner".into()),
             mode: Some(ferrite_core::runtime_mode::RuntimeMode::AutoAcceptEdits),
+            account: None,
         })),
         request(Method::SubagentHostPoll(SubagentHostPollParams {
             subagent: "rsub-1".into(),
@@ -971,6 +972,7 @@ fn later_samples() -> Vec<(&'static str, Request)> {
                     label: "mac".into(),
                     thread: ThreadId::new(12),
                     title: "Release checklist".into(),
+                    account: None,
                 }),
                 ..thread_start()
             })),

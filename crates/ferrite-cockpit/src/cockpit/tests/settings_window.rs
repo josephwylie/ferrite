@@ -469,7 +469,7 @@ fn settings_opens_with_the_keyboard_and_afresh_each_time(cx: &mut TestAppContext
     cx.simulate_keystrokes("down");
     tick(cx);
     assert_eq!(page(cx), settings::PageKey::Permissions);
-    cx.simulate_keystrokes("down down down down down down down");
+    cx.simulate_keystrokes("down down down down down down down down");
     tick(cx);
     let diagnostics = cx
         .debug_bounds("settings-copy-diagnostics")

@@ -1506,7 +1506,7 @@ mod tests {
             // Claude's concept: Codex reports no thinking estimate.
             SessionEvent::ThinkingTokens { .. } => return None,
             // Claude's handshake names the plan; Codex's is not read for one.
-            SessionEvent::AccountPlan { .. } => return None,
+            SessionEvent::AccountLabel(_) => return None,
             // Claude's handshake names it; Codex's `userAgent` is not kept.
             SessionEvent::Handshake { .. } => return None,
             // Claude's hooks.

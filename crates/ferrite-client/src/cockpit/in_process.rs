@@ -556,6 +556,14 @@ impl Link for InProcess {
         ))
     }
 
+    /// Only a Server holds accounts.
+    fn accounts(&mut self, _: ferrite_core::protocol::AccountsStep) -> io::Result<Receiver<io::Result<Done>>> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "a window that runs its own agents holds no accounts",
+        ))
+    }
+
     fn in_process(&mut self) -> Option<&mut InProcess> {
         Some(self)
     }
@@ -1202,9 +1210,10 @@ impl HeldMachine {
                 self.shared.live_sessions(provider),
                 engine.live_sessions(provider)
             );
+            let cli = ferrite_core::account::Account::Cli;
             assert_eq!(
-                self.shared.account_limits(provider),
-                engine.account_limits(provider)
+                self.shared.account_limits(provider, &cli),
+                engine.account_limits(provider, &cli)
             );
         }
         for &thread in engine.open_threads() {
