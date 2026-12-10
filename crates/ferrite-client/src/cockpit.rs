@@ -2273,6 +2273,24 @@ impl Cockpit {
         self.shared(machine).accounts()
     }
 
+    /// Every Machine's usage windows and accounts as one string, which
+    /// changes when any of them does: what a window compares to know its
+    /// meters need drawing again.
+    pub fn usage_fingerprint(&self) -> String {
+        let cli = ferrite_core::account::Account::Cli;
+        let limits: Vec<_> = self
+            .machines()
+            .flat_map(|machine| {
+                Provider::ALL.map(|provider| self.account_limits(machine, provider, &cli))
+            })
+            .collect();
+        let accounts: Vec<_> = self
+            .machines()
+            .flat_map(|machine| self.accounts(machine))
+            .collect();
+        format!("{limits:?} {accounts:?}")
+    }
+
     /// Whether a Server said anything since the last ask: a message, a
     /// start's answer, an attach. What a window draws from the mirrors may
     /// have moved even when no Pane's did.

@@ -1309,25 +1309,13 @@ impl CockpitView {
             .into_iter()
             .filter(|thread| cockpit.notifications(thread.machine()).attention(thread.thread()))
             .collect();
-        let cli = ferrite_core::account::Account::Cli;
-        let limits: Vec<_> = cockpit
-            .machines()
-            .flat_map(|machine| {
-                Provider::ALL.map(|provider| cockpit.account_limits(machine, provider, &cli))
-            })
-            .collect();
-        let accounts: Vec<_> = cockpit
-            .machines()
-            .flat_map(|machine| cockpit.accounts(machine))
-            .collect();
         let unread: Vec<_> = cockpit
             .every_notifications()
             .map(|notifications| notifications.unread())
             .collect();
         format!(
-            "{:?} {:?} {:?} {:?} {:?}",
-            limits,
-            accounts,
+            "{} {:?} {:?} {:?}",
+            cockpit.usage_fingerprint(),
             cockpit.needs_you(),
             unread,
             attention,
