@@ -424,8 +424,7 @@ def flow(output, state, size):
     assert opened_project in json.loads(remote_projects.stdout)["result"]["projects"], "Remote Project was not registered remotely"
     record(output, "check", name="remote-project-ownership", passed=True)
     started = cli(output, state, ["--machine", "ferrite-auth", "thread", "start", "--cwd", str(project),
-                                  "--provider", "codex", "--title", "Remote fixture", "--ready", "--focus",
-                                  "--launcher", state["root"] + "/bin/codex"])
+                                  "--provider", "codex", "--title", "Remote fixture", "--ready", "--focus"])
     response = json.loads(started.stdout)
     thread = response.get("thread", response.get("result", {}).get("thread"))
     if isinstance(thread, dict):
@@ -733,7 +732,7 @@ def main():
         return
     if args.mode == "summarize":
         summary = {"passed": True, "transport": "actual nonroot OpenSSH localhost",
-                   "provider": "simulated Codex app-server, explicit fixture launcher checked before prompting",
+                   "provider": "simulated Codex app-server, fixture first on PATH, checked before prompting",
                    "filesystem": "Client and SSH server share this Mac's filesystem; recorded SSH requests prove routing. Separate collision unit tests prove no local fallback.",
                    "bootstrap": "Preinstalled task-owned ferrited; cold installer/archive/checksum checks are separate unit fixtures, not a published-asset download.",
                    "sizes": {}}
