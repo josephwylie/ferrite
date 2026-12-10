@@ -2305,7 +2305,7 @@ impl Cockpit {
     pub fn accounts(
         &self,
         machine: MachineId,
-    ) -> impl Iterator<Item = &ferrite_core::protocol::WireAccountState> {
+    ) -> impl Iterator<Item = (Provider, &ferrite_core::protocol::WireAccountState)> {
         self.shared(machine).accounts()
     }
 

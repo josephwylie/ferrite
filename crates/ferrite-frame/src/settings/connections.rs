@@ -546,41 +546,6 @@ fn sync_controls(sync: ConnectionSync, cx: &App) -> Div {
         .child(switch(sync.toggle, sync.on, "Sync my setup".into(), cx))
 }
 
-/// A remote environment's menu (`⋯`): every verb it takes, in the kit's
-/// float of menu rows.
-fn actions_menu(id: SharedString, actions: Vec<ConnectionAction>, cx: &App) -> impl IntoElement {
-    components::icon_frame(
-        id,
-        components::IconSize::Standard,
-        "Environment actions",
-        components::IconState::Plain,
-        cx,
-        |ink| {
-            icons::icon(icons::ELLIPSIS, ICON, TEXT)
-                .text_color(ink)
-                .into_any_element()
-        },
-    )
-    .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, _| {
-        actions.iter().fold(menu.min_w(px(MENU_W)), |menu, action| {
-            let action = action.clone();
-            let id = action.id.clone();
-            let item = MenuItem::new(action.label.clone()).disabled(!action.enabled);
-            menu.item(
-                PopupMenuItem::element(move |_, _| {
-                    components::kit_row(ferrite_ui::menu::row_face(&item, false, false))
-                        .debug_selector({
-                            let id = id.clone();
-                            move || id.to_string()
-                        })
-                })
-                .disabled(!action.enabled)
-                .on_click(move |_, window, cx| (action.act)(window, cx)),
-            )
-        })
-    })
-}
-
 /// An environment's card, the prototype's `.set`: its mark with where it
 /// stands on the corner, its name over how it is reached and where it and
 /// its sync stand (and why it is stuck), then its sync and its menu, or,
@@ -635,7 +600,7 @@ pub(super) fn row(row: ConnectionRow, window: &Window, cx: &App) -> Div {
             switch(toggle, row.enabled, label, cx)
         }));
     } else if !row.actions.is_empty() {
-        end = end.child(actions_menu(menu_id, row.actions, cx));
+        end = end.child(actions_menu(menu_id, "Environment actions", row.actions, cx));
     }
     let line = div()
         .flex()

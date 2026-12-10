@@ -13,13 +13,14 @@ use gpui::component::{Disableable, Selectable};
 
 use ferrite_ui::components::{self, MenuItem};
 use ferrite_ui::controls;
-use ferrite_ui::frame::settings::{Control, Group, Page, PageKey, Row, CLI_DEFAULT};
+use ferrite_ui::frame::settings::{Body, ConnectionAction, Control, Group, Page, PageKey, Row, CLI_DEFAULT};
 use ferrite_ui::frame::SettingsSheet;
 use ferrite_ui::icons::{self, icon};
 use ferrite_ui::sheet::{sheet, Drawn};
 use ferrite_ui::status_mark::{self, Mark};
 use ferrite_ui::theme::*;
 
+mod accounts;
 mod connections;
 mod projects;
 
@@ -45,7 +46,7 @@ pub fn draw(sheet: SettingsSheet, window: &mut Window, cx: &mut App) -> Drawn {
     } = sheet;
     let connection_form = pages
         .iter()
-        .flat_map(|page| &page.groups)
+        .flat_map(|page| page.groups())
         .flat_map(|group| &group.rows)
         .find_map(|row| match &row.control {
             Control::ConnectionForm(
@@ -108,7 +109,20 @@ fn body(
         .bg(rgb(SUNKEN))
         .children(PageKey::ALL.map(|key| nav_row(key, cx)));
 
-    let (scope, groups) = page.map_or((None, Vec::new()), |page| (page.scope, page.groups));
+    let (scope, body) = page.map_or((None, Body::Groups(Vec::new())), |page| (page.scope, page.body));
+    let groups = match body {
+        Body::Groups(groups) => groups,
+        // Its list and its detail fill the page, with no heading.
+        Body::Accounts(accounts) => {
+            return div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(sidebar)
+                .child(accounts::page(accounts, cx));
+        }
+    };
     // The first heading is the page's own when its first group has none.
     let untitled = groups.first().is_none_or(|group| group.title.is_none());
     // The prototype's `main`.
@@ -284,6 +298,46 @@ fn named(name: impl Into<SharedString>, lines: impl IntoIterator<Item = Div>) ->
                 .child(name.into()),
         )
         .children(lines)
+}
+
+/// A card's menu (`⋯`): every verb it takes, in the kit's float of menu
+/// rows, `label` naming it to assistive tech.
+fn actions_menu(
+    id: SharedString,
+    label: &'static str,
+    actions: Vec<ConnectionAction>,
+    cx: &App,
+) -> impl IntoElement {
+    components::icon_frame(
+        id,
+        components::IconSize::Standard,
+        label,
+        components::IconState::Plain,
+        cx,
+        |ink| {
+            icons::icon(icons::ELLIPSIS, ICON, TEXT)
+                .text_color(ink)
+                .into_any_element()
+        },
+    )
+    .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, _| {
+        actions.iter().fold(menu.min_w(px(MENU_W)), |menu, action| {
+            let action = action.clone();
+            let id = action.id.clone();
+            let item = MenuItem::new(action.label.clone()).disabled(!action.enabled);
+            menu.item(
+                PopupMenuItem::element(move |_, _| {
+                    components::kit_row(ferrite_ui::menu::row_face(&item, false, false))
+                        .debug_selector({
+                            let id = id.clone();
+                            move || id.to_string()
+                        })
+                })
+                .disabled(!action.enabled)
+                .on_click(move |_, window, cx| (action.act)(window, cx)),
+            )
+        })
+    })
 }
 
 /// A run of buttons on a card, `S4` apart as the prototype's `.row` and
