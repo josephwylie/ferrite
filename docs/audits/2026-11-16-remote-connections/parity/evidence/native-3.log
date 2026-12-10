@@ -2,8 +2,8 @@
   "root": "/private/tmp/ferrite-remote-3lm07xal",
   "store": "/private/tmp/ferrite-remote-3lm07xal/client/threads",
   "remote_store": "/private/tmp/ferrite-remote-3lm07xal/remote/threads",
-  "binary": "/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/target/debug/ferrite",
-  "server": "/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/target/debug/ferrited",
+  "binary": "/Users/operator/Desktop/Projects/ferrite-remote-connections/target/debug/ferrite",
+  "server": "/Users/operator/Desktop/Projects/ferrite-remote-connections/target/debug/ferrited",
   "processes": [],
   "ssh_transport": "actual OpenSSH localhost",
   "filesystem": "localhost SSH fixture shares the host filesystem; SSH request logs prove routing",
@@ -14,21 +14,21 @@
 {"passed": true, "nonroot": true, "strict_modes": true, "pid": 48396}
 Launched isolated local/remote Servers and native headless window.
 Traceback (most recent call last):
-  File "/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/scripts/verify-remote-parity.py", line 591, in <module>
+  File "/Users/operator/Desktop/Projects/ferrite-remote-connections/scripts/verify-remote-parity.py", line 591, in <module>
     main()
     ~~~~^^
-  File "/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/scripts/verify-remote-parity.py", line 567, in main
+  File "/Users/operator/Desktop/Projects/ferrite-remote-connections/scripts/verify-remote-parity.py", line 567, in main
     verify(args)
     ~~~~~~^^^^^^
-  File "/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/scripts/verify-remote-parity.py", line 474, in verify
+  File "/Users/operator/Desktop/Projects/ferrite-remote-connections/scripts/verify-remote-parity.py", line 474, in verify
     modal_flow(ui)
     ~~~~~~~~~~^^^^
-  File "/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/scripts/verify-remote-parity.py", line 258, in modal_flow
+  File "/Users/operator/Desktop/Projects/ferrite-remote-connections/scripts/verify-remote-parity.py", line 258, in modal_flow
     ui.wait("connection-dialog", visible=False)
     ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/scripts/verify-remote-parity.py", line 159, in wait
+  File "/Users/operator/Desktop/Projects/ferrite-remote-connections/scripts/verify-remote-parity.py", line 159, in wait
     until(lambda: self.has(selector) == visible, f"Expected {selector} visible={visible}")
     ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/scripts/verify-remote-parity.py", line 44, in until
+  File "/Users/operator/Desktop/Projects/ferrite-remote-connections/scripts/verify-remote-parity.py", line 44, in until
     raise AssertionError(message)
 AssertionError: Expected connection-dialog visible=False

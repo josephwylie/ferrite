@@ -1,5 +1,5 @@
 # Core explorer: attachments, Changes, and authenticated remote links
-Grounded in Ferrite `7eaf7f8db9f9c313189259e799be7322589aa1f0` at `/Users/josephwylie/Desktop/Projects/ferrite-remote-connections`, with T3 Code reference `4da2bc520c38cd6b36014d2888774168fbf4c77f` at `/tmp/ferrite-t3-reference`. Read-only exploration; no repository modifications, application execution, builds, installs, or tests. This is architectural evidence, not runtime or visual parity proof. The rationale in `docs/audits/2026-11-16-remote-connections/architecture.md` was read and preserved.
+Grounded in Ferrite `7eaf7f8db9f9c313189259e799be7322589aa1f0` at `/Users/operator/Desktop/Projects/ferrite-remote-connections`, with T3 Code reference `4da2bc520c38cd6b36014d2888774168fbf4c77f` at `/tmp/ferrite-t3-reference`. Read-only exploration; no repository modifications, application execution, builds, installs, or tests. This is architectural evidence, not runtime or visual parity proof. The rationale in `docs/audits/2026-11-16-remote-connections/architecture.md` was read and preserved.
 
 ## Components Found
 
@@ -85,7 +85,7 @@ Ferrite whole/sections: audit `architecture.md`; `crates/ferrite-core/Cargo.toml
 Ferrite search matches only: cockpit `panel/changes.rs`, `panel.rs`, `tools.rs`, `connections.rs`, `tools/terminal.rs`, `src/machines.rs`; frame `settings/connections.rs`; core `machine/setup.rs`, `settings.rs`, `engine/commands.rs`, `server/agent.rs`, `api.rs`, `api/{tools,tests,cli,schema}.rs`, `protocol/tests.rs`, `cockpit/remote/tests.rs`, `link/windows.rs`, provider wire modules and attachment tests. These are not full-file audits.
 T3 whole/sections: `apps/web/src/components/settings/AddEnvironmentDialog.tsx`; `packages/shared/src/remote.ts`; `apps/web/src/connection/{onboarding,platform}.ts`; `apps/web/src/lib/{attachmentUploadQueue,attachmentUploadState}.ts`; `packages/contracts/src/environmentHttp.ts`.
 T3 search matches only: SSH tunnel/command; contracts auth; client-runtime connection onboarding and tests; server attachmentStore/startupAccess; environment auth; attachment presentation/draft storage. Full server auth was not traced.
-Workflow: `/Users/josephwylie/.codex/pstack/docs/harness/codex.md`, `skills/how/SKILL.md`, `skills/how/references/explorer-prompt.md`.
+Workflow: `/Users/operator/.codex/pstack/docs/harness/codex.md`, `skills/how/SKILL.md`, `skills/how/references/explorer-prompt.md`.
 
 ## Boundaries
 

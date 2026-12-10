@@ -20,11 +20,11 @@
    Compiling async-process v2.5.0
    Compiling async-net v2.0.0
    Compiling smol v2.0.2
-   Compiling gpui-pre v0.3.3 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/vendor/gpui-pre)
-   Compiling ferrite-reviewr v0.46.0 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/crates/ferrite-reviewr)
-   Compiling ferrite-core v0.4.0 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/crates/ferrite-core)
+   Compiling gpui-pre v0.3.3 (/Users/operator/Desktop/Projects/ferrite-remote-connections/vendor/gpui-pre)
+   Compiling ferrite-reviewr v0.46.0 (/Users/operator/Desktop/Projects/ferrite-remote-connections/crates/ferrite-reviewr)
+   Compiling ferrite-core v0.4.0 (/Users/operator/Desktop/Projects/ferrite-remote-connections/crates/ferrite-core)
    Compiling gpui-pre-apple v0.3.3
    Compiling gpui-kit-assets v0.6.0
-   Compiling gpui-pre-macos v0.3.3 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/vendor/gpui-pre-macos)
+   Compiling gpui-pre-macos v0.3.3 (/Users/operator/Desktop/Projects/ferrite-remote-connections/vendor/gpui-pre-macos)
    Compiling gpui-pre-platform v0.3.3
-   Compiling gpui-base v0.6.0 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/vendor/gpui-base)
+   Compiling gpui-base v0.6.0 (/Users/operator/Desktop/Projects/ferrite-remote-connections/vendor/gpui-base)

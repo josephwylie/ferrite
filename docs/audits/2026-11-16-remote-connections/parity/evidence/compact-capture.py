@@ -1,6 +1,6 @@
 import importlib.util,json
 from pathlib import Path
-repo=Path('/Users/josephwylie/Desktop/Projects/ferrite-remote-connections')
+repo=Path('/Users/operator/Desktop/Projects/ferrite-remote-connections')
 spec=importlib.util.spec_from_file_location('p',repo/'scripts/verify-remote-parity.py');p=importlib.util.module_from_spec(spec);spec.loader.exec_module(p)
 o=repo/'docs/audits/2026-11-16-remote-connections/parity/compact-final'
 s=p.prepare(o,repo/'target/debug/ferrite',repo/'target/debug/ferrited');u=p.Window(o,s,'640x420')

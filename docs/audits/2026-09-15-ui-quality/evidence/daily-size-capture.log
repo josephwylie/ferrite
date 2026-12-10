@@ -20,4 +20,4 @@ warning: `ferrite` (bin "ferrite") generated 2 warnings
     Finished `dev` profile [unoptimized + debuginfo] target(s) in 11.90s
 warning: the following packages contain code that will be rejected by a future version of Rust: block v0.1.6
 note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
-     Running `/Users/josephwylie/Desktop/Projects/ferrite/target/debug/ferrite --visual-reference /tmp/ferrite-ui-root-fixtures`
+     Running `/Users/operator/Desktop/Projects/ferrite/target/debug/ferrite --visual-reference /tmp/ferrite-ui-root-fixtures`

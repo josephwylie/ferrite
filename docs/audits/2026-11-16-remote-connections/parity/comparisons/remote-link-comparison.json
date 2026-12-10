@@ -24,7 +24,7 @@
       "capture_method": "cua_repl native getScreenshot; original bytes, no conversion"
     },
     {
-      "path": "/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/docs/audits/2026-11-16-remote-connections/parity/native-7/02-add-remote-default-1470x923.png",
+      "path": "/Users/operator/Desktop/Projects/ferrite-remote-connections/docs/audits/2026-11-16-remote-connections/parity/native-7/02-add-remote-default-1470x923.png",
       "sha256": "561f9bd915300087e1a7ff2814189fa9615b9f3eae753b5f8a576e41d2f5dc9f",
       "logical_viewport": [
         1470,

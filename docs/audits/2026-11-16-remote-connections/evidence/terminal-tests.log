@@ -1,6 +1,6 @@
-   Compiling ferrite-core v0.4.0 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/crates/ferrite-core)
-   Compiling ferrite-ui v0.4.0 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/crates/ferrite-ui)
-   Compiling ferrite-terminal v0.4.0 (/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/crates/ferrite-terminal)
+   Compiling ferrite-core v0.4.0 (/Users/operator/Desktop/Projects/ferrite-remote-connections/crates/ferrite-core)
+   Compiling ferrite-ui v0.4.0 (/Users/operator/Desktop/Projects/ferrite-remote-connections/crates/ferrite-ui)
+   Compiling ferrite-terminal v0.4.0 (/Users/operator/Desktop/Projects/ferrite-remote-connections/crates/ferrite-terminal)
     Finished `test` profile [unoptimized + debuginfo] target(s) in 26.52s
 warning: the following packages contain code that will be rejected by a future version of Rust: block v0.1.6
 note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`

@@ -194,7 +194,7 @@ as the one at its place in the folder the link leads to on that same side.
 Then the side that changed has its way, and with no base the link wins,
 the folder going to that side's trash. Else it is held
 (`Hold::FolderAndLink`), either way, and the row says so: "the skill reui
-is a folder on josephpc and a link here: left as each has it". ADR 0048's
+is a folder on operator-pc and a link here: left as each has it". ADR 0048's
 table made a real folder of every linked skill on a Machine, and some of
 those were since written to there.
 

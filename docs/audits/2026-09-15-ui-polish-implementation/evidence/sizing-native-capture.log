@@ -1,8 +1,8 @@
-   Compiling gpui-base v0.6.0 (/Users/josephwylie/Desktop/Projects/ferrite/.worktrees/polish-sizing-qa-2026-09-18/vendor/gpui-base)
-   Compiling ferrite-core v0.3.0 (/Users/josephwylie/Desktop/Projects/ferrite/.worktrees/polish-sizing-qa-2026-09-18/crates/ferrite-core)
+   Compiling gpui-base v0.6.0 (/Users/operator/Desktop/Projects/ferrite/.worktrees/polish-sizing-qa-2026-09-18/vendor/gpui-base)
+   Compiling ferrite-core v0.3.0 (/Users/operator/Desktop/Projects/ferrite/.worktrees/polish-sizing-qa-2026-09-18/crates/ferrite-core)
    Compiling gpui-component v0.6.0
    Compiling gpui-kit v0.6.0
-   Compiling ferrite v0.3.0 (/Users/josephwylie/Desktop/Projects/ferrite/.worktrees/polish-sizing-qa-2026-09-18/crates/ferrite)
+   Compiling ferrite v0.3.0 (/Users/operator/Desktop/Projects/ferrite/.worktrees/polish-sizing-qa-2026-09-18/crates/ferrite)
 warning: method `ordered_solos` is never used
    --> crates/ferrite/src/nav.rs:193:12
     |
@@ -24,7 +24,7 @@ warning: `ferrite` (bin "ferrite") generated 2 warnings
     Finished `dev` profile [unoptimized + debuginfo] target(s) in 30.50s
 warning: the following packages contain code that will be rejected by a future version of Rust: block v0.1.6
 note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
-     Running `/Users/josephwylie/Desktop/Projects/ferrite/target/debug/ferrite --visual-reference /tmp/ferrite-sizing-after-2026-09-18`
+     Running `/Users/operator/Desktop/Projects/ferrite/target/debug/ferrite --visual-reference /tmp/ferrite-sizing-after-2026-09-18`
 CAPTURE /tmp/ferrite-sizing-after-2026-09-18/prose-compact-1000x800.png
 CAPTURE /tmp/ferrite-sizing-after-2026-09-18/lists-large-1000x800.png
 CAPTURE /tmp/ferrite-sizing-after-2026-09-18/lists-table-1000x800.png

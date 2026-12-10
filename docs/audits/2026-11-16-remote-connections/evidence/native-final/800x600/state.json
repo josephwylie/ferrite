@@ -2,8 +2,8 @@
   "root": "/private/tmp/ferrite-remote-3pxf1xzh",
   "store": "/private/tmp/ferrite-remote-3pxf1xzh/client/threads",
   "remote_store": "/private/tmp/ferrite-remote-3pxf1xzh/remote/threads",
-  "binary": "/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/target/debug/ferrite",
-  "server": "/Users/josephwylie/Desktop/Projects/ferrite-remote-connections/target/debug/ferrited",
+  "binary": "/Users/operator/Desktop/Projects/ferrite-remote-connections/target/debug/ferrite",
+  "server": "/Users/operator/Desktop/Projects/ferrite-remote-connections/target/debug/ferrited",
   "processes": [
     {
       "name": "sshd",
