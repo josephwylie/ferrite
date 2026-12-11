@@ -175,11 +175,7 @@ pub(in crate::providers) fn parse_capabilities(
                 .map(str::to_owned),
             // `Claude Max`: the popover's head names the plan alone, as
             // Claude's does (`Plan usage limits · Max`).
-            plan: body["account"]["subscriptionType"]
-                .as_str()
-                .map(|plan| plan.trim().trim_start_matches("Claude ").trim())
-                .filter(|plan| !plan.is_empty())
-                .map(str::to_owned),
+            plan: body["account"]["subscriptionType"].as_str().and_then(super::plan),
         },
     })
 }

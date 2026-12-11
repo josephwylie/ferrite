@@ -28,7 +28,7 @@ use ferrite_core::protocol::{
 };
 use ferrite_core::provider::Provider;
 use ferrite_engine::connection::Heard;
-use ferrite_engine::providers::sign_in::{Finished, SignIn};
+use ferrite_engine::providers::sign_in::{self, Finished, SignIn};
 use ferrite_engine::spawner::Credentials;
 use serde::{Deserialize, Serialize};
 
@@ -486,14 +486,21 @@ impl Server {
                 Some(adding) => {
                     let held = Arc::clone(&self.held);
                     let clock = Arc::clone(&self.clock);
+                    let clis = Arc::clone(&self.clis);
                     let renews = adding.renews.clone();
                     let answer = self.answer_later(client, request);
                     adding.sign_in.finish(Some(code.clone()), move |finished| {
                         answer(match finished {
                             Ok(Finished::Token(token)) => {
-                                let now_ms = clock();
                                 let id = renews.unwrap_or_else(|| AccountId::new(format!("claude-{}", random_secret(6))));
-                                let label = held.copy().set.held(&id).map(|held| held.label.clone()).unwrap_or_default();
+                                // Named as the CLI says, else as it was.
+                                let label = clis
+                                    .binary(Provider::Claude)
+                                    .map(|binary| sign_in::token_label(&binary.path, &token))
+                                    .filter(|label| label.name.is_some())
+                                    .or_else(|| held.copy().set.held(&id).map(|held| held.label.clone()))
+                                    .unwrap_or_default();
+                                let now_ms = clock();
                                 let record = Record {
                                     id,
                                     changed_ms: now_ms,

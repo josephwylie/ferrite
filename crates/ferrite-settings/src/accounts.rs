@@ -455,9 +455,11 @@ pub fn runnable(inputs: &AccountsInputs, provider: Provider, machine: MachineId,
         .collect()
 }
 
-/// A held account with no name yet: `Account 3f9a`, from its id.
+/// A held account with no name yet: `Account 3f9a`, from the random part
+/// of its id (`claude-3f9a…`).
 fn stand_in(id: &AccountId) -> SharedString {
-    let short: String = id.as_str().chars().filter(char::is_ascii_alphanumeric).take(4).collect();
+    let random = id.as_str().rsplit('-').next().unwrap_or_default();
+    let short: String = random.chars().filter(char::is_ascii_alphanumeric).take(4).collect();
     format!("Account {short}").into()
 }
 
@@ -735,6 +737,13 @@ mod tests {
         assert!(!shows(cx, "account-active-claude-1"));
         assert!(!shows(cx, "account-tight-claude-1"));
         assert!(shows(cx, "account-active-codex-0"), "Codex runs on its sign-in");
+    }
+
+    /// A Server's id names its account by its random part, not its provider.
+    #[test]
+    fn a_stand_in_is_named_from_the_random_part_of_its_id() {
+        assert_eq!(stand_in(&AccountId::new("claude-3f9a01bc2d4e")), "Account 3f9a");
+        assert_eq!(stand_in(&AccountId::new("spare")), "Account spar");
     }
 
     /// Make active says so to the window; once the set has it, the tick

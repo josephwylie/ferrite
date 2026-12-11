@@ -51,7 +51,15 @@ ADR 0051 stays, as the fallback for every provider.
 
 - **A label.** Its name (the email or account name the CLI reports) and
   its plan, both optional (`AccountLabel`). A Session reports them as it
-  starts (`SessionEvent::AccountLabel`).
+  starts (`SessionEvent::AccountLabel`). A held Claude account is named
+  as it is added or renewed: the Server runs `claude auth status --json`
+  with the new token as its only credential, as a Session is given it,
+  and keeps the `email` and plan (`planTier`, else `subscriptionType`:
+  `max_20x` reads `Max 20x`) on the account's record, which carries them
+  to every Machine. It takes them only when the status says it ran on the
+  token (`authMethod` `oauth_token`). With no answer in 20 s, or no email,
+  the account is added unnamed, or keeps its name on a renewal, and the
+  page names it from its id until a Session reports it: `Account 3f9a`.
 - **Readings.** The 5-hour and weekly windows are an account's. The limits
   cache keeps them by provider and account, each window with the time it
   was taken. A window shows the readings of the account its Thread runs
@@ -397,8 +405,9 @@ its `account`. A log before it names none, and its turns read as `Cli`.
   `ferrited` running as a service cannot answer, so its accounts would
   read as unreadable there: its copy still lists them, so the window does
   not put them again, and a take from it fails by name.
-- A held account has no name until the operator gives one: `setup-token`
-  reports no email.
+- Whether `claude auth status --json` names a setup token's account.
+  `setup-token` reports no email. With a made-up token, 2.1.341 answers
+  `authMethod` `oauth_token` and no email or plan; no real token was run.
 - That `claude --resume` on another account's token finds the
   conversation. Both accounts share one config folder, where the CLI keeps
   its conversations, so it should. The engine's test proves only that the

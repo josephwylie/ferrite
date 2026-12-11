@@ -191,11 +191,21 @@ const OUTRANKING: [&str; 5] = [
 
 /// Have `command` run on a held account's `token`, and on nothing that
 /// would outrank it.
-fn run_on(command: &mut std::process::Command, token: &ferrite_core::protocol::Withheld) {
+pub(crate) fn run_on(command: &mut std::process::Command, token: &ferrite_core::protocol::Withheld) {
     for name in OUTRANKING {
         command.env_remove(name);
     }
     command.env("CLAUDE_CODE_OAUTH_TOKEN", token.reveal());
+}
+
+/// A plan as the usage surfaces name it, from Claude's words for it: a
+/// Session's `Claude Max` and `auth status`'s `max` read `Max`, and its
+/// `max_20x` reads `Max 20x`.
+pub(crate) fn plan(said: &str) -> Option<String> {
+    let words = said.trim().trim_start_matches("Claude ").replace('_', " ");
+    let mut chars = words.trim().chars();
+    let first = chars.next()?;
+    Some(first.to_uppercase().chain(chars).collect())
 }
 
 /// Spawn failed before a Session existed.
