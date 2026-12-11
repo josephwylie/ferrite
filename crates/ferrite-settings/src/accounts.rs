@@ -349,7 +349,12 @@ fn listed(inputs: &AccountsInputs, now: SystemTime) -> Vec<Listed> {
         held.sort_by_key(|(id, held)| (held.made_ms, (*id).clone()));
         for (id, record) in held {
             let account = Account::Held(id.clone());
-            let label = reported_label(inputs, provider, &account).unwrap_or_else(|| record.label.clone());
+            // The name the operator gave wins; a plan comes as reported.
+            let reported = reported_label(inputs, provider, &account);
+            let label = AccountLabel {
+                name: record.label.name.clone().or(reported.name),
+                plan: reported.plan.or_else(|| record.label.plan.clone()),
+            };
             let (five_hour, weekly) = readings(inputs, provider, &account, |_| true);
             rows.push(Listed {
                 key: Key::Held(id.clone()),
@@ -455,20 +460,29 @@ pub fn runnable(inputs: &AccountsInputs, provider: Provider, machine: MachineId,
         .collect()
 }
 
-/// A held account with no name yet: `Account 3f9a`, from its id.
+/// A held account with no name yet: `Account 3f9a`, from the random part
+/// of its id (`claude-3f9a…`).
 fn stand_in(id: &AccountId) -> SharedString {
-    let short: String = id.as_str().chars().filter(char::is_ascii_alphanumeric).take(4).collect();
+    let random = id.as_str().rsplit('-').next().unwrap_or_default();
+    let short: String = random.chars().filter(char::is_ascii_alphanumeric).take(4).collect();
     format!("Account {short}").into()
 }
 
-/// The label a Machine's Server last heard `account` report.
-fn reported_label(inputs: &AccountsInputs, provider: Provider, account: &Account) -> Option<AccountLabel> {
-    inputs
-        .machines
-        .iter()
-        .flat_map(|machine| &machine.accounts)
-        .find(|(each, kind, label, _)| *each == provider && kind == account && label.name.is_some())
-        .map(|(_, _, label, _)| label.clone())
+/// What the Machines' Servers last heard `account` report of itself: the
+/// first name and the first plan any of them heard.
+fn reported_label(inputs: &AccountsInputs, provider: Provider, account: &Account) -> AccountLabel {
+    let labels = || {
+        inputs
+            .machines
+            .iter()
+            .flat_map(|machine| &machine.accounts)
+            .filter(|(each, kind, ..)| *each == provider && kind == account)
+            .map(|(_, _, label, _)| label)
+    };
+    AccountLabel {
+        name: labels().find_map(|label| label.name.clone()),
+        plan: labels().find_map(|label| label.plan.clone()),
+    }
 }
 
 /// What a Machine's own CLI sign-in reported itself as.
@@ -735,6 +749,31 @@ mod tests {
         assert!(!shows(cx, "account-active-claude-1"));
         assert!(!shows(cx, "account-tight-claude-1"));
         assert!(shows(cx, "account-active-codex-0"), "Codex runs on its sign-in");
+    }
+
+    /// The name the operator typed as the account was added wins over one
+    /// a Session reports; the plan reported shows beside it.
+    #[gpui::test]
+    fn a_typed_name_wins_over_a_reported_one(cx: &mut TestAppContext) {
+        let mut inputs = two();
+        let mut work = held("work", 1);
+        if let Some(held) = &mut work.held {
+            held.label.name = Some("Work Max".into());
+        }
+        work.changed_ms = 5;
+        inputs.set.apply(work);
+        let (_host, kept, cx) = open(inputs, cx);
+        assert!(text(cx, "account-row-claude-0").starts_with("Work Max"), "{}", text(cx, "account-row-claude-0"));
+        assert_eq!(text(cx, "account-name"), "Work Max");
+        let listed = listed(&kept.read_with(cx, |kept, _| kept.0.clone()), ferrite_core::clock::system_time());
+        assert_eq!(listed[0].plan.as_deref(), Some("Max"), "the plan its Session reported");
+    }
+
+    /// A Server's id names its account by its random part, not its provider.
+    #[test]
+    fn a_stand_in_is_named_from_the_random_part_of_its_id() {
+        assert_eq!(stand_in(&AccountId::new("claude-3f9a01bc2d4e")), "Account 3f9a");
+        assert_eq!(stand_in(&AccountId::new("spare")), "Account spar");
     }
 
     /// Make active says so to the window; once the set has it, the tick

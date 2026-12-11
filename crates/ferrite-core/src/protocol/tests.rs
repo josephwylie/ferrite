@@ -1673,7 +1673,18 @@ fn samples() -> Vec<(&'static str, Sample)> {
             }),
         ),
         ("command_accounts_list", command(250, Op::Accounts { step: AccountsStep::List })),
-        ("command_accounts_start", command(251, Op::Accounts { step: AccountsStep::Start })),
+        ("command_accounts_start", command(251, Op::Accounts { step: AccountsStep::Start { name: None } })),
+        (
+            "command_accounts_start_named",
+            command(
+                251,
+                Op::Accounts {
+                    step: AccountsStep::Start {
+                        name: Some("Work Max".into()),
+                    },
+                },
+            ),
+        ),
         (
             "command_accounts_finish",
             command(
@@ -3733,6 +3744,22 @@ fn every_frozen_fixture_still_decodes() {
         };
         assert_eq!(reencoded, frozen, "{path:?}");
     }
+}
+
+/// A Server from before an account's name reads a named start as the
+/// start it knew, and adds the account unnamed.
+#[test]
+fn a_named_start_is_a_plain_start_to_a_server_before_names() {
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    enum Before {
+        Start,
+    }
+    let named = serde_json::to_string(&AccountsStep::Start {
+        name: Some("Work Max".into()),
+    })
+    .unwrap();
+    assert_eq!(serde_json::from_str::<Before>(&named).unwrap(), Before::Start, "{named}");
 }
 
 fn tolerance(name: &str) -> Vec<u8> {

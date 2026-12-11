@@ -327,7 +327,7 @@ impl CockpitView {
     pub(super) fn sign_in_cli(&mut self, machine: MachineId, provider: Provider, cx: &mut Context<Self>) {
         let model = self.cockpit.clone();
         let ask: ferrite_settings::sign_in::Ask = std::rc::Rc::new(move |step, cx| {
-            model.update(cx, |cockpit, _| cockpit.sign_in(machine, provider, step))
+            model.update(cx, |cockpit, _| cockpit.sign_in(machine, provider, step.into()))
         });
         let place = self.place_of(machine, cx);
         let sheet = cx.new(|cx| SignInView::new(provider, place, ask, cx));

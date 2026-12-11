@@ -456,8 +456,16 @@ fn well_formed(id: &AccountId) -> bool {
 pub(super) struct Adding {
     pub(super) client: ClientId,
     sign_in: SignIn,
-    /// The account whose token it renews; none for a new account.
-    renews: Option<AccountId>,
+    makes: Makes,
+}
+
+/// What an account being added becomes.
+#[derive(Clone)]
+enum Makes {
+    /// A new account, called what the operator named it.
+    New { name: Option<String> },
+    /// A new token of this account, which keeps its name.
+    Renewal(AccountId),
 }
 
 impl Server {
@@ -468,15 +476,16 @@ impl Server {
                 accounts: self.held.list(now_ms),
                 active: self.held.copy().set.active().into(),
             })),
-            AccountsStep::Start => {
-                self.start_adding(client, request, None);
+            AccountsStep::Start { name } => {
+                let name = name.as_deref().map(str::trim).filter(|name| !name.is_empty());
+                self.start_adding(client, request, Makes::New { name: name.map(str::to_owned) });
                 return;
             }
             AccountsStep::Renew { id } => {
                 let refused = self.held.copy().held(id, &self.held.machine).err();
                 match refused {
                     None => {
-                        self.start_adding(client, request, Some(id.clone()));
+                        self.start_adding(client, request, Makes::Renewal(id.clone()));
                         return;
                     }
                     Some(refusal) => Err(failed(refusal)),
@@ -486,14 +495,22 @@ impl Server {
                 Some(adding) => {
                     let held = Arc::clone(&self.held);
                     let clock = Arc::clone(&self.clock);
-                    let renews = adding.renews.clone();
+                    let makes = adding.makes.clone();
                     let answer = self.answer_later(client, request);
                     adding.sign_in.finish(Some(code.clone()), move |finished| {
                         answer(match finished {
                             Ok(Finished::Token(token)) => {
                                 let now_ms = clock();
-                                let id = renews.unwrap_or_else(|| AccountId::new(format!("claude-{}", random_secret(6))));
-                                let label = held.copy().set.held(&id).map(|held| held.label.clone()).unwrap_or_default();
+                                let (id, label) = match makes {
+                                    Makes::New { name } => (
+                                        AccountId::new(format!("claude-{}", random_secret(6))),
+                                        AccountLabel { name, plan: None },
+                                    ),
+                                    Makes::Renewal(id) => {
+                                        let label = held.copy().set.held(&id).map(|held| held.label.clone()).unwrap_or_default();
+                                        (id, label)
+                                    }
+                                };
                                 let record = Record {
                                     id,
                                     changed_ms: now_ms,
@@ -602,8 +619,8 @@ impl Server {
     }
 
     /// End any account being added and start `claude setup-token` for
-    /// `client`: a new account's, or a new token of `renews`.
-    fn start_adding(&mut self, client: ClientId, request: u64, renews: Option<AccountId>) {
+    /// `client`: a new account's, or a renewal's.
+    fn start_adding(&mut self, client: ClientId, request: u64, makes: Makes) {
         self.adding = None;
         let answer = self.answer_later(client, request);
         let sign_in = SignIn::token(Arc::clone(&self.clis), move |page| {
@@ -622,7 +639,7 @@ impl Server {
         self.adding = Some(Adding {
             client,
             sign_in,
-            renews,
+            makes,
         });
     }
 

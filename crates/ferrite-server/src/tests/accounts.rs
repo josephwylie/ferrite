@@ -151,7 +151,13 @@ fn an_account_is_added_with_the_token_setup_token_makes() {
     let mut window = cockpit(&harness);
     assert_eq!(listed(&mut window), Vec::<AccountId>::new());
 
-    let page = step(&mut window, AccountsStep::Start).unwrap();
+    let page = step(
+        &mut window,
+        AccountsStep::Start {
+            name: Some(" Work Max ".into()),
+        },
+    )
+    .unwrap();
     assert_eq!(
         page,
         Done::SignInPage {
@@ -188,6 +194,7 @@ fn an_account_is_added_with_the_token_setup_token_makes() {
     assert_eq!(account.provider, Provider::Claude);
     assert_eq!(account.status, WireHeldStatus::Active);
     assert_eq!(account.expires_ms - account.made_ms, 365 * 24 * 60 * 60 * 1000, "a year");
+    assert_eq!(account.label.name.as_deref(), Some("Work Max"), "called what the operator typed");
     assert_eq!(listed(&mut window), vec![account.id.clone()]);
     pump_until(&mut window, |w| w.held_accounts(w.first_machine()).len() == 1);
     assert_eq!(taken(&mut window, &account.id).unwrap(), MADE);
@@ -196,6 +203,41 @@ fn an_account_is_added_with_the_token_setup_token_makes() {
         vec![dir.join("accounts").join(format!("{}.token", account.id.as_str()))],
         "only its own file holds the token"
     );
+}
+
+/// A start with no name, as a window before names sends it, adds the
+/// account unnamed; a renewal keeps the name it had.
+#[test]
+fn an_unnamed_account_is_added_and_a_renewal_keeps_its_name() {
+    let (harness, _) = accounts_world("accounts-unnamed");
+    let mut window = cockpit(&harness);
+    let add = |window: &mut ferrite_client::cockpit::Cockpit, first: AccountsStep| {
+        step(window, first).unwrap();
+        match step(
+            window,
+            AccountsStep::Finish {
+                code: Withheld::new("right-code#state"),
+            },
+        )
+        .unwrap()
+        {
+            Done::AccountAdded { account } => account,
+            other => panic!("a finish answers with the account: {other:?}"),
+        }
+    };
+    let unnamed = add(&mut window, AccountsStep::Start { name: None });
+    assert_eq!(unnamed.label, AccountLabel::default());
+    assert!(unnamed.id.as_str().starts_with("claude-"), "{:?}", unnamed.id);
+
+    let named = add(
+        &mut window,
+        AccountsStep::Start {
+            name: Some("Home Pro".into()),
+        },
+    );
+    let renewed = add(&mut window, AccountsStep::Renew { id: named.id.clone() });
+    assert_eq!(renewed.id, named.id);
+    assert_eq!(renewed.label.name.as_deref(), Some("Home Pro"));
 }
 
 #[test]
@@ -348,7 +390,7 @@ fn an_account_added_on_one_computer_reaches_the_others() {
     let this = window.first_machine();
     let other = hold(&mut window, &elsewhere, "box");
 
-    let page = answered(&mut window, |window| window.add_account()).unwrap();
+    let page = answered(&mut window, |window| window.add_account("Work Max".into())).unwrap();
     assert!(matches!(page, Done::SignInPage { .. }), "{page:?}");
     let code = Withheld::new("right-code#state");
     let added = answered(&mut window, |window| window.finish_account(code)).unwrap();
@@ -358,6 +400,8 @@ fn an_account_added_on_one_computer_reaches_the_others() {
     settle(&mut [&mut window], |windows| {
         windows[0].held_accounts(other).iter().any(|held| held.id == account.id)
     });
+    let there = window.held_accounts(other).iter().find(|held| held.id == account.id).unwrap();
+    assert_eq!(there.label.name.as_deref(), Some("Work Max"), "its name travels with it");
     let taken = on(&mut window, other, AccountsStep::Take { id: account.id.clone() }).unwrap();
     assert!(matches!(taken, Done::AccountToken { token, .. } if token.reveal() == MADE));
     assert_eq!(window.held_accounts(this).len(), 1);

@@ -1,5 +1,6 @@
 //! Settings › Accounts (`ferrite_settings::accounts`) at 1920 × 1080: the
-//! page with many accounts on four computers, and with one account only.
+//! page with many accounts on four computers, and with one account only,
+//! and the sheet its + puts up for Claude, asking the new account's name.
 //! Then a Thread's plan-usage card with its Account section: a Claude
 //! Thread pinned to its second of three accounts, the same Thread
 //! following the active one, a Codex Thread, which has no choice, and a
@@ -23,6 +24,7 @@ use super::{DraftTarget, Scene, Setup};
 pub(super) const STATES: &[&str] = &[
     "settings-accounts",
     "settings-accounts-one",
+    "accounts-name-step",
     "usage-pinned",
     "usage-following",
     "usage-codex",
@@ -47,6 +49,7 @@ pub(super) fn build(state: &str) -> (Scene, Setup) {
         "settings-accounts-one" => one(),
         _ => many(),
     };
+    let naming = state == "accounts-name-step";
     let setup: Setup = Box::new(move |view, window, cx| {
         view.toggle_settings(cx);
         let Some(settings) = view.settings_sheet(cx) else {
@@ -69,6 +72,9 @@ pub(super) fn build(state: &str) -> (Scene, Setup) {
                 select(window, cx);
             }
         });
+        if naming {
+            view.account_sheet(None, cx);
+        }
     });
     (Scene::new("settings-accounts"), setup)
 }
