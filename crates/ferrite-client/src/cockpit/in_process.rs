@@ -172,6 +172,11 @@ impl Link for InProcess {
         !self.before_fork_of
     }
 
+    /// It is this build's, so it does.
+    fn starts_pinned(&self) -> bool {
+        true
+    }
+
     fn answers_now(&self) -> bool {
         true
     }

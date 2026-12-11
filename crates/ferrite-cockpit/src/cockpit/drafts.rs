@@ -585,6 +585,7 @@ impl CockpitView {
         let provider = binding.provider().clone();
         let effort = binding.effort().map(str::to_owned);
         let permission_mode = binding.permission_mode().map(str::to_owned);
+        let pin = self.draft_pin(&binding, cx);
         let machine = binding.project().machine();
         self.sync_setup_before_start(machine, cx);
         let resolved = binding
@@ -604,6 +605,7 @@ impl CockpitView {
                         &text,
                         effort.clone(),
                         permission_mode.clone(),
+                        pin.clone(),
                     )
                 })
                 .map_err(|e| e.to_string())

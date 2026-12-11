@@ -2618,6 +2618,15 @@ impl Cockpit {
             .is_some_and(|held| held.link.names_fork_owners())
     }
 
+    /// Whether `machine`'s Server starts a draft on the account it is
+    /// pinned to (`Capability::BootstrapAccount`). One that does not would
+    /// start it on the active account, so a draft there offers no pin.
+    pub fn starts_pinned(&self, machine: MachineId) -> bool {
+        self.machines
+            .get(&machine)
+            .is_some_and(|held| held.link.starts_pinned())
+    }
+
     /// Whether `draft`'s first send is under way, on whichever machine it
     /// went to.
     pub fn draft_starting(&self, draft: DraftId) -> bool {
@@ -2800,7 +2809,8 @@ impl Cockpit {
     /// slot. On any failure nothing is half-born: no Thread, the Pane stays
     /// draft, and the prompt stays with the caller. `None` means startup is
     /// pending; the draft stays in place until `take_bootstrap_results`
-    /// reports it.
+    /// reports it. `pin` is the account its first Session runs on, which
+    /// a Server that does not take one (`starts_pinned`) ignores.
     pub fn bootstrap_draft(
         &mut self,
         machine: MachineId,
@@ -2810,6 +2820,7 @@ impl Cockpit {
         prompt: &str,
         effort: Option<String>,
         permission_mode: Option<String>,
+        pin: Option<ferrite_core::account::Account>,
     ) -> io::Result<Option<Bootstrapped>> {
         if self.draft_starting(draft) {
             return Ok(None);
@@ -2822,6 +2833,7 @@ impl Cockpit {
             model: choice.model,
             effort,
             permission_mode,
+            account: pin.as_ref().map(Into::into),
             workspace: (&workspace).into(),
             prompt: prompt.to_string(),
             group: None,

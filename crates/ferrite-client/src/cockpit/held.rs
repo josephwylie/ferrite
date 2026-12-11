@@ -428,6 +428,10 @@ pub(super) trait Link {
     /// from (`Capability::ForkOf`).
     fn names_fork_owners(&self) -> bool;
 
+    /// Whether its Engine starts a draft on the account it is pinned to
+    /// (`Capability::BootstrapAccount`).
+    fn starts_pinned(&self) -> bool;
+
     /// Whether an act is carried out by the time it returns, so what it
     /// changed is the window's to take in at once (`Cockpit::settle`). A
     /// Server's arrives as its messages do.

@@ -1,8 +1,9 @@
 //! The plan-usage card as a popup (ADR 0043), opened from a Composer's
-//! ring: the windows of the account it shows and, on a Thread with a
-//! choice of account, its Account section (ADR 0055), whose rows pin the
-//! Thread or let it follow. Its keys are its own: ↑ ↓ walk the rows and
-//! wrap, ⏎ presses the cursor's.
+//! ring: the windows of the account it shows and, on a Thread or a draft
+//! with a choice of account, its Account section (ADR 0055), whose rows
+//! pin it or let it follow. A draft's pin is its Thread's from the first
+//! send. Its keys are its own: ↑ ↓ walk the rows and wrap, ⏎ presses the
+//! cursor's.
 
 use ferrite_core::account::Account;
 use ferrite_core::roster::PaneIdentity;
@@ -27,6 +28,11 @@ impl UsageCard {
             _ => None,
         }
     }
+}
+
+/// `pin`, while it is one of the accounts in `runnable`.
+pub(super) fn runnable_pin<'a>(runnable: &[Runnable], pin: Option<&'a Account>) -> Option<&'a Account> {
+    pin.filter(|pin| runnable.iter().any(|each| &each.account == *pin))
 }
 
 /// What a Thread's ring and card read, with `runnable` the accounts it

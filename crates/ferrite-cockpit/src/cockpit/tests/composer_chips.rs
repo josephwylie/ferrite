@@ -14,7 +14,9 @@ use ferrite_settings::accounts::{AccountsInputs, MachineFacts, SignIn};
 /// (ADR 0055) it has, its tick on `Follow active` and its meters on the
 /// active account's readings. A press on an account pins the Thread to it
 /// and the meters read that account; ↑ and ⏎ pick as a press does, and
-/// `Follow active` clears the pin.
+/// `Follow active` clears the pin. A new chat's card offers the same
+/// choice: a press pins the draft, and its first send starts the Thread
+/// pinned, its first Session on the account.
 #[gpui::test]
 fn the_context_section_reads_the_window_and_the_ring_the_plan(cx: &mut TestAppContext) {
     use ferrite_ui::theme::{S2, S3};
@@ -130,6 +132,35 @@ fn the_context_section_reads_the_window_and_the_ring_the_plan(cx: &mut TestAppCo
     tick(cx);
     assert_eq!(pin(&view, thread, cx), None, "Follow active clears the pin");
     assert_eq!(ticked(cx), Some(0));
+
+    view.update(cx, |view, cx| {
+        view.close_popup(cx);
+        view.open_draft(DraftTarget::Main, cx);
+        let draft = view.panes[view.focused(cx)].identity;
+        view.toggle_usage_card(draft, cx);
+    });
+    tick(cx);
+    assert!(cx.debug_bounds("plan-usage-accounts").is_some(), "a draft has the choice too");
+    assert_eq!(ticked(cx), Some(0), "a new chat follows the active account");
+    let studio_row = cx.debug_bounds("account-row-2").expect("studio's row");
+    cx.simulate_click(studio_row.center(), gpui::Modifiers::none());
+    tick(cx);
+    assert_eq!(ticked(cx), Some(2));
+    assert!(cx.debug_bounds("plan-usage-93").is_some(), "the pinned account's week");
+    let started = fake.spawned_accounts.borrow().len();
+    view.update(cx, |view, cx| {
+        let draft = view.panes[view.focused(cx)].read(cx).draft().and_then(|draft| draft.binding.pin().cloned());
+        assert_eq!(draft, Some(studio()), "a press pins the draft");
+        view.close_popup(cx);
+        view.panes[view.focused(cx)]
+            .composer(cx)
+            .update(cx, |composer, cx| composer.set("on the studio account".into(), cx));
+        view.bootstrap_draft(cx);
+    });
+    tick(cx);
+    assert_eq!(fake.spawned_accounts.borrow()[started..], [studio()], "the first Session, on the pin");
+    let started = view.read_with(cx, |view, cx| view.panes[view.focused(cx)].thread().expect("a Thread now"));
+    assert_eq!(pin(&view, started, cx), Some(studio()), "the Thread is pinned from its start");
 }
 
 /// Two held Claude accounts, `work` active at 71% of its week and `studio`

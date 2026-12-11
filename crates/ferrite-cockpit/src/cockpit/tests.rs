@@ -298,6 +298,8 @@ struct Fake {
     spawned: Rc<RefCell<Vec<ProviderChoice>>>,
     /// Every spawn's requested permission mode, in call order.
     spawned_modes: Rc<RefCell<Vec<Option<String>>>>,
+    /// Every spawn's account, in call order.
+    spawned_accounts: Rc<RefCell<Vec<ferrite_core::account::Account>>>,
     /// While set, spawn refuses — how a test fails a bootstrap (#29).
     fail: Rc<RefCell<bool>>,
     fail_send: Rc<RefCell<bool>>,
@@ -389,6 +391,7 @@ impl Spawner for Fake {
         self.spawned_modes
             .borrow_mut()
             .push(request.permission_mode.map(str::to_string));
+        self.spawned_accounts.borrow_mut().push(request.account.clone());
         Ok(Box::new(Scripted {
             tx,
             rx,
