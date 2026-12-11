@@ -865,4 +865,45 @@ impl CockpitView {
             cx,
         );
     }
+
+    /// The accounts `draft` could start on: none where its machine's
+    /// Server would start it on the active account whatever it named.
+    fn draft_runnable(
+        &self,
+        draft: &ferrite_core::draft::DraftBinding,
+        cx: &gpui::App,
+    ) -> Vec<ferrite_settings::accounts::Runnable> {
+        let machine = draft.project().machine();
+        if !self.cockpit.read(cx).starts_pinned(machine) {
+            return Vec::new();
+        }
+        let now = ferrite_core::clock::system_time();
+        ferrite_settings::accounts::runnable(&self.accounts_inputs(cx), draft.provider().provider, machine, now)
+    }
+
+    /// The account `draft`'s first Session starts on, when pinned to one
+    /// it could start on; a pin to an account gone since is none.
+    pub(super) fn draft_pin(
+        &self,
+        draft: &ferrite_core::draft::DraftBinding,
+        cx: &gpui::App,
+    ) -> Option<ferrite_core::account::Account> {
+        usage_card::runnable_pin(&self.draft_runnable(draft, cx), draft.pin()).cloned()
+    }
+
+    /// Pin draft `pane` to `pin`, or with `None` let it follow, and keep
+    /// the choice with its words.
+    fn pin_draft(
+        &mut self,
+        pane: PaneIdentity,
+        pin: Option<ferrite_core::account::Account>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.index_of(pane) else {
+            return;
+        };
+        let _ = self.panes[index].update_draft(cx, |draft| draft.binding.choose_pin(pin));
+        self.keep_draft(pane, cx);
+        self.notify_part(parts::Part::Pane(pane), cx);
+    }
 }

@@ -306,8 +306,15 @@ own credentials file today.
   inside the Session is on its account already, and one Ferrite runs
   inside the parent's Activity on another provider takes that provider's
   active account.
-- **With no Thread shown,** the nav foot's ring and a Draft's ring read
-  the provider's active account on that Machine.
+- **With no Thread shown,** the nav foot's ring reads the provider's
+  active account on that Machine.
+- **A Draft** offers the same Account section as a Thread, and its pin
+  is kept with its binding in `drafts.json`. Another provider drops it,
+  and so does another Machine when it is the `Cli` sign-in. A pin to an
+  account the Draft could not run on now, such as one removed since,
+  reads as following and is not sent. The first send carries the pin in
+  `bootstrap`'s `account`, so the Thread is made pinned and its first
+  Session starts on it.
 
 ## The window's calls
 
@@ -349,6 +356,10 @@ The protocol gains, each degrading as a new field does:
   not know and answers `unsupported`.
 - `ThreadState.pin`: the account a Thread is pinned to. Absent: it
   follows.
+- `bootstrap {account?}`: a Draft's pin, from its first Session. A
+  Server that takes it welcomes with `bootstrap_account`; one before it
+  would ignore the field and start on the active account, so the window
+  offers a Draft there no Account section and sends no pin.
 
 ## Tradeoffs
 
