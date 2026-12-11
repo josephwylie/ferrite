@@ -1195,9 +1195,14 @@ pub enum SignInStep {
 pub enum AccountsStep {
     /// The accounts held there. Replied `held_accounts`.
     List,
-    /// End any account being added there and start `claude setup-token`.
-    /// Replied `sign_in_page` once the CLI says where to sign in.
-    Start,
+    /// End any account being added there and start `claude setup-token`
+    /// for an account the operator calls `name`. Replied `sign_in_page`
+    /// once the CLI says where to sign in. A Server before `name` ignores
+    /// it and adds the account unnamed.
+    Start {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
     /// Hand the CLI the code its page showed and keep the token it makes,
     /// under a new id. Replied `account_added`, or `code_refused`.
     Finish {

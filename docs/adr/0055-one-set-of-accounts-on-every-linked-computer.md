@@ -51,15 +51,17 @@ ADR 0051 stays, as the fallback for every provider.
 
 - **A label.** Its name (the email or account name the CLI reports) and
   its plan, both optional (`AccountLabel`). A Session reports them as it
-  starts (`SessionEvent::AccountLabel`). A held Claude account is named
-  as it is added or renewed: the Server runs `claude auth status --json`
-  with the new token as its only credential, as a Session is given it,
-  and keeps the `email` and plan (`planTier`, else `subscriptionType`:
-  `max_20x` reads `Max 20x`) on the account's record, which carries them
-  to every Machine. It takes them only when the status says it ran on the
-  token (`authMethod` `oauth_token`). With no answer in 20 s, or no email,
-  the account is added unnamed, or keeps its name on a renewal, and the
-  page names it from its id until a Session reports it: `Account 3f9a`.
+  starts (`SessionEvent::AccountLabel`). A held Claude account is named by
+  the operator: the + of Settings › Accounts asks its name before its
+  sign-in starts, and the name is kept on its record, so every Machine
+  has it. Nothing else can name one: on a setup token `claude auth status
+  --json` gives `authMethod` `oauth_token` and no email or plan, a
+  Session's `initialize` gives only `account.tokenSource` and
+  `apiProvider`, and Anthropic's profile endpoint refuses the token (403).
+  A renewal keeps the name. The name the operator gave wins over one a
+  Session reports; a plan shows as a Session reports it. An account with
+  no name, as a Server before names adds it, reads `Account 3f9a`, from
+  the random part of its id.
 - **Readings.** The 5-hour and weekly windows are an account's. The limits
   cache keeps them by provider and account, each window with the time it
   was taken. A window shows the readings of the account its Thread runs
@@ -193,8 +195,9 @@ each step answered once. No API method reaches it.
   when its token was made, when it expires, and its status: `active`,
   `expiring` (within 14 days) or `expired`. The Server also sends
   `held_accounts` as a window connects and whenever they change.
-- `start`, `finish {code}`, `cancel`: an account added there, as ADR
-  0051's sign-in walks its page. `finish` answers `account_added` with the
+- `start {name?}`, `finish {code}`, `cancel`: an account added there,
+  called `name`, as ADR 0051's sign-in walks its page. A Server before
+  `name` ignores it and adds the account unnamed. `finish` answers `account_added` with the
   new account, under an id the Server makes, or `code_refused`.
 - `take {id}`: its token (`account_token`), as `Withheld`, for the window
   to put on another Machine.
@@ -330,7 +333,7 @@ Settings › Accounts uses these, none of which takes a Machine. Each acts
 on this computer's Server, and the merge carries it to the rest
 (`ferrite_client::cockpit::Cockpit`):
 
-- `add_account()`, then `finish_account(code)`, or `cancel_account()`.
+- `add_account(name)`, then `finish_account(code)`, or `cancel_account()`.
 - `renew_account(id)`, then `finish_account(code)`: a new token in its
   place, on every Machine.
 - `remove_account(id)`.
@@ -416,9 +419,6 @@ its `account`. A log before it names none, and its turns read as `Cli`.
   `ferrited` running as a service cannot answer, so its accounts would
   read as unreadable there: its copy still lists them, so the window does
   not put them again, and a take from it fails by name.
-- Whether `claude auth status --json` names a setup token's account.
-  `setup-token` reports no email. With a made-up token, 2.1.341 answers
-  `authMethod` `oauth_token` and no email or plan; no real token was run.
 - That `claude --resume` on another account's token finds the
   conversation. Both accounts share one config folder, where the CLI keeps
   its conversations, so it should. The engine's test proves only that the

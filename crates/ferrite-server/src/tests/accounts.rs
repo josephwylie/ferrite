@@ -2,8 +2,7 @@
 //! machine holds (`Op::Accounts`, ADR 0055), against a script standing in
 //! for `claude setup-token` on a terminal: it shows its page, refuses a
 //! code without its `#` on sight, and shows a made-up token for the right
-//! code, then waits on a key as Claude's does. Its `auth status --json`
-//! names the account only with that token as its credential.
+//! code, then waits on a key as Claude's does.
 
 use std::fs;
 use std::path::Path;
@@ -19,14 +18,6 @@ use ferrite_engine::providers::clis::Clis;
 const MADE: &str = "sk-ant-oat01-stand-in-made-for-a-test-0123456789";
 
 const CLI_SH: &str = r##"#!/bin/sh
-if [ "$1" = "auth" ]; then
-  if [ "$CLAUDE_CODE_OAUTH_TOKEN" = "sk-ant-oat01-stand-in-made-for-a-test-0123456789" ]; then
-    echo '{"loggedIn":true,"authMethod":"oauth_token","email":"alex@work.example","subscriptionType":"max","planTier":"max_20x"}'
-  else
-    echo '{"loggedIn":true,"authMethod":"oauth_token"}'
-  fi
-  exit 0
-fi
 [ "$1" = "setup-token" ] || exit 2
 printf "Browser didn't open? Use the url below to sign in\n\nhttps://claude.ai/oauth/authorize?state=test\n\nPaste code here if prompted > "
 while read -r code; do
@@ -38,17 +29,11 @@ if [ "$code" = "right-code#state" ]; then
   sleep 60
   exit 0
 fi
-if [ "$code" = "nameless-code#state" ]; then
-  printf "\nYour OAuth token (valid for 1 year):\n\nsk-ant-oat01-stand-in-nameless-for-a-test-0123456789\n\nStore this token securely.\n"
-  sleep 60
-  exit 0
-fi
 echo "OAuth error: Invalid code"
 exit 1
 "##;
 
 const CLI_CMD: &str = r#"@echo off
-if "%1"=="auth" goto status
 if not "%1"=="setup-token" exit /b 2
 echo Browser didn't open? Use the url below to sign in
 echo https://claude.ai/oauth/authorize?state=test
@@ -59,7 +44,6 @@ set /p code=
 if not defined code goto read
 if "%code:#=%"=="%code%" (echo That doesn't look like the full code.& goto read)
 if "%code%"=="right-code#state" goto right
-if "%code%"=="nameless-code#state" goto nameless
 echo OAuth error: Invalid code
 exit /b 1
 :right
@@ -67,19 +51,6 @@ echo Your OAuth token, valid for 1 year:
 echo sk-ant-oat01-stand-in-made-for-a-test-0123456789
 echo Store this token securely.
 ping -n 60 127.0.0.1 >nul
-exit /b 0
-:nameless
-echo Your OAuth token, valid for 1 year:
-echo sk-ant-oat01-stand-in-nameless-for-a-test-0123456789
-echo Store this token securely.
-ping -n 60 127.0.0.1 >nul
-exit /b 0
-:status
-if not "%CLAUDE_CODE_OAUTH_TOKEN%"=="sk-ant-oat01-stand-in-made-for-a-test-0123456789" goto unnamed
-echo {"loggedIn":true,"authMethod":"oauth_token","email":"alex@work.example","subscriptionType":"max","planTier":"max_20x"}
-exit /b 0
-:unnamed
-echo {"loggedIn":true,"authMethod":"oauth_token"}
 exit /b 0
 "#;
 
@@ -180,7 +151,13 @@ fn an_account_is_added_with_the_token_setup_token_makes() {
     let mut window = cockpit(&harness);
     assert_eq!(listed(&mut window), Vec::<AccountId>::new());
 
-    let page = step(&mut window, AccountsStep::Start).unwrap();
+    let page = step(
+        &mut window,
+        AccountsStep::Start {
+            name: Some(" Work Max ".into()),
+        },
+    )
+    .unwrap();
     assert_eq!(
         page,
         Done::SignInPage {
@@ -217,14 +194,7 @@ fn an_account_is_added_with_the_token_setup_token_makes() {
     assert_eq!(account.provider, Provider::Claude);
     assert_eq!(account.status, WireHeldStatus::Active);
     assert_eq!(account.expires_ms - account.made_ms, 365 * 24 * 60 * 60 * 1000, "a year");
-    assert_eq!(
-        account.label,
-        AccountLabel {
-            name: Some("alex@work.example".into()),
-            plan: Some("Max 20x".into()),
-        },
-        "named as the CLI says, with the token its credential"
-    );
+    assert_eq!(account.label.name.as_deref(), Some("Work Max"), "called what the operator typed");
     assert_eq!(listed(&mut window), vec![account.id.clone()]);
     pump_until(&mut window, |w| w.held_accounts(w.first_machine()).len() == 1);
     assert_eq!(taken(&mut window, &account.id).unwrap(), MADE);
@@ -235,26 +205,39 @@ fn an_account_is_added_with_the_token_setup_token_makes() {
     );
 }
 
-/// A token the CLI names no one for is still added, with no label: the
-/// page names it from its id.
+/// A start with no name, as a window before names sends it, adds the
+/// account unnamed; a renewal keeps the name it had.
 #[test]
-fn an_account_the_cli_names_no_one_for_is_still_added() {
-    let (harness, _) = accounts_world("accounts-nameless");
+fn an_unnamed_account_is_added_and_a_renewal_keeps_its_name() {
+    let (harness, _) = accounts_world("accounts-unnamed");
     let mut window = cockpit(&harness);
-    step(&mut window, AccountsStep::Start).unwrap();
-    let added = step(
-        &mut window,
-        AccountsStep::Finish {
-            code: Withheld::new("nameless-code#state"),
-        },
-    )
-    .unwrap();
-    let Done::AccountAdded { account } = added else {
-        panic!("a finish answers with the account: {added:?}");
+    let add = |window: &mut ferrite_client::cockpit::Cockpit, first: AccountsStep| {
+        step(window, first).unwrap();
+        match step(
+            window,
+            AccountsStep::Finish {
+                code: Withheld::new("right-code#state"),
+            },
+        )
+        .unwrap()
+        {
+            Done::AccountAdded { account } => account,
+            other => panic!("a finish answers with the account: {other:?}"),
+        }
     };
-    assert_eq!(account.label, AccountLabel::default());
-    assert!(account.id.as_str().starts_with("claude-"), "{:?}", account.id);
-    assert_eq!(listed(&mut window), vec![account.id.clone()]);
+    let unnamed = add(&mut window, AccountsStep::Start { name: None });
+    assert_eq!(unnamed.label, AccountLabel::default());
+    assert!(unnamed.id.as_str().starts_with("claude-"), "{:?}", unnamed.id);
+
+    let named = add(
+        &mut window,
+        AccountsStep::Start {
+            name: Some("Home Pro".into()),
+        },
+    );
+    let renewed = add(&mut window, AccountsStep::Renew { id: named.id.clone() });
+    assert_eq!(renewed.id, named.id);
+    assert_eq!(renewed.label.name.as_deref(), Some("Home Pro"));
 }
 
 #[test]
@@ -407,7 +390,7 @@ fn an_account_added_on_one_computer_reaches_the_others() {
     let this = window.first_machine();
     let other = hold(&mut window, &elsewhere, "box");
 
-    let page = answered(&mut window, |window| window.add_account()).unwrap();
+    let page = answered(&mut window, |window| window.add_account("Work Max".into())).unwrap();
     assert!(matches!(page, Done::SignInPage { .. }), "{page:?}");
     let code = Withheld::new("right-code#state");
     let added = answered(&mut window, |window| window.finish_account(code)).unwrap();
@@ -417,6 +400,8 @@ fn an_account_added_on_one_computer_reaches_the_others() {
     settle(&mut [&mut window], |windows| {
         windows[0].held_accounts(other).iter().any(|held| held.id == account.id)
     });
+    let there = window.held_accounts(other).iter().find(|held| held.id == account.id).unwrap();
+    assert_eq!(there.label.name.as_deref(), Some("Work Max"), "its name travels with it");
     let taken = on(&mut window, other, AccountsStep::Take { id: account.id.clone() }).unwrap();
     assert!(matches!(taken, Done::AccountToken { token, .. } if token.reveal() == MADE));
     assert_eq!(window.held_accounts(this).len(), 1);

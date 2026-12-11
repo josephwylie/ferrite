@@ -64,11 +64,11 @@ struct Running {
 }
 
 impl Cockpit {
-    /// Start adding an account to the set: `claude setup-token` on this
-    /// computer. The answer is `Done::SignInPage`; `finish_account` takes
-    /// the code it shows.
-    pub fn add_account(&mut self) -> io::Result<Answer> {
-        self.on_this_computer(AccountsStep::Start)
+    /// Start adding an account called `name` to the set: `claude
+    /// setup-token` on this computer. The answer is `Done::SignInPage`;
+    /// `finish_account` takes the code it shows.
+    pub fn add_account(&mut self, name: String) -> io::Result<Answer> {
+        self.on_this_computer(AccountsStep::Start { name: Some(name) })
     }
 
     /// Start a new token for the account `id`, which `finish_account`

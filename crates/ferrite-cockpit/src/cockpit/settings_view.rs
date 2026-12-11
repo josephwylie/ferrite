@@ -10,10 +10,9 @@
 use super::*;
 use ferrite_client::cockpit::{Ask, ServerState};
 use ferrite_core::account::{Account, AccountId};
-use ferrite_core::protocol::SignInStep;
 use ferrite_settings::accounts::{AccountsEvent, AccountsInputs, AccountsView, MachineFacts};
 use ferrite_settings::sheet::{ProviderInputs, SettingsEvent, SettingsInputs, SettingsView};
-use ferrite_settings::sign_in::{SignInEvent, SignInView};
+use ferrite_settings::sign_in::{SignInEvent, SignInView, Step};
 use ferrite_ui::source::Source;
 use gpui::{AnyWindowHandle, App};
 
@@ -143,18 +142,16 @@ impl CockpitView {
 
     /// Put up the sign-in sheet for a new Claude account, or a new token
     /// for `renewing`, made on this computer: its page and its code.
-    fn account_sheet(&mut self, renewing: Option<(AccountId, SharedString)>, cx: &mut Context<Self>) {
+    pub(super) fn account_sheet(&mut self, renewing: Option<(AccountId, SharedString)>, cx: &mut Context<Self>) {
         let model = self.cockpit.clone();
         let (renew, name) = renewing.unzip();
         let ask: ferrite_settings::sign_in::Ask = std::rc::Rc::new(move |step, cx| {
-            model.update(cx, |cockpit, _| match step {
-                SignInStep::Start => match &renew {
-                    Some(id) => cockpit.renew_account(id.clone()),
-                    None => cockpit.add_account(),
-                },
-                SignInStep::Finish { code: Some(code) } => cockpit.finish_account(code),
-                SignInStep::Cancel => cockpit.cancel_account(),
-                _ => Err(std::io::Error::other("an account takes the code its page shows")),
+            model.update(cx, |cockpit, _| match (step, &renew) {
+                (Step::Start { .. }, Some(id)) => cockpit.renew_account(id.clone()),
+                (Step::Start { name: Some(name) }, None) => cockpit.add_account(name),
+                (Step::Finish { code: Some(code) }, _) => cockpit.finish_account(code),
+                (Step::Cancel, _) => cockpit.cancel_account(),
+                _ => Err(std::io::Error::other("an account is named, then takes the code its page shows")),
             })
         });
         let sheet = cx.new(|cx| SignInView::account(Provider::Claude, name, ask, cx));

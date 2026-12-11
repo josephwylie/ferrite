@@ -7,7 +7,7 @@
 //! Cockpit makes over that Machine's Server and a test over answers of its
 //! own; it holds no window and no Server. Adding or renewing a held
 //! account (ADR 0055) walks the same page and code on this computer, under
-//! its own words.
+//! its own words; adding one first asks what to call it.
 
 use std::io;
 use std::rc::Rc;
@@ -29,7 +29,27 @@ gpui::actions!(sign_in, [Submit]);
 const KEY_CONTEXT: &str = "SignIn";
 
 /// Ask the Machine's Server one step of the sign-in, answered later.
-pub type Ask = Rc<dyn Fn(SignInStep, &mut App) -> io::Result<Receiver<io::Result<Done>>>>;
+pub type Ask = Rc<dyn Fn(Step, &mut App) -> io::Result<Receiver<io::Result<Done>>>>;
+
+/// A step the sheet asks: a sign-in's, whose start carries the name the
+/// operator gave a new account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    Start { name: Option<String> },
+    Finish { code: Option<Withheld> },
+    Cancel,
+}
+
+impl From<Step> for SignInStep {
+    /// A CLI's sign-in names no account.
+    fn from(step: Step) -> Self {
+        match step {
+            Step::Start { .. } => SignInStep::Start,
+            Step::Finish { code } => SignInStep::Finish { code },
+            Step::Cancel => SignInStep::Cancel,
+        }
+    }
+}
 
 type Answer = Receiver<io::Result<Done>>;
 
@@ -43,11 +63,15 @@ pub struct SignInView {
     flow: Flow,
     /// The code Claude's page shows, pasted.
     code: Entity<Composer>,
+    /// What a new account is called, typed before its sign-in starts.
+    name: Option<Entity<Composer>>,
     focus: FocusHandle,
 }
 
 /// Where the sign-in stands.
 enum Flow {
+    /// A new account waits for its name.
+    Naming,
     /// `start` is out.
     Starting(Answer),
     /// The page is open in the browser; `finishing` is the `finish` out,
@@ -93,44 +117,70 @@ impl SignInView {
             title: format!("Sign in to {provider} on {place}").into(),
             done: format!("{provider} is signed in on {place}").into(),
         };
-        Self::walk(provider, place, words, ask, cx)
+        Self::walk(provider, place, words, ask, None, cx)
     }
 
-    /// The sheet that adds a `provider` account to the set, or renews
-    /// `renewing`'s token, through `ask` on this computer: its page and
-    /// code are a sign-in's.
+    /// The sheet that adds a `provider` account to the set, named first,
+    /// or renews `renewing`'s token, through `ask` on this computer: its
+    /// page and code are a sign-in's.
     pub fn account(provider: Provider, renewing: Option<SharedString>, ask: Ask, cx: &mut Context<Self>) -> Self {
-        let words = match renewing {
-            Some(name) => Words {
-                title: format!("Renew {name}").into(),
-                done: format!("{name} is renewed on every computer").into(),
-            },
-            None => Words {
-                title: format!("Add a {provider} account").into(),
-                done: "The account is added on every computer".into(),
-            },
+        let (words, name) = match renewing {
+            Some(name) => (
+                Words {
+                    title: format!("Renew {name}").into(),
+                    done: format!("{name} is renewed on every computer").into(),
+                },
+                None,
+            ),
+            None => (
+                Words {
+                    title: format!("Add a {provider} account").into(),
+                    done: "The account is added on every computer".into(),
+                },
+                Some(field(cx)),
+            ),
         };
-        Self::walk(provider, "this computer".into(), words, ask, cx)
+        Self::walk(provider, "this computer".into(), words, ask, name, cx)
     }
 
-    fn walk(provider: Provider, place: SharedString, words: Words, ask: Ask, cx: &mut Context<Self>) -> Self {
-        let code = cx.new(Composer::new);
-        code.update(cx, |code, cx| code.set_role(Role::Field(Some(KEY_CONTEXT)), cx));
+    fn walk(
+        provider: Provider,
+        place: SharedString,
+        words: Words,
+        ask: Ask,
+        name: Option<Entity<Composer>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let flow = match name {
+            Some(_) => Flow::Naming,
+            None => started(&ask, &place, None, cx),
+        };
         Self {
             provider,
-            flow: started(&ask, &place, cx),
+            flow,
             place,
             words,
             ask,
-            code,
+            code: field(cx),
+            name,
             focus: cx.focus_handle(),
         }
     }
 
-    /// What holds the keyboard while the sheet is up: the code's line while
-    /// it waits for one, else the card.
+    /// The new account's name, once one is typed.
+    fn named(&self, cx: &App) -> Option<String> {
+        let name = self.name.as_ref()?.read(cx).text().trim().to_string();
+        (!name.is_empty()).then_some(name)
+    }
+
+    /// What holds the keyboard while the sheet is up: the name's or the
+    /// code's line while it waits for one, else the card.
     pub fn focus(&self, cx: &App) -> FocusHandle {
         match &self.flow {
+            Flow::Naming => match &self.name {
+                Some(name) => name.read(cx).focus_handle(cx),
+                None => self.focus.clone(),
+            },
             Flow::Browser {
                 page: Page { paste: true, .. },
                 finishing: None,
@@ -144,13 +194,13 @@ impl SignInView {
     /// last page is no good for the next.
     fn start(&mut self, cx: &mut Context<Self>) {
         self.code.update(cx, |code, cx| code.set(String::new(), cx));
-        self.flow = started(&self.ask, &self.place, cx);
+        self.flow = started(&self.ask, &self.place, self.named(cx), cx);
         cx.notify();
     }
 
     /// Ask the Machine to finish the sign-in with `code`.
     fn finish(&mut self, code: Option<Withheld>, cx: &mut Context<Self>) {
-        match (self.ask)(SignInStep::Finish { code }, cx) {
+        match (self.ask)(Step::Finish { code }, cx) {
             Ok(answer) => {
                 if let Flow::Browser { finishing, .. } = &mut self.flow {
                     *finishing = Some(answer);
@@ -161,8 +211,15 @@ impl SignInView {
         cx.notify();
     }
 
-    /// The pasted code goes to the Machine, once there is one.
+    /// A typed name starts the sign-in; the pasted code goes to the
+    /// Machine. Neither goes empty.
     fn submit(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.flow, Flow::Naming) {
+            if self.named(cx).is_some() {
+                self.start(cx);
+            }
+            return;
+        }
         if !matches!(self.flow, Flow::Browser { page: Page { paste: true, .. }, finishing: None, .. }) {
             return;
         }
@@ -234,7 +291,7 @@ impl SignInView {
     /// there, as a tell.
     pub fn gone(&mut self, cx: &mut App) {
         if matches!(self.flow, Flow::Starting(_) | Flow::Browser { .. }) {
-            let _ = (self.ask)(SignInStep::Cancel, cx);
+            let _ = (self.ask)(Step::Cancel, cx);
         }
     }
 
@@ -259,6 +316,22 @@ impl SignInView {
         let mut right = div().flex().items_center().gap(px(S4));
         let body = div().flex().flex_col().gap(px(S5));
         let body = match &self.flow {
+            Flow::Naming => {
+                let name = self.name.clone().expect("a sheet that names has a name field");
+                let focused = name.read(cx).focus_handle(cx).is_focused(window);
+                let empty = self.named(cx).is_none();
+                right = right.child(self.closer("sign-in-cancel", "Cancel", cx)).child(
+                    ferrite_ui::form::primary_button("sign-in-continue", "Continue", empty, cx)
+                        .debug_selector(|| "sign-in-continue".into())
+                        .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            view.submit(cx);
+                        })),
+                );
+                body.debug_selector(|| "sign-in-naming".into())
+                    .child(note("What should this account be called? Such as Work Max."))
+                    .child(ferrite_ui::field::text_field("Name".into(), name, focused, "sign-in-name-focused"))
+            }
             Flow::Starting(_) => {
                 right = right.child(self.closer("sign-in-cancel", "Cancel", cx));
                 body.debug_selector(|| "sign-in-starting".into()).child(note(format!(
@@ -393,9 +466,17 @@ impl SignInView {
     }
 }
 
-/// Ask the Machine `place` names to start the sign-in.
-fn started(ask: &Ask, place: &str, cx: &mut App) -> Flow {
-    match ask(SignInStep::Start, cx) {
+/// A line the sheet takes a name or a code on: ↵ goes on.
+fn field(cx: &mut App) -> Entity<Composer> {
+    let field = cx.new(Composer::new);
+    field.update(cx, |field, cx| field.set_role(Role::Field(Some(KEY_CONTEXT)), cx));
+    field
+}
+
+/// Ask the Machine `place` names to start the sign-in, of an account
+/// called `name` when it adds one.
+fn started(ask: &Ask, place: &str, name: Option<String>, cx: &mut App) -> Flow {
+    match ask(Step::Start { name }, cx) {
         Ok(answer) => Flow::Starting(answer),
         Err(error) => Flow::Failed(said(place, &error)),
     }
@@ -431,7 +512,7 @@ mod tests {
     /// answers not given yet, oldest first. A refusing one answers no ask.
     #[derive(Default)]
     struct Machine {
-        asked: Vec<SignInStep>,
+        asked: Vec<Step>,
         waiting: Vec<Sender<io::Result<Done>>>,
         refuses: Option<io::ErrorKind>,
     }
@@ -461,6 +542,25 @@ mod tests {
         machine: Machine,
         cx: &mut TestAppContext,
     ) -> (Entity<SignInView>, Rc<RefCell<Machine>>, Heard<SignInEvent>, &mut VisualTestContext) {
+        open_with(machine, cx, move |ask, cx| SignInView::new(provider, "box".into(), ask, cx))
+    }
+
+    /// The sheet that adds a Claude account, or renews `renewing`.
+    fn open_account<'a>(
+        renewing: Option<&'static str>,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<SignInView>, Rc<RefCell<Machine>>, Heard<SignInEvent>, &'a mut VisualTestContext) {
+        let renewing = renewing.map(SharedString::from);
+        open_with(Machine::default(), cx, move |ask, cx| {
+            SignInView::account(Provider::Claude, renewing, ask, cx)
+        })
+    }
+
+    fn open_with(
+        machine: Machine,
+        cx: &mut TestAppContext,
+        make: impl FnOnce(Ask, &mut Context<SignInView>) -> SignInView + 'static,
+    ) -> (Entity<SignInView>, Rc<RefCell<Machine>>, Heard<SignInEvent>, &mut VisualTestContext) {
         cx.update(|cx| cx.bind_keys([KeyBinding::new("enter", Submit, Some(KEY_CONTEXT))]));
         let machine = Rc::new(RefCell::new(machine));
         let kept = machine.clone();
@@ -475,7 +575,7 @@ mod tests {
             Ok(answered)
         });
         let (owner, cx) = mount(cx, move |_, cx| Owner {
-            view: cx.new(|cx| SignInView::new(provider, "box".into(), ask, cx)),
+            view: cx.new(|cx| make(ask, cx)),
         });
         let view = owner.read_with(cx, |owner, _| owner.view.clone());
         let heard = record(cx, &view, |event: &SignInEvent| *event);
@@ -506,7 +606,7 @@ mod tests {
     #[gpui::test]
     fn claudes_sign_in_opens_its_page_and_takes_the_code_it_gave(cx: &mut TestAppContext) {
         let (view, machine, heard, cx) = open(Provider::Claude, Machine::default(), cx);
-        assert_eq!(machine.borrow().asked, [SignInStep::Start]);
+        assert_eq!(machine.borrow().asked, [Step::Start { name: None }]);
         assert!(shows(cx, "sign-in-starting"));
         assert!(says(cx).contains("Starting Claude Code's sign-in on box"), "{}", says(cx));
 
@@ -520,7 +620,7 @@ mod tests {
         cx.simulate_keystrokes("enter");
         assert_eq!(
             machine.borrow().asked[1..],
-            [SignInStep::Finish {
+            [Step::Finish {
                 code: Some(Withheld::new("pasted-code#state")),
             }]
         );
@@ -559,10 +659,10 @@ mod tests {
         assert_eq!(
             machine.borrow().asked[1..],
             [
-                SignInStep::Finish {
+                Step::Finish {
                     code: Some(Withheld::new("cut-short")),
                 },
-                SignInStep::Finish {
+                Step::Finish {
                     code: Some(Withheld::new("whole-code#state")),
                 },
             ],
@@ -585,7 +685,7 @@ mod tests {
         assert!(says(cx).contains("WXYZ-12345"), "{}", says(cx));
         assert_eq!(
             machine.borrow().asked,
-            [SignInStep::Start, SignInStep::Finish { code: None }],
+            [Step::Start { name: None }, Step::Finish { code: None }],
             "its CLI waits on the page's approval at once"
         );
     }
@@ -602,7 +702,7 @@ mod tests {
         assert!(shows(cx, "sign-in-failed"));
         assert!(says(cx).contains("Claude Code did not say where to sign in"), "{}", says(cx));
         click(cx, "sign-in-try-again");
-        assert_eq!(machine.borrow().asked, [SignInStep::Start, SignInStep::Start]);
+        assert_eq!(machine.borrow().asked, [Step::Start { name: None }, Step::Start { name: None }]);
         assert!(shows(cx, "sign-in-starting"));
         assert_eq!(code.read_with(cx, |code, _| code.text().to_string()), "", "no code from the last page");
     }
@@ -615,7 +715,7 @@ mod tests {
         click(cx, "sign-in-cancel");
         assert_eq!(heard.take(), [SignInEvent::Close]);
         view.update(cx, |view, cx| view.gone(cx));
-        assert_eq!(machine.borrow().asked, [SignInStep::Start, SignInStep::Cancel]);
+        assert_eq!(machine.borrow().asked, [Step::Start { name: None }, Step::Cancel]);
     }
 
     #[gpui::test]
@@ -627,5 +727,59 @@ mod tests {
         let (_, _, _, cx) = open(Provider::Codex, machine, cx);
         assert!(shows(cx, "sign-in-failed"));
         assert!(says(cx).contains("Update Ferrite on box to sign in from here"), "{}", says(cx));
+    }
+
+    /// Adding an account asks its name first: nothing starts until one is
+    /// typed, and the start carries it.
+    #[gpui::test]
+    fn a_new_account_is_named_before_its_sign_in_starts(cx: &mut TestAppContext) {
+        let (view, machine, _, cx) = open_account(None, cx);
+        assert!(shows(cx, "sign-in-naming"));
+        assert!(says(cx).contains("Add a Claude account"), "{}", says(cx));
+        assert!(machine.borrow().asked.is_empty(), "no sign-in before a name");
+
+        let name = view.read_with(cx, |view, _| view.name.clone().unwrap());
+        name.update(cx, |name, cx| name.set("   ".into(), cx));
+        cx.update(|window, cx| window.focus(&name.read(cx).focus_handle(cx), cx));
+        cx.simulate_keystrokes("enter");
+        assert!(machine.borrow().asked.is_empty(), "an empty name is not taken");
+        assert!(shows(cx, "sign-in-naming"));
+
+        name.update(cx, |name, cx| name.set(" Work Max ".into(), cx));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(
+            machine.borrow().asked,
+            [Step::Start {
+                name: Some("Work Max".into()),
+            }]
+        );
+        assert!(shows(cx, "sign-in-starting"));
+        machine.borrow_mut().answer(Ok(claude_page()));
+        pump(&view, cx);
+        assert!(shows(cx, "sign-in-paste-code"), "the code step as before");
+    }
+
+    /// Continue goes on as Enter does.
+    #[gpui::test]
+    fn continue_starts_a_named_account(cx: &mut TestAppContext) {
+        let (view, machine, _, cx) = open_account(None, cx);
+        let name = view.read_with(cx, |view, _| view.name.clone().unwrap());
+        name.update(cx, |name, cx| name.set("Home Pro".into(), cx));
+        cx.run_until_parked();
+        click(cx, "sign-in-continue");
+        assert_eq!(
+            machine.borrow().asked,
+            [Step::Start {
+                name: Some("Home Pro".into()),
+            }]
+        );
+    }
+
+    /// A renewal keeps its account's name, and asks none.
+    #[gpui::test]
+    fn a_renewal_asks_no_name(cx: &mut TestAppContext) {
+        let (_, machine, _, cx) = open_account(Some("Work Max"), cx);
+        assert_eq!(machine.borrow().asked, [Step::Start { name: None }]);
+        assert!(says(cx).contains("Renew Work Max"), "{}", says(cx));
     }
 }

@@ -23,11 +23,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ferrite_core::account::AccountLabel;
 use ferrite_core::protocol::Withheld;
 use ferrite_core::provider::Provider;
 
-use crate::providers::claude;
 use crate::providers::clis::Clis;
 use crate::providers::process::{within, Process, Terminal, DRAIN};
 
@@ -131,36 +129,6 @@ pub fn status(provider: Provider, program: &Path) -> Option<bool> {
                 None
             }
         }
-    }
-}
-
-/// Who the Claude account of `token` is, as `claude auth status` at
-/// `program` says with that token its only credential: no one when it does
-/// not answer in its time or names no one.
-pub fn token_label(program: &Path, token: &Withheld) -> AccountLabel {
-    let mut command = cli(program, status_args(Provider::Claude));
-    claude::run_on(&mut command, token);
-    within(command, STATUS)
-        .map(|output| token_status(&output.stdout))
-        .unwrap_or_default()
-}
-
-/// The account `auth status --json` names, when it ran on the token: a
-/// status on the CLI's stored sign-in (`claude.ai`) is another account's.
-fn token_status(stdout: &[u8]) -> AccountLabel {
-    let Ok(status) = serde_json::from_slice::<serde_json::Value>(stdout) else {
-        return AccountLabel::default();
-    };
-    let name = status["email"].as_str().map(str::trim).filter(|email| !email.is_empty());
-    match (status["authMethod"].as_str(), name) {
-        (Some("oauth_token"), Some(name)) => AccountLabel {
-            name: Some(name.to_owned()),
-            plan: status["planTier"]
-                .as_str()
-                .or(status["subscriptionType"].as_str())
-                .and_then(claude::plan),
-        },
-        _ => AccountLabel::default(),
     }
 }
 
@@ -763,32 +731,6 @@ mod tests {
         assert_eq!(token(&MADE.as_bytes()[..cut]), None, "a token cut short");
         assert_eq!(token(b"export CLAUDE_CODE_OAUTH_TOKEN=<token>\n"), None);
         assert_eq!(login_args(Provider::Claude, Makes::Token), ["setup-token"]);
-    }
-
-    /// `auth status --json` on 2.1.341 names a stored sign-in so; whether
-    /// it names a setup token's account is not seen (ADR 0055).
-    #[test]
-    fn a_tokens_status_names_its_account_and_plan() {
-        let named = |json: &str| token_status(json.as_bytes());
-        assert_eq!(
-            named(r#"{"loggedIn":true,"authMethod":"oauth_token","email":"alex@work.example","subscriptionType":"max","planTier":"max_20x"}"#),
-            AccountLabel {
-                name: Some("alex@work.example".into()),
-                plan: Some("Max 20x".into()),
-            }
-        );
-        assert_eq!(
-            named(r#"{"authMethod":"oauth_token","email":"alex@work.example","subscriptionType":"pro"}"#).plan.as_deref(),
-            Some("Pro")
-        );
-        assert_eq!(named(r#"{"loggedIn":true,"authMethod":"oauth_token"}"#), AccountLabel::default(), "no email");
-        assert_eq!(
-            named(r#"{"authMethod":"claude.ai","email":"sam@home.example","planTier":"max_5x"}"#),
-            AccountLabel::default(),
-            "the stored sign-in, not the token"
-        );
-        assert_eq!(named("not json"), AccountLabel::default());
-        assert_eq!(claude::plan("Claude Max").as_deref(), Some("Max"), "a Session's word");
     }
 
     #[test]
