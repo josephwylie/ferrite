@@ -76,6 +76,8 @@ pub(super) struct Told {
     /// The account each Session was started on.
     pub(super) accounts: Vec<ferrite_core::account::Account>,
     pub(super) prompts: Vec<String>,
+    /// How many times a Session was asked to read its account's usage.
+    pub(super) usage_reads: usize,
     /// What reached the providers, in the order it did: each prompt sent
     /// or queued, by its text, and each Decision answer, by its id.
     pub(super) heard: Vec<String>,
@@ -136,6 +138,12 @@ impl Session for Scripted {
         Ok(())
     }
     fn interrupt(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+    /// Answered by the test, as a `RateLimits` sent on its provider.
+    fn read_limits(&mut self) -> io::Result<()> {
+        self.live()?;
+        self.told.lock().unwrap().usage_reads += 1;
         Ok(())
     }
     fn respond_to_decision(&mut self, id: &str, answer: DecisionAnswer) -> io::Result<()> {

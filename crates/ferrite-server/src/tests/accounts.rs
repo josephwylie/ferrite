@@ -94,7 +94,13 @@ impl Clis for Machine {
 /// A Server on a machine with the script, and the folder its settings,
 /// so its held accounts, are kept in.
 fn accounts_world(name: &str) -> (Harness, PathBuf) {
+    accounts_world_after(name, |_| {})
+}
+
+/// `accounts_world`, its folder first given what `before` leaves there.
+fn accounts_world_after(name: &str, before: impl FnOnce(&Path)) -> (Harness, PathBuf) {
     let dir = scratch(name);
+    before(&dir);
     let cli = fake_cli(&dir.join("machine"));
     let harness = serve_configured(
         dir.clone(),
@@ -560,4 +566,134 @@ fn a_machine_refuses_an_account_it_lacks_and_forgets_one_it_removes() {
     pump_until(&mut window, |window| {
         window.active_account(this, Provider::Claude) == ferrite_core::account::Account::Cli
     });
+}
+
+/// Add an account called `name` through the script.
+fn add(window: &mut ferrite_client::cockpit::Cockpit, name: &str) -> ferrite_core::protocol::WireHeldAccount {
+    step(window, AccountsStep::Start { name: Some(name.into()) }).unwrap();
+    match step(
+        window,
+        AccountsStep::Finish {
+            code: Withheld::new("right-code#state"),
+        },
+    )
+    .unwrap()
+    {
+        Done::AccountAdded { account } => account,
+        other => panic!("a finish answers with the account: {other:?}"),
+    }
+}
+
+/// What the window shows of `account` on the Server's machine: its weekly
+/// use, and whether it is being read. `None`: nothing at all.
+fn shown(
+    window: &ferrite_client::cockpit::Cockpit,
+    provider: Provider,
+    account: &ferrite_core::account::Account,
+) -> Option<(Option<f32>, bool)> {
+    let account = ferrite_core::protocol::WireAccount::from(account);
+    window
+        .accounts(window.first_machine())
+        .find(|(each, state)| *each == provider && state.account == account)
+        .map(|(_, state)| (state.limits.weekly.map(|weekly| weekly.used_fraction), state.reading))
+}
+
+fn usage(weekly: Option<f32>) -> SessionEvent {
+    SessionEvent::RateLimits {
+        five_hour: None,
+        weekly: weekly.map(|used_fraction| ferrite_core::RateLimitWindow {
+            used_fraction,
+            resets_at: None,
+        }),
+    }
+}
+
+/// An account just added has its usage read where it was added, with no
+/// Thread: a Session on it alone is asked for its usage, which is the
+/// account's reading, and no turn runs.
+#[test]
+fn an_added_account_has_its_usage_read_with_no_thread() {
+    let (harness, _) = accounts_world("accounts-read-added");
+    let mut window = cockpit(&harness);
+    let account = add(&mut window, "Work Max");
+    let held = ferrite_core::account::Account::Held(account.id.clone());
+    let reader = harness.sessions.recv_timeout(PATIENCE).expect("a Session reads it");
+    assert_eq!(harness.told.lock().unwrap().accounts, [held.clone()]);
+    pump_until(&mut window, |w| shown(w, Provider::Claude, &held) == Some((None, true)));
+    pump_until(&mut window, |_| harness.told.lock().unwrap().usage_reads == 1);
+
+    reader.send(usage(Some(0.4))).unwrap();
+    pump_until(&mut window, |w| shown(w, Provider::Claude, &held) == Some((Some(0.4), false)));
+    assert!(window.threads().is_empty(), "no Thread was made");
+    assert!(harness.told.lock().unwrap().prompts.is_empty(), "a read is no turn");
+}
+
+/// A read that finds nothing tries one turn; a turn that reports nothing
+/// leaves the account added and unreported, and opening Settings ›
+/// Accounts does not read it again.
+#[test]
+fn a_read_that_finds_nothing_leaves_the_account_unreported() {
+    let (harness, _) = accounts_world("accounts-read-nothing");
+    let mut window = cockpit(&harness);
+    let account = add(&mut window, "Work Max");
+    let held = ferrite_core::account::Account::Held(account.id.clone());
+    let reader = harness.sessions.recv_timeout(PATIENCE).expect("a Session reads it");
+    pump_until(&mut window, |_| harness.told.lock().unwrap().usage_reads == 1);
+
+    reader.send(usage(None)).unwrap();
+    pump_until(&mut window, |_| harness.told.lock().unwrap().prompts == ["Hi"]);
+    reader
+        .send(SessionEvent::TurnEnded {
+            outcome: ferrite_core::TurnOutcome::Error("no usage".into()),
+            cost_usd: None,
+        })
+        .unwrap();
+    pump_until(&mut window, |w| shown(w, Provider::Claude, &held).is_none());
+    assert_eq!(listed(&mut window), vec![account.id.clone()], "the account stays added");
+
+    step(&mut window, AccountsStep::ReadUsage).unwrap();
+    let told = harness.told.lock().unwrap();
+    assert_eq!(told.accounts.iter().filter(|each| **each == held).count(), 1, "read once");
+}
+
+/// Opening Settings › Accounts reads each account that can run there and
+/// has no reading: not one with a reading, not Grok's, whose CLI reads
+/// none, and none twice.
+#[test]
+fn the_page_reads_each_account_with_no_reading_once() {
+    let (harness, _) = accounts_world_after("accounts-read-page", |dir| {
+        let saved_at = ferrite_core::clock::now().timestamp();
+        let cache = serde_json::json!({
+            "schema": 3,
+            "accounts": [{
+                "account": ferrite_core::account::Account::Cli,
+                "five_hour": null,
+                "weekly": {"used_fraction": 0.2, "resets_at": null, "saved_at": saved_at},
+            }],
+        });
+        let path = dir.join("threads").join("rate-limits").join("claude.json");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, cache.to_string()).unwrap();
+    });
+    let mut window = cockpit(&harness);
+    step(&mut window, put_work("not-a-real-token")).unwrap();
+    assert!(harness.launches.lock().unwrap().is_empty(), "a put is not read");
+
+    assert_eq!(step(&mut window, AccountsStep::ReadUsage).unwrap(), Done::Changed { changed: true });
+    let read = || {
+        let told = harness.told.lock().unwrap();
+        let launches = harness.launches.lock().unwrap();
+        launches.iter().map(|(provider, ..)| *provider).zip(told.accounts.iter().cloned()).collect::<Vec<_>>()
+    };
+    use ferrite_core::account::Account;
+    assert_eq!(
+        read(),
+        [
+            (Provider::Claude, work()),
+            (Provider::Codex, Account::Cli),
+            (Provider::Gemini, Account::Cli),
+        ]
+    );
+    assert_eq!(step(&mut window, AccountsStep::ReadUsage).unwrap(), Done::Changed { changed: false });
+    assert_eq!(read().len(), 3, "none twice");
 }

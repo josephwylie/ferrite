@@ -587,6 +587,18 @@ impl AcpSession {
             && self.fixed_mode.is_none()
     }
 
+    /// The CLI's usage read (`Dialect::fetch_limits`), answered whatever
+    /// it reads. A provider with none cannot read its usage.
+    pub fn read_limits(&mut self) -> io::Result<()> {
+        let Some(limits) = &self.limits else {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!("{} has no usage read", self.provider.cli_name()),
+            ));
+        };
+        limits.read(self.sender()?.clone())
+    }
+
     pub fn control(&mut self, action: SessionControl) -> io::Result<()> {
         match action {
             SessionControl::SetPermissionMode { mode } if self.dialect.set_mode => {
@@ -954,6 +966,18 @@ impl LimitsPoll {
 
     fn running(&self) -> bool {
         self.in_flight.load(Ordering::Acquire)
+    }
+
+    /// Read once, off this thread, and answer even when nothing was read.
+    fn read(&self, events: doorbell::SyncSender<SessionEvent>) -> io::Result<()> {
+        let (program, fetch) = (self.program.clone(), self.fetch);
+        thread::Builder::new()
+            .name("ferrite-acp-usage".into())
+            .spawn(move || {
+                let (five_hour, weekly) = fetch(&program).unwrap_or_default();
+                let _ = events.send(SessionEvent::RateLimits { five_hour, weekly });
+            })
+            .map(drop)
     }
 }
 

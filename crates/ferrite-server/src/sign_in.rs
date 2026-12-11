@@ -101,14 +101,17 @@ impl Server {
 
     /// A reply made off the pump. A sign-in that ended signed in first has
     /// its Provider's Sessions restart as they settle and its models asked
-    /// for again, as `cli_replaced` has them.
+    /// for again, as `cli_replaced` has them. An account added, or renewed,
+    /// has its usage read, with no Thread.
     pub(super) fn answered(&mut self, client: ClientId, request: u64, answer: Result<Option<Done>, WireError>) {
         if let Ok(Some(Done::SignedIn { provider })) = &answer {
             self.engine.end_stale_sessions(*provider);
             self.engine.rediscover_models();
         }
-        if let Ok(Some(Done::AccountAdded { .. })) = &answer {
+        if let Ok(Some(Done::AccountAdded { account })) = &answer {
             self.tell_held_accounts();
+            let held = ferrite_core::account::Account::Held(account.id.clone());
+            self.engine.read_usage(account.provider, held);
         }
         if matches!(&answer, Ok(Some(Done::Tree { .. })))
             && self.trees.get(&client).is_some_and(super::tree::Lane::take_settings_changed)

@@ -27,6 +27,9 @@ enum Purpose {
     Terminate {
         process: String,
     },
+    /// `account/rateLimits/read`: the account's windows, read with no
+    /// model call. Answered as one `RateLimits`, empty when it failed.
+    Limits,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -129,6 +132,12 @@ impl Controls {
             request["params"] = params;
         }
         Ok(Some(request))
+    }
+
+    /// The request that reads the account's windows (`Purpose::Limits`).
+    pub fn read_limits(&mut self, id: Value) -> io::Result<Value> {
+        self.register(&id, Purpose::Limits)?;
+        Ok(json!({"jsonrpc":"2.0","id":id,"method":"account/rateLimits/read"}))
     }
 
     fn next_id(&mut self) -> io::Result<Value> {
@@ -279,6 +288,16 @@ impl Controls {
                     )));
                 }
             }
+            Purpose::Limits => update.events.push(
+                error
+                    .is_none()
+                    .then(|| super::wire::parse_rate_limits(&frame["result"]))
+                    .flatten()
+                    .unwrap_or(SessionEvent::RateLimits {
+                        five_hour: None,
+                        weekly: None,
+                    }),
+            ),
             Purpose::Reload | Purpose::Permission => {
                 if let Some(error) = error {
                     update.events.push(notice(error));
@@ -364,5 +383,50 @@ fn runtime_status(row: &Value) -> McpStatus {
         Some("disabled") => McpStatus::Disabled,
         _ if row["authStatus"] == "notLoggedIn" => McpStatus::NeedsAuth,
         _ => McpStatus::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferrite_core::RateLimitWindow;
+
+    /// `account/rateLimits/read` answers as `account/rateLimits/updated`
+    /// tells; a refusal (0.171.0 with a revoked sign-in) is no reading.
+    #[test]
+    fn a_usage_read_answers_with_its_windows_or_none() {
+        let mut controls = Controls::default();
+        let request = controls.read_limits(json!("r1")).unwrap();
+        assert_eq!(request["method"], "account/rateLimits/read");
+        let read = controls
+            .observe(
+                &json!({"id":"r1","result":{"rateLimits":{"primary":{"usedPercent":14,"windowDurationMins":300,"resetsAt":11}}}}),
+                "thread",
+            )
+            .unwrap();
+        assert_eq!(
+            read.events,
+            [SessionEvent::RateLimits {
+                five_hour: Some(RateLimitWindow {
+                    used_fraction: 0.14,
+                    resets_at: Some(11),
+                }),
+                weekly: None,
+            }]
+        );
+        controls.read_limits(json!("r2")).unwrap();
+        let refused = controls
+            .observe(
+                &json!({"id":"r2","error":{"code":-32603,"message":"failed to fetch codex rate limits"}}),
+                "thread",
+            )
+            .unwrap();
+        assert_eq!(
+            refused.events,
+            [SessionEvent::RateLimits {
+                five_hour: None,
+                weekly: None,
+            }]
+        );
     }
 }

@@ -1887,6 +1887,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 },
             ),
         ),
+        ("command_accounts_read_usage", command(264, Op::Accounts { step: AccountsStep::ReadUsage })),
         (
             "command_pin_account",
             command(
@@ -3033,6 +3034,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                                 }),
                                 weekly: None,
                             },
+                            reading: false,
                         },
                         WireAccountState {
                             account: held_account(),
@@ -3048,8 +3050,33 @@ fn samples() -> Vec<(&'static str, Sample)> {
                                     saved_at: Some(1_760_000_100),
                                 }),
                             },
+                            reading: false,
                         },
                     ],
+                }],
+            }),
+        ),
+        (
+            "providers_account_reading",
+            Sample::Server(ServerMessage::Providers {
+                revision: 20,
+                providers: vec![ProviderState {
+                    provider: Provider::Codex,
+                    live_sessions: 0,
+                    models: vec![],
+                    limits: Some(WireRateLimits {
+                        five_hour: None,
+                        weekly: None,
+                    }),
+                    accounts: vec![WireAccountState {
+                        account: WireAccount::Cli,
+                        label: crate::account::AccountLabel::default(),
+                        limits: WireRateLimits {
+                            five_hour: None,
+                            weekly: None,
+                        },
+                        reading: true,
+                    }],
                 }],
             }),
         ),

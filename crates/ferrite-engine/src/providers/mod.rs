@@ -78,6 +78,16 @@ pub trait Session {
             "this Session does not support that control",
         ))
     }
+    /// Ask the provider for its account's usage windows, with no model
+    /// call. The answer is one `SessionEvent::RateLimits`, with neither
+    /// window when the provider read none; `Unsupported` where the CLI has
+    /// no such read.
+    fn read_limits(&mut self) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this Session cannot read its account's usage",
+        ))
+    }
     /// The bounded event stream. The pump drains this per frame.
     fn events(&self) -> &Receiver<SessionEvent>;
     fn send(&mut self, text: &str) -> io::Result<()>;
@@ -306,6 +316,9 @@ impl Session for ClaudeSession {
     fn control(&mut self, action: SessionControl) -> io::Result<()> {
         ClaudeSession::control(self, action)
     }
+    fn read_limits(&mut self) -> io::Result<()> {
+        ClaudeSession::read_limits(self)
+    }
     fn enqueue(&mut self, client_id: &str, text: &str) -> io::Result<()> {
         ClaudeSession::enqueue(self, client_id, text)
     }
@@ -402,6 +415,9 @@ impl Session for CodexSession {
     fn control(&mut self, action: SessionControl) -> io::Result<()> {
         CodexSession::control(self, action)
     }
+    fn read_limits(&mut self) -> io::Result<()> {
+        CodexSession::read_limits(self)
+    }
     fn enqueue(&mut self, client_id: &str, text: &str) -> io::Result<()> {
         CodexSession::enqueue(self, client_id, text)
     }
@@ -471,6 +487,9 @@ impl Session for AcpSession {
     fn control(&mut self, action: SessionControl) -> io::Result<()> {
         AcpSession::control(self, action)
     }
+    fn read_limits(&mut self) -> io::Result<()> {
+        AcpSession::read_limits(self)
+    }
     fn set_effort(&mut self, effort: Option<&str>) -> io::Result<SettingAck> {
         AcpSession::set_effort(self, effort)
     }
@@ -513,6 +532,38 @@ impl Session for AcpSession {
         AcpSession::freezable(self)
     }
 }
+
+/// How a provider's account usage is read with no Thread (ADR 0055).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UsageRead {
+    /// What a Session starts on, so that the turn below, if it runs, is
+    /// the cheapest one: a model, its effort, and the CLI's arguments.
+    pub model: Option<&'static str>,
+    pub effort: Option<&'static str>,
+    pub args: &'static [&'static str],
+    /// The prompt of one turn run when `Session::read_limits` reads
+    /// nothing, for a provider whose turns report usage the read does not.
+    pub turn: Option<&'static str>,
+}
+
+/// How `provider`'s usage is read, or `None` if it cannot be: Grok's CLI
+/// has no read and its turns report none.
+pub fn usage_read(provider: ferrite_core::provider::Provider) -> Option<UsageRead> {
+    use ferrite_core::provider::Provider;
+    let read = UsageRead {
+        model: None,
+        effort: None,
+        args: &[],
+        turn: None,
+    };
+    match provider {
+        Provider::Claude => Some(claude::USAGE_READ),
+        Provider::Codex => Some(read),
+        Provider::Grok => grok::DIALECT.fetch_limits.map(|_| read),
+        Provider::Gemini => antigravity::DIALECT.fetch_limits.map(|_| read),
+    }
+}
+
 pub use claude::discovery::list as claude_sessions;
 /// What installs the plugins a setup sync turns on (ADR 0050).
 pub use plugins::installs as plugin_installs;

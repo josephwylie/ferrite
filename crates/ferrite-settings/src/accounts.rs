@@ -44,6 +44,8 @@ pub struct MachineFacts {
     pub held: Vec<WireHeldAccount>,
     /// Each account its Server heard from, with its label and readings.
     pub accounts: Vec<(Provider, Account, AccountLabel, WireRateLimits)>,
+    /// Each account whose usage its Server is reading now.
+    pub reading: Vec<(Provider, Account)>,
     /// Whether each provider's CLI is signed in there, once asked.
     pub sign_ins: Vec<(Provider, SignIn)>,
     /// Why it could not be given what its copy lacks.
@@ -75,6 +77,9 @@ pub enum AccountsEvent {
     Remove(AccountId),
     /// Sign the provider's CLI in on the Machine (ADR 0051).
     SignIn(MachineId, Provider),
+    /// The page was opened: each Machine reads the usage of every account
+    /// it can run that has none.
+    Shown,
 }
 
 /// Which row is which, from one frame to the next.
@@ -94,6 +99,8 @@ struct Listed {
     active: bool,
     five_hour: Option<WireRateWindow>,
     weekly: Option<WireRateWindow>,
+    /// A Machine it counts is reading its usage now.
+    reading: bool,
     machines: Vec<Standing>,
 }
 
@@ -109,6 +116,8 @@ struct Standing {
 const CLI_SIGN_IN: &str = "CLI sign-in";
 /// The usage line with no reading.
 const NOT_REPORTED: &str = "Not reported";
+/// The usage line with no reading, while one is being read.
+const READING: &str = "Reading\u{2026}";
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 pub struct AccountsView {
@@ -213,6 +222,7 @@ impl AccountsView {
             active,
             five_hour,
             weekly,
+            reading,
             machines,
         } = row;
         let account = match &key {
@@ -288,6 +298,7 @@ impl AccountsView {
             .collect();
         let read = match read {
             Some(read) => read,
+            None if windows.is_empty() && reading => READING.into(),
             None if windows.is_empty() => NOT_REPORTED.into(),
             None => SharedString::default(),
         };
@@ -356,6 +367,7 @@ fn listed(inputs: &AccountsInputs, now: SystemTime) -> Vec<Listed> {
                 plan: reported.plan.or_else(|| record.label.plan.clone()),
             };
             let (five_hour, weekly) = readings(inputs, provider, &account, |_| true);
+            let reading = being_read(inputs, provider, &account, |_| true);
             rows.push(Listed {
                 key: Key::Held(id.clone()),
                 provider,
@@ -368,6 +380,7 @@ fn listed(inputs: &AccountsInputs, now: SystemTime) -> Vec<Listed> {
                 active: active == account,
                 five_hour,
                 weekly,
+                reading,
                 machines: inputs
                     .machines
                     .iter()
@@ -396,6 +409,7 @@ fn listed(inputs: &AccountsInputs, now: SystemTime) -> Vec<Listed> {
                 name.is_none() || cli_label(machine, provider).and_then(|label| label.name) == name
             };
             let (five_hour, weekly) = readings(inputs, provider, &Account::Cli, signed_in_as);
+            let reading = being_read(inputs, provider, &Account::Cli, signed_in_as);
             let plan = inputs
                 .machines
                 .iter()
@@ -409,6 +423,7 @@ fn listed(inputs: &AccountsInputs, now: SystemTime) -> Vec<Listed> {
                 active: active == Account::Cli,
                 five_hour,
                 weekly,
+                reading,
                 machines: inputs
                     .machines
                     .iter()
@@ -511,6 +526,15 @@ fn readings(
         .fold((None, None), |(five_hour, weekly), (.., limits)| {
             (newer(five_hour, limits.five_hour), newer(weekly, limits.weekly))
         })
+}
+
+/// Whether a Machine `counts` keeps is reading `account`'s usage.
+fn being_read(inputs: &AccountsInputs, provider: Provider, account: &Account, counts: impl Fn(&MachineFacts) -> bool) -> bool {
+    inputs
+        .machines
+        .iter()
+        .filter(|machine| counts(machine))
+        .any(|machine| machine.reading.iter().any(|(each, kind)| *each == provider && kind == account))
 }
 
 /// Where a held account stands on `machine`.
@@ -672,6 +696,7 @@ mod tests {
             reachable: true,
             held: vec![holding("work", WireHeldStatus::Active), holding("spare", WireHeldStatus::Active)],
             accounts: Vec::new(),
+            reading: Vec::new(),
             sign_ins: Provider::ALL.map(|provider| (provider, SignIn::SignedIn)).to_vec(),
             failure: None,
         }
@@ -835,6 +860,19 @@ mod tests {
         click(cx, "account-row-claude-1");
         assert_eq!(text(cx, "account-usage-read"), "Not reported");
         assert!(!shows(cx, "account-usage-weekly"));
+    }
+
+    /// An account with no reading whose usage a Machine is reading says so
+    /// until the reading comes, or the read ends with none.
+    #[gpui::test]
+    fn usage_says_reading_while_a_machine_reads_it(cx: &mut TestAppContext) {
+        let (_host, kept, cx) = open(two(), cx);
+        click(cx, "account-row-claude-1");
+        let spare = (Provider::Claude, Account::Held(AccountId::new("spare")));
+        keep(&kept, cx, |inputs| inputs.machines[1].reading.push(spare.clone()));
+        assert_eq!(text(cx, "account-usage-read"), "Reading\u{2026}");
+        keep(&kept, cx, |inputs| inputs.machines[1].reading.clear());
+        assert_eq!(text(cx, "account-usage-read"), "Not reported");
     }
 
     /// Each Machine says where the account stands there; a computer whose

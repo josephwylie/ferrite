@@ -22,7 +22,7 @@ use gpui::{
     Window,
 };
 
-use crate::accounts::{AccountsInputs, AccountsView};
+use crate::accounts::{AccountsEvent, AccountsInputs, AccountsView};
 use crate::connections::{ConnectionsInputs, ConnectionsView, PageEvent};
 use crate::projects::{ListedProject, ProjectsView};
 
@@ -286,6 +286,9 @@ impl SettingsView {
     }
 
     fn show_page(&mut self, page: PageKey, cx: &mut Context<Self>) {
+        if page == PageKey::Accounts && self.page != page {
+            self.accounts.update(cx, |_, cx| cx.emit(AccountsEvent::Shown));
+        }
         self.page = page;
         if page != PageKey::Connections {
             self.connections

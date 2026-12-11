@@ -67,6 +67,7 @@ mod stop;
 mod subagents;
 mod threads;
 mod titles;
+mod usage;
 mod windows;
 
 use threads::Threads;
@@ -1356,6 +1357,8 @@ pub struct Engine {
     /// Server keeps it: what a Thread that pins none runs on.
     active_accounts: ActiveAccounts,
     allowance_warnings: Vec<ferrite_core::allowance::AllowanceWarning>,
+    /// The accounts' usage read with no Thread.
+    usage_reads: usage::UsageReads,
     models_changed: bool,
     bootstraps: HashMap<ThreadId, PendingBootstrap>,
     bootstrap_results: Vec<BootstrapResult>,
@@ -1446,6 +1449,7 @@ impl Engine {
             allowance_thresholds: Vec::new(),
             active_accounts: ActiveAccounts::default(),
             allowance_warnings: Vec::new(),
+            usage_reads: usage::UsageReads::default(),
             models_changed: false,
             bootstraps: HashMap::new(),
             bootstrap_results: Vec::new(),
@@ -3699,6 +3703,7 @@ impl Engine {
         let landed = self.poll_suggestions();
         let mut frame = self.advance_startups();
         self.pump_managed_subagents(&mut frame);
+        self.pump_usage_reads();
         // Threads whose Main turn ended this frame, and which therefore owe
         // themselves a fresh prediction. Gathered here and asked after the
         // walk: the walk holds `threads` mutably.
@@ -4950,7 +4955,7 @@ impl Engine {
                 live_sessions: self.live_sessions(provider),
                 models: self.announced_models(provider),
                 limits: Some(self.account_limits(provider, &Account::Cli).into()),
-                accounts: self.limit_cache.wire(provider),
+                accounts: self.account_states(provider),
             })
             .collect()
     }

@@ -838,6 +838,34 @@ pub(super) fn parse_rate_limits(line: &str) -> Option<SessionEvent> {
     }
 }
 
+/// The answer to `get_usage` (`response`, the control response's): the
+/// windows `rate_limits` names, in percent (`utilization`) with an RFC 3339
+/// `resets_at`, as 2.1.341 sends them. A refusal, `rate_limits_available`
+/// false, or a window with no use yet (`null`) reads as no window.
+pub(super) fn parse_account_usage(response: &Value) -> SessionEvent {
+    let limits = &response["response"]["rate_limits"];
+    let available = response["subtype"] == "success"
+        && response["response"]["rate_limits_available"] != false;
+    let window = |key: &str| {
+        let window = limits.get(key).filter(|_| available)?;
+        let percent = window
+            .get("utilization_precise")
+            .or_else(|| window.get("utilization"))?
+            .as_f64()?;
+        Some(RateLimitWindow {
+            used_fraction: (percent / 100.0) as f32,
+            resets_at: window["resets_at"]
+                .as_str()
+                .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                .and_then(|at| u64::try_from(at.timestamp()).ok()),
+        })
+    };
+    SessionEvent::RateLimits {
+        five_hour: window("five_hour"),
+        weekly: window("seven_day"),
+    }
+}
+
 /// The CLI emits one `assistant` line per completed content block, so a line
 /// carrying a `tool_use` carries exactly one — probed against 2.1.243 with two
 /// parallel Bash calls, which arrived as two separate lines. That is what lets
@@ -1871,6 +1899,41 @@ mod tests {
                 }),
             }
         );
+    }
+
+    /// `get_usage` on 2.1.341, signed in, its other fields cut: a weekly
+    /// window in percent, and no five-hour window yet.
+    #[test]
+    fn a_usage_read_gives_its_windows_as_fractions() {
+        let answer: Value = serde_json::from_str(
+            r#"{"subtype":"success","request_id":"req_2","response":{"subscription_type":"max","rate_limits_available":true,"rate_limits":{"five_hour":null,"seven_day":{"utilization":80,"utilization_precise":79.4,"resets_at":"2026-12-14T17:00:00.136932+00:00"}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            parse_account_usage(&answer),
+            SessionEvent::RateLimits {
+                five_hour: None,
+                weekly: Some(RateLimitWindow {
+                    used_fraction: 0.794,
+                    resets_at: Some(1_797_267_600),
+                }),
+            }
+        );
+        let unavailable: Value = serde_json::from_str(
+            r#"{"subtype":"success","request_id":"req_2","response":{"rate_limits_available":false,"rate_limits":{"seven_day":{"utilization":80}}}}"#,
+        )
+        .unwrap();
+        let refused: Value =
+            serde_json::from_str(r#"{"subtype":"error","request_id":"req_2","error":"nope"}"#).unwrap();
+        for nothing in [unavailable, refused] {
+            assert_eq!(
+                parse_account_usage(&nothing),
+                SessionEvent::RateLimits {
+                    five_hour: None,
+                    weekly: None,
+                }
+            );
+        }
     }
 
     #[test]
