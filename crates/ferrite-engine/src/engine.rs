@@ -2038,7 +2038,7 @@ impl Engine {
         prompt: &str,
         effort: Option<String>,
     ) -> io::Result<ThreadId> {
-        self.begin_bootstrap(choice, workspace, prompt, effort, None)
+        self.begin_bootstrap(choice, workspace, prompt, effort, Launch::default())
     }
 
     fn begin_bootstrap(
@@ -2047,18 +2047,9 @@ impl Engine {
         workspace: WorkspaceChoice,
         prompt: &str,
         effort: Option<String>,
-        permission_mode: Option<String>,
+        launch: Launch,
     ) -> io::Result<ThreadId> {
-        let id = self.open_choice(
-            choice,
-            workspace,
-            effort,
-            Launch {
-                permission_mode,
-                ..Launch::default()
-            },
-            MakeCheckout::InFirstStart,
-        )?;
+        let id = self.open_choice(choice, workspace, effort, launch, MakeCheckout::InFirstStart)?;
         let pending = PendingBootstrap {
             prompt: prompt.to_string(),
             draft: None,
@@ -5504,7 +5495,8 @@ impl Engine {
 
     /// A Draft's first send: the Thread it became, or `None` while startup
     /// is pending — the result then arrives through
-    /// `take_bootstrap_results`, tagged with `draft`.
+    /// `take_bootstrap_results`, tagged with `draft`. `launch` carries the
+    /// draft's permission mode and pin.
     pub fn bootstrap_draft(
         &mut self,
         draft: DraftId,
@@ -5512,9 +5504,9 @@ impl Engine {
         workspace: WorkspaceChoice,
         prompt: &str,
         effort: Option<String>,
-        permission_mode: Option<String>,
+        launch: Launch,
     ) -> io::Result<Option<ThreadId>> {
-        let thread = self.begin_bootstrap(choice, workspace, prompt, effort, permission_mode)?;
+        let thread = self.begin_bootstrap(choice, workspace, prompt, effort, launch)?;
         match self.bootstraps.get_mut(&thread) {
             Some(pending) => {
                 pending.draft = Some(draft);

@@ -254,6 +254,8 @@ struct Attachment {
     names_fork_owners: bool,
     /// It welcomed this connection with `Capability::PromptIds`.
     prompt_ids: bool,
+    /// It welcomed this connection with `Capability::BootstrapAccount`.
+    starts_pinned: bool,
 }
 
 pub(crate) struct Remote {
@@ -885,6 +887,7 @@ impl Remote {
             started,
             names_fork_owners: capabilities.contains(&Capability::ForkOf),
             prompt_ids: capabilities.contains(&Capability::PromptIds),
+            starts_pinned: capabilities.contains(&Capability::BootstrapAccount),
         });
         self.backoff = RETRY_FIRST;
         self.attention = None;
@@ -1342,6 +1345,14 @@ impl Link for Remote {
         self.attachment
             .as_ref()
             .is_some_and(|attachment| attachment.names_fork_owners)
+    }
+
+    /// Whether the Server attached now starts a draft on its pin
+    /// (`Capability::BootstrapAccount`); false while detached.
+    fn starts_pinned(&self) -> bool {
+        self.attachment
+            .as_ref()
+            .is_some_and(|attachment| attachment.starts_pinned)
     }
 
     /// One act: sent, and its reply waited for. What the Server said

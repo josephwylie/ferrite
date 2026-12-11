@@ -130,6 +130,8 @@ pub enum Capability {
     /// This Server takes a `send` or `queue` whose `prompt_id` it has
     /// taken before as the first, and sends it no second time.
     PromptIds,
+    /// This Server starts a `bootstrap` pinned to the `account` it names.
+    BootstrapAccount,
     #[serde(other)]
     Unknown,
 }
@@ -248,6 +250,12 @@ pub enum Op {
         effort: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         permission_mode: Option<String>,
+        /// The account the Thread is pinned to from its first Session (ADR
+        /// 0055); none follows its provider's active account. A Server that
+        /// welcomes with `Capability::BootstrapAccount` reads it; any other
+        /// ignores it, so a window sends one only there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<WireAccount>,
         workspace: WireChoice,
         prompt: String,
         /// Retired with Groups: never sent, and ignored.
@@ -2954,7 +2962,12 @@ pub fn welcome(
         generation: GENERATION,
         server,
         boot_id,
-        capabilities: vec![Capability::BrowserDispatch, Capability::ForkOf, Capability::PromptIds],
+        capabilities: vec![
+            Capability::BrowserDispatch,
+            Capability::ForkOf,
+            Capability::PromptIds,
+            Capability::BootstrapAccount,
+        ],
         error: (generation != GENERATION).then(|| WireError {
             code: ErrorCode::UnsupportedGeneration,
             message: format!("this server speaks generation {GENERATION}, not {generation}"),

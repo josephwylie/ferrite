@@ -446,6 +446,7 @@ fn a_first_send_the_connection_took_with_it_is_settled() {
                 model: None,
                 effort: None,
                 permission_mode: None,
+                account: None,
                 workspace: WireChoice::Main {
                     checkout: store.clone(),
                 },
@@ -512,8 +513,9 @@ fn an_answer_in_flight_across_a_disconnect_is_not_resent() {
 }
 
 /// A Server from before `Capability::ForkOf` is not taken to name a
-/// fork's owner, and a reconnect to one that does (restarted into a
-/// newer build) is.
+/// fork's owner, nor one from before `Capability::BootstrapAccount` to
+/// start a draft on its pin, and a reconnect to one that does (restarted
+/// into a newer build) is.
 #[test]
 fn whether_the_server_names_fork_owners_is_learned_on_every_attach() {
     let store = scratch("fork-of");
@@ -534,6 +536,7 @@ fn whether_the_server_names_fork_owners_is_learned_on_every_attach() {
     let mut remote = remote(&store);
     assert!(matches!(remote.state(), ServerState::Attached { .. }));
     assert!(!remote.names_fork_owners(), "an older Server does not say it");
+    assert!(!remote.starts_pinned(), "nor that it starts a draft on its pin");
 
     let _ = remote.execute(Op::Interrupt {
         thread: ThreadId::new(1),
@@ -543,6 +546,7 @@ fn whether_the_server_names_fork_owners_is_learned_on_every_attach() {
     assert!(!remote.names_fork_owners(), "nor does a window with no Server");
     poll_until(&mut remote, |remote| remote.attachment.is_some());
     assert!(remote.names_fork_owners(), "the newer Server says it");
+    assert!(remote.starts_pinned());
     let _ = std::fs::remove_dir_all(&store);
 }
 

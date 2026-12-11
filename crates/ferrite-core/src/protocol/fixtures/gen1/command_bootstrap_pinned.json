@@ -1,0 +1,1 @@
+{"type":"command","id":29,"op":"bootstrap","provider":"claude","account":{"kind":"held","id":"work"},"workspace":{"kind":"main","checkout":"/src/ferrite"},"prompt":"on the work account"}
