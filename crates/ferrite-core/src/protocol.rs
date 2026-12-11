@@ -1260,6 +1260,11 @@ pub enum AccountsStep {
     Renew {
         id: crate::account::AccountId,
     },
+    /// Read the usage of each account that can run there and has no
+    /// reading, once in the Server's life: Settings › Accounts is open.
+    /// Replied `changed`: whether a read started. A Server before it
+    /// answers `unsupported`.
+    ReadUsage,
     #[serde(other)]
     Unknown,
 }
@@ -2246,6 +2251,10 @@ pub struct WireAccountState {
     #[serde(default)]
     pub label: crate::account::AccountLabel,
     pub limits: WireRateLimits,
+    /// Its usage is being read now, with no Thread (`read_usage`). A
+    /// Server before it sends none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reading: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

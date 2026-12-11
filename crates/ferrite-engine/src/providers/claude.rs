@@ -276,6 +276,24 @@ pub struct ClaudeCapabilities {
     pub account: ferrite_core::account::AccountLabel,
 }
 
+/// `get_usage` reads the CLI sign-in's windows with no model call. Where it
+/// reads none, as a held token's may (unverified), one turn does: on the
+/// cheapest model at low effort, with no tools, MCP server or skills, and
+/// nothing saved, it reports `rate_limit_event` (2.1.341: about 4,300
+/// input tokens, nearly all a cache write, and 50 out).
+pub(crate) const USAGE_READ: super::UsageRead = super::UsageRead {
+    model: Some("haiku"),
+    effort: Some("low"),
+    args: &[
+        "--tools",
+        "",
+        "--strict-mcp-config",
+        "--disable-slash-commands",
+        "--no-session-persistence",
+    ],
+    turn: Some("Hi"),
+};
+
 type SettingReply = Arc<Mutex<Option<(String, SyncSender<io::Result<()>>)>>>;
 type ControlReplies = Arc<Mutex<HashMap<String, SessionControl>>>;
 
@@ -306,6 +324,9 @@ struct Shared {
     stderr_tail: Arc<Mutex<StderrTail>>,
     setting_reply: SettingReply,
     control_replies: ControlReplies,
+    /// The `get_usage` request `read_limits` waits on. Never carried: a
+    /// Session that reads its usage is a probe, which no restart hands on.
+    limits_reply: Arc<Mutex<Option<String>>>,
     decoder: Arc<Mutex<activity::Decoder>>,
     requests: Arc<Mutex<wire::Requests>>,
     queue: Arc<Mutex<queue::Queue>>,
@@ -612,6 +633,7 @@ impl ClaudeSession {
             stderr_tail,
             setting_reply: Arc::default(),
             control_replies: Arc::new(Mutex::new(carried.control_replies)),
+            limits_reply: Arc::default(),
             decoder: Arc::new(Mutex::new(carried.decoder)),
             requests: Arc::new(Mutex::new(carried.requests)),
             queue: Arc::new(Mutex::new(carried.queue)),
@@ -838,6 +860,22 @@ impl ClaudeSession {
             return Err(error);
         }
         Ok(())
+    }
+
+    /// `get_usage`: the account's windows as the CLI's `/usage` reads
+    /// them, with no model call (seen on 2.1.341).
+    pub fn read_limits(&mut self) -> io::Result<()> {
+        let id = self.take_request_id();
+        *lock(&self.shared.limits_reply) = Some(id.clone());
+        let written = self.write_line(&serde_json::json!({
+            "type": "control_request",
+            "request_id": id,
+            "request": {"subtype": "get_usage"},
+        }));
+        if written.is_err() {
+            *lock(&self.shared.limits_reply) = None;
+        }
+        written
     }
 
     /// Ask the CLI for a setting change; the reader thread answers the
@@ -1199,6 +1237,14 @@ impl Reader {
             } else {
                 None
             };
+            if value["type"] == "control_response" {
+                let mut limits = lock(&shared.limits_reply);
+                if limits.as_deref().is_some_and(|id| response["request_id"].as_str() == Some(id)) {
+                    *limits = None;
+                    drop(limits);
+                    return send(sender, wire::parse_account_usage(response));
+                }
+            }
             if let Some(reply) = setting {
                 let result = if response["subtype"] == "success" {
                     Ok(())

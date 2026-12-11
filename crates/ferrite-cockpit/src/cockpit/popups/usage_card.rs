@@ -108,6 +108,7 @@ mod tests {
                 reachable: true,
                 held: Vec::new(),
                 accounts: Vec::new(),
+                reading: Vec::new(),
                 sign_ins: Provider::ALL.map(|provider| (provider, SignIn::SignedIn)).to_vec(),
                 failure: None,
             }],

@@ -372,6 +372,7 @@ impl Engine {
     /// which end nothing when dropped. A Thread left out stays ended.
     pub fn freeze(&mut self) -> Frozen {
         self.restarting = true;
+        self.end_usage_reads();
         let mut left = Vec::new();
         let mut frozen = Vec::new();
         for id in self.open.clone() {

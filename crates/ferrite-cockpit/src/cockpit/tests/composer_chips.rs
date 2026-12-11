@@ -214,6 +214,7 @@ fn three_accounts(machine: MachineId) -> AccountsInputs {
                 (Provider::Claude, Account::Cli, label("personal@home.example", "Pro"), unread),
                 (Provider::Codex, Account::Cli, AccountLabel::default(), read(0.35, 0.62)),
             ],
+            reading: Vec::new(),
             sign_ins: Provider::ALL.map(|provider| (provider, SignIn::SignedIn)).to_vec(),
             failure: None,
         }],

@@ -1,0 +1,220 @@
+//! An account's usage read with no Thread (ADR 0055). Readings come from a
+//! Session's events, so an account no Thread has run on reads "Not
+//! reported". A read starts a Session on that account for itself alone,
+//! asks it for the account's windows (`Session::read_limits`), and ends it
+//! once they come. Where the read finds nothing and the provider's turns
+//! report more, it runs one turn (`UsageRead::turn`) and ends at its
+//! reading. A read that finds nothing leaves the account as it was.
+//!
+//! Nothing here repeats: a read runs when it is asked, and an account the
+//! Engine has tried to read since it started is not read again unasked.
+
+use std::collections::HashSet;
+
+use super::*;
+use crate::providers::UsageRead;
+use ferrite_core::protocol::{WireAccountState, WireRateLimits};
+use ferrite_core::transcript::RateLimits;
+
+/// How long a read may take, a turn included, before it is given up.
+const READ_FOR: Duration = Duration::from_secs(90);
+
+#[derive(Default)]
+pub(super) struct UsageReads {
+    running: Vec<Reading>,
+    /// Each account a read was started for, in this Engine's life.
+    tried: HashSet<(Provider, Account)>,
+}
+
+/// One account's read, under way.
+struct Reading {
+    provider: Provider,
+    account: Account,
+    session: SessionLifecycle,
+    read: UsageRead,
+    asked: Asked,
+    until: Instant,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    /// Its Session is starting.
+    Nothing,
+    /// `read_limits`.
+    Read,
+    /// The read found nothing: the turn.
+    Turn,
+}
+
+impl Reading {
+    /// Where it got to: `None` while under way, else what it read.
+    fn step(&mut self, now: Instant) -> Option<RateLimits> {
+        let ended = Some(RateLimits::default());
+        if now >= self.until {
+            ferrite_core::log!("usage read of {:?}: gave up", self.provider);
+            return ended;
+        }
+        match self.session.poll() {
+            Ok(false) => return None,
+            Ok(true) => {}
+            Err(error) => {
+                ferrite_core::log!("usage read of {:?}: did not start: {error}", self.provider);
+                return ended;
+            }
+        }
+        let session = self.session.session_mut()?;
+        if self.asked == Asked::Nothing {
+            if let Err(error) = session.read_limits() {
+                ferrite_core::log!("usage read of {:?}: {error}", self.provider);
+                return ended;
+            }
+            self.asked = Asked::Read;
+        }
+        while let Ok(event) = session.events().try_recv() {
+            match event {
+                SessionEvent::RateLimits { five_hour, weekly }
+                    if five_hour.is_some() || weekly.is_some() =>
+                {
+                    return Some(RateLimits { five_hour, weekly });
+                }
+                SessionEvent::RateLimits { .. } if self.asked == Asked::Read => {
+                    let Some(prompt) = self.read.turn else {
+                        return ended;
+                    };
+                    if let Err(error) = session.send(prompt) {
+                        ferrite_core::log!("usage read of {:?}: its turn: {error}", self.provider);
+                        return ended;
+                    }
+                    self.asked = Asked::Turn;
+                }
+                SessionEvent::TurnEnded { .. } if self.asked == Asked::Turn => return ended,
+                SessionEvent::Closed { .. } => return ended,
+                _ => {}
+            }
+        }
+        None
+    }
+}
+
+impl Engine {
+    /// Read `account`'s usage now, whatever it last read: it was just
+    /// added, or its token renewed. Whether a read started.
+    pub fn read_usage(&mut self, provider: Provider, account: Account) -> bool {
+        self.usage_reads.tried.insert((provider, account.clone()));
+        self.start_usage_read(provider, account)
+    }
+
+    /// Read the usage of each of `accounts` that has no reading and that
+    /// no read was started for since this Engine started. Whether any did.
+    pub fn read_missing_usage(
+        &mut self,
+        accounts: impl IntoIterator<Item = (Provider, Account)>,
+    ) -> bool {
+        let mut started = false;
+        for (provider, account) in accounts {
+            if self.limit_cache.get(provider, &account) != RateLimits::default()
+                || !self.usage_reads.tried.insert((provider, account.clone()))
+            {
+                continue;
+            }
+            started |= self.start_usage_read(provider, account);
+        }
+        started
+    }
+
+    fn start_usage_read(&mut self, provider: Provider, account: Account) -> bool {
+        let mut reads = self.usage_reads.running.iter();
+        let running = reads.any(|read| read.provider == provider && read.account == account);
+        if self.restarting || running {
+            return false;
+        }
+        let Some(read) = crate::providers::usage_read(provider) else {
+            return false;
+        };
+        let cwd = std::env::temp_dir();
+        let args: Vec<String> = read.args.iter().map(ToString::to_string).collect();
+        let started = self.spawner.start(SpawnRequest {
+            thread: None,
+            provider,
+            account: account.clone(),
+            model: read.model,
+            effort: read.effort,
+            resume: None,
+            resume_at: None,
+            permission_mode: None,
+            name: None,
+            cwd: Some(&cwd),
+            additional_directories: Vec::new(),
+            launch: AgentLaunch { args: &args },
+            owner: None,
+            cap: None,
+            delegated_from: None,
+        });
+        match started {
+            Ok(session) => {
+                self.usage_reads.running.push(Reading {
+                    provider,
+                    account,
+                    session,
+                    read,
+                    asked: Asked::Nothing,
+                    until: Instant::now() + READ_FOR,
+                });
+                true
+            }
+            Err(error) => {
+                ferrite_core::log!("usage read of {provider:?}: did not start: {error}");
+                false
+            }
+        }
+    }
+
+    /// Take what each read under way has read; end each that is done.
+    pub(super) fn pump_usage_reads(&mut self) {
+        let now = Instant::now();
+        let mut read = Vec::new();
+        let running = &mut self.usage_reads.running;
+        running.retain_mut(|reading| match reading.step(now) {
+            None => true,
+            Some(limits) => {
+                read.push((reading.provider, reading.account.clone(), limits));
+                false
+            }
+        });
+        let thresholds = &self.allowance_thresholds;
+        for (provider, account, limits) in read {
+            let warnings = self
+                .limit_cache
+                .hear(provider, &account, limits, thresholds);
+            self.allowance_warnings.extend(warnings);
+        }
+    }
+
+    /// End every read under way: a restart hands none on.
+    pub(super) fn end_usage_reads(&mut self) {
+        self.usage_reads.running.clear();
+    }
+
+    /// What a window shows of `provider`'s accounts: each one's readings,
+    /// and each being read, which may have none yet.
+    pub(super) fn account_states(&self, provider: Provider) -> Vec<WireAccountState> {
+        let mut states = self.limit_cache.wire(provider);
+        let reading = self.usage_reads.running.iter();
+        for reading in reading.filter(|read| read.provider == provider) {
+            let account = (&reading.account).into();
+            match states.iter_mut().find(|state| state.account == account) {
+                Some(state) => state.reading = true,
+                None => states.push(WireAccountState {
+                    account,
+                    label: Default::default(),
+                    limits: WireRateLimits {
+                        five_hour: None,
+                        weekly: None,
+                    },
+                    reading: true,
+                }),
+            }
+        }
+        states
+    }
+}

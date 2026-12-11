@@ -385,6 +385,55 @@ The protocol gains, each degrading as a new field does:
   removal every other computer has forgotten. Its token has expired by
   then, and it comes back to the others as expired, to be removed again.
 
+## Reading an account's usage with no Thread
+
+Readings come from a Session's events, so an account no Thread has run
+on read "Not reported", a held account most of all: it has run nothing
+when it is added. A Server reads such an account's usage itself
+(`Engine::read_usage`, `engine/usage.rs`). It starts a Session on that
+account alone, the way it hosts a Subagent for another Machine
+(`Spawner::start`, no Thread, no log), in the system's temporary
+folder. It asks the Session for the account's windows
+(`Session::read_limits`), takes the answer into the limits cache as a
+turn's reading is taken, warnings included, and ends the Session. Where
+the read answers nothing and the provider's turns report more, it sends
+one turn and ends at its reading, or at its end. A read is given up
+after 90 seconds, and one that finds nothing leaves the account as it
+was.
+
+Read on a Windows computer, 2026-12-11, with each CLI's own sign-in:
+
+| Provider | How it is read | What it costs |
+| --- | --- | --- |
+| Claude | The `get_usage` control request of `claude -p --input-format stream-json` 2.1.341, the CLI's `/usage`: `rate_limits.five_hour` and `seven_day`, each a `utilization` in percent and an RFC 3339 `resets_at`, or `null` for a window with no use yet. `rate_limits_available` says whether it could read. | No model call: under 3 s. |
+| Claude, read finds nothing | One turn: `haiku` at `low` effort, `--tools ""`, `--strict-mcp-config`, `--disable-slash-commands`, `--no-session-persistence`, the prompt "Hi". It reports `rate_limit_event`. | One small model call: about 4,300 input tokens, nearly all a cache write, and 50 out ($0.00075 at list price), drawn from the account's 5-hour window. |
+| Codex | The app server's `account/rateLimits/read` (0.171.0), answered as `account/rateLimits/updated` tells: `rateLimits.primary` and `secondary` by `windowDurationMins`. | No model call: the CLI reads ChatGPT's usage endpoint. |
+| Gemini | `agy usage --json` (1.5.28), as each Session already polls after a turn. | No model call. |
+| Grok | Nothing: its CLI has no usage read, and its ACP turns report none. It stays "Not reported". | None. |
+
+So a Claude CLI sign-in, a Codex and a Gemini account are read for
+nothing. A held Claude account is read by `get_usage` if its token
+allows; if not, by one turn.
+
+When a read runs:
+
+- **An account added or renewed** is read on the Server that added it, as
+  its `account_added` is answered. The add does not wait for the read and
+  cannot fail by it.
+- **Settings › Accounts opened.** The window asks each Machine
+  `accounts {step: read_usage}`. That Server reads each account it can
+  run that has no reading there: each held account it holds whose token
+  has not expired, and each provider's CLI sign-in. An account it has
+  tried to read since it started is not read again, whether or not the
+  read found anything. A Server before it answers `unsupported`.
+
+Nothing else starts a read: no retry, no timer. While a read runs, the
+Server lists the account in `ProviderState.accounts` with `reading`, and
+Settings says "Reading…" in place of "Not reported", as a Machine's
+sign-in says "Checking…". A window before `reading` shows "Not reported"
+until the reading comes. A restart ends every read under way and hands
+none on.
+
 ## The cache and the log
 
 The limits cache keeps `<store>/rate-limits/{provider}.json` at schema 3:
@@ -397,9 +446,14 @@ its `account`. A log before it names none, and its turns read as `Cli`.
 
 ## What is not proven
 
-- Whether a Session on a setup token reports usage windows. Claude
-  reports them in `rate_limit_event`. A token without a subscription
-  session may not.
+- Whether a Session on a setup token reports usage windows, to
+  `get_usage` or in a turn's `rate_limit_event`. Both were seen only on
+  the CLI's own sign-in. A token without a subscription session may
+  report neither, and its account then stays "Not reported".
+- Codex's `account/rateLimits/read` answering with windows: the sign-in
+  it was run on had been revoked, and it answered with the error. The
+  answer's shape is the CLI's own schema (`app-server
+  generate-json-schema`).
 - Whether a Session on a setup token reports the account's email in its
   `initialize` response. Without it, a held account is named only by what
   the operator gave it.

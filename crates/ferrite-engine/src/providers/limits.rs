@@ -76,7 +76,7 @@ struct File<'a> {
 /// fresh window after the last rolled over) counts from nothing; one
 /// unknown after says nothing. Each names the account, and its `name` when
 /// its CLI reported one.
-pub(crate) fn warnings(
+fn warnings(
     provider: Provider,
     account: &Account,
     name: Option<&str>,
@@ -174,6 +174,7 @@ impl LimitCache {
                     five_hour: wire(heard.five_hour, FIVE_HOUR),
                     weekly: wire(heard.weekly, WEEKLY),
                 },
+                reading: false,
             })
             .collect()
     }
@@ -206,6 +207,23 @@ impl LimitCache {
             heard.five_hour = merged(limits.five_hour, heard.five_hour, FIVE_HOUR);
             heard.weekly = merged(limits.weekly, heard.weekly, WEEKLY);
         })
+    }
+
+    /// Remember what `account` read, and the warnings its rise earns.
+    pub(crate) fn hear(
+        &mut self,
+        provider: Provider,
+        account: &Account,
+        limits: RateLimits,
+        thresholds: &[u8],
+    ) -> Vec<AllowanceWarning> {
+        let before = self.get(provider, account);
+        if !self.remember(provider, account, limits) {
+            return Vec::new();
+        }
+        let after = self.get(provider, account);
+        let name = self.name(provider, account);
+        warnings(provider, account, name, before, after, thresholds)
     }
 
     /// Who the account is, as its Session reported it: replaces what was

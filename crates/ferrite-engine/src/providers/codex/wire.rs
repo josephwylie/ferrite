@@ -684,7 +684,9 @@ pub(super) fn parse_events(line: &str) -> Vec<SessionEvent> {
     events
 }
 
-fn parse_rate_limits(params: &Value) -> Option<SessionEvent> {
+/// `rateLimits`, as `account/rateLimits/updated` sends it and
+/// `account/rateLimits/read` answers it (0.171.0's schema).
+pub(super) fn parse_rate_limits(params: &Value) -> Option<SessionEvent> {
     let limits = params.get("rateLimits")?;
     let mut five_hour = None;
     let mut weekly = None;

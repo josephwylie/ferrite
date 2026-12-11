@@ -1024,6 +1024,17 @@ impl CodexSession {
         result
     }
 
+    /// `account/rateLimits/read`: the account's windows, with no turn.
+    pub fn read_limits(&mut self) -> io::Result<()> {
+        let id = serde_json::json!(self.take_request_id());
+        let request = lock(&self.shared.controls).read_limits(id)?;
+        let result = self.write_line(&request);
+        if result.is_err() {
+            lock(&self.shared.controls).discard(&request);
+        }
+        result
+    }
+
     /// Rename the thread server-side (`thread/name/set`), so the server's
     /// own thread list carries the Thread's title. A refusal is reported as
     /// a Main notice without ending its turn.

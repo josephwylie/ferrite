@@ -90,26 +90,14 @@ impl Hearing<'_> {
         }
         let (provider, account) = (thread.provider, &thread.account);
         if let SessionEvent::RateLimits { five_hour, weekly } = &event {
-            let before = self.limit_cache.get(provider, account);
-            let changed = self.limit_cache.remember(
-                provider,
-                account,
-                ferrite_core::transcript::RateLimits {
-                    five_hour: *five_hour,
-                    weekly: *weekly,
-                },
-            );
-            if changed {
-                self.allowance_warnings
-                    .extend(crate::providers::limits::warnings(
-                        provider,
-                        account,
-                        self.limit_cache.name(provider, account),
-                        before,
-                        self.limit_cache.get(provider, account),
-                        self.allowance_thresholds,
-                    ));
-            }
+            let limits = ferrite_core::transcript::RateLimits {
+                five_hour: *five_hour,
+                weekly: *weekly,
+            };
+            let warnings = self
+                .limit_cache
+                .hear(provider, account, limits, self.allowance_thresholds);
+            self.allowance_warnings.extend(warnings);
         }
         if let SessionEvent::AccountLabel(label) = &event {
             self.limit_cache.label(provider, account, label.clone());
