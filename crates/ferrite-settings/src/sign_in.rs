@@ -329,7 +329,7 @@ impl SignInView {
                         })),
                 );
                 body.debug_selector(|| "sign-in-naming".into())
-                    .child(note("What should this account be called? Such as Work Max."))
+                    .child(note("What should this account be called?"))
                     .child(ferrite_ui::field::text_field("Name".into(), name, focused, "sign-in-name-focused"))
             }
             Flow::Starting(_) => {
