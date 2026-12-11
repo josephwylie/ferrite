@@ -1,13 +1,17 @@
 //! The plan-usage card as a popup (ADR 0043), opened from a Composer's
-//! ring: the windows of the account it shows and, on a Thread with a
-//! choice of account, its Account section (ADR 0055), whose rows pin the
-//! Thread or let it follow. Its keys are its own: ↑ ↓ walk the rows and
-//! wrap, ⏎ presses the cursor's.
+//! ring: the windows of the account it shows and, on a Thread or a draft
+//! with a choice of account, its Account section (ADR 0055), whose rows
+//! pin it or let it follow. A draft's pin is its Thread's from the first
+//! send. Its keys are its own: ↑ ↓ walk the rows and wrap, ⏎ presses the
+//! cursor's.
 
+use super::super::{parts, CockpitView};
 use ferrite_core::account::Account;
+use ferrite_core::draft::DraftBinding;
 use ferrite_core::roster::PaneIdentity;
 use ferrite_pane::pane::{AccountChoice, AccountChoices, PlanUsage};
 use ferrite_settings::accounts::Runnable;
+use gpui::Context;
 
 /// The card up: the Pane whose ring opened it, and the keyboard's row in
 /// its Account section.
@@ -27,6 +31,41 @@ impl UsageCard {
             _ => None,
         }
     }
+}
+
+impl CockpitView {
+    /// The accounts `draft` could start on: none where its machine's
+    /// Server would start it on the active account whatever it named.
+    pub(super) fn draft_runnable(&self, draft: &DraftBinding, cx: &gpui::App) -> Vec<Runnable> {
+        let machine = draft.project().machine();
+        if !self.cockpit.read(cx).starts_pinned(machine) {
+            return Vec::new();
+        }
+        let now = ferrite_core::clock::system_time();
+        ferrite_settings::accounts::runnable(&self.accounts_inputs(cx), draft.provider().provider, machine, now)
+    }
+
+    /// The account `draft`'s first Session starts on, when pinned to one
+    /// it could start on; a pin to an account gone since is none.
+    pub(in crate::cockpit) fn draft_pin(&self, draft: &DraftBinding, cx: &gpui::App) -> Option<Account> {
+        runnable_pin(&self.draft_runnable(draft, cx), draft.pin()).cloned()
+    }
+
+    /// Pin draft `pane` to `pin`, or with `None` let it follow, and keep
+    /// the choice with its words.
+    pub(super) fn pin_draft(&mut self, pane: PaneIdentity, pin: Option<Account>, cx: &mut Context<Self>) {
+        let Some(index) = self.index_of(pane) else {
+            return;
+        };
+        let _ = self.panes[index].update_draft(cx, |draft| draft.binding.choose_pin(pin));
+        self.keep_draft(pane, cx);
+        self.notify_part(parts::Part::Pane(pane), cx);
+    }
+}
+
+/// `pin`, while it is one of the accounts in `runnable`.
+pub(super) fn runnable_pin<'a>(runnable: &[Runnable], pin: Option<&'a Account>) -> Option<&'a Account> {
+    pin.filter(|pin| runnable.iter().any(|each| &each.account == *pin))
 }
 
 /// What a Thread's ring and card read, with `runnable` the accounts it

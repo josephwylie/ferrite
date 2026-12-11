@@ -729,25 +729,28 @@ impl CockpitView {
         self.show_popup(Popup::Usage(UsageCard { pane, cursor }), cx);
     }
 
-    /// What `pane`'s ring and card read. A draft's are its provider's
+    /// What `pane`'s ring and card read. With a choice of account, those
+    /// of the account its tick is on, read as Settings › Accounts reads
+    /// them (`accounts_inputs`). With none, a draft's are its provider's
     /// active account's on its machine, as the Thread it becomes will read
-    /// them. A Thread's, with a choice of account, are those of the account
-    /// its tick is on, read as Settings › Accounts reads them
-    /// (`accounts_inputs`); with none, those of the account its Session
-    /// runs on, under the plan the Session reported.
+    /// them, and a Thread's those of the account its Session runs on,
+    /// under the plan the Session reported.
     pub(super) fn plan_usage(&self, pane: PaneIdentity, cx: &gpui::App) -> Option<pane::PlanUsage> {
         let cockpit = self.cockpit.read(cx);
         let thread = match pane {
             PaneIdentity::Thread(thread) => thread,
             PaneIdentity::Draft(_) => {
-                let draft = self.panes[self.index_of(pane)?].read(cx).draft()?;
-                let machine = draft.binding.project().machine();
-                let provider = draft.binding.provider().provider;
-                let active = cockpit.active_account(machine, provider);
-                return Some(pane::PlanUsage {
-                    limits: cockpit.account_limits(machine, provider, &active),
-                    ..Default::default()
-                });
+                let draft = &self.panes[self.index_of(pane)?].read(cx).draft()?.binding;
+                let (machine, provider) = (draft.project().machine(), draft.provider().provider);
+                let runnable = self.draft_runnable(draft, cx);
+                let pin = usage_card::runnable_pin(&runnable, draft.pin());
+                return Some(usage_card::thread_usage(runnable, pin, || {
+                    let active = cockpit.active_account(machine, provider);
+                    pane::PlanUsage {
+                        limits: cockpit.account_limits(machine, provider, &active),
+                        ..Default::default()
+                    }
+                }));
             }
         };
         let open = cockpit.thread(thread)?;
@@ -820,12 +823,10 @@ impl CockpitView {
     }
 
     /// Row `at` of `pane`'s Account section pressed: its Thread pinned to
-    /// the row's account from its next turn, or following again, and the
-    /// cursor on the row. The card stays up, its meters on the account.
+    /// the row's account from its next turn, or a draft from its first, or
+    /// following again, and the cursor on the row. The card stays up, its
+    /// meters on the account.
     fn press_account_row(&mut self, pane: PaneIdentity, at: usize, cx: &mut Context<Self>) {
-        let Some(thread) = pane.thread() else {
-            return;
-        };
         let Some(pin) = self
             .plan_usage(pane, cx)
             .and_then(|usage| usage.accounts)
@@ -837,6 +838,13 @@ impl CockpitView {
             card.cursor = at;
         }
         cx.notify();
+        let thread = match pane {
+            PaneIdentity::Thread(thread) => thread,
+            PaneIdentity::Draft(_) => {
+                self.pin_draft(pane, pin, cx);
+                return;
+            }
+        };
         let standing = self
             .cockpit
             .read(cx)

@@ -333,7 +333,8 @@ impl Engine {
 
     /// A window's first send, tagged `tag` so its settling
     /// (`take_bootstrap_results`) names it. The Thread, or `None` while it
-    /// starts. A Group an older window names is not joined.
+    /// starts. A Group an older window names is not joined. A pin it names
+    /// is the Thread's before its first Session starts, which runs on it.
     pub fn bootstrap_command(
         &mut self,
         tag: DraftId,
@@ -344,6 +345,7 @@ impl Engine {
             model,
             effort,
             permission_mode,
+            account,
             workspace,
             prompt,
             ..
@@ -352,11 +354,20 @@ impl Engine {
             return Err(unknown());
         };
         let workspace = workspace.try_into().map_err(|_| unknown())?;
+        let pin = account
+            .as_ref()
+            .map(|account| account.try_into().map_err(|_| unknown()))
+            .transpose()?;
         let choice = ProviderChoice {
             provider: *provider,
             model: model.clone(),
         };
-        self.bootstrap_draft(tag, choice, workspace, prompt, effort.clone(), permission_mode.clone())
+        let launch = Launch {
+            permission_mode: permission_mode.clone(),
+            pin,
+            ..Launch::default()
+        };
+        self.bootstrap_draft(tag, choice, workspace, prompt, effort.clone(), launch)
             .map_err(failed)
     }
 

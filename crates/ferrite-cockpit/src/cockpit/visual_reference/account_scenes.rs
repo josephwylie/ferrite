@@ -2,7 +2,8 @@
 //! page with many accounts on four computers, and with one account only.
 //! Then a Thread's plan-usage card with its Account section: a Claude
 //! Thread pinned to its second of three accounts, the same Thread
-//! following the active one, and a Codex Thread, which has no choice.
+//! following the active one, a Codex Thread, which has no choice, and a
+//! new chat's draft pinned before its first send.
 //! The window is real; what the page reads is a fixture handed to its
 //! `Source`, and the card's accounts a fixture in place of the machines'
 //! (`accounts_shown`), as no scene runs Servers that hold accounts. Seeded
@@ -16,7 +17,7 @@ use ferrite_settings::accounts::{AccountsInputs, MachineFacts, SignIn};
 use ferrite_ui::frame::settings::PageKey;
 use ferrite_ui::source::Source;
 
-use super::{Scene, Setup};
+use super::{DraftTarget, Scene, Setup};
 
 /// Every state this module draws.
 pub(super) const STATES: &[&str] = &[
@@ -25,6 +26,7 @@ pub(super) const STATES: &[&str] = &[
     "usage-pinned",
     "usage-following",
     "usage-codex",
+    "usage-draft",
 ];
 
 pub(super) fn handles(state: &str) -> bool {
@@ -35,6 +37,9 @@ pub(super) fn handles(state: &str) -> bool {
 const SHOWN: &str = "studio@work.example";
 
 pub(super) fn build(state: &str) -> (Scene, Setup) {
+    if state == "usage-draft" {
+        return draft_usage();
+    }
     if state.starts_with("usage-") {
         return usage(state);
     }
@@ -261,6 +266,29 @@ fn usage(state: &str) -> (Scene, Setup) {
         }
         view.accounts_shown = Some(inputs);
         let pane = view.panes[0].identity;
+        view.toggle_usage_card(pane, cx);
+    });
+    (scene, setup)
+}
+
+/// A new chat's plan-usage card up over its ring: a Claude draft pinned
+/// to `studio@work.example` before its first send.
+fn draft_usage() -> (Scene, Setup) {
+    let mut scene = Scene::new("usage-draft");
+    let shop = scene.project("shop");
+    // A Thread to start from: a new chat opens in its Project.
+    let _ = scene.open(Provider::Claude, &shop, "Checkout keeps the cart on a failed card");
+    let setup: Setup = Box::new(|view, _, cx| {
+        let mut inputs = three();
+        if let Some(here) = view.cockpit.read(cx).this_computer() {
+            inputs.machines[0].key = here;
+        }
+        view.accounts_shown = Some(inputs);
+        view.open_draft_with_provider(DraftTarget::Main, Provider::Claude, cx);
+        view.update_focused_draft(cx, |draft| {
+            draft.binding.choose_pin(Some(Account::Held(AccountId::new("b2-studio"))));
+        });
+        let pane = view.panes[view.focused(cx)].identity;
         view.toggle_usage_card(pane, cx);
     });
     (scene, setup)

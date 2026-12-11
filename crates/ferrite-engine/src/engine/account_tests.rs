@@ -57,6 +57,7 @@ impl Spawner for Notes {
 struct World {
     engine: Engine,
     thread: ThreadId,
+    checkout: std::path::PathBuf,
     started: Started,
     said: Said,
 }
@@ -74,12 +75,15 @@ impl World {
             said: said.clone(),
         };
         let mut engine = Engine::try_new(Store::open(&root.join("store")).unwrap(), Box::new(notes)).unwrap();
-        let binding = WorkspaceBinding::Main { checkout };
+        let binding = WorkspaceBinding::Main {
+            checkout: checkout.clone(),
+        };
         let (thread, _) = engine.store.create(Provider::Claude, None, binding).unwrap();
         engine.revive(thread).unwrap();
         World {
             engine,
             thread,
+            checkout,
             started,
             said,
         }
@@ -185,4 +189,34 @@ fn a_pin_outranks_the_active_account_until_it_is_cleared() {
     world.turn("second");
     let started = world.started();
     assert_eq!(started.last(), Some(&(held("work"), Some("conversation-1".into()))));
+}
+
+/// A draft's pin is its Thread's from the first send: the Thread is made
+/// pinned and its first Session starts on the pin, whatever is active.
+#[test]
+fn a_draft_pinned_before_its_first_send_starts_on_its_pin() {
+    let mut world = World::new("draft-pin");
+    world.activate(&held("work"));
+    let workspace = WorkspaceChoice::Main {
+        checkout: world.checkout.clone(),
+    };
+    let first = protocol::Op::Bootstrap {
+        provider: Provider::Claude,
+        model: None,
+        effort: None,
+        permission_mode: None,
+        account: Some(wire("home")),
+        workspace: (&workspace).into(),
+        prompt: "first".into(),
+        group: None,
+        new_group_with: None,
+    };
+    let thread = world
+        .engine
+        .bootstrap_command(DraftId::new(1), &first)
+        .unwrap()
+        .expect("started at once");
+    assert_eq!(world.started(), vec![(held("home"), None)], "the first Session, on the pin");
+    let state = world.engine.threads[&thread].wire_state(thread);
+    assert_eq!((state.account, state.pin), (wire("home"), Some(wire("home"))));
 }

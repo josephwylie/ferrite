@@ -132,6 +132,49 @@ fn the_context_section_reads_the_window_and_the_ring_the_plan(cx: &mut TestAppCo
     assert_eq!(ticked(cx), Some(0));
 }
 
+/// A draft's card offers the Account section a Thread's does (ADR 0055):
+/// a press pins the draft and its meters read that account, and the first
+/// send starts the Thread pinned, its first Session on the account.
+#[gpui::test]
+fn a_draft_pinned_in_its_card_starts_its_thread_on_the_account(cx: &mut TestAppContext) {
+    let (core, fake) = cockpit("draft-pin", 0);
+    bind_production_keys(cx);
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    cx.simulate_resize(gpui::size(px(1600.), px(900.)));
+    let dir = scratch("draft-pin-repo");
+    std::fs::create_dir_all(&dir).unwrap();
+    view.update(cx, |view, cx| {
+        view.aim_launch(&dir, cx);
+        let machine = view.cockpit.read(cx).first_machine();
+        view.accounts_shown = Some(three_accounts(machine));
+    });
+    tick(cx);
+    let ring = cx.debug_bounds("plan-usage-ring").expect("a choice of account: the draft's ring");
+    cx.simulate_click(ring.center(), gpui::Modifiers::none());
+    tick(cx);
+    assert!(cx.debug_bounds("plan-usage-accounts").is_some(), "three accounts: a choice");
+    assert_eq!(ticked(cx), Some(0), "no pin: the tick on Follow active");
+    assert!(cx.debug_bounds("plan-usage-71").is_some(), "the active account's week");
+    let studio_row = cx.debug_bounds("account-row-2").expect("studio's row");
+    cx.simulate_click(studio_row.center(), gpui::Modifiers::none());
+    tick(cx);
+    assert_eq!(ticked(cx), Some(2), "the tick on the account pinned");
+    assert!(cx.debug_bounds("plan-usage-93").is_some(), "the pinned account's week");
+    let pinned = view.read_with(cx, |view, cx| {
+        view.panes[view.focused(cx)].read(cx).draft().and_then(|draft| draft.binding.pin().cloned())
+    });
+    assert_eq!(pinned, Some(studio()), "a press pins the draft");
+    assert!(fake.spawned_accounts.borrow().is_empty(), "nothing starts before the first send");
+
+    view.update(cx, |view, cx| view.close_popup(cx));
+    cx.simulate_input("on the studio account");
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    assert_eq!(*fake.spawned_accounts.borrow(), vec![studio()], "the first Session, on the pin");
+    let thread = view.read_with(cx, |view, _| view.panes[0].thread().expect("the draft became a Thread"));
+    assert_eq!(pin(&view, thread, cx), Some(studio()), "the Thread is pinned from its start");
+}
+
 /// Two held Claude accounts, `work` active at 71% of its week and `studio`
 /// at 93%, and the CLI signed in as `personal`, unread, on `machine`.
 fn three_accounts(machine: MachineId) -> AccountsInputs {

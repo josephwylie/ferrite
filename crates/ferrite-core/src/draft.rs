@@ -7,6 +7,7 @@ use std::io;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+use crate::account::Account;
 use crate::checkout::WorkspaceChoice;
 use crate::models::efforts_for;
 use crate::project::{Project, ProjectId};
@@ -35,6 +36,9 @@ pub struct DraftBinding {
     provider: ProviderChoice,
     effort: Option<String>,
     permission_mode: Option<String>,
+    /// The account its Thread is pinned to from its first Session (ADR
+    /// 0055); `None` follows its provider's active account.
+    pin: Option<Account>,
     project: ProjectKey,
     target: DraftTarget,
 }
@@ -48,6 +52,8 @@ pub struct SavedBinding {
     effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     permission_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pin: Option<Account>,
     #[serde(default)]
     machine: MachineKey,
     project: ProjectId,
@@ -71,6 +77,7 @@ impl SavedBinding {
             provider: self.provider,
             effort: self.effort,
             permission_mode: self.permission_mode,
+            pin: self.pin,
             project,
             target: self.target,
         }
@@ -83,6 +90,7 @@ impl DraftBinding {
             provider,
             effort: None,
             permission_mode: None,
+            pin: None,
             project,
             target,
         }
@@ -102,6 +110,11 @@ impl DraftBinding {
         self.permission_mode.as_deref()
     }
 
+    /// None follows its provider's active account at first send.
+    pub fn pin(&self) -> Option<&Account> {
+        self.pin.as_ref()
+    }
+
     pub fn project(&self) -> ProjectKey {
         self.project
     }
@@ -113,6 +126,7 @@ impl DraftBinding {
             provider: self.provider.clone(),
             effort: self.effort.clone(),
             permission_mode: self.permission_mode.clone(),
+            pin: self.pin.clone(),
             machine,
             project: self.project.project(),
             target: self.target.clone(),
@@ -136,6 +150,8 @@ impl DraftBinding {
         }
         if self.provider.provider != provider.provider {
             self.permission_mode = None;
+            // A pin is an account of the provider it was made on.
+            self.pin = None;
         }
         self.provider = provider;
     }
@@ -148,6 +164,10 @@ impl DraftBinding {
         self.permission_mode = mode;
     }
 
+    pub fn choose_pin(&mut self, pin: Option<Account>) {
+        self.pin = pin;
+    }
+
     /// A different Project starts on its main checkout; re-picking the
     /// standing Project preserves its workspace choice.
     pub fn choose_project(&mut self, project: ProjectKey) {
@@ -157,8 +177,13 @@ impl DraftBinding {
     }
 
     /// Choosing a folder or typed path explicitly aims at its checkout,
-    /// including when that Project was already selected.
+    /// including when that Project was already selected. A pin on the CLI
+    /// sign-in is its machine's own and does not go to another; a held
+    /// account is the same on every linked machine.
     pub fn choose_checkout(&mut self, project: ProjectKey) {
+        if self.project.machine() != project.machine() && self.pin == Some(Account::Cli) {
+            self.pin = None;
+        }
         self.project = project;
         self.target = DraftTarget::Main;
     }
@@ -210,3 +235,76 @@ impl DraftBinding {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::account::AccountId;
+    use crate::provider::Provider;
+
+    fn claude() -> ProviderChoice {
+        ProviderChoice {
+            provider: Provider::Claude,
+            model: None,
+        }
+    }
+
+    fn project(machine: u32) -> ProjectKey {
+        ProjectKey::fixture(machine, serde_json::from_str::<ProjectId>("7").unwrap())
+    }
+
+    fn held(id: &str) -> Account {
+        Account::Held(AccountId::new(id))
+    }
+
+    /// A pin is an account of its provider: another provider drops it,
+    /// another model of the same keeps it.
+    #[test]
+    fn another_provider_drops_the_pin() {
+        let mut draft = DraftBinding::new(claude(), project(0), DraftTarget::Main);
+        draft.choose_pin(Some(held("work")));
+        let opus = ProviderChoice {
+            provider: Provider::Claude,
+            model: Some("opus".into()),
+        };
+        draft.choose_provider(opus, &[]);
+        assert_eq!(draft.pin(), Some(&held("work")), "the same provider runs it");
+        let codex = ProviderChoice {
+            provider: Provider::Codex,
+            model: None,
+        };
+        draft.choose_provider(codex, &[]);
+        assert_eq!(draft.pin(), None);
+    }
+
+    /// Another machine runs a held account, the same on every linked
+    /// machine, and not this machine's own CLI sign-in.
+    #[test]
+    fn another_machine_drops_a_cli_pin_and_keeps_a_held_one() {
+        let mut draft = DraftBinding::new(claude(), project(0), DraftTarget::Main);
+        draft.choose_pin(Some(held("work")));
+        draft.choose_checkout(project(1));
+        assert_eq!(draft.pin(), Some(&held("work")));
+        draft.choose_pin(Some(Account::Cli));
+        draft.choose_project(project(1));
+        assert_eq!(draft.pin(), Some(&Account::Cli), "the same machine");
+        draft.choose_checkout(project(0));
+        assert_eq!(draft.pin(), None);
+    }
+
+    /// The pin is saved with the draft's binding and comes back with it;
+    /// a binding saved before pins reads as following.
+    #[test]
+    fn the_pin_is_saved_with_the_binding() {
+        let mut draft = DraftBinding::new(claude(), project(0), DraftTarget::Main);
+        draft.choose_pin(Some(held("work")));
+        let saved = serde_json::to_string(&draft.saved(MachineKey(None))).unwrap();
+        let back: SavedBinding = serde_json::from_str(&saved).unwrap();
+        assert_eq!(back.bind(project(0)), draft);
+
+        let unpinned = DraftBinding::new(claude(), project(0), DraftTarget::Main);
+        let saved = serde_json::to_string(&unpinned.saved(MachineKey(None))).unwrap();
+        assert!(!saved.contains("pin"), "{saved}");
+        let back: SavedBinding = serde_json::from_str(&saved).unwrap();
+        assert_eq!(back.bind(project(0)).pin(), None);
+    }
+}
