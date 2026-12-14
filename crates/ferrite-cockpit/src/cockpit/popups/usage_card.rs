@@ -80,7 +80,7 @@ pub(super) fn thread_usage(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferrite_core::account::{AccountId, AccountLabel, AccountSet, Held, Record};
+    use ferrite_core::account::{AccountId, AccountLabel, AccountSet, Held, Record, Token};
     use ferrite_core::provider::Provider;
     use ferrite_core::MachineId;
     use ferrite_settings::accounts::{runnable, AccountsInputs, MachineFacts, SignIn};
@@ -92,11 +92,11 @@ mod tests {
             set.apply(Record {
                 id: AccountId::new(id),
                 changed_ms: 1,
-                held: Some(Held {
+                held: Some(Held::Token(Token {
                     provider: Provider::Claude,
                     label: AccountLabel::default(),
                     made_ms: 1,
-                }),
+                })),
             });
         }
         AccountsInputs {

@@ -1,7 +1,7 @@
 //! The chips under the Composer and the menus they hang.
 #[allow(unused_imports)]
 use super::*;
-use ferrite_core::account::{Account, AccountId, AccountLabel, AccountSet, Held, Record};
+use ferrite_core::account::{Account, AccountId, AccountLabel, AccountSet, Held, Record, Token};
 use ferrite_core::protocol::{WireRateLimits, WireRateWindow};
 use ferrite_settings::accounts::{AccountsInputs, MachineFacts, SignIn};
 
@@ -171,11 +171,11 @@ fn three_accounts(machine: MachineId) -> AccountsInputs {
         set.apply(Record {
             id: AccountId::new(id),
             changed_ms: made_ms,
-            held: Some(Held {
+            held: Some(Held::Token(Token {
                 provider: Provider::Claude,
                 label: AccountLabel::default(),
                 made_ms,
-            }),
+            })),
         });
     }
     set.activate(Provider::Claude, work(), 3);

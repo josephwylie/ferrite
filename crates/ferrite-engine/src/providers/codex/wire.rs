@@ -1133,6 +1133,7 @@ pub(super) fn parse_models(result: &Value) -> Vec<ModelInfo> {
                 })
                 .unwrap_or_default(),
             default_effort: text("defaultReasoningEffort"),
+            endpoint: None,
             value: id.to_string(),
         };
         if entry.get("isDefault").and_then(Value::as_bool) == Some(true) {

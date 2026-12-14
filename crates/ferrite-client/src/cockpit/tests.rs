@@ -3805,6 +3805,7 @@ fn learned_provider_models_survive_parking_and_a_restart() {
             resolved: Some(format!("resolved-{provider:?}")),
             efforts: vec!["medium".into(), "max".into()],
             default_effort: Some("medium".into()),
+            endpoint: None,
         }];
         fake.streams.borrow()[index]
             .send(SessionEvent::Models {

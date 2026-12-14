@@ -10,7 +10,7 @@
 //! (`accounts_shown`), as no scene runs Servers that hold accounts. Seeded
 //! like the rest: nothing of the operator's.
 
-use ferrite_core::account::{Account, AccountId, AccountLabel, AccountSet, Held, Record};
+use ferrite_core::account::{Account, AccountId, AccountLabel, AccountSet, Held, Record, Token};
 use ferrite_core::protocol::{WireHeldAccount, WireHeldStatus, WireRateLimits, WireRateWindow};
 use ferrite_core::provider::Provider;
 use ferrite_core::MachineId;
@@ -91,11 +91,11 @@ fn held(id: &str, made_days_ago: i64) -> Record {
     Record {
         id: AccountId::new(id),
         changed_ms: made_ms,
-        held: Some(Held {
+        held: Some(Held::Token(Token {
             provider: Provider::Claude,
             label: AccountLabel::default(),
             made_ms,
-        }),
+        })),
     }
 }
 

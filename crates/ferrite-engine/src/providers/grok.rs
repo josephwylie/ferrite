@@ -102,6 +102,7 @@ pub fn parse_models(text: &str) -> Vec<ModelInfo> {
                 resolved: None,
                 efforts: efforts.iter().map(|effort| effort.to_string()).collect(),
                 default_effort: default_effort.map(str::to_string),
+                endpoint: None,
                 value: id,
             }
         })

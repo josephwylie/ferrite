@@ -112,6 +112,7 @@ fn families<'a>(rows: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<Model
                 resolved: None,
                 efforts: Vec::new(),
                 default_effort: None,
+                endpoint: None,
             });
             continue;
         };
@@ -124,6 +125,7 @@ fn families<'a>(rows: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<Model
                 resolved: None,
                 efforts: vec![level.into()],
                 default_effort: Some(level.into()),
+                endpoint: None,
             }),
         }
     }

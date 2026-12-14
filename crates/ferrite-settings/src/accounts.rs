@@ -343,8 +343,9 @@ fn newer(a: Option<WireRateWindow>, b: Option<WireRateWindow>) -> Option<WireRat
     }
 }
 
-/// Every row, by provider in `Provider::ALL` order: held accounts by when
-/// they were made, then the CLI sign-in's.
+/// Every row, by provider in `Provider::ALL` order: held subscriptions by
+/// when they were made, then the CLI sign-in's. An Endpoint is no row
+/// here: no Thread pins or follows one.
 fn listed(inputs: &AccountsInputs, now: SystemTime) -> Vec<Listed> {
     let in_effect = inputs.set.in_effect();
     let now_ms = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64;
@@ -354,7 +355,7 @@ fn listed(inputs: &AccountsInputs, now: SystemTime) -> Vec<Listed> {
         let mut held: Vec<_> = inputs
             .set
             .records()
-            .filter_map(|record| Some((&record.id, record.held.as_ref()?)))
+            .filter_map(|record| Some((&record.id, record.held.as_ref()?.token()?)))
             .filter(|(_, held)| held.provider == provider)
             .collect();
         held.sort_by_key(|(id, held)| (held.made_ms, (*id).clone()));
@@ -602,7 +603,7 @@ fn cli_standing(machine: &MachineFacts, provider: Provider, name: Option<&str>) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferrite_core::account::{Held, Record};
+    use ferrite_core::account::{Held, Record, Token};
     use ferrite_ui::testing::{click, mount, record, shows, Heard};
     use gpui::prelude::*;
     use gpui::{div, px, Entity, FocusHandle, TestAppContext, VisualTestContext};
@@ -657,11 +658,11 @@ mod tests {
         Record {
             id: AccountId::new(id),
             changed_ms: made_ms,
-            held: Some(Held {
+            held: Some(Held::Token(Token {
                 provider: Provider::Claude,
                 label: AccountLabel::default(),
                 made_ms,
-            }),
+            })),
         }
     }
 
@@ -782,7 +783,7 @@ mod tests {
     fn a_typed_name_wins_over_a_reported_one(cx: &mut TestAppContext) {
         let mut inputs = two();
         let mut work = held("work", 1);
-        if let Some(held) = &mut work.held {
+        if let Some(Held::Token(held)) = &mut work.held {
             held.label.name = Some("Work Max".into());
         }
         work.changed_ms = 5;

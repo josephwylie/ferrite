@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
-use ferrite_core::account::{Account, AccountId, AccountSet, Record};
+use ferrite_core::account::{Account, AccountId, AccountSet, Held, Record};
 use ferrite_core::protocol::{AccountsStep, Done, Withheld};
 use ferrite_core::provider::Provider;
 
@@ -288,7 +288,7 @@ impl Cockpit {
                 // The token is this record's only while its holder still
                 // has the record; else the next pump asks again.
                 let current = self.shared(*from).account_set().and_then(|copy| copy.record(&record.id));
-                let Some(held) = record.held.clone().filter(|_| current == Some(record)) else {
+                let Some(held) = record.held.as_ref().and_then(Held::token).cloned().filter(|_| current == Some(record)) else {
                     return;
                 };
                 let put = AccountsStep::Put {

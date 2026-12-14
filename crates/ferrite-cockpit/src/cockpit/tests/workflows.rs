@@ -244,6 +244,7 @@ fn routes_problems_and_pickers(cx: &mut TestAppContext) {
                 resolved: None,
                 efforts: vec!["high".into()],
                 default_effort: None,
+                endpoint: None,
             }],
         ))
         .unwrap();

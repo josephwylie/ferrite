@@ -150,6 +150,7 @@ pub(in crate::providers) fn parse_capabilities(
                             resolved,
                             efforts,
                             default_effort: None,
+                            endpoint: None,
                             value,
                         })
                     })

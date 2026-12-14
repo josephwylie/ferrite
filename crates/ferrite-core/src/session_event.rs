@@ -387,6 +387,10 @@ pub struct ModelInfo {
     /// The effort the provider applies when none is asked for, when it
     /// says (Codex does; Claude does not).
     pub default_effort: Option<String>,
+    /// The Endpoint that serves it, for a self-hosted model: its value is
+    /// `@<endpoint>/<id>`. Absent from a Server before Endpoints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
 }
 
 impl ModelInfo {
@@ -400,6 +404,7 @@ impl ModelInfo {
             resolved: None,
             efforts: Vec::new(),
             default_effort: None,
+            endpoint: None,
             value,
         }
     }

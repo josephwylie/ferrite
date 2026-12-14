@@ -4095,17 +4095,17 @@ impl crate::account::AccountSet {
         removed: Option<&[WireRemovedAccount]>,
         active: &[WireActiveAccount],
     ) -> Option<Self> {
-        use crate::account::{Held, Record};
+        use crate::account::{Held, Record, Token};
         let mut set = Self::default();
         for account in accounts {
             set.apply(Record {
                 id: account.id.clone(),
                 changed_ms: account.changed_ms.unwrap_or(account.made_ms),
-                held: Some(Held {
+                held: Some(Held::Token(Token {
                     provider: account.provider,
                     label: account.label.clone(),
                     made_ms: account.made_ms,
-                }),
+                })),
             });
         }
         for marker in removed? {

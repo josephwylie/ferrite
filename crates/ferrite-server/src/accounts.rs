@@ -21,7 +21,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use ferrite_core::account::{Account, AccountId, AccountLabel, AccountSet, ActiveAccounts, Held, Record, TOKEN_LIFETIME_MS};
+use ferrite_core::account::{Account, AccountId, AccountLabel, AccountSet, ActiveAccounts, Held, Record, Token, TOKEN_LIFETIME_MS};
 use ferrite_core::machine::remote::{random_secret, write_private};
 use ferrite_core::protocol::{
     AccountsStep, Done, ErrorCode, ServerMessage, WireError, WireHeldAccount, WireHeldStatus, Withheld,
@@ -93,11 +93,11 @@ impl From<Records> for Replica {
             copy.set.apply(Record {
                 id: kept.id.clone(),
                 changed_ms: kept.changed_ms.unwrap_or(kept.made_ms),
-                held: Some(Held {
+                held: Some(Held::Token(Token {
                     provider: kept.provider,
                     label: kept.label,
                     made_ms: kept.made_ms,
-                }),
+                })),
             });
             copy.warned.insert(kept.id, kept.warned);
         }
@@ -123,7 +123,7 @@ impl Replica {
         };
         for record in self.set.records() {
             match &record.held {
-                Some(held) => records.accounts.push(Kept {
+                Some(Held::Token(held)) => records.accounts.push(Kept {
                     id: record.id.clone(),
                     provider: held.provider,
                     label: held.label.clone(),
@@ -131,6 +131,7 @@ impl Replica {
                     changed_ms: Some(record.changed_ms),
                     warned: self.warned.get(&record.id).cloned().unwrap_or_default(),
                 }),
+                Some(Held::Endpoint(_)) => {}
                 None => records.removed.push(Removed {
                     id: record.id.clone(),
                     changed_ms: record.changed_ms,
@@ -151,11 +152,11 @@ impl Replica {
 
 /// What a held account is called in a sentence: its name, else its id.
 fn called<'a>(id: &'a AccountId, held: &'a Held) -> &'a str {
-    held.label.name.as_deref().unwrap_or(id.as_str())
+    held.token().and_then(|token| token.label.name.as_deref()).unwrap_or(id.as_str())
 }
 
 /// A held account as a window shows it, with how its token stands here.
-fn wire(record: &Record, held: &Held, now_ms: i64) -> WireHeldAccount {
+fn wire(id: &AccountId, changed_ms: i64, held: &Token, now_ms: i64) -> WireHeldAccount {
     let expires_ms = held.made_ms + TOKEN_LIFETIME_MS;
     let left = expires_ms - now_ms;
     let status = if left <= 0 {
@@ -166,13 +167,13 @@ fn wire(record: &Record, held: &Held, now_ms: i64) -> WireHeldAccount {
         WireHeldStatus::Active
     };
     WireHeldAccount {
-        id: record.id.clone(),
+        id: id.clone(),
         provider: held.provider,
         label: held.label.clone(),
         made_ms: held.made_ms,
         expires_ms,
         status,
-        changed_ms: Some(record.changed_ms),
+        changed_ms: Some(changed_ms),
     }
 }
 
@@ -243,8 +244,8 @@ impl Accounts {
         let mut copy = self.copy();
         if let (true, Account::Held(id)) = (asked, &account) {
             let held = copy.held(id, &self.machine)?;
-            if held.provider != provider {
-                return Err(format!("{} is a {} account, not a {provider} one", called(id, held), held.provider));
+            if held.provider() != provider {
+                return Err(format!("{} is a {} account, not a {provider} one", called(id, held), held.provider()));
             }
         }
         let changed = copy.set.activate(provider, account, set_ms);
@@ -259,7 +260,7 @@ impl Accounts {
         let copy = self.copy();
         copy.set
             .records()
-            .filter_map(|record| record.held.as_ref().map(|held| wire(record, held, now_ms)))
+            .filter_map(|record| record.held.as_ref()?.token().map(|held| wire(&record.id, record.changed_ms, held, now_ms)))
             .collect()
     }
 
@@ -270,14 +271,14 @@ impl Accounts {
         if !well_formed(&record.id) {
             return Err(io::Error::other(format!("{:?} is no account id", record.id.as_str())));
         }
-        let made_ms = record.held.as_ref().map(|held| held.made_ms);
+        let made_ms = record.held.as_ref().map(Held::made_ms);
         let mut copy = self.copy();
         let mut next = copy.set.clone();
         if !next.apply(record.clone()) {
             return Ok(false);
         }
         self.keep(&record.id, token)?;
-        if copy.set.held(&record.id).map(|held| held.made_ms) != made_ms {
+        if copy.set.held(&record.id).map(Held::made_ms) != made_ms {
             copy.warned.remove(&record.id);
         }
         copy.set = next;
@@ -339,7 +340,7 @@ impl Accounts {
         let Replica { set, warned } = &mut *copy;
         let mut due = Vec::new();
         for record in set.records() {
-            let Some(held) = &record.held else {
+            let Some(held) = record.held.as_ref().and_then(Held::token) else {
                 continue;
             };
             let expires_ms = held.made_ms + TOKEN_LIFETIME_MS;
@@ -507,20 +508,21 @@ impl Server {
                                         AccountLabel { name, plan: None },
                                     ),
                                     Makes::Renewal(id) => {
-                                        let label = held.copy().set.held(&id).map(|held| held.label.clone()).unwrap_or_default();
+                                        let label = held.copy().set.token(&id).map(|held| held.label.clone()).unwrap_or_default();
                                         (id, label)
                                     }
                                 };
+                                let subscription = Token {
+                                    provider: Provider::Claude,
+                                    label,
+                                    made_ms: now_ms,
+                                };
+                                let shown = wire(&id, now_ms, &subscription, now_ms);
                                 let record = Record {
                                     id,
                                     changed_ms: now_ms,
-                                    held: Some(Held {
-                                        provider: Provider::Claude,
-                                        label,
-                                        made_ms: now_ms,
-                                    }),
+                                    held: Some(Held::Token(subscription)),
                                 };
-                                let shown = wire(&record, record.held.as_ref().expect("held"), now_ms);
                                 held.put(record, &token)
                                     .map(|_| Some(Done::AccountAdded { account: shown }))
                                     .map_err(|error| failed(error.to_string()))
@@ -560,11 +562,11 @@ impl Server {
                 let record = Record {
                     id: id.clone(),
                     changed_ms: changed_ms.unwrap_or(now_ms),
-                    held: Some(Held {
+                    held: Some(Held::Token(Token {
                         provider: *provider,
                         label: label.clone(),
                         made_ms: *made_ms,
-                    }),
+                    })),
                 };
                 let put = self.held.put(record, token);
                 if let Ok(true) = put {
@@ -693,14 +695,14 @@ mod tests {
         Record {
             id: AccountId::new(id),
             changed_ms: made_ms,
-            held: Some(Held {
+            held: Some(Held::Token(Token {
                 provider: Provider::Claude,
                 label: AccountLabel {
                     name: Some(format!("{id}@example.com")),
                     plan: None,
                 },
                 made_ms,
-            }),
+            })),
         }
     }
 

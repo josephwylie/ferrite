@@ -154,6 +154,7 @@ fn model(value: &str) -> crate::ModelInfo {
         resolved: None,
         efforts: vec!["low".into(), "high".into()],
         default_effort: Some("high".into()),
+        endpoint: None,
     }
 }
 

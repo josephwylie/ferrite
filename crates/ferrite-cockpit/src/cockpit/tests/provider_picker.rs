@@ -248,6 +248,7 @@ fn discovery_updates_an_open_draft_picker_without_starting_a_session(cx: &mut Te
         resolved: None,
         efforts: vec!["medium".into(), "ultra".into()],
         default_effort: Some("medium".into()),
+        endpoint: None,
     }];
     tx.send((Provider::Codex, models.clone())).unwrap();
     tick(cx);
@@ -349,6 +350,7 @@ fn model(value: &str, display: &str, efforts: &[&str]) -> ferrite_core::ModelInf
         resolved: None,
         efforts: efforts.iter().map(|effort| effort.to_string()).collect(),
         default_effort: None,
+        endpoint: None,
     }
 }
 
