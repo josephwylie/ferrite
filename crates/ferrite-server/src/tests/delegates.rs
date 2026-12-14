@@ -953,3 +953,37 @@ fn a_delegate_on_a_self_hosted_model_runs_on_its_endpoint_or_not_at_all() {
     );
     assert_eq!(world.peer.told.lock().unwrap().accounts.len(), 1, "nothing more started there");
 }
+
+/// AC (ADR 0056): a Thread on a self-hosted model is not started on a
+/// machine whose Server is from before them, which would send it to
+/// Anthropic on its own sign-in; it is told to update Ferrite there.
+#[test]
+fn a_self_hosted_start_is_refused_by_a_server_from_before_endpoints() {
+    let dir = scratch("delegates-endpoint-older-peer");
+    takes_delegates(&dir, false);
+    let peer = serve_configured(
+        dir,
+        None,
+        Tuning::default(),
+        Box::new(|server: &mut Server| server.before_endpoints = true),
+    );
+    let link = Link::to(&peer);
+    let parent = parent_in(scratch("delegates-endpoint-older"), &link);
+    let mut window = attach(&parent.address);
+    let (thread, agent) = open(&mut window, &parent);
+    let world = World {
+        peer,
+        link,
+        parent,
+        window,
+        thread,
+        agent,
+    };
+    let refused = world.as_agent(
+        "thread.start",
+        serde_json::json!({ "machine": "pc", "cwd": world.peer.dir, "args": ["--model", "@gpu/qwen3-coder"] }),
+    );
+    let message = refused["error"]["message"].as_str().unwrap_or_else(|| panic!("{refused}"));
+    assert!(message.contains("before self-hosted models") && message.contains("update Ferrite on pc"), "{message}");
+    assert!(world.peer.told.lock().unwrap().accounts.is_empty(), "nothing started there");
+}

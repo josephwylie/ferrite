@@ -639,7 +639,7 @@ struct Server {
     #[cfg(test)]
     passes: Arc<std::sync::atomic::AtomicUsize>,
     /// It plays a Server from before Endpoints: its welcome does not say
-    /// `Capability::Endpoints`.
+    /// `Capability::Endpoints`, nor its `identity.get` `endpoints`.
     #[cfg(test)]
     before_endpoints: bool,
 }
@@ -843,6 +843,7 @@ impl Server {
     }
 
     fn message(&mut self, id: ClientId, message: ClientMessage) {
+        let runs_endpoints = self.runs_endpoints();
         let Some(client) = self.clients.get_mut(&id) else {
             return;
         };
@@ -854,7 +855,6 @@ impl Server {
             } = message
             {
                 let now = ferrite_core::clock::instant();
-                #[cfg_attr(not(test), allow(unused_mut))]
                 let mut welcome = protocol::welcome(
                     generation,
                     self.info.clone(),
@@ -865,9 +865,8 @@ impl Server {
                     self.instance.clone(),
                     protocol::ms_since(now, self.started),
                 );
-                #[cfg(test)]
                 if let ServerMessage::Welcome { capabilities, .. } = &mut welcome {
-                    capabilities.retain(|said| !(self.before_endpoints && *said == Capability::Endpoints));
+                    capabilities.retain(|said| runs_endpoints || *said != Capability::Endpoints);
                 }
                 let accepted = !matches!(welcome, ServerMessage::Welcome { error: Some(_), .. });
                 let _ = client.connection.send(welcome);
@@ -1883,6 +1882,17 @@ fn failed(error: impl ToString) -> WireError {
     WireError {
         code: ErrorCode::Failed,
         message: error.to_string(),
+    }
+}
+
+impl Server {
+    /// Whether it keeps and runs self-hosted models (ADR 0056): this
+    /// build does, unless a test plays one from before them.
+    fn runs_endpoints(&self) -> bool {
+        #[cfg(test)]
+        return !self.before_endpoints;
+        #[cfg(not(test))]
+        true
     }
 }
 

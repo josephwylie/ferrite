@@ -266,7 +266,9 @@ impl Server {
                 Some(result) => result,
                 None => return,
             },
-            Method::IdentityGet(_) => Ok(json!({ "server_id": self.id })),
+            // `endpoints`: it runs self-hosted models (ADR 0056). A Server
+            // before them would send one to Anthropic on its own sign-in.
+            Method::IdentityGet(_) => Ok(json!({ "server_id": self.id, "endpoints": self.runs_endpoints() })),
             Method::ProviderList(MachineParams { machine: None }) => Ok(self.providers()),
             Method::ProviderList(MachineParams {
                 machine: Some(machine),

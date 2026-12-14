@@ -1417,6 +1417,9 @@ impl Server {
         None
     }
 
+    /// Start a Thread on `machine`. One on a self-hosted model starts only
+    /// where the Server runs them: one before them would send it to
+    /// Anthropic on its own sign-in.
     pub(super) fn api_remote_thread_start(
         &mut self,
         caller: CallerId,
@@ -1443,6 +1446,7 @@ impl Server {
             }
         }
         params.machine = None;
+        let served = names_served_model(&params.args);
         let repository = from
             .and_then(|t| self.engine.thread(t))
             .and_then(|view| view.workspace())
@@ -1455,6 +1459,17 @@ impl Server {
                 let peer = peers
                     .identify(&machine)
                     .map_err(|err| ApiError::new(Code::Failed, format_peer_failure(&machine, &err)))?;
+                if served {
+                    let identity = peers
+                        .call(&peer.server, Method::IdentityGet(Default::default()))
+                        .map_err(|call| ApiError::new(Code::Failed, format_peer_failure(&machine, &call.failure)))?;
+                    if identity["endpoints"] != true {
+                        return Err(ApiError::new(
+                            Code::Failed,
+                            format!("{machine} runs a Ferrite from before self-hosted models, so nothing started there: update Ferrite on {machine} first."),
+                        ));
+                    }
+                }
                 if params.cwd.as_os_str().is_empty() {
                     let cwd = resolve_remote_cwd(
                         &peers,
@@ -1753,4 +1768,11 @@ fn hosted_poll_response(hosted: &HostedSubagent, after_seq: u64) -> Value {
         "next_seq": hosted.next_seq,
         "done": hosted.done,
     })
+}
+
+/// Whether a start's arguments name a self-hosted model (`--model
+/// @gpu/qwen3-coder`).
+fn names_served_model(args: &[String]) -> bool {
+    let after_flag = args.windows(2).any(|pair| pair[0] == "--model" && pair[1].starts_with('@'));
+    after_flag || args.iter().any(|arg| arg.starts_with("--model=@"))
 }
