@@ -4465,15 +4465,28 @@ impl Engine {
         self.spawner.discover_commands(provider, cwd)
     }
 
-    /// What this machine lists of the provider's models: what its agents
-    /// announced, and for Claude each Endpoint's rows after them. What
-    /// windows and the Factory read.
+    /// What windows and the Factory are sent of the provider's models:
+    /// what its agents announced, and for Claude each Endpoint's rows
+    /// after the announced-or-fallback ones. With no Endpoint rows, what
+    /// was announced alone, nothing until then: a window applies the
+    /// fallback itself, and a Factory check leaves an unlisted provider
+    /// unchecked. Endpoint rows never stand in for the fallback, so a
+    /// window from before them still lists Claude's own models.
     pub fn listed_models(&self, provider: Provider) -> Vec<ModelInfo> {
-        let mut rows = self.announced_models(provider);
-        if provider == Provider::Claude {
-            let served = self.endpoints.iter().flat_map(|(name, models)| ferrite_core::endpoint::rows(name, models));
-            rows.extend(served);
+        let announced = self.announced_models(provider);
+        let served: Vec<ModelInfo> = match provider {
+            Provider::Claude => self
+                .endpoints
+                .iter()
+                .flat_map(|(name, models)| ferrite_core::endpoint::rows(name, models))
+                .collect(),
+            _ => Vec::new(),
+        };
+        if served.is_empty() {
+            return announced;
         }
+        let mut rows = ferrite_core::models::catalog(provider, &announced);
+        rows.extend(served);
         rows
     }
 

@@ -323,11 +323,8 @@ fn an_endpoint_thread_is_untitled_and_its_rows_join_claudes_catalog() {
     assert_eq!(claude.last().map(|row| row.value.as_str()), Some("@gpu/qwen4"));
     assert!(world.engine.model_catalog(Provider::Codex).iter().all(|row| row.endpoint.is_none()));
     let states = world.engine.provider_states();
-    assert_eq!(
-        ferrite_core::models::catalog(Provider::Claude, &states[0].models),
-        claude,
-        "windows make the same catalog of what they are sent"
-    );
+    assert_eq!(states[0].models, claude, "a window, even one from before Endpoints, lists the same");
+    assert!(states[1].models.is_empty(), "nothing announced, nothing listed: a window falls back itself");
     let pin = protocol::Op::PinAccount {
         thread: world.thread,
         account: Some(wire("gpu")),

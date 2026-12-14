@@ -158,15 +158,14 @@ pub fn fallback(provider: Provider) -> Vec<ModelInfo> {
 }
 
 /// The models `provider` offers: what its adapter announced when any
-/// did, else the fallback catalog, and the Endpoints' rows listed with
-/// them after. Every row, superseded ones included, so a Thread pinned
-/// to an older model still finds its name and ladder.
-pub fn catalog(provider: Provider, listed: &[ModelInfo]) -> Vec<ModelInfo> {
-    let (served, announced): (Vec<ModelInfo>, Vec<ModelInfo>) =
-        listed.iter().cloned().partition(|row| row.endpoint.is_some());
-    let mut rows = if announced.is_empty() { fallback(provider) } else { announced };
-    rows.extend(served);
-    rows
+/// did, else the fallback catalog. Every row, superseded ones included,
+/// so a Thread pinned to an older model still finds its name and ladder.
+pub fn catalog(provider: Provider, announced: &[ModelInfo]) -> Vec<ModelInfo> {
+    if announced.is_empty() {
+        fallback(provider)
+    } else {
+        announced.to_vec()
+    }
 }
 
 /// The rows a model picker shows: `rows` without any a newer version of
@@ -509,15 +508,12 @@ mod tests {
     }
 
     /// A served model keeps its server's id in every name, and no newer
-    /// cloud model hides it; it takes no effort. Its rows alone are no
-    /// announcement: the fallback still stands in before them.
+    /// cloud model hides it; it takes no effort.
     #[test]
     fn a_served_model_is_named_as_its_server_wrote_it() {
         let name = crate::endpoint::EndpointName::parse("gpu").unwrap();
-        let served = crate::endpoint::rows(&name, &["qwen4-35b-a3b".into(), "claude-opus-4-1".into()]);
         let mut rows = fallback(Provider::Claude);
-        rows.extend(served.clone());
-        assert_eq!(catalog(Provider::Claude, &served), rows);
+        rows.extend(crate::endpoint::rows(&name, &["qwen4-35b-a3b".into(), "claude-opus-4-1".into()]));
         let menu = menu(rows.clone(), None);
         assert!(menu.iter().any(|row| row.value == "@gpu/claude-opus-4-1"), "never superseded");
         assert_eq!(label("@gpu/qwen4-35b-a3b", &rows), "qwen4-35b-a3b");
