@@ -138,10 +138,9 @@ pub struct ClaudeConfig {
     /// Ferrite's caller context for the agent (`api::caller_environment`):
     /// set over whatever the CLI inherited.
     pub env: Vec<(String, std::ffi::OsString)>,
-    /// The token of the held account it runs on (ADR 0055), set on its own
-    /// path after `env`, so no caller sets or sees it. `None`: the CLI's
-    /// own sign-in.
-    pub credential: Option<ferrite_core::protocol::Withheld>,
+    /// What it runs on (ADR 0055, ADR 0056), set on its own path after
+    /// `env`, so no caller sets or sees it.
+    pub backing: Backing,
     /// Extra arguments, after Ferrite's own (`thread.start --args`).
     pub args: Vec<String>,
     /// How long spawn waits for the initialize answer: five seconds,
@@ -170,7 +169,7 @@ impl Default for ClaudeConfig {
             api_tools: None,
             instructions: None,
             env: Vec::new(),
-            credential: None,
+            backing: Backing::Cli,
             args: Vec::new(),
             handshake_timeout: HANDSHAKE_TIMEOUT,
         }
@@ -189,13 +188,163 @@ const OUTRANKING: [&str; 5] = [
     "ANTHROPIC_API_KEY",
 ];
 
-/// Have `command` run on a held account's `token`, and on nothing that
-/// would outrank it.
-fn run_on(command: &mut std::process::Command, token: &ferrite_core::protocol::Withheld) {
-    for name in OUTRANKING {
-        command.env_remove(name);
+/// What a Claude Session runs on: whose credential, and which server.
+#[derive(Debug, Clone, Default)]
+pub enum Backing {
+    /// The CLI's own sign-in.
+    #[default]
+    Cli,
+    /// A held subscription's token (ADR 0055).
+    Token(ferrite_core::protocol::Withheld),
+    /// A model server the operator hosts (ADR 0056). Its key is never
+    /// optional: a blank one is kept as the word `none`, so the CLI never
+    /// sends its own sign-in to the server.
+    Endpoint {
+        name: ferrite_core::endpoint::EndpointName,
+        address: ferrite_core::endpoint::Address,
+        key: ferrite_core::protocol::Withheld,
+        context: Option<u32>,
+    },
+}
+
+/// The aliases a Subagent may ask for by name: each is pointed at a served
+/// model, so no alias leaves its server.
+const ALIASES: [&str; 4] = [
+    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    "ANTHROPIC_DEFAULT_FABLE_MODEL",
+];
+
+/// Have `command` run on `backing`, and on nothing that would outrank it.
+/// `model` is the id an Endpoint's Session is told. The CLI's own sign-in
+/// changes nothing.
+fn run_on(command: &mut std::process::Command, backing: &Backing, model: Option<&str>) {
+    match backing {
+        Backing::Cli => {}
+        Backing::Token(token) => {
+            for name in OUTRANKING {
+                command.env_remove(name);
+            }
+            command.env("CLAUDE_CODE_OAUTH_TOKEN", token.reveal());
+        }
+        Backing::Endpoint {
+            address, key, context, ..
+        } => {
+            for name in OUTRANKING.iter().chain(&["CLAUDE_CODE_OAUTH_TOKEN"]) {
+                command.env_remove(name);
+            }
+            command.env("ANTHROPIC_BASE_URL", address.as_str());
+            command.env("ANTHROPIC_AUTH_TOKEN", key.reveal());
+            for alias in ALIASES {
+                command.env(alias, model.unwrap_or_default());
+            }
+            command.env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
+            if let Some(context) = context {
+                command.env("CLAUDE_CODE_MAX_CONTEXT_TOKENS", context.to_string());
+            }
+        }
     }
-    command.env("CLAUDE_CODE_OAUTH_TOKEN", token.reveal());
+}
+
+/// The CLI's command line and environment for `config`, run as `program`.
+pub(crate) fn command(program: &str, config: &ClaudeConfig) -> std::process::Command {
+    let mut command = ferrite_core::spawn::agent(program);
+    // Print mode emits these only when asked; the SDK sets them for its
+    // hosts.
+    // The CLI's own checklist tools stay as the CLI decides (off for
+    // current models in print mode unless the Server's environment sets
+    // `CLAUDE_CODE_ENABLE_TODO_TOOLS`, verified on 2.1.318).
+    command.envs([
+        ("CLAUDE_CODE_EMIT_TOOL_USE_SUMMARIES", "1"),
+        ("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS", "1"),
+        // File checkpoints for rewind:
+        // on from now so later rewinds can restore files.
+        ("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "1"),
+    ]);
+    command.envs(config.env.iter().cloned());
+    run_on(&mut command, &config.backing, config.model.as_deref());
+    command.args([
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--include-partial-messages",
+        "--forward-subagent-text",
+        "--verbose",
+        // Route tool permissions to Ferrite over the control protocol
+        // instead of letting the CLI answer them alone. A cockpit whose
+        // whole job is surfacing Decisions cannot leave this to config.
+        // Undocumented in `--help` on 2.1.243; `stdio` is the magic value
+        // that means "ask the host on stdin", verified by capture.
+        "--permission-prompt-tool",
+        "stdio",
+    ]);
+    command.args(thinking_args(config.effort.as_deref()));
+    command.args([
+        "--prompt-suggestions",
+        if config.prompt_suggestions {
+            "true"
+        } else {
+            "false"
+        },
+    ]);
+    if let Some(session_id) = &config.resume {
+        // Continue the named conversation instead of starting one. The
+        // CLI reloads history from its own session files; probed on
+        // 2.1.243, the resumed process keeps the same session id.
+        command.args(["--resume", session_id.as_str()]);
+        if let Some(at) = &config.resume_at {
+            command.args(["--resume-session-at", at.as_str()]);
+            if let Some(prompt) = &config.resume_drops {
+                command.args(["--resume-drops-turn", prompt.as_str()]);
+            }
+        }
+        if config.fork {
+            command.arg("--fork-session");
+        }
+    }
+    if let Some(model) = &config.model {
+        command.args(["--model", model.as_str()]);
+    }
+    if let Some(mode) = &config.permission_mode {
+        command.args(["--permission-mode", mode.as_str()]);
+    }
+    if let Some(name) = config
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        command.args(["--name", name]);
+    }
+    if let Some(cwd) = &config.cwd {
+        command.current_dir(cwd);
+    }
+    for directory in &config.additional_directories {
+        command.arg("--add-dir").arg(directory);
+    }
+    // Ferrite's own tools are never a Decision: pre-allowed, so no
+    // permission mode asks for them (verified on 2.1.292 in `default`).
+    if config.operator_reads {
+        command.args(["--allowedTools", ferrite_core::next_steps::CLAUDE_NAME]);
+    }
+    if mcp::Server::offered(config.visuals.as_ref()) {
+        command.args(["--allowedTools", ferrite_core::visual::CLAUDE_NAME]);
+    }
+    if config.browser.is_some() {
+        command.args(["--allowedTools", ferrite_core::browser::tools::CLAUDE_NAME]);
+    }
+    for definition in config
+        .api_tools
+        .iter()
+        .flat_map(|tools| tools.definitions())
+    {
+        command.args(["--allowedTools", &mcp::claude_name(&definition.name)]);
+    }
+    command.args(&config.args);
+    command
 }
 
 /// Spawn failed before a Session existed.
@@ -398,105 +547,7 @@ impl ClaudeSession {
         // cannot exec; everything spawns through the resolved answer.
         let program = ferrite_core::spawn::spawnable_program(&config.program);
         check_version(&program)?;
-
-        let mut command = ferrite_core::spawn::agent(&program);
-        // Print mode emits these only when asked; the SDK sets them for its
-        // hosts.
-        // The CLI's own checklist tools stay as the CLI decides (off for
-        // current models in print mode unless the Server's environment sets
-        // `CLAUDE_CODE_ENABLE_TODO_TOOLS`, verified on 2.1.318).
-        command.envs([
-            ("CLAUDE_CODE_EMIT_TOOL_USE_SUMMARIES", "1"),
-            ("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS", "1"),
-            // File checkpoints for rewind:
-            // on from now so later rewinds can restore files.
-            ("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "1"),
-        ]);
-        command.envs(config.env.iter().cloned());
-        if let Some(token) = &config.credential {
-            run_on(&mut command, token);
-        }
-        command.args([
-            "-p",
-            "--input-format",
-            "stream-json",
-            "--output-format",
-            "stream-json",
-            "--include-partial-messages",
-            "--forward-subagent-text",
-            "--verbose",
-            // Route tool permissions to Ferrite over the control protocol
-            // instead of letting the CLI answer them alone. A cockpit whose
-            // whole job is surfacing Decisions cannot leave this to config.
-            // Undocumented in `--help` on 2.1.243; `stdio` is the magic value
-            // that means "ask the host on stdin", verified by capture.
-            "--permission-prompt-tool",
-            "stdio",
-        ]);
-        command.args(thinking_args(config.effort.as_deref()));
-        command.args([
-            "--prompt-suggestions",
-            if config.prompt_suggestions {
-                "true"
-            } else {
-                "false"
-            },
-        ]);
-        if let Some(session_id) = &config.resume {
-            // Continue the named conversation instead of starting one. The
-            // CLI reloads history from its own session files; probed on
-            // 2.1.243, the resumed process keeps the same session id.
-            command.args(["--resume", session_id.as_str()]);
-            if let Some(at) = &config.resume_at {
-                command.args(["--resume-session-at", at.as_str()]);
-                if let Some(prompt) = &config.resume_drops {
-                    command.args(["--resume-drops-turn", prompt.as_str()]);
-                }
-            }
-            if config.fork {
-                command.arg("--fork-session");
-            }
-        }
-        if let Some(model) = &config.model {
-            command.args(["--model", model.as_str()]);
-        }
-        if let Some(mode) = &config.permission_mode {
-            command.args(["--permission-mode", mode.as_str()]);
-        }
-        if let Some(name) = config
-            .name
-            .as_deref()
-            .map(str::trim)
-            .filter(|n| !n.is_empty())
-        {
-            command.args(["--name", name]);
-        }
-        if let Some(cwd) = &config.cwd {
-            command.current_dir(cwd);
-        }
-        for directory in &config.additional_directories {
-            command.arg("--add-dir").arg(directory);
-        }
-        // Ferrite's own tools are never a Decision: pre-allowed, so no
-        // permission mode asks for them (verified on 2.1.292 in `default`).
-        if config.operator_reads {
-            command.args(["--allowedTools", ferrite_core::next_steps::CLAUDE_NAME]);
-        }
-        if mcp::Server::offered(config.visuals.as_ref()) {
-            command.args(["--allowedTools", ferrite_core::visual::CLAUDE_NAME]);
-        }
-        if config.browser.is_some() {
-            command.args(["--allowedTools", ferrite_core::browser::tools::CLAUDE_NAME]);
-        }
-        for definition in config
-            .api_tools
-            .iter()
-            .flat_map(|tools| tools.definitions())
-        {
-            command.args(["--allowedTools", &mcp::claude_name(&definition.name)]);
-        }
-        command.args(&config.args);
-        let mut child = command
+        let mut child = command(&program, &config)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1667,7 +1718,7 @@ mod tests {
         let token = ferrite_core::protocol::Withheld::new("not-a-real-token");
         let mut command = std::process::Command::new("claude");
         command.env("ANTHROPIC_API_KEY", "from-the-caller");
-        run_on(&mut command, &token);
+        run_on(&mut command, &Backing::Token(token.clone()), None);
         let env: std::collections::HashMap<_, _> = command
             .get_envs()
             .map(|(name, value)| (name.to_string_lossy().into_owned(), value.map(|v| v.to_string_lossy().into_owned())))
@@ -1677,7 +1728,7 @@ mod tests {
             assert_eq!(env[name], None, "{name} is taken away");
         }
         let config = ClaudeConfig {
-            credential: Some(token),
+            backing: Backing::Token(token),
             ..ClaudeConfig::default()
         };
         assert!(!format!("{config:?}").contains("not-a-real"));

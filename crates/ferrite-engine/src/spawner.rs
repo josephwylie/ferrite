@@ -13,9 +13,11 @@ use crate::engine::{Preparation, RssSampler, SpawnRequest, Spawner};
 use ferrite_core::memory::rss_bytes;
 use ferrite_core::provider::Provider;
 use crate::providers::{
-    AcpConfig, AcpSession, ClaudeConfig, ClaudeSession, CodexConfig, CodexSession, ResumeRefused,
-    Session,
+    AcpConfig, AcpSession, Backing, ClaudeConfig, ClaudeSession, CodexConfig, CodexSession,
+    ResumeRefused, Session,
 };
+use ferrite_core::account::Account;
+use ferrite_core::endpoint::Served;
 use crate::session::SessionLifecycle;
 use ferrite_core::runtime_mode::RuntimeMode;
 use ferrite_core::settings::SessionDefaults;
@@ -25,12 +27,13 @@ use ferrite_core::ThreadId;
 /// a busy agent legitimately grows, and a restart costs the operator context.
 pub const RSS_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
 
-/// The tokens of the accounts this machine holds (ADR 0055): the Server
-/// keeps them.
+/// The accounts this machine holds (ADR 0055, ADR 0056): the Server keeps
+/// them.
 pub trait Credentials: Send + Sync {
-    /// `id`'s token on this machine; or, when it has none, why, in words
-    /// that name the account and the machine.
-    fn token(&self, id: &ferrite_core::account::AccountId) -> Result<ferrite_core::protocol::Withheld, String>;
+    /// What a Claude Session on `id` runs on here: its token, or its
+    /// Endpoint and key; or, when this machine has none, why, in words that
+    /// name the account and the machine.
+    fn backing(&self, id: &ferrite_core::account::AccountId) -> Result<Backing, String>;
 }
 
 /// How the app starts Sessions: the Thread's stored choice becomes a
@@ -69,24 +72,40 @@ impl Spawn {
         }
     }
 
-    /// The token a Claude Session on `account` runs on: none for the CLI's
-    /// own sign-in. A held account this machine lacks fails the start, and
-    /// never falls back to the CLI's sign-in, which would draw on another
-    /// account's allowance unseen.
-    fn credential(
-        &self,
-        account: &ferrite_core::account::Account,
-    ) -> io::Result<Option<ferrite_core::protocol::Withheld>> {
-        let ferrite_core::account::Account::Held(id) = account else {
-            return Ok(None);
+    /// What a Claude Session runs on, and the model its CLI is told: the
+    /// one rule every start passes. A served model runs on its own
+    /// Endpoint alone, told its id there; a plain one on the CLI's sign-in
+    /// or a held subscription, never on an Endpoint. Anything else, and an
+    /// account this machine lacks, fails the start in words, and nothing
+    /// falls back: the CLI's sign-in would draw on another account unseen,
+    /// and a subscription's token must never reach a self-hosted server.
+    fn backing(&self, served: Option<Served<'_>>, model: Option<&str>, account: &Account) -> io::Result<(Backing, Option<String>)> {
+        let refused = |words: String| Err(io::Error::other(words));
+        let held = |id: &ferrite_core::account::AccountId| {
+            let credentials = self.credentials.as_ref().ok_or_else(|| {
+                io::Error::other(format!(
+                    "This Thread runs on {}, and this window holds no accounts.",
+                    id.as_str()
+                ))
+            })?;
+            credentials.backing(id).map_err(io::Error::other)
         };
-        let credentials = self.credentials.as_ref().ok_or_else(|| {
-            io::Error::other(format!(
-                "This Thread runs on the Claude account {}, and this window holds no accounts.",
-                id.as_str()
-            ))
-        })?;
-        credentials.token(id).map(Some).map_err(io::Error::other)
+        match (served, account) {
+            (Some(served), Account::Held(id)) if *id == served.endpoint.account_id() => match held(id)? {
+                backing @ Backing::Endpoint { .. } => Ok((backing, Some(served.model.to_owned()))),
+                _ => refused(format!("{} is a Claude subscription, not a self-hosted server.", id.as_str())),
+            },
+            (Some(served), _) => refused(format!(
+                "{} is served by {}, so it runs on that server alone, never on another account.",
+                served.endpoint.model(served.model),
+                served.endpoint
+            )),
+            (None, Account::Cli) => Ok((Backing::Cli, model.map(str::to_owned))),
+            (None, Account::Held(id)) => match held(id)? {
+                Backing::Endpoint { name, .. } => refused(format!("{name} is a self-hosted server: pick one of its models.")),
+                backing => Ok((backing, model.map(str::to_owned))),
+            },
+        }
     }
 
     /// The tool as this spawn offers it: the operator's level and the
@@ -278,6 +297,10 @@ impl SessionConfig {
     fn spawn(self) -> io::Result<Box<dyn Session + Send>> {
         match self {
             SessionConfig::Claude(config) => {
+                if let Backing::Endpoint { name, address, key, .. } = &config.backing {
+                    let model = config.model.as_deref().unwrap_or_default();
+                    crate::providers::endpoint::ready(name, address, key, model).map_err(io::Error::other)?;
+                }
                 let resuming = config.resume.is_some();
                 let mut session = ClaudeSession::spawn(config)
                     .map_err(|e| ResumeRefused::error(resuming, e.to_string()))?;
@@ -318,6 +341,9 @@ impl SessionConfig {
 
 impl Spawn {
     fn config(&self, request: SpawnRequest) -> io::Result<SessionConfig> {
+        // A model written as a served one runs on its Endpoint or not at
+        // all, on every provider.
+        let served = Served::of(request.provider, request.model).map_err(io::Error::other)?;
         // The Thread's workspace binding decides where the Session works; a
         // Thread from before bindings falls back to where Ferrite started.
         let cwd = request
@@ -366,40 +392,47 @@ impl Spawn {
             .collect();
         let instructions = (!told.is_empty()).then(|| told.join("\n\n"));
         Ok(match request.provider {
-            Provider::Claude => SessionConfig::Claude(ClaudeConfig {
-                credential: self.credential(&request.account)?,
-                program: program.clone(),
-                cwd,
-                model,
-                effort: own_effort.or_else(default_effort),
-                name,
-                permission_mode: {
-                    let own = request.permission_mode.map(str::to_string);
-                    match request.cap {
-                        Some(cap) => Some(cap.hold_claude(own)),
-                        None => own.or(defaults.claude_permission_mode),
-                    }
-                },
-                prompt_suggestions: defaults.placeholder_suggestions,
-                resume,
-                resume_at: request.resume_at.and_then(|point| point.at.clone()),
-                resume_drops: request.resume_at.and_then(|point| point.drops.clone()),
-                fork: request.resume_at.is_some_and(|point| point.fork),
-                additional_directories,
-                visuals: self.visuals(defaults.visuals),
-                browser: request
-                    .thread
-                    .zip(self.browser.as_ref())
-                    .map(|(thread, browser)| browser.for_thread(thread)),
-                api_tools,
-                // A thread-less subagent's replies go to the agent that
-                // started it, and a delegated Thread's to its delegator.
-                operator_reads: request.thread.is_some() && request.delegated_from.is_none(),
-                instructions,
-                env,
-                args,
-                ..ClaudeConfig::default()
-            }),
+            Provider::Claude => {
+                let endpoint = served.is_some();
+                let (backing, model) = self.backing(served, request.model, &request.account)?;
+                SessionConfig::Claude(ClaudeConfig {
+                    backing,
+                    program: program.clone(),
+                    cwd,
+                    model,
+                    // A served model takes no effort.
+                    effort: (!endpoint).then(|| own_effort.or_else(default_effort)).flatten(),
+                    name,
+                    permission_mode: {
+                        let own = request.permission_mode.map(str::to_string);
+                        match request.cap {
+                            Some(cap) => Some(cap.hold_claude(own)),
+                            None => own.or(defaults.claude_permission_mode),
+                        }
+                    },
+                    // A suggestion is one more whole-context turn, on a
+                    // server that may have one slot.
+                    prompt_suggestions: defaults.placeholder_suggestions && !endpoint,
+                    resume,
+                    resume_at: request.resume_at.and_then(|point| point.at.clone()),
+                    resume_drops: request.resume_at.and_then(|point| point.drops.clone()),
+                    fork: request.resume_at.is_some_and(|point| point.fork),
+                    additional_directories,
+                    visuals: self.visuals(defaults.visuals),
+                    browser: request
+                        .thread
+                        .zip(self.browser.as_ref())
+                        .map(|(thread, browser)| browser.for_thread(thread)),
+                    api_tools,
+                    // A thread-less subagent's replies go to the agent that
+                    // started it, and a delegated Thread's to its delegator.
+                    operator_reads: request.thread.is_some() && request.delegated_from.is_none(),
+                    instructions,
+                    env,
+                    args,
+                    ..ClaudeConfig::default()
+                })
+            }
             Provider::Codex => {
                 // Written for Codex's terminal UI (ADR 0030).
                 let launch = crate::providers::codex_launch::from_tui_args(&args);
@@ -550,6 +583,7 @@ impl RssSampler for ProcessRss {
 mod tests {
     use super::*;
     use ferrite_core::settings::Settings;
+    use std::collections::BTreeMap;
 
     /// A Worker's and a Coordinator's Session are bound to their Factory
     /// tools; an ordinary Thread's is offered the PR watch, and the
@@ -1017,37 +1051,55 @@ mod tests {
         panic!("background sample was not adopted");
     }
 
-    /// What a machine holds, standing in for its Server's keep: one
-    /// account, `work`.
-    struct Holds;
+    /// What a machine holds, standing in for its Server's keep: the
+    /// subscription `work` and the Endpoint `gpu`, at `gpu_address`.
+    struct Holds {
+        gpu_address: &'static str,
+    }
+
+    impl Default for Holds {
+        fn default() -> Self {
+            Self {
+                gpu_address: "http://100.64.0.7:8080",
+            }
+        }
+    }
 
     impl Credentials for Holds {
-        fn token(
-            &self,
-            id: &ferrite_core::account::AccountId,
-        ) -> Result<ferrite_core::protocol::Withheld, String> {
+        fn backing(&self, id: &ferrite_core::account::AccountId) -> Result<Backing, String> {
             match id.as_str() {
-                "work" => Ok(ferrite_core::protocol::Withheld::new("not-a-real-token")),
+                "work" => Ok(Backing::Token(ferrite_core::protocol::Withheld::new("not-a-real-token"))),
+                "gpu" => Ok(Backing::Endpoint {
+                    name: ferrite_core::endpoint::EndpointName::parse("gpu").unwrap(),
+                    address: ferrite_core::endpoint::Address::parse(self.gpu_address).unwrap(),
+                    key: ferrite_core::protocol::Withheld::new("not-a-real-key"),
+                    context: Some(65_536),
+                }),
                 other => Err(format!("The Claude account {other} is not on box.")),
             }
         }
     }
 
-    /// A Claude Session runs on a held account's token, and on none for
-    /// the CLI's own sign-in; one this machine lacks does not start, and
-    /// says which account and where. A capped start is no different.
-    #[test]
-    fn a_claude_session_runs_on_its_held_accounts_token_only() {
-        use ferrite_core::account::{Account, AccountId};
-        let spawn = Spawn {
-            credentials: Some(Arc::new(Holds)),
-            ..Spawn::new(Arc::default(), None)
-        };
-        let request = |account, cap| SpawnRequest {
+    fn holding(holds: Holds) -> Spawn {
+        Spawn {
+            credentials: Some(Arc::new(holds)),
+            ..Spawn::new(
+                Arc::new(Mutex::new(SessionDefaults {
+                    claude_effort: Some("high".into()),
+                    placeholder_suggestions: true,
+                    ..Default::default()
+                })),
+                None,
+            )
+        }
+    }
+
+    fn start<'a>(provider: Provider, model: Option<&'a str>, account: ferrite_core::account::Account) -> SpawnRequest<'a> {
+        SpawnRequest {
             thread: Some(ThreadId::new(12)),
-            provider: Provider::Claude,
+            provider,
             account,
-            model: None,
+            model,
             effort: None,
             resume: None,
             resume_at: None,
@@ -1057,28 +1109,162 @@ mod tests {
             additional_directories: Vec::new(),
             launch: Default::default(),
             owner: None,
-            cap,
+            cap: None,
             delegated_from: None,
+        }
+    }
+
+    fn held(id: &str) -> ferrite_core::account::Account {
+        ferrite_core::account::Account::Held(ferrite_core::account::AccountId::new(id))
+    }
+
+    /// What decides a Claude CLI's credential and server, beside every
+    /// `ANTHROPIC_` variable.
+    const CREDENTIAL: [&str; 6] = [
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDE_CODE_USE_FOUNDRY",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+        "CLAUDE_CODE_MAX_CONTEXT_TOKENS",
+    ];
+
+    /// The credential environment a start's CLI gets, as its command sets
+    /// or takes it away, and its arguments.
+    fn launched(spawn: &Spawn, request: SpawnRequest) -> Result<(BTreeMap<String, Option<String>>, Vec<String>), String> {
+        let SessionConfig::Claude(config) = spawn.config(request).map_err(|error| error.to_string())? else {
+            unreachable!("a Claude start");
         };
-        let credential = |account, cap| match spawn.config(request(account, cap)) {
-            Ok(SessionConfig::Claude(config)) => Ok(config.credential.map(|token| token.reveal().to_string())),
-            Ok(_) => unreachable!(),
-            Err(error) => Err(error.to_string()),
+        let command = crate::providers::claude_command(&config.program, &config);
+        let env = command
+            .get_envs()
+            .map(|(name, value)| (name.to_string_lossy().into_owned(), value.map(|v| v.to_string_lossy().into_owned())))
+            .filter(|(name, _)| name.starts_with("ANTHROPIC_") || CREDENTIAL.contains(&name.as_str()))
+            .collect();
+        let args = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        Ok((env, args))
+    }
+
+    fn after<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+        args.iter().position(|arg| arg == flag).map(|at| args[at + 1].as_str())
+    }
+
+    /// Each backing's CLI gets exactly its own credential environment: the
+    /// CLI's sign-in none, a subscription its token and nothing above it,
+    /// an Endpoint its address, its key, its id for every alias and its
+    /// context, with no token of Claude's; and a served model is told its
+    /// bare id, at no effort and with no suggestions.
+    #[test]
+    fn each_backing_starts_the_cli_on_exactly_its_own_environment() {
+        let spawn = holding(Holds::default());
+        let (env, args) = launched(&spawn, start(Provider::Claude, Some("sonnet"), ferrite_core::account::Account::Cli)).unwrap();
+        assert_eq!(env, BTreeMap::new(), "the CLI's sign-in changes nothing");
+        assert_eq!(after(&args, "--model"), Some("sonnet"));
+
+        let removed = |names: &[&str]| names.iter().map(|name| ((*name).to_owned(), None)).collect::<Vec<_>>();
+        let set = |pairs: &[(&str, &str)]| pairs.iter().map(|(name, value)| ((*name).to_owned(), Some((*value).to_owned()))).collect::<Vec<_>>();
+        let (env, args) = launched(&spawn, start(Provider::Claude, Some("sonnet"), held("work"))).unwrap();
+        let token: BTreeMap<_, _> = removed(&[
+            "CLAUDE_CODE_USE_BEDROCK",
+            "CLAUDE_CODE_USE_VERTEX",
+            "CLAUDE_CODE_USE_FOUNDRY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_API_KEY",
+        ])
+        .into_iter()
+        .chain(set(&[("CLAUDE_CODE_OAUTH_TOKEN", "not-a-real-token")]))
+        .collect();
+        assert_eq!(env, token);
+        assert_eq!(after(&args, "--model"), Some("sonnet"));
+
+        let (env, args) = launched(&spawn, start(Provider::Claude, Some("@gpu/Qwen4-35B-A3B"), held("gpu"))).unwrap();
+        let endpoint: BTreeMap<_, _> = removed(&[
+            "CLAUDE_CODE_USE_BEDROCK",
+            "CLAUDE_CODE_USE_VERTEX",
+            "CLAUDE_CODE_USE_FOUNDRY",
+            "ANTHROPIC_API_KEY",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+        ])
+        .into_iter()
+        .chain(set(&[
+            ("ANTHROPIC_BASE_URL", "http://100.64.0.7:8080"),
+            ("ANTHROPIC_AUTH_TOKEN", "not-a-real-key"),
+            ("ANTHROPIC_DEFAULT_OPUS_MODEL", "Qwen4-35B-A3B"),
+            ("ANTHROPIC_DEFAULT_SONNET_MODEL", "Qwen4-35B-A3B"),
+            ("ANTHROPIC_DEFAULT_HAIKU_MODEL", "Qwen4-35B-A3B"),
+            ("ANTHROPIC_DEFAULT_FABLE_MODEL", "Qwen4-35B-A3B"),
+            ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
+            ("CLAUDE_CODE_MAX_CONTEXT_TOKENS", "65536"),
+        ]))
+        .collect();
+        assert_eq!(env, endpoint);
+        assert_eq!(after(&args, "--model"), Some("Qwen4-35B-A3B"));
+        assert_eq!(after(&args, "--prompt-suggestions"), Some("false"));
+        assert!(!args.iter().any(|arg| arg.starts_with("--effort")), "{args:?}");
+        let (_, args) = launched(&spawn, start(Provider::Claude, Some("sonnet"), held("work"))).unwrap();
+        assert!(args.iter().any(|arg| arg == "--effort=high"), "a plain model keeps its effort: {args:?}");
+    }
+
+    /// No start runs a served model on anything but its own Endpoint, nor a
+    /// plain model on an Endpoint, nor a served model on another provider:
+    /// each is refused in words, and none falls back.
+    #[test]
+    fn a_model_and_its_credential_never_disagree() {
+        let spawn = holding(Holds::default());
+        let refusal = |provider, model, account| match spawn.config(start(provider, Some(model), account)) {
+            Ok(_) => panic!("{model} started"),
+            Err(error) => error.to_string(),
         };
-        let work = Account::Held(AccountId::new("work"));
-        assert_eq!(credential(Account::Cli, None), Ok(None));
-        assert_eq!(credential(work.clone(), None), Ok(Some("not-a-real-token".into())));
-        assert_eq!(
-            credential(work, Some(RuntimeMode::ApprovalRequired)),
-            Ok(Some("not-a-real-token".into())),
-            "a capped start spawns on it too"
-        );
-        assert_eq!(
-            credential(Account::Held(AccountId::new("home")), None),
-            Err("The Claude account home is not on box.".into())
-        );
+        let cli = ferrite_core::account::Account::Cli;
+        for (provider, model, account, said) in [
+            (Provider::Claude, "@gpu/qwen4", cli.clone(), "runs on that server alone"),
+            (Provider::Claude, "@gpu/qwen4", held("work"), "runs on that server alone"),
+            (Provider::Claude, "@box/qwen4", held("box"), "box is not on box"),
+            (Provider::Claude, "sonnet", held("gpu"), "gpu is a self-hosted server: pick one of its models"),
+            (Provider::Claude, "@gpu", held("gpu"), "names no model"),
+            (Provider::Codex, "@gpu/qwen4", cli.clone(), "runs on Claude, not on Codex"),
+            (Provider::Gemini, "@gpu/qwen4", cli.clone(), "runs on Claude, not on Gemini"),
+        ] {
+            let refused = refusal(provider, model, account);
+            assert!(refused.contains(said), "{model}: {refused}");
+        }
+        let work_as_gpu = Spawn {
+            credentials: Some(Arc::new(Swapped)),
+            ..Spawn::new(Arc::default(), None)
+        };
+        let refused = work_as_gpu.config(start(Provider::Claude, Some("@gpu/qwen4"), held("gpu"))).err().unwrap().to_string();
+        assert!(refused.contains("is a Claude subscription, not a self-hosted server"), "{refused}");
         let alone = Spawn::new(Arc::default(), None);
-        let lacking = alone.config(request(Account::Held(AccountId::new("home")), None));
-        assert!(lacking.is_err_and(|error| error.to_string().contains("home")));
+        let lacking = alone.config(start(Provider::Claude, Some("@gpu/qwen4"), held("gpu")));
+        assert!(lacking.is_err_and(|error| error.to_string().contains("gpu")));
+    }
+
+    /// A machine whose `gpu` is a subscription's token.
+    struct Swapped;
+
+    impl Credentials for Swapped {
+        fn backing(&self, _: &ferrite_core::account::AccountId) -> Result<Backing, String> {
+            Ok(Backing::Token(ferrite_core::protocol::Withheld::new("not-a-real-token")))
+        }
+    }
+
+    /// A Session on an Endpoint that does not answer, or no longer serves
+    /// its model, is refused before its CLI runs, by name, in seconds.
+    #[test]
+    fn a_session_on_an_endpoint_asks_it_first() {
+        let closed = crate::providers::endpoint::tests::closed();
+        let (elsewhere, _) = crate::providers::endpoint::tests::stub(200, r#"{"data":[{"id":"llama"}]}"#);
+        for (address, said) in [(closed, "did not answer"), (elsewhere, "no longer serves qwen4: it serves llama")] {
+            let address: &'static str = Box::leak(address.as_str().to_owned().into_boxed_str());
+            let spawn = holding(Holds { gpu_address: address });
+            let Ok(SessionConfig::Claude(mut config)) = spawn.config(start(Provider::Claude, Some("@gpu/qwen4"), held("gpu"))) else {
+                panic!("a Claude start");
+            };
+            config.program = "no-such-claude-cli".into();
+            let began = std::time::Instant::now();
+            let refused = SessionConfig::Claude(config).spawn().err().unwrap().to_string();
+            assert!(began.elapsed() < std::time::Duration::from_secs(4), "{refused}");
+            assert!(refused.contains(said) && refused.contains(address), "{refused}");
+        }
     }
 }

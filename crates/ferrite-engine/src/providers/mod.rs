@@ -18,6 +18,7 @@ mod grok;
 pub mod commands;
 pub mod discover;
 mod elicitation;
+pub mod endpoint;
 pub mod handoff;
 pub mod limits;
 mod lines;
@@ -571,8 +572,10 @@ pub use resume::{ResumeFailure, ResumeRefused};
 /// Each Provider's title filler, beside its Session — the titler runs
 /// whichever the Thread's Provider is.
 pub use claude::title as claude_title;
+#[cfg(test)]
+pub(crate) use claude::command as claude_command;
 pub use claude::{
-    ClaudeCapabilities, ClaudeConfig, ClaudeSession, ClaudeSpawnError, CLAUDE_CLI_MIN_VERSION,
+    Backing, ClaudeCapabilities, ClaudeConfig, ClaudeSession, ClaudeSpawnError, CLAUDE_CLI_MIN_VERSION,
     CLAUDE_CLI_TESTED_BELOW,
 };
 pub use codex::catalog::list as codex_models;

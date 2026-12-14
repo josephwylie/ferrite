@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ferrite_core::account::{Account, AccountId, AccountLabel, AccountSet, ActiveAccounts, Held, Record, Token, TOKEN_LIFETIME_MS};
+use ferrite_core::endpoint::EndpointName;
 use ferrite_core::machine::remote::{random_secret, write_private};
 use ferrite_core::protocol::{
     AccountsStep, Done, ErrorCode, ServerMessage, WireError, WireHeldAccount, WireHeldStatus, Withheld,
@@ -29,6 +30,7 @@ use ferrite_core::protocol::{
 use ferrite_core::provider::Provider;
 use ferrite_engine::connection::Heard;
 use ferrite_engine::providers::sign_in::{Finished, SignIn};
+use ferrite_engine::providers::Backing;
 use ferrite_engine::spawner::Credentials;
 use serde::{Deserialize, Serialize};
 
@@ -438,11 +440,21 @@ impl Accounts {
 }
 
 impl Credentials for Accounts {
-    fn token(&self, id: &AccountId) -> Result<Withheld, String> {
-        match self.lacks(id) {
-            Some(refusal) => Err(refusal),
-            None => self.take(id),
+    fn backing(&self, id: &AccountId) -> Result<Backing, String> {
+        if let Some(refusal) = self.lacks(id) {
+            return Err(refusal);
         }
+        let secret = self.take(id)?;
+        let endpoint = self.copy().set.held(id).and_then(Held::endpoint).cloned();
+        Ok(match endpoint {
+            Some(endpoint) => Backing::Endpoint {
+                name: EndpointName::parse(id.as_str())?,
+                address: endpoint.address,
+                key: secret,
+                context: endpoint.context,
+            },
+            None => Backing::Token(secret),
+        })
     }
 }
 
@@ -760,8 +772,11 @@ mod tests {
         let settings = crate::tests::scratch("held-missing");
         let held = Accounts::open(&settings, Vault::Files);
         held.put(record("work", 0), &Withheld::new("not-a-real-token")).unwrap();
-        assert_eq!(held.token(&AccountId::new("work")).unwrap().reveal(), "not-a-real-token");
-        let error = held.token(&AccountId::new("home")).unwrap_err();
+        let Ok(Backing::Token(token)) = held.backing(&AccountId::new("work")) else {
+            panic!("work's token");
+        };
+        assert_eq!(token.reveal(), "not-a-real-token");
+        let error = held.backing(&AccountId::new("home")).unwrap_err();
         assert!(error.contains("home") && error.contains(&held.machine), "{error}");
         assert!(held.put(record("../escape", 0), &Withheld::new("x")).is_err(), "an id no file may be named for");
     }

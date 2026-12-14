@@ -1,0 +1,159 @@
+//! What an Endpoint serves (ADR 0056): the one place Ferrite asks a model
+//! server anything. It never asks for inference: the Claude CLI does that.
+//! A Session on an Endpoint asks here before its CLI starts, since the CLI
+//! retries a refused connection for minutes and then says only "Connection
+//! refused"; adding or refreshing one asks here too.
+
+use std::io::Read;
+use std::time::Duration;
+
+use ferrite_core::endpoint::{Address, EndpointName};
+use ferrite_core::protocol::Withheld;
+
+/// How long an Endpoint has to answer: a server that is up answers its
+/// model list at once.
+const TIMEOUT: Duration = Duration::from_secs(3);
+/// The most of a model list read: a list of ids is small.
+const LIMIT: u64 = 1024 * 1024;
+
+/// The model ids `name` at `address` serves (`GET /v1/models`, OpenAI's and
+/// Anthropic's shape: `data[].id`), asked with `key`; or why not, in words
+/// that name it and its address.
+pub fn models(name: &EndpointName, address: &Address, key: &Withheld) -> Result<Vec<String>, String> {
+    ferrite_core::machine::remote::configure_tls();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                .build(),
+        )
+        .timeout_global(Some(TIMEOUT))
+        .build()
+        .into();
+    let asked = agent
+        .get(format!("{address}/v1/models"))
+        .header("Authorization", format!("Bearer {}", key.reveal()))
+        .header("x-api-key", key.reveal())
+        .call();
+    let mut response = match asked {
+        Ok(response) => response,
+        Err(ureq::Error::StatusCode(status @ (401 | 403))) => {
+            return Err(format!("{name} at {address} refused the key ({status})."));
+        }
+        Err(ureq::Error::StatusCode(status)) => {
+            return Err(format!("{name} at {address} answered {status} when asked what it serves."));
+        }
+        Err(error) => return Err(format!("{name} did not answer at {address}: {error}.")),
+    };
+    let mut body = String::new();
+    let listed = response
+        .body_mut()
+        .as_reader()
+        .take(LIMIT)
+        .read_to_string(&mut body)
+        .ok()
+        .and_then(|_| serde_json::from_str::<serde_json::Value>(&body).ok())
+        .and_then(|list| {
+            list.get("data")?
+                .as_array()?
+                .iter()
+                .map(|model| model.get("id")?.as_str().map(str::to_owned))
+                .collect::<Option<Vec<String>>>()
+        });
+    listed.ok_or_else(|| format!("{name} at {address} answered, but with no list of models."))
+}
+
+/// Whether `name` at `address` serves `model` now: a Session on it starts
+/// only then, and otherwise is refused in words that say why.
+pub fn ready(name: &EndpointName, address: &Address, key: &Withheld, model: &str) -> Result<(), String> {
+    let models = models(name, address, key).map_err(|why| format!("{why} Nothing ran."))?;
+    if models.iter().any(|served| served == model) {
+        return Ok(());
+    }
+    let serves = if models.is_empty() {
+        "it serves none".to_owned()
+    } else {
+        format!("it serves {}", models.join(", "))
+    };
+    Err(format!("{name} at {address} no longer serves {model}: {serves}. Nothing ran."))
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::time::Instant;
+
+    /// A model server standing in for one on this computer: it answers
+    /// every request with `status` and `body`, and hands back each
+    /// request's head.
+    pub(crate) fn stub(status: u16, body: &'static str) -> (Address, std::sync::mpsc::Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = Address::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let (heads, heard) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut head = String::new();
+                let mut line = String::new();
+                while reader.read_line(&mut line).is_ok_and(|read| read > 2) {
+                    head.push_str(&line);
+                    line.clear();
+                }
+                let _ = heads.send(head);
+                let mut stream = stream;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        (address, heard)
+    }
+
+    /// An address nothing listens on.
+    pub(crate) fn closed() -> Address {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = Address::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        drop(listener);
+        address
+    }
+
+    fn gpu() -> EndpointName {
+        EndpointName::parse("gpu").unwrap()
+    }
+
+    #[test]
+    fn an_endpoint_is_asked_with_its_key_and_lists_its_ids() {
+        let (address, heads) = stub(200, r#"{"data":[{"id":"qwen4"},{"id":"coder"}]}"#);
+        let key = Withheld::new("not-a-real-key");
+        assert_eq!(models(&gpu(), &address, &key), Ok(vec!["qwen4".into(), "coder".into()]));
+        let head = heads.recv().unwrap().to_ascii_lowercase();
+        assert!(head.starts_with("get /v1/models "), "{head}");
+        assert!(head.contains("authorization: bearer not-a-real-key"), "{head}");
+        assert!(head.contains("x-api-key: not-a-real-key"), "{head}");
+        assert_eq!(ready(&gpu(), &address, &key, "coder"), Ok(()));
+    }
+
+    /// Each refusal names the Endpoint and its address, and comes in well
+    /// under the CLI's minutes of retrying.
+    #[test]
+    fn a_start_is_refused_at_once_by_name() {
+        let key = Withheld::new("none");
+        let cases = [
+            (closed(), "did not answer"),
+            (stub(200, r#"{"data":[{"id":"llama"}]}"#).0, "no longer serves qwen4: it serves llama"),
+            (stub(401, "{}").0, "refused the key (401)"),
+            (stub(200, "not json").0, "no list of models"),
+        ];
+        for (address, said) in cases {
+            let began = Instant::now();
+            let refusal = ready(&gpu(), &address, &key, "qwen4").unwrap_err();
+            assert!(began.elapsed() < Duration::from_secs(4), "{refusal}");
+            assert!(refusal.contains(said), "{refusal}");
+            assert!(refusal.starts_with("gpu") && refusal.contains(address.as_str()), "{refusal}");
+        }
+    }
+}
