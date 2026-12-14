@@ -936,7 +936,7 @@ impl Engine {
             let account = thread
                 .managed_subagents
                 .get(&sub_id)
-                .map(|managed| thread.account_for(managed.provider, &self.active_accounts));
+                .map(|managed| thread.account_for(managed.provider, managed.model.as_deref(), &self.active_accounts));
             let (Some(account), Some(managed)) =
                 (account, thread.managed_subagents.get_mut(&sub_id))
             else {

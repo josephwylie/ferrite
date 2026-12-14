@@ -1,7 +1,9 @@
-//! Which account a Thread's turn runs on (ADR 0055): its pin, else its
-//! provider's active account on this machine, read as the turn starts. A
-//! Session at rest on another account is ended and its conversation
-//! resumed on the turn's; a turn already running finishes on its own.
+//! Which account a Thread's turn runs on (ADR 0055, ADR 0056): its served
+//! model's Endpoint, else its pin, else its provider's active account on
+//! this machine, read as the turn starts. A Session at rest on another
+//! account is ended and its conversation resumed on the turn's; a turn
+//! already running finishes on its own. A model served by another backend
+//! is a Handover.
 
 use std::fs;
 use std::sync::mpsc;
@@ -18,9 +20,14 @@ type Started = Arc<Mutex<Vec<(Account, Option<String>)>>>;
 /// The provider's end of each Session's events, in the same order.
 type Said = Arc<Mutex<Vec<mpsc::Sender<SessionEvent>>>>;
 
-/// A Session that takes every prompt and says what the test says.
+/// Each model a live Session was told to change to, in order.
+type Retold = Arc<Mutex<Vec<Option<String>>>>;
+
+/// A Session that takes every prompt and model change, and says what the
+/// test says.
 struct Told {
     events: Receiver<SessionEvent>,
+    retold: Retold,
 }
 
 impl Session for Told {
@@ -36,12 +43,19 @@ impl Session for Told {
     fn respond_to_decision(&mut self, _: &str, _: DecisionAnswer) -> io::Result<()> {
         Ok(())
     }
+    fn set_model(&mut self, model: Option<&str>) -> io::Result<crate::providers::SettingAck> {
+        self.retold.lock().unwrap().push(model.map(str::to_string));
+        let (took, ack) = mpsc::channel();
+        took.send(Ok(())).unwrap();
+        Ok(ack)
+    }
 }
 
 /// Starts a `Told` Session for each start, noting what it started on.
 struct Notes {
     started: Started,
     said: Said,
+    retold: Retold,
 }
 
 impl Spawner for Notes {
@@ -50,7 +64,8 @@ impl Spawner for Notes {
         self.started.lock().unwrap().push((request.account, resume));
         let (said, events) = mpsc::channel();
         self.said.lock().unwrap().push(said);
-        Ok(Box::new(Told { events }))
+        let retold = self.retold.clone();
+        Ok(Box::new(Told { events, retold }))
     }
 }
 
@@ -60,6 +75,7 @@ struct World {
     checkout: std::path::PathBuf,
     started: Started,
     said: Said,
+    retold: Retold,
 }
 
 impl World {
@@ -69,10 +85,11 @@ impl World {
         let _ = fs::remove_dir_all(&root);
         let checkout = root.join("checkout");
         fs::create_dir_all(&checkout).unwrap();
-        let (started, said) = (Started::default(), Said::default());
+        let (started, said, retold) = (Started::default(), Said::default(), Retold::default());
         let notes = Notes {
             started: started.clone(),
             said: said.clone(),
+            retold: retold.clone(),
         };
         let mut engine = Engine::try_new(Store::open(&root.join("store")).unwrap(), Box::new(notes)).unwrap();
         let binding = WorkspaceBinding::Main {
@@ -86,6 +103,7 @@ impl World {
             checkout,
             started,
             said,
+            retold,
         }
     }
 
@@ -107,6 +125,12 @@ impl World {
                 model: "opus".into(),
             });
         }
+    }
+
+    /// Change the Thread's model, as its picker does.
+    fn pick(&mut self, model: &str) {
+        self.engine.set_model(self.thread, Some(model.into())).unwrap();
+        self.engine.pump();
     }
 
     fn end_turn(&mut self) {
@@ -219,4 +243,93 @@ fn a_draft_pinned_before_its_first_send_starts_on_its_pin() {
     assert_eq!(world.started(), vec![(held("home"), None)], "the first Session, on the pin");
     let state = world.engine.threads[&thread].wire_state(thread);
     assert_eq!((state.account, state.pin), (wire("home"), Some(wire("home"))));
+}
+
+/// A served model runs on its Endpoint. Changing to one, back, or to
+/// another Endpoint is a Handover: a fresh Session that resumes no
+/// conversation. Within one Endpoint the live Session changes model, told
+/// the id its server knows, and nothing restarts.
+#[test]
+fn crossing_an_endpoint_is_a_handover_and_staying_on_one_is_not() {
+    let mut world = World::new("endpoint-crossing");
+    world.activate(&held("work"));
+    world.turn("first");
+    world.end_turn();
+    assert_eq!(world.started(), vec![(held("work"), None)]);
+
+    world.pick("@gpu/qwen4");
+    assert_eq!(world.started().last(), Some(&(held("gpu"), None)), "a fresh Session on the Endpoint");
+    assert_eq!(world.wire().0, wire("gpu"));
+    world.say(SessionEvent::Init {
+        session_id: "conversation-2".into(),
+        model: "qwen4".into(),
+    });
+
+    world.pick("@gpu/coder");
+    assert_eq!(world.started().len(), 2, "the same Session");
+    assert_eq!(*world.retold.lock().unwrap(), [Some("coder".to_string())], "told its bare id");
+    assert_eq!(world.engine.threads[&world.thread].model.as_deref(), Some("@gpu/coder"), "kept whole");
+
+    world.pick("@box/qwen4");
+    assert_eq!(world.started().last(), Some(&(held("box"), None)), "another Endpoint, fresh");
+    world.say(SessionEvent::Init {
+        session_id: "conversation-3".into(),
+        model: "qwen4".into(),
+    });
+    world.pick("sonnet");
+    assert_eq!(world.started().last(), Some(&(held("work"), None)), "back to the cloud, fresh");
+    assert_eq!(world.wire().0, wire("work"));
+    assert!(world.engine.set_model(world.thread, Some("@gpu".into())).is_err(), "a model written wrong");
+}
+
+/// A child on its parent's Provider runs on a served model's Endpoint, and
+/// a plain one on the parent's account, unless that is its Endpoint, when
+/// it runs on the parent's pin or the active account.
+#[test]
+fn a_plain_child_of_a_thread_on_an_endpoint_never_runs_there() {
+    let mut world = World::new("endpoint-child");
+    world.activate(&held("work"));
+    let active = world.engine.active_accounts.clone();
+    world.pick("@gpu/qwen4");
+    let thread = &world.engine.threads[&world.thread];
+    assert_eq!(thread.next_account(&active), held("gpu"));
+    assert_eq!(thread.account_for(Provider::Claude, Some("sonnet"), &active), held("work"));
+    assert_eq!(thread.account_for(Provider::Claude, None, &active), held("work"));
+    assert_eq!(thread.account_for(Provider::Claude, Some("@box/coder"), &active), held("box"));
+    assert_eq!(thread.account_for(Provider::Codex, None, &active), Account::Cli);
+    world.engine.pin_account(world.thread, Some(held("home"))).unwrap();
+    let thread = &world.engine.threads[&world.thread];
+    assert_eq!(thread.next_account(&active), held("gpu"), "the model outranks the pin");
+    assert_eq!(thread.account_for(Provider::Claude, Some("sonnet"), &active), held("home"));
+
+    world.pick("sonnet");
+    let thread = &world.engine.threads[&world.thread];
+    assert_eq!(thread.account_for(Provider::Claude, Some("@gpu/qwen4"), &active), held("gpu"));
+}
+
+/// A Thread on an Endpoint is never titled, and what its Session
+/// announces of models feeds no catalog: Claude's lists the Endpoints'
+/// rows after the announced, or fallback, ones, on every surface.
+#[test]
+fn an_endpoint_thread_is_untitled_and_its_rows_join_claudes_catalog() {
+    let mut world = World::new("endpoint-catalog");
+    world.engine.set_endpoints(vec![(
+        ferrite_core::endpoint::EndpointName::parse("gpu").unwrap(),
+        vec!["qwen4".into()],
+    )]);
+    let claude = world.engine.model_catalog(Provider::Claude);
+    assert_eq!(claude.first().map(|row| row.value.as_str()), Some("default"), "the fallback first");
+    assert_eq!(claude.last().map(|row| row.value.as_str()), Some("@gpu/qwen4"));
+    assert!(world.engine.model_catalog(Provider::Codex).iter().all(|row| row.endpoint.is_none()));
+    let states = world.engine.provider_states();
+    assert_eq!(states[0].models, claude, "windows read the same catalog");
+
+    world.pick("@gpu/qwen4");
+    world.turn("first");
+    world.engine.publish();
+    assert!(!world.engine.threads[&world.thread].titling.writing(), "never titled");
+    world.say(SessionEvent::Models {
+        models: vec!["sonnet".into()],
+    });
+    assert!(world.engine.announced_models(Provider::Claude).is_empty(), "the CLI's menu, not Claude's");
 }

@@ -1209,7 +1209,7 @@ impl HeldMachine {
         ] {
             assert_eq!(
                 self.shared.announced_models(provider),
-                engine.announced_models(provider)
+                engine.model_catalog(provider)
             );
             assert_eq!(
                 self.shared.live_sessions(provider),

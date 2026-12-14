@@ -15,7 +15,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use ferrite_core::account::{Account, ActiveAccounts};
+use ferrite_core::account::{runs_on, Account, ActiveAccounts};
+use ferrite_core::endpoint::Served;
 use ferrite_core::doorbell::Sender;
 use ferrite_core::git_read;
 
@@ -682,21 +683,33 @@ struct Thread {
 }
 
 impl Thread {
-    /// The account a Session of `provider` runs on for this Thread: its
-    /// own, or for another Provider, whose accounts are its own, that
-    /// Provider's active one. A Subagent runs on it too (ADR 0055).
-    fn account_for(&self, provider: Provider, active: &ActiveAccounts) -> Account {
-        if provider == self.provider {
-            self.account.clone()
+    /// The account a Session of `provider` on `model` runs on for this
+    /// Thread: a served model's Endpoint; else on its Provider its own
+    /// account, unless that is its Endpoint, when its pin or the active
+    /// one; else, for another Provider, whose accounts are its own, that
+    /// Provider's active one. A Subagent runs on it too (ADR 0055, ADR
+    /// 0056).
+    fn account_for(&self, provider: Provider, model: Option<&str>, active: &ActiveAccounts) -> Account {
+        let standing = if provider != self.provider {
+            None
+        } else if self.on_endpoint() {
+            self.pin.as_ref()
         } else {
-            active.of(provider)
-        }
+            Some(&self.account)
+        };
+        runs_on(provider, model, standing, active)
     }
 
-    /// The account its next turn runs on (ADR 0055): its pin, else its
-    /// provider's active account on this machine.
+    /// Whether its model is served by an Endpoint (ADR 0056).
+    fn on_endpoint(&self) -> bool {
+        matches!(Served::of(self.provider, self.model.as_deref()), Ok(Some(_)))
+    }
+
+    /// The account its next turn runs on (ADR 0055, ADR 0056): its served
+    /// model's Endpoint, else its pin, else its provider's active account
+    /// on this machine.
     fn next_account(&self, active: &ActiveAccounts) -> Account {
-        self.pin.clone().unwrap_or_else(|| active.of(self.provider))
+        runs_on(self.provider, self.model.as_deref(), self.pin.as_ref(), active)
     }
 
     /// Run its next Session on the account its next turn runs on, when it
@@ -1356,6 +1369,10 @@ pub struct Engine {
     /// Each provider's active account on this machine (ADR 0055), as its
     /// Server keeps it: what a Thread that pins none runs on.
     active_accounts: ActiveAccounts,
+    /// The Endpoints this machine holds, each with the models it served
+    /// when last asked (ADR 0056), as its Server keeps them: their rows
+    /// join Claude's catalog.
+    endpoints: Vec<(ferrite_core::endpoint::EndpointName, Vec<String>)>,
     allowance_warnings: Vec<ferrite_core::allowance::AllowanceWarning>,
     /// The accounts' usage read with no Thread.
     usage_reads: usage::UsageReads,
@@ -1448,6 +1465,7 @@ impl Engine {
             limit_cache,
             allowance_thresholds: Vec::new(),
             active_accounts: ActiveAccounts::default(),
+            endpoints: Vec::new(),
             allowance_warnings: Vec::new(),
             usage_reads: usage::UsageReads::default(),
             models_changed: false,
@@ -1657,6 +1675,15 @@ impl Engine {
         }
     }
 
+    /// The Endpoints this machine holds and what each serves, as its
+    /// Server keeps them (ADR 0056): Claude's catalog lists their models.
+    pub fn set_endpoints(&mut self, endpoints: Vec<(ferrite_core::endpoint::EndpointName, Vec<String>)>) {
+        if self.endpoints != endpoints {
+            self.endpoints = endpoints;
+            self.models_changed = true;
+        }
+    }
+
     /// Pin `thread` to `pin` from its next turn, or with `None` let it
     /// follow its provider's active account again (ADR 0055): a fact of
     /// its log, as its model is. A turn running finishes on the account it
@@ -1797,6 +1824,9 @@ impl Engine {
             .unwrap_or_default();
         let model = named.model.or(model);
         let effort = named.effort.or(effort);
+        // A served model names its account: a delegated start that carries
+        // it, so that a machine lacking it refuses, pins nothing.
+        let served = Served::of(provider, model.as_deref()).ok().flatten().map(|served| served.account());
         let agent_args = first_args.clone().and_then(launch_args::LaunchArgs::later);
         let Launch {
             resume,
@@ -1809,7 +1839,8 @@ impl Engine {
             pin,
             ..
         } = launch;
-        let account = pin.clone().unwrap_or_else(|| self.active_accounts.of(provider));
+        let pin = pin.filter(|pin| Some(pin) != served.as_ref());
+        let account = runs_on(provider, model.as_deref(), pin.as_ref(), &self.active_accounts);
         let root =
             match &workspace {
                 WorkspaceChoice::Main { checkout } => checkout,
@@ -2268,7 +2299,7 @@ impl Engine {
             state.session_project_root.as_deref(),
             state.workspace.as_ref(),
         );
-        let account = state.account_for(provider, &self.active_accounts);
+        let account = state.account_for(provider, model.as_deref(), &self.active_accounts);
         let session = if state.session.is_none() {
             None
         } else {
@@ -2450,7 +2481,7 @@ impl Engine {
             // A pin is an account of the provider it was made on.
             state.pin = None;
         }
-        state.account = state.account_for(provider, &self.active_accounts);
+        state.account = state.account_for(provider, model.as_deref(), &self.active_accounts);
         state.provider = provider;
         state.model = model;
         state.effort = effort;
@@ -4426,9 +4457,16 @@ impl Engine {
         self.spawner.discover_commands(provider, cwd)
     }
 
-    /// The provider's announced model rows, else the fallback catalog.
+    /// The provider's announced model rows, else the fallback catalog,
+    /// and for Claude each Endpoint's after them: what every window, agent
+    /// and Factory reads.
     pub fn model_catalog(&self, provider: Provider) -> Vec<ModelInfo> {
-        ferrite_core::models::catalog(provider, &self.announced_models(provider))
+        let mut rows = ferrite_core::models::catalog(provider, &self.announced_models(provider));
+        if provider == Provider::Claude {
+            let served = self.endpoints.iter().flat_map(|(name, models)| ferrite_core::endpoint::rows(name, models));
+            rows.extend(served);
+        }
+        rows
     }
 
     /// Change an idle Thread's model through its live native Session control.
@@ -4449,6 +4487,9 @@ impl Engine {
         thread: ThreadId,
         model: Option<String>,
     ) -> Result<(), ProvisionError> {
+        if let Some(provider) = self.crossing(thread, model.as_deref())? {
+            return self.change_provider(thread, ProviderChoice { provider, model });
+        }
         let effort = self.tuning(thread)?.1;
         let Some(state) = self.threads.get_mut(&thread) else {
             return self
@@ -4460,11 +4501,12 @@ impl Engine {
         if state.model == model && model.is_some() {
             return Ok(());
         }
+        let told = session_model(state.provider, model.as_deref())?;
         let native = state
             .session
             .as_mut()
             .and_then(SessionLifecycle::session_mut)
-            .map(|session| session.set_model(model.as_deref()));
+            .map(|session| session.set_model(told));
         match native {
             Some(Ok(ack)) => self.await_tuning(thread, Tune::Model(model), ack),
             Some(Err(error)) if error.kind() != io::ErrorKind::Unsupported => {
@@ -4574,7 +4616,10 @@ impl Engine {
             {
                 // Put back, unanswered: the header still names the old.
                 let _ = match change {
-                    Tune::Model(_) => session.set_model(state.model.as_deref()),
+                    Tune::Model(_) => match session_model(state.provider, state.model.as_deref()) {
+                        Ok(told) => session.set_model(told),
+                        Err(_) => Err(io::ErrorKind::InvalidInput.into()),
+                    },
                     Tune::Effort(_) => session.set_effort(
                         state
                             .effort
@@ -4669,6 +4714,24 @@ impl Engine {
         changed
     }
 
+    /// The Provider of `thread` when `model` is served by another backend
+    /// than its model now: an Endpoint where it has none, none where it has
+    /// one, or another Endpoint. Such a change is a Provider change's: no
+    /// conversation is replayed to another backend, whose context window
+    /// differs and which cannot read another's thinking.
+    fn crossing(&self, thread: ThreadId, model: Option<&str>) -> Result<Option<Provider>, ProvisionError> {
+        let (provider, standing) = match self.threads.get(&thread) {
+            Some(state) => (state.provider, state.model.clone()),
+            None => {
+                let meta = self.store.peek(thread).map_err(ProvisionError::Store)?;
+                (meta.provider, meta.model)
+            }
+        };
+        let endpoint = |model| Served::of(provider, model).map(|served| served.map(|served| served.endpoint));
+        let to = endpoint(model).map_err(|words| ProvisionError::Tune(io::Error::other(words)))?;
+        Ok((endpoint(standing.as_deref()).ok().flatten() != to).then_some(provider))
+    }
+
     /// A Thread's current model and effort, live or off the header.
     fn tuning(&self, thread: ThreadId) -> Result<(Option<String>, Option<String>), ProvisionError> {
         match self.threads.get(&thread) {
@@ -4708,6 +4771,15 @@ impl Engine {
         let provider = state.provider;
         self.replace_session(thread, provider, model, effort, ReplacementKind::Retune)
     }
+}
+
+/// `model` as a Session is told it (`endpoint::to_session`): a served
+/// model's id on its server. One written wrong never reaches a Session.
+fn session_model(provider: Provider, model: Option<&str>) -> Result<Option<&str>, ProvisionError> {
+    model
+        .map(|model| ferrite_core::endpoint::to_session(provider, model))
+        .transpose()
+        .map_err(|words| ProvisionError::Tune(io::Error::other(words)))
 }
 
 impl Engine {
@@ -4953,7 +5025,7 @@ impl Engine {
             .map(|provider| protocol::ProviderState {
                 provider,
                 live_sessions: self.live_sessions(provider),
-                models: self.announced_models(provider),
+                models: self.model_catalog(provider),
                 limits: Some(self.account_limits(provider, &Account::Cli).into()),
                 accounts: self.account_states(provider),
             })

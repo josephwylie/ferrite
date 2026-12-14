@@ -57,7 +57,10 @@ impl Engine {
                 unreachable!("matched above");
             };
             thread.state_changed = true;
-            if self.titles.on && thread.title.is_none() {
+            // A Thread on an Endpoint is never titled: the titler would send
+            // its first prompt to Claude, and wait on the server's one slot.
+            // Its first line names it.
+            if self.titles.on && thread.title.is_none() && !thread.on_endpoint() {
                 thread.titling = Titling::Writing(prompt.clone());
                 jobs.push((*id, thread.provider, prompt));
             }
