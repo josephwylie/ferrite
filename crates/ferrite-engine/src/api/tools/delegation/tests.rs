@@ -292,6 +292,13 @@ fn what_a_delegate_cannot_be_is_refused_without_asking() {
             json!({ "task": " ", "target": there }),
             failure("invalid_request", "Pass task: what the child agent is to do."),
         ),
+        (
+            json!({ "task": "x", "target": { "machineId": "pc", "providerInstanceId": "codex", "model": "@gpu/qwen3-coder" } }),
+            failure(
+                "invalid_request",
+                "@gpu/qwen3-coder is a self-hosted model, which runs on Claude, not on Codex.",
+            ),
+        ),
     ] {
         assert_eq!(server.call("delegate_task", arguments.clone()), said, "{arguments}");
     }
@@ -469,6 +476,7 @@ fn providers() -> Value {
         "models": [
             { "model": "opus", "label": "Opus", "efforts": ["low", "high"], "default_effort": "high" },
             { "model": "haiku", "label": "Haiku", "efforts": [] },
+            { "model": "@gpu/qwen3-coder", "label": "qwen3-coder", "efforts": [] },
         ],
         "modes": ["approval_required", "full_access"],
         "mode": "approval_required",
@@ -512,6 +520,7 @@ fn capabilities_are_t3s_here_and_there() {
             "models": [
                 { "id": "opus", "options": [{ "id": "effort", "values": ["low", "high"], "default": "high" }] },
                 { "id": "haiku" },
+                { "id": "@gpu/qwen3-coder", "label": "qwen3-coder" },
             ],
             "runtimeModes": ["approval-required", "full-access"],
             "canRunChildTask": true,

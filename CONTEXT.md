@@ -55,22 +55,37 @@ _Avoid_: Thread, Session, worker Pane.
 **Provider**
 An agent backend a Session runs on: Claude, Codex, Grok and Gemini. Gemini's
 CLI is Antigravity CLI (`agy`), not Gemini CLI. Grok and Gemini run on one ACP
-session (ADR 0053).
+session (ADR 0053). A self-hosted model's Provider is Claude, whose CLI is its
+harness (ADR 0056).
 _Avoid_: model (a provider selects models; it is not one); Gemini CLI (it no
 longer serves Gemini).
 
 **Account**
 Whose credential a Session runs on, for one Provider: an account Ferrite
 holds a credential for, known by the same id on every Machine, or the
-Machine's own CLI sign-in. It is named by the email or name and the plan
+Machine's own CLI sign-in. A held Claude account is a subscription or an
+Endpoint. It is named by the email or name and the plan
 its CLI reports, when the CLI reports them. The held accounts and each
 Provider's active account are one set, the same on every linked computer
 and mastered by none: an account added, renewed, removed or made active
 on one reaches them all. A Thread follows its Provider's active account
 at its next turn unless the Thread pins one, and its Subagents and
-Delegates on its Provider run on its account. Usage windows and their
-warnings are an account's, not a Thread's (ADR 0055).
+Delegates on its Provider run on its account. A self-hosted model decides
+its own account, its Endpoint, whatever the pin or the active account.
+Usage windows and their warnings are a subscription's, not a Thread's
+(ADR 0055).
 _Avoid_: login, profile, user; sign-in (how a CLI keeps its credential).
+
+**Endpoint**
+A model server the operator hosts, held as an Account of Claude: a name,
+an address and a key where a subscription has a token. A model it serves
+is written `@<name>/<model>` (`@gpu/qwen3-coder`) wherever a model is
+written, so the model names its server and its credential and the three
+cannot disagree. Nobody pins an Endpoint or makes it active: a Thread on
+one of its models runs on it, and on nothing else. Like every account it
+is the same on every linked computer (ADR 0056).
+_Avoid_: provider (its Provider is Claude); local model (the server may
+be on another computer); base URL (that is its address).
 
 **Pane**
 The board's one plane, showing one Thread: its transcript and its Composer,
