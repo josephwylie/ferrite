@@ -37,6 +37,7 @@ use ferrite_core::{
     Decision, DecisionAnswer, MachineId, MachineKey, ModelInfo, ProjectKey, SavedThread, ThreadId,
     ThreadKey,
 };
+pub use account_sync::{EndpointThere, SharedEndpoint};
 pub use ask::Ask;
 use held::{Drawn, Executed, HeldMachine, Link};
 #[cfg(any(test, feature = "test-support"))]
@@ -2469,7 +2470,7 @@ impl Cockpit {
     }
 
     /// `machine`'s provider's announced model rows, else the fallback
-    /// catalog.
+    /// catalog, and its Endpoints' rows after them.
     pub fn model_catalog(&self, machine: MachineId, provider: Provider) -> Vec<ModelInfo> {
         ferrite_core::models::catalog(provider, &self.announced_models(machine, provider))
     }

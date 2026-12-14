@@ -175,6 +175,11 @@ impl Engine {
                     .as_ref()
                     .map(|account| account.try_into().map_err(|_| unknown()))
                     .transpose()?;
+                if let Some(name) = pin.as_ref().and_then(|pin| self.endpoint_named(pin)) {
+                    return Err(failed(format!(
+                        "{name} is a self-hosted server: a Thread runs there by picking one of its models, not by a pin."
+                    )));
+                }
                 self.pin_account(*thread, pin).map(|()| None).map_err(failed)
             }
             Op::SetProvider {

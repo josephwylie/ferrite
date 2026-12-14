@@ -309,7 +309,8 @@ fn a_plain_child_of_a_thread_on_an_endpoint_never_runs_there() {
 
 /// A Thread on an Endpoint is never titled, and what its Session
 /// announces of models feeds no catalog: Claude's lists the Endpoints'
-/// rows after the announced, or fallback, ones, on every surface.
+/// rows after the announced, or fallback, ones, on every surface. An
+/// Endpoint is no Thread's pin.
 #[test]
 fn an_endpoint_thread_is_untitled_and_its_rows_join_claudes_catalog() {
     let mut world = World::new("endpoint-catalog");
@@ -322,7 +323,18 @@ fn an_endpoint_thread_is_untitled_and_its_rows_join_claudes_catalog() {
     assert_eq!(claude.last().map(|row| row.value.as_str()), Some("@gpu/qwen4"));
     assert!(world.engine.model_catalog(Provider::Codex).iter().all(|row| row.endpoint.is_none()));
     let states = world.engine.provider_states();
-    assert_eq!(states[0].models, claude, "windows read the same catalog");
+    assert_eq!(
+        ferrite_core::models::catalog(Provider::Claude, &states[0].models),
+        claude,
+        "windows make the same catalog of what they are sent"
+    );
+    let pin = protocol::Op::PinAccount {
+        thread: world.thread,
+        account: Some(wire("gpu")),
+    };
+    let refused = world.engine.execute(&pin).unwrap_err();
+    assert!(refused.message.contains("gpu is a self-hosted server"), "{}", refused.message);
+    assert_eq!(world.engine.threads[&world.thread].pin, None, "an Endpoint is no pin");
 
     world.pick("@gpu/qwen4");
     world.turn("first");

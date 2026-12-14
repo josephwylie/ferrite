@@ -78,17 +78,23 @@ pub fn ready(name: &EndpointName, address: &Address, key: &Withheld, model: &str
     Err(format!("{name} at {address} no longer serves {model}: {serves}. Nothing ran."))
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
+/// Model servers that stand in for one on this computer.
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
-    use std::time::Instant;
 
-    /// A model server standing in for one on this computer: it answers
-    /// every request with `status` and `body`, and hands back each
-    /// request's head.
-    pub(crate) fn stub(status: u16, body: &'static str) -> (Address, std::sync::mpsc::Receiver<String>) {
+    use ferrite_core::endpoint::Address;
+
+    /// A model server that answers every request with `status` and
+    /// `body`, and hands back each request's head.
+    pub fn stub(status: u16, body: &'static str) -> (Address, std::sync::mpsc::Receiver<String>) {
+        serve(move || (status, body.to_owned()))
+    }
+
+    /// A model server that answers each request with what `answer` says
+    /// then, and hands back each request's head.
+    pub fn serve(answer: impl Fn() -> (u16, String) + Send + 'static) -> (Address, std::sync::mpsc::Receiver<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = Address::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
         let (heads, heard) = std::sync::mpsc::channel();
@@ -102,6 +108,7 @@ pub(crate) mod tests {
                     line.clear();
                 }
                 let _ = heads.send(head);
+                let (status, body) = answer();
                 let mut stream = stream;
                 let _ = write!(
                     stream,
@@ -114,12 +121,19 @@ pub(crate) mod tests {
     }
 
     /// An address nothing listens on.
-    pub(crate) fn closed() -> Address {
+    pub fn closed() -> Address {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = Address::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
         drop(listener);
         address
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::{closed, stub};
+    use super::*;
+    use std::time::Instant;
 
     fn gpu() -> EndpointName {
         EndpointName::parse("gpu").unwrap()

@@ -455,10 +455,12 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    /// `provider`'s models, once its agents have announced them: an
+    /// Endpoint's rows alone say nothing of the rest.
     pub fn models(&self, provider: Provider) -> Option<&[ModelInfo]> {
         self.models
             .iter()
-            .find(|(each, models)| *each == provider && !models.is_empty())
+            .find(|(each, models)| *each == provider && models.iter().any(|row| row.endpoint.is_none()))
             .map(|(_, models)| models.as_slice())
     }
 

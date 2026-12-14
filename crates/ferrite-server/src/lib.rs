@@ -638,6 +638,10 @@ struct Server {
     /// How many passes the pump has run, for a test to count.
     #[cfg(test)]
     passes: Arc<std::sync::atomic::AtomicUsize>,
+    /// It plays a Server from before Endpoints: its welcome does not say
+    /// `Capability::Endpoints`.
+    #[cfg(test)]
+    before_endpoints: bool,
 }
 
 impl Server {
@@ -723,12 +727,14 @@ impl Server {
             pace: PACE,
             #[cfg(test)]
             passes: Arc::default(),
+            #[cfg(test)]
+            before_endpoints: false,
         }
     }
 
     fn serve(mut self, hear: Receiver<Heard>) -> i32 {
         ferrite_core::spawn::serve_the_operator();
-        self.engine.set_active_accounts(self.held.active());
+        self.accounts_to_engine();
         let mut bell = Bell::new(self.heard.clone());
         let mut wait = self.pace.busy;
         loop {
@@ -848,7 +854,8 @@ impl Server {
             } = message
             {
                 let now = ferrite_core::clock::instant();
-                let welcome = protocol::welcome(
+                #[cfg_attr(not(test), allow(unused_mut))]
+                let mut welcome = protocol::welcome(
                     generation,
                     self.info.clone(),
                     self.engine.boot_id().into(),
@@ -858,6 +865,10 @@ impl Server {
                     self.instance.clone(),
                     protocol::ms_since(now, self.started),
                 );
+                #[cfg(test)]
+                if let ServerMessage::Welcome { capabilities, .. } = &mut welcome {
+                    capabilities.retain(|said| !(self.before_endpoints && *said == Capability::Endpoints));
+                }
                 let accepted = !matches!(welcome, ServerMessage::Welcome { error: Some(_), .. });
                 let _ = client.connection.send(welcome);
                 if accepted {

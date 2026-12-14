@@ -315,6 +315,19 @@ fn held_wire_account() -> WireHeldAccount {
     }
 }
 
+fn held_wire_endpoint() -> WireHeldEndpoint {
+    WireHeldEndpoint {
+        id: crate::account::AccountId::new("gpu"),
+        endpoint: WireEndpoint {
+            address: "http://100.64.0.7:8080".into(),
+            models: vec!["Qwen4-35B-A3B".into()],
+            context: Some(65_536),
+        },
+        made_ms: 1_796_000_000_000,
+        changed_ms: 1_796_000_000_500,
+    }
+}
+
 fn held_account() -> WireAccount {
     WireAccount::Held {
         id: crate::account::AccountId::new("work"),
@@ -1724,6 +1737,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                         made_ms: 1_796_000_000_000,
                         token: Withheld::new("not-a-real-token"),
                         changed_ms: None,
+                        endpoint: None,
                     },
                 },
             ),
@@ -1747,6 +1761,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 ok: Some(Done::HeldAccounts {
                     accounts: vec![held_wire_account()],
                     active: vec![],
+                    endpoints: vec![],
                 }),
                 error: None,
             }),
@@ -1778,6 +1793,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 accounts: vec![held_wire_account()],
                 active: vec![],
                 removed: None,
+                endpoints: vec![],
             }),
         ),
         (
@@ -1790,6 +1806,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                     set_ms: None,
                 }],
                 removed: None,
+                endpoints: vec![],
             }),
         ),
         (
@@ -1834,6 +1851,112 @@ fn samples() -> Vec<(&'static str, Sample)> {
                     id: crate::account::AccountId::new("home"),
                     changed_ms: 1_796_000_002_000,
                 }]),
+                endpoints: vec![],
+            }),
+        ),
+        (
+            "command_accounts_connect",
+            command(
+                290,
+                Op::Accounts {
+                    step: AccountsStep::Connect {
+                        name: "Studio GPU".into(),
+                        address: "http://100.64.0.7:8080".into(),
+                        key: Some(Withheld::new("not-a-real-key")),
+                        context: Some(65_536),
+                    },
+                },
+            ),
+        ),
+        (
+            "command_accounts_connect_keyless",
+            command(
+                291,
+                Op::Accounts {
+                    step: AccountsStep::Connect {
+                        name: "gpu".into(),
+                        address: "http://127.0.0.1:8080".into(),
+                        key: None,
+                        context: None,
+                    },
+                },
+            ),
+        ),
+        (
+            "command_accounts_refresh",
+            command(
+                292,
+                Op::Accounts {
+                    step: AccountsStep::Refresh {
+                        id: crate::account::AccountId::new("gpu"),
+                    },
+                },
+            ),
+        ),
+        (
+            "command_accounts_put_endpoint",
+            command(
+                293,
+                Op::Accounts {
+                    step: AccountsStep::Put {
+                        id: crate::account::AccountId::new("gpu"),
+                        provider: Provider::Claude,
+                        label: Default::default(),
+                        made_ms: 1_796_000_000_000,
+                        token: Withheld::new("not-a-real-key"),
+                        changed_ms: Some(1_796_000_000_500),
+                        endpoint: Some(held_wire_endpoint().endpoint),
+                    },
+                },
+            ),
+        ),
+        (
+            "reply_endpoint",
+            Sample::Server(ServerMessage::Reply {
+                id: 290,
+                ok: Some(Done::Endpoint {
+                    endpoint: held_wire_endpoint(),
+                }),
+                error: None,
+            }),
+        ),
+        (
+            "reply_held_accounts_endpoints",
+            Sample::Server(ServerMessage::Reply {
+                id: 250,
+                ok: Some(Done::HeldAccounts {
+                    accounts: vec![held_wire_account()],
+                    active: vec![],
+                    endpoints: vec![held_wire_endpoint()],
+                }),
+                error: None,
+            }),
+        ),
+        (
+            "held_accounts_endpoints",
+            Sample::Server(ServerMessage::HeldAccounts {
+                accounts: vec![held_wire_account()],
+                active: vec![],
+                removed: Some(vec![]),
+                endpoints: vec![held_wire_endpoint()],
+            }),
+        ),
+        (
+            "welcome_endpoints",
+            Sample::Server(ServerMessage::Welcome {
+                generation: 1,
+                server: ServerInfo {
+                    version: "0.9.0".into(),
+                    executable: "/Applications/Ferrite.app/Contents/MacOS/ferrite".into(),
+                },
+                boot_id: "b-1".into(),
+                capabilities: vec![Capability::BootstrapAccount, Capability::Endpoints],
+                error: None,
+                uptime_ms: Some(61_000),
+                server_id: Some(ServerId::new("0123456789abcdef0123456789abcdef")),
+                now_ms: Some(1_790_000_000_000),
+                instance: Some("4f2c-18b0a6e1d2c3f400".into()),
+                instance_uptime_ms: Some(4_000),
             }),
         ),
         (
@@ -1848,6 +1971,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                         made_ms: 1_796_000_000_000,
                         token: Withheld::new("not-a-real-token"),
                         changed_ms: Some(1_796_000_000_500),
+                        endpoint: None,
                     },
                 },
             ),
@@ -3972,6 +4096,7 @@ fn activating_and_pinning_read_as_unknown_to_a_server_before_them() {
             set_ms: None,
         }],
         removed: None,
+        endpoints: vec![],
     };
     let older: OlderHeld = serde_json::from_value(serde_json::to_value(&held).unwrap()).unwrap();
     assert_eq!(older.accounts, vec![held_wire_account()]);
@@ -3983,17 +4108,46 @@ fn activating_and_pinning_read_as_unknown_to_a_server_before_them() {
             accounts: vec![],
             active: vec![],
             removed: None,
+            endpoints: vec![],
         },
         "a Server before it: every provider on its CLI"
     );
     assert_eq!(
-        crate::account::AccountSet::from_wire(&[held_wire_account()], None, &[]),
+        crate::account::AccountSet::from_wire(&[held_wire_account()], &[], None, &[]),
         None,
         "a Server that sends no removals does not share its set"
     );
-    let shared = crate::account::AccountSet::from_wire(&[held_wire_account()], Some(&[]), &[]).unwrap();
+    let shared = crate::account::AccountSet::from_wire(&[held_wire_account()], &[], Some(&[]), &[]).unwrap();
     let work = crate::account::AccountId::new("work");
     assert_eq!(shared.record(&work).map(|record| record.changed_ms), Some(1_796_000_000_000), "changed when made");
+}
+
+/// An Endpoint rides `held_accounts` beside the subscriptions, never
+/// among them, so a window before Endpoints never takes one for a Claude
+/// subscription to carry; a window after them merges it into the set. A
+/// model row it adds reads as a plain row to a window before the marker.
+#[test]
+fn an_endpoint_is_never_a_subscription_to_a_window_before_endpoints() {
+    #[derive(Deserialize)]
+    struct OlderHeld {
+        accounts: Vec<WireHeldAccount>,
+    }
+    let held = ServerMessage::HeldAccounts {
+        accounts: vec![],
+        active: vec![],
+        removed: Some(vec![]),
+        endpoints: vec![held_wire_endpoint()],
+    };
+    let older: OlderHeld = serde_json::from_value(serde_json::to_value(&held).unwrap()).unwrap();
+    assert!(older.accounts.is_empty());
+    let set = crate::account::AccountSet::from_wire(&[], &[held_wire_endpoint()], Some(&[]), &[]).unwrap();
+    let names: Vec<String> = set.endpoints().map(|(name, endpoint)| format!("{name} {}", endpoint.address)).collect();
+    assert_eq!(names, ["gpu http://100.64.0.7:8080"]);
+    assert_eq!(set.endpoints_wire(), vec![held_wire_endpoint()], "and back as it came");
+    let row = crate::endpoint::rows(&crate::endpoint::EndpointName::parse("gpu").unwrap(), &["qwen4".into()]);
+    let older: serde_json::Value = serde_json::to_value(&row[0]).unwrap();
+    assert_eq!(older["value"], "@gpu/qwen4");
+    assert_eq!(older["display"], "qwen4");
 }
 
 #[test]
@@ -4006,6 +4160,7 @@ fn a_held_accounts_token_never_reaches_a_log() {
         made_ms: 0,
         token: Withheld::new(token),
         changed_ms: None,
+        endpoint: None,
     };
     let taken = Done::AccountToken {
         id: crate::account::AccountId::new("work"),

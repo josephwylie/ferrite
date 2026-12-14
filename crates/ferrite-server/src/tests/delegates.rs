@@ -832,6 +832,7 @@ fn a_delegate_on_its_parents_provider_runs_on_its_parents_account() {
         made_ms: ferrite_core::clock::now().timestamp_millis(),
         token: Withheld::new("not-a-real-token"),
         changed_ms: None,
+        endpoint: None,
     };
     accounts(&parent, put());
     accounts(&peer, put());
@@ -881,4 +882,74 @@ fn a_delegate_on_its_parents_provider_runs_on_its_parents_account() {
         "{message}"
     );
     assert_eq!(world.peer.told.lock().unwrap().accounts.len(), 2, "nothing started there");
+}
+
+/// AC (ADR 0056): a Delegate on a self-hosted model runs on its Endpoint,
+/// carried there by its name, whatever its parent runs on; a machine that
+/// does not hold the Endpoint refuses the start, naming it, as does a
+/// hosted Subagent's; and a self-hosted model on another provider than
+/// Claude is refused before anything is asked of the machine.
+#[test]
+fn a_delegate_on_a_self_hosted_model_runs_on_its_endpoint_or_not_at_all() {
+    use ferrite_core::account::{Account, AccountId};
+    use ferrite_core::protocol::{AccountsStep, WireEndpoint, Withheld};
+    let world = world("delegates-endpoint");
+    let gpu = AccountId::new("gpu");
+    accounts(
+        &world.peer,
+        AccountsStep::Put {
+            id: gpu.clone(),
+            provider: Provider::Claude,
+            label: Default::default(),
+            made_ms: ferrite_core::clock::now().timestamp_millis(),
+            token: Withheld::new("none"),
+            changed_ms: None,
+            endpoint: Some(WireEndpoint {
+                address: "http://127.0.0.1:9".into(),
+                models: vec!["qwen3-coder".into()],
+                context: None,
+            }),
+        },
+    );
+    let served = world.as_agent(
+        "delegate.start",
+        serde_json::json!({
+            "machine": "pc", "task": "x", "checkout": world.peer.dir,
+            "model": "@gpu/qwen3-coder", "request": "k-1",
+        }),
+    );
+    assert!(served["error"].is_null(), "{served}");
+    until("the Delegate's start there", || !world.peer.told.lock().unwrap().accounts.is_empty());
+    assert_eq!(world.peer.told.lock().unwrap().accounts, vec![Account::Held(gpu.clone())]);
+
+    accounts(&world.peer, AccountsStep::Remove { id: gpu, changed_ms: None });
+    let refused = world.as_agent(
+        "delegate.start",
+        serde_json::json!({
+            "machine": "pc", "task": "x", "checkout": world.peer.dir,
+            "model": "@gpu/qwen3-coder", "request": "k-2",
+        }),
+    );
+    let message = refused["error"]["message"].as_str().unwrap_or_else(|| panic!("{refused}"));
+    assert!(message.contains("gpu") && message.contains("does not hold"), "{message}");
+    let hosted = call(&world.peer).answer(
+        "1",
+        "subagent.host_start",
+        serde_json::json!({ "task": "x", "cwd": world.peer.dir, "model": "@gpu/qwen3-coder" }),
+    );
+    let message = hosted["error"]["message"].as_str().unwrap_or_else(|| panic!("{hosted}"));
+    assert!(message.contains("gpu") && message.contains("does not hold"), "{message}");
+
+    let codex = world.as_agent(
+        "delegate.start",
+        serde_json::json!({
+            "machine": "pc", "task": "x", "checkout": world.peer.dir,
+            "provider": "codex", "model": "@gpu/qwen3-coder", "request": "k-3",
+        }),
+    );
+    assert_eq!(
+        codex["error"]["message"], "@gpu/qwen3-coder is a self-hosted model, which runs on Claude, not on Codex.",
+        "{codex}"
+    );
+    assert_eq!(world.peer.told.lock().unwrap().accounts.len(), 1, "nothing more started there");
 }

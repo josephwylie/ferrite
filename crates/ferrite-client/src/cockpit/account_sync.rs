@@ -3,7 +3,8 @@
 //! carries changes both ways: it merges the copies of every machine it is
 //! connected to, and gives each machine what its copy lacks, a step at a
 //! time: a held account's token, taken from a machine that has it and put
-//! there; a removal; a later active account. Each step is taken there only
+//! there (an Endpoint's key likewise, only to a machine whose Server
+//! keeps Endpoints); a removal; a later active account. Each step is taken there only
 //! if it is later than what is there, so a step repeated or crossing
 //! another changes nothing. Once every copy is the merge, nothing is sent.
 //! A machine not connected is skipped and catches up when it connects:
@@ -17,7 +18,8 @@ use std::io;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use ferrite_core::account::{Account, AccountId, AccountSet, Held, Record};
-use ferrite_core::protocol::{AccountsStep, Done, Withheld};
+use ferrite_core::endpoint::{Endpoint, EndpointName};
+use ferrite_core::protocol::{AccountsStep, Done, WireEndpoint, Withheld};
 use ferrite_core::provider::Provider;
 
 use super::{Cockpit, MachineId, ServerState};
@@ -54,6 +56,28 @@ enum Want {
         account: Account,
         set_ms: i64,
     },
+}
+
+/// A self-hosted model server in the set (ADR 0056), and how it stands
+/// on each machine connected now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedEndpoint {
+    pub name: EndpointName,
+    pub endpoint: Endpoint,
+    pub machines: Vec<(MachineId, EndpointThere)>,
+}
+
+/// How an Endpoint stands on one machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndpointThere {
+    /// Its Server holds it, key and all: its models run there.
+    Held,
+    /// Not yet: the window is carrying it there, or could not
+    /// (`account_sync_failure` says why).
+    Lacking,
+    /// Its Server is from before Endpoints, so it is never given one:
+    /// Ferrite there must be updated first.
+    Older,
 }
 
 struct Running {
@@ -114,6 +138,64 @@ impl Cockpit {
             .fold(AccountSet::default(), |merged, copy| merged.merge(copy))
     }
 
+    /// Add a self-hosted model server to the set on this computer, called
+    /// `name`, at `address`, with `key` (none: it takes no key) and the
+    /// context window its models run with. Its Server asks it what it
+    /// serves first, and refuses it in words if it does not answer. The
+    /// answer is `Done::Endpoint`.
+    pub fn connect_endpoint(
+        &mut self,
+        name: String,
+        address: String,
+        key: Option<Withheld>,
+        context: Option<u32>,
+    ) -> io::Result<Answer> {
+        self.on_this_computer(AccountsStep::Connect {
+            name,
+            address,
+            key,
+            context,
+        })
+    }
+
+    /// Ask the Endpoint `id` again what it serves, which every machine
+    /// then lists. The answer is `Done::Endpoint`. It is removed as any
+    /// account is (`remove_account`).
+    pub fn refresh_endpoint(&mut self, id: AccountId) -> io::Result<Answer> {
+        self.on_this_computer(AccountsStep::Refresh { id })
+    }
+
+    /// Each Endpoint in the set, and how it stands on each machine
+    /// connected now.
+    pub fn endpoints(&self) -> Vec<SharedEndpoint> {
+        let copies = self.copies();
+        let merged = copies.values().fold(AccountSet::default(), |merged, copy| merged.merge(copy));
+        merged
+            .endpoints()
+            .map(|(name, endpoint)| {
+                let id = name.account_id();
+                let machines = copies
+                    .iter()
+                    .map(|(machine, copy)| {
+                        let there = if copy.record(&id) == merged.record(&id) {
+                            EndpointThere::Held
+                        } else if self.machines.get(machine).is_some_and(|held| held.link.holds_endpoints()) {
+                            EndpointThere::Lacking
+                        } else {
+                            EndpointThere::Older
+                        };
+                        (*machine, there)
+                    })
+                    .collect();
+                SharedEndpoint {
+                    name,
+                    endpoint: endpoint.clone(),
+                    machines,
+                }
+            })
+            .collect()
+    }
+
     /// `provider`'s active account on `machine`, as its Server last said:
     /// what a Thread there that pins none runs on next. `Cli` until it
     /// says, and on a Server that does not share the set.
@@ -169,7 +251,7 @@ impl Cockpit {
             if self.account_sync.running.contains_key(&machine) {
                 continue;
             }
-            let Some(want) = self.lacks(theirs, &merged, &copies) else {
+            let Some(want) = self.lacks(machine, theirs, &merged, &copies) else {
                 self.account_sync.asked.remove(&machine);
                 continue;
             };
@@ -193,11 +275,22 @@ impl Cockpit {
             .collect()
     }
 
-    /// The first thing `theirs` lacks of `merged`: held accounts first, so
-    /// an account is there before it is made active.
-    fn lacks(&self, theirs: &AccountSet, merged: &AccountSet, copies: &BTreeMap<MachineId, AccountSet>) -> Option<Want> {
+    /// The first thing `machine`'s copy `theirs` lacks of `merged`: held
+    /// accounts first, so an account is there before it is made active.
+    /// An Endpoint is no lack of a Server that does not keep one.
+    fn lacks(
+        &self,
+        machine: MachineId,
+        theirs: &AccountSet,
+        merged: &AccountSet,
+        copies: &BTreeMap<MachineId, AccountSet>,
+    ) -> Option<Want> {
+        let holds_endpoints = self.machines.get(&machine).is_some_and(|held| held.link.holds_endpoints());
         for record in merged.records() {
             if theirs.record(&record.id) == Some(record) {
+                continue;
+            }
+            if !holds_endpoints && record.held.as_ref().and_then(Held::endpoint).is_some() {
                 continue;
             }
             if record.held.is_none() {
@@ -288,16 +381,17 @@ impl Cockpit {
                 // The token is this record's only while its holder still
                 // has the record; else the next pump asks again.
                 let current = self.shared(*from).account_set().and_then(|copy| copy.record(&record.id));
-                let Some(held) = record.held.as_ref().and_then(Held::token).cloned().filter(|_| current == Some(record)) else {
+                let Some(held) = record.held.clone().filter(|_| current == Some(record)) else {
                     return;
                 };
                 let put = AccountsStep::Put {
                     id: record.id.clone(),
-                    provider: held.provider,
-                    label: held.label,
-                    made_ms: held.made_ms,
+                    provider: held.provider(),
+                    label: held.token().map(|token| token.label.clone()).unwrap_or_default(),
+                    made_ms: held.made_ms(),
                     token,
                     changed_ms: Some(record.changed_ms),
+                    endpoint: held.endpoint().map(WireEndpoint::from),
                 };
                 match self.account_step(machine, put) {
                     Ok(answer) => {

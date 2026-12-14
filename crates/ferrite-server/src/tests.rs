@@ -27,6 +27,7 @@ mod browser_providers;
 mod delegated;
 mod delegates;
 mod drive;
+mod endpoints;
 mod environment;
 mod factory;
 mod file_operations;

@@ -131,7 +131,7 @@ fn taken(window: &mut ferrite_client::cockpit::Cockpit, id: &AccountId) -> io::R
 
 /// Each file under `dir` that holds `token`, but the script's own: only
 /// the one that keeps it should.
-fn holding(dir: &Path, token: &str) -> Vec<PathBuf> {
+pub(super) fn holding(dir: &Path, token: &str) -> Vec<PathBuf> {
     let script = dir.join("machine");
     let mut found = Vec::new();
     let mut dirs = vec![dir.to_path_buf()];
@@ -263,6 +263,7 @@ fn a_put_account_is_taken_replaced_and_removed_here_alone() {
         made_ms,
         token: Withheld::new(token),
         changed_ms: None,
+        endpoint: None,
     };
     let now = ferrite_core::clock::now().timestamp_millis();
     for machine in [&mut window, &mut other] {
@@ -299,7 +300,7 @@ fn a_step_the_server_does_not_know_is_unsupported() {
 
 /// Hold `machine`'s Server beside the rest, saved as `name`, and wait
 /// until it is connected and has said its accounts.
-fn hold(window: &mut ferrite_client::cockpit::Cockpit, machine: &Harness, name: &str) -> ferrite_core::MachineId {
+pub(super) fn hold(window: &mut ferrite_client::cockpit::Cockpit, machine: &Harness, name: &str) -> ferrite_core::MachineId {
     let id = window.hold(ferrite_client::cockpit::Attach {
         store: machine.dir.join(format!("desktop-{name}")),
         server: ferrite_client::cockpit::Endpoint::Machine(bridge(machine, &Arc::default())),
@@ -316,7 +317,7 @@ fn hold(window: &mut ferrite_client::cockpit::Cockpit, machine: &Harness, name: 
     id
 }
 
-fn on(window: &mut ferrite_client::cockpit::Cockpit, machine: ferrite_core::MachineId, step: AccountsStep) -> io::Result<Done> {
+pub(super) fn on(window: &mut ferrite_client::cockpit::Cockpit, machine: ferrite_core::MachineId, step: AccountsStep) -> io::Result<Done> {
     answered(window, |window| window.account_step(machine, step))
 }
 
@@ -331,6 +332,7 @@ fn put_work(token: &str) -> AccountsStep {
         made_ms: ferrite_core::clock::now().timestamp_millis(),
         token: Withheld::new(token),
         changed_ms: None,
+        endpoint: None,
     }
 }
 
@@ -358,7 +360,7 @@ fn holds_work(window: &ferrite_client::cockpit::Cockpit, machine: ferrite_core::
 }
 
 /// Pump `windows` in turn until `done` holds and none carries a step.
-fn settle(
+pub(super) fn settle(
     windows: &mut [&mut ferrite_client::cockpit::Cockpit],
     done: impl Fn(&[&mut ferrite_client::cockpit::Cockpit]) -> bool,
 ) {
@@ -376,7 +378,7 @@ fn settle(
 }
 
 /// Settled, pumping again asks no machine anything.
-fn sends_nothing_more(windows: &mut [&mut ferrite_client::cockpit::Cockpit]) {
+pub(super) fn sends_nothing_more(windows: &mut [&mut ferrite_client::cockpit::Cockpit]) {
     for _ in 0..40 {
         for window in windows.iter_mut() {
             window.pump();
@@ -478,6 +480,7 @@ fn two_computers_that_hold_each_other_settle_on_one_set() {
         made_ms: ferrite_core::clock::now().timestamp_millis(),
         token: Withheld::new("another-not-a-real-token"),
         changed_ms: None,
+        endpoint: None,
     };
     on(&mut on_right, b, home).unwrap();
     let home = ferrite_core::account::Account::Held(AccountId::new("home"));

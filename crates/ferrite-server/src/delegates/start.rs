@@ -16,6 +16,7 @@ use serde_json::Value;
 use ferrite_engine::api::schema::{MachineParams, ThreadStartParams};
 use ferrite_engine::api::{ApiError, Code, Method};
 use ferrite_core::account::Account;
+use ferrite_core::endpoint::Served;
 use ferrite_core::provider::Provider;
 use ferrite_core::runtime_mode::RuntimeMode;
 use ferrite_core::ThreadId;
@@ -103,7 +104,7 @@ pub(super) fn runs(
             "Pass `model` from `provider.list` with this `machine`.",
         ));
     }
-    Ok(parent.child(provider, model, effort))
+    parent.child(provider, model, effort)
 }
 
 impl Runs {
@@ -113,17 +114,33 @@ impl Runs {
     /// its account (ADR 0055); another provider inherits none of them, and
     /// follows its own active account. An effort asked as `None` is none:
     /// the provider's default there.
-    pub fn child(&self, provider: Option<Provider>, model: Option<String>, effort: Option<Option<String>>) -> Runs {
+    ///
+    /// A self-hosted model runs on its own Endpoint (ADR 0056), which is
+    /// never inherited onto any other model: a plain child of a Thread on
+    /// one follows its provider's active account. A self-hosted model on
+    /// another provider than Claude is refused.
+    pub fn child(
+        &self,
+        provider: Option<Provider>,
+        model: Option<String>,
+        effort: Option<Option<String>>,
+    ) -> Result<Runs, ApiError> {
         let provider = provider.unwrap_or(self.provider);
         let same = provider == self.provider;
         let model = model.or_else(|| same.then(|| self.model.clone()).flatten());
         let effort = effort.unwrap_or_else(|| (same && model == self.model).then(|| self.effort.clone()).flatten());
-        Runs {
+        let refused = |refusal| ApiError::new(Code::InvalidRequest, refusal);
+        let parent_served = Served::of(self.provider, self.model.as_deref()).map_err(refused)?.is_some();
+        let account = match Served::of(provider, model.as_deref()).map_err(refused)? {
+            Some(served) => Some(served.account()),
+            None => same.then(|| self.account.clone()).flatten().filter(|_| !parent_served),
+        };
+        Ok(Runs {
             provider,
             model,
             effort,
-            account: same.then(|| self.account.clone()).flatten(),
-        }
+            account,
+        })
     }
 
     /// The held account a start on another machine carries: a CLI's
@@ -315,14 +332,39 @@ mod tests {
             account: Some(work.clone()),
             ..parent(Provider::Claude, Some("opus"), None)
         };
-        let same = claude.child(None, Some("haiku".into()), None);
+        let same = claude.child(None, Some("haiku".into()), None).unwrap();
         assert_eq!((same.account, claude.held()), (Some(work), Some(AccountId::new("work"))));
-        assert_eq!(claude.child(Some(Provider::Codex), None, None).account, None);
+        let codex = claude.child(Some(Provider::Codex), Some("gpt-5.5".into()), None).unwrap();
+        assert_eq!(codex.account, None);
         let on_cli = Runs {
             account: Some(Account::Cli),
             ..parent(Provider::Claude, None, None)
         };
         assert_eq!(on_cli.held(), None, "a CLI's sign-in is its machine's own");
+    }
+
+    /// A child on a self-hosted model runs on its Endpoint, whatever its
+    /// parent ran on, and carries it to another machine by name; a plain
+    /// child of a Thread on one never runs there; a self-hosted model on
+    /// another provider is refused.
+    #[test]
+    fn a_self_hosted_model_decides_a_childs_account() {
+        use ferrite_core::account::AccountId;
+        let gpu = Account::Held(AccountId::new("gpu"));
+        let work = Runs {
+            account: Some(Account::Held(AccountId::new("work"))),
+            ..parent(Provider::Claude, Some("opus"), None)
+        };
+        let served = work.child(None, Some("@gpu/qwen3-coder".into()), None).unwrap();
+        assert_eq!((served.account.clone(), served.held()), (Some(gpu.clone()), Some(AccountId::new("gpu"))));
+        let inherited = served.child(None, None, None).unwrap();
+        assert_eq!(inherited.account, Some(gpu), "its child on the same model runs there too");
+        let plain = served.child(None, Some("opus".into()), None).unwrap();
+        assert_eq!(plain.account, None, "a plain model never runs on the Endpoint");
+
+        let refused = work.child(Some(Provider::Codex), Some("@gpu/qwen3-coder".into()), None).unwrap_err();
+        assert_eq!(refused.code, Code::InvalidRequest);
+        assert_eq!(refused.message, "@gpu/qwen3-coder is a self-hosted model, which runs on Claude, not on Codex.");
     }
 
     /// Each provider's own spelling, which a capped start takes.

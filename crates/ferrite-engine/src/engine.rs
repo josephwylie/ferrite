@@ -1675,6 +1675,14 @@ impl Engine {
         }
     }
 
+    /// The Endpoint `account` is, if it is one held here.
+    pub(crate) fn endpoint_named(&self, account: &Account) -> Option<&ferrite_core::endpoint::EndpointName> {
+        let Account::Held(id) = account else {
+            return None;
+        };
+        self.endpoints.iter().map(|(name, _)| name).find(|name| name.account_id() == *id)
+    }
+
     /// The Endpoints this machine holds and what each serves, as its
     /// Server keeps them (ADR 0056): Claude's catalog lists their models.
     pub fn set_endpoints(&mut self, endpoints: Vec<(ferrite_core::endpoint::EndpointName, Vec<String>)>) {
@@ -4457,16 +4465,22 @@ impl Engine {
         self.spawner.discover_commands(provider, cwd)
     }
 
-    /// The provider's announced model rows, else the fallback catalog,
-    /// and for Claude each Endpoint's after them: what every window, agent
-    /// and Factory reads.
-    pub fn model_catalog(&self, provider: Provider) -> Vec<ModelInfo> {
-        let mut rows = ferrite_core::models::catalog(provider, &self.announced_models(provider));
+    /// What this machine lists of the provider's models: what its agents
+    /// announced, and for Claude each Endpoint's rows after them. What
+    /// windows and the Factory read.
+    pub fn listed_models(&self, provider: Provider) -> Vec<ModelInfo> {
+        let mut rows = self.announced_models(provider);
         if provider == Provider::Claude {
             let served = self.endpoints.iter().flat_map(|(name, models)| ferrite_core::endpoint::rows(name, models));
             rows.extend(served);
         }
         rows
+    }
+
+    /// The provider's listed rows, the fallback catalog standing in for
+    /// what no agent announced: what agents and the titler read.
+    pub fn model_catalog(&self, provider: Provider) -> Vec<ModelInfo> {
+        ferrite_core::models::catalog(provider, &self.listed_models(provider))
     }
 
     /// Change an idle Thread's model through its live native Session control.
@@ -5025,7 +5039,7 @@ impl Engine {
             .map(|provider| protocol::ProviderState {
                 provider,
                 live_sessions: self.live_sessions(provider),
-                models: self.model_catalog(provider),
+                models: self.listed_models(provider),
                 limits: Some(self.account_limits(provider, &Account::Cli).into()),
                 accounts: self.account_states(provider),
             })

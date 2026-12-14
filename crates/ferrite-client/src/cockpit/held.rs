@@ -432,6 +432,11 @@ pub(super) trait Link {
     /// (`Capability::BootstrapAccount`).
     fn starts_pinned(&self) -> bool;
 
+    /// Whether its Server keeps self-hosted model servers in its set
+    /// (`Capability::Endpoints`). One that does not is never given one:
+    /// it would keep it as a subscription.
+    fn holds_endpoints(&self) -> bool;
+
     /// Whether an act is carried out by the time it returns, so what it
     /// changed is the window's to take in at once (`Cockpit::settle`). A
     /// Server's arrives as its messages do.

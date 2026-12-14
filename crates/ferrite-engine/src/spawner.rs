@@ -1252,8 +1252,8 @@ mod tests {
     /// its model, is refused before its CLI runs, by name, in seconds.
     #[test]
     fn a_session_on_an_endpoint_asks_it_first() {
-        let closed = crate::providers::endpoint::tests::closed();
-        let (elsewhere, _) = crate::providers::endpoint::tests::stub(200, r#"{"data":[{"id":"llama"}]}"#);
+        let closed = crate::providers::endpoint::testing::closed();
+        let (elsewhere, _) = crate::providers::endpoint::testing::stub(200, r#"{"data":[{"id":"llama"}]}"#);
         for (address, said) in [(closed, "did not answer"), (elsewhere, "no longer serves qwen4: it serves llama")] {
             let address: &'static str = Box::leak(address.as_str().to_owned().into_boxed_str());
             let spawn = holding(Holds { gpu_address: address });

@@ -550,7 +550,7 @@ impl Server {
     }
 
     /// What is known installed, for a check of `workflow`: each
-    /// Provider's models as its catalog lists them, and the skills
+    /// Provider's models as this machine lists them, and the skills
     /// this Server finds installed in the Workflow's Project for each
     /// Provider its Steps use (G7), so a save is checked the same from
     /// the CLI and a window. A window's list stands in only for a
@@ -575,7 +575,7 @@ impl Server {
     fn models(&self) -> Vec<(ferrite_core::provider::Provider, Vec<ferrite_core::ModelInfo>)> {
         ferrite_core::provider::Provider::ALL
             .into_iter()
-            .map(|provider| (provider, self.engine.model_catalog(provider)))
+            .map(|provider| (provider, self.engine.listed_models(provider)))
             .collect()
     }
 

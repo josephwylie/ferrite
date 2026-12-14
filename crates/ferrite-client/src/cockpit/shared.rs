@@ -99,9 +99,10 @@ impl Shared {
                 accounts,
                 active,
                 removed,
+                endpoints,
             } => {
                 self.held = accounts.clone();
-                self.set = AccountSet::from_wire(accounts, removed.as_deref(), active);
+                self.set = AccountSet::from_wire(accounts, endpoints, removed.as_deref(), active);
             }
             _ => {}
         }

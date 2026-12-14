@@ -1,0 +1,175 @@
+//! A self-hosted model server (an Endpoint, ADR 0056) is a held account of
+//! Claude: a window connects one by its address, its Server asks it what
+//! it serves and keeps its key as it keeps a token, and the window carries
+//! it to every machine whose Server keeps Endpoints, never to one before
+//! them. A stand-in model server on this computer answers in its place.
+
+use std::time::Instant;
+
+use super::accounts::{hold, holding, on, sends_nothing_more, settle};
+use super::environment::answered;
+use super::*;
+use ferrite_client::cockpit::{Cockpit, EndpointThere};
+use ferrite_core::account::AccountId;
+use ferrite_core::protocol::{AccountsStep, Done, WireHeldEndpoint, Withheld};
+use ferrite_engine::providers::endpoint::testing::{closed, serve};
+
+const KEY: &str = "not-a-real-key";
+
+/// A Server with no accounts; `before_endpoints`, one from before
+/// Endpoints.
+fn server(name: &str, before_endpoints: bool) -> Harness {
+    serve_configured(
+        scratch(name),
+        None,
+        Tuning::default(),
+        Box::new(move |server: &mut Server| server.before_endpoints = before_endpoints),
+    )
+}
+
+/// A model server that serves what `serving` lists when asked, and the
+/// head of each request it was sent.
+fn model_server(serving: &Arc<Mutex<Vec<&'static str>>>) -> (String, std::sync::mpsc::Receiver<String>) {
+    let serving = Arc::clone(serving);
+    let (address, heads) = serve(move || {
+        let data: Vec<_> = serving.lock().unwrap().iter().map(|id| serde_json::json!({ "id": id })).collect();
+        (200, serde_json::json!({ "data": data }).to_string())
+    });
+    (address.to_string(), heads)
+}
+
+fn gpu() -> AccountId {
+    AccountId::new("gpu-box")
+}
+
+fn connect(window: &mut Cockpit, address: &str) -> io::Result<WireHeldEndpoint> {
+    let key = Some(Withheld::new(KEY));
+    match answered(window, |window| window.connect_endpoint("GPU Box".into(), address.into(), key, Some(65536)))? {
+        Done::Endpoint { endpoint } => Ok(endpoint),
+        other => panic!("a connect answers with the Endpoint: {other:?}"),
+    }
+}
+
+/// What `harness`'s `provider.list` lists of Claude's models.
+fn claude_models(harness: &Harness) -> Vec<String> {
+    let listed = call(harness).answer("1", "provider.list", serde_json::json!({}));
+    let providers = listed["result"]["providers"].as_array().unwrap();
+    let claude = providers.iter().find(|provider| provider["provider"] == "claude").unwrap();
+    claude["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|model| model["model"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// An Endpoint is held as what it served when asked, its key kept as a
+/// token is and asked with; it is no subscription, and no provider's
+/// active account; a refresh asks it again; one that does not answer is
+/// refused in words, at once.
+#[test]
+fn an_endpoint_is_held_as_what_it_serves_and_asked_again_on_refresh() {
+    let harness = server("endpoint-connect", false);
+    let mut window = cockpit(&harness);
+    let this = window.first_machine();
+    let serving = Arc::new(Mutex::new(vec!["qwen3-coder"]));
+    let (address, heads) = model_server(&serving);
+
+    let held = connect(&mut window, &format!("{address}/v1/")).unwrap();
+    assert_eq!(held.id, gpu(), "named as the operator typed it, made a name");
+    assert_eq!(held.endpoint.address.to_string(), address, "its address without /v1");
+    assert_eq!(held.endpoint.models, ["qwen3-coder"]);
+    assert_eq!(held.endpoint.context, Some(65536));
+    let head = heads.recv_timeout(PATIENCE).unwrap().to_ascii_lowercase();
+    assert!(head.contains(&format!("authorization: bearer {KEY}")), "{head}");
+
+    let Done::HeldAccounts { accounts, endpoints, .. } = on(&mut window, this, AccountsStep::List).unwrap() else {
+        panic!("a list answers with the accounts");
+    };
+    assert!(accounts.is_empty(), "an Endpoint is no subscription: {accounts:?}");
+    assert_eq!(endpoints, vec![held.clone()]);
+    let taken = on(&mut window, this, AccountsStep::Take { id: gpu() }).unwrap();
+    assert!(matches!(taken, Done::AccountToken { token, .. } if token.reveal() == KEY));
+    assert_eq!(
+        holding(&harness.dir, KEY),
+        vec![harness.dir.join("accounts").join("gpu-box.token")],
+        "only its own file holds the key"
+    );
+    assert!(claude_models(&harness).contains(&"@gpu-box/qwen3-coder".to_string()));
+
+    let activate = AccountsStep::Activate {
+        provider: Provider::Claude,
+        account: (&ferrite_core::account::Account::Held(gpu())).into(),
+        set_ms: None,
+    };
+    let refused = on(&mut window, this, activate).unwrap_err().to_string();
+    assert!(refused.contains("gpu-box is a self-hosted server"), "{refused}");
+    let again = connect(&mut window, &address).unwrap_err().to_string();
+    assert!(again.contains("gpu-box is held already"), "{again}");
+
+    serving.lock().unwrap().push("llama-4");
+    let refreshed = answered(&mut window, |window| window.refresh_endpoint(gpu())).unwrap();
+    let Done::Endpoint { endpoint } = refreshed else {
+        panic!("a refresh answers with the Endpoint: {refreshed:?}");
+    };
+    assert_eq!(endpoint.endpoint.models, ["qwen3-coder", "llama-4"]);
+    pump_until(&mut window, |window| {
+        window.endpoints().first().is_some_and(|shared| shared.endpoint.models.len() == 2)
+    });
+    assert!(claude_models(&harness).contains(&"@gpu-box/llama-4".to_string()));
+
+    let asked = Instant::now();
+    let none = answered(&mut window, |window| {
+        window.connect_endpoint("cold".into(), closed().to_string(), None, None)
+    })
+    .unwrap_err()
+    .to_string();
+    assert!(none.contains("cold did not answer at"), "{none}");
+    assert!(asked.elapsed() < Duration::from_secs(4), "refused at once, not after the CLI's minutes");
+}
+
+/// An Endpoint connected on one computer reaches every machine whose
+/// Server keeps Endpoints, key and all, and lists its models there; a
+/// Server from before Endpoints is never given one, and the window says
+/// why. Settled, nothing more is sent.
+#[test]
+fn an_endpoint_reaches_every_server_that_keeps_one_and_no_older_one() {
+    let here = server("endpoint-shared", false);
+    let there = server("endpoint-shared-box", false);
+    let older = server("endpoint-shared-older", true);
+    let mut window = cockpit(&here);
+    let this = window.first_machine();
+    let other = hold(&mut window, &there, "box");
+    let old = hold(&mut window, &older, "old");
+    let (address, _heads) = model_server(&Arc::new(Mutex::new(vec!["qwen3-coder"])));
+
+    connect(&mut window, &address).unwrap();
+    settle(&mut [&mut window], |windows| {
+        windows[0]
+            .endpoints()
+            .first()
+            .is_some_and(|shared| shared.machines.contains(&(other, EndpointThere::Held)))
+    });
+    let taken = on(&mut window, other, AccountsStep::Take { id: gpu() }).unwrap();
+    assert!(matches!(taken, Done::AccountToken { token, .. } if token.reveal() == KEY), "its key went with it");
+    assert!(claude_models(&there).contains(&"@gpu-box/qwen3-coder".to_string()));
+
+    let shared = window.endpoints();
+    assert_eq!(shared.len(), 1);
+    let mut machines = shared[0].machines.clone();
+    machines.sort_by_key(|(machine, _)| *machine);
+    let mut expected = vec![
+        (this, EndpointThere::Held),
+        (other, EndpointThere::Held),
+        (old, EndpointThere::Older),
+    ];
+    expected.sort_by_key(|(machine, _)| *machine);
+    assert_eq!(machines, expected);
+    let Done::HeldAccounts { accounts, endpoints, .. } = on(&mut window, old, AccountsStep::List).unwrap() else {
+        panic!("a list answers with the accounts");
+    };
+    assert!(accounts.is_empty() && endpoints.is_empty(), "the older Server holds nothing: {accounts:?}");
+    assert!(on(&mut window, old, AccountsStep::Take { id: gpu() }).is_err());
+    assert!(!claude_models(&older).iter().any(|model| model.starts_with('@')));
+    sends_nothing_more(&mut [&mut window]);
+}

@@ -952,7 +952,7 @@ impl Server {
         }
         let (inherited, reach) = self.inheritance(parent);
         let cap = delegates::check_mode(params.mode, reach)?;
-        let runs = inherited.child(params.provider, params.model, params.effort.map(Some));
+        let runs = inherited.child(params.provider, params.model, params.effort.map(Some))?;
         let (provider, model, effort) = (runs.provider, runs.model.clone(), runs.effort.clone());
 
         let machine = params
@@ -1121,13 +1121,17 @@ impl Server {
         let provider = params.provider.unwrap_or(self.default_provider);
         let model = params.model.clone();
         // Its parent's held account, which it never runs without; else
-        // the provider's active account here.
-        if let Some(refusal) = params.account.as_ref().and_then(|id| self.held.lacks(id)) {
-            return Err(ApiError::new(Code::Failed, refusal));
+        // its self-hosted model's Endpoint, or the provider's active
+        // account here.
+        let account = match params.account {
+            Some(id) => ferrite_core::account::Account::Held(id),
+            None => ferrite_core::account::runs_on(provider, model.as_deref(), None, &self.held.active()),
+        };
+        if let ferrite_core::account::Account::Held(id) = &account {
+            if let Some(refusal) = self.held.lacks(id) {
+                return Err(ApiError::new(Code::Failed, refusal));
+            }
         }
-        let account = params
-            .account
-            .map_or_else(|| self.held.active().of(provider), ferrite_core::account::Account::Held);
         let launch = HostedLaunch {
             provider,
             account,

@@ -1,15 +1,15 @@
 //! This machine's copy of the accounts every linked computer holds (ADR
-//! 0055), each provider's active account, and a window's `accounts`
-//! (`Op::Accounts`), a step at a time.
+//! 0055), the Endpoints among them (ADR 0056), each provider's active
+//! account, and a window's `accounts` (`Op::Accounts`), a step at a time.
 //!
 //! The copy is an `AccountSet`: a record per account, held or removed, and
 //! each provider's active account, each with when it changed. Every change
 //! here, the operator's or one a window carries from another machine, is
 //! taken only if it is later than what is here, so copies agree whatever
 //! order changes reach them in. The records are kept in
-//! `<settings>/accounts/accounts.json`. Each held account's token is kept
-//! in the system's credential store, under `app.ferrite.accounts` and the
-//! account's id; a machine with no store it can write (a headless Linux
+//! `<settings>/accounts/accounts.json`. Each held account's token, or an
+//! Endpoint's key, is kept in the system's credential store, under
+//! `app.ferrite.accounts` and the account's id; a machine with no store it can write (a headless Linux
 //! `ferrited`) keeps it in a private file beside the records, as a remote
 //! link's own files are kept. A removed account keeps a marker and no
 //! token: the token is deleted as it is marked. No setup sync moves any of
@@ -24,8 +24,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use ferrite_core::account::{Account, AccountId, AccountLabel, AccountSet, ActiveAccounts, Held, Record, Token, TOKEN_LIFETIME_MS};
 use ferrite_core::endpoint::EndpointName;
 use ferrite_core::machine::remote::{random_secret, write_private};
+use ferrite_core::endpoint::{Address, Endpoint};
 use ferrite_core::protocol::{
-    AccountsStep, Done, ErrorCode, ServerMessage, WireError, WireHeldAccount, WireHeldStatus, Withheld,
+    AccountsStep, Done, ErrorCode, ServerMessage, WireError, WireHeldAccount, WireHeldEndpoint, WireHeldStatus,
+    Withheld,
 };
 use ferrite_core::provider::Provider;
 use ferrite_engine::connection::Heard;
@@ -78,6 +80,9 @@ struct Records {
     /// none, and every provider is on its CLI's sign-in.
     #[serde(default)]
     active: ActiveAccounts,
+    /// The Endpoints held, each but its key; a file before them has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    endpoints: Vec<WireHeldEndpoint>,
 }
 
 /// This machine's copy of the set, and the expiry warnings given here,
@@ -103,6 +108,18 @@ impl From<Records> for Replica {
             });
             copy.warned.insert(kept.id, kept.warned);
         }
+        for kept in records.endpoints {
+            match kept.endpoint.to_core(kept.made_ms) {
+                Ok(endpoint) => {
+                    copy.set.apply(Record {
+                        id: kept.id,
+                        changed_ms: kept.changed_ms,
+                        held: Some(Held::Endpoint(endpoint)),
+                    });
+                }
+                Err(error) => ferrite_core::log!("server: the Endpoint {} could not be read: {error}", kept.id.as_str()),
+            }
+        }
         for removed in records.removed {
             copy.set.apply(Record {
                 id: removed.id,
@@ -121,6 +138,7 @@ impl Replica {
     fn records(&self) -> Records {
         let mut records = Records {
             active: self.set.active().clone(),
+            endpoints: self.set.endpoints_wire(),
             ..Records::default()
         };
         for record in self.set.records() {
@@ -246,6 +264,9 @@ impl Accounts {
         let mut copy = self.copy();
         if let (true, Account::Held(id)) = (asked, &account) {
             let held = copy.held(id, &self.machine)?;
+            if held.endpoint().is_some() {
+                return Err(endpoint_refused(id));
+            }
             if held.provider() != provider {
                 return Err(format!("{} is a {} account, not a {provider} one", called(id, held), held.provider()));
             }
@@ -263,6 +284,16 @@ impl Accounts {
         copy.set
             .records()
             .filter_map(|record| record.held.as_ref()?.token().map(|held| wire(&record.id, record.changed_ms, held, now_ms)))
+            .collect()
+    }
+
+    /// Each Endpoint held here and what it served when last asked: the
+    /// rows Claude's catalog lists.
+    pub(super) fn endpoints(&self) -> Vec<(ferrite_core::endpoint::EndpointName, Vec<String>)> {
+        self.copy()
+            .set
+            .endpoints()
+            .map(|(name, endpoint)| (name, endpoint.models.clone()))
             .collect()
     }
 
@@ -420,6 +451,7 @@ impl Accounts {
             accounts,
             active: copy.set.active().into(),
             removed: Some(copy.set.removed_wire()),
+            endpoints: copy.set.endpoints_wire(),
         }
     }
 }
@@ -431,7 +463,7 @@ impl Accounts {
         let held = self.copy().set.held(id).is_some();
         (!held).then(|| {
             format!(
-                "This Thread runs on the Claude account {}, which {} does not hold, so it did not start: it never runs on another account in its place.",
+                "This Thread runs on {}, which {} does not hold, so it did not start: it never runs on another account in its place.",
                 id.as_str(),
                 self.machine
             )
@@ -456,6 +488,15 @@ impl Credentials for Accounts {
             None => Backing::Token(secret),
         })
     }
+}
+
+/// Why the Endpoint `id` is never a provider's active account, nor a
+/// Thread's pin: a Thread runs on it by picking one of its models.
+fn endpoint_refused(id: &AccountId) -> String {
+    format!(
+        "{} is a self-hosted server: a Thread runs on it by picking one of its models, never as its account.",
+        id.as_str()
+    )
 }
 
 /// An id a file may be named for: letters, digits, `-` and `_`.
@@ -485,10 +526,15 @@ impl Server {
     pub(super) fn accounts(&mut self, client: ClientId, request: u64, step: &AccountsStep) {
         let now_ms = (self.clock)();
         let replied = match step {
-            AccountsStep::List => Ok(Some(Done::HeldAccounts {
-                accounts: self.held.list(now_ms),
-                active: self.held.copy().set.active().into(),
-            })),
+            AccountsStep::List => {
+                let accounts = self.held.list(now_ms);
+                let copy = self.held.copy();
+                Ok(Some(Done::HeldAccounts {
+                    accounts,
+                    active: copy.set.active().into(),
+                    endpoints: copy.set.endpoints_wire(),
+                }))
+            }
             AccountsStep::Start { name } => {
                 let name = name.as_deref().map(str::trim).filter(|name| !name.is_empty());
                 self.start_adding(client, request, Makes::New { name: name.map(str::to_owned) });
@@ -570,17 +616,24 @@ impl Server {
                 made_ms,
                 token,
                 changed_ms,
+                endpoint,
             } => {
-                let record = Record {
-                    id: id.clone(),
-                    changed_ms: changed_ms.unwrap_or(now_ms),
-                    held: Some(Held::Token(Token {
+                let held = match endpoint {
+                    None => Ok(Held::Token(Token {
                         provider: *provider,
                         label: label.clone(),
                         made_ms: *made_ms,
                     })),
+                    Some(endpoint) => endpoint.to_core(*made_ms).map(Held::Endpoint),
                 };
-                let put = self.held.put(record, token);
+                let put = held.map_err(io::Error::other).and_then(|held| {
+                    let record = Record {
+                        id: id.clone(),
+                        changed_ms: changed_ms.unwrap_or(now_ms),
+                        held: Some(held),
+                    };
+                    self.held.put(record, token)
+                });
                 if let Ok(true) = put {
                     self.accounts_changed();
                 }
@@ -627,12 +680,101 @@ impl Server {
                 let changed = self.engine.read_missing_usage(held.chain(cli));
                 Ok(Some(Done::Changed { changed }))
             }
+            AccountsStep::Connect {
+                name,
+                address,
+                key,
+                context,
+            } => match self.connecting(name, address) {
+                Ok((name, address)) => {
+                    let key = key
+                        .clone()
+                        .filter(|key| !key.reveal().trim().is_empty())
+                        .unwrap_or_else(|| Withheld::new("none"));
+                    let endpoint = Endpoint {
+                        address,
+                        models: Vec::new(),
+                        context: *context,
+                        made_ms: now_ms,
+                    };
+                    self.ask_endpoint(client, request, name.account_id(), endpoint, key);
+                    return;
+                }
+                Err(refusal) => Err(failed(refusal)),
+            },
+            AccountsStep::Refresh { id } => {
+                let copy = self.held.copy();
+                let held = copy.held(id, &self.held.machine).map(|held| held.endpoint().cloned());
+                drop(copy);
+                match held {
+                    Ok(Some(endpoint)) => match self.held.read(id) {
+                        Some(key) => {
+                            self.ask_endpoint(client, request, id.clone(), endpoint, key);
+                            return;
+                        }
+                        None => Err(failed(format!(
+                            "The key of {} on {} could not be read. Unlock its credential store, or add it again.",
+                            id.as_str(),
+                            self.held.machine
+                        ))),
+                    },
+                    Ok(None) => Err(failed(format!("{} is no self-hosted server.", id.as_str()))),
+                    Err(refusal) => Err(failed(refusal)),
+                }
+            }
             AccountsStep::Unknown => Err(WireError {
                 code: ErrorCode::Unsupported,
                 message: "this server does not know that accounts step".into(),
             }),
         };
         self.reply(client, request, replied);
+    }
+
+    /// The Endpoint the operator typed, made a name and an address, unless
+    /// either is none or the name is held already.
+    fn connecting(&self, name: &str, address: &str) -> Result<(EndpointName, Address), String> {
+        let name = EndpointName::slug(name)?;
+        let address = Address::parse(address)?;
+        if self.held.copy().set.held(&name.account_id()).is_some() {
+            return Err(format!("{name} is held already: give the server another name, or remove {name} first."));
+        }
+        Ok((name, address))
+    }
+
+    /// Off the pump, ask the Endpoint `id` what it serves, and keep
+    /// `endpoint` with that list and `key`, a change of its record only
+    /// when the list is new. Replied `endpoint`, or why not, in words.
+    fn ask_endpoint(&self, client: ClientId, request: u64, id: AccountId, endpoint: Endpoint, key: Withheld) {
+        let held = Arc::clone(&self.held);
+        let clock = Arc::clone(&self.clock);
+        let answer = self.answer_later(client, request);
+        let asked = std::thread::Builder::new().name("ferrite-endpoint".into()).spawn(move || {
+            let kept = EndpointName::parse(id.as_str())
+                .and_then(|name| ferrite_engine::providers::endpoint::models(&name, &endpoint.address, &key))
+                .and_then(|models| {
+                    let standing = held.copy().set.record(&id).cloned();
+                    let unchanged = standing
+                        .as_ref()
+                        .filter(|record| record.held.as_ref().and_then(Held::endpoint).is_some_and(|kept| kept.models == models));
+                    let record = match unchanged {
+                        Some(record) => record.clone(),
+                        None => {
+                            let record = Record {
+                                id: id.clone(),
+                                changed_ms: clock(),
+                                held: Some(Held::Endpoint(Endpoint { models, ..endpoint })),
+                            };
+                            held.put(record.clone(), &key).map_err(|error| error.to_string())?;
+                            record
+                        }
+                    };
+                    WireHeldEndpoint::of(&record).ok_or_else(|| format!("{} is no self-hosted server.", id.as_str()))
+                });
+            answer(kept.map(|endpoint| Some(Done::Endpoint { endpoint })).map_err(failed));
+        });
+        if let Err(error) = asked {
+            ferrite_core::log!("server: an Endpoint could not be asked: {error}");
+        }
     }
 
     /// How a reply made off the pump reaches `client`.
@@ -668,11 +810,18 @@ impl Server {
         });
     }
 
-    /// The copy here changed: its Threads follow it, and every window is
-    /// told.
-    fn accounts_changed(&mut self) {
-        self.engine.set_active_accounts(self.held.active());
+    /// The copy here changed: its Threads follow it, Claude's catalog
+    /// lists its Endpoints, and every window is told.
+    pub(super) fn accounts_changed(&mut self) {
+        self.accounts_to_engine();
         self.tell_held_accounts();
+    }
+
+    /// Tell the Engine what the copy here says: each provider's active
+    /// account, and the Endpoints and what each serves.
+    pub(super) fn accounts_to_engine(&mut self) {
+        self.engine.set_active_accounts(self.held.active());
+        self.engine.set_endpoints(self.held.endpoints());
     }
 
     /// This machine's copy of the accounts, as a window is told it.

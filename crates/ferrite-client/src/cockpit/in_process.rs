@@ -177,6 +177,11 @@ impl Link for InProcess {
         true
     }
 
+    /// It is this build's, so it does.
+    fn holds_endpoints(&self) -> bool {
+        true
+    }
+
     fn answers_now(&self) -> bool {
         true
     }
@@ -1209,7 +1214,7 @@ impl HeldMachine {
         ] {
             assert_eq!(
                 self.shared.announced_models(provider),
-                engine.model_catalog(provider)
+                engine.listed_models(provider)
             );
             assert_eq!(
                 self.shared.live_sessions(provider),

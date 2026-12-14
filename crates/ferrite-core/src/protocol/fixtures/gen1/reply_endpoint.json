@@ -1,0 +1,1 @@
+{"type":"reply","id":290,"ok":{"kind":"endpoint","endpoint":{"id":"gpu","address":"http://100.64.0.7:8080","models":["Qwen4-35B-A3B"],"context":65536,"made_ms":1796000000000,"changed_ms":1796000000500}}}

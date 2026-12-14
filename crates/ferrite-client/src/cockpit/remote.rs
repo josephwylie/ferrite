@@ -256,6 +256,8 @@ struct Attachment {
     prompt_ids: bool,
     /// It welcomed this connection with `Capability::BootstrapAccount`.
     starts_pinned: bool,
+    /// The Server keeps Endpoints in its set (`Capability::Endpoints`).
+    holds_endpoints: bool,
 }
 
 pub(crate) struct Remote {
@@ -888,6 +890,7 @@ impl Remote {
             names_fork_owners: capabilities.contains(&Capability::ForkOf),
             prompt_ids: capabilities.contains(&Capability::PromptIds),
             starts_pinned: capabilities.contains(&Capability::BootstrapAccount),
+            holds_endpoints: capabilities.contains(&Capability::Endpoints),
         });
         self.backoff = RETRY_FIRST;
         self.attention = None;
@@ -1353,6 +1356,14 @@ impl Link for Remote {
         self.attachment
             .as_ref()
             .is_some_and(|attachment| attachment.starts_pinned)
+    }
+
+    /// Whether the Server attached now keeps Endpoints in its set
+    /// (`Capability::Endpoints`); false while detached.
+    fn holds_endpoints(&self) -> bool {
+        self.attachment
+            .as_ref()
+            .is_some_and(|attachment| attachment.holds_endpoints)
     }
 
     /// One act: sent, and its reply waited for. What the Server said
