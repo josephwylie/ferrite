@@ -41,8 +41,10 @@ never sent to another Server.
 A window's `accounts connect` carries the hosting, and only adds: a
 name already held is refused. The window asks this computer first, then
 each connected machine that keeps Endpoints in the nav's order; it moves
-on only when one says it did not reach the address (`unreached`), and
-any other refusal ends the walk in words. The first that reaches it
+on only when one says it did not reach the address (`unreached`): no
+connection made, whether refused, unrouted or out of time. A server that
+took the connection and then failed, or was slow, refuses, and any
+refusal ends the walk in words, so its key goes nowhere else. The first that reaches it
 keeps it and is its home (`Cockpit::connect_endpoint`). The operator
 never picks a computer. A change is its own step, `accounts edit`, sent
 to the home (`Cockpit::edit_endpoint`): it replaces the record and its
@@ -51,7 +53,7 @@ key. One the change gives a start command may be off: unreached, it
 keeps the models it listed, which a Session's start checks anyway. An
 add has no such leave, since answering is how its home is found. It is
 stamped later than the record it replaces, whatever the
-home's clock says. `refresh` and `remove` go to the home too. Another
+home's clock says, and so is a removal. `refresh` and `remove` go to the home too. Another
 Server refuses a change of an Endpoint homed elsewhere in words, and a
 sync from another Server never changes an Endpoint homed here; a
 removal synced still removes it, hosting and all.
@@ -64,9 +66,10 @@ implements `Credentials`). Taking one waits in line, oldest first, while
 every slot is held; then, holding one, if the server does not answer
 `GET /v1/models` and it has a start command, runs it once for all who
 wait and asks again each second for at most 10 minutes. It never runs
-the start beside one still running, nor while a Session on the server
-is up: a busy server that does not answer is asked at most three
-times, then the new place is refused as busy. Every wait, the idle span and
+a start command beside itself still running, though one an edit put in
+its place runs; nor while a Session on the server is up: a busy server
+that does not answer is asked at most three times, then the new place
+is refused as busy, and the server is still taken for up. Every wait, the idle span and
 each long poll read a monotonic clock, so a clock that jumps moves none
 of them. Then the start
 asks, through the address its CLI will use, whether the server serves
@@ -90,14 +93,19 @@ it back when it ends.
   command, a pass of the pump runs it, in the home directory as the
   start runs, once the idle minutes pass with no place taken, with a
   deadline of two minutes. A server that never came up is never
-  stopped. A place asked for during
+  stopped, nor is one removed or whose stop command an edit took
+  away: nothing idles it. A place asked for during
   a stop waits for it to end and wakes the server again.
 - **Wanted.** A holder is told when another waits in line. A settled
-  Session whose place is wanted ends at once, where any other rests its
-  span: a Thread's (`Thread::outlived_use`), a finished managed
-  Subagent's, and one hosted for another computer, all by one rule
-  (`SessionLifecycle::place_wanted`); its next prompt resumes it as any
-  rested Thread is. A slot is held for whole turns, never for an idle
+  Session holding a place rests its span, as a Thread's does, and ends;
+  one whose place is wanted ends at once: a Thread's
+  (`Thread::outlived_use`), a finished managed Subagent's, and one
+  hosted for another computer, all by one rule
+  (`SessionLifecycle::rested`); its next prompt resumes it as any rested
+  Thread is. A Thread gives back a wanted place between turns though
+  Subagents the Engine runs for it work on, since one may wait in line
+  for that very place: each runs on a Session of its own, and its wake
+  resumes the Thread. A slot is held for whole turns, never for an idle
   span while others wait.
 - **The wait shows where "Starting" shows.** A start's `ThreadState`
   carries `waiting`: for a place, with how many are ahead, or for its
@@ -117,7 +125,11 @@ lost), or after 25 s as it stands. Each ask has a deadline 10 s past
 that: one unanswered by then counts as not heard. While its Session
 lives it asks again, telling the home the spot it last heard, so the
 home answers only once it moves; the home lets go of a holder it has
-not heard from in 60 s.
+not heard from in 60 s. The asker counts its place lost when the home
+says so, at once when it refuses in a way no ask changes (an expired
+pairing, a Server too old, another Server answering), and otherwise
+once the home has not answered for those 60 s, an ask past its
+deadline among them: the home has let it go.
 `endpoint.release` gives the place back. After the home's Server
 restarts it holds no places: a holder that asks again gets its place
 back if a slot is free, and is otherwise told it lost it, which ends
@@ -141,16 +153,21 @@ the transport the two Servers already have, raw bytes both ways until
 either side ends (`machine::endpoint_dial`):
 
 - over ssh, `ferrited endpoint-bridge <name>` on the home, beside
-  `api-bridge`, copies stdio to the server;
+  `api-bridge`, copies stdio to the server, and ends when either does;
 - over a paired link, the gateway's `/v1/endpoint/<name>` route carries
   WebSocket Binary frames both ways. Its writes are awaited, so a slow
   reader slows the sender and is never closed for it; pings every 20 s
   keep a silent stream under the link's idle drop; carried streams count
   against a limit of 64 of their own, apart from what windows and API
-  calls share. The caller's end of its request is a Text frame,
-  `end-of-upload`, so a request sent whole is answered after it ends.
-  Each ends within 200 ms of its paired session being revoked, and one
-  whose session goes mid-stream gives its slot back.
+  calls share. The caller's end is a Text frame, `end-of-upload`, which
+  ends the connection, as it ends every route. Each ends within 200 ms
+  of its paired session being revoked, though it waits to write to a
+  client that stopped reading, and one whose session goes mid-stream
+  gives its slot back.
+
+The CLI closing its connection, as it does when its Session ends, ends
+the connection at the home too: an HTTP client that closes is gone, so a
+server silent mid-prefill holds nothing for it.
 
 The home resolves the name from its own records (`endpoint.address`)
 and carries only to an Endpoint it is home to, at a loopback address. No
@@ -184,8 +201,12 @@ small GPU is silent for minutes before its first token.
   while a start is in line.
 - **The home must be up.** A Session on another computer starts only
   while the home's Server answers. A home that stops answering mid-turn
-  ends nothing at once; its place is lost at the home's restart, and its
-  Session ends at its next rest.
+  ends nothing at once; its place is lost once the home has gone
+  unanswered 60 s, or at the home's restart, and its Session ends at its
+  next rest.
+- **Carried bytes are not HTTP.** A client that half-closes its
+  connection and waits for the answer is ended at its half-close. No
+  HTTP client the CLI uses does.
 
 ## What is not proven
 

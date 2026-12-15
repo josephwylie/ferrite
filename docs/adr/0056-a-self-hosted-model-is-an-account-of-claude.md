@@ -83,7 +83,8 @@ The CLI retries a refused connection for minutes and then says only
 "Connection refused". So before a Session on an Endpoint starts its CLI,
 off the pump, the Engine asks the Endpoint what it serves
 (`providers::endpoint`): `GET <address>/v1/models`, the key as
-`Authorization: Bearer` and as `x-api-key`, for at most 3 s. The start is
+`Authorization: Bearer` and as `x-api-key`, reached in at most 3 s and
+answered in at most 6 s. The start is
 refused in words that name the Endpoint and its address: it did not
 answer, and why; it refused the key; or it no longer serves the model, and
 what it does serve. Adding and refreshing an Endpoint ask the same way.
@@ -198,7 +199,7 @@ request timeout, now an hour on an Endpoint.
 ## Tradeoffs
 
 - **A slow first add.** Adding an Endpoint waits on its answer, at most
-  3 s. One that is down cannot be added until it answers.
+  6 s. One that is down cannot be added until it answers.
 - **The list goes stale.** What an Endpoint serves is read when it is
   added or refreshed. A model it stopped serving is refused at the start,
   naming what it serves now.
