@@ -306,7 +306,7 @@ fn a_draft_pinned_before_its_first_send_starts_on_its_pin() {
 /// conversation. Within one Endpoint the Session at rest ends, and the
 /// next turn resumes the same conversation on the new model, so its
 /// server is asked for it and every alias names it. A served model takes
-/// no effort.
+/// an effort as any Claude model does.
 #[test]
 fn crossing_an_endpoint_is_a_handover_and_staying_on_one_is_not() {
     let mut world = World::new("endpoint-crossing");
@@ -327,7 +327,8 @@ fn crossing_an_endpoint_is_a_handover_and_staying_on_one_is_not() {
     assert_eq!(world.started().len(), 2, "nothing starts until a turn does");
     assert!(world.retold.lock().unwrap().is_empty(), "no live Session is told");
     assert_eq!(world.engine.threads[&world.thread].model.as_deref(), Some("@gpu/coder"), "kept whole");
-    assert!(world.engine.set_effort(world.thread, Some("high".into())).is_err(), "no effort");
+    world.engine.set_effort(world.thread, Some("high".into())).unwrap();
+    assert_eq!(world.engine.threads[&world.thread].effort.as_deref(), Some("high"), "an effort, as any Claude model's");
     world.turn("second");
     assert_eq!(
         world.started().last(),

@@ -907,11 +907,11 @@ fn claude_and_two_servers() -> Vec<ferrite_core::ModelInfo> {
     models
 }
 
-/// A served pick runs the model on its server, offers no effort, and the
-/// next picker opens on Self-hosted, each served row named by the id its
-/// server knows it by, its server's name its detail. Once the first
-/// prompt fixed it, a row of another server or of a subscription is a
-/// handover; its own server's rows are not.
+/// A served pick runs the model on its server, its Reasoning column lists
+/// Claude's efforts, and the next picker opens on Self-hosted, each served
+/// row named by the id its server knows it by, its server's name its
+/// detail. Once the first prompt fixed it, a row of another server or of
+/// a subscription is a handover; its own server's rows are not.
 #[gpui::test]
 fn a_served_model_opens_its_tab_and_hands_over_only_off_its_server(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("picker-served-pick", 1);
@@ -946,7 +946,8 @@ fn a_served_model_opens_its_tab_and_hands_over_only_off_its_server(cx: &mut Test
     view.read_with(cx, |view, cx| {
         let picker = picker(view, cx);
         assert_eq!(picker.tab, Tab::Origin(Origin::SelfHosted), "it opens where its model is");
-        assert!(picker.efforts.is_empty(), "a served model takes no effort");
+        let rungs: Vec<&str> = picker.efforts.iter().map(|rung| rung.name.as_ref()).collect();
+        assert_eq!(rungs, ["Low", "Medium", "High", "Extra high", "Max"], "a served model takes Claude's efforts");
         let row = |name: &str| picker.rows.iter().find(|row| row.name.as_ref() == name).expect(name);
         let details = ["qwen3-coder-30b", "llama-4-scout", "deepseek-v4"].map(|name| row(name).detail.to_string());
         assert_eq!(details, ["gpu", "gpu", "studio"], "each says its server");

@@ -331,21 +331,7 @@ impl SessionConfig {
     fn spawn(self, starting: &Starting) -> io::Result<Box<dyn Session + Send>> {
         match self {
             SessionConfig::Claude(mut config, places) => {
-                let mut place = None;
-                if let Backing::Endpoint { name, address, key, .. } = &mut config.backing {
-                    if let Some(places) = &places {
-                        let taken = places.take(name, address, starting).map_err(io::Error::other)?;
-                        starting.wait(None);
-                        *address = taken.address().clone();
-                        place = Some(taken);
-                    }
-                    let model = config.model.as_deref().unwrap_or_default();
-                    let reached = match place.as_ref().and_then(|place| place.through()) {
-                        Some(home) => Reached::Through(home),
-                        None => Reached::At(address),
-                    };
-                    crate::providers::endpoint::ready(name, address, reached, key, model).map_err(io::Error::other)?;
-                }
+                let place = served(&mut config, places.as_ref(), starting)?;
                 let resuming = config.resume.is_some();
                 let mut session = ClaudeSession::spawn(config)
                     .map_err(|e| ResumeRefused::error(resuming, e.to_string()))?;
@@ -383,6 +369,31 @@ impl SessionConfig {
             SessionConfig::Acp(config) => Ok(Box::new(AcpSession::thaw(config, handoff)?)),
         }
     }
+}
+
+/// For a served model's Session, before its CLI starts: take its place,
+/// and ask its server, through the address its CLI is given, whether it
+/// serves the model. The CLI runs with the operator's context window, else
+/// the one the model reports. The place, held for the Session's life.
+fn served(config: &mut ClaudeConfig, places: Option<&Arc<dyn Places>>, starting: &Starting) -> io::Result<Option<Box<dyn Place>>> {
+    let Backing::Endpoint { name, address, key, context } = &mut config.backing else {
+        return Ok(None);
+    };
+    let mut place = None;
+    if let Some(places) = places {
+        let taken = places.take(name, address, starting).map_err(io::Error::other)?;
+        starting.wait(None);
+        *address = taken.address().clone();
+        place = Some(taken);
+    }
+    let model = config.model.as_deref().unwrap_or_default();
+    let reached = match place.as_ref().and_then(|place| place.through()) {
+        Some(home) => Reached::Through(home),
+        None => Reached::At(address),
+    };
+    let reported = crate::providers::endpoint::ready(name, address, reached, key, model).map_err(io::Error::other)?;
+    *context = context.or(reported);
+    Ok(place)
 }
 
 impl Spawn {
@@ -446,8 +457,7 @@ impl Spawn {
                     program: program.clone(),
                     cwd,
                     model,
-                    // A served model takes no effort.
-                    effort: (!endpoint).then(|| own_effort.or_else(default_effort)).flatten(),
+                    effort: own_effort.or_else(default_effort),
                     name,
                     permission_mode: {
                         let own = request.permission_mode.map(str::to_string);
@@ -1201,7 +1211,7 @@ mod tests {
     /// CLI's sign-in none, a subscription its token and nothing above it,
     /// an Endpoint its address, its key, its id for every alias and its
     /// context, with no token of Claude's; and a served model is told its
-    /// bare id, at no effort and with no suggestions.
+    /// bare id, with no suggestions.
     #[test]
     fn each_backing_starts_the_cli_on_exactly_its_own_environment() {
         let spawn = holding(Holds::default());
@@ -1253,9 +1263,6 @@ mod tests {
         assert_eq!(env, endpoint);
         assert_eq!(after(&args, "--model"), Some("Qwen4-35B-A3B"));
         assert_eq!(after(&args, "--prompt-suggestions"), Some("false"));
-        assert!(!args.iter().any(|arg| arg.starts_with("--effort")), "{args:?}");
-        let (_, args) = launched(&spawn, start(Provider::Claude, Some("sonnet"), held("work"))).unwrap();
-        assert!(args.iter().any(|arg| arg == "--effort=high"), "a plain model keeps its effort: {args:?}");
 
         let unsized_window = holding(Holds {
             gpu_context: None,
@@ -1263,6 +1270,29 @@ mod tests {
         });
         let (env, _) = launched(&unsized_window, start(Provider::Claude, Some("@gpu/Qwen4-35B-A3B"), held("gpu"))).unwrap();
         assert_eq!(env.get("CLAUDE_CODE_MAX_CONTEXT_TOKENS"), Some(&None), "an inherited window is taken away");
+    }
+
+    /// A Session on an Endpoint takes its effort as one on a Claude model
+    /// does: the Thread's own, else the operator's default, else none, and
+    /// the CLI then sends its own.
+    #[test]
+    fn a_served_model_takes_its_effort_as_any_claude_model_does() {
+        let efforts = |args: &[String]| args.iter().filter(|arg| arg.starts_with("--effort")).cloned().collect::<Vec<_>>();
+        for model in ["@gpu/Qwen4-35B-A3B", "sonnet"] {
+            let account = if model.starts_with('@') { held("gpu") } else { held("work") };
+            let spawn = holding(Holds::default());
+            let chosen = SpawnRequest {
+                effort: Some("max"),
+                ..start(Provider::Claude, Some(model), account.clone())
+            };
+            let (_, args) = launched(&spawn, chosen).unwrap();
+            assert_eq!(efforts(&args), ["--effort=max"], "{model}: the Thread's own");
+            let (_, args) = launched(&spawn, start(Provider::Claude, Some(model), account.clone())).unwrap();
+            assert_eq!(efforts(&args), ["--effort=high"], "{model}: the operator's default");
+            spawn.defaults.lock().unwrap().claude_effort = None;
+            let (_, args) = launched(&spawn, start(Provider::Claude, Some(model), account)).unwrap();
+            assert_eq!(efforts(&args), Vec::<String>::new(), "{model}: none chosen, none passed");
+        }
     }
 
     /// No start runs a served model on anything but its own Endpoint, nor a
@@ -1404,6 +1434,32 @@ mod tests {
         }
         assert!(heard.try_recv().unwrap().contains("GET /v1/models"), "asked at its place's address");
         assert_eq!(given_back.load(std::sync::atomic::Ordering::SeqCst), 1, "the place taken was given back");
+    }
+
+    /// A served model's CLI runs with the context window its server
+    /// reports for it when the operator gave none, and with the
+    /// operator's when given; with neither, with none.
+    #[test]
+    fn a_served_model_runs_with_the_operators_context_window_else_its_own() {
+        let (server, _) = crate::providers::endpoint::testing::stub(200, r#"{"data":[{"id":"qwen4","context_length":131072},{"id":"coder"}]}"#);
+        let address: &'static str = Box::leak(server.as_str().to_owned().into_boxed_str());
+        let window = |typed: Option<u32>, model: &str| {
+            let spawn = holding(Holds {
+                gpu_address: address,
+                gpu_context: typed,
+            });
+            let model = format!("@gpu/{model}");
+            let Ok(SessionConfig::Claude(mut config, _)) = spawn.config(start(Provider::Claude, Some(&model), held("gpu"))) else {
+                panic!("a Claude start");
+            };
+            served(&mut config, None, &Starting::default()).unwrap();
+            let command = crate::providers::claude_command(&config.program, &config);
+            let window = command.get_envs().find(|(name, _)| *name == "CLAUDE_CODE_MAX_CONTEXT_TOKENS");
+            window.and_then(|(_, value)| value).map(|value| value.to_string_lossy().into_owned())
+        };
+        assert_eq!(window(None, "qwen4").as_deref(), Some("131072"), "the model's own");
+        assert_eq!(window(Some(65_536), "qwen4").as_deref(), Some("65536"), "the operator's wins");
+        assert_eq!(window(None, "coder"), None, "none reported, none given");
     }
 
     /// A served model asked through the computer that carries its

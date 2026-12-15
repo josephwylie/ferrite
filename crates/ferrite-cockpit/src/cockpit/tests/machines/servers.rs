@@ -22,9 +22,12 @@ fn model_server(models: &[&str]) -> (String, Answers) {
     (address.to_string(), answers)
 }
 
+/// What it answers every path while it serves `models`: each with a
+/// context window of 32,768 tokens (`/v1/models`), and one request at a
+/// time (`/props`).
 fn serving(models: &[&str]) -> String {
-    let data: Vec<_> = models.iter().map(|id| serde_json::json!({ "id": id })).collect();
-    serde_json::json!({ "data": data }).to_string()
+    let data: Vec<_> = models.iter().map(|id| serde_json::json!({ "id": id, "context_length": 32_768 })).collect();
+    serde_json::json!({ "data": data, "total_slots": 1 }).to_string()
 }
 
 fn gpu() -> AccountId {
@@ -36,9 +39,15 @@ fn two_slots() -> Hosting {
     Hosting::parse(Some(2), None, None, None).unwrap()
 }
 
-/// A window on box's Server alone, `gpu` added there, its home, and
-/// Settings › Accounts up with `gpu` selected.
-fn gpu_on_box<'a>(name: &str, cx: &'a mut TestAppContext) -> (Entity<CockpitView>, Answers, &'a mut gpui::VisualTestContext) {
+/// A window on box's Server alone, `gpu` added there, its home, with the
+/// context window and hosting typed, and Settings › Accounts up with `gpu`
+/// selected.
+fn gpu_on_box<'a>(
+    name: &str,
+    context: Option<u32>,
+    hosting: Hosting,
+    cx: &'a mut TestAppContext,
+) -> (Entity<CockpitView>, Answers, &'a mut gpui::VisualTestContext) {
     let dir = scratch(name);
     let dial = ferrite_server::fixture_machine(dir.join("box"), Box::new(OnBox(Default::default()))).unwrap();
     let bridge = Arc::new(Bridge::new("box", dir.join("bridge.sock"), dial));
@@ -59,9 +68,7 @@ fn gpu_on_box<'a>(name: &str, cx: &'a mut TestAppContext) -> (Entity<CockpitView
         matches!(core.server(core.first_machine()), Some(ServerState::Attached { .. }))
     });
     let (address, answers) = model_server(&["qwen4"]);
-    let asked = core
-        .connect_endpoint("gpu".into(), address, None, Some(65_536), Some(two_slots()))
-        .unwrap();
+    let asked = core.connect_endpoint("gpu".into(), address, None, context, Some(hosting)).unwrap();
     let kept = loop {
         core.pump();
         if let Ok(kept) = asked.try_recv() {
@@ -119,16 +126,18 @@ fn models(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> Optio
     }
 }
 
+/// When `gpu`'s record last changed.
+fn changed(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> Option<i64> {
+    view.read_with(cx, |view, cx| view.cockpit.read(cx).account_set().record(&gpu()).map(|record| record.changed_ms))
+}
+
 /// Edit puts the sheet up filled in as box keeps `gpu`: Save, nothing
 /// typed, changes `gpu` on box, its context window and slots kept, not a
 /// second add of its name; then Settings › Accounts is back, `gpu`
 /// selected.
 #[gpui::test]
 fn edit_opens_filled_and_save_changes_that_server(cx: &mut TestAppContext) {
-    let (view, _answers, cx) = gpu_on_box("server-edit", cx);
-    let changed = |view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext| {
-        view.read_with(cx, |view, cx| view.cockpit.read(cx).account_set().record(&gpu()).map(|record| record.changed_ms))
-    };
+    let (view, _answers, cx) = gpu_on_box("server-edit", Some(65_536), two_slots(), cx);
     let before = changed(&view, cx).expect("gpu is held");
 
     press(&view, "endpoint-edit", cx);
@@ -146,11 +155,40 @@ fn edit_opens_filled_and_save_changes_that_server(cx: &mut TestAppContext) {
     });
 }
 
+/// A server added with nothing typed, whose own context window and slots
+/// its home heard, opens Edit with those lines empty and folded away:
+/// Save keeps nothing typed, and what the server said stays its own.
+#[gpui::test]
+fn edit_leaves_what_the_server_said_untyped(cx: &mut TestAppContext) {
+    let (view, _answers, cx) = gpu_on_box("server-edit-reported", None, Hosting::default(), cx);
+    let reported = |view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext| {
+        view.read_with(cx, |view, cx| view.cockpit.read(cx).endpoints()[0].home.as_ref().map(|home| home.reported))
+    };
+    let said = ferrite_core::endpoint::Reported {
+        context: Some(32_768),
+        slots: std::num::NonZeroU32::new(1),
+    };
+    until(cx, |cx| reported(&view, cx) == Some(said));
+    let before = changed(&view, cx).expect("gpu is held");
+
+    press(&view, "endpoint-edit", cx);
+    assert!(!ferrite_ui::testing::shows(cx, "endpoint-options-fields"), "nothing typed, folded away");
+    click(cx, "endpoint-save");
+    until(cx, |cx| changed(&view, cx).is_some_and(|now| now > before));
+
+    view.read_with(cx, |view, cx| {
+        let servers = view.cockpit.read(cx).endpoints();
+        assert_eq!(servers[0].endpoint.context, None, "no context window typed");
+        assert_eq!(servers[0].home.as_ref().map(|home| &home.hosting), Some(&Hosting::default()), "no slots typed");
+    });
+    assert_eq!(reported(&view, cx), Some(said), "what it said, still its own");
+}
+
 /// A Refresh box's model server refuses says why on the page; one it
 /// answers lists what it serves now.
 #[gpui::test]
 fn a_refresh_tells_the_page_how_it_went(cx: &mut TestAppContext) {
-    let (view, answers, cx) = gpu_on_box("server-refresh", cx);
+    let (view, answers, cx) = gpu_on_box("server-refresh", Some(65_536), two_slots(), cx);
     assert_eq!(models(&view, cx).map(|(models, ..)| models), Some(vec!["qwen4".to_string()]));
 
     *answers.lock().unwrap() = (401, "{}".into());

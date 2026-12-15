@@ -7,6 +7,7 @@ names. See ../SKILL.md.
 """
 
 import json
+import math
 import os
 import re
 import shlex
@@ -33,6 +34,8 @@ SHOT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,80}")
 NO_RENDERER = ("no HeadlessRenderer", "render_to_image not available")
 READY_SELECTOR = "nav-search"
 HEADLESS_ONLY = ("find", "text", "focus", "resize", "drag")
+# Seconds fv waits on one answer from the app or its window.
+TIMEOUT = "FV_TIMEOUT"
 
 SETTINGS = {
     "default_provider": "claude",
@@ -53,6 +56,30 @@ SETTINGS = {
 
 class Refused(Exception):
     pass
+
+
+def limit():
+    """How long one answer from the app or its window may take: FV_TIMEOUT, else 30 s."""
+    value = os.environ.get(TIMEOUT, "30")
+    try:
+        seconds = float(value)
+    except ValueError:
+        seconds = 0
+    if not seconds > 0:
+        raise Refused(f"{TIMEOUT} is a number of seconds above 0, not {value!r}")
+    return seconds
+
+
+def bounded(run, argv, within=None, **options):
+    """subprocess.run that gives up after `within` seconds (fv's limit when None,
+    no limit when inf), killing the command and naming it and the window's log."""
+    seconds = limit() if within is None else within
+    try:
+        return subprocess.run(argv, timeout=None if seconds == math.inf else seconds, **options)
+    except subprocess.TimeoutExpired:
+        shown = shlex.join([Path(str(argv[0])).stem, *map(str, argv[1:])])
+        raise Refused(f"`{shown}` hung: no answer within {seconds:g}s ({TIMEOUT} sets it); "
+                      f"the window's output is in {run.root / 'window.out'}") from None
 
 
 class Run:
@@ -129,9 +156,14 @@ class Run:
             except FileExistsError:
                 number += 1
 
-    def ferrite(self, *args, echo=True, keep=True):
+    def ferrite(self, *args, echo=True, keep=True, within=None):
         argv = [str(BINARY), *map(str, args)]
-        done = subprocess.run(argv, env=self.env(), cwd=self.repo, capture_output=True, text=True)
+        try:
+            done = bounded(self, argv, within, env=self.env(), cwd=self.repo, capture_output=True, text=True)
+        except Refused as hung:
+            if keep:
+                self.record(argv, subprocess.CompletedProcess(argv, "none, killed", "", f"{hung}\n"))
+            raise
         if keep:
             self.record(argv, done)
         if echo:
@@ -207,11 +239,11 @@ def wait_until(what, ready, alive, seconds):
     raise Refused(f"{what} did not answer within {seconds}s")
 
 
-def headless_answers(run, keep):
+def headless_answers(run, keep, within=None):
     """macOS proves the window with a shot; elsewhere shots fail, so a find."""
     if MAC:
-        return run.ferrite("window", "shot", run.root / "ready.png", echo=False, keep=keep).returncode == 0
-    done = run.ferrite("window", "find", READY_SELECTOR, echo=False, keep=keep)
+        return run.ferrite("window", "shot", run.root / "ready.png", echo=False, keep=keep, within=within).returncode == 0
+    done = run.ferrite("window", "find", READY_SELECTOR, echo=False, keep=keep, within=within)
     return done.returncode == 0 or "nothing drawn" in done.stderr
 
 
@@ -310,8 +342,10 @@ def launch(args):
 
 
 def settle(run):
+    """Start the Server and the window and wait for each, a probe taking as long
+    as its whole wait may."""
     server = start(run, "server", "server.out")
-    wait_until("the Server", lambda: run.ferrite("thread", "list", echo=False, keep=False).returncode == 0,
+    wait_until("the Server", lambda: run.ferrite("thread", "list", echo=False, keep=False, within=60).returncode == 0,
                lambda: server.poll() is None, 60)
     run.ferrite("thread", "list", echo=False)
     seed = run.ferrite("project", "open", "--cwd", run.repo, "--label", "verify", "--focus", echo=False)
@@ -320,7 +354,8 @@ def settle(run):
     (run.evidence / "seed-project.json").write_text(seed.stdout)
     window = start(run, "window", "window.out")
     if run.mode == "headless":
-        wait_until("the headless window", lambda: headless_answers(run, keep=False), lambda: window.poll() is None, 120)
+        wait_until("the headless window", lambda: headless_answers(run, keep=False, within=120),
+                   lambda: window.poll() is None, 120)
         headless_answers(run, keep=True)
     else:
         wait_until("the window", lambda: window_id(window.pid) is not None, lambda: window.poll() is None, 60)
@@ -348,7 +383,7 @@ def doctor(_args):
         check(subprocess.run(["python3", "-I", "-c", "import Quartz"]).returncode == 0, "python3 has Quartz (shots, input)")
         check(accessibility(), "Accessibility granted (key/type/click)")
     print("\n".join(lines))
-    version = subprocess.run([str(BINARY), "--version"], env=run.env(), capture_output=True, text=True).stdout.strip()
+    version = bounded(run, [str(BINARY), "--version"], env=run.env(), capture_output=True, text=True).stdout.strip()
     commit = subprocess.run(["git", "-C", str(CHECKOUT), "describe", "--always", "--dirty"],
                             capture_output=True, text=True).stdout.strip()
     print(f"info version: {version or 'unknown'}  checkout: {CHECKOUT} @ {commit}")
@@ -361,9 +396,11 @@ def doctor(_args):
 
 
 def cli(args):
+    """Any CLI call, with no limit of fv's: a call that waits says how long
+    (`--timeout-ms`), and `agent prompt --wait` may take minutes."""
     if args[:1] == ["--"]:
         args = args[1:]
-    return Run.current().ferrite(*args).returncode
+    return Run.current().ferrite(*args, within=math.inf).returncode
 
 
 def drive(verb):
@@ -381,7 +418,7 @@ def drive(verb):
             raise Refused(f"the window is not this run's: {why}")
         with open(run.evidence / "input.log", "a") as log:
             log.write(f"{time.strftime('%H:%M:%S')} fv {verb} {shlex.join(args)}\n")
-        return subprocess.run(["python3", "-I", str(HERE / "fv_input.py"), str(pid), verb, *words]).returncode
+        return bounded(run, ["python3", "-I", str(HERE / "fv_input.py"), str(pid), verb, *words]).returncode
     return act
 
 
@@ -398,7 +435,7 @@ def shot(args):
         cover = covered_by(pid)
         if cover:
             raise Refused(f"window is covered by {cover}, so it has stopped repainting; a shot would be stale")
-        subprocess.run(["screencapture", "-x", "-o", f"-l{number}", str(path)], check=True)
+        bounded(run, ["screencapture", "-x", "-o", f"-l{number}", str(path)], check=True)
         print(path)
         return 0
     done = run.ferrite("window", "shot", path, echo=False)

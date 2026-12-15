@@ -433,9 +433,14 @@ fn served(server: &str, address: &str, made_days_ago: i64, models: &[&str]) -> S
     }
 }
 
-/// A server's home: `machine`, hosting it as `hosting` says.
+/// A server's home: `machine`, hosting it as `hosting` says, its server
+/// saying nothing of itself.
 fn at_home(machine: MachineId, hosting: ferrite_core::endpoint::Hosting) -> EndpointHome {
-    EndpointHome { machine, hosting }
+    EndpointHome {
+        machine,
+        hosting,
+        reported: Default::default(),
+    }
 }
 
 /// `many()` and two servers: `gpu`, older, with a context window and four
@@ -499,7 +504,7 @@ fn with_hosted_server() -> AccountsInputs {
 
 /// The model picker on its Self-hosted tab: a Thread on `gpu`'s
 /// `qwen3-coder-30b`, whose Session announced Claude's models and the
-/// models of `gpu` and `studio`. A served model takes no effort.
+/// models of `gpu` and `studio`.
 fn served_picker() -> (Scene, Setup) {
     let mut scene = Scene::new("picker-self-hosted");
     let shop = scene.project("shop");

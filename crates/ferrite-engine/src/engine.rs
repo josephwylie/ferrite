@@ -4647,11 +4647,6 @@ impl Engine {
         thread: ThreadId,
         effort: Option<String>,
     ) -> Result<(), ProvisionError> {
-        if self.tuning(thread)?.0.as_deref().is_some_and(Served::written) {
-            return Err(ProvisionError::Tune(io::Error::other(
-                "A self-hosted model takes no effort: no server says what one means to it.",
-            )));
-        }
         let Some(state) = self.threads.get_mut(&thread) else {
             let meta = self.store.peek(thread).map_err(ProvisionError::Store)?;
             return self

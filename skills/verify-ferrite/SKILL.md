@@ -151,6 +151,8 @@ $FV shot <name>              # PNG into the evidence dir (macOS)
 Answers are one JSON line. Refusals are JSON on stderr with exit 1; a bad command line
 exits 2.
 
+A window command unanswered in 30 s (`FV_TIMEOUT=<seconds>`) exits 1, naming it and `window.out`.
+
 - **Selectors are the stable handle.** They are gpui `debug_selector`s in the source:
   `rg -o 'debug_selector\(\|\| "[^"]+"' crates`. Examples: `composer-block`,
   `approval-prompt`, `decision-actions`, `settings-search`, `settings-card`.

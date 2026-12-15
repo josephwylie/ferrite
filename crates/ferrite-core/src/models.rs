@@ -14,8 +14,9 @@
 use crate::provider::Provider;
 use crate::ModelInfo;
 
-/// The effort ladder every Claude model takes, as the CLI announces it.
-const CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+/// The effort ladder every Claude model takes, as the CLI announces it,
+/// and every model a self-hosted server serves (`endpoint::rows`).
+pub(crate) const CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 /// The Codex ladders, as `model/list` announced them (0.156.0).
 const CODEX_EFFORTS_ULTRA: &[&str] = &["low", "medium", "high", "xhigh", "max", "ultra"];
 const CODEX_EFFORTS_MAX: &[&str] = &["low", "medium", "high", "xhigh", "max"];
@@ -252,9 +253,6 @@ pub fn efforts_for(
     };
     if let Some(row) = row {
         return row.efforts.clone();
-    }
-    if model.is_some_and(crate::endpoint::Served::written) {
-        return Vec::new();
     }
     let mut union: Vec<String> = Vec::new();
     for effort in rows.iter().flat_map(|row| row.efforts.iter()) {
@@ -502,7 +500,7 @@ mod tests {
     }
 
     /// A served model keeps its server's id in every name, and no newer
-    /// cloud model hides it; it takes no effort.
+    /// cloud model hides it; it takes Claude's efforts, listed or not.
     #[test]
     fn a_served_model_is_named_as_its_server_wrote_it() {
         let name = crate::endpoint::EndpointName::parse("gpu").unwrap();
@@ -514,8 +512,10 @@ mod tests {
         assert_eq!(label("@gpu/qwen4-35b-a3b", &[]), "qwen4-35b-a3b");
         assert_eq!(footer_name(Provider::Claude, Some("@gpu/qwen4-35b-a3b"), &rows), "qwen4-35b-a3b");
         assert_eq!(footer_name(Provider::Claude, Some("@gpu/Qwen (big)"), &[]), "Qwen (big)");
-        assert!(efforts_for(Provider::Claude, Some("@gpu/gone"), &rows).is_empty());
-        assert_eq!(cli_default_effort(Provider::Claude, Some("@gpu/qwen4-35b-a3b")), None);
+        for served in ["@gpu/qwen4-35b-a3b", "@gpu/gone"] {
+            assert_eq!(efforts_for(Provider::Claude, Some(served), &rows), CLAUDE_EFFORTS, "{served}");
+            assert_eq!(cli_default_effort(Provider::Claude, Some(served)), cli_default_effort(Provider::Claude, None));
+        }
     }
 
     /// The menus the CLIs announced on 2026-11-10, trimmed to what

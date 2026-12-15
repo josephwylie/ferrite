@@ -5,6 +5,7 @@ import io
 import os
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -52,6 +53,20 @@ class SafetyTests(unittest.TestCase):
             child.kill()
             child.wait()
         self.assertIn("not running", fv.disowned(fv.Run("unit"), "server", child.pid))
+
+    def test_a_hung_call_to_the_app_fails_within_the_limit(self):
+        # Every window command (key, type, click, shot, ...) is one such call.
+        run = fv.Run("unit")
+        run.repo = Path.cwd()
+        hang = ("-c", "import time; time.sleep(60)")
+        with patch.object(fv, "BINARY", Path(sys.executable)), patch.dict(os.environ, {"FV_TIMEOUT": "1"}):
+            began = time.monotonic()
+            with self.assertRaises(fv.Refused) as refused:
+                run.ferrite(*hang, echo=False, keep=False)
+        self.assertLess(time.monotonic() - began, 10)
+        self.assertIn("import time; time.sleep(60)", str(refused.exception))
+        self.assertIn("no answer within 1s", str(refused.exception))
+        self.assertIn(str(run.root / "window.out"), str(refused.exception))
 
     def test_commands_other_than_launch_need_a_run(self):
         with patch.dict(os.environ, {}, clear=True), contextlib.redirect_stderr(io.StringIO()) as err:

@@ -37,9 +37,13 @@ credential cannot disagree.
   its own sign-in to the address.
 - **What it serves** is the list its `/v1/models` gave when it was added
   or refreshed. Each model is a row of Claude's catalog, named by its raw
-  id, with no efforts.
-- **Its context window**, optional, is the operator's: no server reports
-  one portably.
+  id, with Claude's efforts (low, medium, high, xhigh, max).
+- **Its context window**, optional, is the operator's. Given none, a
+  Session runs with the one its model reports in the answer its start
+  asks for (below), under any name a server is known to give it:
+  `context_length`, `max_model_len`, `meta.n_ctx`, `max_context_length`.
+  No name is portable, so a server that gives none leaves the CLI to its
+  own guess.
 
 A model starting `@` is never passed on as a plain model. One that names
 no model, or names another Provider, is refused in words.
@@ -71,11 +75,20 @@ A Session on an Endpoint starts the CLI with:
   to the bare model, so an alias a Subagent inside it asks for stays on
   the server;
 - `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`;
-- `CLAUDE_CODE_MAX_CONTEXT_TOKENS`, when the operator gave a context
-  window.
+- `CLAUDE_CODE_MAX_CONTEXT_TOKENS`, the operator's context window, else
+  the one the model reported as the Session started, when either is
+  known.
 
-It starts with no effort and with prompt suggestions off: a suggestion is
-one more whole-context generation on a GPU with one slot.
+It starts at the Thread's effort, else the operator's default for Claude,
+as any Claude Session does, and with prompt suggestions off: a suggestion
+is one more whole-context generation on a GPU with one slot.
+
+**Effort is the operator's.** The CLI sends an effort to a server whatever
+Ferrite does: `output_config.effort`, with adaptive thinking, on every
+request, its own default when it is given no `--effort`. So Ferrite lets
+the operator choose it, from the same levels as any Claude model. A
+server that reads the field maps each level as it likes; one that does
+not ignores it and loses nothing.
 
 ## Asked before it starts
 
@@ -87,8 +100,10 @@ off the pump, the Engine asks the Endpoint what it serves
 answered in at most 6 s. The start is
 refused in words that name the Endpoint and its address: it did not
 answer, and why; it refused the key; or it no longer serves the model, and
-what it does serve. Adding and refreshing an Endpoint ask the same way.
-It is the only code that asks an Endpoint anything.
+what it does serve. Adding, changing and refreshing an Endpoint ask the
+same way, and once it answers they ask `GET <address>/props` as well,
+with the same 3 s and 6 s limits counted afresh (ADR 0057). It is the
+only code that asks an Endpoint anything.
 
 ## A Thread on an Endpoint
 
@@ -180,6 +195,10 @@ a stub server:
 - The CLI sends the key as `Authorization: Bearer <key>`, and the model
   as it was given.
 - Its `contextWindow` follows `CLAUDE_CODE_MAX_CONTEXT_TOKENS`.
+- Given `--effort low|medium|high|xhigh|max` for a model it does not
+  know, it sends `"output_config": {"effort": "<level>"}` and
+  `"thinking": {"type": "adaptive"}` on every `/v1/messages` request.
+  Given none, it sends its own default, `xhigh` there.
 - It retries a refused connection for 175 s, then says only "Connection
   refused". Hence the preflight.
 
@@ -198,13 +217,15 @@ request timeout, now an hour on an Endpoint.
 
 ## Tradeoffs
 
-- **A slow first add.** Adding an Endpoint waits on its answer, at most
-  6 s. One that is down cannot be added until it answers.
+- **A slow first add.** Adding an Endpoint waits on its answers: at most
+  6 s for `/v1/models`, then, once that answers, at most 6 s for
+  `/props`. One that is down cannot be added until it answers.
 - **The list goes stale.** What an Endpoint serves is read when it is
   added or refreshed. A model it stopped serving is refused at the start,
   naming what it serves now.
-- **Effort is dropped.** A served model takes no `--effort`, since no
-  server says what a budget means to it.
+- **An effort a server may ignore.** Every served model offers Claude's
+  five levels, though no server says what each means to it, and one that
+  does not read `output_config.effort` runs them all alike.
 
 ## What is not proven
 

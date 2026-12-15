@@ -3,8 +3,9 @@
 //! it serves and keeps its key as it keeps a token, and the window carries
 //! it to every machine whose Server keeps Endpoints, never to one before
 //! them. A stand-in model server on this computer answers in its place.
-//! The machine that first reaches it is its home (ADR 0057): it alone
-//! keeps how it is hosted, asks it again, and takes a change of it.
+//! Its home (ADR 0057) is the machine whose own address it is, else the
+//! first that reaches it: it alone keeps how it is hosted, asks it again,
+//! and takes a change of it.
 
 use std::time::Instant;
 
@@ -98,7 +99,7 @@ fn an_endpoint_is_held_as_what_it_serves_and_asked_again_on_refresh() {
     assert_eq!(held.endpoint.address.to_string(), address, "its address without /v1");
     assert_eq!(held.endpoint.models, ["qwen3-coder"]);
     assert_eq!(held.endpoint.context, Some(65536));
-    assert_eq!(held.endpoint.home, server_id(&window, this), "its home is the Server that reached it");
+    assert_eq!(held.endpoint.home, server_id(&window, this), "loopback is every computer's: its home is the Server that reached it");
     assert_eq!(held.hosting, Some(WireHosting::from(&hosting())));
     let head = heads.recv_timeout(PATIENCE).unwrap().to_ascii_lowercase();
     assert!(head.contains(&format!("authorization: bearer {KEY}")), "{head}");
@@ -241,7 +242,12 @@ fn an_endpoint_is_changed_only_on_its_home() {
             .is_some_and(|shared| shared.machines.contains(&(other, EndpointThere::Held)))
     });
     let shared = window.endpoints().remove(0);
-    assert_eq!(shared.home, Some(EndpointHome { machine: this, hosting: hosting() }));
+    let home = EndpointHome {
+        machine: this,
+        hosting: hosting(),
+        reported: Default::default(),
+    };
+    assert_eq!(shared.home, Some(home), "its server says nothing of itself");
     let Done::HeldAccounts { endpoints, .. } = on(&mut window, other, AccountsStep::List).unwrap() else {
         panic!("a list answers with the accounts");
     };
@@ -300,6 +306,41 @@ fn an_endpoint_is_changed_only_on_its_home() {
     .to_string();
     assert!(none.contains("cold did not answer at"), "{none}");
     assert!(window.endpoints().iter().all(|shared| shared.name.as_str() != "cold"));
+}
+
+/// A Server tells whose an address is from this computer's own addresses,
+/// asking nothing there; and refuses to add a server at one of them that
+/// does not answer in words that name this computer, whose server it is.
+#[test]
+fn a_server_tells_its_own_addresses_and_names_itself_when_one_is_silent() {
+    use ferrite_core::endpoint::Whose;
+    let harness = server("endpoint-whose", false);
+    let mut window = cockpit(&harness);
+    let this = window.first_machine();
+    // The address a datagram to TEST-NET-1 would leave from: connecting a
+    // UDP socket sends nothing.
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+    socket.connect("192.0.2.1:9").expect("a route off this computer");
+    let own = socket.local_addr().unwrap().ip();
+    let silent = std::net::TcpListener::bind((own, 0)).unwrap().local_addr().unwrap();
+    let whose = |window: &mut Cockpit, address: String| on(window, this, AccountsStep::Whose { address });
+    for (address, said) in [
+        (format!("http://{silent}"), Whose::Here),
+        ("http://127.0.0.1:8080".into(), Whose::Everywhere),
+        ("http://192.0.2.1:8080".into(), Whose::Elsewhere),
+    ] {
+        assert_eq!(whose(&mut window, address.clone()).unwrap(), Done::Whose { whose: said }, "{address}");
+    }
+
+    let refused = answered(&mut window, |window| window.connect_endpoint("gpu".into(), format!("http://{silent}"), None, None, None))
+        .unwrap_err();
+    let machine = crate::delegates::this_computer();
+    assert_eq!(refused.kind(), io::ErrorKind::HostUnreachable);
+    assert!(
+        refused.to_string().ends_with(&format!("That address is {machine}'s own, so gpu is added on {machine} alone.")),
+        "{refused}"
+    );
+    assert!(window.endpoints().is_empty(), "nothing was kept");
 }
 
 /// A change, a refresh and a removal of an Endpoint homed on another
@@ -393,6 +434,66 @@ fn a_place_is_held_from_another_computer_over_its_homes_api() {
         .err()
         .unwrap();
     assert_eq!(unlinked, "gpu lives on another computer, which this one is not linked to. Nothing ran.");
+}
+
+/// A server added with no slots typed, which says it serves one request at
+/// a time (`/props`), seats one Session at a time: the next waits in line.
+/// What it said of itself, its context window too, its home tells the
+/// window, apart from what the operator typed; and tells it again after a
+/// Refresh that finds the same models but hears a new count.
+#[test]
+fn a_server_that_says_it_has_one_slot_seats_one_session_at_a_time() {
+    use crate::places::{Holders, Spot};
+    use ferrite_core::protocol::WireReported;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    let home = server("endpoint-reported-home", false);
+    let mut window = cockpit(&home);
+    let slots = Arc::new(AtomicU32::new(1));
+    let says = Arc::clone(&slots);
+    let (address, _heads) = ferrite_engine::providers::endpoint::testing::routes(move |path| match path {
+        "/props" => (200, format!(r#"{{"total_slots":{},"default_generation_settings":{{"n_ctx":131072}}}}"#, says.load(Ordering::SeqCst))),
+        _ => (200, r#"{"data":[{"id":"qwen4","context_length":131072}]}"#.into()),
+    });
+    let asked = window.connect_endpoint("gpu".into(), address.to_string(), None, None, None).unwrap();
+    let Done::Endpoint { endpoint } = answered(&mut window, |_| Ok(asked)).unwrap() else {
+        panic!("a connect answers with the Endpoint");
+    };
+    assert_eq!(endpoint.hosting, Some(WireHosting::default()), "nothing typed");
+    assert_eq!(endpoint.endpoint.context, None, "nothing typed");
+    assert_eq!(endpoint.reported, Some(WireReported { context: Some(131_072), slots: Some(1) }));
+    pump_until(&mut window, |window| {
+        let home = window.endpoints().first().and_then(|shared| shared.home.clone());
+        home.is_some_and(|home| home.reported.slots.map(|slots| slots.get()) == Some(1) && home.hosting.slots.is_none())
+    });
+    let home_id = server_id(&window, window.first_machine());
+
+    let settings = scratch("endpoint-reported-there");
+    std::fs::write(settings.join("settings.json"), r#"{"machines":[{"name":"pc","target":"me@pc"}]}"#).unwrap();
+    let api = home.api.clone();
+    let dial = move |_: &ferrite_core::machine::Machine| fake_ssh(api.clone(), Arc::default());
+    let peers = Arc::new(crate::peers::Peers::with(settings, Box::new(dial), Box::new(Instant::now)));
+    let holders = Arc::new(Holders::new(peers, &ServerId::new("fedcba9876543210fedcba9876543210")));
+    let gpu = ferrite_core::endpoint::EndpointName::parse("gpu").unwrap();
+    let first = holders.take(&home_id, &gpu, &mut |_| {}, &AtomicBool::new(false)).unwrap();
+    let (told, moves) = std::sync::mpsc::channel();
+    let second = {
+        let (holders, home_id, gpu) = (Arc::clone(&holders), home_id.clone(), gpu.clone());
+        std::thread::spawn(move || holders.take(&home_id, &gpu, &mut |spot| drop(told.send(spot.clone())), &AtomicBool::new(false)))
+    };
+    assert_eq!(moves.recv_timeout(PATIENCE).unwrap(), Spot::Waiting { ahead: 0 }, "the second waits in line");
+    drop(first);
+    assert!(second.join().unwrap().is_ok(), "seated once the first is given back");
+
+    slots.store(2, Ordering::SeqCst);
+    let refreshed = answered(&mut window, |window| window.refresh_endpoint(AccountId::new("gpu"))).unwrap();
+    let Done::Endpoint { endpoint } = refreshed else {
+        panic!("a refresh answers with the Endpoint: {refreshed:?}");
+    };
+    assert_eq!(endpoint.endpoint.models, ["qwen4"], "the same models");
+    pump_until(&mut window, |window| {
+        let home = window.endpoints().first().and_then(|shared| shared.home.clone());
+        home.is_some_and(|home| home.reported.slots.map(|slots| slots.get()) == Some(2))
+    });
 }
 
 /// A Session on another computer than its server's home takes its place

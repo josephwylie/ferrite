@@ -1,10 +1,12 @@
-//! What an Endpoint serves (ADR 0056): the one place Ferrite asks a model
-//! server anything. It never asks for inference: the Claude CLI does that.
+//! What an Endpoint serves (ADR 0056), and what it says of itself (ADR
+//! 0057): the one place Ferrite asks a model server anything. It never
+//! asks for inference: the Claude CLI does that.
 //! A Session on an Endpoint asks here before its CLI starts, since the CLI
 //! retries a refused connection for minutes and then says only "Connection
 //! refused"; adding or refreshing one asks here too.
 
 use std::io::Read;
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 use ferrite_core::endpoint::{Address, EndpointName};
@@ -62,15 +64,59 @@ impl From<Unanswered> for String {
     }
 }
 
-/// The model ids `name` at `address` serves (`GET /v1/models`, OpenAI's and
+/// A model a server serves, as its `/v1/models` lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Model {
+    /// The id the server knows it by.
+    pub id: String,
+    /// The context window it reports for it, in tokens, under any name a
+    /// server is known to give it: no name is portable.
+    pub context: Option<u32>,
+}
+
+impl Model {
+    fn read(listed: &serde_json::Value) -> Option<Self> {
+        let tokens = |value: Option<&serde_json::Value>| {
+            value
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|tokens| u32::try_from(tokens).ok())
+                .filter(|tokens| *tokens > 0)
+        };
+        let context = [
+            listed.get("context_length"),
+            listed.get("max_model_len"),
+            listed.pointer("/meta/n_ctx"),
+            listed.get("max_context_length"),
+        ]
+        .into_iter()
+        .find_map(tokens);
+        Some(Self {
+            id: listed.get("id")?.as_str()?.to_owned(),
+            context,
+        })
+    }
+}
+
+/// The models `name` at `address` serves (`GET /v1/models`, OpenAI's and
 /// Anthropic's shape: `data[].id`), asked with `key`; or why not.
-pub fn models(name: &EndpointName, address: &Address, key: &Withheld) -> Result<Vec<String>, Unanswered> {
+pub fn models(name: &EndpointName, address: &Address, key: &Withheld) -> Result<Vec<Model>, Unanswered> {
     ask(name, address, Reached::At(address), key)
 }
 
-/// `models`, asked at `address` and refused in words that name it as
-/// `reached`.
-fn ask(name: &EndpointName, address: &Address, reached: Reached, key: &Withheld) -> Result<Vec<String>, Unanswered> {
+/// How many requests the server at `address` serves at once, when it says
+/// so: llama.cpp's `GET /props` `total_slots`. Asked of a server that just
+/// answered what it serves, and none for any failure: a server need not
+/// say.
+pub fn slots(address: &Address, key: &Withheld) -> Option<NonZeroU32> {
+    let mut response = get(address, "/props", key).ok().filter(|response| response.status().is_success())?;
+    let props = read_json(&mut response)?;
+    let slots = u32::try_from(props.get("total_slots")?.as_u64()?).ok()?;
+    NonZeroU32::new(slots)
+}
+
+/// `GET <address><path>`, with `key` as a bearer token and as `x-api-key`,
+/// within this file's deadlines, never following a redirect.
+fn get(address: &Address, path: &str, key: &Withheld) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
     ferrite_core::machine::remote::configure_tls();
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .tls_config(
@@ -87,12 +133,24 @@ fn ask(name: &EndpointName, address: &Address, reached: Reached, key: &Withheld)
         .max_redirects_will_error(false)
         .build()
         .into();
-    let asked = agent
-        .get(format!("{address}/v1/models"))
+    agent
+        .get(format!("{address}{path}"))
         .header("Authorization", format!("Bearer {}", key.reveal()))
         .header("x-api-key", key.reveal())
-        .call();
-    let mut response = match asked {
+        .call()
+}
+
+/// A body read as JSON, at most `LIMIT` of it.
+fn read_json(response: &mut ureq::http::Response<ureq::Body>) -> Option<serde_json::Value> {
+    let mut body = String::new();
+    response.body_mut().as_reader().take(LIMIT).read_to_string(&mut body).ok()?;
+    serde_json::from_str(&body).ok()
+}
+
+/// `models`, asked at `address` and refused in words that name it as
+/// `reached`.
+fn ask(name: &EndpointName, address: &Address, reached: Reached, key: &Withheld) -> Result<Vec<Model>, Unanswered> {
+    let mut response = match get(address, "/v1/models", key) {
         Ok(response) if response.status().is_redirection() => {
             let status = response.status().as_u16();
             return Err(Unanswered::Refused(format!("{name} {reached} answered {status} when asked what it serves.")));
@@ -115,21 +173,8 @@ fn ask(name: &EndpointName, address: &Address, reached: Reached, key: &Withheld)
             });
         }
     };
-    let mut body = String::new();
-    let listed = response
-        .body_mut()
-        .as_reader()
-        .take(LIMIT)
-        .read_to_string(&mut body)
-        .ok()
-        .and_then(|_| serde_json::from_str::<serde_json::Value>(&body).ok())
-        .and_then(|list| {
-            list.get("data")?
-                .as_array()?
-                .iter()
-                .map(|model| model.get("id")?.as_str().map(str::to_owned))
-                .collect::<Option<Vec<String>>>()
-        });
+    let listed = read_json(&mut response)
+        .and_then(|list| list.get("data")?.as_array()?.iter().map(Model::read).collect::<Option<Vec<Model>>>());
     listed.ok_or_else(|| Unanswered::Refused(format!("{name} {reached} answered, but with no list of models.")))
 }
 
@@ -154,18 +199,19 @@ fn unreached(error: &ureq::Error) -> bool {
     }
 }
 
-/// Whether `name` at `address` serves `model` now: a Session on it starts
-/// only then, and otherwise is refused in words that say why, naming the
-/// server as `reached`.
-pub fn ready(name: &EndpointName, address: &Address, reached: Reached, key: &Withheld, model: &str) -> Result<(), String> {
+/// Whether `name` at `address` serves `model` now, and the context window
+/// it reports for it: a Session on it starts only then, and otherwise is
+/// refused in words that say why, naming the server as `reached`.
+pub fn ready(name: &EndpointName, address: &Address, reached: Reached, key: &Withheld, model: &str) -> Result<Option<u32>, String> {
     let models = ask(name, address, reached, key).map_err(|why| format!("{why} Nothing ran."))?;
-    if models.iter().any(|served| served == model) {
-        return Ok(());
+    if let Some(served) = models.iter().find(|served| served.id == model) {
+        return Ok(served.context);
     }
     let serves = if models.is_empty() {
         "it serves none".to_owned()
     } else {
-        format!("it serves {}", models.join(", "))
+        let ids: Vec<&str> = models.iter().map(|served| served.id.as_str()).collect();
+        format!("it serves {}", ids.join(", "))
     };
     Err(format!("{name} {reached} no longer serves {model}: {serves}. Nothing ran."))
 }
@@ -187,6 +233,12 @@ pub mod testing {
     /// A model server that answers each request with what `answer` says
     /// then, and hands back each request's head.
     pub fn serve(answer: impl Fn() -> (u16, String) + Send + 'static) -> (Address, std::sync::mpsc::Receiver<String>) {
+        routes(move |_| answer())
+    }
+
+    /// A model server that answers each request with what `answer` makes
+    /// of its path, and hands back each request's head.
+    pub fn routes(answer: impl Fn(&str) -> (u16, String) + Send + 'static) -> (Address, std::sync::mpsc::Receiver<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = Address::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
         let (heads, heard) = std::sync::mpsc::channel();
@@ -199,8 +251,9 @@ pub mod testing {
                     head.push_str(&line);
                     line.clear();
                 }
+                let path = head.split(' ').nth(1).unwrap_or_default().to_owned();
                 let _ = heads.send(head);
-                let (status, body) = answer();
+                let (status, body) = answer(&path);
                 let mut stream = stream;
                 let _ = write!(
                     stream,
@@ -235,12 +288,53 @@ mod tests {
     fn an_endpoint_is_asked_with_its_key_and_lists_its_ids() {
         let (address, heads) = stub(200, r#"{"data":[{"id":"qwen4"},{"id":"coder"}]}"#);
         let key = Withheld::new("not-a-real-key");
-        assert_eq!(models(&gpu(), &address, &key), Ok(vec!["qwen4".into(), "coder".into()]));
+        let ids: Vec<String> = models(&gpu(), &address, &key).unwrap().into_iter().map(|model| model.id).collect();
+        assert_eq!(ids, ["qwen4", "coder"]);
         let head = heads.recv().unwrap().to_ascii_lowercase();
         assert!(head.starts_with("get /v1/models "), "{head}");
         assert!(head.contains("authorization: bearer not-a-real-key"), "{head}");
         assert!(head.contains("x-api-key: not-a-real-key"), "{head}");
-        assert_eq!(ready(&gpu(), &address, Reached::At(&address), &key, "coder"), Ok(()));
+        assert_eq!(ready(&gpu(), &address, Reached::At(&address), &key, "coder"), Ok(None), "no context window reported");
+    }
+
+    /// A model's context window is read under each name a server is known
+    /// to give it; the start is told the one its model reports.
+    #[test]
+    fn a_model_reports_its_context_window_under_any_known_name() {
+        // As the operator's llama.cpp server answers, trimmed.
+        const LLAMA: &str = r#"{"object":"list","data":[{"id":"qwen4-35b-a3b-ud-iq4_xs","object":"model","status":{"value":"loaded"},"max_model_len":131072,"context_length":131072,"max_context_length":131072,"meta":{"n_ctx":131072}}]}"#;
+        let (address, _) = stub(200, LLAMA);
+        let key = Withheld::new("none");
+        assert_eq!(ready(&gpu(), &address, Reached::At(&address), &key, "qwen4-35b-a3b-ud-iq4_xs"), Ok(Some(131_072)));
+        for (listed, context) in [
+            (r#"{"id":"m","max_model_len":32768}"#, Some(32_768)),
+            (r#"{"id":"m","meta":{"n_ctx":8192,"n_ctx_train":262144}}"#, Some(8_192)),
+            (r#"{"id":"m","max_context_length":4096}"#, Some(4_096)),
+            (r#"{"id":"m","meta":{"n_ctx_train":262144}}"#, None),
+            (r#"{"id":"m","context_length":0}"#, None),
+            (r#"{"id":"m","context_length":"big"}"#, None),
+        ] {
+            let read = Model::read(&serde_json::from_str(listed).unwrap()).unwrap();
+            assert_eq!(read.context, context, "{listed}");
+        }
+    }
+
+    /// A server that says how many it serves at once (`/props`) is heard;
+    /// one that does not, or answers something else, says none.
+    #[test]
+    fn a_server_says_its_slots_or_nothing() {
+        use super::testing::routes;
+        let key = Withheld::new("none");
+        let (llama, heads) = routes(|path| match path {
+            "/props" => (200, r#"{"total_slots":1,"default_generation_settings":{"n_ctx":131072}}"#.into()),
+            _ => (404, "{}".into()),
+        });
+        assert_eq!(slots(&llama, &key), NonZeroU32::new(1));
+        assert!(heads.recv().unwrap().starts_with("GET /props "));
+        for (status, body) in [(404, "{}"), (200, r#"{"total_slots":0}"#), (200, "not json"), (200, r#"{"model_alias":"x"}"#)] {
+            assert_eq!(slots(&stub(status, body).0, &key), None, "{status} {body}");
+        }
+        assert_eq!(slots(&closed(), &key), None, "nothing there");
     }
 
     /// Each refusal names the Endpoint and its address, and comes in well

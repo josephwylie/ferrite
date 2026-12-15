@@ -1043,7 +1043,7 @@ mod tests {
 
     /// A self-hosted model on another provider than Claude is refused in
     /// words before anything is asked; on Claude it is passed on whole,
-    /// as the Thread's model.
+    /// as the Thread's model, with the effort asked for.
     #[test]
     fn a_self_hosted_model_runs_on_claude_alone() {
         let refused = |tool: &str| {
@@ -1061,14 +1061,20 @@ mod tests {
         let ask = |method: Method| -> Result<Value, Refusal> {
             match method {
                 Method::ThreadStart(params) => {
-                    assert_eq!(params.args, ["--model", "@gpu/qwen3-coder"]);
+                    assert_eq!(params.args, ["--model", "@gpu/qwen3-coder", "--effort", "max"]);
                     Ok(json!({ "thread": { "thread": 9, "provider": "claude" } }))
+                }
+                Method::SubagentStart(params) => {
+                    assert_eq!((params.model.as_deref(), params.effort.as_deref()), (Some("@gpu/qwen3-coder"), Some("max")));
+                    Ok(json!({ "subagent": { "id": "sub-1", "parent": 1, "provider": "claude", "title": "hi", "status": "working", "has_pending_decision": false, "elapsed_ms": 1 } }))
                 }
                 other => panic!("unexpected {other:?}"),
             }
         };
-        let arguments = json!({ "provider": "claude", "model": "@gpu/qwen3-coder", "cwd": "/repo" });
-        let answer = call("spawn_thread", &arguments, ThreadId::new(1), None, &Default::default(), &ask);
-        assert!(!answer.is_error, "{}", answer.text);
+        let arguments = json!({ "task": "hi", "provider": "claude", "model": "@gpu/qwen3-coder", "effort": "max", "cwd": "/repo" });
+        for tool in ["spawn_thread", "spawn_subagent"] {
+            let answer = call(tool, &arguments, ThreadId::new(1), None, &Default::default(), &ask);
+            assert!(!answer.is_error, "{tool}: {}", answer.text);
+        }
     }
 }

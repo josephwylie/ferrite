@@ -154,10 +154,12 @@ struct Served {
     machines: Vec<Standing>,
 }
 
-/// The Machine a server was added on, by name, and how it hosts it.
+/// The Machine a server was added on, by name, how it hosts it, and what
+/// the server said of itself there.
 struct Home {
     name: SharedString,
     hosting: ferrite_core::endpoint::Hosting,
+    reported: ferrite_core::endpoint::Reported,
 }
 
 /// A server's Refresh models, from its ask until the next.
@@ -515,17 +517,20 @@ fn machine(standing: Standing, cx: &Context<AccountsView>) -> settings::AccountM
 
 /// A server's facts, top to bottom, each only with a value: where it
 /// answers, the computer it was added on, its context window, and how
-/// that computer hosts it.
+/// that computer hosts it. The context window and slots are the
+/// operator's, else what the server said of itself.
 fn facts(server: &Served) -> Vec<Fact> {
     let hosting = server.home.as_ref().map(|home| &home.hosting);
+    let reported = server.home.as_ref().map(|home| home.reported).unwrap_or_default();
     let power = hosting.and_then(|hosting| hosting.power.as_ref());
     let fact = |title, value: Option<SharedString>, command| value.map(|value| Fact { title, value, command });
     let computer = server.home.as_ref().map_or_else(|| NOT_CONNECTED.into(), |home| home.name.clone());
+    let slots = hosting.and_then(|hosting| hosting.slots).or(reported.slots);
     [
         fact("Address", Some(server.endpoint.address.to_string().into()), false),
         fact("Computer", Some(computer), false),
-        fact("Context window", server.endpoint.context.map(tokens), false),
-        fact("Slots", hosting.and_then(|hosting| hosting.slots).map(|slots| slots.to_string().into()), false),
+        fact("Context window", server.endpoint.context.or(reported.context).map(tokens), false),
+        fact("Slots", slots.map(|slots| slots.to_string().into()), false),
         fact("Starts with", power.map(|power| power.start.to_string().into()), true),
         fact(
             "Stops after",
@@ -679,6 +684,7 @@ fn servers(inputs: &AccountsInputs) -> Vec<Served> {
                 Some(Home {
                     name: machine.name.clone(),
                     hosting: home.hosting.clone(),
+                    reported: home.reported,
                 })
             }),
             machines: inputs
@@ -1025,6 +1031,7 @@ mod tests {
             home: machines.first().map(|(machine, _)| EndpointHome {
                 machine: *machine,
                 hosting: ferrite_core::endpoint::Hosting::default(),
+                reported: Default::default(),
             }),
             machines,
         }
@@ -1334,6 +1341,7 @@ mod tests {
         studio.home = Some(EndpointHome {
             machine: away,
             hosting: ferrite_core::endpoint::Hosting::parse(Some(2), Some("qwen4 start --port 8080"), Some("qwen4 stop"), Some(10)).unwrap(),
+            reported: Default::default(),
         });
         let (host, kept, cx) = open(inputs, cx);
         let heard = heard(&host, cx);
@@ -1368,6 +1376,28 @@ mod tests {
         click(cx, "account-menu");
         assert!(!shows(cx, "endpoint-refresh") && !shows(cx, "endpoint-edit"), "asked and changed only where it lives");
         assert!(shows(cx, "account-remove"), "removed from anywhere");
+    }
+
+    /// A context window or slots the operator left blank show as the
+    /// server said them, in the rows typed ones take; typed ones win.
+    #[gpui::test]
+    fn a_servers_own_context_window_and_slots_show_when_none_was_typed(cx: &mut TestAppContext) {
+        let mut inputs = with_servers();
+        let reported = ferrite_core::endpoint::Reported {
+            context: Some(32_768),
+            slots: std::num::NonZeroU32::new(1),
+        };
+        for server in &mut inputs.endpoints {
+            server.home.as_mut().unwrap().reported = reported;
+        }
+        let (_host, _kept, cx) = open(inputs, cx);
+
+        click(cx, "account-row-self-hosted-1");
+        assert_eq!(text(cx, "endpoint-context"), "32,768 tokens", "none typed: the server's");
+        assert_eq!(text(cx, "endpoint-slots"), "1");
+
+        click(cx, "account-row-self-hosted-0");
+        assert_eq!(text(cx, "endpoint-context"), "131,072 tokens", "the operator's wins");
     }
 
     /// Refresh models asks the window, works where the models are until it

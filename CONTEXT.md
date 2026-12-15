@@ -90,8 +90,9 @@ _Avoid_: provider (its Provider is Claude); local model (the server may
 be on another computer); base URL (that is its address).
 
 **Home**
-The computer whose Server added an Endpoint, the one that proved it could
-reach the address. Its places are taken there, and only there is the
+The computer whose Server added an Endpoint: the one whose own address
+it is, else, for loopback or a third computer's address, the first that
+reaches it. Its places are taken there, and only there is the
 server started, stopped and counted against its slots. A Session on
 another computer holds its place from there, and when the address is the
 Home's loopback, the Home carries the Session's connections to it
@@ -183,7 +184,8 @@ Told to the Session where the Provider takes one.
 
 **Effort**
 A Thread's reasoning depth, one rung of the ladder its model announces
-(Claude: low…max; Codex: low…ultra, per model). Chosen per Thread by the
+(Claude and every self-hosted model: low…max; Codex: low…ultra, per
+model). Chosen per Thread by the
 effort chip or `/effort`, defaulting to Settings. A Claude Session starts at
 it (`--effort`, as T3 Code starts one). Changes apply to the next turn on the
 same Session; they never restart it or consume a pending Handover.
