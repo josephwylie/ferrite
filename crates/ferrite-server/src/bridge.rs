@@ -46,11 +46,21 @@ pub fn endpoint(store: &Path, name: Option<&str>) -> i32 {
         std::thread::Builder::new()
             .name("ferrited-endpoint-up".into())
             .spawn(move || {
-                let _ = io::copy(&mut io::stdin(), &mut upload);
-                // The Session closed its connection: this one ends with it,
-                // though the server is silent. Only the process ending is
-                // sure to wake the read below on every system.
-                std::process::exit(0);
+                let mut input = io::stdin();
+                let mut read = [0; 16 * 1024];
+                loop {
+                    match io::Read::read(&mut input, &mut read) {
+                        // The Session closed its connection: this one ends
+                        // with it, though the server is silent. Only the
+                        // process ending is sure to wake the read below on
+                        // every system.
+                        Ok(0) | Err(_) => std::process::exit(0),
+                        // The server took no more: what it answered first
+                        // is still carried back, to its end.
+                        Ok(count) if io::Write::write_all(&mut upload, &read[..count]).is_err() => return,
+                        Ok(_) => {}
+                    }
+                }
             })?;
         link::relay(&mut stream, &mut io::stdout())
     });

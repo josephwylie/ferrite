@@ -1435,10 +1435,12 @@ impl Server {
                     Ok(Some(thread)) => Ok(Some(Done::Thread { thread })),
                     Ok(None) => {
                         self.starting.insert(tag, (id, request));
-                        self.broadcast();
+                        // Before the Thread's first state, so the window
+                        // knows whose wait that state shows.
                         if let Some(thread) = self.engine.draft_thread(tag) {
                             self.send(id, ServerMessage::Starting { request, thread });
                         }
+                        self.broadcast();
                         return;
                     }
                     Err(error) => Err(error),
