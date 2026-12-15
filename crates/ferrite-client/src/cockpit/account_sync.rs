@@ -29,6 +29,10 @@ use super::{Cockpit, MachineId, ServerState};
 
 type Answer = Receiver<io::Result<Done>>;
 
+/// What an add no computer reached says after why, when a start command
+/// was given: an add finds the server's home by where it answers.
+pub(crate) const UNREACHED_WITH_START: &str = "It must be running to be added: Ferrite starts it from then on.";
+
 /// The steps under way, and what each machine was last asked.
 #[derive(Default)]
 pub(super) struct AccountSync {
@@ -390,9 +394,10 @@ impl Cockpit {
 
     /// Hear the machine asked to keep the Endpoint being added: kept, it
     /// is the answer; not reached from there, the next machine is asked,
-    /// and when none is left, the first such refusal is the answer. Any
-    /// other refusal, from the server or of its name, is the answer: no
-    /// other machine is asked to keep what this one was refused.
+    /// and when none is left, the first such refusal is the answer, which
+    /// says, for one given a start command, that it is started only once
+    /// added. Any other refusal, from the server or of its name, is the
+    /// answer: no other machine is asked to keep what this one was refused.
     fn connect_next(&mut self) {
         let Some(mut connecting) = self.account_sync.connecting.take() else {
             return;
@@ -421,7 +426,16 @@ impl Cockpit {
                 return;
             }
         }
-        let _ = connecting.reply.send(Err(connecting.refused.expect("refused")));
+        let refused = connecting.refused.expect("refused");
+        let started = matches!(
+            &connecting.step,
+            AccountsStep::Connect { hosting: Some(hosting), .. } if hosting.start.is_some()
+        );
+        let refused = match started {
+            true => io::Error::new(refused.kind(), format!("{refused} {UNREACHED_WITH_START}")),
+            false => refused,
+        };
+        let _ = connecting.reply.send(Err(refused));
     }
 
     /// The copy of each connected machine whose Server shares one.

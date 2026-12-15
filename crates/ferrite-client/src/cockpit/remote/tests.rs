@@ -1511,10 +1511,20 @@ fn refused(op: &Op, code: ErrorCode, message: &str) -> Option<Result<Done, WireE
     })
 }
 
-/// What a window that adds `gpu` on two machines comes to, the first
-/// answering as `here` does and the next as `there`: its answer, and how
-/// many times each was asked.
-fn walk(name: &str, here: fn(&Op) -> Option<Result<Done, WireError>>, there: fn(&Op) -> Option<Result<Done, WireError>>) -> (io::Result<Done>, (usize, usize)) {
+/// A Server that did not reach `gpu`.
+fn unreached(op: &Op) -> Option<Result<Done, WireError>> {
+    refused(op, ErrorCode::Unreached, "gpu did not answer at http://127.0.0.1:8080: connection refused.")
+}
+
+/// What a window that adds `gpu`, hosted as `hosting` says, on two
+/// machines comes to, the first answering as `here` does and the next as
+/// `there`: its answer, and how many times each was asked.
+fn walk(
+    name: &str,
+    hosting: Option<ferrite_core::endpoint::Hosting>,
+    here: fn(&Op) -> Option<Result<Done, WireError>>,
+    there: fn(&Op) -> Option<Result<Done, WireError>>,
+) -> (io::Result<Done>, (usize, usize)) {
     let here_store = scratch(&format!("{name}-here"));
     let there_store = scratch(&format!("{name}-there"));
     let asked_here = server_answering(&here_store, 0, here);
@@ -1538,7 +1548,7 @@ fn walk(name: &str, here: fn(&Op) -> Option<Result<Done, WireError>>, there: fn(
     pump_until(&mut window, |window| matches!(window.server(other), Some(ServerState::Attached { .. })));
 
     let answer = window
-        .connect_endpoint("gpu".into(), "http://127.0.0.1:8080".into(), None, None, None)
+        .connect_endpoint("gpu".into(), "http://127.0.0.1:8080".into(), None, None, hosting)
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     let kept = loop {
@@ -1566,9 +1576,6 @@ fn walk(name: &str, here: fn(&Op) -> Option<Result<Done, WireError>>, there: fn(
 /// computer's refusal.
 #[test]
 fn an_endpoint_this_computer_does_not_reach_is_kept_by_the_next_machine() {
-    fn unreached(op: &Op) -> Option<Result<Done, WireError>> {
-        refused(op, ErrorCode::Unreached, "gpu did not answer at http://127.0.0.1:8080: connection refused.")
-    }
     fn keeps(op: &Op) -> Option<Result<Done, WireError>> {
         connected(op).then(|| {
             Ok(Done::Endpoint {
@@ -1587,7 +1594,7 @@ fn an_endpoint_this_computer_does_not_reach_is_kept_by_the_next_machine() {
             })
         })
     }
-    let (kept, asked) = walk("endpoint-walk", unreached, keeps);
+    let (kept, asked) = walk("endpoint-walk", None, unreached, keeps);
     let Ok(Done::Endpoint { endpoint }) = kept else {
         panic!("the next machine keeps it: {kept:?}");
     };
@@ -1606,8 +1613,27 @@ fn a_server_that_refuses_is_asked_of_no_other_machine() {
     fn never(op: &Op) -> Option<Result<Done, WireError>> {
         refused(op, ErrorCode::Failed, "the next machine was asked")
     }
-    let (kept, asked) = walk("endpoint-walk-refused", wrong_key, never);
+    let (kept, asked) = walk("endpoint-walk-refused", None, wrong_key, never);
     let refusal = kept.unwrap_err().to_string();
     assert!(refusal.contains("refused the key (401)"), "{refusal}");
     assert_eq!(asked, (1, 0), "only this computer was asked");
+}
+
+/// A server no machine reached is refused in the first one's words; one
+/// given a start command also hears that it must be running to be
+/// added, since Ferrite starts it only once it is.
+#[test]
+fn a_server_no_machine_reached_says_a_start_command_waits_for_its_add() {
+    let started = ferrite_core::endpoint::Hosting::parse(None, Some("qwen4 start"), None, None).unwrap();
+    let (kept, asked) = walk("endpoint-walk-off", Some(started), unreached, unreached);
+    let refusal = kept.unwrap_err();
+    assert_eq!(refusal.kind(), io::ErrorKind::HostUnreachable);
+    assert_eq!(
+        refusal.to_string(),
+        format!("gpu did not answer at http://127.0.0.1:8080: connection refused. {}", crate::cockpit::account_sync::UNREACHED_WITH_START)
+    );
+    assert_eq!(asked, (1, 1), "each asked once");
+
+    let (kept, _) = walk("endpoint-walk-off-plain", None, unreached, unreached);
+    assert_eq!(kept.unwrap_err().to_string(), "gpu did not answer at http://127.0.0.1:8080: connection refused.", "no start command, nothing more");
 }
