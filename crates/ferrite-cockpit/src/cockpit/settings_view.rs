@@ -125,6 +125,7 @@ impl CockpitView {
             AccountsEvent::AddEndpoint => return self.endpoint_sheet(Purpose::Add, cx),
             AccountsEvent::EditEndpoint(id) => return self.edit_endpoint_sheet(id, cx),
             AccountsEvent::Refresh(id) => return self.refresh_endpoint(id, cx),
+            AccountsEvent::SetHosting(id, hosting) => return self.set_hosting(id, hosting, cx),
             AccountsEvent::Renew(id, name) => return self.account_sheet(Some((id, name)), cx),
             AccountsEvent::SignIn(machine, provider) => return self.sign_in_cli(machine, provider, cx),
             AccountsEvent::Shown => {
@@ -248,6 +249,36 @@ impl CockpitView {
             }
         };
         match self.cockpit.update(cx, |cockpit, _| cockpit.refresh_endpoint(id.clone())) {
+            Ok(answer) => self.when_answered(
+                Ask::of(answer),
+                move |view, answered, cx| {
+                    let refused = answered.err().map(|error| error.to_string().into());
+                    tell(view, id, refused, cx);
+                },
+                cx,
+            ),
+            Err(error) => tell(self, id, Some(error.to_string().into()), cx),
+        }
+    }
+
+    /// Host the self-hosted server `id` as `hosting` on its home, all else
+    /// as it is kept, and tell Settings › Accounts how that went.
+    fn set_hosting(&mut self, id: AccountId, hosting: ferrite_core::endpoint::Hosting, cx: &mut Context<Self>) {
+        let tell = |view: &mut Self, id: AccountId, refused: Option<SharedString>, cx: &mut Context<Self>| {
+            if let Some(settings) = view.settings_sheet(cx) {
+                let accounts = settings.read(cx).accounts().clone();
+                accounts.update(cx, |accounts, cx| accounts.hosted(id, refused, cx));
+            }
+        };
+        let shared = self.accounts_inputs(cx).endpoints.into_iter().find(|shared| shared.name.account_id() == id);
+        let asked = match shared {
+            Some(shared) => self.cockpit.update(cx, |cockpit, _| {
+                let address = shared.endpoint.address.to_string();
+                cockpit.edit_endpoint(id.clone(), address, None, shared.endpoint.context, hosting)
+            }),
+            None => Err(std::io::Error::other(format!("{} is no self-hosted server.", id.as_str()))),
+        };
+        match asked {
             Ok(answer) => self.when_answered(
                 Ask::of(answer),
                 move |view, answered, cx| {

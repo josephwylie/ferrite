@@ -21,6 +21,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ferrite_client::cockpit::{EndpointThere, SharedEndpoint};
 use ferrite_core::account::{Account, AccountId, AccountLabel, AccountSet};
+use ferrite_core::endpoint::{Hosting, Power, Resting};
 use ferrite_core::protocol::{WireHeldAccount, WireHeldStatus, WireRateLimits, WireRateWindow};
 use ferrite_core::provider::Provider;
 use ferrite_core::MachineId;
@@ -82,6 +83,10 @@ pub enum AccountsEvent {
     AddEndpoint,
     /// Change the self-hosted server `id` on its home, through its sheet.
     EditEndpoint(AccountId),
+    /// Host the self-hosted server `id` as this on its home, all else as
+    /// it is kept: its "Free the GPU when idle" flipped. The window says
+    /// how that went (`hosted`).
+    SetHosting(AccountId, Hosting),
     /// Ask the self-hosted server `id` again what it serves; the window
     /// says how that went (`refreshed`).
     Refresh(AccountId),
@@ -154,12 +159,13 @@ struct Served {
     machines: Vec<Standing>,
 }
 
-/// The Machine a server was added on, by name, how it hosts it, and what
-/// the server said of itself there.
+/// The Machine a server was added on, by name, how it hosts it, what the
+/// server said of itself there, and where it stands toward its rest.
 struct Home {
     name: SharedString,
-    hosting: ferrite_core::endpoint::Hosting,
+    hosting: Hosting,
     reported: ferrite_core::endpoint::Reported,
+    resting: Option<Resting>,
 }
 
 /// A server's Refresh models, from its ask until the next.
@@ -176,6 +182,11 @@ const NOT_CONNECTED: &str = "Not connected";
 const NOT_REPORTED: &str = "Not reported";
 /// The usage line with no reading, while one is being read.
 const READING: &str = "Reading\u{2026}";
+/// The switch that has a server's home free its GPU once it idles.
+const FREES: &str = "Free the GPU when idle";
+/// How long after the minute a rest's count is due to drop it is drawn
+/// again: the timer and the wall clock never quite agree.
+const RECOUNT_AFTER: Duration = Duration::from_millis(250);
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 pub struct AccountsView {
@@ -187,6 +198,12 @@ pub struct AccountsView {
     asking: Option<AccountId>,
     /// The server last asked again what it serves, and how that went.
     refresh: Option<(AccountId, Refresh)>,
+    /// A server whose "Free the GPU when idle" was flipped, to this, until
+    /// its home says so or refuses.
+    switching: Option<(AccountId, bool)>,
+    /// When the rest shown next counts down, and the timer that draws the
+    /// page again then.
+    recount: Option<(SystemTime, gpui::Task<()>)>,
 }
 
 impl EventEmitter<AccountsEvent> for AccountsView {}
@@ -209,6 +226,8 @@ impl AccountsView {
             wanted: None,
             asking: None,
             refresh: None,
+            switching: None,
+            recount: None,
         }
     }
 
@@ -225,6 +244,36 @@ impl AccountsView {
             self.refresh = refused.map(|said| (id, Refresh::Refused(said)));
             cx.notify();
         }
+    }
+
+    /// How the change of `id`'s hosting from its "Free the GPU when idle"
+    /// went: done, or refused in these words.
+    pub fn hosted(&mut self, id: AccountId, refused: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.switching.as_ref().is_some_and(|(asked, _)| *asked == id) {
+            self.switching = None;
+            if let Some(said) = refused {
+                self.refresh = Some((id, Refresh::Refused(said)));
+            }
+            cx.notify();
+        }
+    }
+
+    /// Draw the page again when the rest shown next counts down, at `next`.
+    fn recount_at(&mut self, next: Option<SystemTime>, now: SystemTime, cx: &mut Context<Self>) {
+        if self.recount.as_ref().map(|(at, _)| *at) == next {
+            return;
+        }
+        self.recount = next.map(|at| {
+            let wait = at.duration_since(now).unwrap_or_default() + RECOUNT_AFTER;
+            let drawn = cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = view.update(cx, |view, cx| {
+                    view.recount = None;
+                    cx.notify();
+                });
+            });
+            (at, drawn)
+        });
     }
 
     fn refreshing(&self, id: &AccountId) -> bool {
@@ -260,6 +309,14 @@ impl AccountsView {
         }
         if !self.refresh.as_ref().is_some_and(|(id, _)| held(id)) {
             self.refresh = None;
+        }
+        let switched = |(id, on): &(AccountId, bool)| {
+            servers.iter().any(|server| {
+                &server.id == id && server.home.as_ref().is_some_and(|home| home.hosting.unloads_after().is_some() != *on)
+            })
+        };
+        if !self.switching.as_ref().is_some_and(switched) {
+            self.switching = None;
         }
         let here = inputs
             .machines
@@ -306,16 +363,19 @@ impl AccountsView {
                 })
                 .collect(),
         });
+        let mut recount = None;
         let detail = match &self.selected {
-            Some(Key::Endpoint(id)) => servers
-                .into_iter()
-                .find(|server| &server.id == id)
-                .map(|server| self.server_detail(server, cx)),
+            Some(Key::Endpoint(id)) => servers.into_iter().find(|server| &server.id == id).map(|server| {
+                let (detail, next) = self.server_detail(server, now, cx);
+                recount = next;
+                detail
+            }),
             selected => listed
                 .into_iter()
                 .find(|row| Some(&row.key) == selected.as_ref())
                 .map(|row| self.detail(row, now, cx)),
         };
+        self.recount_at(recount, now, cx);
         settings::AccountsPage { groups, detail }
     }
 
@@ -361,11 +421,15 @@ impl AccountsView {
         AccountMenu::Actions(actions)
     }
 
-    /// The server selected: its facts, what it serves, how it stands on
-    /// each Machine, and its Edit and Refresh models, which its home
-    /// answers, and Remove.
-    fn server_detail(&self, server: Served, cx: &Context<Self>) -> settings::AccountDetail {
+    /// The server selected: its facts, its "Free the GPU when idle" and
+    /// when it is rested, what it serves, how it stands on each Machine,
+    /// and its Edit and Refresh models, which its home answers, and
+    /// Remove. Beside it, when the rest it says counts down next.
+    fn server_detail(&self, server: Served, now: SystemTime, cx: &Context<Self>) -> (settings::AccountDetail, Option<SystemTime>) {
         let facts = facts(&server);
+        let frees = server.home.as_ref().and_then(|home| self.frees(&server.id, &home.hosting, home.reported.unloads, cx));
+        let rest = server.home.as_ref().and_then(|home| rest(&home.hosting, home.resting, now));
+        let (rest, next) = rest.unzip();
         let Served {
             id,
             name,
@@ -405,18 +469,56 @@ impl AccountsView {
             Some(_) => vec![edit, refresh],
             None => Vec::new(),
         };
-        settings::AccountDetail {
+        let detail = settings::AccountDetail {
             origin: Origin::SelfHosted,
             name,
             menu: self.menu(id, actions, cx),
             body: DetailBody::Endpoint {
                 facts,
+                frees,
+                rest,
                 models: endpoint.models.into_iter().map(SharedString::from).collect(),
                 refreshing,
                 refused,
             },
             machines: machines.into_iter().map(|standing| machine(standing, cx)).collect(),
+        };
+        (detail, next.flatten())
+    }
+
+    /// The "Free the GPU when idle" switch of the server `id`, hosted as
+    /// `hosting`, where its home can unload it (`unloads`) or already
+    /// does: flipped, it asks its home to unload it after its minutes, or
+    /// to rest it no more, as at once as the window asks.
+    fn frees(&self, id: &AccountId, hosting: &Hosting, unloads: bool, cx: &Context<Self>) -> Option<settings::Frees> {
+        let minutes = hosting.unloads_after();
+        if !unloads && minutes.is_none() {
+            return None;
         }
+        let switching = self.switching.as_ref().filter(|(asked, _)| asked == id);
+        let on = switching.map_or(minutes.is_some(), |(_, on)| *on);
+        let flipped = match on {
+            true => Hosting { slots: hosting.slots, power: None },
+            false => Hosting {
+                slots: hosting.slots,
+                power: Some(Power::Unload { idle_minutes: crate::endpoint::IDLE_MINUTES }),
+            },
+        };
+        let id = id.clone();
+        Some(settings::Frees {
+            on,
+            after: format!("after {} min", minutes.unwrap_or(crate::endpoint::IDLE_MINUTES)).into(),
+            toggle: ConnectionAction {
+                id: "endpoint-frees".into(),
+                label: FREES.into(),
+                enabled: switching.is_none(),
+                act: action(cx, move |view, cx| {
+                    view.switching = Some((id.clone(), !on));
+                    cx.emit(AccountsEvent::SetHosting(id.clone(), flipped.clone()));
+                    cx.notify();
+                }),
+            },
+        })
     }
 
     fn detail(&self, row: Listed, now: SystemTime, cx: &Context<Self>) -> settings::AccountDetail {
@@ -530,16 +632,45 @@ fn facts(server: &Served) -> Vec<Fact> {
         fact("Computer", Some(computer), false),
         fact("Context window", server.endpoint.context.or(reported.context).map(tokens), false),
         fact("Slots", slots.map(|slots| slots.to_string().into()), false),
-        fact("Starts with", hosting.and_then(ferrite_core::endpoint::Hosting::start).map(|start| start.to_string().into()), true),
+        fact("Starts with", hosting.and_then(Hosting::start).map(|start| start.to_string().into()), true),
         fact(
             "Stops after",
-            hosting.and_then(ferrite_core::endpoint::Hosting::stop).map(|stop| format!("{} min idle", stop.idle_minutes).into()),
+            hosting.and_then(Hosting::stop).map(|stop| format!("{} min idle", stop.idle_minutes).into()),
             false,
         ),
     ]
     .into_iter()
     .flatten()
     .collect()
+}
+
+/// When a server hosted as `hosting`, standing as its home says
+/// (`resting`), is rested, as the detail says it at `now`, and when that
+/// next counts down: none while nothing rests it or nothing is known.
+fn rest(hosting: &Hosting, resting: Option<Resting>, now: SystemTime) -> Option<(SharedString, Option<SystemTime>)> {
+    let unloads = hosting.unloads_after().is_some();
+    if !unloads && hosting.stop().is_none() {
+        return None;
+    }
+    let said = |freed: &str, stopped: &str| SharedString::from(if unloads { freed } else { stopped }.to_owned());
+    match resting? {
+        Resting::InUse => Some(("In use".into(), None)),
+        Resting::Rested => Some((said("GPU freed", "Stopped"), None)),
+        Resting::Unknown => None,
+        Resting::Due { at_ms } => {
+            let at = UNIX_EPOCH + Duration::from_millis(u64::try_from(at_ms).unwrap_or_default());
+            let left = at.duration_since(now).unwrap_or_default().as_millis();
+            if left == 0 {
+                return Some((said("Freeing the GPU\u{2026}", "Stopping\u{2026}"), None));
+            }
+            let minutes = left.div_ceil(60_000) as u64;
+            let words = match unloads {
+                true => format!("Frees the GPU in {minutes} min"),
+                false => format!("Stops in {minutes} min"),
+            };
+            Some((words.into(), Some(at - Duration::from_secs((minutes - 1) * 60))))
+        }
+    }
 }
 
 /// A context window as the detail says it: `131,072 tokens`.
@@ -682,6 +813,7 @@ fn servers(inputs: &AccountsInputs) -> Vec<Served> {
                     name: machine.name.clone(),
                     hosting: home.hosting.clone(),
                     reported: home.reported,
+                    resting: home.resting,
                 })
             }),
             machines: inputs
@@ -1426,6 +1558,88 @@ mod tests {
         assert!(heard.take().is_empty(), "Remove alone removes nothing");
         click(cx, "account-remove-confirm");
         assert_eq!(heard.take(), [AccountsEvent::Remove(gpu)]);
+    }
+
+    /// `gpu`'s home, as the test changes it.
+    fn gpu_home(inputs: &mut AccountsInputs) -> &mut EndpointHome {
+        let gpu = inputs.endpoints.iter_mut().find(|server| server.name.as_str() == "gpu").unwrap();
+        gpu.home.as_mut().unwrap()
+    }
+
+    /// Where the home says a server can be unloaded, its card has "Free
+    /// the GPU when idle" and its minutes in place of commands: a flip asks
+    /// the window at once to host it so, or no longer, holds its new place
+    /// until the home says so, and says a refusal. A server that cannot be
+    /// unloaded has none.
+    #[gpui::test]
+    fn a_server_that_unloads_frees_its_gpu_with_one_switch(cx: &mut TestAppContext) {
+        let mut inputs = with_servers();
+        gpu_home(&mut inputs).reported.unloads = true;
+        let (host, kept, cx) = open(inputs, cx);
+        let heard = heard(&host, cx);
+        let gpu = AccountId::new("gpu");
+        click(cx, "account-row-self-hosted-1");
+        assert!(!shows(cx, "endpoint-frees"), "studio cannot be unloaded");
+
+        click(cx, "account-row-self-hosted-0");
+        assert_eq!(text(cx, "endpoint-frees-after"), "after 10 min");
+        click(cx, "endpoint-frees");
+        let freed = Hosting::unloading(None, Some(10)).unwrap();
+        assert_eq!(heard.take(), [AccountsEvent::SetHosting(gpu.clone(), freed.clone())]);
+        click(cx, "endpoint-frees");
+        assert!(heard.take().is_empty(), "one change at a time");
+
+        keep(&kept, cx, |inputs| gpu_home(inputs).hosting = Hosting::unloading(Some(2), Some(15)).unwrap());
+        assert_eq!(text(cx, "endpoint-frees-after"), "after 15 min");
+        for absent in ["endpoint-starts", "endpoint-stops"] {
+            assert!(!shows(cx, absent), "{absent}: no commands");
+        }
+        click(cx, "endpoint-frees");
+        let kept_slots = Hosting::parse(Some(2), None, None, None).unwrap();
+        assert_eq!(heard.take(), [AccountsEvent::SetHosting(gpu.clone(), kept_slots)], "its slots kept");
+        let page = host.read_with(cx, |host, _| host.page.clone());
+        page.update(cx, |page, cx| page.hosted(gpu.clone(), Some("gpu did not answer".into()), cx));
+        cx.run_until_parked();
+        assert_eq!(text(cx, "endpoint-refused"), "gpu did not answer");
+        click(cx, "endpoint-frees");
+        assert_eq!(heard.take().len(), 1, "flipped again once refused");
+    }
+
+    /// The card says when the server is rested, counting down to the
+    /// moment its home sent: in use, `Frees the GPU in 6 min` and `GPU
+    /// freed`, or `Stops in 6 min` and `Stopped` for a stop command; nothing
+    /// when nothing is known, nor for a server nothing rests.
+    #[gpui::test]
+    fn a_server_says_when_its_gpu_is_freed(cx: &mut TestAppContext) {
+        let clock = ferrite_core::clock::ThreadFixture::install(ferrite_core::clock::now());
+        let now_ms = || ferrite_core::clock::system_time().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
+        let mut inputs = with_servers();
+        gpu_home(&mut inputs).hosting = Hosting::unloading(None, Some(10)).unwrap();
+        let (_host, kept, cx) = open(inputs, cx);
+        click(cx, "account-row-self-hosted-0");
+        assert!(!shows(cx, "endpoint-rest"), "nothing known");
+
+        let tell = |cx: &mut VisualTestContext, hosting: Hosting, resting: Option<Resting>| {
+            keep(&kept, cx, |inputs| {
+                let home = gpu_home(inputs);
+                (home.hosting, home.resting) = (hosting, resting);
+            });
+            shows(cx, "endpoint-rest").then(|| text(cx, "endpoint-rest"))
+        };
+        let freed = || Hosting::unloading(None, Some(10)).unwrap();
+        let stopped = || Hosting::parse(None, Some("qwen4 start"), Some("qwen4 stop"), Some(10)).unwrap();
+        let due = Some(Resting::Due { at_ms: now_ms() + 330_000 });
+        assert_eq!(tell(cx, freed(), Some(Resting::InUse)).as_deref(), Some("In use"));
+        assert_eq!(tell(cx, freed(), due).as_deref(), Some("Frees the GPU in 6 min"));
+        clock.advance(Duration::from_secs(31));
+        cx.executor().advance_clock(Duration::from_secs(31));
+        cx.run_until_parked();
+        assert_eq!(text(cx, "endpoint-rest"), "Frees the GPU in 5 min", "the window counts down itself");
+        assert_eq!(tell(cx, freed(), Some(Resting::Rested)).as_deref(), Some("GPU freed"));
+        assert_eq!(tell(cx, stopped(), due).as_deref(), Some("Stops in 5 min"));
+        assert_eq!(tell(cx, stopped(), Some(Resting::Rested)).as_deref(), Some("Stopped"));
+        assert_eq!(tell(cx, stopped(), Some(Resting::Unknown)), None, "a state this build does not know");
+        assert_eq!(tell(cx, Hosting::default(), Some(Resting::InUse)), None, "nothing rests it");
     }
 
     /// A server just added is selected as soon as the set lists it.

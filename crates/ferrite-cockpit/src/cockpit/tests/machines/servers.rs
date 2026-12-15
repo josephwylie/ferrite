@@ -1,8 +1,9 @@
 //! Settings › Accounts' self-hosted servers in the window, against box's
 //! real Server and a stand-in model server: Edit opens the sheet filled in
 //! as the server's home keeps it and Save changes that server there; a
-//! kept server brings Settings › Accounts back with it selected; and what a
-//! Refresh comes to, refused or done, reaches the page.
+//! kept server brings Settings › Accounts back with it selected; what a
+//! Refresh comes to, refused or done, reaches the page; and the card's
+//! "Free the GPU when idle" changes how the home hosts it.
 
 use super::*;
 use ferrite_client::cockpit::ServerState;
@@ -184,6 +185,40 @@ fn edit_leaves_what_the_server_said_untyped(cx: &mut TestAppContext) {
         assert_eq!(servers[0].home.as_ref().map(|home| &home.hosting), Some(&Hosting::default()), "no slots typed");
     });
     assert_eq!(reported(&view, cx), Some(said), "what it said, still its own");
+}
+
+/// The selected server's "Free the GPU when idle", when its card has one.
+fn frees(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> Option<ferrite_ui::frame::settings::Frees> {
+    match accounts_page(view, cx)?.detail?.body {
+        DetailBody::Endpoint { frees, .. } => frees,
+        _ => None,
+    }
+}
+
+/// How box hosts `gpu`, as the window last heard.
+fn hosted(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> Option<Hosting> {
+    view.read_with(cx, |view, cx| view.cockpit.read(cx).endpoints()[0].home.as_ref().map(|home| home.hosting.clone()))
+}
+
+/// A server box can unload has "Free the GPU when idle" on its card: one
+/// flip has box free its GPU after ten idle minutes, its slots kept, and
+/// the next has nothing rest it.
+#[gpui::test]
+fn the_switch_frees_the_gpu_on_the_servers_home(cx: &mut TestAppContext) {
+    let (view, _answers, cx) = gpu_on_box("server-frees", None, two_slots(), cx);
+    until(cx, |cx| frees(&view, cx).is_some());
+    let flip = |view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext| {
+        let frees = frees(view, cx).expect("box can unload gpu");
+        cx.update(|window, cx| (frees.toggle.act)(window, cx));
+        tick(cx);
+        frees.on
+    };
+    assert!(!flip(&view, cx), "off at first");
+    until(cx, |cx| hosted(&view, cx) == Hosting::unloading(Some(2), Some(10)).ok());
+    until(cx, |cx| frees(&view, cx).is_some_and(|frees| frees.on && frees.toggle.enabled));
+
+    assert!(flip(&view, cx), "on");
+    until(cx, |cx| hosted(&view, cx) == Some(two_slots()));
 }
 
 /// A Refresh box's model server refuses says why on the page; one it

@@ -7,8 +7,8 @@
 use super::*;
 use ferrite_ui::form;
 use ferrite_ui::frame::settings::{
-    AccountDetail, AccountGroup, AccountMachine, AccountMenu, AccountRow, AccountsPage, DetailBody, Fact, RowEnd,
-    Tone, UsageWindow,
+    AccountDetail, AccountGroup, AccountMachine, AccountMenu, AccountRow, AccountsPage, DetailBody, Fact, Frees,
+    RowEnd, Tone, UsageWindow,
 };
 use ferrite_ui::provider::Origin;
 
@@ -182,10 +182,12 @@ fn detail(detail: AccountDetail, cx: &App) -> gpui::Stateful<Div> {
         } => (plan, Some(activation(make_active, cx)), usage(read, windows)),
         DetailBody::Endpoint {
             facts,
+            frees,
+            rest,
             models,
             refreshing,
             refused,
-        } => (None, None, served(facts, models, refreshing, refused)),
+        } => (None, None, served(facts, frees, rest, models, refreshing, refused, cx)),
     };
     let head = div()
         .flex()
@@ -272,14 +274,29 @@ fn usage(read: SharedString, windows: Vec<UsageWindow>) -> Vec<AnyElement> {
     std::iter::once(head.into_any_element()).chain(meters).collect()
 }
 
-/// A server's facts, then the models it serves, working while it is asked
-/// again, and why the last ask failed.
+/// A server's facts, its "Free the GPU when idle" switch and when it is
+/// rested, then the models it serves, working while it is asked again, and
+/// why the last ask failed.
 fn served(
     facts: Vec<Fact>,
+    frees: Option<Frees>,
+    rest: Option<SharedString>,
     models: Vec<SharedString>,
     refreshing: bool,
     refused: Option<SharedString>,
+    cx: &App,
 ) -> Vec<AnyElement> {
+    let count = facts.len();
+    let frees = frees.map(|Frees { on, after, toggle }| {
+        line(count)
+            .child(components::text_ui().flex_1().min_w_0().truncate().child("Free the GPU when idle"))
+            .child(sub_line(after).flex_shrink_0().debug_selector(|| "endpoint-frees-after".into()))
+            .child(super::connections::switch(toggle, on, "Free the GPU when idle".into(), cx))
+    });
+    let at = count + usize::from(frees.is_some());
+    let rest = rest.map(|rest| {
+        line(at).child(sub_line(rest).min_w_0().truncate().debug_selector(|| "endpoint-rest".into()))
+    });
     let facts = facts.into_iter().enumerate().map(|(at, fact)| {
         let Fact { title, value, command } = fact;
         let selector = format!("endpoint-{}", title.split(' ').next().unwrap_or(title).to_ascii_lowercase());
@@ -308,7 +325,7 @@ fn served(
             .child(components::text_ui().min_w_0().truncate().child(face))
     });
     [
-        card().children(facts).into_any_element(),
+        card().children(facts).children(frees).children(rest).into_any_element(),
         heading("Models").mt(px(S4)).into_any_element(),
         card()
             .debug_selector(move || if refreshing { "endpoint-models-refreshing" } else { "endpoint-models" }.into())

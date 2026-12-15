@@ -118,8 +118,9 @@ const NO_SLOTS: &str = "Slots is a whole number, 1 or more";
 const NO_IDLE: &str = "Stop after idle minutes is a whole number, 1 or more";
 const STOP_WITHOUT_START: &str = "A stop command needs a start command";
 const IDLE_WITHOUT_STOP: &str = "Stop after idle minutes needs a stop command";
-/// The idle minutes a stop command waits when none are given.
-const IDLE_MINUTES: u32 = 10;
+/// The idle minutes a stop command waits when none are given, and those
+/// before Ferrite frees a server's GPU.
+pub(crate) const IDLE_MINUTES: std::num::NonZeroU32 = std::num::NonZeroU32::new(10).unwrap();
 
 /// `typed` as a whole number of 1 or more, or nothing typed; else refused
 /// in `refusal`.
@@ -228,7 +229,7 @@ impl EndpointView {
         if idle.is_some() && stop.is_none() {
             return Err(IDLE_WITHOUT_STOP.into());
         }
-        let idle = stop.as_ref().map(|_| idle.unwrap_or(IDLE_MINUTES));
+        let idle = stop.as_ref().map(|_| idle.unwrap_or(IDLE_MINUTES.get()));
         let hosting = Hosting::parse(slots, start.as_deref(), stop.as_deref(), idle)?;
         Ok(Connection {
             name: typed(&self.lines.name).unwrap_or_default(),
