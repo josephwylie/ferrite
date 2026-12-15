@@ -92,21 +92,11 @@ pub fn start_detached(executable: &Path, args: &[&str]) -> io::Result<()> {
 /// cannot leave keeps the successor too: this Server lives in it already,
 /// so the successor lives no shorter than this one would have.
 pub fn spawn_successor<A: AsRef<OsStr>>(executable: &Path, args: &[A]) -> io::Result<Child> {
-    let mut command = detached(executable, args);
-    #[cfg(windows)]
-    match command.spawn() {
-        Err(error) if refused_by_job(&error) => {
-            use std::os::windows::process::CommandExt;
-            crate::log!("server: the successor starts inside this process's job");
-            command.creation_flags(DETACHED);
-        }
-        spawned => return spawned,
-    }
-    command.spawn()
+    crate::spawn::spawn_detached(&mut detached(executable, args))
 }
 
-/// `executable server args…` detached: no stdio, and its own session on
-/// Unix, out of this process's job on Windows.
+/// `executable server args…` detached: no stdio, and outliving this
+/// process (`spawn::detach`).
 fn detached<A: AsRef<OsStr>>(executable: &Path, args: &[A]) -> Command {
     let mut command = Command::new(executable);
     command
@@ -115,49 +105,8 @@ fn detached<A: AsRef<OsStr>>(executable: &Path, args: &[A]) -> Command {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    // A session of its own: the hangup when the session that started it
-    // ends (`ferrited bridge`'s ssh session, ADR 0026) never reaches it.
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        // SAFETY: setsid is async-signal-safe, and nothing else runs
-        // between fork and exec.
-        unsafe {
-            command.pre_exec(|| {
-                if libc::setsid() == -1 {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-        command.creation_flags(DETACHED | CREATE_BREAKAWAY_FROM_JOB);
-    }
+    crate::spawn::detach(&mut command);
     command
-}
-
-/// `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`.
-#[cfg(windows)]
-const DETACHED: u32 = 0x0000_0008 | 0x0000_0200 | 0x0800_0000;
-
-/// Whether `error` is a job's refusal to let this process's child leave
-/// it: access denied while this process is in a job. Any other denial is
-/// denied again without the flag, so it is never hidden.
-#[cfg(windows)]
-fn refused_by_job(error: &io::Error) -> bool {
-    use windows_sys::Win32::System::JobObjects::IsProcessInJob;
-    use windows_sys::Win32::System::Threading::GetCurrentProcess;
-    const ERROR_ACCESS_DENIED: i32 = 5;
-    let mut in_job = 0;
-    // SAFETY: the pseudo-handle of this process needs no closing, a null
-    // job asks of any job, and `in_job` outlives the call.
-    error.raw_os_error() == Some(ERROR_ACCESS_DENIED)
-        && unsafe { IsProcessInJob(GetCurrentProcess(), std::ptr::null_mut(), &mut in_job) } != 0
-        && in_job != 0
 }
 
 /// The LaunchAgent's label, and the Run key's value name on Windows.

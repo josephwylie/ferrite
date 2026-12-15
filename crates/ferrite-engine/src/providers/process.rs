@@ -393,7 +393,7 @@ pub(crate) fn reap(process: &Mutex<Process>) -> io::Result<ExitStatus> {
 /// Run `command` to its end, with nothing on its input: what it wrote, or
 /// `TimedOut` once `deadline` passed, when it is stopped with everything it
 /// started.
-pub(crate) fn within(mut command: Command, deadline: Duration) -> io::Result<Output> {
+pub fn within(mut command: Command, deadline: Duration) -> io::Result<Output> {
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let (mut process, (_, stdout, stderr)) = Process::tree(command)?;
     let read = |pipe: Option<Box<dyn Read + Send>>| {

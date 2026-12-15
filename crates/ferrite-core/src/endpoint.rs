@@ -212,6 +212,12 @@ impl Command {
     }
 }
 
+impl std::fmt::Display for Command {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 impl Hosting {
     /// The hosting `slots`, `start`, `stop` and `idle_minutes` say, as a
     /// window types them or a file keeps them: or why they are none. No

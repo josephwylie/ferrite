@@ -496,16 +496,25 @@ impl Accounts {
         Ok(true)
     }
 
-    /// The Endpoint `name`, how this machine hosts it, and its key, when
-    /// this machine is its home; or why not, in words.
-    pub(crate) fn hosted(&self, name: &EndpointName) -> Result<(Endpoint, Hosting, Withheld), String> {
+    /// How this machine hosts the Endpoint `name`, when it is its home; or
+    /// why not, in words.
+    pub(crate) fn hosting(&self, name: &EndpointName) -> Result<Hosting, String> {
+        let (_, hosting) = self.copy().hosted(&name.account_id()).ok_or_else(|| self.not_home(name))?;
+        Ok(hosting)
+    }
+
+    /// Where the Endpoint `name` listens, and its key, when this machine is
+    /// its home; or why not, in words.
+    pub(crate) fn reach(&self, name: &EndpointName) -> Result<(Address, Withheld), String> {
         let id = name.account_id();
         let copy = self.copy();
-        let (endpoint, hosting) = copy
-            .hosted(&id)
-            .ok_or_else(|| format!("{name} is no self-hosted server {} is home to.", self.machine))?;
+        let (endpoint, _) = copy.hosted(&id).ok_or_else(|| self.not_home(name))?;
         let key = self.take_held(&copy, &id)?;
-        Ok((endpoint, hosting, key))
+        Ok((endpoint.address, key))
+    }
+
+    fn not_home(&self, name: &EndpointName) -> String {
+        format!("{name} is no self-hosted server {} is home to.", self.machine)
     }
 
 
@@ -1295,8 +1304,7 @@ mod tests {
         let key = Withheld::new("not-a-real-key");
         assert!(held.put_if(homed(here(), 10), &key, |_| Ok(()), Some(hosting.clone())).unwrap());
         let reopened = Accounts::open(&settings, Vault::Files, here());
-        let (_, kept, _) = reopened.hosted(&gpu()).unwrap();
-        assert_eq!(kept, hosting);
+        assert_eq!(reopened.hosting(&gpu()).unwrap(), hosting);
         let ServerMessage::HeldAccounts { endpoints, .. } = reopened.message(0) else {
             panic!("the message lists the accounts");
         };
@@ -1308,7 +1316,8 @@ mod tests {
             panic!("the message lists the accounts");
         };
         assert_eq!(endpoints[0].hosting, None, "listed only by its home");
-        assert!(elsewhere.hosted(&gpu()).unwrap_err().contains("is no self-hosted server"));
+        assert!(elsewhere.hosting(&gpu()).unwrap_err().contains("is no self-hosted server"));
+        assert!(elsewhere.reach(&gpu()).is_err());
 
         let other = ServerId::new("fedcba9876543210fedcba9876543210");
         assert!(reopened.put(homed(other, 20), &key).unwrap());

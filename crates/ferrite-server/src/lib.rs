@@ -56,6 +56,7 @@ mod factory;
 mod github;
 mod handoff;
 pub mod peers;
+mod places;
 mod pr_watch;
 mod render;
 pub mod remote;
@@ -263,6 +264,7 @@ pub fn run(options: Options) -> i32 {
     };
     let mut server = Server::new(engine, info, id, renders, defaults, options.settings_dir, heard);
     server.delegation = delegates::Delegation::new(peers);
+    server.places = places::Places::hosted(Arc::clone(&held), &server.settings_dir, Arc::clone(&server.clock));
     server.held = held;
     server.browser_requests = browser_requests;
     server.tools = tools;
@@ -611,6 +613,9 @@ struct Server {
     /// The accounts this machine holds (ADR 0055), whose tokens its
     /// Sessions' spawner reads.
     held: Arc<accounts::Accounts>,
+    /// The places on the self-hosted servers this machine is home to
+    /// (ADR 0057).
+    places: places::Places,
     /// An account being added for a window: `claude setup-token` running.
     adding: Option<accounts::Adding>,
     /// GitHub reads still out.
@@ -660,7 +665,10 @@ impl Server {
         let browser_disk = browser::Disk::new(engine.browser_store().clone());
         let factory = factory::load(engine.browser_store().dir());
         let tools = Tools::new(heard.clone());
-        let held_by = id.clone();
+        // A machine run for a test keeps no token in the operator's
+        // credential store: `run` gives the system's.
+        let held = Arc::new(accounts::Accounts::open(&settings_dir, accounts::Vault::Files, id.clone()));
+        let clock: places::Clock = Arc::new(|| ferrite_core::clock::now().timestamp_millis());
         Self {
             engine,
             info,
@@ -713,14 +721,13 @@ impl Server {
             github: Arc::new(Gh),
             clis: Arc::new(Host),
             sign_ins: Vec::new(),
-            // A machine run for a test keeps no token in the operator's
-            // credential store: `run` gives the system's.
-            held: Arc::new(accounts::Accounts::open(&settings_dir, accounts::Vault::Files, held_by)),
+            places: places::Places::hosted(Arc::clone(&held), &settings_dir, Arc::clone(&clock)),
+            held,
             adding: None,
             github_reads: Vec::new(),
             head_reads: Vec::new(),
             skills_seen: Vec::new(),
-            clock: Arc::new(|| ferrite_core::clock::now().timestamp_millis()),
+            clock,
             watcher: Default::default(),
             checkouts: Default::default(),
             wakes: Default::default(),
@@ -783,6 +790,7 @@ impl Server {
             self.serve_subagents();
             self.serve_wakes();
             self.warn_expiring();
+            self.places.rest();
             if self.swept.elapsed() >= SWEEP_INTERVAL {
                 self.swept = Instant::now();
                 self.engine.sweep();

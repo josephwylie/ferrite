@@ -26,6 +26,7 @@ pub(crate) mod model_cache;
 pub(crate) mod oneshot;
 mod plugins;
 pub(crate) mod process;
+pub use process::within;
 mod readers;
 mod resume;
 pub mod sign_in;
