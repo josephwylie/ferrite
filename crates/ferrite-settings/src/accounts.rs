@@ -80,6 +80,8 @@ pub enum AccountsEvent {
     Add,
     /// Add a self-hosted server, through its sheet.
     AddEndpoint,
+    /// Change the self-hosted server `id` on its home, through its sheet.
+    EditEndpoint(AccountId),
     /// Ask the self-hosted server `id` again what it serves; the window
     /// says how that went (`refreshed`).
     Refresh(AccountId),
@@ -353,8 +355,8 @@ impl AccountsView {
     }
 
     /// The server selected: its facts, what it serves, how it stands on
-    /// each Machine, and its Refresh models, which its home answers, and
-    /// Remove.
+    /// each Machine, and its Edit and Refresh models, which its home
+    /// answers, and Remove.
     fn server_detail(&self, server: Served, cx: &Context<Self>) -> settings::AccountDetail {
         let facts = facts(&server);
         let Served {
@@ -383,7 +385,19 @@ impl AccountsView {
             Some((asked, Refresh::Refused(said))) if *asked == id => Some(said.clone()),
             _ => None,
         };
-        let actions = home.is_some().then_some(refresh).into_iter().collect();
+        let edit = ConnectionAction {
+            id: "endpoint-edit".into(),
+            label: "Edit".into(),
+            enabled: true,
+            act: action(cx, {
+                let id = id.clone();
+                move |_, cx| cx.emit(AccountsEvent::EditEndpoint(id.clone()))
+            }),
+        };
+        let actions = match home {
+            Some(_) => vec![edit, refresh],
+            None => Vec::new(),
+        };
         settings::AccountDetail {
             origin: Origin::SelfHosted,
             name,
@@ -1298,9 +1312,9 @@ mod tests {
 
     /// A server's facts follow where it lives: the computer it was added
     /// on, by name, and how that computer hosts it, each fact only with a
-    /// value; a start command whole under the pointer. A server whose
-    /// computer the window does not reach says so, and offers no Refresh
-    /// models, only Remove.
+    /// value; a start command whole under the pointer. Its menu offers
+    /// Edit first, then Refresh models, then Remove. A server whose
+    /// computer the window does not reach says so, and offers only Remove.
     #[gpui::test]
     fn a_servers_facts_follow_its_home(cx: &mut TestAppContext) {
         let mut inputs = with_servers();
@@ -1308,7 +1322,8 @@ mod tests {
         let studio = &mut inputs.endpoints[0];
         studio.home = Some(away);
         studio.hosting = Some(ferrite_core::endpoint::Hosting::parse(Some(2), Some("qwen4 start --port 8080"), Some("qwen4 stop"), Some(10)).unwrap());
-        let (_host, kept, cx) = open(inputs, cx);
+        let (host, kept, cx) = open(inputs, cx);
+        let heard = heard(&host, cx);
 
         click(cx, "account-row-self-hosted-0");
         assert_eq!(text(cx, "endpoint-computer"), "This computer");
@@ -1326,8 +1341,11 @@ mod tests {
             .to_vec();
         assert!(order.is_sorted(), "top to bottom: {order:?}");
         click(cx, "account-menu");
-        assert!(shows(cx, "endpoint-refresh") && shows(cx, "account-remove"));
-        click(cx, "account-menu");
+        let top = |cx: &mut VisualTestContext, item| f32::from(cx.debug_bounds(item).unwrap().top());
+        let order = [top(cx, "endpoint-edit"), top(cx, "endpoint-refresh"), top(cx, "account-remove")];
+        assert!(order.is_sorted(), "Edit first: {order:?}");
+        click(cx, "endpoint-edit");
+        assert_eq!(heard.take(), [AccountsEvent::EditEndpoint(AccountId::new("studio"))]);
         assert!(!shows(cx, "account-remove"), "the menu shut");
 
         keep(&kept, cx, |inputs| {
@@ -1336,7 +1354,7 @@ mod tests {
         });
         assert_eq!(text(cx, "endpoint-computer"), "Not connected");
         click(cx, "account-menu");
-        assert!(!shows(cx, "endpoint-refresh"), "asked again only where it lives");
+        assert!(!shows(cx, "endpoint-refresh") && !shows(cx, "endpoint-edit"), "asked and changed only where it lives");
         assert!(shows(cx, "account-remove"), "removed from anywhere");
     }
 

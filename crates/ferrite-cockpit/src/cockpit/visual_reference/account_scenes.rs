@@ -97,10 +97,10 @@ pub(super) fn build(state: &str) -> (Scene, Setup) {
             view.account_sheet(None, cx);
         }
         if refused {
-            view.endpoint_sheet(cx);
+            view.endpoint_sheet(ferrite_settings::endpoint::Purpose::Add, cx);
             if let Some(sheet) = view.sheets.read(cx).endpoint().cloned() {
                 sheet.update(cx, |sheet, cx| {
-                    sheet.type_and_add(["gpu", "http://100.64.0.7:8080", "", "128k"], cx)
+                    sheet.type_and_submit(["gpu", "http://100.64.0.7:8080", "", "128k", "", "", "", ""], cx)
                 });
             }
         }

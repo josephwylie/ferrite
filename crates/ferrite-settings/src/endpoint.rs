@@ -1,17 +1,22 @@
-//! Adding a self-hosted model server (ADR 0056): the sheet the Self-hosted
-//! group's `+` puts up. It takes the server's name, its address, its key
-//! and its context window, and asks this computer's Server to connect it,
-//! which first asks the server what it serves. A refusal is said under the
-//! fields as the Server words it, every field left as typed. The key goes
-//! out `Withheld` and is cleared as the sheet goes. What it asks goes
-//! through its `Connect`, which the Cockpit makes over this computer's
-//! Server and a test over answers of its own.
+//! The sheet that adds a self-hosted model server (ADR 0056), or changes
+//! one (ADR 0057). Adding, it takes the server's name, its address and its
+//! key; one press unfolds the rest: its context window and how its home
+//! hosts it (slots, a start command, a stop command and the idle minutes
+//! before it). Changing, it shows the server's name, fixed, and fills in
+//! the rest as its home keeps it, the key left blank to keep it. What is
+//! typed is parsed at this edge: a number or a pairing that cannot be is
+//! refused under the fields before anything is asked. The rest goes out
+//! through its `Connect`, which the Cockpit makes over the server's home
+//! and a test over answers of its own; a refusal there is said as it is
+//! worded, every field left as typed. The key goes out `Withheld` and is
+//! cleared as the sheet goes.
 
 use std::io;
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use ferrite_core::account::AccountId;
+use ferrite_core::endpoint::Hosting;
 use ferrite_core::protocol::{Done, Withheld};
 use ferrite_pane::composer::Composer;
 use gpui::prelude::*;
@@ -19,48 +24,88 @@ use gpui::{App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusabl
 
 use crate::form_sheet::{self, field, Next, Previous, Submit};
 
-/// What the sheet asks this computer's Server to connect.
+/// What the sheet asks the server's home to keep.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Connection {
     pub name: String,
     pub address: String,
-    /// `None`: the server takes no key.
+    /// `None`: adding, the server takes no key; changing, it keeps its key.
     pub key: Option<Withheld>,
     pub context: Option<u32>,
+    pub hosting: Hosting,
 }
 
-/// Ask this computer's Server to connect a server, answered later.
+/// Ask a server's home to keep a server, answered later.
 pub type Connect = Rc<dyn Fn(Connection, &mut App) -> io::Result<Receiver<io::Result<Done>>>>;
+
+/// What the sheet is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Purpose {
+    /// A new server, its name typed.
+    Add,
+    /// The server `name`, as its home keeps it: its name fixed.
+    Edit(Kept),
+}
+
+/// A server as its home keeps it, which a change starts from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kept {
+    pub name: String,
+    pub address: String,
+    pub context: Option<u32>,
+    pub hosting: Hosting,
+}
 
 /// What the sheet asks of the window.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EndpointEvent {
-    /// The server is connected, as the account `AccountId`.
-    Added(AccountId),
+    /// The server is kept, as the account `AccountId`.
+    Kept(AccountId),
     /// Its Cancel or its close: the sheet goes.
     Close,
 }
 
-/// Its lines, top to bottom: ⇥ walks them in this order.
+/// Its lines, top to bottom: ⇥ walks those shown in this order.
 struct Lines {
     name: Entity<Composer>,
     address: Entity<Composer>,
     key: Entity<Composer>,
     context: Entity<Composer>,
+    slots: Entity<Composer>,
+    start: Entity<Composer>,
+    stop: Entity<Composer>,
+    idle: Entity<Composer>,
 }
 
 impl Lines {
-    fn all(&self) -> [&Entity<Composer>; 4] {
-        [&self.name, &self.address, &self.key, &self.context]
+    fn all(&self) -> [&Entity<Composer>; 8] {
+        [
+            &self.name,
+            &self.address,
+            &self.key,
+            &self.context,
+            &self.slots,
+            &self.start,
+            &self.stop,
+            &self.idle,
+        ]
+    }
+
+    /// The lines that fold away, in order.
+    fn folded(&self) -> [&Entity<Composer>; 5] {
+        [&self.context, &self.slots, &self.start, &self.stop, &self.idle]
     }
 }
 
 pub struct EndpointView {
+    purpose: Purpose,
     connect: Connect,
     lines: Lines,
-    /// The connect out, while the Server asks the server.
+    /// The context window and the hosting lines are shown.
+    unfolded: bool,
+    /// The connect out, while the home asks the server.
     asking: Option<Receiver<io::Result<Done>>>,
-    /// Why the last Add did not take, as it was said.
+    /// Why the last Add or Save did not take, as it was said.
     refused: Option<SharedString>,
     focus: FocusHandle,
 }
@@ -69,30 +114,72 @@ impl EventEmitter<EndpointEvent> for EndpointView {}
 
 /// The words a context window that is no number of tokens is refused in.
 const NO_CONTEXT: &str = "The context window is a number of tokens, like 131072";
+const NO_SLOTS: &str = "Slots is a whole number, 1 or more";
+const NO_IDLE: &str = "Stop after is a whole number of minutes, 1 or more";
+const STOP_WITHOUT_START: &str = "A stop command needs a start command";
+const IDLE_WITHOUT_STOP: &str = "Stop after needs a stop command";
+/// The idle minutes a stop command waits when none are given.
+const IDLE_MINUTES: u32 = 10;
+
+/// `typed` as a whole number of 1 or more, or nothing typed; else refused
+/// in `refusal`.
+fn whole(typed: Option<String>, refusal: &'static str) -> Result<Option<u32>, &'static str> {
+    match typed {
+        None => Ok(None),
+        Some(typed) => match typed.parse::<u32>() {
+            Ok(count) if count > 0 && typed.bytes().all(|byte| byte.is_ascii_digit()) => Ok(Some(count)),
+            _ => Err(refusal),
+        },
+    }
+}
 
 impl EndpointView {
-    pub fn new(connect: Connect, cx: &mut Context<Self>) -> Self {
+    pub fn new(purpose: Purpose, connect: Connect, cx: &mut Context<Self>) -> Self {
         let lines = Lines {
             name: field(cx),
             address: field(cx),
             key: field(cx),
             context: field(cx),
+            slots: field(cx),
+            start: field(cx),
+            stop: field(cx),
+            idle: field(cx),
         };
         for line in lines.all() {
             cx.observe(line, |_, _, cx| cx.notify()).detach();
         }
+        let mut unfolded = false;
+        if let Purpose::Edit(kept) = &purpose {
+            let (slots, start, stop, idle) = kept.hosting.parts();
+            let number = |count: Option<u32>| count.map(|count| count.to_string()).unwrap_or_default();
+            let filled = [
+                (&lines.name, kept.name.clone()),
+                (&lines.address, kept.address.clone()),
+                (&lines.context, number(kept.context)),
+                (&lines.slots, number(slots)),
+                (&lines.start, start.unwrap_or_default().to_owned()),
+                (&lines.stop, stop.unwrap_or_default().to_owned()),
+                (&lines.idle, number(idle)),
+            ];
+            for (line, text) in filled {
+                line.update(cx, |line, cx| line.set(text, cx));
+            }
+            unfolded = kept.context.is_some() || kept.hosting != Hosting::default();
+        }
         Self {
+            purpose,
             connect,
             lines,
+            unfolded,
             asking: None,
             refused: None,
             focus: cx.focus_handle(),
         }
     }
 
-    /// What takes the keyboard as the sheet comes up: its name.
+    /// What takes the keyboard as the sheet comes up: its first line.
     pub fn focus(&self, cx: &App) -> FocusHandle {
-        self.lines.name.read(cx).focus_handle(cx)
+        self.shown()[0].read(cx).focus_handle(cx)
     }
 
     /// Whether the keyboard is in the sheet, in any of its lines.
@@ -100,59 +187,89 @@ impl EndpointView {
         self.focus.contains_focused(window, cx)
     }
 
-    /// Add takes no press while the name or the address is blank, or while
-    /// the Server is asked.
+    /// The lines drawn now, in order: a change's name is fixed, and the
+    /// folded lines are drawn while unfolded.
+    fn shown(&self) -> Vec<&Entity<Composer>> {
+        let editing = matches!(self.purpose, Purpose::Edit(_));
+        let lines = &self.lines;
+        [&lines.name, &lines.address, &lines.key]
+            .into_iter()
+            .skip(usize::from(editing))
+            .chain(self.unfolded.then(|| lines.folded()).into_iter().flatten())
+            .collect()
+    }
+
+    /// Unfold the folded lines, or fold them away; what they hold stays.
+    fn fold(&mut self, cx: &mut Context<Self>) {
+        self.unfolded = !self.unfolded;
+        cx.notify();
+    }
+
+    /// Add or Save takes no press while the name or the address is blank,
+    /// or while the home is asked.
     fn ready(&self, cx: &App) -> bool {
         self.asking.is_none()
             && form_sheet::typed(&self.lines.name, cx).is_some()
             && form_sheet::typed(&self.lines.address, cx).is_some()
     }
 
-    /// Add: a context window that is no number is refused here; the rest
-    /// goes to the Server, the key withheld.
-    fn add(&mut self, cx: &mut Context<Self>) {
-        if !self.ready(cx) {
-            return;
-        }
+    /// What is typed, as the home is asked it, or why it cannot be.
+    fn connection(&self, cx: &App) -> Result<Connection, SharedString> {
         let typed = |line: &Entity<Composer>| form_sheet::typed(line, cx);
-        let context = match typed(&self.lines.context) {
-            None => None,
-            Some(context) => match context.parse::<u32>() {
-                Ok(tokens) if tokens > 0 && context.bytes().all(|byte| byte.is_ascii_digit()) => Some(tokens),
-                _ => {
-                    self.refused = Some(NO_CONTEXT.into());
-                    cx.notify();
-                    return;
-                }
-            },
-        };
-        let connection = Connection {
+        let context = whole(typed(&self.lines.context), NO_CONTEXT)?;
+        let slots = whole(typed(&self.lines.slots), NO_SLOTS)?;
+        let idle = whole(typed(&self.lines.idle), NO_IDLE)?;
+        let (start, stop) = (typed(&self.lines.start), typed(&self.lines.stop));
+        if stop.is_some() && start.is_none() {
+            return Err(STOP_WITHOUT_START.into());
+        }
+        if idle.is_some() && stop.is_none() {
+            return Err(IDLE_WITHOUT_STOP.into());
+        }
+        let idle = stop.as_ref().map(|_| idle.unwrap_or(IDLE_MINUTES));
+        let hosting = Hosting::parse(slots, start.as_deref(), stop.as_deref(), idle)?;
+        Ok(Connection {
             name: typed(&self.lines.name).unwrap_or_default(),
             address: typed(&self.lines.address).unwrap_or_default(),
             key: typed(&self.lines.key).map(Withheld::new),
             context,
+            hosting,
+        })
+    }
+
+    /// Add or Save: what cannot be is refused here; the rest goes to the
+    /// home, the key withheld.
+    fn submit(&mut self, cx: &mut Context<Self>) {
+        if !self.ready(cx) {
+            return;
+        }
+        let asked = match self.connection(cx) {
+            Ok(connection) => (self.connect)(connection, cx).map_err(|error| error.to_string().into()),
+            Err(refusal) => Err(refusal),
         };
-        match (self.connect)(connection, cx) {
+        match asked {
             Ok(answer) => {
                 self.asking = Some(answer);
                 self.refused = None;
             }
-            Err(error) => self.refused = Some(error.to_string().into()),
+            Err(refusal) => self.refused = Some(refusal),
         }
         cx.notify();
     }
 
     /// The lines as a person would have typed them, in order (name,
-    /// address, key, context window), then Add pressed.
+    /// address, key, context window, slots, start, stop, idle minutes),
+    /// unfolded when any folded one holds words, then Add pressed.
     #[cfg(feature = "visual-reference")]
-    pub fn type_and_add(&mut self, typed: [&str; 4], cx: &mut Context<Self>) {
+    pub fn type_and_submit(&mut self, typed: [&str; 8], cx: &mut Context<Self>) {
         for (line, text) in self.lines.all().into_iter().zip(typed) {
             line.update(cx, |line, cx| line.set(text.to_string(), cx));
         }
-        self.add(cx);
+        self.unfolded |= typed[3..].iter().any(|text| !text.is_empty());
+        self.submit(cx);
     }
 
-    /// Take the Server's answer, once it lands.
+    /// Take the home's answer, once it lands.
     pub fn poll(&mut self, cx: &mut Context<Self>) {
         let Some(asking) = &self.asking else {
             return;
@@ -160,11 +277,11 @@ impl EndpointView {
         let answer = match asking.try_recv() {
             Err(TryRecvError::Empty) => return,
             Ok(answer) => answer,
-            Err(TryRecvError::Disconnected) => Err(io::Error::other("Lost the connection to this computer's Server")),
+            Err(TryRecvError::Disconnected) => Err(io::Error::other("Lost the connection to the server's home")),
         };
         self.asking = None;
         match answer {
-            Ok(Done::Endpoint { endpoint }) => cx.emit(EndpointEvent::Added(endpoint.id)),
+            Ok(Done::Endpoint { endpoint }) => cx.emit(EndpointEvent::Kept(endpoint.id)),
             Ok(other) => self.refused = Some(format!("An answer this sheet does not expect: {other:?}").into()),
             Err(error) => self.refused = Some(error.to_string().into()),
         }
@@ -176,9 +293,9 @@ impl EndpointView {
         self.lines.key.update(cx, |key, cx| key.set(String::new(), cx));
     }
 
-    /// ⇥ / ⇧⇥: the next or the previous line, round.
+    /// ⇥ / ⇧⇥: the next or the previous line shown, round.
     fn walk(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let lines: Vec<FocusHandle> = self.lines.all().map(|line| line.read(cx).focus_handle(cx)).to_vec();
+        let lines: Vec<FocusHandle> = self.shown().into_iter().map(|line| line.read(cx).focus_handle(cx)).collect();
         form_sheet::walk(&lines, step, window, cx);
     }
 
@@ -211,28 +328,82 @@ impl EndpointView {
             },
         ));
         let lines = &self.lines;
+        let (title, key_hint, primary, primary_id): (SharedString, _, _, &'static str) = match &self.purpose {
+            Purpose::Add => ("Self-hosted server".into(), "Optional", "Add", "endpoint-add"),
+            Purpose::Edit(kept) => (kept.name.clone().into(), "Unchanged", "Save", "endpoint-save"),
+        };
+        let folded = self.unfolded.then(|| {
+            gpui::div()
+                .flex()
+                .flex_col()
+                .gap(gpui::px(ferrite_ui::theme::S5))
+                .debug_selector(|| "endpoint-options-fields".into())
+                .child(self.line(
+                    "Context window",
+                    "Optional, in tokens",
+                    &lines.context,
+                    "endpoint-context-focused",
+                    window,
+                    cx,
+                ))
+                .child(self.line(
+                    "Slots",
+                    "Optional, how many run at once",
+                    &lines.slots,
+                    "endpoint-slots-focused",
+                    window,
+                    cx,
+                ))
+                .child(self.line(
+                    "Start command",
+                    "Optional, like qwen4 start",
+                    &lines.start,
+                    "endpoint-start-focused",
+                    window,
+                    cx,
+                ))
+                .child(self.line("Stop command", "Optional", &lines.stop, "endpoint-stop-focused", window, cx))
+                .child(self.line("Stop after", "10", &lines.idle, "endpoint-idle-focused", window, cx))
+        });
         let body = gpui::div()
             .flex()
             .flex_col()
             .gap(gpui::px(ferrite_ui::theme::S5))
             .debug_selector(|| "endpoint-fields".into())
-            .child(self.line("Name", "gpu", &lines.name, "endpoint-name-focused", window, cx))
+            .when(matches!(self.purpose, Purpose::Add), |body| {
+                body.child(self.line("Name", "gpu", &lines.name, "endpoint-name-focused", window, cx))
+            })
             .child(self.line("Address", "http://127.0.0.1:8080", &lines.address, "endpoint-address-focused", window, cx))
-            .child(self.line("Key", "Optional", &lines.key, "endpoint-key-focused", window, cx))
-            .child(self.line(
-                "Context window",
-                "Optional, in tokens",
-                &lines.context,
-                "endpoint-context-focused",
-                window,
-                cx,
-            ))
+            .child(self.line("Key", key_hint, &lines.key, "endpoint-key-focused", window, cx))
+            .children(folded)
             .children(
                 self.refused
                     .clone()
                     .map(|said| ferrite_ui::form::error_line(said).debug_selector(|| "endpoint-refused".into())),
             );
-        let label = if self.asking.is_some() { "Checking\u{2026}" } else { "Add" };
+        let options = ferrite_ui::components::text_button(
+            "endpoint-options",
+            ferrite_ui::components::ButtonKind::Quiet,
+            gpui::div()
+                .flex()
+                .items_center()
+                .gap(gpui::px(ferrite_ui::theme::S2))
+                .child("Options")
+                .child(ferrite_ui::components::fold_chevron(
+                    "endpoint-options-chevron",
+                    self.unfolded,
+                    ferrite_ui::theme::ICON_SM,
+                    ferrite_ui::theme::TEXT_3,
+                )),
+            false,
+            cx,
+        )
+        .debug_selector(|| "endpoint-options".into())
+        .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            view.fold(cx);
+        }));
+        let label = if self.asking.is_some() { "Checking\u{2026}" } else { primary };
         let right = form_sheet::buttons()
             .child(
                 ferrite_ui::components::ghost_button("endpoint-cancel", "Cancel", cx)
@@ -243,15 +414,15 @@ impl EndpointView {
                     })),
             )
             .child(
-                ferrite_ui::form::primary_button("endpoint-add", label, !self.ready(cx), cx)
-                    .debug_selector(|| "endpoint-add".into())
+                ferrite_ui::form::primary_button(primary_id, label, !self.ready(cx), cx)
+                    .debug_selector(move || primary_id.into())
                     .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();
-                        view.add(cx);
+                        view.submit(cx);
                     })),
             );
-        let card = form_sheet::card("endpoint-card", "Self-hosted server".into(), x, body, gpui::div(), right)
-            .on_action(cx.listener(|view, _: &Submit, _, cx| view.add(cx)))
+        let card = form_sheet::card("endpoint-card", title, x, body, options, right)
+            .on_action(cx.listener(|view, _: &Submit, _, cx| view.submit(cx)))
             .on_action(cx.listener(|view, _: &Next, window, cx| view.walk(1, window, cx)))
             .on_action(cx.listener(|view, _: &Previous, window, cx| view.walk(-1, window, cx)))
             .track_focus(&self.focus);
@@ -270,8 +441,8 @@ mod tests {
 
     use super::*;
 
-    /// This computer's Server, as a test keeps it: each connection asked,
-    /// and the answers not given yet.
+    /// The server's home, as a test keeps it: each connection asked, and
+    /// the answers not given yet.
     #[derive(Default)]
     struct Server {
         asked: Vec<Connection>,
@@ -289,7 +460,9 @@ mod tests {
         }
     }
 
-    fn open(cx: &mut TestAppContext) -> (Entity<EndpointView>, Rc<RefCell<Server>>, Heard<EndpointEvent>, &mut VisualTestContext) {
+    type Opened<'a> = (Entity<EndpointView>, Rc<RefCell<Server>>, Heard<EndpointEvent>, &'a mut VisualTestContext);
+
+    fn open(cx: &mut TestAppContext, purpose: Purpose) -> Opened<'_> {
         cx.update(|cx| {
             cx.bind_keys([
                 KeyBinding::new("enter", Submit, Some(form_sheet::KEY_CONTEXT)),
@@ -307,12 +480,12 @@ mod tests {
             Ok(answered)
         });
         let (owner, cx) = mount(cx, move |_, cx| Owner {
-            view: cx.new(|cx| EndpointView::new(connect, cx)),
+            view: cx.new(|cx| EndpointView::new(purpose, connect, cx)),
         });
         let view = owner.read_with(cx, |owner, _| owner.view.clone());
         let heard = record(cx, &view, |event: &EndpointEvent| event.clone());
-        let name = view.read_with(cx, |view, cx| view.focus(cx));
-        cx.update(|window, cx| window.focus(&name, cx));
+        let first = view.read_with(cx, |view, cx| view.focus(cx));
+        cx.update(|window, cx| window.focus(&first, cx));
         cx.run_until_parked();
         (view, server, heard, cx)
     }
@@ -338,7 +511,11 @@ mod tests {
         cx.run_until_parked();
     }
 
-    fn added(id: &str) -> Done {
+    fn primary(cx: &mut VisualTestContext, selector: &str) -> Vec<SharedString> {
+        cx.update(|window, _| window.debug_text(selector)).unwrap_or_default()
+    }
+
+    fn kept(id: &str) -> Done {
         Done::Endpoint {
             endpoint: WireHeldEndpoint {
                 id: AccountId::new(id),
@@ -355,14 +532,25 @@ mod tests {
         }
     }
 
+    /// `gpu` as its home keeps it: a context window, two slots, started
+    /// and stopped after 15 idle minutes.
+    fn gpu() -> Kept {
+        Kept {
+            name: "gpu".into(),
+            address: "http://100.64.0.7:8080".into(),
+            context: Some(131_072),
+            hosting: Hosting::parse(Some(2), Some("qwen4 start"), Some("qwen4 stop"), Some(15)).unwrap(),
+        }
+    }
+
     /// Add takes no press until a name and an address are typed, and none
     /// while it asks, when it says it is checking; then the server is
     /// added and the window told which.
     #[gpui::test]
     fn add_waits_for_a_name_and_an_address_then_checks(cx: &mut TestAppContext) {
-        let (view, server, heard, cx) = open(cx);
+        let (view, server, heard, cx) = open(cx, Purpose::Add);
         assert!(says(cx).contains("Self-hosted server"), "{}", says(cx));
-        for hint in ["gpu", "http://127.0.0.1:8080", "Optional", "Optional, in tokens"] {
+        for hint in ["gpu", "http://127.0.0.1:8080", "Optional"] {
             assert!(says(cx).contains(hint), "{hint} in {}", says(cx));
         }
         click(cx, "endpoint-add");
@@ -375,7 +563,6 @@ mod tests {
 
         type_in(&view, cx, |lines| &lines.address, "http://127.0.0.1:8080");
         type_in(&view, cx, |lines| &lines.key, "sk-local");
-        type_in(&view, cx, |lines| &lines.context, "131072");
         cx.simulate_keystrokes("enter");
         assert_eq!(
             server.borrow().asked,
@@ -383,25 +570,116 @@ mod tests {
                 name: "GPU box".into(),
                 address: "http://127.0.0.1:8080".into(),
                 key: Some(Withheld::new("sk-local")),
-                context: Some(131_072),
+                context: None,
+                hosting: Hosting::default(),
             }]
         );
-        assert_eq!(cx.update(|window, _| window.debug_text("endpoint-add")).unwrap_or_default(), ["Checking\u{2026}"]);
+        assert_eq!(primary(cx, "endpoint-add"), ["Checking\u{2026}"]);
         click(cx, "endpoint-add");
         assert_eq!(server.borrow().asked.len(), 1, "one ask at a time");
 
-        server.borrow_mut().waiting.remove(0).send(Ok(added("gpu-box"))).unwrap();
+        server.borrow_mut().waiting.remove(0).send(Ok(kept("gpu-box"))).unwrap();
         pump(&view, cx);
-        assert_eq!(heard.take(), [EndpointEvent::Added(AccountId::new("gpu-box"))]);
+        assert_eq!(heard.take(), [EndpointEvent::Kept(AccountId::new("gpu-box"))]);
         view.update(cx, |view, cx| view.gone(cx));
         assert_eq!(text_of(&view, cx, |lines| &lines.key), "", "the key goes with the sheet");
     }
 
-    /// A refusal is said as the Server words it, under the fields, which
-    /// keep what was typed; the keyboard stays where it was.
+    /// The sheet opens folded: Options unfolds the context window and the
+    /// hosting lines in place, in order, and folds them away again, what
+    /// they hold kept and sent; ⇥ walks only the lines shown.
+    #[gpui::test]
+    fn options_unfold_the_rest_in_place(cx: &mut TestAppContext) {
+        let (view, server, _, cx) = open(cx, Purpose::Add);
+        assert!(!shows(cx, "endpoint-options-fields"), "folded at first");
+        for focused in ["endpoint-address-focused", "endpoint-key-focused", "endpoint-name-focused"] {
+            cx.simulate_keystrokes("tab");
+            assert!(shows(cx, focused), "{focused}, folded");
+        }
+
+        click(cx, "endpoint-options");
+        assert!(shows(cx, "endpoint-options-fields"));
+        let said = says(cx);
+        let order = ["Context window", "Slots", "Start command", "Stop command", "Stop after"]
+            .map(|label| said.find(label).unwrap_or_else(|| panic!("{label} in {said}")));
+        assert!(order.is_sorted(), "{said}");
+        for hint in ["Optional, in tokens", "Optional, how many run at once", "Optional, like qwen4 start"] {
+            assert!(said.contains(hint), "{hint} in {said}");
+        }
+        for focused in [
+            "endpoint-address-focused",
+            "endpoint-key-focused",
+            "endpoint-context-focused",
+            "endpoint-slots-focused",
+            "endpoint-start-focused",
+            "endpoint-stop-focused",
+            "endpoint-idle-focused",
+            "endpoint-name-focused",
+        ] {
+            cx.simulate_keystrokes("tab");
+            assert!(shows(cx, focused), "{focused}, unfolded");
+        }
+
+        type_in(&view, cx, |lines| &lines.slots, "2");
+        click(cx, "endpoint-options");
+        assert!(!shows(cx, "endpoint-options-fields"), "folded away");
+        type_in(&view, cx, |lines| &lines.name, "gpu");
+        type_in(&view, cx, |lines| &lines.address, "http://127.0.0.1:8080");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(server.borrow().asked[0].hosting.slots.map(|slots| slots.get()), Some(2), "folded, still sent");
+    }
+
+    /// What cannot be is refused in words under the fields before the home
+    /// is asked: a context window, slots or idle minutes that are no whole
+    /// number of 1 or more, a stop command with no start command, idle
+    /// minutes with no stop command. A stop command with no minutes stops
+    /// after 10.
+    #[gpui::test]
+    fn what_cannot_be_is_refused_before_anything_is_asked(cx: &mut TestAppContext) {
+        let (view, server, _, cx) = open(cx, Purpose::Add);
+        click(cx, "endpoint-options");
+        type_in(&view, cx, |lines| &lines.name, "gpu");
+        type_in(&view, cx, |lines| &lines.address, "http://127.0.0.1:8080");
+        let refused = |cx: &mut VisualTestContext, said: &str| {
+            cx.simulate_keystrokes("enter");
+            let shown = cx.update(|window, _| window.debug_text("endpoint-refused")).unwrap_or_default();
+            assert_eq!(shown, [said]);
+        };
+        for wrong in ["128k", "-1", "0", "99999999999"] {
+            type_in(&view, cx, |lines| &lines.context, wrong);
+            refused(cx, NO_CONTEXT);
+        }
+        type_in(&view, cx, |lines| &lines.context, "");
+        for wrong in ["two", "0", "1.5"] {
+            type_in(&view, cx, |lines| &lines.slots, wrong);
+            refused(cx, NO_SLOTS);
+        }
+        type_in(&view, cx, |lines| &lines.slots, "");
+        type_in(&view, cx, |lines| &lines.stop, "qwen4 stop");
+        refused(cx, STOP_WITHOUT_START);
+        type_in(&view, cx, |lines| &lines.stop, "");
+        type_in(&view, cx, |lines| &lines.idle, "15");
+        refused(cx, IDLE_WITHOUT_STOP);
+        type_in(&view, cx, |lines| &lines.start, "qwen4 start");
+        type_in(&view, cx, |lines| &lines.stop, "qwen4 stop");
+        type_in(&view, cx, |lines| &lines.idle, "0");
+        refused(cx, NO_IDLE);
+        assert!(server.borrow().asked.is_empty(), "nothing asked");
+
+        type_in(&view, cx, |lines| &lines.idle, "");
+        cx.simulate_keystrokes("enter");
+        assert!(!shows(cx, "endpoint-refused"));
+        let asked = server.borrow().asked[0].clone();
+        assert_eq!(asked.context, None, "none given, none asked");
+        assert_eq!(asked.key, None, "no key, none sent");
+        assert_eq!(asked.hosting, Hosting::parse(None, Some("qwen4 start"), Some("qwen4 stop"), Some(10)).unwrap());
+    }
+
+    /// A refusal from the home is said as it words it, under the fields,
+    /// which keep what was typed; the keyboard stays where it was.
     #[gpui::test]
     fn a_refusal_keeps_every_field(cx: &mut TestAppContext) {
-        let (view, server, heard, cx) = open(cx);
+        let (view, server, heard, cx) = open(cx, Purpose::Add);
         type_in(&view, cx, |lines| &lines.name, "gpu");
         type_in(&view, cx, |lines| &lines.address, "http://127.0.0.1:9");
         cx.simulate_keystrokes("enter");
@@ -414,39 +692,60 @@ mod tests {
         assert_eq!(text_of(&view, cx, |lines| &lines.name), "gpu");
         assert_eq!(text_of(&view, cx, |lines| &lines.address), "http://127.0.0.1:9");
         assert!(shows(cx, "endpoint-name-focused"), "the keyboard stays in the sheet");
-        assert_eq!(cx.update(|window, _| window.debug_text("endpoint-add")).unwrap_or_default(), ["Add"]);
+        assert_eq!(primary(cx, "endpoint-add"), ["Add"]);
     }
 
-    /// A context window that is no number of tokens is refused in words
-    /// before the Server is asked.
+    /// A change opens filled in as the home keeps the server: its name its
+    /// title and not a line, the key blank to keep it, what is set
+    /// unfolded; Save sends the change, the key kept, and a refusal is
+    /// said as on Add.
     #[gpui::test]
-    fn a_context_window_is_digits(cx: &mut TestAppContext) {
-        let (view, server, _, cx) = open(cx);
-        type_in(&view, cx, |lines| &lines.name, "gpu");
-        type_in(&view, cx, |lines| &lines.address, "http://127.0.0.1:8080");
-        for wrong in ["128k", "-1", "0", "99999999999"] {
-            type_in(&view, cx, |lines| &lines.context, wrong);
-            cx.simulate_keystrokes("enter");
-            assert!(says(cx).contains(NO_CONTEXT), "{wrong}: {}", says(cx));
-        }
-        assert!(server.borrow().asked.is_empty());
-        type_in(&view, cx, |lines| &lines.context, "");
-        cx.simulate_keystrokes("enter");
-        assert_eq!(server.borrow().asked[0].context, None, "none given, none asked");
-        assert_eq!(server.borrow().asked[0].key, None, "no key, none sent");
+    fn a_change_opens_filled_in_and_saves(cx: &mut TestAppContext) {
+        let (view, server, heard, cx) = open(cx, Purpose::Edit(gpu()));
+        let said = says(cx);
+        assert!(said.starts_with("gpu"), "its name, its title: {said}");
+        assert!(!said.contains("Name") && !said.contains("Self-hosted server"), "{said}");
+        assert!(said.contains("Unchanged"), "{said}");
+        assert!(shows(cx, "endpoint-options-fields"), "what is set shows");
+        assert!(shows(cx, "endpoint-address-focused"), "the keyboard on its first line");
+        assert_eq!(text_of(&view, cx, |lines| &lines.address), "http://100.64.0.7:8080");
+        assert_eq!(text_of(&view, cx, |lines| &lines.context), "131072");
+        assert_eq!(text_of(&view, cx, |lines| &lines.slots), "2");
+        assert_eq!(text_of(&view, cx, |lines| &lines.start), "qwen4 start");
+        assert_eq!(text_of(&view, cx, |lines| &lines.stop), "qwen4 stop");
+        assert_eq!(text_of(&view, cx, |lines| &lines.idle), "15");
+        assert_eq!(primary(cx, "endpoint-save"), ["Save"]);
+        assert!(!shows(cx, "endpoint-add"));
+
+        type_in(&view, cx, |lines| &lines.slots, "x");
+        click(cx, "endpoint-save");
+        assert_eq!(cx.update(|window, _| window.debug_text("endpoint-refused")).unwrap_or_default(), [NO_SLOTS]);
+        type_in(&view, cx, |lines| &lines.slots, "3");
+        click(cx, "endpoint-save");
+        let expected = Connection {
+            name: "gpu".into(),
+            address: "http://100.64.0.7:8080".into(),
+            key: None,
+            context: Some(131_072),
+            hosting: Hosting::parse(Some(3), Some("qwen4 start"), Some("qwen4 stop"), Some(15)).unwrap(),
+        };
+        assert_eq!(server.borrow().asked, [expected]);
+        assert_eq!(primary(cx, "endpoint-save"), ["Checking\u{2026}"]);
+        server.borrow_mut().waiting.remove(0).send(Ok(kept("gpu"))).unwrap();
+        pump(&view, cx);
+        assert_eq!(heard.take(), [EndpointEvent::Kept(AccountId::new("gpu"))]);
     }
 
-    /// ⇥ walks the lines in order and round, never off the sheet; ⇧⇥ back.
+    /// A server with nothing optional set opens folded for a change too.
     #[gpui::test]
-    fn tab_walks_the_lines_and_stays(cx: &mut TestAppContext) {
-        let (_, _, heard, cx) = open(cx);
-        for focused in ["endpoint-address-focused", "endpoint-key-focused", "endpoint-context-focused", "endpoint-name-focused"] {
-            cx.simulate_keystrokes("tab");
-            assert!(shows(cx, focused), "{focused}");
-        }
-        cx.simulate_keystrokes("shift-tab");
-        assert!(shows(cx, "endpoint-context-focused"));
+    fn a_change_with_nothing_optional_opens_folded(cx: &mut TestAppContext) {
+        let plain = Kept {
+            context: None,
+            hosting: Hosting::default(),
+            ..gpu()
+        };
+        let (_, _, _, cx) = open(cx, Purpose::Edit(plain));
+        assert!(!shows(cx, "endpoint-options-fields"));
         click(cx, "endpoint-cancel");
-        assert_eq!(heard.take(), [EndpointEvent::Close]);
     }
 }
