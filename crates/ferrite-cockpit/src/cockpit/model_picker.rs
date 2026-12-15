@@ -593,7 +593,6 @@ impl ModelPickerView {
         for (place, at) in self.shown.iter().copied().enumerate() {
             let row = &self.rows[at];
             let origin = row_origin(row);
-            let served = origin == Some(Origin::SelfHosted);
             let favourite = is_favourite(&self.favourites, row);
             rows = rows.child(model_row(
                 place,
@@ -604,10 +603,11 @@ impl ModelPickerView {
                     cursor: self.selected == at,
                     favourite,
                     star_shown: favourite && !favourites_tab,
-                    server: served.then(|| row.detail.clone()),
                     note: self.hands_over(row).then_some("handover"),
+                    // A served model's detail is its server: the id keeps
+                    // the row's width, which a long one needs.
                     why: self.hold.map(SharedString::from).or_else(|| {
-                        (!served && !row.detail.is_empty()).then(|| row.detail.clone())
+                        (!row.detail.is_empty()).then(|| row.detail.clone())
                     }),
                 },
                 cx,
@@ -724,8 +724,6 @@ struct ModelRowFace {
     /// A favourite's star stands at rest, but in Favourites, where every
     /// row is one; any other shows under the pointer.
     star_shown: bool,
-    /// A served model's server, muted after its name.
-    server: Option<SharedString>,
     /// The muted word after the name (`handover`).
     note: Option<&'static str>,
     /// The tooltip: why the row is dead for now, else what the model is.
@@ -733,8 +731,7 @@ struct ModelRowFace {
 }
 
 /// A model row, the prototype's: the Provider's badge or the server glyph,
-/// the name, a served model's server, the tick on the model in force; the
-/// star at its right.
+/// the name, the tick on the model in force; the star at its right.
 fn model_row(
     place: usize,
     at: usize,
@@ -797,8 +794,8 @@ fn model_row(
                 .items_center()
                 .gap(px(S4))
                 .child(div().min_w_0().truncate().child(row.name.clone()))
-                .children(face.server.into_iter().chain(face.note.map(SharedString::from)).map(|word| {
-                    div().flex_shrink_0().text_size(px(T_SM)).text_color(rgb(TEXT_3)).child(word)
+                .children(face.note.map(|note| {
+                    div().flex_shrink_0().text_size(px(T_SM)).text_color(rgb(TEXT_3)).child(note)
                 })),
         )
         .child(star)
