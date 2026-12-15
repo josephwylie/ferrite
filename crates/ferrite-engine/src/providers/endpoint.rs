@@ -10,9 +10,12 @@ use std::time::Duration;
 use ferrite_core::endpoint::{Address, EndpointName};
 use ferrite_core::protocol::Withheld;
 
-/// How long an Endpoint has to answer: a server that is up answers its
-/// model list at once.
-const TIMEOUT: Duration = Duration::from_secs(3);
+/// How long an Endpoint's name has to resolve, and then its connection to
+/// be made: a server that is up takes one at once.
+const REACH: Duration = Duration::from_secs(3);
+/// How long the whole ask has: a server that is up answers its model list
+/// at once, and one busy with a turn soon after.
+const TIMEOUT: Duration = Duration::from_secs(6);
 /// The most of a model list read: a list of ids is small.
 const LIMIT: u64 = 1024 * 1024;
 
@@ -75,6 +78,8 @@ fn ask(name: &EndpointName, address: &Address, reached: Reached, key: &Withheld)
                 .root_certs(ureq::tls::RootCerts::PlatformVerifier)
                 .build(),
         )
+        .timeout_resolve(Some(REACH))
+        .timeout_connect(Some(REACH))
         .timeout_global(Some(TIMEOUT))
         // A redirect would carry `x-api-key` to wherever it points: ureq
         // drops only `Authorization` on the way.
@@ -128,17 +133,25 @@ fn ask(name: &EndpointName, address: &Address, reached: Reached, key: &Withheld)
     listed.ok_or_else(|| Unanswered::Refused(format!("{name} {reached} answered, but with no list of models.")))
 }
 
-/// Whether `error` came before anything at the address answered: no name,
-/// no connection, or no answer at all in time.
+/// Whether `error` came before a connection to the address was made: no
+/// name, or no connection, in time or at all. Anything after is the
+/// server's, however slow: another computer would reach the same one.
 fn unreached(error: &ureq::Error) -> bool {
-    use ureq::Timeout;
-    matches!(
-        error,
-        ureq::Error::Io(_)
-            | ureq::Error::HostNotFound
-            | ureq::Error::ConnectionFailed
-            | ureq::Error::Timeout(Timeout::Global | Timeout::PerCall | Timeout::Resolve | Timeout::Connect)
-    )
+    use std::io::ErrorKind;
+    match error {
+        ureq::Error::HostNotFound | ureq::Error::ConnectionFailed => true,
+        // Each phase has its own deadline, nearer than the whole ask's
+        // while the connection is made, so a timeout names its phase.
+        ureq::Error::Timeout(timeout) => matches!(timeout, ureq::Timeout::Resolve | ureq::Timeout::Connect),
+        ureq::Error::Io(error) => matches!(
+            error.kind(),
+            ErrorKind::ConnectionRefused
+                | ErrorKind::HostUnreachable
+                | ErrorKind::NetworkUnreachable
+                | ErrorKind::AddrNotAvailable
+        ),
+        _ => false,
+    }
 }
 
 /// Whether `name` at `address` serves `model` now: a Session on it starts
@@ -244,7 +257,7 @@ mod tests {
         for (address, said) in cases {
             let began = Instant::now();
             let refusal = ready(&gpu(), &address, Reached::At(&address), &key, "qwen4").unwrap_err();
-            assert!(began.elapsed() < Duration::from_secs(4), "{refusal}");
+            assert!(began.elapsed() < TIMEOUT, "{refusal}");
             assert!(refusal.contains(said), "{refusal}");
             assert!(refusal.starts_with("gpu") && refusal.contains(address.as_str()), "{refusal}");
         }
@@ -276,8 +289,9 @@ mod tests {
         assert!(heard_elsewhere.try_recv().is_err(), "the redirect's target heard nothing");
     }
 
-    /// Only an address where nothing answered is not reached; anything
-    /// that answered refuses.
+    /// Only an address no connection was made to is not reached; a server
+    /// that took the connection refuses, however it then failed: it closed
+    /// it unanswered, or it was too slow.
     #[test]
     fn not_reached_is_told_apart_from_a_refusal() {
         let key = Withheld::new("none");
@@ -287,9 +301,28 @@ mod tests {
             (stub(401, "{}").0, "refused the key"),
             (stub(500, "{}").0, "answered 500"),
             (stub(200, "not json").0, "no list of models"),
+            (taking(false), "did not answer"),
+            (taking(true), "did not answer"),
         ] {
             let refusal = models(&gpu(), &address, &key).unwrap_err();
             assert!(matches!(&refusal, Unanswered::Refused(why) if why.contains(said)), "{refusal:?}");
         }
+    }
+
+    /// A server that takes each connection and never answers on it: it
+    /// holds it open past any deadline when `holds`, and otherwise closes
+    /// it at once.
+    fn taking(holds: bool) -> Address {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = Address::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for stream in listener.incoming().flatten() {
+                if holds {
+                    held.push(stream);
+                }
+            }
+        });
+        address
     }
 }
