@@ -28,6 +28,10 @@ pub fn models(name: &EndpointName, address: &Address, key: &Withheld) -> Result<
                 .build(),
         )
         .timeout_global(Some(TIMEOUT))
+        // A redirect would carry `x-api-key` to wherever it points: ureq
+        // drops only `Authorization` on the way.
+        .max_redirects(0)
+        .max_redirects_will_error(false)
         .build()
         .into();
     let asked = agent
@@ -36,6 +40,10 @@ pub fn models(name: &EndpointName, address: &Address, key: &Withheld) -> Result<
         .header("x-api-key", key.reveal())
         .call();
     let mut response = match asked {
+        Ok(response) if response.status().is_redirection() => {
+            let status = response.status().as_u16();
+            return Err(format!("{name} at {address} answered {status} when asked what it serves."));
+        }
         Ok(response) => response,
         Err(ureq::Error::StatusCode(status @ (401 | 403))) => {
             return Err(format!("{name} at {address} refused the key ({status})."));
@@ -169,5 +177,31 @@ mod tests {
             assert!(refusal.contains(said), "{refusal}");
             assert!(refusal.starts_with("gpu") && refusal.contains(address.as_str()), "{refusal}");
         }
+    }
+
+    /// A redirect is an answer, never followed: its target would get the
+    /// key.
+    #[test]
+    fn a_redirect_is_refused_and_never_followed() {
+        use std::io::{BufRead, BufReader, Write};
+        let (elsewhere, heard_elsewhere) = stub(200, r#"{"data":[{"id":"qwen4"}]}"#);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = Address::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut line = String::new();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                while reader.read_line(&mut line).is_ok_and(|read| read > 2) {
+                    line.clear();
+                }
+                let _ = write!(
+                    &stream,
+                    "HTTP/1.1 302 Found\r\nlocation: {elsewhere}/v1/models\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                );
+            }
+        });
+        let refusal = models(&gpu(), &address, &Withheld::new("not-a-real-key")).unwrap_err();
+        assert!(refusal.contains("answered 302"), "{refusal}");
+        assert!(heard_elsewhere.try_recv().is_err(), "the redirect's target heard nothing");
     }
 }
