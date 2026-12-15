@@ -160,6 +160,9 @@ struct Line {
     /// Its start command while it runs, from a wake that ended or not, and
     /// the command it is: never a second of it beside it.
     start: Option<(Command, Box<dyn Started>)>,
+    /// A park left it unused while a wake ran: it is rested as the wake
+    /// settles, unless a place was taken since.
+    parked: bool,
 }
 
 /// What is known of a server's power.
@@ -223,6 +226,7 @@ impl Line {
         while !self.waiting.is_empty() && self.room(slots) {
             let next = self.waiting.pop_front().expect("one waits");
             self.held.insert(next, Seat::Unchecked);
+            self.parked = false;
             if let Power::Up { idle_since } = &mut self.power {
                 *idle_since = None;
             }
@@ -447,8 +451,9 @@ impl Places {
 
     /// Let `holder` go. A park that gives back a place and leaves a server
     /// that answers unused, nobody holding or waiting, rests it now if its
-    /// hosting rests it; any other way starts its idle minutes. A holder
-    /// that no longer holds one, let go already, rests nothing.
+    /// hosting rests it, or once the wake under way settles; any other way
+    /// starts its idle minutes. A holder that no longer holds one, let go
+    /// already, rests nothing.
     fn leave(&self, name: &EndpointName, holder: &HolderId, released: bool, why: GivenBack) {
         let hosting = self.0.host.hosting(name).unwrap_or_default();
         let now = self.now();
@@ -461,9 +466,12 @@ impl Places {
         let held = line.leave(holder, now, rests(&hosting));
         line.seat(hosting.slots);
         self.wake_if_due(name, line);
-        let unused = held && line.idle() && matches!(line.power, Power::Up { idle_since: Some(_) });
         match Rest::of(&hosting) {
-            Some((_, rest)) if why == GivenBack::Parked && unused => self.begin_rest(name, line, rest, now),
+            Some((_, rest)) if why == GivenBack::Parked && held && line.idle() => match line.power {
+                Power::Up { idle_since: Some(_) } => self.begin_rest(name, line, rest, now),
+                Power::Waking => line.parked = true,
+                _ => {}
+            },
             _ => {}
         }
         self.0.moved.notify_all();
@@ -638,6 +646,13 @@ impl Places {
                     },
                     false => Power::Unknown,
                 };
+                let parked = std::mem::take(&mut line.parked);
+                match Rest::of(&hosting) {
+                    Some((_, rest)) if parked && matches!(line.power, Power::Up { idle_since: Some(_) }) => {
+                        self.begin_rest(name, line, rest, now)
+                    }
+                    _ => {}
+                }
                 return;
             }
             drop(lines);

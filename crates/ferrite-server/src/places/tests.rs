@@ -508,6 +508,30 @@ fn a_park_while_the_server_is_used_rests_nothing() {
     until("rested after its idle minutes", || unloads() == 1);
 }
 
+/// A park that leaves the server unused while a wake for a wait since
+/// given up still runs rests it once that wake settles, not after its
+/// idle minutes.
+#[test]
+fn a_park_during_a_wake_rests_the_server_once_the_wake_settles() {
+    let world = world(Hosting::unloading(Some(2), Some(10)).unwrap(), true);
+    let unloads = || world.stub.unloads.load(Ordering::SeqCst);
+    let first = world.take().unwrap();
+    let (release, released) = mpsc::channel();
+    // The first take asked once; the second's wake asks a second time.
+    *world.stub.held_ask.lock().unwrap() = Some((2, released));
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let (second, _) = world.take_off(Arc::clone(&cancelled));
+    until("the second's wake asks", || world.stub.asks.load(Ordering::SeqCst) == 2);
+    cancelled.store(true, Ordering::SeqCst);
+    assert!(second.join().unwrap().err().unwrap().contains("cancelled"));
+
+    first.give_back(GivenBack::Parked);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(unloads(), 0, "nothing rests it while its wake runs");
+    release.send(()).unwrap();
+    until("rested once the wake settles", || unloads() == 1);
+}
+
 /// A park by a holder on another computer whose place was let go already,
 /// silent too long, rests nothing: the server another used since waits its
 /// idle minutes.

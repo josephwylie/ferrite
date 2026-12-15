@@ -135,7 +135,10 @@ is a park, the park gave back a place the holder still held, nobody holds
 or waits for a place on it, it answered, and its hosting rests it. A
 holder on another computer let go already, after a restart of the home or
 silent too long, held none: its park rests nothing, as another may have
-used the server since. It rests through the same path the idle minutes take:
+used the server since. A park that leaves the server unused while a wake
+runs for another place, given up since, is remembered on the line: the
+server is rested as that wake settles up and unused, unless a place was
+taken meanwhile. It rests through the same path the idle minutes take:
 told due now while the unload or stop command runs, then rested; rested
 once while nobody uses it; a place asked for meanwhile waits and wakes
 it again. Windows are told it as any rest, so the card goes from `In
