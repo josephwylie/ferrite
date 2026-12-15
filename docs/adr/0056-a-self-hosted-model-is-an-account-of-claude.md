@@ -101,9 +101,10 @@ answered in at most 6 s. The start is
 refused in words that name the Endpoint and its address: it did not
 answer, and why; it refused the key; or it no longer serves the model, and
 what it does serve. Adding, changing and refreshing an Endpoint ask the
-same way, and once it answers they ask `GET <address>/props` as well,
-with the same 3 s and 6 s limits counted afresh (ADR 0057). It is the
-only code that asks an Endpoint anything.
+same way, and once it answers they ask which server it is and what its
+kind reports of its context window and slots, each ask with the same
+3 s and 6 s limits counted afresh (ADR 0057, ADR 0058). It is the only
+code that asks an Endpoint anything.
 
 ## A Thread on an Endpoint
 
@@ -218,8 +219,9 @@ request timeout, now an hour on an Endpoint.
 ## Tradeoffs
 
 - **A slow first add.** Adding an Endpoint waits on its answers: at most
-  6 s for `/v1/models`, then, once that answers, at most 6 s for
-  `/props`. One that is down cannot be added until it answers.
+  6 s for `/v1/models`, then, once that answers, at most 6 s for each
+  ask that tells its kind and reads what its kind reports (ADR 0058).
+  One that is down cannot be added until it answers.
 - **The list goes stale.** What an Endpoint serves is read when it is
   added or refreshed. A model it stopped serving is refused at the start,
   naming what it serves now.

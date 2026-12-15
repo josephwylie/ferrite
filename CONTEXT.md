@@ -84,8 +84,8 @@ written, so the model names its server and its credential and the three
 cannot disagree. Nobody pins an Endpoint or makes it active: a Thread on
 one of its models runs on it, and on nothing else. Like every account it
 is the same on every linked computer (ADR 0056); how it is hosted, its
-slots and the commands that start and stop it, is its Home's alone
-(ADR 0057).
+slots and how it is rested, by commands that start and stop it or by
+Ferrite unloading its models, is its Home's alone (ADR 0057, ADR 0058).
 _Avoid_: provider (its Provider is Claude); local model (the server may
 be on another computer); base URL (that is its address).
 
@@ -93,7 +93,7 @@ be on another computer); base URL (that is its address).
 The computer whose Server added an Endpoint: the one whose own address
 it is, else, for loopback or a third computer's address, the first that
 reaches it. Its places are taken there, and only there is the
-server started, stopped and counted against its slots. A Session on
+server started, stopped, unloaded and counted against its slots. A Session on
 another computer holds its place from there, and when the address is the
 Home's loopback, the Home carries the Session's connections to it
 (ADR 0057).
@@ -107,6 +107,21 @@ it does not answer, and gives the place back when it ends. A settled
 Session whose place another wants ends at once (ADR 0057).
 _Avoid_: slot (what a server has; a place is a Session's hold on one),
 lease, lock.
+
+**Kind**
+Which model server an Endpoint's server is: PolyStrata, llama.cpp,
+Ollama or LM Studio, told from the others by asks with no key. Its kind
+decides where it reports its context window and slots, and whether
+Ferrite can free its GPU by having it unload its models. One table
+holds every kind (ADR 0058).
+_Avoid_: type, backend, engine (Ferrite's own Engine), provider.
+
+**Found server**
+A model server listening on one of the operator's computers, found when
+they ask: its port on that computer's loopback answered what it serves
+with no key, or its Kind with none. Adding one makes that computer its
+Home. Finding never runs on its own (ADR 0058).
+_Avoid_: discovered, detected, scanned (nothing beyond loopback is asked).
 
 **Pane**
 The board's one plane, showing one Thread: its transcript and its Composer,

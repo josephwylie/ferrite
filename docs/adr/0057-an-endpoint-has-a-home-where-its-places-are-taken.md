@@ -31,17 +31,20 @@ check with homes among the states.
 
 How the home hosts it stays on the home (`Hosting`): how many Sessions
 it takes at once (`slots`), and its power, a start command and,
-optionally, a stop command with the idle minutes after which it runs.
+optionally, a stop command with the idle minutes after which it runs;
+or, since ADR 0058, no command at all, Ferrite unloading its models
+after the idle minutes (`Power::Unload`).
 With no slots given, the home counts places against as many as the
-server says it serves at once (`total_slots` in llama.cpp's `GET
-/props`), asked each time an add, a change or a refresh hears what it
+server says it serves at once, as its kind reports it (`total_slots`
+in llama.cpp's `GET /props`; ADR 0058), asked each time an add, a change or a refresh hears what it
 serves, never failing it, and kept beside the
 hosting as what the server said (`Reported`, with the context window
 its models report alike). A server that says nothing takes any number,
 as before. The home tells a window what the server said apart from what
 was typed: Settings shows it in the rows a typed value takes, and a
 change never saves it as typed.
-No stop without a start, no idle minutes without a stop. A command is a
+No stop without a start, no idle minutes without a stop, and no command
+beside an unload. A command is a
 non-empty line run as a Settings command is (`cmd /d /c` or `sh -c`,
 `user_commands::shell`). Like any command a computer runs (ADR 0050), it
 is the home's own: kept beside the record in the home Server's accounts
@@ -122,7 +125,8 @@ it back when it ends.
 - **Rest.** When the last place is given back and there is a stop
   command, a pass of the pump runs it, in the home directory as the
   start runs, once the idle minutes pass with no place taken, with a
-  deadline of two minutes. A server that never came up is never
+  deadline of two minutes. A server Ferrite unloads is rested the same
+  way, by an unload in place of the command (ADR 0058). A server that never came up is never
   stopped, nor is one removed or whose stop command an edit took
   away: nothing idles it. A place asked for during
   a stop waits for it to end and wakes the server again.
