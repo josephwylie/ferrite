@@ -9,12 +9,13 @@
 //! order changes reach them in. The records are kept in
 //! `<settings>/accounts/accounts.json`. Each held account's token, or an
 //! Endpoint's key, is kept in the system's credential store, under
-//! `app.ferrite.accounts` and the account's id; a machine with no store it can write (a headless Linux
-//! `ferrited`) keeps it in a private file beside the records, as a remote
-//! link's own files are kept. A removed account keeps a marker and no
-//! token: the token is deleted as it is marked. No setup sync moves any of
-//! it. No log line, error or `Debug` holds a token, and only the window's
-//! protocol carries one: `take` answers it as `Withheld`.
+//! `app.ferrite.accounts` and the account's id; a machine with no store it
+//! can write (a headless Linux `ferrited`) keeps it in a private file
+//! beside the records, as a remote link's own files are kept. A removed
+//! account keeps a marker and no token: the token is deleted as it is
+//! marked. No setup sync moves any of it. No log line, error or `Debug`
+//! holds a token, and only the window's protocol carries one: `take`
+//! answers it as `Withheld`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -22,9 +23,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ferrite_core::account::{Account, AccountId, AccountLabel, AccountSet, ActiveAccounts, Held, Record, Token, TOKEN_LIFETIME_MS};
-use ferrite_core::endpoint::EndpointName;
+use ferrite_core::endpoint::{Address, Endpoint, EndpointName};
 use ferrite_core::machine::remote::{random_secret, write_private};
-use ferrite_core::endpoint::{Address, Endpoint};
 use ferrite_core::protocol::{
     AccountsStep, Done, ErrorCode, ServerMessage, WireError, WireHeldAccount, WireHeldEndpoint, WireHeldStatus,
     Withheld,
@@ -63,6 +63,48 @@ struct Kept {
     warned: BTreeSet<u16>,
 }
 
+/// An Endpoint's record as the file keeps it: everything but its key.
+#[derive(Serialize, Deserialize)]
+struct KeptEndpoint {
+    id: AccountId,
+    /// Read one Endpoint at a time, so one address this build refuses
+    /// loses that Endpoint alone.
+    address: String,
+    #[serde(default)]
+    models: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    context: Option<u32>,
+    made_ms: i64,
+    changed_ms: i64,
+}
+
+impl KeptEndpoint {
+    fn of(id: &AccountId, changed_ms: i64, endpoint: &Endpoint) -> Self {
+        Self {
+            id: id.clone(),
+            address: endpoint.address.to_string(),
+            models: endpoint.models.clone(),
+            context: endpoint.context,
+            made_ms: endpoint.made_ms,
+            changed_ms,
+        }
+    }
+
+    /// Its record, or why its address is none.
+    fn record(self) -> Result<Record, String> {
+        Ok(Record {
+            id: self.id,
+            changed_ms: self.changed_ms,
+            held: Some(Held::Endpoint(Endpoint {
+                address: Address::parse(&self.address)?,
+                models: self.models,
+                context: self.context,
+                made_ms: self.made_ms,
+            })),
+        })
+    }
+}
+
 /// A removed account's marker as the file keeps it.
 #[derive(Serialize, Deserialize)]
 struct Removed {
@@ -82,7 +124,7 @@ struct Records {
     active: ActiveAccounts,
     /// The Endpoints held, each but its key; a file before them has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    endpoints: Vec<WireHeldEndpoint>,
+    endpoints: Vec<KeptEndpoint>,
 }
 
 /// This machine's copy of the set, and the expiry warnings given here,
@@ -109,15 +151,12 @@ impl From<Records> for Replica {
             copy.warned.insert(kept.id, kept.warned);
         }
         for kept in records.endpoints {
-            match kept.endpoint.to_core(kept.made_ms) {
-                Ok(endpoint) => {
-                    copy.set.apply(Record {
-                        id: kept.id,
-                        changed_ms: kept.changed_ms,
-                        held: Some(Held::Endpoint(endpoint)),
-                    });
+            let id = kept.id.clone();
+            match kept.record() {
+                Ok(record) => {
+                    copy.set.apply(record);
                 }
-                Err(error) => ferrite_core::log!("server: the Endpoint {} could not be read: {error}", kept.id.as_str()),
+                Err(error) => ferrite_core::log!("server: the Endpoint {} could not be read: {error}", id.as_str()),
             }
         }
         for removed in records.removed {
@@ -138,7 +177,6 @@ impl Replica {
     fn records(&self) -> Records {
         let mut records = Records {
             active: self.set.active().clone(),
-            endpoints: self.set.endpoints_wire(),
             ..Records::default()
         };
         for record in self.set.records() {
@@ -151,7 +189,7 @@ impl Replica {
                     changed_ms: Some(record.changed_ms),
                     warned: self.warned.get(&record.id).cloned().unwrap_or_default(),
                 }),
-                Some(Held::Endpoint(_)) => {}
+                Some(Held::Endpoint(endpoint)) => records.endpoints.push(KeptEndpoint::of(&record.id, record.changed_ms, endpoint)),
                 None => records.removed.push(Removed {
                     id: record.id.clone(),
                     changed_ms: record.changed_ms,
@@ -301,11 +339,26 @@ impl Accounts {
     /// later: whether it was kept. A token made at another time is a
     /// renewal, warned of afresh.
     fn put(&self, record: Record, token: &Withheld) -> io::Result<bool> {
+        self.put_if(record, token, |_| Ok(()))
+    }
+
+    /// `put`, if `standing` says so of the record here of its id, read in
+    /// the same breath as the put.
+    fn put_if(
+        &self,
+        record: Record,
+        token: &Withheld,
+        standing: impl FnOnce(Option<&Record>) -> Result<(), String>,
+    ) -> io::Result<bool> {
         if !well_formed(&record.id) {
             return Err(io::Error::other(format!("{:?} is no account id", record.id.as_str())));
         }
+        if record.held.as_ref().is_some_and(|held| held.endpoint().is_some()) {
+            EndpointName::parse(record.id.as_str()).map_err(io::Error::other)?;
+        }
         let made_ms = record.held.as_ref().map(Held::made_ms);
         let mut copy = self.copy();
+        standing(copy.set.record(&record.id)).map_err(io::Error::other)?;
         let mut next = copy.set.clone();
         if !next.apply(record.clone()) {
             return Ok(false);
@@ -320,7 +373,11 @@ impl Accounts {
     }
 
     fn take(&self, id: &AccountId) -> Result<Withheld, String> {
-        let copy = self.copy();
+        self.take_held(&self.copy(), id)
+    }
+
+    /// `id`'s secret, read while `copy` is held.
+    fn take_held(&self, copy: &Replica, id: &AccountId) -> Result<Withheld, String> {
         let held = copy.held(id, &self.machine)?;
         self.read(id).ok_or_else(|| {
             format!(
@@ -460,33 +517,103 @@ impl Accounts {
     /// Why nothing starts here on the account `id`, when this machine
     /// does not hold it: in words that name it and the machine.
     pub(super) fn lacks(&self, id: &AccountId) -> Option<String> {
-        let held = self.copy().set.held(id).is_some();
-        (!held).then(|| {
-            format!(
-                "This Thread runs on {}, which {} does not hold, so it did not start: it never runs on another account in its place.",
-                id.as_str(),
-                self.machine
-            )
-        })
+        self.copy().set.held(id).is_none().then(|| self.lacking(id))
+    }
+
+    fn lacking(&self, id: &AccountId) -> String {
+        format!(
+            "This Thread runs on {}, which {} does not hold, so it did not start: it never runs on another account in its place.",
+            id.as_str(),
+            self.machine
+        )
     }
 }
 
 impl Credentials for Accounts {
+    /// The record and its secret are read under one lock, as `put` and
+    /// `remove` change both under it, so a secret never meets another
+    /// record's kind.
     fn backing(&self, id: &AccountId) -> Result<Backing, String> {
-        if let Some(refusal) = self.lacks(id) {
-            return Err(refusal);
-        }
-        let secret = self.take(id)?;
-        let endpoint = self.copy().set.held(id).and_then(Held::endpoint).cloned();
-        Ok(match endpoint {
-            Some(endpoint) => Backing::Endpoint {
+        let copy = self.copy();
+        let held = copy.set.held(id).ok_or_else(|| self.lacking(id))?.clone();
+        let secret = self.take_held(&copy, id)?;
+        drop(copy);
+        Ok(match held {
+            Held::Endpoint(endpoint) => Backing::Endpoint {
                 name: EndpointName::parse(id.as_str())?,
                 address: endpoint.address,
                 key: secret,
                 context: endpoint.context,
             },
-            None => Backing::Token(secret),
+            Held::Token(_) => Backing::Token(secret),
         })
+    }
+}
+
+/// What an Endpoint is asked for: a new one, or one held asked again.
+enum Asking {
+    New { endpoint: Endpoint, key: Withheld },
+    /// Its record when it was asked for again.
+    Again { from: Record },
+}
+
+impl Asking {
+    /// Ask `name` what it serves and keep it, at `now_ms`: its record as a
+    /// window is shown it, or why not.
+    fn keep(self, held: &Accounts, name: &EndpointName, now_ms: i64) -> Result<WireHeldEndpoint, String> {
+        let id = name.account_id();
+        let (endpoint, key) = match &self {
+            Asking::New { endpoint, key } => (endpoint.clone(), key.clone()),
+            Asking::Again { from } => {
+                let endpoint = from.held.as_ref().and_then(Held::endpoint).cloned().ok_or_else(|| format!("{name} is no self-hosted server."))?;
+                let key = held.read(&id).ok_or_else(|| {
+                    format!(
+                        "The key of {name} on {} could not be read. Unlock its credential store, or add it again.",
+                        held.machine
+                    )
+                })?;
+                (endpoint, key)
+            }
+        };
+        let models = ferrite_engine::providers::endpoint::models(name, &endpoint.address, &key)?;
+        if let Asking::Again { from } = &self {
+            if from.held.as_ref().and_then(Held::endpoint).is_some_and(|kept| kept.models == models) {
+                let standing = held.copy().set.record(&id).cloned();
+                return match standing.filter(|standing| standing == from) {
+                    Some(record) => WireHeldEndpoint::of(&record).ok_or_else(|| format!("{name} is no self-hosted server.")),
+                    None => Err(changed_meanwhile(name)),
+                };
+            }
+        }
+        let record = Record {
+            id,
+            changed_ms: now_ms,
+            held: Some(Held::Endpoint(Endpoint { models, ..endpoint })),
+        };
+        let standing = |standing: Option<&Record>| match (&self, standing) {
+            (Asking::New { .. }, Some(Record { held: Some(_), .. })) => Err(format!(
+                "{name} is held already: give the server another name, or remove {name} first."
+            )),
+            (Asking::New { .. }, _) => Ok(()),
+            (Asking::Again { from }, standing) if standing == Some(from) => Ok(()),
+            (Asking::Again { .. }, _) => Err(changed_meanwhile(name)),
+        };
+        held.put_if(record.clone(), &key, standing).map_err(|error| error.to_string())?;
+        WireHeldEndpoint::of(&record).ok_or_else(|| format!("{name} is no self-hosted server."))
+    }
+}
+
+/// Why an Endpoint asked again was not kept: its record moved meanwhile.
+fn changed_meanwhile(name: &EndpointName) -> String {
+    format!("{name} was changed or removed while it was asked, so nothing was kept: ask again.")
+}
+
+/// An Endpoint's key as it is kept: trimmed, and the word `none` for a
+/// server that takes no key, so the CLI never sends its own sign-in there.
+fn endpoint_key(typed: Option<&Withheld>) -> Withheld {
+    match typed.map(|key| key.reveal().trim()).filter(|key| !key.is_empty()) {
+        Some(key) => Withheld::new(key),
+        None => Withheld::new("none"),
     }
 }
 
@@ -541,7 +668,11 @@ impl Server {
                 return;
             }
             AccountsStep::Renew { id } => {
-                let refused = self.held.copy().held(id, &self.held.machine).err();
+                let refused = match self.held.copy().held(id, &self.held.machine) {
+                    Ok(held) if held.endpoint().is_some() => Some(endpoint_refused(id)),
+                    Ok(_) => None,
+                    Err(refusal) => Some(refusal),
+                };
                 match refused {
                     None => {
                         self.start_adding(client, request, Makes::Renewal(id.clone()));
@@ -618,13 +749,16 @@ impl Server {
                 changed_ms,
                 endpoint,
             } => {
-                let held = match endpoint {
-                    None => Ok(Held::Token(Token {
-                        provider: *provider,
-                        label: label.clone(),
-                        made_ms: *made_ms,
-                    })),
-                    Some(endpoint) => endpoint.to_core(*made_ms).map(Held::Endpoint),
+                let (held, token) = match endpoint {
+                    None => (
+                        Ok(Held::Token(Token {
+                            provider: *provider,
+                            label: label.clone(),
+                            made_ms: *made_ms,
+                        })),
+                        token.clone(),
+                    ),
+                    Some(endpoint) => (endpoint.to_core(*made_ms).map(Held::Endpoint), endpoint_key(Some(token))),
                 };
                 let put = held.map_err(io::Error::other).and_then(|held| {
                     let record = Record {
@@ -632,7 +766,7 @@ impl Server {
                         changed_ms: changed_ms.unwrap_or(now_ms),
                         held: Some(held),
                     };
-                    self.held.put(record, token)
+                    self.held.put(record, &token)
                 });
                 if let Ok(true) = put {
                     self.accounts_changed();
@@ -687,39 +821,33 @@ impl Server {
                 context,
             } => match self.connecting(name, address) {
                 Ok((name, address)) => {
-                    let key = key
-                        .clone()
-                        .filter(|key| !key.reveal().trim().is_empty())
-                        .unwrap_or_else(|| Withheld::new("none"));
                     let endpoint = Endpoint {
                         address,
                         models: Vec::new(),
                         context: *context,
                         made_ms: now_ms,
                     };
-                    self.ask_endpoint(client, request, name.account_id(), endpoint, key);
+                    let asking = Asking::New {
+                        endpoint,
+                        key: endpoint_key(key.as_ref()),
+                    };
+                    self.ask_endpoint(client, request, name.account_id(), asking);
                     return;
                 }
                 Err(refusal) => Err(failed(refusal)),
             },
             AccountsStep::Refresh { id } => {
                 let copy = self.held.copy();
-                let held = copy.held(id, &self.held.machine).map(|held| held.endpoint().cloned());
+                let standing = copy.held(id, &self.held.machine).map(|held| held.endpoint().is_some());
+                let record = copy.set.record(id).cloned();
                 drop(copy);
-                match held {
-                    Ok(Some(endpoint)) => match self.held.read(id) {
-                        Some(key) => {
-                            self.ask_endpoint(client, request, id.clone(), endpoint, key);
-                            return;
-                        }
-                        None => Err(failed(format!(
-                            "The key of {} on {} could not be read. Unlock its credential store, or add it again.",
-                            id.as_str(),
-                            self.held.machine
-                        ))),
-                    },
-                    Ok(None) => Err(failed(format!("{} is no self-hosted server.", id.as_str()))),
-                    Err(refusal) => Err(failed(refusal)),
+                match (standing, record) {
+                    (Ok(true), Some(from)) => {
+                        self.ask_endpoint(client, request, id.clone(), Asking::Again { from });
+                        return;
+                    }
+                    (Err(refusal), _) => Err(failed(refusal)),
+                    _ => Err(failed(format!("{} is no self-hosted server.", id.as_str()))),
                 }
             }
             AccountsStep::Unknown => Err(WireError {
@@ -741,35 +869,17 @@ impl Server {
         Ok((name, address))
     }
 
-    /// Off the pump, ask the Endpoint `id` what it serves, and keep
-    /// `endpoint` with that list and `key`, a change of its record only
-    /// when the list is new. Replied `endpoint`, or why not, in words.
-    fn ask_endpoint(&self, client: ClientId, request: u64, id: AccountId, endpoint: Endpoint, key: Withheld) {
+    /// Off the pump, ask the Endpoint `id` what it serves, and keep it
+    /// with that list, a change of its record only when the list is new.
+    /// What was asked is kept only if the record here is still the one it
+    /// was asked from: a removal, or another add of the name, made while
+    /// it was asked wins. Replied `endpoint`, or why not, in words.
+    fn ask_endpoint(&self, client: ClientId, request: u64, id: AccountId, asking: Asking) {
         let held = Arc::clone(&self.held);
         let clock = Arc::clone(&self.clock);
         let answer = self.answer_later(client, request);
         let asked = std::thread::Builder::new().name("ferrite-endpoint".into()).spawn(move || {
-            let kept = EndpointName::parse(id.as_str())
-                .and_then(|name| ferrite_engine::providers::endpoint::models(&name, &endpoint.address, &key))
-                .and_then(|models| {
-                    let standing = held.copy().set.record(&id).cloned();
-                    let unchanged = standing
-                        .as_ref()
-                        .filter(|record| record.held.as_ref().and_then(Held::endpoint).is_some_and(|kept| kept.models == models));
-                    let record = match unchanged {
-                        Some(record) => record.clone(),
-                        None => {
-                            let record = Record {
-                                id: id.clone(),
-                                changed_ms: clock(),
-                                held: Some(Held::Endpoint(Endpoint { models, ..endpoint })),
-                            };
-                            held.put(record.clone(), &key).map_err(|error| error.to_string())?;
-                            record
-                        }
-                    };
-                    WireHeldEndpoint::of(&record).ok_or_else(|| format!("{} is no self-hosted server.", id.as_str()))
-                });
+            let kept = EndpointName::parse(id.as_str()).and_then(|name| asking.keep(&held, &name, clock()));
             answer(kept.map(|endpoint| Some(Done::Endpoint { endpoint })).map_err(failed));
         });
         if let Err(error) = asked {
@@ -928,6 +1038,69 @@ mod tests {
         let error = held.backing(&AccountId::new("home")).unwrap_err();
         assert!(error.contains("home") && error.contains(&held.machine), "{error}");
         assert!(held.put(record("../escape", 0), &Withheld::new("x")).is_err(), "an id no file may be named for");
+    }
+
+    fn gpu() -> EndpointName {
+        EndpointName::parse("gpu").unwrap()
+    }
+
+    /// A model server that answers each ask once `release` lets it.
+    fn held_back() -> (Address, std::sync::mpsc::Sender<()>) {
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        let (address, _heads) = ferrite_engine::providers::endpoint::testing::serve(move || {
+            let _ = released.lock().unwrap().recv();
+            (200, r#"{"data":[{"id":"qwen4"},{"id":"coder"}]}"#.into())
+        });
+        (address, release)
+    }
+
+    /// An Endpoint removed while it is asked again stays removed, key and
+    /// all; one added twice at once is held once, the second refused.
+    #[test]
+    fn an_endpoint_changed_while_it_is_asked_keeps_the_change() {
+        let settings = crate::tests::scratch("held-endpoint-race");
+        let held = Arc::new(Accounts::open(&settings, Vault::Files));
+        let (address, release) = held_back();
+        let new = |made_ms| Asking::New {
+            endpoint: Endpoint {
+                address: address.clone(),
+                models: Vec::new(),
+                context: None,
+                made_ms,
+            },
+            key: Withheld::new("not-a-real-key"),
+        };
+        release.send(()).unwrap();
+        assert!(new(1).keep(&held, &gpu(), 10).is_ok());
+
+        let from = held.copy().set.record(&gpu().account_id()).cloned().unwrap();
+        let asking = {
+            let held = Arc::clone(&held);
+            std::thread::spawn(move || Asking::Again { from }.keep(&held, &gpu(), 30))
+        };
+        assert!(held.remove(&gpu().account_id(), 20, true).unwrap());
+        release.send(()).unwrap();
+        // Removed before its key was read, or after: never kept.
+        assert!(asking.join().unwrap().is_err());
+        assert!(held.copy().set.held(&gpu().account_id()).is_none(), "the removal stands");
+        assert!(held.take(&gpu().account_id()).is_err(), "and its key is gone");
+
+        let first = {
+            let held = Arc::clone(&held);
+            let asking = new(2);
+            std::thread::spawn(move || asking.keep(&held, &gpu(), 40))
+        };
+        let second = {
+            let held = Arc::clone(&held);
+            let asking = new(3);
+            std::thread::spawn(move || asking.keep(&held, &gpu(), 41))
+        };
+        release.send(()).unwrap();
+        release.send(()).unwrap();
+        let answers = [first.join().unwrap(), second.join().unwrap()];
+        assert_eq!(answers.iter().filter(|answer| answer.is_ok()).count(), 1, "{answers:?}");
+        assert!(answers.iter().any(|answer| answer.as_ref().is_err_and(|refusal| refusal.contains("held already"))));
     }
 
     /// A removed account keeps a marker and no token, here or on disk; a

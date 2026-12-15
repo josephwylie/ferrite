@@ -106,6 +106,22 @@ fn an_endpoint_is_held_as_what_it_serves_and_asked_again_on_refresh() {
     assert!(refused.contains("gpu-box is a self-hosted server"), "{refused}");
     let again = connect(&mut window, &address).unwrap_err().to_string();
     assert!(again.contains("gpu-box is held already"), "{again}");
+    let renewed = on(&mut window, this, AccountsStep::Renew { id: gpu() }).unwrap_err().to_string();
+    assert!(renewed.contains("gpu-box is a self-hosted server"), "no sign-in ever writes a token over its key: {renewed}");
+
+    let put = |id: &str, token: &str| AccountsStep::Put {
+        id: AccountId::new(id),
+        provider: Provider::Claude,
+        label: Default::default(),
+        made_ms: 1,
+        token: Withheld::new(token),
+        changed_ms: Some(1),
+        endpoint: Some(held.endpoint.clone()),
+    };
+    assert!(on(&mut window, this, put("Not_A_Name", KEY)).is_err(), "an Endpoint's id is its name");
+    assert!(matches!(on(&mut window, this, put("keyless", "  ")), Ok(Done::Changed { changed: true })));
+    let taken = on(&mut window, this, AccountsStep::Take { id: AccountId::new("keyless") }).unwrap();
+    assert!(matches!(taken, Done::AccountToken { token, .. } if token.reveal() == "none"), "a blank key is kept as none");
 
     serving.lock().unwrap().push("llama-4");
     let refreshed = answered(&mut window, |window| window.refresh_endpoint(gpu())).unwrap();
