@@ -673,6 +673,9 @@ impl Follower {
             Ok(peer) => peer,
             Err(err) => return self.fail(format_peer_failure(&spec.machine, &err)),
         };
+        if let Err(refusal) = peer.refuse_served(spec.model.as_deref()) {
+            return self.fail(refusal);
+        }
         if self.halted() {
             self.finish();
             return;
@@ -1120,13 +1123,11 @@ impl Server {
         }
         let provider = params.provider.unwrap_or(self.default_provider);
         let model = params.model.clone();
-        // Its parent's held account, which it never runs without; else
-        // its self-hosted model's Endpoint, or the provider's active
-        // account here.
-        let account = match params.account {
-            Some(id) => ferrite_core::account::Account::Held(id),
-            None => ferrite_core::account::runs_on(provider, model.as_deref(), None, &self.held.active()),
-        };
+        // Its self-hosted model's Endpoint; else its parent's held
+        // account, which it never runs without; else the provider's
+        // active account here.
+        let pin = params.account.map(ferrite_core::account::Account::Held);
+        let account = ferrite_core::account::runs_on(provider, model.as_deref(), pin.as_ref(), &self.held.active());
         if let ferrite_core::account::Account::Held(id) = &account {
             if let Some(refusal) = self.held.lacks(id) {
                 return Err(ApiError::new(Code::Failed, refusal));
@@ -1446,7 +1447,7 @@ impl Server {
             }
         }
         params.machine = None;
-        let served = names_served_model(&params.args);
+        let model = ferrite_engine::engine::launch_model(params.provider.unwrap_or(self.default_provider), &params.args);
         let repository = from
             .and_then(|t| self.engine.thread(t))
             .and_then(|view| view.workspace())
@@ -1459,17 +1460,7 @@ impl Server {
                 let peer = peers
                     .identify(&machine)
                     .map_err(|err| ApiError::new(Code::Failed, format_peer_failure(&machine, &err)))?;
-                if served {
-                    let identity = peers
-                        .call(&peer.server, Method::IdentityGet(Default::default()))
-                        .map_err(|call| ApiError::new(Code::Failed, format_peer_failure(&machine, &call.failure)))?;
-                    if identity["endpoints"] != true {
-                        return Err(ApiError::new(
-                            Code::Failed,
-                            format!("{machine} runs a Ferrite from before self-hosted models, so nothing started there: update Ferrite on {machine} first."),
-                        ));
-                    }
-                }
+                peer.refuse_served(model.as_deref()).map_err(|refusal| ApiError::new(Code::Failed, refusal))?;
                 if params.cwd.as_os_str().is_empty() {
                     let cwd = resolve_remote_cwd(
                         &peers,
@@ -1770,9 +1761,3 @@ fn hosted_poll_response(hosted: &HostedSubagent, after_seq: u64) -> Value {
     })
 }
 
-/// Whether a start's arguments name a self-hosted model (`--model
-/// @gpu/qwen3-coder`).
-fn names_served_model(args: &[String]) -> bool {
-    let after_flag = args.windows(2).any(|pair| pair[0] == "--model" && pair[1].starts_with('@'));
-    after_flag || args.iter().any(|arg| arg.starts_with("--model=@"))
-}

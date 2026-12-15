@@ -187,5 +187,8 @@ fn an_endpoint_reaches_every_server_that_keeps_one_and_no_older_one() {
     assert!(accounts.is_empty() && endpoints.is_empty(), "the older Server holds nothing: {accounts:?}");
     assert!(on(&mut window, old, AccountsStep::Take { id: gpu() }).is_err());
     assert!(!claude_models(&older).iter().any(|model| model.starts_with('@')));
+    let on_old = ferrite_core::ThreadKey::new(old, ferrite_core::ThreadId::new(1));
+    let refused = window.set_model(on_old, Some("@gpu-box/qwen3-coder".into())).now().unwrap_err().to_string();
+    assert!(refused.contains("update Ferrite there"), "never sent to run on its own sign-in: {refused}");
     sends_nothing_more(&mut [&mut window]);
 }

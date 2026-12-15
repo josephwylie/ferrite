@@ -315,7 +315,7 @@ impl Server {
             provider: view.provider(),
             model: view.running_model().map(str::to_string),
             effort: view.effort().map(str::to_string),
-            account: Some(view.account().clone()),
+            account: view.plain_account().cloned(),
         };
         (runs, reach)
     }

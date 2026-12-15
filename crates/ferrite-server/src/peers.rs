@@ -39,6 +39,23 @@ pub struct Peer {
     pub server: ServerId,
     /// What this computer calls the machine: its saved name.
     pub label: String,
+    /// Its Server runs self-hosted models (ADR 0056), as its
+    /// `identity.get` said.
+    pub endpoints: bool,
+}
+
+impl Peer {
+    /// Why a start on `model` does not go there: a self-hosted model on a
+    /// Server from before them would run on that machine's own sign-in.
+    pub fn refuse_served(&self, model: Option<&str>) -> Result<(), String> {
+        if self.endpoints || !model.is_some_and(ferrite_core::endpoint::Served::written) {
+            return Ok(());
+        }
+        let machine = &self.label;
+        Err(format!(
+            "{machine} runs a Ferrite from before self-hosted models, so nothing started there: update Ferrite on {machine} first."
+        ))
+    }
 }
 
 /// Why a call to a peer has no answer.
@@ -190,7 +207,7 @@ impl Peers {
     fn reach(&self, server: &ServerId) -> Result<Connection, PeerFailure> {
         let machine = self.machine(server)?;
         let mut connection = self.connect(&machine)?;
-        let answered = connection.server_id()?;
+        let (answered, _) = connection.identity()?;
         self.heard(&machine, &answered);
         if answered != *server {
             return Err(PeerFailure::OtherServer {
@@ -231,11 +248,12 @@ impl Peers {
     }
 
     fn answering(&self, machine: &Machine) -> Result<Peer, PeerFailure> {
-        let server = self.connect(machine)?.server_id()?;
+        let (server, endpoints) = self.connect(machine)?.identity()?;
         self.heard(machine, &server);
         Ok(Peer {
             server,
             label: machine.name.clone(),
+            endpoints,
         })
     }
 
@@ -298,13 +316,15 @@ impl Connection {
         }
     }
 
-    fn server_id(&mut self) -> Result<ServerId, PeerFailure> {
+    /// The Server it answers as, and whether it runs self-hosted models.
+    fn identity(&mut self) -> Result<(ServerId, bool), PeerFailure> {
         let answer = self.ask(Method::IdentityGet(Empty {}))?;
-        serde_json::from_value(answer["server_id"].clone()).map_err(|_| {
+        let server = serde_json::from_value(answer["server_id"].clone()).map_err(|_| {
             PeerFailure::Unsupported(format!(
                 "`identity.get` answered without a server_id: {answer}"
             ))
-        })
+        })?;
+        Ok((server, answer["endpoints"] == true))
     }
 
     fn ask(&mut self, method: Method) -> Result<Value, PeerFailure> {

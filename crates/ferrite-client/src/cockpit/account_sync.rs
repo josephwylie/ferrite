@@ -384,6 +384,13 @@ impl Cockpit {
                 let Some(held) = record.held.clone().filter(|_| current == Some(record)) else {
                     return;
                 };
+                // Its Server may have been replaced by an older one while
+                // the key was taken: an Endpoint put there would be kept as
+                // a subscription, its key run as a token.
+                let keeps_endpoints = self.machines.get(&machine).is_some_and(|there| there.link.holds_endpoints());
+                if held.endpoint().is_some() && !keeps_endpoints {
+                    return;
+                }
                 let put = AccountsStep::Put {
                     id: record.id.clone(),
                     provider: held.provider(),

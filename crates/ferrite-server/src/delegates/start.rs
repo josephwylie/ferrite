@@ -117,7 +117,8 @@ impl Runs {
     ///
     /// A self-hosted model runs on its own Endpoint (ADR 0056), which is
     /// never inherited onto any other model: a plain child of a Thread on
-    /// one follows its provider's active account. A self-hosted model on
+    /// one inherits that Thread's pin (`ThreadView::plain_account`), else
+    /// follows its provider's active account. A self-hosted model on
     /// another provider than Claude is refused.
     pub fn child(
         &self,
@@ -130,10 +131,9 @@ impl Runs {
         let model = model.or_else(|| same.then(|| self.model.clone()).flatten());
         let effort = effort.unwrap_or_else(|| (same && model == self.model).then(|| self.effort.clone()).flatten());
         let refused = |refusal| ApiError::new(Code::InvalidRequest, refusal);
-        let parent_served = Served::of(self.provider, self.model.as_deref()).map_err(refused)?.is_some();
         let account = match Served::of(provider, model.as_deref()).map_err(refused)? {
             Some(served) => Some(served.account()),
-            None => same.then(|| self.account.clone()).flatten().filter(|_| !parent_served),
+            None => same.then(|| self.account.clone()).flatten(),
         };
         Ok(Runs {
             provider,
@@ -188,6 +188,8 @@ pub(super) fn launch(
 ) -> Result<(Peer, ThreadId), ApiError> {
     let failed = |failure: PeerFailure| refusal(&failure, machine);
     let peer = peers.identify(machine).map_err(failed)?;
+    let model = start.provider.and_then(|provider| ferrite_engine::engine::launch_model(provider, &start.args));
+    peer.refuse_served(model.as_deref()).map_err(|refusal| ApiError::new(Code::Failed, refusal))?;
     let (cwd, project) = match place {
         Place::Checkout(cwd, project) => (cwd, project),
         Place::Project(id) => placed(
@@ -345,22 +347,34 @@ mod tests {
 
     /// A child on a self-hosted model runs on its Endpoint, whatever its
     /// parent ran on, and carries it to another machine by name; a plain
-    /// child of a Thread on one never runs there; a self-hosted model on
-    /// another provider is refused.
+    /// child of a Thread on one runs on what that Thread hands it, its pin
+    /// or nothing; a self-hosted model on another provider is refused.
     #[test]
     fn a_self_hosted_model_decides_a_childs_account() {
         use ferrite_core::account::AccountId;
         let gpu = Account::Held(AccountId::new("gpu"));
+        let home = Account::Held(AccountId::new("home"));
         let work = Runs {
             account: Some(Account::Held(AccountId::new("work"))),
             ..parent(Provider::Claude, Some("opus"), None)
         };
         let served = work.child(None, Some("@gpu/qwen3-coder".into()), None).unwrap();
         assert_eq!((served.account.clone(), served.held()), (Some(gpu.clone()), Some(AccountId::new("gpu"))));
-        let inherited = served.child(None, None, None).unwrap();
+        // A Thread on the Endpoint hands its children its pin.
+        let pinned = Runs {
+            account: Some(home.clone()),
+            ..parent(Provider::Claude, Some("@gpu/qwen3-coder"), None)
+        };
+        let inherited = pinned.child(None, None, None).unwrap();
         assert_eq!(inherited.account, Some(gpu), "its child on the same model runs there too");
-        let plain = served.child(None, Some("opus".into()), None).unwrap();
-        assert_eq!(plain.account, None, "a plain model never runs on the Endpoint");
+        let plain = pinned.child(None, Some("opus".into()), None).unwrap();
+        assert_eq!(plain.account, Some(home), "a plain model runs on the pin");
+        let unpinned = Runs {
+            account: None,
+            ..pinned
+        };
+        let plain = unpinned.child(None, Some("opus".into()), None).unwrap();
+        assert_eq!(plain.account, None, "and with none, on the active account");
 
         let refused = work.child(Some(Provider::Codex), Some("@gpu/qwen3-coder".into()), None).unwrap_err();
         assert_eq!(refused.code, Code::InvalidRequest);
