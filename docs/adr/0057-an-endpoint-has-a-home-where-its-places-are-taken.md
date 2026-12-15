@@ -126,7 +126,8 @@ it back when it ends.
   command, a pass of the pump runs it, in the home directory as the
   start runs, once the idle minutes pass with no place taken, with a
   deadline of two minutes. A server Ferrite unloads is rested the same
-  way, by an unload in place of the command (ADR 0058). A server that never came up is never
+  way, by an unload in place of the command (ADR 0058). A park that
+  gives back the last place rests it at once (ADR 0058). A server that never came up is never
   stopped, nor is one removed or whose stop command an edit took
   away: nothing idles it. A place asked for during
   a stop waits for it to end and wakes the server again.
