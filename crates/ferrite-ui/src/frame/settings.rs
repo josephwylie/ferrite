@@ -495,16 +495,25 @@ pub enum DetailBody {
         read: SharedString,
         windows: Vec<UsageWindow>,
     },
-    /// A self-hosted server: where it answers, its context window when
-    /// one was given (`131,072 tokens`), and each model it serves as it
-    /// names it, working while it is asked again, then why that failed.
+    /// A self-hosted server: its facts, each with a value, top to bottom,
+    /// and each model it serves as it names it, working while it is asked
+    /// again, then why that failed.
     Endpoint {
-        address: SharedString,
-        context: Option<SharedString>,
+        facts: Vec<Fact>,
         models: Vec<SharedString>,
         refreshing: bool,
         refused: Option<SharedString>,
     },
+}
+
+/// One of a server's facts: `Address`, `http://100.64.0.7:8080`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fact {
+    pub title: &'static str,
+    pub value: SharedString,
+    /// A command its home runs: in the code face, cut short, whole under
+    /// the pointer.
+    pub command: bool,
 }
 
 #[derive(Clone)]

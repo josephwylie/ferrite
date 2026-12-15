@@ -7,8 +7,8 @@
 use super::*;
 use ferrite_ui::form;
 use ferrite_ui::frame::settings::{
-    AccountDetail, AccountGroup, AccountMachine, AccountMenu, AccountRow, AccountsPage, DetailBody, RowEnd, Tone,
-    UsageWindow,
+    AccountDetail, AccountGroup, AccountMachine, AccountMenu, AccountRow, AccountsPage, DetailBody, Fact, RowEnd,
+    Tone, UsageWindow,
 };
 use ferrite_ui::provider::Origin;
 
@@ -181,12 +181,11 @@ fn detail(detail: AccountDetail, cx: &App) -> gpui::Stateful<Div> {
             windows,
         } => (plan, Some(activation(make_active, cx)), usage(read, windows)),
         DetailBody::Endpoint {
-            address,
-            context,
+            facts,
             models,
             refreshing,
             refused,
-        } => (None, None, served(address, context, models, refreshing, refused)),
+        } => (None, None, served(facts, models, refreshing, refused)),
     };
     let head = div()
         .flex()
@@ -273,27 +272,32 @@ fn usage(read: SharedString, windows: Vec<UsageWindow>) -> Vec<AnyElement> {
     std::iter::once(head.into_any_element()).chain(meters).collect()
 }
 
-/// A server's facts (its address, its context window when given), then
-/// the models it serves, working while it is asked again, and why the
-/// last ask failed.
+/// A server's facts, then the models it serves, working while it is asked
+/// again, and why the last ask failed.
 fn served(
-    address: SharedString,
-    context: Option<SharedString>,
+    facts: Vec<Fact>,
     models: Vec<SharedString>,
     refreshing: bool,
     refused: Option<SharedString>,
 ) -> Vec<AnyElement> {
-    let facts = [("Address", Some(address)), ("Context window", context)]
-        .into_iter()
-        .filter_map(|(title, value)| Some((title, value?)))
-        .enumerate()
-        .map(|(at, (title, value))| {
-            let selector = format!("endpoint-{}", title.split(' ').next().unwrap_or(title).to_ascii_lowercase());
-            line(at)
-                .child(components::text_ui().flex_shrink_0().child(title))
-                .child(div().flex_1())
-                .child(sub_line(value).debug_selector(move || selector.clone()).min_w_0().truncate())
-        });
+    let facts = facts.into_iter().enumerate().map(|(at, fact)| {
+        let Fact { title, value, command } = fact;
+        let selector = format!("endpoint-{}", title.split(' ').next().unwrap_or(title).to_ascii_lowercase());
+        let face = sub_line(value.clone()).min_w_0().truncate();
+        let value = match command {
+            true => div()
+                .id(SharedString::from(selector.clone()))
+                .min_w_0()
+                .tooltip(ferrite_ui::menu::tooltip(value))
+                .child(face.font_family(FONT_CODE))
+                .into_any_element(),
+            false => face.into_any_element(),
+        };
+        line(at)
+            .child(components::text_ui().flex_shrink_0().child(title))
+            .child(div().flex_1())
+            .child(div().debug_selector(move || selector.clone()).flex().min_w_0().child(value))
+    });
     let models = models.into_iter().enumerate().map(|(at, model)| {
         let face = match refreshing {
             true => components::shimmer(model, TEXT),

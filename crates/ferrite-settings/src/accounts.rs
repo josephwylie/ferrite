@@ -24,7 +24,7 @@ use ferrite_core::account::{Account, AccountId, AccountLabel, AccountSet};
 use ferrite_core::protocol::{WireHeldAccount, WireHeldStatus, WireRateLimits, WireRateWindow};
 use ferrite_core::provider::Provider;
 use ferrite_core::MachineId;
-use ferrite_ui::frame::settings::{self, AccountMenu, ConnectionAction, DetailBody, RowEnd, Tone};
+use ferrite_ui::frame::settings::{self, AccountMenu, ConnectionAction, DetailBody, Fact, RowEnd, Tone};
 use ferrite_ui::provider::Origin;
 use ferrite_ui::source::Source;
 use gpui::{App, Context, EventEmitter, SharedString, Window};
@@ -146,6 +146,10 @@ struct Served {
     id: AccountId,
     name: SharedString,
     endpoint: ferrite_core::endpoint::Endpoint,
+    /// The Machine it was added on, by name, while the window reaches it:
+    /// only there is it asked again or changed.
+    home: Option<SharedString>,
+    hosting: Option<ferrite_core::endpoint::Hosting>,
     machines: Vec<Standing>,
 }
 
@@ -157,6 +161,8 @@ enum Refresh {
 
 /// What the CLI sign-in row is called, with no name to give it.
 const CLI_SIGN_IN: &str = "CLI sign-in";
+/// Where a server lives while the window does not reach that computer.
+const NOT_CONNECTED: &str = "Not connected";
 /// The usage line with no reading.
 const NOT_REPORTED: &str = "Not reported";
 /// The usage line with no reading, while one is being read.
@@ -346,14 +352,18 @@ impl AccountsView {
         AccountMenu::Actions(actions)
     }
 
-    /// The server selected: where it answers, what it serves, how it
-    /// stands on each Machine, and its Refresh models and Remove.
+    /// The server selected: its facts, what it serves, how it stands on
+    /// each Machine, and its Refresh models, which its home answers, and
+    /// Remove.
     fn server_detail(&self, server: Served, cx: &Context<Self>) -> settings::AccountDetail {
+        let facts = facts(&server);
         let Served {
             id,
             name,
             endpoint,
+            home,
             machines,
+            ..
         } = server;
         let refreshing = self.refreshing(&id);
         let refresh = ConnectionAction {
@@ -373,13 +383,13 @@ impl AccountsView {
             Some((asked, Refresh::Refused(said))) if *asked == id => Some(said.clone()),
             _ => None,
         };
+        let actions = home.is_some().then_some(refresh).into_iter().collect();
         settings::AccountDetail {
             origin: Origin::SelfHosted,
             name,
-            menu: self.menu(id, vec![refresh], cx),
+            menu: self.menu(id, actions, cx),
             body: DetailBody::Endpoint {
-                address: endpoint.address.to_string().into(),
-                context: endpoint.context.map(tokens),
+                facts,
                 models: endpoint.models.into_iter().map(SharedString::from).collect(),
                 refreshing,
                 refused,
@@ -482,6 +492,32 @@ fn machine(standing: Standing, cx: &Context<AccountsView>) -> settings::AccountM
             .sign_in
             .map(|(machine, provider)| action(cx, move |_, cx| cx.emit(AccountsEvent::SignIn(machine, provider)))),
     }
+}
+
+/// A server's facts, top to bottom, each only with a value: where it
+/// answers, the computer it was added on, its context window, and how
+/// that computer hosts it.
+fn facts(server: &Served) -> Vec<Fact> {
+    let hosting = server.hosting.as_ref();
+    let power = hosting.and_then(|hosting| hosting.power.as_ref());
+    let fact = |title, value: Option<SharedString>, command| value.map(|value| Fact { title, value, command });
+    [
+        fact("Address", Some(server.endpoint.address.to_string().into()), false),
+        fact("Computer", Some(server.home.clone().unwrap_or_else(|| NOT_CONNECTED.into())), false),
+        fact("Context window", server.endpoint.context.map(tokens), false),
+        fact("Slots", hosting.and_then(|hosting| hosting.slots).map(|slots| slots.to_string().into()), false),
+        fact("Starts with", power.map(|power| power.start.to_string().into()), true),
+        fact(
+            "Stops after",
+            power
+                .and_then(|power| power.stop.as_ref())
+                .map(|stop| format!("{} min idle", stop.idle_minutes).into()),
+            false,
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// A context window as the detail says it: `131,072 tokens`.
@@ -618,6 +654,11 @@ fn servers(inputs: &AccountsInputs) -> Vec<Served> {
             id: shared.name.account_id(),
             name: shared.name.to_string().into(),
             endpoint: shared.endpoint.clone(),
+            home: shared
+                .home
+                .and_then(|home| inputs.machines.iter().find(|machine| machine.key == home))
+                .map(|home| home.name.clone()),
+            hosting: shared.hosting.clone(),
             machines: inputs
                 .machines
                 .iter()
@@ -1253,6 +1294,50 @@ mod tests {
         assert!(!shows(cx, "endpoint-context"), "no context window given, none said");
         assert_eq!(text(cx, "account-machine-status-1"), "Update Ferrite");
         assert!(!shows(cx, "account-machine-why-1"));
+    }
+
+    /// A server's facts follow where it lives: the computer it was added
+    /// on, by name, and how that computer hosts it, each fact only with a
+    /// value; a start command whole under the pointer. A server whose
+    /// computer the window does not reach says so, and offers no Refresh
+    /// models, only Remove.
+    #[gpui::test]
+    fn a_servers_facts_follow_its_home(cx: &mut TestAppContext) {
+        let mut inputs = with_servers();
+        let away = inputs.machines[1].key;
+        let studio = &mut inputs.endpoints[0];
+        studio.home = Some(away);
+        studio.hosting = Some(ferrite_core::endpoint::Hosting::parse(Some(2), Some("qwen4 start --port 8080"), Some("qwen4 stop"), Some(10)).unwrap());
+        let (_host, kept, cx) = open(inputs, cx);
+
+        click(cx, "account-row-self-hosted-0");
+        assert_eq!(text(cx, "endpoint-computer"), "This computer");
+        for absent in ["endpoint-slots", "endpoint-starts", "endpoint-stops"] {
+            assert!(!shows(cx, absent), "{absent}: not hosted, not said");
+        }
+
+        click(cx, "account-row-self-hosted-1");
+        assert_eq!(text(cx, "endpoint-computer"), "box");
+        assert_eq!(text(cx, "endpoint-slots"), "2");
+        assert_eq!(text(cx, "endpoint-starts"), "qwen4 start --port 8080");
+        assert_eq!(text(cx, "endpoint-stops"), "10 min idle");
+        let order: Vec<f32> = ["endpoint-address", "endpoint-computer", "endpoint-slots", "endpoint-starts", "endpoint-stops"]
+            .map(|fact| f32::from(cx.debug_bounds(fact).unwrap().top()))
+            .to_vec();
+        assert!(order.is_sorted(), "top to bottom: {order:?}");
+        click(cx, "account-menu");
+        assert!(shows(cx, "endpoint-refresh") && shows(cx, "account-remove"));
+        click(cx, "account-menu");
+        assert!(!shows(cx, "account-remove"), "the menu shut");
+
+        keep(&kept, cx, |inputs| {
+            inputs.endpoints[0].home = None;
+            inputs.endpoints[0].hosting = None;
+        });
+        assert_eq!(text(cx, "endpoint-computer"), "Not connected");
+        click(cx, "account-menu");
+        assert!(!shows(cx, "endpoint-refresh"), "asked again only where it lives");
+        assert!(shows(cx, "account-remove"), "removed from anywhere");
     }
 
     /// Refresh models asks the window, works where the models are until it
