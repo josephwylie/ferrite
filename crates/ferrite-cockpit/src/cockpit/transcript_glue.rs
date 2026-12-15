@@ -587,7 +587,9 @@ impl CockpitView {
             let working = pane::working_tail(pane::WorkingFacts {
                 transcript: subject_view.transcript(),
                 thread: thread.thread(),
-                starting: open.starting(),
+                starting: open
+                    .starting()
+                    .then(|| pane::Start::of(open.waiting(), open.provider(), open.model())),
                 solo,
                 focused,
                 reduce_motion,

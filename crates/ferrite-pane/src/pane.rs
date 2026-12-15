@@ -51,7 +51,7 @@ pub use usage::{
 };
 pub(crate) use work_row::{StepControl, StepPress};
 pub(crate) use working::{turn_fold, FoldFace, TurnHeading};
-pub use working::{background_clock, background_link, working_tail, WorkingFacts, WorkingTail};
+pub use working::{background_clock, background_link, working_tail, Start, WorkingFacts, WorkingTail};
 pub(crate) use next_steps::render_next_steps;
 #[cfg(test)]
 use {
@@ -1539,7 +1539,7 @@ mod tests {
                 working_tail(WorkingFacts {
                     transcript: &self.0,
                     thread: ThreadId::new(1),
-                    starting: false,
+                    starting: None,
                     solo,
                     focused: false,
                     reduce_motion: true,
@@ -1551,9 +1551,9 @@ mod tests {
                 .w_full()
                 .flex()
                 .flex_col()
-                .child(line("solo-starting", starting_line(true).into_any_element()))
+                .child(line("solo-starting", starting_line(true, &Start::Plain).into_any_element()))
                 .child(line("solo-working", working(true)))
-                .child(line("group-starting", starting_line(true).into_any_element()))
+                .child(line("group-starting", starting_line(true, &Start::Plain).into_any_element()))
                 .child(line("group-working", working(false)))
         }
     }

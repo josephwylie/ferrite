@@ -65,6 +65,7 @@ struct Facts {
     first_prompt_sent: bool,
     has_prompt_history: bool,
     starting: bool,
+    waiting: Option<protocol::WireWait>,
     tuning: bool,
     native_queue_pending: bool,
     queue: Vec<QueueItem>,
@@ -121,6 +122,7 @@ impl From<ThreadState> for Facts {
             first_prompt_sent: state.first_prompt_sent,
             has_prompt_history: state.has_prompt_history,
             starting: state.starting,
+            waiting: state.waiting,
             tuning: state.tuning,
             native_queue_pending: state.native_queue_pending,
             queue: queue_of(state.queue, &state.queued),
@@ -844,6 +846,12 @@ impl<'a> ThreadView<'a> {
     /// not committed yet. Ready adapters never enter this state.
     pub fn starting(&self) -> bool {
         self.facts.starting
+    }
+
+    /// What its starting Session waits on (ADR 0057): a place on its
+    /// server, or the server starting. `None` once it is not starting.
+    pub fn waiting(&self) -> Option<protocol::WireWait> {
+        self.facts.waiting.filter(|_| self.facts.starting)
     }
 
     /// Is a turn running? A prompt written now has to wait for it.
