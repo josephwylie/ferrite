@@ -156,7 +156,9 @@ older Server, to be updated (`Cockpit::endpoints`).
 
 The window's calls: `connect_endpoint(name, address, key, context)`,
 `refresh_endpoint(id)`, `endpoints()`. An Endpoint is removed as any
-account is, by `remove_account(id)`.
+account is, by `remove_account(id)`. ADR 0057 gives `connect_endpoint`
+the Endpoint's hosting, adds `edit_endpoint`, and sends a change, a
+refresh and a removal to its Home.
 
 ## Agents
 
@@ -164,8 +166,9 @@ Agents and people name a served model as provider `claude` and the whole
 `@name/model`, in `spawn_subagent`, `spawn_thread`, `delegate_task` and
 `ferrite thread start --args --model=@gpu/...`. A served model on another
 Provider is refused at the tool, before anything starts. The tools'
-instructions say that such a model is slow, so an agent starts it in the
-background and waits for its wake, and that `spawn_subagent` reaches one
+instructions say that such a model is slow, and its start may wait for
+its server to start or for a free slot (ADR 0057), so an agent starts it
+in the background and waits for its wake, and that `spawn_subagent` reaches one
 from a Thread of any Provider.
 
 ## Measured
@@ -181,13 +184,16 @@ a stub server:
 
 ## Cut
 
-- An address per machine. A loopback address serves one machine.
+- An address per machine. A loopback address is its Home's, and other
+  computers reach it through the Home (ADR 0057).
 - Endpoints behind Codex or another CLI.
 - Titles and usage for an Endpoint.
 - Rename: remove it and add it again.
-- Polling an Endpoint, and starting or stopping its server.
-- Reaching a server through a linked machine.
-- Any timeout change: no wall-clock limit ends a turn today.
+- Polling an Endpoint between starts.
+
+ADR 0057 took three items off this list: starting and stopping its
+server, reaching a server through a linked machine, and the CLI's
+request timeout, now an hour on an Endpoint.
 
 ## Tradeoffs
 
@@ -204,8 +210,8 @@ a stub server:
 - A whole turn against a real llama.cpp server. The tests run a stub that
   answers `/v1/models`; the CLI was measured against a stub alone.
 - That the CLI waits for a slow first token on a long prompt. Its request
-  timeout (`API_TIMEOUT_MS`) was not measured, and a large prompt on a
-  small GPU may take longer.
+  timeout (`API_TIMEOUT_MS`) is set to an hour (ADR 0057) and was not
+  measured against a real long prompt.
 - That a Subagent the CLI starts inside an Endpoint Session, asking for
   an alias such as `haiku`, stays on the server. The aliases are set for
   it; no live run asked one.

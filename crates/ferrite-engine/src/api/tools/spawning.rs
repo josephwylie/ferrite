@@ -38,14 +38,14 @@ const LOCAL_INSTRUCTIONS: &str = "## Ferrite subagents and threads
 - Use `spawn_subagent` when spawning a subagent from another provider (`claude`, `codex`, `gemini`, `grok`). It runs inside this Thread's Lineage and transcript without creating a new sidebar Thread, and runs asynchronously by default (completion wakes this Thread; use `subagent_send` for follow-up messages or mid-turn steers).
 - Use `spawn_thread` only when a brand-new standalone Thread in Ferrite's sidebar is wanted.
 - Never shell out to `ferrite thread start` when spawning a subagent: call `spawn_subagent`.
-- A model starting `@` (`@gpu/qwen3-coder`) runs on a model server the user hosts: pass it with provider `claude`, from a Thread of any provider. `ferrite provider list` lists them. It is slow: start it async and wait for its wake.";
+- A model starting `@` (`@gpu/qwen3-coder`) runs on a model server the user hosts: pass it with provider `claude`, from a Thread of any provider. `ferrite provider list` lists them. It is slow, and its start may wait for its server to start or for a free slot: start it async and wait for its wake.";
 
 const LINKED_INSTRUCTIONS: &str = "## Ferrite subagents and threads
 
 - Use `spawn_subagent` when spawning a subagent from another provider (`claude`, `codex`, `gemini`, `grok`). It runs inside this Thread's Lineage and transcript without creating a new sidebar Thread, and runs asynchronously by default (completion wakes this Thread; use `subagent_send` for follow-up messages or mid-turn steers).
 - Use `spawn_thread` only when a brand-new standalone Thread in Ferrite's sidebar is wanted.
 - Never shell out to `ferrite thread start` when spawning a subagent: call `spawn_subagent`.
-- A model starting `@` (`@gpu/qwen3-coder`) runs on a model server the user hosts: pass it with provider `claude`, from a Thread of any provider. `ferrite provider list` lists them. It is slow: start it async and wait for its wake.
+- A model starting `@` (`@gpu/qwen3-coder`) runs on a model server the user hosts: pass it with provider `claude`, from a Thread of any provider. `ferrite provider list` lists them. It is slow, and its start may wait for its server to start or for a free slot: start it async and wait for its wake.
 - Pass `machine` to `spawn_subagent` or `spawn_thread` to run on a saved remote machine.";
 
 pub(super) fn instructions(linked_machines: bool) -> &'static str {

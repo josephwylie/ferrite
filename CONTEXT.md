@@ -83,9 +83,29 @@ is written `@<name>/<model>` (`@gpu/qwen3-coder`) wherever a model is
 written, so the model names its server and its credential and the three
 cannot disagree. Nobody pins an Endpoint or makes it active: a Thread on
 one of its models runs on it, and on nothing else. Like every account it
-is the same on every linked computer (ADR 0056).
+is the same on every linked computer (ADR 0056); how it is hosted, its
+slots and the commands that start and stop it, is its Home's alone
+(ADR 0057).
 _Avoid_: provider (its Provider is Claude); local model (the server may
 be on another computer); base URL (that is its address).
+
+**Home**
+The computer whose Server added an Endpoint, the one that proved it could
+reach the address. Its places are taken there, and only there is the
+server started, stopped and counted against its slots. A Session on
+another computer holds its place from there, and when the address is the
+Home's loopback, the Home carries the Session's connections to it
+(ADR 0057).
+_Avoid_: host, owner (Ferrite never owns the server).
+
+**Place**
+One of an Endpoint's slots, held by a Session for its whole life. A
+Session takes one at the Endpoint's Home before its CLI starts: it waits
+in line while every slot is held, then while the server is started if
+it does not answer, and gives the place back when it ends. A settled
+Session whose place another wants ends at once (ADR 0057).
+_Avoid_: slot (what a server has; a place is a Session's hold on one),
+lease, lock.
 
 **Pane**
 The board's one plane, showing one Thread: its transcript and its Composer,

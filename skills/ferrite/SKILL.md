@@ -109,8 +109,9 @@ provider, and the whole name as the model.
 
 `"$F" provider list` lists each one under `claude`, as
 `orchestrator_capabilities` does. Your `spawn_subagent`, `spawn_thread`
-and `delegate_task` tools take it the same way. Such a model is slow:
-start it in the background and let its wake tell you it finished. It runs
+and `delegate_task` tools take it the same way. Such a model is slow, and
+its start may wait for its server to start or for a free slot: start it
+in the background and let its wake tell you it finished. It runs
 on its server alone, never on a subscription: a machine that does not hold
 the Endpoint refuses the start by name, and so does one that cannot reach
 the server. Its Thread takes its first line as its title, and reports no
