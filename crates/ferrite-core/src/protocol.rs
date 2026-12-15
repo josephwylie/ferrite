@@ -1363,6 +1363,9 @@ pub struct WireHeldEndpoint {
 /// tells it and keeps it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WireReported {
+    /// Which server it is: a kind this build does not know is none.
+    #[serde(default, with = "crate::endpoint::kind_on_the_wire", skip_serializing_if = "Option::is_none")]
+    pub kind: Option<crate::endpoint::Kind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1372,6 +1375,7 @@ pub struct WireReported {
 impl From<WireReported> for crate::endpoint::Reported {
     fn from(reported: WireReported) -> Self {
         Self {
+            kind: reported.kind,
             context: reported.context.filter(|context| *context > 0),
             slots: reported.slots.and_then(std::num::NonZeroU32::new),
         }
@@ -1381,6 +1385,7 @@ impl From<WireReported> for crate::endpoint::Reported {
 impl From<crate::endpoint::Reported> for WireReported {
     fn from(reported: crate::endpoint::Reported) -> Self {
         Self {
+            kind: reported.kind,
             context: reported.context,
             slots: reported.slots.map(std::num::NonZeroU32::get),
         }

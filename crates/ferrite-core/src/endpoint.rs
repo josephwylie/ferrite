@@ -241,10 +241,75 @@ pub struct Hosting {
 /// carried. What the operator typed wins over each.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Reported {
-    /// The context window its models report, when they report one alike.
+    /// Which server it is, when it told without a key (ADR 0058).
+    pub kind: Option<Kind>,
+    /// The context window its models report, when they report one alike,
+    /// else the one its kind reports.
     pub context: Option<u32>,
     /// How many requests it serves at once.
     pub slots: Option<NonZeroU32>,
+}
+
+/// Which model server one is, as Ferrite tells them apart without a key
+/// (ADR 0058): what decides how it reports its context window and slots,
+/// and whether Ferrite can have it unload its models.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Kind {
+    PolyStrata,
+    LlamaCpp,
+    Ollama,
+    LmStudio,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 4] = [Kind::PolyStrata, Kind::LlamaCpp, Kind::Ollama, Kind::LmStudio];
+
+    /// Its name on the wire and in a file.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::PolyStrata => "polystrata",
+            Kind::LlamaCpp => "llama_cpp",
+            Kind::Ollama => "ollama",
+            Kind::LmStudio => "lm_studio",
+        }
+    }
+
+    /// The kind named `wire`: none for a name this build does not know.
+    pub fn named(wire: &str) -> Option<Kind> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == wire)
+    }
+}
+
+/// Its name as its makers write it.
+impl std::fmt::Display for Kind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Kind::PolyStrata => "PolyStrata",
+            Kind::LlamaCpp => "llama.cpp",
+            Kind::Ollama => "Ollama",
+            Kind::LmStudio => "LM Studio",
+        })
+    }
+}
+
+/// An optional `Kind` on the wire, by `#[serde(with)]`: a kind a later
+/// build names is none here, never a message refused.
+pub mod kind_on_the_wire {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use super::Kind;
+
+    pub fn serialize<S: Serializer>(kind: &Option<Kind>, serializer: S) -> Result<S::Ok, S::Error> {
+        match kind {
+            Some(kind) => serializer.serialize_some(kind.as_str()),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Kind>, D::Error> {
+        let named = Option::<String>::deserialize(deserializer)?;
+        Ok(named.as_deref().and_then(Kind::named))
+    }
 }
 
 /// How an Endpoint's server is started, and stopped.
@@ -498,6 +563,20 @@ mod tests {
             let refused = Hosting::parse(slots, start, stop, idle).unwrap_err();
             assert!(refused.contains(said), "{refused}");
         }
+    }
+
+    /// Each kind goes by its wire name and back; one a later build names
+    /// is no kind here, and the message it came in still reads.
+    #[test]
+    fn a_kind_this_build_does_not_know_is_none() {
+        use crate::protocol::WireReported;
+        for kind in Kind::ALL {
+            let sent = serde_json::to_string(&WireReported { kind: Some(kind), ..WireReported::default() }).unwrap();
+            assert_eq!(serde_json::from_str::<WireReported>(&sent).unwrap().kind, Some(kind), "{sent}");
+        }
+        let later: WireReported = serde_json::from_str(r#"{"kind":"vllm","slots":2}"#).unwrap();
+        assert_eq!((later.kind, later.slots), (None, Some(2)));
+        assert_eq!(Kind::LlamaCpp.to_string(), "llama.cpp");
     }
 
     #[test]

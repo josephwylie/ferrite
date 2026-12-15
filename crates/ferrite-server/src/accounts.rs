@@ -795,6 +795,7 @@ impl Asking {
                 // that does: a number only when every model reports it.
                 let contexts: BTreeSet<Option<u32>> = listed.iter().map(|model| model.context).collect();
                 let reported = Reported {
+                    kind: None,
                     context: contexts.first().copied().flatten().filter(|_| contexts.len() == 1),
                     slots: ferrite_engine::providers::endpoint::slots(&endpoint.address, &key),
                 };
@@ -1633,7 +1634,7 @@ mod tests {
         let ServerMessage::HeldAccounts { endpoints, .. } = reopened.message(0) else {
             panic!("the message lists the accounts");
         };
-        assert_eq!(endpoints[0].reported, Some(WireReported { context: Some(32_768), slots: Some(1) }), "a restart keeps it");
+        assert_eq!(endpoints[0].reported, Some(WireReported { kind: None, context: Some(32_768), slots: Some(1) }), "a restart keeps it");
         let slots = || reopened.hosting(&gpu()).unwrap().slots.map(|slots| slots.get());
         assert_eq!(slots(), Some(1), "none typed: its own");
 
@@ -1660,7 +1661,7 @@ mod tests {
     fn a_context_window_only_some_models_report_is_none() {
         let held = Accounts::open(&crate::tests::scratch("held-reported-unlike"), Vault::Files, here());
         let shown = added(&held, one_slot_serving(r#"{"data":[{"id":"qwen4","context_length":131072},{"id":"coder"}]}"#));
-        assert_eq!(shown.reported, Some(WireReported { context: None, slots: Some(1) }));
+        assert_eq!(shown.reported, Some(WireReported { kind: None, context: None, slots: Some(1) }));
     }
 
     /// A removed account keeps a marker and no token, here or on disk; a

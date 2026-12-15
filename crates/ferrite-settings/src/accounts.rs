@@ -1384,6 +1384,7 @@ mod tests {
     fn a_servers_own_context_window_and_slots_show_when_none_was_typed(cx: &mut TestAppContext) {
         let mut inputs = with_servers();
         let reported = ferrite_core::endpoint::Reported {
+            kind: None,
             context: Some(32_768),
             slots: std::num::NonZeroU32::new(1),
         };

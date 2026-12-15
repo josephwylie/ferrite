@@ -165,6 +165,7 @@ fn edit_leaves_what_the_server_said_untyped(cx: &mut TestAppContext) {
         view.read_with(cx, |view, cx| view.cockpit.read(cx).endpoints()[0].home.as_ref().map(|home| home.reported))
     };
     let said = ferrite_core::endpoint::Reported {
+        kind: None,
         context: Some(32_768),
         slots: std::num::NonZeroU32::new(1),
     };

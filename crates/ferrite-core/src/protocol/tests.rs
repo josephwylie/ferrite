@@ -1969,6 +1969,24 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 ok: Some(Done::Endpoint {
                     endpoint: WireHeldEndpoint {
                         reported: Some(WireReported {
+                            kind: None,
+                            context: Some(131_072),
+                            slots: Some(1),
+                        }),
+                        ..hosted_wire_endpoint()
+                    },
+                }),
+                error: None,
+            }),
+        ),
+        (
+            "reply_endpoint_reported_kind",
+            Sample::Server(ServerMessage::Reply {
+                id: 290,
+                ok: Some(Done::Endpoint {
+                    endpoint: WireHeldEndpoint {
+                        reported: Some(WireReported {
+                            kind: Some(crate::endpoint::Kind::LlamaCpp),
                             context: Some(131_072),
                             slots: Some(1),
                         }),
