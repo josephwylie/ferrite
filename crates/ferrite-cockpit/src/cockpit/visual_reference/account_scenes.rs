@@ -5,9 +5,13 @@
 //! Thread pinned to its second of three accounts, the same Thread
 //! following the active one, a Codex Thread, which has no choice, and a
 //! new chat's draft pinned before its first send.
-//! Then the self-hosted servers: the page with two, `gpu` shown, the sheet
-//! its + puts up refusing a context window that is no number, and the model
-//! picker on its Self-hosted tab, listing both servers' models.
+//! Then the self-hosted servers: the page with two, `gpu` shown, added on
+//! this computer; `gpu` added on mac-studio, which hosts it with two slots,
+//! a start and a stop command; the sheet its + puts up refusing a context
+//! window that is no number; the sheet its Edit puts up, filled in; the
+//! model picker on its Self-hosted tab, each server's models under its
+//! name, over a Thread on a served model; and a Thread on `gpu` waiting
+//! for a place, two ahead.
 //! The window is real; what the page reads is a fixture handed to its
 //! `Source`, and the card's accounts a fixture in place of the machines'
 //! (`accounts_shown`), as no scene runs Servers that hold accounts. Seeded
@@ -37,6 +41,9 @@ pub(super) const STATES: &[&str] = &[
     "settings-accounts-servers",
     "accounts-server-refused",
     "picker-self-hosted",
+    "settings-accounts-server-hosted",
+    "accounts-server-edit",
+    "thread-waiting-place",
 ];
 
 pub(super) fn handles(state: &str) -> bool {
@@ -56,17 +63,23 @@ pub(super) fn build(state: &str) -> (Scene, Setup) {
     if state == "picker-self-hosted" {
         return served_picker();
     }
+    if state == "thread-waiting-place" {
+        return waiting_for_a_place();
+    }
     if state.starts_with("usage-") {
         return usage(state);
     }
     let inputs = match state {
         "settings-accounts-one" => one(),
         "settings-accounts-servers" => with_servers(),
+        "settings-accounts-server-hosted" => with_hosted_server(),
         _ => many(),
     };
     let naming = state == "accounts-name-step";
-    let server = (state == "settings-accounts-servers").then(|| name(SHOWN_SERVER).account_id());
+    let server = matches!(state, "settings-accounts-servers" | "settings-accounts-server-hosted")
+        .then(|| name(SHOWN_SERVER).account_id());
     let refused = state == "accounts-server-refused";
+    let editing = state == "accounts-server-edit";
     let setup: Setup = Box::new(move |view, window, cx| {
         view.toggle_settings(cx);
         let Some(settings) = view.settings_sheet(cx) else {
@@ -103,6 +116,15 @@ pub(super) fn build(state: &str) -> (Scene, Setup) {
                     sheet.type_and_submit(["gpu", "http://100.64.0.7:8080", "", "128k", "", "", "", ""], cx)
                 });
             }
+        }
+        if editing {
+            let kept = ferrite_settings::endpoint::Kept {
+                name: SHOWN_SERVER.into(),
+                address: "http://127.0.0.1:8080".into(),
+                context: Some(131_072),
+                hosting: gpu_hosting(),
+            };
+            view.endpoint_sheet(ferrite_settings::endpoint::Purpose::Edit(kept), cx);
         }
     });
     (Scene::new("settings-accounts"), setup)
@@ -423,6 +445,7 @@ fn with_servers() -> AccountsInputs {
         &["qwen3-coder-30b", "Qwen/Qwen3-235B-A22B-Instruct", "llama-4-scout-17b", "gpt-oss-120b"],
     );
     gpu.endpoint.context = Some(131_072);
+    gpu.home = Some(keys[0]);
     gpu.machines = vec![
         (keys[0], EndpointThere::Held),
         (keys[1], EndpointThere::Held),
@@ -434,12 +457,42 @@ fn with_servers() -> AccountsInputs {
         (keys[1], EndpointThere::Older),
         (keys[2], EndpointThere::Held),
     ];
+    studio.home = Some(keys[2]);
     inputs.endpoints = vec![studio, gpu];
     inputs
 }
 
-/// The model picker on its Self-hosted tab: a Claude Thread whose Session
-/// announced Claude's models and the models of `gpu` and `studio`.
+/// How mac-studio hosts `gpu`: two at once, started with a long command
+/// line, stopped after 15 idle minutes.
+fn gpu_hosting() -> ferrite_core::endpoint::Hosting {
+    ferrite_core::endpoint::Hosting::parse(
+        Some(2),
+        Some("llama-server -m ~/models/qwen3-coder-30b-a3b-q4_k_m.gguf --port 8080 -c 131072 -ngl 99 --parallel 2"),
+        Some("pkill -f llama-server"),
+        Some(15),
+    )
+    .expect("a hosting")
+}
+
+/// `with_servers()`, `gpu` added on mac-studio, which listens on its own
+/// loopback and hosts it as `gpu_hosting` says.
+fn with_hosted_server() -> AccountsInputs {
+    let mut inputs = with_servers();
+    let studio_mac = inputs.machines[1].key;
+    let gpu = inputs
+        .endpoints
+        .iter_mut()
+        .find(|server| server.name.as_str() == SHOWN_SERVER)
+        .expect("gpu");
+    gpu.endpoint.address = Address::parse("http://127.0.0.1:8080").expect("an address");
+    gpu.home = Some(studio_mac);
+    gpu.hosting = Some(gpu_hosting());
+    inputs
+}
+
+/// The model picker on its Self-hosted tab: a Thread on `gpu`'s
+/// `qwen3-coder-30b`, whose Session announced Claude's models and the
+/// models of `gpu` and `studio`. A served model takes no effort.
 fn served_picker() -> (Scene, Setup) {
     let mut scene = Scene::new("picker-self-hosted");
     let shop = scene.project("shop");
@@ -456,6 +509,8 @@ fn served_picker() -> (Scene, Setup) {
         .text("The cart now survives a declined card, and a test covers it.")
         .end(0.04);
     scene.core.pump();
+    let _ = scene.core.set_model(thread, Some("@gpu/qwen3-coder-30b".into())).now();
+    scene.core.pump();
     let setup: Setup = Box::new(move |view, _, cx| {
         view.open_provider_picker(thread, cx);
         if let Some(picker) = view.model_picker().map(|picker| picker.view.clone()) {
@@ -465,4 +520,21 @@ fn served_picker() -> (Scene, Setup) {
         }
     });
     (scene, setup)
+}
+
+/// A Thread on `gpu`'s `qwen3-coder-30b` whose prompt is sent, its start
+/// waiting for a place on `gpu`, two ahead of it.
+fn waiting_for_a_place() -> (Scene, Setup) {
+    let mut scene = Scene::new("thread-waiting-place");
+    let shop = scene.project("shop");
+    let (thread, _feed) = scene.open(Provider::Claude, &shop, "Checkout keeps the cart on a failed card");
+    let _ = scene.core.set_model(thread, Some("@gpu/qwen3-coder-30b".into())).now();
+    scene.core.pump();
+    // Parked and revived on its served model, its next start waits.
+    let _ = scene.core.park(thread).now();
+    scene.waits.set(Some(ferrite_core::protocol::WireWait::Place { ahead: 2 }));
+    let _ = scene.core.revive(thread).now();
+    let _ = scene.core.send(thread, "A declined card empties the cart. Keep the cart.".into());
+    scene.core.pump();
+    (scene, Box::new(|_, _, _| {}))
 }

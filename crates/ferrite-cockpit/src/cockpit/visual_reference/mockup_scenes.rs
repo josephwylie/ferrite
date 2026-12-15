@@ -135,6 +135,7 @@ pub(super) fn build(state: &str) -> (Scene, Setup) {
     let scene = Scene {
         core,
         feeds: sessions.feeds(),
+        waits: Default::default(),
         root,
         hold: vec![
             Box::new(fixture) as Box<dyn std::any::Any>,
