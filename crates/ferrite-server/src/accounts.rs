@@ -496,6 +496,12 @@ impl Accounts {
         Ok(true)
     }
 
+    /// The Server the Endpoint `name` is home to, when it is kept here.
+    pub(crate) fn home_of(&self, name: &EndpointName) -> Option<ServerId> {
+        let copy = self.copy();
+        copy.set.held(&name.account_id()).and_then(Held::endpoint).map(|endpoint| endpoint.home.clone())
+    }
+
     /// How this machine hosts the Endpoint `name`, when it is its home; or
     /// why not, in words.
     pub(crate) fn hosting(&self, name: &EndpointName) -> Result<Hosting, String> {

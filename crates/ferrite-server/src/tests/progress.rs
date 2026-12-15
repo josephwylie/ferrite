@@ -113,7 +113,7 @@ impl Spawner for OffLoop {
         self.spawn.launched(&request);
         let session = self.spawn.scripted();
         let gate = self.gate.clone();
-        ferrite_engine::session::SessionLifecycle::background(move || {
+        ferrite_engine::session::SessionLifecycle::background(move |_| {
             let _ = gate.lock().unwrap().recv();
             prepare()?;
             Ok(Box::new(session) as Box<dyn Session + Send>)

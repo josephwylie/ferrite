@@ -671,6 +671,8 @@ struct Thread {
     /// Its state may differ from what its windows were last told
     /// (`Threads`).
     state_changed: bool,
+    /// What its start waited on when its windows were last told.
+    shown_wait: Option<protocol::WireWait>,
     /// Where the next Session takes up the conversation when not at the
     /// end `resume` names: a rewind or a fork its provider could not make
     /// in place (`ThreadSnapshot::resume_at`).
@@ -835,6 +837,7 @@ impl Thread {
             agent_args: None,
             project: None,
             state_changed: true,
+            shown_wait: None,
             resume_at: None,
             rewinding: None,
             reserved_worktree: None,
@@ -969,7 +972,7 @@ impl Thread {
             first_prompt_sent: self.first_prompt_sent,
             has_prompt_history: self.prompt_history.has_entries(),
             starting: self.starting(),
-            waiting: None,
+            waiting: self.waiting(),
             working: self.busy(),
             tuning: self.tuning.is_some(),
             native_queue_pending: self.native_queue.pending(),
@@ -1085,6 +1088,24 @@ impl Thread {
                 .as_ref()
                 .is_some_and(SessionLifecycle::is_starting)
                 && (!self.woken || !self.awaiting.prompts.is_empty())
+    }
+
+    /// What its start waits on before its CLI can start (ADR 0057), while
+    /// a window shows it starting.
+    fn waiting(&self) -> Option<protocol::WireWait> {
+        if !self.starting() {
+            return None;
+        }
+        let replacing = self.replacement.as_ref().and_then(|replacement| replacement.session.as_ref());
+        replacing.or(self.session.as_ref()).and_then(SessionLifecycle::waiting)
+    }
+
+    /// Whether what its start waits on moved since its windows were told.
+    fn wait_moved(&mut self) -> bool {
+        let waiting = self.waiting();
+        let moved = waiting != self.shown_wait;
+        self.shown_wait = waiting;
+        moved
     }
 
     /// End a Session started unseen that nothing waits on yet: nothing of
@@ -1259,15 +1280,17 @@ impl Thread {
     }
 
     /// Whether its Session has outlived its use at `now` (ADR 0032): not
-    /// at work for `HELD_AT_REST`, or at all on a `stale` CLI. Starts the
-    /// count on the first call at rest.
+    /// at work for `HELD_AT_REST`, or at all on a `stale` CLI or one whose
+    /// place on its self-hosted server another wants (ADR 0057). Starts
+    /// the count on the first call at rest.
     fn outlived_use(&mut self, now: Instant, stale: bool) -> bool {
         if self.session.is_none() || self.at_work() {
             self.settled_at = None;
             return false;
         }
         let since = *self.settled_at.get_or_insert(now);
-        stale || now.saturating_duration_since(since) >= HELD_AT_REST
+        let wanted = self.session.as_ref().and_then(SessionLifecycle::session).is_some_and(|session| session.wanted());
+        stale || wanted || now.saturating_duration_since(since) >= HELD_AT_REST
     }
 
     /// Whether the model and effort can change now: not mid-turn, not
@@ -3775,6 +3798,7 @@ impl Engine {
             if let Some(session) = thread.session.as_ref().and_then(SessionLifecycle::session) {
                 thread.state_changed |= thread.announced.ask(session);
             }
+            thread.state_changed |= thread.wait_moved();
             // Fold answers from the previous frame before asking the Lexer
             // for new work; highlighted Blocks remain an explicit next-frame wake.
             let highlighted = thread.activity.apply(ActivityInput::DrainHighlights);

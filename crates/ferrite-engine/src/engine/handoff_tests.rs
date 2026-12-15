@@ -162,7 +162,7 @@ impl Spawner for Spawn {
             return self.spawn(request).map(SessionLifecycle::ready);
         };
         let session = self.started();
-        SessionLifecycle::background(move || {
+        SessionLifecycle::background(move |_| {
             let _ = gate.recv();
             Ok(Box::new(session) as Box<dyn Session + Send>)
         })

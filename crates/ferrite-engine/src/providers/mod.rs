@@ -231,6 +231,12 @@ pub trait Session {
             "this Session cannot be handed over",
         ))
     }
+
+    /// Whether the place it holds on a self-hosted server is wanted by
+    /// another, or lost (ADR 0057): at rest, it ends at once.
+    fn wanted(&self) -> bool {
+        false
+    }
 }
 
 /// What a rewind asks of a Session (`Session::rewind`).
@@ -395,6 +401,10 @@ impl Session for ClaudeSession {
 
     fn freezable(&self) -> io::Result<()> {
         ClaudeSession::freezable(self)
+    }
+
+    fn wanted(&self) -> bool {
+        ClaudeSession::wanted(self)
     }
 }
 

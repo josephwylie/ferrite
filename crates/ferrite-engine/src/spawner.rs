@@ -17,8 +17,8 @@ use crate::providers::{
     ResumeRefused, Session,
 };
 use ferrite_core::account::Account;
-use ferrite_core::endpoint::Served;
-use crate::session::SessionLifecycle;
+use ferrite_core::endpoint::{Address, EndpointName, Served};
+use crate::session::{SessionLifecycle, Starting};
 use ferrite_core::runtime_mode::RuntimeMode;
 use ferrite_core::settings::SessionDefaults;
 use ferrite_core::ThreadId;
@@ -34,6 +34,25 @@ pub trait Credentials: Send + Sync {
     /// Endpoint and key; or, when this machine has none, why, in words that
     /// name the account and the machine.
     fn backing(&self, id: &ferrite_core::account::AccountId) -> Result<Backing, String>;
+}
+
+/// The places on self-hosted servers (ADR 0057): the Server keeps them,
+/// at the server's home or from another computer.
+pub trait Places: Send + Sync {
+    /// Take a place on the Endpoint `name`, at `address`, for a Session
+    /// here, telling `starting` what it waits on: the place, or why not, in
+    /// words. A wait ends once `starting` is cancelled.
+    fn take(&self, name: &EndpointName, address: &Address, starting: &Starting) -> Result<Box<dyn Place>, String>;
+}
+
+/// A place a Session holds on its self-hosted server for as long as it
+/// runs, given back when dropped.
+pub trait Place: Send {
+    /// Where its CLI reaches the server: its own address, or a listener
+    /// here carrying each connection to its home.
+    fn address(&self) -> &Address;
+    /// Whether another waits for it, or it is lost.
+    fn wanted(&self) -> bool;
 }
 
 /// How the app starts Sessions: the Thread's stored choice becomes a
@@ -55,6 +74,9 @@ pub struct Spawn {
     /// The tokens of the accounts this machine holds. `None`: it holds
     /// none, and a Session on a held account does not start.
     pub credentials: Option<Arc<dyn Credentials>>,
+    /// The places on self-hosted servers. `None`: a served model's Session
+    /// starts on its server as it answers, with no line and no wake.
+    pub places: Option<Arc<dyn Places>>,
 }
 
 impl Spawn {
@@ -69,6 +91,7 @@ impl Spawn {
             api: None,
             api_tools: None,
             credentials: None,
+            places: None,
         }
     }
 
@@ -249,7 +272,7 @@ impl Spawner for Spawn {
 
     fn spawn(&mut self, request: SpawnRequest) -> io::Result<Box<dyn Session>> {
         self.config(request)?
-            .spawn()
+            .spawn(&Starting::default())
             .map(|session| session as Box<dyn Session>)
     }
 
@@ -277,9 +300,9 @@ impl Spawner for Spawn {
         request: SpawnRequest,
     ) -> io::Result<SessionLifecycle> {
         let config = self.config(request)?;
-        SessionLifecycle::background(move || {
+        SessionLifecycle::background(move |starting| {
             prepare()?;
-            config.spawn()
+            config.spawn(starting)
         })
     }
 }
@@ -288,22 +311,35 @@ impl Spawner for Spawn {
 /// read at the moment of the request, as before) and carried to the
 /// spawning thread.
 enum SessionConfig {
-    Claude(ClaudeConfig),
+    /// With the places a served model's Session takes one of.
+    Claude(ClaudeConfig, Option<Arc<dyn Places>>),
     Codex(CodexConfig),
     Acp(AcpConfig),
 }
 
 impl SessionConfig {
-    fn spawn(self) -> io::Result<Box<dyn Session + Send>> {
+    /// Start it, telling `starting` what it waits on first. A served
+    /// model's Session takes its place on its server, which may wait for a
+    /// slot or for the server to wake, then asks the server through the
+    /// address its CLI is given whether it serves the model.
+    fn spawn(self, starting: &Starting) -> io::Result<Box<dyn Session + Send>> {
         match self {
-            SessionConfig::Claude(config) => {
-                if let Backing::Endpoint { name, address, key, .. } = &config.backing {
+            SessionConfig::Claude(mut config, places) => {
+                let mut place = None;
+                if let Backing::Endpoint { name, address, key, .. } = &mut config.backing {
+                    if let Some(places) = &places {
+                        let taken = places.take(name, address, starting).map_err(io::Error::other)?;
+                        starting.wait(None);
+                        *address = taken.address().clone();
+                        place = Some(taken);
+                    }
                     let model = config.model.as_deref().unwrap_or_default();
                     crate::providers::endpoint::ready(name, address, key, model).map_err(io::Error::other)?;
                 }
                 let resuming = config.resume.is_some();
                 let mut session = ClaudeSession::spawn(config)
                     .map_err(|e| ResumeRefused::error(resuming, e.to_string()))?;
+                session.hold(place);
                 // Before the operator can type `@`: a fresh CLI answers its
                 // first file search from no index.
                 session.warm_file_index();
@@ -332,7 +368,7 @@ impl SessionConfig {
     ) -> io::Result<Box<dyn Session>> {
         let handoff = handoff.into_cli()?;
         match self {
-            SessionConfig::Claude(config) => Ok(Box::new(ClaudeSession::thaw(config, handoff)?)),
+            SessionConfig::Claude(config, _) => Ok(Box::new(ClaudeSession::thaw(config, handoff)?)),
             SessionConfig::Codex(config) => Ok(Box::new(CodexSession::thaw(config, handoff)?)),
             SessionConfig::Acp(config) => Ok(Box::new(AcpSession::thaw(config, handoff)?)),
         }
@@ -431,7 +467,7 @@ impl Spawn {
                     env,
                     args,
                     ..ClaudeConfig::default()
-                })
+                }, self.places.clone())
             }
             Provider::Codex => {
                 // Written for Codex's terminal UI (ADR 0030).
@@ -613,7 +649,7 @@ mod tests {
             cap: None,
             delegated_from: None,
         };
-        let SessionConfig::Claude(claude) = served.config(request(Provider::Claude, Some(&worker))).unwrap()
+        let SessionConfig::Claude(claude, _) = served.config(request(Provider::Claude, Some(&worker))).unwrap()
         else {
             panic!("a Claude config");
         };
@@ -625,7 +661,7 @@ mod tests {
             panic!("a Codex config");
         };
         assert!(codex.api_tools.is_some());
-        let SessionConfig::Claude(ordinary) = served.config(request(Provider::Claude, None)).unwrap() else {
+        let SessionConfig::Claude(ordinary, _) = served.config(request(Provider::Claude, None)).unwrap() else {
             panic!("a Claude config");
         };
         let told = ordinary.instructions.expect("told of its PR tools");
@@ -703,7 +739,7 @@ mod tests {
             cap: None,
             delegated_from: None,
         };
-        let SessionConfig::Claude(claude) =
+        let SessionConfig::Claude(claude, _) =
             served.config(request(Provider::Claude, Some(&coordinator))).unwrap()
         else {
             panic!("a Claude config");
@@ -719,7 +755,7 @@ mod tests {
             assert!(told.contains("`proposal_raise`"), "{told}");
         }
         for owner in [Some(&worker), None] {
-            let SessionConfig::Claude(claude) = served.config(request(Provider::Claude, owner)).unwrap()
+            let SessionConfig::Claude(claude, _) = served.config(request(Provider::Claude, owner)).unwrap()
             else {
                 panic!("a Claude config");
             };
@@ -760,7 +796,7 @@ mod tests {
                 delegated_from,
             };
             match served.config(request).unwrap() {
-                SessionConfig::Claude(config) => config.operator_reads,
+                SessionConfig::Claude(config, _) => config.operator_reads,
                 SessionConfig::Codex(_) | SessionConfig::Acp(_) => unreachable!(),
             }
         };
@@ -808,7 +844,7 @@ mod tests {
         assert_eq!(codex.env[1].1, "/store/api.sock");
 
         let alone = Spawn::new(Arc::default(), None);
-        let SessionConfig::Claude(claude) = alone.config(request(Provider::Claude)).unwrap() else {
+        let SessionConfig::Claude(claude, _) = alone.config(request(Provider::Claude)).unwrap() else {
             panic!("a Claude request makes a Claude config");
         };
         assert_eq!(claude.env, [("FERRITE_THREAD_ID".to_string(), "12".into())]);
@@ -849,12 +885,12 @@ mod tests {
             permission_mode,
             cap,
         )).unwrap() {
-            SessionConfig::Claude(config) => config.permission_mode,
+            SessionConfig::Claude(config, _) => config.permission_mode,
             SessionConfig::Codex(_) | SessionConfig::Acp(_) => unreachable!(),
         };
         let codex = |cap| match spawn.config(request(Provider::Codex, None, cap)).unwrap() {
             SessionConfig::Codex(config) => (config.approval_policy, config.sandbox),
-            SessionConfig::Claude(_) | SessionConfig::Acp(_) => unreachable!(),
+            SessionConfig::Claude(_, _) | SessionConfig::Acp(_) => unreachable!(),
         };
         let approval = Some(RuntimeMode::ApprovalRequired);
         assert_eq!(claude(None, approval).as_deref(), Some("default"));
@@ -904,7 +940,7 @@ mod tests {
             delegated_from: None,
         };
         match spawn.config(request).unwrap() {
-            SessionConfig::Claude(config) => (config.permission_mode, None),
+            SessionConfig::Claude(config, _) => (config.permission_mode, None),
             SessionConfig::Codex(config) => (config.approval_policy, config.sandbox),
             SessionConfig::Acp(config) => (config.permission_mode, None),
         }
@@ -1134,7 +1170,7 @@ mod tests {
     /// The credential environment a start's CLI gets, as its command sets
     /// or takes it away, and its arguments.
     fn launched(spawn: &Spawn, request: SpawnRequest) -> Result<(BTreeMap<String, Option<String>>, Vec<String>), String> {
-        let SessionConfig::Claude(config) = spawn.config(request).map_err(|error| error.to_string())? else {
+        let SessionConfig::Claude(config, _) = spawn.config(request).map_err(|error| error.to_string())? else {
             unreachable!("a Claude start");
         };
         let command = crate::providers::claude_command(&config.program, &config);
@@ -1274,14 +1310,80 @@ mod tests {
                 gpu_address: address,
                 ..Holds::default()
             });
-            let Ok(SessionConfig::Claude(mut config)) = spawn.config(start(Provider::Claude, Some("@gpu/qwen4"), held("gpu"))) else {
+            let Ok(SessionConfig::Claude(mut config, _)) = spawn.config(start(Provider::Claude, Some("@gpu/qwen4"), held("gpu"))) else {
                 panic!("a Claude start");
             };
             config.program = "no-such-claude-cli".into();
             let began = std::time::Instant::now();
-            let refused = SessionConfig::Claude(config).spawn().err().unwrap().to_string();
+            let refused = SessionConfig::Claude(config, None).spawn(&Starting::default()).err().unwrap().to_string();
             assert!(began.elapsed() < std::time::Duration::from_secs(4), "{refused}");
             assert!(refused.contains(said) && refused.contains(address), "{refused}");
         }
+    }
+
+    /// Places that hand out a place at `at`, or refuse, and count what is
+    /// given back.
+    struct Lined {
+        at: Result<Address, String>,
+        given_back: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    struct Seat(Address, Arc<std::sync::atomic::AtomicUsize>);
+
+    impl Place for Seat {
+        fn address(&self) -> &Address {
+            &self.0
+        }
+        fn wanted(&self) -> bool {
+            false
+        }
+    }
+
+    impl Drop for Seat {
+        fn drop(&mut self) {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    impl Places for Lined {
+        fn take(&self, _: &EndpointName, _: &Address, starting: &Starting) -> Result<Box<dyn Place>, String> {
+            starting.wait(Some(ferrite_core::protocol::WireWait::Waking));
+            let at = self.at.clone()?;
+            Ok(Box::new(Seat(at, Arc::clone(&self.given_back))))
+        }
+    }
+
+    /// A served model's Session takes its place first, and is asked
+    /// whether it serves the model at the place's address, where its CLI
+    /// is pointed; a start that fails gives the place back. A place
+    /// refused refuses the start in its words, nothing asked.
+    #[test]
+    fn a_session_on_an_endpoint_takes_its_place_first() {
+        let (carried, heard) = crate::providers::endpoint::testing::stub(200, r#"{"data":[{"id":"qwen4"}]}"#);
+        let closed = crate::providers::endpoint::testing::closed();
+        let address: &'static str = Box::leak(closed.as_str().to_owned().into_boxed_str());
+        let given_back = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        for (at, said) in [
+            (Ok(carried), "no-such-claude-cli"),
+            (Err("gpu did not start on pc: `qwen4 start` ended with 1. Nothing ran.".to_owned()), "ended with 1"),
+        ] {
+            let mut spawn = holding(Holds {
+                gpu_address: address,
+                ..Holds::default()
+            });
+            spawn.places = Some(Arc::new(Lined { at, given_back: Arc::clone(&given_back) }));
+            let Ok(SessionConfig::Claude(mut config, places)) = spawn.config(start(Provider::Claude, Some("@gpu/qwen4"), held("gpu"))) else {
+                panic!("a Claude start");
+            };
+            config.program = "no-such-claude-cli".into();
+            let starting = Starting::default();
+            let refused = SessionConfig::Claude(config, places).spawn(&starting).err().unwrap().to_string();
+            assert!(refused.contains(said), "{refused}");
+            if said == "no-such-claude-cli" {
+                assert_eq!(starting.waiting(), None, "its wait ended with its place");
+            }
+        }
+        assert!(heard.try_recv().unwrap().contains("GET /v1/models"), "asked at its place's address");
+        assert_eq!(given_back.load(std::sync::atomic::Ordering::SeqCst), 1, "the place taken was given back");
     }
 }

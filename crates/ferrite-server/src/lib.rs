@@ -233,11 +233,16 @@ pub fn run(options: Options) -> i32 {
     let tools = Tools::new(heard.clone());
     let peers = Arc::new(peers::Peers::new(options.settings_dir.clone()));
     let held = Arc::new(accounts::Accounts::open(&options.settings_dir, accounts::Vault::System, id.clone()));
+    let wall: places::Clock = Arc::new(|| ferrite_core::clock::now().timestamp_millis());
+    let hosted = places::Places::hosted(Arc::clone(&held), &options.settings_dir, wall);
+    let holders = places::Holders::new(Arc::clone(&peers), &id);
+    let taking = places::Taken::new(hosted.clone(), holders, Arc::clone(&held), id.clone(), options.settings_dir.clone());
     let spawner = Spawn {
         browser: Some(browser_client),
         api: api.is_some().then(|| api_address.clone()),
         api_tools: Some(tools.clone()),
         credentials: Some(held.clone()),
+        places: Some(Arc::new(taking)),
         ..Spawn::new(defaults.clone(), Some(Arc::new(renderer)))
     };
     let given = subagents::given(Arc::clone(&peers));
@@ -266,7 +271,7 @@ pub fn run(options: Options) -> i32 {
     };
     let mut server = Server::new(engine, info, id, renders, defaults, options.settings_dir, heard);
     server.delegation = delegates::Delegation::new(peers);
-    server.places = places::Places::hosted(Arc::clone(&held), &server.settings_dir, Arc::clone(&server.clock));
+    server.places = hosted;
     server.held = held;
     server.browser_requests = browser_requests;
     server.tools = tools;

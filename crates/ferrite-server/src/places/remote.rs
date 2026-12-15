@@ -13,6 +13,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use ferrite_core::endpoint::EndpointName;
+use ferrite_core::machine::Machine;
 use ferrite_core::server::ServerId;
 use ferrite_engine::api::schema::{EndpointHoldParams, EndpointParams, EndpointReleaseParams, HoldSpot};
 use ferrite_engine::api::{ApiError, CallerId, Code, Method};
@@ -111,7 +112,7 @@ impl Holders {
         cancelled: &AtomicBool,
     ) -> Result<RemotePlace, String> {
         let machine = match self.peers.machine(home) {
-            Ok(machine) => machine.name,
+            Ok(machine) => machine,
             Err(PeerFailure::Final(_)) => {
                 return Err(format!("{name} lives on another computer, which this one is not linked to. Nothing ran."))
             }
@@ -141,7 +142,7 @@ impl Holders {
                 }
             };
             match answer {
-                Ok(HoldSpot::Held { wanted }) => return Ok(RemotePlace::keep(ask, wanted)),
+                Ok(HoldSpot::Held { wanted }) => return Ok(RemotePlace::keep(ask, machine, wanted)),
                 Ok(HoldSpot::Lost) => return Err(format!("The place on {name} was given back. Nothing ran.")),
                 Ok(waiting) => {
                     if seen.as_ref() != Some(&waiting) {
@@ -151,7 +152,7 @@ impl Holders {
                 }
                 Err(failure) => {
                     ask.release();
-                    return Err(refused(name, &machine, &failure));
+                    return Err(refused(name, &machine.name, &failure));
                 }
             }
         }
@@ -210,6 +211,8 @@ impl Ask {
 pub(crate) struct RemotePlace {
     kept: Arc<Kept>,
     ask: Ask,
+    /// How this computer reaches the home.
+    machine: Machine,
 }
 
 #[derive(Default)]
@@ -221,7 +224,7 @@ struct Kept {
 }
 
 impl RemotePlace {
-    fn keep(ask: Ask, wanted: bool) -> Self {
+    fn keep(ask: Ask, machine: Machine, wanted: bool) -> Self {
         let kept = Arc::new(Kept {
             wanted: AtomicBool::new(wanted),
             ..Kept::default()
@@ -244,7 +247,11 @@ impl RemotePlace {
                 }
             }
         });
-        Self { kept, ask }
+        Self { kept, ask, machine }
+    }
+
+    pub(crate) fn machine(&self) -> &Machine {
+        &self.machine
     }
 
     /// Whether its Session, at rest, should give the place back: another

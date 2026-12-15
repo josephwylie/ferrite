@@ -1,11 +1,51 @@
 //! Session ownership from nonblocking startup to cancellation. A starting
 //! Session cannot accept prompts: only a ready provider adapter can deliver.
-//! Dropping the owner cancels adoption; the worker drops any late process.
+//! Dropping the owner cancels adoption, and any wait the start is in; the
+//! worker drops any late process.
 
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::{Arc, Mutex};
+
+use ferrite_core::protocol::WireWait;
 
 use crate::providers::Session;
+
+/// What a start off its owner's thread shares with the owner: what it
+/// waits on before its CLI can start, and whether it is still wanted.
+#[derive(Default)]
+pub struct Starting {
+    waiting: Mutex<Option<WireWait>>,
+    cancelled: AtomicBool,
+}
+
+impl Starting {
+    /// It waits on `on`, or on nothing more: the owner's pump is woken to
+    /// show it.
+    pub fn wait(&self, on: Option<WireWait>) {
+        *self.waiting.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = on;
+        ferrite_core::doorbell::ring();
+    }
+
+    pub fn waiting(&self) -> Option<WireWait> {
+        self.waiting.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    /// Set once its owner gave it up: a wait ends.
+    pub fn cancelled(&self) -> &AtomicBool {
+        &self.cancelled
+    }
+}
+
+/// Cancels the start it shares when its owner drops it.
+struct Owned(Arc<Starting>);
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        self.0.cancelled.store(true, Ordering::Relaxed);
+    }
+}
 
 enum State {
     Starting(Receiver<io::Result<Box<dyn Session + Send>>>),
@@ -15,30 +55,41 @@ enum State {
 
 pub struct SessionLifecycle {
     state: State,
+    starting: Option<Owned>,
 }
 
 impl SessionLifecycle {
     pub fn ready(session: Box<dyn Session>) -> Self {
         Self {
             state: State::Ready(session),
+            starting: None,
         }
     }
 
-    /// Start a provider off the caller's thread. This worker never sends a
-    /// prompt, forwards events, or owns Thread policy. It exits as soon as
-    /// startup returns, including when the owner has already been dropped.
+    /// Start a provider off the caller's thread, telling it what it shares
+    /// with this owner. This worker never sends a prompt, forwards events,
+    /// or owns Thread policy. It exits as soon as startup returns,
+    /// including when the owner has already been dropped.
     pub fn background(
-        spawn: impl FnOnce() -> io::Result<Box<dyn Session + Send>> + Send + 'static,
+        spawn: impl FnOnce(&Starting) -> io::Result<Box<dyn Session + Send>> + Send + 'static,
     ) -> io::Result<Self> {
         let (tx, rx) = ferrite_core::doorbell::channel();
+        let starting = Arc::new(Starting::default());
+        let shared = Arc::clone(&starting);
         std::thread::Builder::new()
             .name("ferrite-spawn".into())
             .spawn(move || {
-                let _ = tx.send(spawn());
+                let _ = tx.send(spawn(&shared));
             })?;
         Ok(Self {
             state: State::Starting(rx),
+            starting: Some(Owned(starting)),
         })
+    }
+
+    /// What its start waits on, while it starts.
+    pub fn waiting(&self) -> Option<WireWait> {
+        self.starting.as_ref().filter(|_| self.is_starting())?.0.waiting()
     }
 
     /// Poll once, without blocking. Errors include a panicked startup worker.

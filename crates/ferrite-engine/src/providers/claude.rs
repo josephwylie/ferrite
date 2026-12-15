@@ -242,6 +242,11 @@ fn run_on(command: &mut std::process::Command, backing: &Backing, model: Option<
                 command.env(alias, model.unwrap_or_default());
             }
             command.env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
+            // A model served at home may think for minutes before it says
+            // anything: the CLI waits an hour, unless the Server says.
+            if std::env::var_os("API_TIMEOUT_MS").is_none() {
+                command.env("API_TIMEOUT_MS", "3600000");
+            }
             match context {
                 Some(context) => command.env("CLAUDE_CODE_MAX_CONTEXT_TOKENS", context.to_string()),
                 None => command.env_remove("CLAUDE_CODE_MAX_CONTEXT_TOKENS"),
@@ -461,6 +466,9 @@ pub struct ClaudeSession {
     /// Given up to a hand-off (`freeze`): it writes nothing, and dropping
     /// it ends nothing.
     frozen: bool,
+    /// Its place on the self-hosted server it runs on (ADR 0057), given
+    /// back when it ends.
+    place: Option<Box<dyn crate::spawner::Place>>,
 }
 
 /// What the Session shares with the thread reading the CLI's stdout.
@@ -729,12 +737,30 @@ impl ClaudeSession {
             capabilities: carried.capabilities,
             next_request_id: carried.next_request_id,
             frozen: false,
+            place: None,
         })
     }
 
+    /// Hold `place` for as long as it runs.
+    pub fn hold(&mut self, place: Option<Box<dyn crate::spawner::Place>>) {
+        self.place = place;
+    }
+
+    /// Whether another wants its place, or it lost it (`Session::wanted`).
+    pub fn wanted(&self) -> bool {
+        self.place.as_ref().is_some_and(|place| place.wanted())
+    }
+
     /// Whether `freeze` would hand this Session over now
-    /// (`Session::freezable`).
+    /// (`Session::freezable`). One holding a place never is: the place is
+    /// its Server's own, which the next does not hold.
     pub fn freezable(&self) -> io::Result<()> {
+        if self.place.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "it holds a place on its self-hosted server for this Server alone",
+            ));
+        }
         self.shared.carriable()
     }
 

@@ -26,8 +26,12 @@ use crate::accounts::Accounts;
 
 mod carry;
 mod remote;
+mod taken;
 pub(crate) use carry::Carried;
 pub(crate) use remote::{Holders, RemotePlace};
+pub(crate) use taken::Taken;
+#[cfg(test)]
+pub(crate) use taken::DialEndpoint;
 
 /// How long a start command has for its server to answer.
 const WAKE_MINUTES: i64 = 10;

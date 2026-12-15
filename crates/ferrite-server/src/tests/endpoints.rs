@@ -331,3 +331,109 @@ fn a_place_is_held_from_another_computer_over_its_homes_api() {
         .unwrap();
     assert_eq!(unlinked, "gpu lives on another computer, which this one is not linked to. Nothing ran.");
 }
+
+/// A Session on another computer than its server's home takes its place
+/// there over Peers before its CLI starts, and reaches the server, which
+/// listens on its home's loopback, through a listener on its own computer
+/// that carries each connection home: asked with its key, as the CLI asks.
+/// A second waits in line, its start showing the wait, while the first
+/// holds the one slot, which is then wanted; it is seated once the first
+/// is given back. A third, cancelled while it waits, is refused.
+#[test]
+fn a_served_session_on_another_computer_takes_its_place_and_its_connections_are_carried() {
+    use crate::places::{DialEndpoint, Holders, Places, Taken};
+    use ferrite_core::endpoint::{Address, EndpointName};
+    use ferrite_core::machine::Tunnel;
+    use ferrite_core::protocol::WireWait;
+    use ferrite_engine::session::Starting;
+    use ferrite_engine::spawner::Places as _;
+    use std::io::{Read, Write};
+    use std::sync::atomic::Ordering;
+
+    let home = server("endpoint-taken-home", false);
+    let mut window = cockpit(&home);
+    let (address, heads) = model_server(&Arc::new(Mutex::new(vec!["qwen3-coder"])));
+    let one_slot = Hosting::parse(Some(1), None, None, None).unwrap();
+    let key = Some(Withheld::new(KEY));
+    let asked = window.connect_endpoint("gpu".into(), address.clone(), key, None, Some(one_slot)).unwrap();
+    answered(&mut window, |_| Ok(asked)).unwrap();
+    while heads.try_recv().is_ok() {}
+    let home_id = server_id(&window, window.first_machine());
+
+    // The Session's computer keeps the Endpoint as its home does, home and all.
+    let settings = scratch("endpoint-taken-there");
+    std::fs::create_dir_all(settings.join("accounts")).unwrap();
+    let kept = |dir: &Path| dir.join("accounts").join("accounts.json");
+    std::fs::copy(kept(&home.dir), kept(&settings)).unwrap();
+    std::fs::write(settings.join("settings.json"), r#"{"machines":[{"name":"pc","target":"me@pc"}]}"#).unwrap();
+    let here = ServerId::new("fedcba9876543210fedcba9876543210");
+    let held = Arc::new(crate::accounts::Accounts::open(&settings, crate::accounts::Vault::Files, here.clone()));
+    assert_eq!(held.home_of(&EndpointName::parse("gpu").unwrap()), Some(home_id));
+    let api = home.api.clone();
+    let dial = move |_: &ferrite_core::machine::Machine| fake_ssh(api.clone(), Arc::default());
+    let peers = Arc::new(crate::peers::Peers::with(settings.clone(), Box::new(dial), Box::new(Instant::now)));
+    // As `ferrited endpoint-bridge` reaches it on the home.
+    let bridge_api = home.api.clone();
+    let carry: DialEndpoint = Box::new(move |_, name| {
+        let (api, name) = (bridge_api.clone(), name.as_str().to_owned());
+        Box::new(move || {
+            let target = crate::bridge::carried_target(&api, &name)?;
+            let stream = std::net::TcpStream::connect(target)?;
+            Ok(Tunnel {
+                from: Box::new(stream.try_clone()?),
+                to: Box::new(stream),
+                ended: Box::new(|| None),
+            })
+        })
+    });
+    let none_here = Places::hosted(Arc::clone(&held), &settings, Arc::new(|| 0));
+    let taking = Arc::new(Taken::dialing(none_here, Holders::new(peers, &here), held, here, carry));
+    let gpu = EndpointName::parse("gpu").unwrap();
+    let served = Address::parse(&address).unwrap();
+
+    let first = taking.take(&gpu, &served, &Starting::default()).unwrap();
+    let carried = first.address().clone();
+    assert!(carried.is_loopback() && carried != served, "carried by a listener here: {carried}");
+    // The home asks its server whether it answers as it seats a place.
+    let carried_here = |head: &String| head.contains(&format!("host: {}", carried.target()));
+    let next_carried = || loop {
+        let head = heads.recv_timeout(PATIENCE).unwrap();
+        if carried_here(&head) {
+            break head;
+        }
+    };
+    ferrite_engine::providers::endpoint::ready(&gpu, &carried, &Withheld::new(KEY), "qwen3-coder").unwrap();
+    let ready = next_carried();
+    assert!(ready.starts_with("GET /v1/models ") && ready.contains(KEY), "asked with its key: {ready}");
+    let mut stream = std::net::TcpStream::connect(carried.target()).unwrap();
+    let target = carried.target();
+    write!(
+        stream,
+        "POST /v1/messages HTTP/1.1\r\nhost: {target}\r\nauthorization: Bearer {KEY}\r\ncontent-type: application/json\r\ncontent-length: 0\r\n\r\n"
+    )
+    .unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    let head = next_carried();
+    assert!(head.starts_with("POST /v1/messages ") && head.contains(&format!("Bearer {KEY}")), "{head}");
+
+    let waits = |starting: &Arc<Starting>| {
+        let (taking, gpu, served, starting) = (Arc::clone(&taking), gpu.clone(), served.clone(), Arc::clone(starting));
+        std::thread::spawn(move || taking.take(&gpu, &served, &starting))
+    };
+    let second_start = Arc::new(Starting::default());
+    let second = waits(&second_start);
+    pump_until(&mut window, |_| second_start.waiting() == Some(WireWait::Place { ahead: 0 }));
+    pump_until(&mut window, |_| first.wanted());
+    drop(first);
+    let second = second.join().unwrap().unwrap();
+    assert!(!second.wanted() && second.address().is_loopback());
+
+    let third_start = Arc::new(Starting::default());
+    let third = waits(&third_start);
+    pump_until(&mut window, |_| third_start.waiting() == Some(WireWait::Place { ahead: 0 }));
+    third_start.cancelled().store(true, Ordering::Relaxed);
+    let refused = third.join().unwrap().err().unwrap();
+    assert_eq!(refused, "The wait for gpu was cancelled. Nothing ran.");
+}
