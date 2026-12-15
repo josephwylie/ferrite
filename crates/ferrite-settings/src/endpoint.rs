@@ -162,7 +162,7 @@ impl EndpointView {
                 (&lines.idle, number(idle)),
             ];
             for (line, text) in filled {
-                line.update(cx, |line, cx| line.set(text, cx));
+                line.update(cx, |line, cx| line.fill(text, cx));
             }
             unfolded = kept.context.is_some() || kept.hosting != Hosting::default();
         }
@@ -363,7 +363,7 @@ impl EndpointView {
                     cx,
                 ))
                 .child(self.line("Stop command", "Optional", &lines.stop, "endpoint-stop-focused", window, cx))
-                .child(self.line("Stop after", "10", &lines.idle, "endpoint-idle-focused", window, cx))
+                .child(self.line("Stop after idle minutes", "10", &lines.idle, "endpoint-idle-focused", window, cx))
         });
         let body = gpui::div()
             .flex()
@@ -600,7 +600,7 @@ mod tests {
         click(cx, "endpoint-options");
         assert!(shows(cx, "endpoint-options-fields"));
         let said = says(cx);
-        let order = ["Context window", "Slots", "Start command", "Stop command", "Stop after"]
+        let order = ["Context window", "Slots", "Start command", "Stop command", "Stop after idle minutes"]
             .map(|label| said.find(label).unwrap_or_else(|| panic!("{label} in {said}")));
         assert!(order.is_sorted(), "{said}");
         for hint in ["Optional, in tokens", "Optional, how many run at once", "Optional, like qwen4 start"] {
