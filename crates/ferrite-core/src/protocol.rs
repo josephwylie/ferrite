@@ -1281,10 +1281,10 @@ pub enum AccountsStep {
     /// hyphens, once it answers what it serves, with this Server as its
     /// home (ADR 0057). A blank or absent `key` is kept as the word `none`.
     /// `context` is its context window in tokens; `hosting`, how its home
-    /// runs it. Sent for a name this Server is home to, it replaces the
-    /// record and its hosting, asked again as a new one is, a blank key
-    /// keeping the key. Replied `endpoint`, or refused in words a sheet
-    /// shows as they are. A Server before it answers `unsupported`.
+    /// runs it. A name held already is refused. Replied `endpoint`, or
+    /// refused in words a sheet shows as they are: `unreached` when the
+    /// address did not answer from there, which another machine may
+    /// reach. A Server before it answers `unsupported`.
     Connect {
         name: String,
         address: String,
@@ -1299,6 +1299,20 @@ pub enum AccountsStep {
     /// Replied `endpoint`. A Server before it answers `unsupported`.
     Refresh {
         id: crate::account::AccountId,
+    },
+    /// Change the Endpoint `id` this Server is home to (ADR 0057): its
+    /// address, its key (a blank or absent one keeps the key it has), its
+    /// context window, and how it is hosted, all as given, asked again as
+    /// a new one is. Replied `endpoint`, or refused in words. A Server
+    /// before it answers `unsupported`.
+    Edit {
+        id: crate::account::AccountId,
+        address: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<Withheld>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<u32>,
+        hosting: WireHosting,
     },
     #[serde(other)]
     Unknown,
@@ -1956,6 +1970,7 @@ impl From<WireError> for std::io::Error {
     fn from(error: WireError) -> Self {
         match error.code {
             ErrorCode::Unsupported => std::io::Error::new(std::io::ErrorKind::Unsupported, error.message),
+            ErrorCode::Unreached => std::io::Error::new(std::io::ErrorKind::HostUnreachable, error.message),
             _ => std::io::Error::other(error.message),
         }
     }
@@ -1977,6 +1992,9 @@ pub enum ErrorCode {
     Lagged,
     /// The act may or may not have happened: no reply came.
     Unconfirmed,
+    /// Not carried out: what it names did not answer from there, where
+    /// another machine may reach it (an Endpoint's address, ADR 0057).
+    Unreached,
     #[serde(other)]
     Unknown,
 }

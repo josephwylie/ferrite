@@ -1917,6 +1917,24 @@ fn samples() -> Vec<(&'static str, Sample)> {
             ),
         ),
         (
+            "command_accounts_edit",
+            command(
+                294,
+                Op::Accounts {
+                    step: AccountsStep::Edit {
+                        id: crate::account::AccountId::new("gpu"),
+                        address: "http://127.0.0.1:8080".into(),
+                        key: None,
+                        context: Some(65_536),
+                        hosting: WireHosting {
+                            slots: Some(1),
+                            ..WireHosting::default()
+                        },
+                    },
+                },
+            ),
+        ),
+        (
             "command_accounts_put_endpoint",
             command(
                 293,

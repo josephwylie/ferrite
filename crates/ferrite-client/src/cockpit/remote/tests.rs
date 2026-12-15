@@ -1497,49 +1497,32 @@ fn a_prompt_in_flight_across_a_plain_disconnect_is_not_held() {
     let _ = std::fs::remove_dir_all(&store);
 }
 
-/// A self-hosted server this computer's Server cannot reach is asked of
-/// the next machine that keeps Endpoints, which keeps it and is its home:
-/// the operator is answered with that one's Endpoint, never this
-/// computer's refusal.
-#[test]
-fn an_endpoint_this_computer_refuses_is_kept_by_the_next_machine() {
-    fn connected(op: &Op) -> bool {
-        matches!(op, Op::Accounts { step: protocol::AccountsStep::Connect { .. } })
-    }
-    fn refuses(op: &Op) -> Option<Result<Done, WireError>> {
-        connected(op).then(|| {
-            Err(WireError {
-                code: ErrorCode::Failed,
-                message: "gpu did not answer at http://127.0.0.1:8080: connection refused.".into(),
-            })
+fn connected(op: &Op) -> bool {
+    matches!(op, Op::Accounts { step: protocol::AccountsStep::Connect { .. } })
+}
+
+/// A Server's refusal to keep an Endpoint, `code` and all.
+fn refused(op: &Op, code: ErrorCode, message: &str) -> Option<Result<Done, WireError>> {
+    connected(op).then(|| {
+        Err(WireError {
+            code,
+            message: message.into(),
         })
-    }
-    fn keeps(op: &Op) -> Option<Result<Done, WireError>> {
-        connected(op).then(|| {
-            Ok(Done::Endpoint {
-                endpoint: protocol::WireHeldEndpoint {
-                    id: ferrite_core::account::AccountId::new("gpu"),
-                    endpoint: protocol::WireEndpoint {
-                        address: "http://127.0.0.1:8080".into(),
-                        models: vec!["qwen4".into()],
-                        context: None,
-                        home: ferrite_core::server::ServerId::new("s-1"),
-                    },
-                    made_ms: 1,
-                    changed_ms: 1,
-                    hosting: None,
-                },
-            })
-        })
-    }
-    let here = scratch("endpoint-walk-here");
-    let there = scratch("endpoint-walk-there");
-    let asked_here = server_answering(&here, 0, refuses);
-    let asked_there = server_answering(&there, 0, keeps);
-    let (mut window, _) = window_on(&here);
+    })
+}
+
+/// What a window that adds `gpu` on two machines comes to, the first
+/// answering as `here` does and the next as `there`: its answer, and how
+/// many times each was asked.
+fn walk(name: &str, here: fn(&Op) -> Option<Result<Done, WireError>>, there: fn(&Op) -> Option<Result<Done, WireError>>) -> (io::Result<Done>, (usize, usize)) {
+    let here_store = scratch(&format!("{name}-here"));
+    let there_store = scratch(&format!("{name}-there"));
+    let asked_here = server_answering(&here_store, 0, here);
+    let asked_there = server_answering(&there_store, 0, there);
+    let (mut window, _) = window_on(&here_store);
     pump_until(&mut window, |window| matches!(window.server(window.first_machine()), Some(ServerState::Attached { .. })));
     let other = window.hold(Attach {
-        store: there.clone(),
+        store: there_store.clone(),
         server: Endpoint::Local {
             executable: "/bin/false".into(),
         },
@@ -1566,16 +1549,65 @@ fn an_endpoint_this_computer_refuses_is_kept_by_the_next_machine() {
         }
         std::thread::sleep(Duration::from_millis(5));
     };
-    let Ok(Done::Endpoint { endpoint }) = kept else {
-        panic!("the next machine keeps it: {kept:?}");
-    };
-    assert_eq!(endpoint.id.as_str(), "gpu");
     let asked = |taken: &Receiver<Op>| {
         std::iter::from_fn(|| taken.recv_timeout(Duration::from_millis(500)).ok())
             .filter(connected)
             .count()
     };
-    assert_eq!((asked(&asked_here), asked(&asked_there)), (1, 1), "each asked once, this computer first");
-    let _ = std::fs::remove_dir_all(&here);
-    let _ = std::fs::remove_dir_all(&there);
+    let counted = (asked(&asked_here), asked(&asked_there));
+    let _ = std::fs::remove_dir_all(&here_store);
+    let _ = std::fs::remove_dir_all(&there_store);
+    (kept, counted)
+}
+
+/// A self-hosted server this computer's Server did not reach is asked of
+/// the next machine that keeps Endpoints, which keeps it and is its home:
+/// the operator is answered with that one's Endpoint, never this
+/// computer's refusal.
+#[test]
+fn an_endpoint_this_computer_does_not_reach_is_kept_by_the_next_machine() {
+    fn unreached(op: &Op) -> Option<Result<Done, WireError>> {
+        refused(op, ErrorCode::Unreached, "gpu did not answer at http://127.0.0.1:8080: connection refused.")
+    }
+    fn keeps(op: &Op) -> Option<Result<Done, WireError>> {
+        connected(op).then(|| {
+            Ok(Done::Endpoint {
+                endpoint: protocol::WireHeldEndpoint {
+                    id: ferrite_core::account::AccountId::new("gpu"),
+                    endpoint: protocol::WireEndpoint {
+                        address: "http://127.0.0.1:8080".into(),
+                        models: vec!["qwen4".into()],
+                        context: None,
+                        home: ferrite_core::server::ServerId::new("s-1"),
+                    },
+                    made_ms: 1,
+                    changed_ms: 1,
+                    hosting: None,
+                },
+            })
+        })
+    }
+    let (kept, asked) = walk("endpoint-walk", unreached, keeps);
+    let Ok(Done::Endpoint { endpoint }) = kept else {
+        panic!("the next machine keeps it: {kept:?}");
+    };
+    assert_eq!(endpoint.id.as_str(), "gpu");
+    assert_eq!(asked, (1, 1), "each asked once, this computer first");
+}
+
+/// A refusal from the server this computer reached, a wrong key, ends
+/// the walk: no other machine is asked, so none becomes the home of
+/// another server at the same address, given this computer's key.
+#[test]
+fn a_server_that_refuses_is_asked_of_no_other_machine() {
+    fn wrong_key(op: &Op) -> Option<Result<Done, WireError>> {
+        refused(op, ErrorCode::Failed, "gpu at http://127.0.0.1:8080 refused the key (401).")
+    }
+    fn never(op: &Op) -> Option<Result<Done, WireError>> {
+        refused(op, ErrorCode::Failed, "the next machine was asked")
+    }
+    let (kept, asked) = walk("endpoint-walk-refused", wrong_key, never);
+    let refusal = kept.unwrap_err().to_string();
+    assert!(refusal.contains("refused the key (401)"), "{refusal}");
+    assert_eq!(asked, (1, 0), "only this computer was asked");
 }

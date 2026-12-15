@@ -188,16 +188,15 @@ impl CockpitView {
             Purpose::Edit(kept) => Some(ferrite_core::account::AccountId::new(kept.name.clone())),
         };
         let connect: Connect = std::rc::Rc::new(move |connection, cx| {
-            let hosting = Some(connection.hosting);
             model.update(cx, |cockpit, _| match &editing {
                 None => cockpit.connect_endpoint(
                     connection.name,
                     connection.address,
                     connection.key,
                     connection.context,
-                    hosting,
+                    Some(connection.hosting),
                 ),
-                Some(id) => cockpit.edit_endpoint(id.clone(), connection.address, connection.key, connection.context, hosting),
+                Some(id) => cockpit.edit_endpoint(id.clone(), connection.address, connection.key, connection.context, connection.hosting),
             })
         });
         let sheet = cx.new(|cx| EndpointView::new(purpose, connect, cx));

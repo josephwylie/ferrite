@@ -34,16 +34,40 @@ impl std::fmt::Display for Reached<'_> {
     }
 }
 
+/// Why a server did not say what it serves, in words that name it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unanswered {
+    /// Nothing at its address answered from here: another computer may
+    /// reach it.
+    NotReached(String),
+    /// Something answered, and not with what it serves: a refused key, a
+    /// redirect, a page that lists no models.
+    Refused(String),
+}
+
+impl std::fmt::Display for Unanswered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Unanswered::NotReached(why) | Unanswered::Refused(why) => f.write_str(why),
+        }
+    }
+}
+
+impl From<Unanswered> for String {
+    fn from(unanswered: Unanswered) -> Self {
+        unanswered.to_string()
+    }
+}
+
 /// The model ids `name` at `address` serves (`GET /v1/models`, OpenAI's and
-/// Anthropic's shape: `data[].id`), asked with `key`; or why not, in words
-/// that name it and its address.
-pub fn models(name: &EndpointName, address: &Address, key: &Withheld) -> Result<Vec<String>, String> {
+/// Anthropic's shape: `data[].id`), asked with `key`; or why not.
+pub fn models(name: &EndpointName, address: &Address, key: &Withheld) -> Result<Vec<String>, Unanswered> {
     ask(name, address, Reached::At(address), key)
 }
 
 /// `models`, asked at `address` and refused in words that name it as
 /// `reached`.
-fn ask(name: &EndpointName, address: &Address, reached: Reached, key: &Withheld) -> Result<Vec<String>, String> {
+fn ask(name: &EndpointName, address: &Address, reached: Reached, key: &Withheld) -> Result<Vec<String>, Unanswered> {
     ferrite_core::machine::remote::configure_tls();
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .tls_config(
@@ -66,20 +90,24 @@ fn ask(name: &EndpointName, address: &Address, reached: Reached, key: &Withheld)
     let mut response = match asked {
         Ok(response) if response.status().is_redirection() => {
             let status = response.status().as_u16();
-            return Err(format!("{name} {reached} answered {status} when asked what it serves."));
+            return Err(Unanswered::Refused(format!("{name} {reached} answered {status} when asked what it serves.")));
         }
         Ok(response) => response,
         Err(ureq::Error::StatusCode(status @ (401 | 403))) => {
-            return Err(format!("{name} {reached} refused the key ({status})."));
+            return Err(Unanswered::Refused(format!("{name} {reached} refused the key ({status}).")));
         }
         Err(ureq::Error::StatusCode(status)) => {
-            return Err(format!("{name} {reached} answered {status} when asked what it serves."));
+            return Err(Unanswered::Refused(format!("{name} {reached} answered {status} when asked what it serves.")));
         }
         Err(error) => {
-            return Err(match reached {
+            let why = match reached {
                 Reached::At(address) => format!("{name} did not answer at {address}: {error}."),
                 Reached::Through(home) => format!("{name} could not be reached through {home}: {error}."),
-            })
+            };
+            return Err(match unreached(&error) {
+                true => Unanswered::NotReached(why),
+                false => Unanswered::Refused(why),
+            });
         }
     };
     let mut body = String::new();
@@ -97,7 +125,20 @@ fn ask(name: &EndpointName, address: &Address, reached: Reached, key: &Withheld)
                 .map(|model| model.get("id")?.as_str().map(str::to_owned))
                 .collect::<Option<Vec<String>>>()
         });
-    listed.ok_or_else(|| format!("{name} {reached} answered, but with no list of models."))
+    listed.ok_or_else(|| Unanswered::Refused(format!("{name} {reached} answered, but with no list of models.")))
+}
+
+/// Whether `error` came before anything at the address answered: no name,
+/// no connection, or no answer at all in time.
+fn unreached(error: &ureq::Error) -> bool {
+    use ureq::Timeout;
+    matches!(
+        error,
+        ureq::Error::Io(_)
+            | ureq::Error::HostNotFound
+            | ureq::Error::ConnectionFailed
+            | ureq::Error::Timeout(Timeout::Global | Timeout::PerCall | Timeout::Resolve | Timeout::Connect)
+    )
 }
 
 /// Whether `name` at `address` serves `model` now: a Session on it starts
@@ -231,7 +272,24 @@ mod tests {
             }
         });
         let refusal = models(&gpu(), &address, &Withheld::new("not-a-real-key")).unwrap_err();
-        assert!(refusal.contains("answered 302"), "{refusal}");
+        assert!(matches!(&refusal, Unanswered::Refused(why) if why.contains("answered 302")), "{refusal:?}");
         assert!(heard_elsewhere.try_recv().is_err(), "the redirect's target heard nothing");
+    }
+
+    /// Only an address where nothing answered is not reached; anything
+    /// that answered refuses.
+    #[test]
+    fn not_reached_is_told_apart_from_a_refusal() {
+        let key = Withheld::new("none");
+        let nothing = closed();
+        assert!(matches!(models(&gpu(), &nothing, &key), Err(Unanswered::NotReached(_))));
+        for (address, said) in [
+            (stub(401, "{}").0, "refused the key"),
+            (stub(500, "{}").0, "answered 500"),
+            (stub(200, "not json").0, "no list of models"),
+        ] {
+            let refusal = models(&gpu(), &address, &key).unwrap_err();
+            assert!(matches!(&refusal, Unanswered::Refused(why) if why.contains(said)), "{refusal:?}");
+        }
     }
 }

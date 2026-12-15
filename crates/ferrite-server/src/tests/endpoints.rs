@@ -129,6 +129,12 @@ fn an_endpoint_is_held_as_what_it_serves_and_asked_again_on_refresh() {
     let renewed = on(&mut window, this, AccountsStep::Renew { id: gpu() }).unwrap_err().to_string();
     assert!(renewed.contains("gpu-box is a self-hosted server"), "no sign-in ever writes a token over its key: {renewed}");
 
+    // As a window carries one homed on another computer: one homed here
+    // is this Server's own.
+    let homed_elsewhere = ferrite_core::protocol::WireEndpoint {
+        home: ServerId::new("fedcba9876543210fedcba9876543210"),
+        ..held.endpoint.clone()
+    };
     let put = |id: &str, token: &str| AccountsStep::Put {
         id: AccountId::new(id),
         provider: Provider::Claude,
@@ -136,7 +142,7 @@ fn an_endpoint_is_held_as_what_it_serves_and_asked_again_on_refresh() {
         made_ms: 1,
         token: Withheld::new(token),
         changed_ms: Some(1),
-        endpoint: Some(held.endpoint.clone()),
+        endpoint: Some(homed_elsewhere.clone()),
     };
     assert!(on(&mut window, this, put("Not_A_Name", KEY)).is_err(), "an Endpoint's id is its name");
     assert!(matches!(on(&mut window, this, put("keyless", "  ")), Ok(Done::Changed { changed: true })));
@@ -241,20 +247,29 @@ fn an_endpoint_is_changed_only_on_its_home() {
     };
     assert_eq!(endpoints[0].hosting, None, "kept by its home alone");
 
-    let change = |address: &str, key: Option<&str>, hosting: Option<WireHosting>| AccountsStep::Connect {
-        name: gpu().as_str().into(),
-        address: address.into(),
-        key: key.map(Withheld::new),
+    let change = AccountsStep::Edit {
+        id: gpu(),
+        address: address.clone(),
+        key: None,
         context: Some(1000),
-        hosting,
+        hosting: WireHosting::default(),
     };
-    let refused = on(&mut window, other, change(&address, None, None)).unwrap_err().to_string();
+    let refused = on(&mut window, other, change).unwrap_err().to_string();
     assert!(refused.contains("added on another computer"), "{refused}");
+    let again = AccountsStep::Connect {
+        name: gpu().as_str().into(),
+        address: address.clone(),
+        key: None,
+        context: None,
+        hosting: None,
+    };
+    let refused = on(&mut window, this, again).unwrap_err().to_string();
+    assert!(refused.contains("held already"), "a connect never changes one: {refused}");
     let refused = on(&mut window, other, AccountsStep::Refresh { id: gpu() }).unwrap_err().to_string();
     assert!(refused.contains("added on another computer"), "{refused}");
 
     let edit = |window: &mut Cockpit, address: String| {
-        answered(window, |window| window.edit_endpoint(gpu(), address, Some(Withheld::new(" ")), Some(1000), None))
+        answered(window, |window| window.edit_endpoint(gpu(), address, Some(Withheld::new(" ")), Some(1000), Hosting::default()))
     };
     let Done::Endpoint { endpoint } = edit(&mut window, address.clone()).unwrap() else {
         panic!("a change answers with the Endpoint");
@@ -276,6 +291,45 @@ fn an_endpoint_is_changed_only_on_its_home() {
     .to_string();
     assert!(none.contains("cold did not answer at"), "{none}");
     assert!(window.endpoints().iter().all(|shared| shared.name.as_str() != "cold"));
+}
+
+/// A change, a refresh and a removal of an Endpoint homed on another
+/// machine than this computer go to that machine, its home, which keeps
+/// how it is hosted as the change says.
+#[test]
+fn an_endpoint_homed_on_another_machine_is_changed_there() {
+    let here = server("endpoint-away-here", false);
+    let there = server("endpoint-away-box", false);
+    let mut window = cockpit(&here);
+    let other = hold(&mut window, &there, "box");
+    let (address, _heads) = model_server(&Arc::new(Mutex::new(vec!["qwen3-coder"])));
+    let connect = AccountsStep::Connect {
+        name: gpu().as_str().into(),
+        address: address.clone(),
+        key: Some(Withheld::new(KEY)),
+        context: None,
+        hosting: Some(WireHosting::from(&hosting())),
+    };
+    let Done::Endpoint { endpoint } = on(&mut window, other, connect).unwrap() else {
+        panic!("a connect answers with the Endpoint");
+    };
+    assert_eq!(endpoint.endpoint.home, server_id(&window, other));
+    pump_until(&mut window, |window| window.endpoints().first().is_some_and(|shared| shared.home == Some(other)));
+
+    let one_slot = Hosting::parse(Some(1), None, None, None).unwrap();
+    let changed = answered(&mut window, |window| window.edit_endpoint(gpu(), address.clone(), None, Some(2048), one_slot.clone()));
+    let Done::Endpoint { endpoint } = changed.unwrap() else {
+        panic!("a change answers with the Endpoint");
+    };
+    assert_eq!((endpoint.endpoint.context, endpoint.hosting), (Some(2048), Some(WireHosting::from(&one_slot))));
+    let refreshed = answered(&mut window, |window| window.refresh_endpoint(gpu())).unwrap();
+    assert!(matches!(refreshed, Done::Endpoint { .. }), "{refreshed:?}");
+    let removed = answered(&mut window, |window| window.remove_account(gpu())).unwrap();
+    assert!(matches!(removed, Done::Changed { changed: true }), "{removed:?}");
+    let Done::HeldAccounts { endpoints, .. } = on(&mut window, other, AccountsStep::List).unwrap() else {
+        panic!("a list answers with the accounts");
+    };
+    assert!(endpoints.is_empty(), "removed on its home");
 }
 
 /// Places on an Endpoint are held from another computer over its home's

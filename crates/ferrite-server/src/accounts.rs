@@ -33,6 +33,7 @@ use ferrite_core::server::ServerId;
 use ferrite_core::provider::Provider;
 use ferrite_engine::connection::Heard;
 use ferrite_engine::providers::sign_in::{Finished, SignIn};
+use ferrite_engine::providers::endpoint::Unanswered;
 use ferrite_engine::providers::Backing;
 use ferrite_engine::spawner::Credentials;
 use serde::{Deserialize, Serialize};
@@ -80,23 +81,10 @@ struct KeptEndpoint {
     /// Read one Endpoint at a time, as its address is.
     #[serde(default)]
     home: Option<ServerId>,
-    /// How this machine hosts it, when it is its home.
+    /// How this machine hosts it, when it is its home, kept as a window
+    /// sends it and read as one is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    hosting: Option<KeptHosting>,
-}
-
-/// An Endpoint's hosting as its home's file keeps it, read as
-/// `Hosting::parse` reads a window's.
-#[derive(Serialize, Deserialize)]
-struct KeptHosting {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    slots: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    start: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    stop: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    idle_minutes: Option<u32>,
+    hosting: Option<WireHosting>,
 }
 
 impl KeptEndpoint {
@@ -109,24 +97,13 @@ impl KeptEndpoint {
             made_ms: endpoint.made_ms,
             changed_ms,
             home: Some(endpoint.home.clone()),
-            hosting: hosting.map(|hosting| {
-                let (slots, start, stop, idle_minutes) = hosting.parts();
-                KeptHosting {
-                    slots,
-                    start: start.map(str::to_owned),
-                    stop: stop.map(str::to_owned),
-                    idle_minutes,
-                }
-            }),
+            hosting: hosting.map(WireHosting::from),
         }
     }
 
     /// Its record and hosting, or why it is none.
     fn read(self) -> Result<(Record, Option<Hosting>), String> {
-        let hosting = self
-            .hosting
-            .map(|kept| Hosting::parse(kept.slots, kept.start.as_deref(), kept.stop.as_deref(), kept.idle_minutes))
-            .transpose()?;
+        let hosting = self.hosting.as_ref().map(WireHosting::to_core).transpose()?;
         let record = Record {
             id: self.id,
             changed_ms: self.changed_ms,
@@ -240,11 +217,31 @@ impl Replica {
     fn endpoints_shown(&self) -> Vec<WireHeldEndpoint> {
         let mut shown = self.set.endpoints_wire();
         for endpoint in &mut shown {
-            if endpoint.endpoint.home == self.home {
-                endpoint.hosting = Some(self.hosting.get(&endpoint.id).map(WireHosting::from).unwrap_or_default());
-            }
+            self.show_hosting(endpoint);
         }
         shown
+    }
+
+    /// `endpoint` with how this machine hosts it, when it is its home.
+    fn show_hosting(&self, endpoint: &mut WireHeldEndpoint) {
+        if endpoint.endpoint.home == self.home {
+            endpoint.hosting = Some(self.hosting.get(&endpoint.id).map(WireHosting::from).unwrap_or_default());
+        }
+    }
+
+    /// `record` as a window is shown it, when it is an Endpoint.
+    fn shown(&self, record: &Record) -> Option<WireHeldEndpoint> {
+        let mut shown = WireHeldEndpoint::of(record)?;
+        self.show_hosting(&mut shown);
+        Some(shown)
+    }
+
+    /// Whether `record` is of an Endpoint this machine is home to.
+    fn homed_here(&self, record: Option<&Record>) -> bool {
+        record
+            .and_then(|record| record.held.as_ref())
+            .and_then(Held::endpoint)
+            .is_some_and(|endpoint| endpoint.home == self.home)
     }
 
     fn records(&self) -> Records {
@@ -417,20 +414,7 @@ impl Accounts {
     /// Keep `token` as `record`'s account, unless its record here changed
     /// later: whether it was kept. A token made at another time is a
     /// renewal, warned of afresh.
-    fn put(&self, record: Record, token: &Withheld) -> io::Result<bool> {
-        self.put_if(record, token, |_| Ok(()), None)
-    }
-
-    /// `put`, if `standing` says so of the record here of its id, read in
-    /// the same breath as the put; and its `hosting`, when given, kept
-    /// with it.
-    fn put_if(
-        &self,
-        record: Record,
-        token: &Withheld,
-        standing: impl FnOnce(Option<&Record>) -> Result<(), String>,
-        hosting: Option<Hosting>,
-    ) -> io::Result<bool> {
+    fn put(&self, record: Record, token: &Withheld, by: By) -> io::Result<bool> {
         if !well_formed(&record.id) {
             return Err(io::Error::other(format!("{:?} is no account id", record.id.as_str())));
         }
@@ -439,7 +423,22 @@ impl Accounts {
         }
         let made_ms = record.held.as_ref().map(Held::made_ms);
         let mut copy = self.copy();
-        standing(copy.set.record(&record.id)).map_err(io::Error::other)?;
+        let standing = copy.set.record(&record.id);
+        let hosting = match by {
+            By::Sync if standing == Some(&record) => return Ok(false),
+            By::Sync if copy.homed_here(Some(&record)) || copy.homed_here(standing) => {
+                return Err(io::Error::other(format!(
+                    "{} was added on {}, its home, which alone changes it.",
+                    record.id.as_str(),
+                    self.machine
+                )));
+            }
+            By::Sync => None,
+            By::Here { standing: accepts, hosting } => {
+                accepts(standing).map_err(io::Error::other)?;
+                hosting
+            }
+        };
         let mut next = copy.set.clone();
         if !next.apply(record.clone()) {
             return Ok(false);
@@ -461,6 +460,11 @@ impl Accounts {
         self.take_held(&self.copy(), id)
     }
 
+    /// `record` as a window is shown it, when it is an Endpoint.
+    fn shown(&self, record: &Record) -> Option<WireHeldEndpoint> {
+        self.copy().shown(record)
+    }
+
     /// `id`'s secret, read while `copy` is held.
     fn take_held(&self, copy: &Replica, id: &AccountId) -> Result<Withheld, String> {
         let held = copy.held(id, &self.machine)?;
@@ -475,7 +479,9 @@ impl Accounts {
 
     /// Mark `id` removed as at `changed_ms`, unless its record here changed
     /// later, and delete its token: whether it was marked. Removed by the
-    /// operator here (`asked`), only an account held here is.
+    /// operator here (`asked`), only an account held here is. Carried from
+    /// another machine, it removes an Endpoint homed here too, and how it
+    /// was hosted with it: a removal anywhere stands everywhere.
     fn remove(&self, id: &AccountId, changed_ms: i64, asked: bool) -> io::Result<bool> {
         let mut copy = self.copy();
         if asked && copy.set.held(id).is_none() {
@@ -700,39 +706,46 @@ enum Asking {
 }
 
 impl Asking {
-    /// Ask `name` what it serves and keep it, at `now_ms`: its record as a
-    /// window is shown it, or why not.
-    fn keep(self, held: &Accounts, name: &EndpointName, now_ms: i64) -> Result<WireHeldEndpoint, String> {
+    /// Ask `name` what it serves and keep it, at `now_ms` or just after the
+    /// record it replaces, whichever is later: its record as a window is
+    /// shown it, or why not.
+    fn keep(self, held: &Accounts, name: &EndpointName, now_ms: i64) -> Result<WireHeldEndpoint, Unanswered> {
         let id = name.account_id();
         let kept_key = || {
             held.read(&id).ok_or_else(|| {
-                format!(
+                Unanswered::Refused(format!(
                     "The key of {name} on {} could not be read. Unlock its credential store, or add it again.",
                     held.machine
-                )
+                ))
             })
         };
+        let no_server = || Unanswered::Refused(format!("{name} is no self-hosted server."));
         let (endpoint, key) = match &self {
             Asking::New { endpoint, key, .. } => (endpoint.clone(), key.clone()),
             Asking::Again { from } => {
-                let endpoint = from.held.as_ref().and_then(Held::endpoint).cloned().ok_or_else(|| format!("{name} is no self-hosted server."))?;
+                let endpoint = from.held.as_ref().and_then(Held::endpoint).cloned().ok_or_else(no_server)?;
                 (endpoint, kept_key()?)
             }
             Asking::Edit { endpoint, key, .. } => (endpoint.clone(), key.clone().map_or_else(kept_key, Ok)?),
         };
         let models = ferrite_engine::providers::endpoint::models(name, &endpoint.address, &key)?;
+        let replaced = match &self {
+            Asking::New { .. } => held.copy().set.record(&id).map(|record| record.changed_ms),
+            Asking::Again { from } | Asking::Edit { from, .. } => Some(from.changed_ms),
+        };
         if let Asking::Again { from } = &self {
             if from.held.as_ref().and_then(Held::endpoint).is_some_and(|kept| kept.models == models) {
                 let standing = held.copy().set.record(&id).cloned();
                 return match standing.filter(|standing| standing == from) {
-                    Some(record) => WireHeldEndpoint::of(&record).ok_or_else(|| format!("{name} is no self-hosted server.")),
-                    None => Err(changed_meanwhile(name)),
+                    Some(record) => held.shown(&record).ok_or_else(no_server),
+                    None => Err(Unanswered::Refused(changed_meanwhile(name))),
                 };
             }
         }
         let record = Record {
             id,
-            changed_ms: now_ms,
+            // A clock behind the record's own stamp would lose the change.
+            changed_ms: replaced.map_or(now_ms, |replaced| now_ms.max(replaced + 1)),
             held: Some(Held::Endpoint(Endpoint { models, ..endpoint })),
         };
         let standing = |standing: Option<&Record>| match (&self, standing) {
@@ -747,10 +760,40 @@ impl Asking {
             Asking::New { hosting, .. } | Asking::Edit { hosting, .. } => Some(hosting.clone()),
             Asking::Again { .. } => None,
         };
-        held.put_if(record.clone(), &key, standing, hosting).map_err(|error| error.to_string())?;
-        let mut shown = WireHeldEndpoint::of(&record).ok_or_else(|| format!("{name} is no self-hosted server."))?;
-        shown.hosting = held.copy().hosting.get(&record.id).map(WireHosting::from);
-        Ok(shown)
+        let kept = held
+            .put(record.clone(), &key, By::Here { standing: &standing, hosting })
+            .map_err(|error| Unanswered::Refused(error.to_string()))?;
+        if !kept {
+            return Err(Unanswered::Refused(changed_meanwhile(name)));
+        }
+        held.shown(&record).ok_or_else(no_server)
+    }
+}
+
+/// Who changes a record, which decides what may change.
+enum By<'a> {
+    /// A window carrying another machine's copy. It never creates or
+    /// changes an Endpoint this machine is home to: a record homed here is
+    /// the home's own, changed only by its own add, change and refresh.
+    Sync,
+    /// This Server: kept if `standing` accepts the record here of its id,
+    /// read in the same breath, and with `hosting` when given.
+    Here {
+        standing: &'a dyn Fn(Option<&Record>) -> Result<(), String>,
+        hosting: Option<Hosting>,
+    },
+}
+
+impl By<'static> {
+    /// This Server's own change of a record whatever stands.
+    fn here() -> Self {
+        fn anything(_: Option<&Record>) -> Result<(), String> {
+            Ok(())
+        }
+        By::Here {
+            standing: &anything,
+            hosting: None,
+        }
     }
 }
 
@@ -868,7 +911,7 @@ impl Server {
                                     changed_ms: now_ms,
                                     held: Some(Held::Token(subscription)),
                                 };
-                                held.put(record, &token)
+                                held.put(record, &token, By::here())
                                     .map(|_| Some(Done::AccountAdded { account: shown }))
                                     .map_err(|error| failed(error.to_string()))
                             }
@@ -922,7 +965,7 @@ impl Server {
                         changed_ms: changed_ms.unwrap_or(now_ms),
                         held: Some(held),
                     };
-                    self.held.put(record, &token)
+                    self.held.put(record, &token, By::Sync)
                 });
                 if let Ok(true) = put {
                     self.accounts_changed();
@@ -983,6 +1026,19 @@ impl Server {
                 }
                 Err(refusal) => Err(failed(refusal)),
             },
+            AccountsStep::Edit {
+                id,
+                address,
+                key,
+                context,
+                hosting,
+            } => match self.editing(id, address, key.as_ref(), *context, hosting) {
+                Ok(asking) => {
+                    self.ask_endpoint(client, request, id.clone(), asking);
+                    return;
+                }
+                Err(refusal) => Err(failed(refusal)),
+            },
             AccountsStep::Refresh { id } => {
                 let copy = self.held.copy();
                 let standing = copy.held(id, &self.held.machine).map(|held| held.endpoint().map(|endpoint| endpoint.home == copy.home));
@@ -1006,9 +1062,8 @@ impl Server {
         self.reply(client, request, replied);
     }
 
-    /// What the operator typed, made what to ask: a new Endpoint homed
-    /// here, or one this machine is home to changed. Refused when any part
-    /// is none, or the name is held as anything else.
+    /// What the operator typed, made a new Endpoint homed here to ask.
+    /// Refused when any part is none, or the name is held already.
     fn connecting(
         &self,
         name: &str,
@@ -1022,39 +1077,54 @@ impl Server {
         let address = Address::parse(address)?;
         let hosting = hosting.map(WireHosting::to_core).transpose()?.unwrap_or_default();
         let copy = self.held.copy();
-        let home = copy.home.clone();
-        let asking = match copy.set.record(&name.account_id()) {
-            Some(Record { held: Some(Held::Endpoint(held)), .. }) if held.home != home => {
-                return Err(homed_elsewhere(name.as_str()));
-            }
-            Some(from @ Record { held: Some(Held::Endpoint(held)), .. }) => Asking::Edit {
+        if let Some(Record { held: Some(_), .. }) = copy.set.record(&name.account_id()) {
+            return Err(format!("{name} is held already: give the server another name, or remove {name} first."));
+        }
+        let asking = Asking::New {
+            endpoint: Endpoint {
+                address,
+                models: Vec::new(),
+                context,
+                made_ms: now_ms,
+                home: copy.home.clone(),
+            },
+            key: endpoint_key(key),
+            hosting,
+        };
+        Ok((name, asking))
+    }
+
+    /// What the operator typed, made a change to ask of the Endpoint `id`
+    /// this machine is home to: every part as given, a blank key keeping
+    /// its key. Refused for one homed elsewhere, or no Endpoint.
+    fn editing(
+        &self,
+        id: &AccountId,
+        address: &str,
+        key: Option<&Withheld>,
+        context: Option<u32>,
+        hosting: &WireHosting,
+    ) -> Result<Asking, String> {
+        let address = Address::parse(address)?;
+        let hosting = hosting.to_core()?;
+        let copy = self.held.copy();
+        let from = copy.set.record(id).cloned();
+        match from.as_ref().and_then(|from| from.held.as_ref()).and_then(Held::endpoint) {
+            Some(held) if held.home != copy.home => Err(homed_elsewhere(id.as_str())),
+            Some(held) => Ok(Asking::Edit {
                 endpoint: Endpoint {
                     address,
                     models: held.models.clone(),
                     context,
                     made_ms: held.made_ms,
-                    home,
+                    home: copy.home.clone(),
                 },
-                from: from.clone(),
                 key: key.filter(|key| !key.reveal().trim().is_empty()).map(|key| endpoint_key(Some(key))),
                 hosting,
-            },
-            Some(Record { held: Some(_), .. }) => {
-                return Err(format!("{name} is held already: give the server another name, or remove {name} first."));
-            }
-            _ => Asking::New {
-                endpoint: Endpoint {
-                    address,
-                    models: Vec::new(),
-                    context,
-                    made_ms: now_ms,
-                    home,
-                },
-                key: endpoint_key(key),
-                hosting,
-            },
-        };
-        Ok((name, asking))
+                from: from.clone().expect("an Endpoint's record"),
+            }),
+            None => Err(format!("{} is no self-hosted server.", id.as_str())),
+        }
     }
 
     /// Off the pump, ask the Endpoint `id` what it serves, and keep it
@@ -1067,8 +1137,16 @@ impl Server {
         let clock = Arc::clone(&self.clock);
         let answer = self.answer_later(client, request);
         let asked = std::thread::Builder::new().name("ferrite-endpoint".into()).spawn(move || {
-            let kept = EndpointName::parse(id.as_str()).and_then(|name| asking.keep(&held, &name, clock()));
-            answer(kept.map(|endpoint| Some(Done::Endpoint { endpoint })).map_err(failed));
+            let kept = EndpointName::parse(id.as_str())
+                .map_err(Unanswered::Refused)
+                .and_then(|name| asking.keep(&held, &name, clock()));
+            answer(kept.map(|endpoint| Some(Done::Endpoint { endpoint })).map_err(|unanswered| match unanswered {
+                Unanswered::NotReached(why) => WireError {
+                    code: ErrorCode::Unreached,
+                    message: why,
+                },
+                Unanswered::Refused(why) => failed(why),
+            }));
         });
         if let Err(error) = asked {
             ferrite_core::log!("server: an Endpoint could not be asked: {error}");
@@ -1177,7 +1255,7 @@ mod tests {
         let settings = crate::tests::scratch("held-expiry");
         let token = Withheld::new("not-a-real-token");
         let held = Accounts::open(&settings, Vault::Files, here());
-        held.put(record("work", 0), &token).unwrap();
+        held.put(record("work", 0), &token, By::here()).unwrap();
         let expires = TOKEN_LIFETIME_MS;
         let days = |messages: Vec<ServerMessage>| -> Vec<u16> {
             messages
@@ -1200,9 +1278,9 @@ mod tests {
         assert_eq!(days(reopened.due(expires + 1)), Vec::<u16>::new());
         assert_eq!(reopened.list(expires + 1)[0].status, WireHeldStatus::Expired);
 
-        reopened.put(record("work", 0), &token).unwrap();
+        reopened.put(record("work", 0), &token, By::here()).unwrap();
         assert_eq!(days(reopened.due(expires - DAY_MS)), Vec::<u16>::new(), "the same token again");
-        reopened.put(record("work", DAY_MS), &token).unwrap();
+        reopened.put(record("work", DAY_MS), &token, By::here()).unwrap();
         assert_eq!(days(reopened.due(expires + DAY_MS - 13 * DAY_MS)), [14], "a renewed one");
     }
 
@@ -1211,7 +1289,7 @@ mod tests {
     fn a_late_look_gives_the_nearest_warning_alone() {
         let settings = crate::tests::scratch("held-late");
         let held = Accounts::open(&settings, Vault::Files, here());
-        held.put(record("work", 0), &Withheld::new("not-a-real-token")).unwrap();
+        held.put(record("work", 0), &Withheld::new("not-a-real-token"), By::here()).unwrap();
         let due = held.due(TOKEN_LIFETIME_MS - DAY_MS);
         assert!(matches!(due.as_slice(), [ServerMessage::AccountExpiring { days: 3, .. }]), "{due:?}");
         assert!(held.due(TOKEN_LIFETIME_MS - DAY_MS / 2).is_empty());
@@ -1223,14 +1301,14 @@ mod tests {
     fn a_missing_account_is_named_with_its_machine() {
         let settings = crate::tests::scratch("held-missing");
         let held = Accounts::open(&settings, Vault::Files, here());
-        held.put(record("work", 0), &Withheld::new("not-a-real-token")).unwrap();
+        held.put(record("work", 0), &Withheld::new("not-a-real-token"), By::here()).unwrap();
         let Ok(Backing::Token(token)) = held.backing(&AccountId::new("work")) else {
             panic!("work's token");
         };
         assert_eq!(token.reveal(), "not-a-real-token");
         let error = held.backing(&AccountId::new("home")).unwrap_err();
         assert!(error.contains("home") && error.contains(&held.machine), "{error}");
-        assert!(held.put(record("../escape", 0), &Withheld::new("x")).is_err(), "an id no file may be named for");
+        assert!(held.put(record("../escape", 0), &Withheld::new("x"), By::here()).is_err(), "an id no file may be named for");
     }
 
     fn gpu() -> EndpointName {
@@ -1295,16 +1373,21 @@ mod tests {
         release.send(()).unwrap();
         let answers = [first.join().unwrap(), second.join().unwrap()];
         assert_eq!(answers.iter().filter(|answer| answer.is_ok()).count(), 1, "{answers:?}");
-        assert!(answers.iter().any(|answer| answer.as_ref().is_err_and(|refusal| refusal.contains("held already"))));
+        assert!(answers.iter().any(|answer| answer.as_ref().is_err_and(|refusal| refusal.to_string().contains("held already"))));
     }
 
     /// An Endpoint homed at `home`, changed at `changed_ms`.
     fn homed(home: ServerId, changed_ms: i64) -> Record {
+        homed_at(home, changed_ms, &Address::parse("http://127.0.0.1:9").unwrap())
+    }
+
+    /// The same, at `address`.
+    fn homed_at(home: ServerId, changed_ms: i64, address: &Address) -> Record {
         Record {
             id: gpu().account_id(),
             changed_ms,
             held: Some(Held::Endpoint(Endpoint {
-                address: Address::parse("http://127.0.0.1:9").unwrap(),
+                address: address.clone(),
                 models: vec!["qwen4".into()],
                 context: None,
                 made_ms: 1,
@@ -1313,17 +1396,26 @@ mod tests {
         }
     }
 
+    /// This Server's own add of `record`, hosted as `hosting` says.
+    fn hosted(held: &Accounts, record: Record, hosting: &Hosting) -> io::Result<bool> {
+        let by = By::Here {
+            standing: &|_| Ok(()),
+            hosting: Some(hosting.clone()),
+        };
+        held.put(record, &Withheld::new("not-a-real-key"), by)
+    }
+
     /// How an Endpoint is hosted is kept by its home alone, across a
-    /// reopen, and listed only there; it goes when the record is homed
-    /// elsewhere or removed. An Endpoint the file names no home for is
-    /// skipped, and the rest of the file still read.
+    /// reopen, and listed only there; it goes when the record is removed.
+    /// An Endpoint the file names no home for is skipped, and the rest of
+    /// the file still read.
     #[test]
     fn hosting_is_kept_by_its_home_alone() {
         let settings = crate::tests::scratch("held-hosting");
         let held = Accounts::open(&settings, Vault::Files, here());
         let hosting = Hosting::parse(Some(2), Some("qwen4 start"), Some("qwen4 stop"), Some(15)).unwrap();
         let key = Withheld::new("not-a-real-key");
-        assert!(held.put_if(homed(here(), 10), &key, |_| Ok(()), Some(hosting.clone())).unwrap());
+        assert!(hosted(&held, homed(here(), 10), &hosting).unwrap());
         let reopened = Accounts::open(&settings, Vault::Files, here());
         assert_eq!(reopened.hosting(&gpu()).unwrap(), hosting);
         let ServerMessage::HeldAccounts { endpoints, .. } = reopened.message(0) else {
@@ -1332,7 +1424,7 @@ mod tests {
         assert_eq!(endpoints[0].hosting, Some(WireHosting::from(&hosting)));
 
         let elsewhere = Accounts::open(&crate::tests::scratch("held-hosting-elsewhere"), Vault::Files, ServerId::new("fedcba9876543210fedcba9876543210"));
-        elsewhere.put(homed(here(), 10), &key).unwrap();
+        elsewhere.put(homed(here(), 10), &key, By::Sync).unwrap();
         let ServerMessage::HeldAccounts { endpoints, .. } = elsewhere.message(0) else {
             panic!("the message lists the accounts");
         };
@@ -1340,10 +1432,6 @@ mod tests {
         assert!(elsewhere.hosting(&gpu()).unwrap_err().contains("is no self-hosted server"));
         assert!(elsewhere.reach(&gpu()).is_err());
 
-        let other = ServerId::new("fedcba9876543210fedcba9876543210");
-        assert!(reopened.put(homed(other, 20), &key).unwrap());
-        assert!(reopened.copy().hosting.is_empty(), "homed elsewhere now");
-        assert!(reopened.put_if(homed(here(), 30), &key, |_| Ok(()), Some(hosting)).unwrap());
         assert!(reopened.remove(&gpu().account_id(), 40, true).unwrap());
         assert!(reopened.copy().hosting.is_empty(), "removed with its record");
 
@@ -1357,6 +1445,61 @@ mod tests {
         assert!(read.copy().set.held(&gpu().account_id()).is_none(), "an Endpoint with no home is skipped");
     }
 
+    /// A put carried from another machine never creates an Endpoint homed
+    /// here, nor changes one, however late it says it is: its address, its
+    /// home and its hosting stay the home's. A removal carried from another
+    /// machine still removes one, and how it was hosted with it.
+    #[test]
+    fn a_synced_put_never_touches_an_endpoint_homed_here() {
+        let held = Accounts::open(&crate::tests::scratch("held-synced"), Vault::Files, here());
+        let key = Withheld::new("not-a-real-key");
+        let elsewhere = Address::parse("http://127.0.0.1:22").unwrap();
+        let refused = held.put(homed_at(here(), 10, &elsewhere), &key, By::Sync).unwrap_err().to_string();
+        assert!(refused.contains("its home, which alone changes it"), "{refused}");
+        assert!(held.copy().set.record(&gpu().account_id()).is_none(), "none created");
+
+        let hosting = Hosting::parse(Some(1), Some("qwen4 start"), None, None).unwrap();
+        assert!(hosted(&held, homed(here(), 10), &hosting).unwrap());
+        let other = ServerId::new("fedcba9876543210fedcba9876543210");
+        for later in [homed_at(here(), 99, &elsewhere), homed(other, 99)] {
+            assert!(held.put(later, &key, By::Sync).is_err());
+            assert_eq!(held.copy().set.record(&gpu().account_id()), Some(&homed(here(), 10)), "unchanged");
+            assert_eq!(held.hosting(&gpu()).unwrap(), hosting);
+        }
+        assert!(!held.put(homed(here(), 10), &key, By::Sync).unwrap(), "its own record again changes nothing");
+
+        assert!(held.remove(&gpu().account_id(), 20, false).unwrap());
+        assert!(held.copy().set.held(&gpu().account_id()).is_none());
+        assert!(held.copy().hosting.is_empty(), "removed with its record");
+    }
+
+    /// A change asked on a computer whose clock is behind the record's
+    /// stamp is stamped after it and kept, hosting and all; a refresh that
+    /// finds nothing new shows how the server is hosted.
+    #[test]
+    fn a_change_is_kept_whatever_the_clock_says() {
+        let held = Accounts::open(&crate::tests::scratch("held-behind"), Vault::Files, here());
+        let (address, _heads) = ferrite_engine::providers::endpoint::testing::stub(200, r#"{"data":[{"id":"qwen4"}]}"#);
+        let before = Hosting::parse(Some(1), None, None, None).unwrap();
+        assert!(hosted(&held, homed_at(here(), 1_000, &address), &before).unwrap());
+        let from = held.copy().set.record(&gpu().account_id()).cloned().unwrap();
+        let after = Hosting::parse(Some(3), Some("qwen4 start"), None, None).unwrap();
+        let change = Asking::Edit {
+            from: from.clone(),
+            endpoint: from.held.as_ref().and_then(Held::endpoint).cloned().unwrap(),
+            key: None,
+            hosting: after.clone(),
+        };
+        let shown = change.keep(&held, &gpu(), 10).unwrap();
+        assert_eq!(shown.hosting, Some(WireHosting::from(&after)));
+        assert_eq!(held.hosting(&gpu()).unwrap(), after, "kept, not only said");
+        assert_eq!(held.copy().set.record(&gpu().account_id()).unwrap().changed_ms, 1_001);
+
+        let from = held.copy().set.record(&gpu().account_id()).cloned().unwrap();
+        let refreshed = Asking::Again { from }.keep(&held, &gpu(), 10).unwrap();
+        assert_eq!(refreshed.hosting, Some(WireHosting::from(&after)), "a refresh with nothing new shows its hosting");
+    }
+
     /// A removed account keeps a marker and no token, here or on disk; a
     /// put from before the removal neither revives it nor keeps its token,
     /// and a removal from before the record changes nothing.
@@ -1365,11 +1508,11 @@ mod tests {
         let settings = crate::tests::scratch("held-removed");
         let held = Accounts::open(&settings, Vault::Files, here());
         let work = AccountId::new("work");
-        assert!(held.put(record("work", 10), &Withheld::new("not-a-real-token")).unwrap());
+        assert!(held.put(record("work", 10), &Withheld::new("not-a-real-token"), By::here()).unwrap());
         assert!(!held.remove(&work, 9, false).unwrap(), "a removal from before it");
         assert!(held.remove(&work, 20, true).unwrap());
         assert!(!held.remove(&work, 21, true).unwrap(), "the operator removes only what is held");
-        assert!(!held.put(record("work", 15), &Withheld::new("not-a-real-token")).unwrap());
+        assert!(!held.put(record("work", 15), &Withheld::new("not-a-real-token"), By::here()).unwrap());
         assert!(held.take(&work).is_err());
         assert!(held.list(0).is_empty());
         let reopened = Accounts::open(&settings, Vault::Files, here());

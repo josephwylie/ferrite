@@ -228,15 +228,15 @@ impl Cockpit {
         address: String,
         key: Option<Withheld>,
         context: Option<u32>,
-        hosting: Option<Hosting>,
+        hosting: Hosting,
     ) -> io::Result<Answer> {
         let home = self.endpoint_home(&id)?;
-        let step = AccountsStep::Connect {
-            name: id.as_str().to_owned(),
+        let step = AccountsStep::Edit {
+            id,
             address,
             key,
             context,
-            hosting: hosting.as_ref().map(WireHosting::from),
+            hosting: WireHosting::from(&hosting),
         };
         self.account_step(home, step)
     }
@@ -380,8 +380,10 @@ impl Cockpit {
     }
 
     /// Hear the machine asked to keep the Endpoint being added: kept, it
-    /// is the answer; refused, the next machine is asked, and when none is
-    /// left, the first refusal is the answer.
+    /// is the answer; not reached from there, the next machine is asked,
+    /// and when none is left, the first such refusal is the answer. Any
+    /// other refusal, from the server or of its name, is the answer: no
+    /// other machine is asked to keep what this one was refused.
     fn connect_next(&mut self) {
         let Some(mut connecting) = self.account_sync.connecting.take() else {
             return;
@@ -393,6 +395,10 @@ impl Cockpit {
             }
             Ok(Ok(kept)) => {
                 let _ = connecting.reply.send(Ok(kept));
+                return;
+            }
+            Ok(Err(refused)) if refused.kind() != io::ErrorKind::HostUnreachable => {
+                let _ = connecting.reply.send(Err(refused));
                 return;
             }
             Ok(Err(refused)) => refused,
