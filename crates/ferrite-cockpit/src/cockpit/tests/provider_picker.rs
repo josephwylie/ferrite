@@ -907,110 +907,11 @@ fn claude_and_two_servers() -> Vec<ferrite_core::ModelInfo> {
     models
 }
 
-/// The tab, row by row: each row's name and detail.
-fn listed_with_detail(view: &CockpitView, cx: &gpui::App) -> Vec<(String, String)> {
-    let picker = picker(view, cx);
-    let rows = picker.shown.iter().map(|at| &picker.rows[*at]);
-    rows.map(|row| (row.name.to_string(), row.detail.to_string())).collect()
-}
-
-/// Self-hosted stands on the rail only once a server serves a model: its
-/// tab lists every server's models by the id each server knows them by,
-/// under a title row with the server's name, the server's name the row's
-/// detail; Claude's tab keeps Claude's own; a search, which has no title
-/// rows, finds a served model by its server's name too.
-#[gpui::test]
-fn served_models_have_a_tab_of_their_own(cx: &mut TestAppContext) {
-    let (core, fake) = cockpit("picker-self-hosted", 1);
-    bind_production_keys(cx);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
-    tick(cx);
-    let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
-    view.update(cx, |view, cx| view.open_provider_picker(thread, cx));
-    tick(cx);
-    assert!(cx.debug_bounds("model-picker-rail-self-hosted").is_none(), "no server serves yet");
-    view.update(cx, |view, cx| view.close_popup(cx));
-
-    announce(&fake, 0, claude_and_two_servers());
-    tick(cx);
-    view.update(cx, |view, cx| view.open_provider_picker(thread, cx));
-    tick(cx);
-    view.read_with(cx, |view, cx| {
-        assert_eq!(picker(view, cx).tab, Tab::Origin(Origin::Provider(Provider::Claude)));
-        assert_eq!(listed(view, cx), ["Sonnet 5", "Opus 5.5"], "Claude's tab, Claude's own");
-    });
-    let tab = cx.debug_bounds("model-picker-rail-self-hosted").expect("the servers' tab");
-    cx.simulate_click(tab.center(), gpui::Modifiers::none());
-    tick(cx);
-    view.read_with(cx, |view, cx| {
-        assert_eq!(picker(view, cx).tab, Tab::Origin(Origin::SelfHosted));
-        assert_eq!(
-            listed_with_detail(view, cx),
-            [
-                ("qwen3-coder-30b".into(), "gpu".into()),
-                ("llama-4-scout".into(), "gpu".into()),
-                ("deepseek-v4".into(), "studio".into()),
-            ]
-        );
-    });
-    let top = |cx: &mut gpui::VisualTestContext, selector: &'static str| cx.debug_bounds(selector).expect(selector).top();
-    let order = [
-        top(cx, "model-picker-server-gpu"),
-        top(cx, "model-picker-row-0"),
-        top(cx, "model-picker-row-1"),
-        top(cx, "model-picker-server-studio"),
-        top(cx, "model-picker-row-2"),
-    ];
-    assert!(order.is_sorted(), "each server over its models: {order:?}");
-
-    cx.simulate_input("studio");
-    tick(cx);
-    view.read_with(cx, |view, cx| assert_eq!(listed(view, cx), ["deepseek-v4"], "found by its server"));
-    assert!(cx.debug_bounds("model-picker-server-studio").is_none(), "a search has no title rows");
-    let detail = view.read_with(cx, |view, cx| listed_with_detail(view, cx));
-    assert_eq!(detail, [("deepseek-v4".into(), "studio".into())], "and still says which server");
-}
-
-/// A server's models stand together under its title, whatever order the
-/// catalogue lists them in; a starred one first among its own.
-#[gpui::test]
-fn a_servers_models_stand_together_under_its_title(cx: &mut TestAppContext) {
-    let (core, fake) = cockpit("picker-server-titles", 1);
-    bind_production_keys(cx);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
-    tick(cx);
-    let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
-    let server = |name: &str, models: &[&str]| {
-        let name = ferrite_core::endpoint::EndpointName::parse(name).unwrap();
-        let models: Vec<String> = models.iter().map(|model| model.to_string()).collect();
-        ferrite_core::endpoint::rows(&name, &models)
-    };
-    let mut models = server("gpu", &["qwen3-coder-30b"]);
-    models.extend(server("studio", &["deepseek-v4"]));
-    models.extend(server("gpu", &["llama-4-scout"]));
-    announce(&fake, 0, models);
-    tick(cx);
-    view.update(cx, |view, cx| {
-        view.change_settings(|settings| settings.toggle_favourite(Provider::Claude, "@gpu/llama-4-scout"), cx);
-        view.open_provider_picker(thread, cx);
-        let picker = view.model_picker().unwrap().view.clone();
-        picker.update(cx, |picker, cx| picker.show_tab(Tab::Origin(Origin::SelfHosted), cx));
-    });
-    tick(cx);
-    view.read_with(cx, |view, cx| {
-        assert_eq!(listed(view, cx), ["llama-4-scout", "qwen3-coder-30b", "deepseek-v4"]);
-    });
-    let top = |cx: &mut gpui::VisualTestContext, selector: &'static str| cx.debug_bounds(selector).expect(selector).top();
-    assert!(top(cx, "model-picker-row-1") < top(cx, "model-picker-server-studio"));
-    assert!(top(cx, "model-picker-server-gpu") < top(cx, "model-picker-row-0"));
-}
-
 /// A served pick runs the model on its server, offers no effort, and the
-/// next picker opens on Self-hosted. Once the first prompt fixed it, a
-/// row of another server or of a subscription is a handover; its own
-/// server's rows are not.
+/// next picker opens on Self-hosted, each served row named by the id its
+/// server knows it by, its server's name its detail. Once the first
+/// prompt fixed it, a row of another server or of a subscription is a
+/// handover; its own server's rows are not.
 #[gpui::test]
 fn a_served_model_opens_its_tab_and_hands_over_only_off_its_server(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("picker-served-pick", 1);
@@ -1046,69 +947,15 @@ fn a_served_model_opens_its_tab_and_hands_over_only_off_its_server(cx: &mut Test
         let picker = picker(view, cx);
         assert_eq!(picker.tab, Tab::Origin(Origin::SelfHosted), "it opens where its model is");
         assert!(picker.efforts.is_empty(), "a served model takes no effort");
-        let hands_over = |name: &str| {
-            let row = picker.rows.iter().find(|row| row.name.as_ref() == name).expect(name);
-            picker.hands_over(row)
-        };
+        let row = |name: &str| picker.rows.iter().find(|row| row.name.as_ref() == name).expect(name);
+        let details = ["qwen3-coder-30b", "llama-4-scout", "deepseek-v4"].map(|name| row(name).detail.to_string());
+        assert_eq!(details, ["gpu", "gpu", "studio"], "each says its server");
+        let hands_over = |name: &str| picker.hands_over(row(name));
         assert!(hands_over("Sonnet 5") && hands_over("Opus 5.5"), "a subscription's model");
         assert!(!hands_over("qwen3-coder-30b") && !hands_over("llama-4-scout"), "its own server's");
         assert!(hands_over("deepseek-v4"), "another server's");
         let codex = picker.rows.iter().find(|row| row.name.starts_with("GPT")).expect("Codex's");
         assert!(picker.hands_over(codex));
-    });
-}
-
-/// The picker open on Self-hosted, its one row the Thread's served model:
-/// once the Thread leaves that server, the tab the rail no longer shows
-/// gives way to Claude's, lit, the cursor on a row in view; and ↵ over a
-/// list with nothing in it picks nothing.
-#[gpui::test]
-fn a_tab_off_the_rail_gives_way_to_claude_and_an_empty_list_picks_nothing(cx: &mut TestAppContext) {
-    let (core, fake) = cockpit("picker-served-gone", 1);
-    bind_production_keys(cx);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
-    tick(cx);
-    let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
-    announce(&fake, 0, vec![model("sonnet", "Sonnet 5", &["low", "high"]), model("opus", "Opus 5.5", &["low", "high"])]);
-    tick(cx);
-    let set_model = |view: &Entity<CockpitView>, model: &str, cx: &mut gpui::VisualTestContext| {
-        view.update(cx, |view, cx| {
-            let _ = view.cockpit.update(cx, |cockpit, _| cockpit.set_model(thread, Some(model.into())).now());
-        });
-        tick(cx);
-    };
-    let model_now = |view: &CockpitView, cx: &gpui::App| {
-        view.cockpit.read(cx).thread(thread).and_then(|open| open.model().map(str::to_string))
-    };
-    set_model(&view, "@gpu/qwen4", cx);
-    view.update(cx, |view, cx| view.open_provider_picker(thread, cx));
-    tick(cx);
-    view.read_with(cx, |view, cx| {
-        assert_eq!(picker(view, cx).tab, Tab::Origin(Origin::SelfHosted), "it opens where its model is");
-        assert_eq!(listed(view, cx), ["@gpu/qwen4"], "its one row, the model it is on");
-    });
-
-    set_model(&view, "opus", cx);
-    view.update(cx, |view, cx| view.rebuild_model_picker(cx));
-    tick(cx);
-    view.read_with(cx, |view, cx| {
-        let picker = picker(view, cx);
-        assert_eq!(picker.tab, Tab::Origin(Origin::Provider(Provider::Claude)), "a tab the rail shows");
-        assert!(picker.shown.contains(&picker.selected), "the cursor is on a row in view");
-    });
-
-    view.update(cx, |view, cx| {
-        let picker = view.model_picker().unwrap().view.clone();
-        picker.update(cx, |picker, cx| picker.show_tab(Tab::Favourites, cx));
-    });
-    tick(cx);
-    view.read_with(cx, |view, cx| assert!(picker(view, cx).shown.is_empty(), "nothing is starred"));
-    cx.simulate_keystrokes("enter");
-    tick(cx);
-    view.read_with(cx, |view, cx| {
-        assert_eq!(model_now(view, cx).as_deref(), Some("opus"), "nothing was picked");
-        assert!(view.model_picker().is_some(), "the picker stays up");
     });
 }
 

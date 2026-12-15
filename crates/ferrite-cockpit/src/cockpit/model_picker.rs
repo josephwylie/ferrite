@@ -1636,4 +1636,139 @@ mod tests {
         assert_eq!(tab_rows(&rows, Tab::Origin(Origin::Provider(Provider::Claude)), favourites), [1, 0]);
         assert_eq!(tab_rows(&rows, Tab::Origin(Origin::Provider(Provider::Codex)), favourites), [2]);
     }
+
+    /// `model` on `server`, as `provider_rows` lists it: by the id the
+    /// server knows it by, the server's name its detail.
+    fn served(server: &str, model: &str) -> Row {
+        let value = EndpointName::parse(server).unwrap().model(model);
+        let mut row = row(Provider::Claude, &value, model);
+        row.row.detail = server.to_string().into();
+        row
+    }
+
+    fn inputs(rows: Vec<Row>, current: Origin) -> ModelPickerInputs {
+        ModelPickerInputs {
+            rows,
+            efforts: Vec::new(),
+            current,
+            fixed: None,
+            hold: None,
+            unavailable: Vec::new(),
+            favourites: Vec::new(),
+        }
+    }
+
+    /// The names the picker lists now, in order.
+    fn listed(picker: &ModelPickerView) -> Vec<String> {
+        picker.shown.iter().map(|at| picker.rows[*at].name.to_string()).collect()
+    }
+
+    fn claude() -> Vec<Row> {
+        vec![row(Provider::Claude, "sonnet", "Sonnet 5"), row(Provider::Claude, "opus", "Opus 5.5")]
+    }
+
+    /// Self-hosted stands on the rail only once a server serves a model:
+    /// its tab lists every server's models, each server's name over its
+    /// own; Claude's tab keeps Claude's own; a search, which has no title
+    /// rows, finds a served model by its server's name too.
+    #[gpui::test]
+    fn served_models_have_a_tab_of_their_own(cx: &mut gpui::TestAppContext) {
+        let claude_tab = Origin::Provider(Provider::Claude);
+        let (picker, cx) = cx.add_window_view(|_, cx| {
+            gpui::component::init(cx);
+            ModelPickerView::new(Column::List, inputs(claude(), claude_tab), cx)
+        });
+        cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("model-picker-rail-self-hosted").is_none(), "no server serves yet");
+
+        let mut rows = claude();
+        rows.extend([served("gpu", "qwen3-coder-30b"), served("gpu", "llama-4-scout"), served("studio", "deepseek-v4")]);
+        picker.update(cx, |picker, cx| picker.fill(inputs(rows, claude_tab), cx));
+        cx.run_until_parked();
+        picker.read_with(cx, |picker, _| {
+            assert_eq!(listed(picker), ["Sonnet 5", "Opus 5.5"], "Claude's tab, Claude's own")
+        });
+        let tab = cx.debug_bounds("model-picker-rail-self-hosted").expect("the servers' tab");
+        cx.simulate_click(tab.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        picker.read_with(cx, |picker, _| {
+            assert_eq!(picker.tab, Tab::Origin(Origin::SelfHosted));
+            assert_eq!(listed(picker), ["qwen3-coder-30b", "llama-4-scout", "deepseek-v4"]);
+        });
+        let top = |cx: &mut gpui::VisualTestContext, selector: &'static str| cx.debug_bounds(selector).expect(selector).top();
+        let order = [
+            top(cx, "model-picker-server-gpu"),
+            top(cx, "model-picker-row-0"),
+            top(cx, "model-picker-row-1"),
+            top(cx, "model-picker-server-studio"),
+            top(cx, "model-picker-row-2"),
+        ];
+        assert!(order.is_sorted(), "each server over its models: {order:?}");
+
+        let search = picker.read_with(cx, |picker, _| picker.search.clone());
+        search.update(cx, |line, cx| line.set("studio".into(), cx));
+        cx.run_until_parked();
+        picker.read_with(cx, |picker, _| assert_eq!(listed(picker), ["deepseek-v4"], "found by its server"));
+        assert!(cx.debug_bounds("model-picker-server-studio").is_none(), "a search has no title rows");
+    }
+
+    /// A server's models stand together under its title, whatever order
+    /// the catalogue lists them in; a starred one first among its own.
+    #[test]
+    fn a_servers_models_stand_together_under_its_title() {
+        let rows = vec![served("gpu", "qwen3-coder-30b"), served("studio", "deepseek-v4"), served("gpu", "llama-4-scout")];
+        let mut settings = ferrite_core::settings::Settings::default();
+        settings.toggle_favourite(Provider::Claude, "@gpu/llama-4-scout");
+        let tab = Tab::Origin(Origin::SelfHosted);
+        let shown = tab_rows(&rows, tab, &settings.favourite_models);
+        assert_eq!(shown, [2, 0, 1], "llama-4-scout, qwen3-coder-30b, deepseek-v4");
+        let titles: Vec<(usize, String)> = server_titles(&rows, &shown, tab, false)
+            .into_iter()
+            .map(|(place, server)| (place, server.to_string()))
+            .collect();
+        assert_eq!(titles, [(0, "gpu".to_string()), (2, "studio".to_string())]);
+    }
+
+    /// The picker open on Self-hosted, its one row the Thread's served
+    /// model: once the Thread leaves that server, the tab the rail no
+    /// longer shows gives way to Claude's, the cursor on a row in view;
+    /// and ↵ over a list with nothing in it picks nothing.
+    #[gpui::test]
+    fn a_tab_off_the_rail_gives_way_to_claude_and_an_empty_list_picks_nothing(cx: &mut gpui::TestAppContext) {
+        // A model the catalogue does not list is listed by its value.
+        let mut rows = claude();
+        rows.push(Row {
+            active: true,
+            ..row(Provider::Claude, "@gpu/qwen4", "@gpu/qwen4")
+        });
+        let picker = cx.new(|cx| ModelPickerView::new(Column::List, inputs(rows, Origin::SelfHosted), cx));
+        let picks = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = picks.clone();
+        cx.update(|cx| {
+            cx.subscribe(&picker, move |_, event: &ModelPickerEvent, _| {
+                if matches!(event, ModelPickerEvent::Pick(_)) {
+                    counted.set(counted.get() + 1);
+                }
+            })
+            .detach()
+        });
+        picker.read_with(cx, |picker, _| {
+            assert_eq!(picker.tab, Tab::Origin(Origin::SelfHosted), "it opens where its model is");
+            assert_eq!(listed(picker), ["@gpu/qwen4"], "its one row, the model it is on");
+        });
+
+        let mut rows = claude();
+        rows[1].active = true;
+        picker.update(cx, |picker, cx| picker.fill(inputs(rows, Origin::Provider(Provider::Claude)), cx));
+        picker.read_with(cx, |picker, _| {
+            assert_eq!(picker.tab, Tab::Origin(Origin::Provider(Provider::Claude)), "a tab the rail shows");
+            assert!(picker.shown.contains(&picker.selected), "the cursor is on a row in view");
+        });
+
+        picker.update(cx, |picker, cx| picker.show_tab(Tab::Favourites, cx));
+        picker.read_with(cx, |picker, _| assert!(picker.shown.is_empty(), "nothing is starred"));
+        picker.update(cx, |picker, cx| picker.confirm(cx));
+        assert_eq!(picks.get(), 0, "nothing was picked");
+    }
 }
