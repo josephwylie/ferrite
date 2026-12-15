@@ -148,9 +148,9 @@ struct Line {
     /// an ask of theirs still under way never takes another.
     released: BTreeMap<HolderId, Instant>,
     power: Power,
-    /// Its start command while it runs, from a wake that ended or not:
-    /// never a second beside it.
-    start: Option<Box<dyn Started>>,
+    /// Its start command while it runs, from a wake that ended or not, and
+    /// the command it is: never a second of it beside it.
+    start: Option<(Command, Box<dyn Started>)>,
 }
 
 /// What is known of a server's power.
@@ -245,10 +245,10 @@ impl Line {
         }
     }
 
-    /// Whether the start command it ran still runs; one that ended is let
-    /// go.
-    fn start_runs(&mut self) -> bool {
-        let runs = self.start.as_mut().is_some_and(|start| start.ended().is_none());
+    /// Whether it ran `command` and that still runs. One that ended is let
+    /// go, and so is another command, which an edit has since replaced.
+    fn start_runs(&mut self, command: &Command) -> bool {
+        let runs = self.start.as_mut().is_some_and(|(ran, start)| ran == command && start.ended().is_none());
         if !runs {
             self.start = None;
         }
@@ -259,11 +259,15 @@ impl Line {
 /// What came of asking a server whether it answers, and starting it.
 enum Woken {
     Up,
-    /// It did not answer while a Session runs on it: ask again.
+    /// It did not answer while a Session ran on it: ask again.
     Busy,
-    /// Refused with `why`, the `waiting` too when they wait on the same
+    /// It did not answer while a Session ran on it, asked `BUSY_ASKS`
+    /// times: the places not yet on it are refused with this, and those in
+    /// line wait on. It is still up.
+    Full(String),
+    /// Refused with this, and those in line with it, who wait on the same
     /// wake.
-    Refused { why: String, waiting: bool },
+    Refused(String),
 }
 
 impl Places {
@@ -460,7 +464,12 @@ impl Places {
                 self.wake_if_due(&name, line);
                 self.0.moved.notify_all();
             }
-            let (Some(stop), Power::Up { idle_since: Some(since) }) = (hosting.power.and_then(|power| power.stop), line.power) else {
+            let Power::Up { idle_since: Some(since) } = line.power else {
+                continue;
+            };
+            let Some(stop) = hosting.power.and_then(|power| power.stop) else {
+                // Removed, or no longer stopped: nothing idles it.
+                line.power = Power::Up { idle_since: None };
                 continue;
             };
             let idle = Duration::from_secs(u64::from(stop.idle_minutes.get()) * 60);
@@ -522,14 +531,20 @@ impl Places {
             match &woken {
                 Woken::Up => line.held.values_mut().for_each(|seat| *seat = Seat::Up),
                 Woken::Busy => {}
-                Woken::Refused { why, waiting } => {
-                    line.refuse(why, *waiting, now);
+                Woken::Full(why) => {
+                    line.refuse(why, false, now);
+                    line.seat(hosting.slots);
+                }
+                Woken::Refused(why) => {
+                    line.refuse(why, true, now);
                     line.seat(hosting.slots);
                 }
             }
             self.0.moved.notify_all();
             if !line.unchecked() {
-                line.power = match line.up() || matches!(woken, Woken::Up) {
+                // A server busy with a Session is up, though that Session
+                // has since ended: its stop command runs once it idles.
+                line.power = match line.up() || matches!(woken, Woken::Up | Woken::Full(_)) {
                     true => Power::Up {
                         idle_since: (line.idle() && stops(&hosting)).then_some(now),
                     },
@@ -545,35 +560,30 @@ impl Places {
     }
 
     /// Ask `name` whether it answers, and start it when it does not and no
-    /// Session runs on it; `busy` counts the asks made while one does.
+    /// Session ran on it as it was asked; `busy` counts the asks made while
+    /// one did.
     fn woken(&self, name: &EndpointName, busy: &mut u32) -> (Woken, Hosting) {
-        let machine = &self.0.machine;
         let (hosting, (address, key)) = match (self.0.host.hosting(name), self.0.host.reach(name)) {
             (Ok(hosting), Ok(reach)) => (hosting, reach),
-            (Err(why), _) | (_, Err(why)) => {
-                let why = format!("{why} Nothing ran.");
-                return (Woken::Refused { why, waiting: true }, Hosting::default());
-            }
+            (Err(why), _) | (_, Err(why)) => return (Woken::Refused(format!("{why} Nothing ran.")), Hosting::default()),
         };
+        let running = self.lines().get(name).is_some_and(Line::up);
         let Err(why) = self.0.host.answers(name, &address, &key) else {
             return (Woken::Up, hosting);
         };
-        let unanswered = |waiting| Woken::Refused {
-            why: format!("On {machine}, {why} Nothing ran."),
-            waiting,
-        };
-        let woken = if self.lines().get(name).is_some_and(Line::up) {
+        let unanswered = format!("On {}, {why} Nothing ran.", self.0.machine);
+        let woken = if running {
             *busy += 1;
             match *busy < BUSY_ASKS {
                 true => Woken::Busy,
-                false => unanswered(false),
+                false => Woken::Full(unanswered),
             }
         } else {
             match &hosting.power {
-                None => unanswered(true),
+                None => Woken::Refused(unanswered),
                 Some(power) => match self.start(name, &address, &key, &power.start) {
                     Ok(()) => Woken::Up,
-                    Err(why) => Woken::Refused { why, waiting: true },
+                    Err(why) => Woken::Refused(why),
                 },
             }
         };
@@ -587,11 +597,11 @@ impl Places {
         let machine = &self.0.machine;
         let began = self.now();
         self.mark_waking(name);
-        if !self.lines().entry(name.clone()).or_default().start_runs() {
+        if !self.lines().entry(name.clone()).or_default().start_runs(command) {
             let started = self.0.host.start(name, command).map_err(|error| {
                 format!("{name} did not start on {machine}: `{command}` could not run: {error}. Nothing ran.")
             })?;
-            self.lines().entry(name.clone()).or_default().start = Some(started);
+            self.lines().entry(name.clone()).or_default().start = Some((command.clone(), started));
         }
         loop {
             if self.0.host.answers(name, address, key).is_ok() {
@@ -600,7 +610,7 @@ impl Places {
             let ended = {
                 let mut lines = self.lines();
                 let line = lines.entry(name.clone()).or_default();
-                let ended = line.start.as_mut().and_then(|start| start.ended());
+                let ended = line.start.as_mut().and_then(|(_, start)| start.ended());
                 if ended.is_some() {
                     line.start = None;
                 }

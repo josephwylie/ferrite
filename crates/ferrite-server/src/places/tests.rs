@@ -27,6 +27,12 @@ struct Stub {
     held_hosting: Mutex<Option<mpsc::Receiver<()>>>,
     /// The next ask whether it answers fails as a bug would.
     panics: AtomicBool,
+    /// How many times it was asked whether it answers.
+    asks: AtomicUsize,
+    /// The ask so numbered waits until told, when it is set.
+    held_ask: Mutex<Option<(usize, mpsc::Receiver<()>)>>,
+    /// How many times how it is hosted was read.
+    hostings: AtomicUsize,
 }
 
 struct StubStarted(Option<Ended>);
@@ -39,6 +45,7 @@ impl Started for StubStarted {
 
 impl Host for Arc<Stub> {
     fn hosting(&self, name: &EndpointName) -> Result<Hosting, String> {
+        self.hostings.fetch_add(1, Ordering::SeqCst);
         if !self.home.load(Ordering::SeqCst) {
             return Err(format!("{name} is no self-hosted server pc is home to."));
         }
@@ -55,6 +62,11 @@ impl Host for Arc<Stub> {
 
     fn answers(&self, name: &EndpointName, address: &Address, _: &Withheld) -> Result<(), String> {
         assert!(!self.panics.swap(false, Ordering::SeqCst), "a bug in asking whether it answers");
+        let asked = self.asks.fetch_add(1, Ordering::SeqCst) + 1;
+        let held = self.held_ask.lock().unwrap().take_if(|(at, _)| *at == asked);
+        if let Some((_, released)) = held {
+            let _ = released.recv();
+        }
         if self.up.load(Ordering::SeqCst) {
             return Ok(());
         }
@@ -109,6 +121,9 @@ fn world(hosting: Hosting, up: bool) -> World {
         held_stop: Mutex::new(None),
         held_hosting: Mutex::new(None),
         panics: AtomicBool::new(false),
+        asks: AtomicUsize::new(0),
+        held_ask: Mutex::new(None),
+        hostings: AtomicUsize::new(0),
     });
     let clock = Arc::new(AtomicU64::new(0));
     let read = Arc::clone(&clock);
@@ -515,11 +530,28 @@ fn a_stop_command_runs_in_the_home_directory() {
 /// The Server the fake home below answers as.
 const HOME: &str = "0123456789abcdef0123456789abcdef";
 
+/// The holders a Server names, reaching through `api` the home's API of
+/// `home_api`, their waits on the system clock.
+fn home(name: &str, places: Arc<Mutex<Places>>, asks: Arc<AtomicUsize>, older: bool) -> Holders {
+    let (dir, api) = home_api(name, places, asks, older);
+    let dial = move |_: &ferrite_core::machine::Machine| crate::tests::fake_ssh(api.clone(), Arc::default());
+    holders(dir, Box::new(dial), Box::new(Instant::now))
+}
+
+/// The holders a Server names, reaching the home saved beside `dir`
+/// through `dial`, their waits timed by `clock`.
+fn holders(dir: std::path::PathBuf, dial: crate::peers::DialMachine, clock: Box<dyn Fn() -> Instant + Send + Sync>) -> Holders {
+    std::fs::write(dir.join("settings.json"), r#"{"machines":[{"name":"pc","target":"me@pc"}]}"#).unwrap();
+    let peers = Arc::new(crate::peers::Peers::with(dir, dial, clock));
+    Holders::new(peers, &ferrite_core::server::ServerId::new("fedcba9876543210fedcba9876543210"))
+}
+
 /// A home's API, answering `endpoint.hold` and `endpoint.release` from
 /// whatever `places` holds now, as its Server does, but waiting at most
 /// 200 ms on a spot that stands; each hold asked is counted in `asks`. An
-/// `older` home is a Server from before places, which knows neither.
-fn home(name: &str, places: Arc<Mutex<Places>>, asks: Arc<AtomicUsize>, older: bool) -> Holders {
+/// `older` home is a Server from before places, which knows neither. Its
+/// scratch directory, and where the API listens.
+fn home_api(name: &str, places: Arc<Mutex<Places>>, asks: Arc<AtomicUsize>, older: bool) -> (std::path::PathBuf, std::path::PathBuf) {
     use ferrite_core::link;
     use ferrite_engine::api::schema::{EndpointHoldParams, EndpointReleaseParams};
     let dir = crate::tests::scratch(name);
@@ -564,10 +596,7 @@ fn home(name: &str, places: Arc<Mutex<Places>>, asks: Arc<AtomicUsize>, older: b
             });
         }
     });
-    std::fs::write(dir.join("settings.json"), r#"{"machines":[{"name":"pc","target":"me@pc"}]}"#).unwrap();
-    let dial = move |_: &ferrite_core::machine::Machine| crate::tests::fake_ssh(api.clone(), Arc::default());
-    let peers = Arc::new(crate::peers::Peers::with(dir, Box::new(dial), Box::new(Instant::now)));
-    Holders::new(peers, &ferrite_core::server::ServerId::new("fedcba9876543210fedcba9876543210"))
+    (dir, api)
 }
 
 fn home_id() -> ferrite_core::server::ServerId {
@@ -612,4 +641,160 @@ fn a_kept_place_waits_on_its_home_across_a_restart() {
     *places.lock().unwrap() = taken.places.clone();
     until("the place given to another is wanted", || held.wanted());
     drop(other);
+}
+
+/// A server refused as busy is still up, though the Session that kept it
+/// busy ended as it was asked: once idle its minutes, it is stopped.
+#[test]
+fn a_server_refused_as_busy_is_still_stopped_when_idle() {
+    let world = world(hosting(Some(2), true, Some(15)), true);
+    let first = world.take().unwrap();
+    world.stub.up.store(false, Ordering::SeqCst);
+    let (release, released) = mpsc::channel();
+    // The first take asked once; the second's third ask is the fourth.
+    *world.stub.held_ask.lock().unwrap() = Some((4, released));
+    let (second, _) = world.take_off(Arc::new(AtomicBool::new(false)));
+    until("the second asks a third time", || world.stub.asks.load(Ordering::SeqCst) == 4);
+    drop(first);
+    release.send(()).unwrap();
+    let refused = second.join().unwrap().err().unwrap();
+    assert_eq!(refused, "On pc, gpu did not answer at http://127.0.0.1:9: refused. Nothing ran.");
+    assert_eq!(world.stub.starts.load(Ordering::SeqCst), 0, "never started beside a Session");
+
+    world.step(15 * MINUTE);
+    world.places.rest();
+    until("its stop runs", || world.stub.stops.load(Ordering::SeqCst) == 1);
+}
+
+/// A server whose stop command an edit took away, or that was removed, is
+/// no longer idled: the pump stops reading how it is hosted.
+#[test]
+fn a_server_no_longer_stopped_is_not_idled() {
+    for removed in [false, true] {
+        let world = world(hosting(None, true, Some(15)), true);
+        drop(world.take().unwrap());
+        match removed {
+            true => world.stub.home.store(false, Ordering::SeqCst),
+            false => *world.stub.hosting.lock().unwrap() = hosting(None, true, None),
+        }
+        world.places.rest();
+        let read = world.stub.hostings.load(Ordering::SeqCst);
+        world.step(15 * MINUTE);
+        world.places.rest();
+        assert_eq!(world.stub.hostings.load(Ordering::SeqCst), read, "removed: {removed}");
+        assert_eq!(world.stub.stops.load(Ordering::SeqCst), 0, "removed: {removed}");
+    }
+}
+
+/// A hanging start command an edit corrected is not waited on again: the
+/// next wake runs the command it has now.
+#[test]
+fn a_corrected_start_command_runs_in_place_of_the_hanging_one() {
+    let world = world(hosting(None, true, None), false);
+    *world.stub.starting.lock().unwrap() = Starting::Hangs;
+    let (first, _) = world.take_off(Arc::new(AtomicBool::new(false)));
+    until("its start runs", || world.stub.starts.load(Ordering::SeqCst) == 1);
+    world.step(WAKE);
+    assert!(first.join().unwrap().err().unwrap().contains("within 10 minutes of `qwen4 start`"));
+
+    *world.stub.hosting.lock().unwrap() = Hosting::parse(None, Some("qwen4 start --gpu 0"), None, None).unwrap();
+    *world.stub.starting.lock().unwrap() = Starting::Comes;
+    let (second, _) = world.take_off(Arc::new(AtomicBool::new(false)));
+    until("the corrected command runs", || world.stub.starts.load(Ordering::SeqCst) == 2);
+    assert!(second.join().unwrap().is_ok());
+}
+
+/// How the link to a home goes, as the test sets it.
+#[derive(Clone)]
+enum Way {
+    Open,
+    /// Reached, and silent: an ask on it is never answered.
+    Silent,
+    Failing(ferrite_core::machine::Failure),
+}
+
+/// A home whose link goes as `way` says, on a clock the test steps.
+struct Switched {
+    holders: Holders,
+    way: Arc<Mutex<Way>>,
+    /// Each link opened since it stopped going `Open`.
+    dials: Arc<AtomicUsize>,
+    /// What keeps each silent link silent.
+    silent: Arc<Mutex<Vec<std::io::PipeWriter>>>,
+    clock: Arc<AtomicU64>,
+}
+
+impl Switched {
+    fn new(name: &str, places: &Places) -> Self {
+        let (dir, api) = home_api(name, Arc::new(Mutex::new(places.clone())), Arc::default(), false);
+        let (way, dials, silent) = (Arc::new(Mutex::new(Way::Open)), Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(Vec::new())));
+        let (going, dialled, kept) = (Arc::clone(&way), Arc::clone(&dials), Arc::clone(&silent));
+        let dial = move |_: &ferrite_core::machine::Machine| -> ferrite_core::machine::Dial {
+            let way = going.lock().unwrap().clone();
+            if !matches!(way, Way::Open) {
+                dialled.fetch_add(1, Ordering::SeqCst);
+            }
+            match way {
+                Way::Open => crate::tests::fake_ssh(api.clone(), Arc::default()),
+                Way::Silent => {
+                    let kept = Arc::clone(&kept);
+                    Box::new(move || {
+                        let (from, writer) = std::io::pipe()?;
+                        kept.lock().unwrap().push(writer);
+                        Ok(ferrite_core::machine::Tunnel {
+                            from: Box::new(from),
+                            to: Box::new(io::sink()),
+                            ended: Box::new(|| None),
+                        })
+                    })
+                }
+                Way::Failing(failure) => Box::new(move || Err(io::Error::other(failure.clone()))),
+            }
+        };
+        let clock = Arc::new(AtomicU64::new(0));
+        let (read, origin) = (Arc::clone(&clock), Instant::now());
+        let holders = holders(dir, Box::new(dial), Box::new(move || origin + Duration::from_millis(read.load(Ordering::SeqCst))));
+        Self { holders, way, dials, silent, clock }
+    }
+
+    fn go(&self, way: Way) {
+        *self.way.lock().unwrap() = way;
+    }
+
+    fn step(&self, by: Duration) {
+        self.clock.fetch_add(by.as_millis() as u64, Ordering::SeqCst);
+    }
+}
+
+/// A kept place whose home goes unheard is lost once the home has let it
+/// go: an ask unanswered past its deadline, or a home not reached, counts
+/// as unheard until then. One whose link never answers again, an expired
+/// pairing, is lost at once.
+#[test]
+fn a_kept_place_is_lost_once_its_home_lets_it_go() {
+    let world = world(hosting(None, false, None), true);
+    let take = |home: &Switched| home.holders.take(&home_id(), &gpu(), &mut |_| {}, &AtomicBool::new(false)).unwrap();
+
+    let late = Switched::new("places-keeper-late", &world.places);
+    let held = take(&late);
+    late.go(Way::Silent);
+    until("an ask goes out on the silent link", || late.silent.lock().unwrap().len() == 1);
+    late.step(remote::ANSWER);
+    until("unanswered, it is asked again", || late.silent.lock().unwrap().len() == 2);
+    assert!(!held.wanted(), "unheard for less than the home keeps it");
+    late.step(remote::ANSWER);
+    until("unheard as long as the home keeps it, it is lost", || held.wanted());
+
+    let unreached = Switched::new("places-keeper-unreached", &world.places);
+    let held = take(&unreached);
+    unreached.go(Way::Failing(ferrite_core::machine::Failure::Unreachable("no route to host".into())));
+    until("the home is not reached", || unreached.dials.load(Ordering::SeqCst) >= 1);
+    assert!(!held.wanted(), "it may be reached yet");
+    unreached.step(SILENT);
+    until("unheard as long as the home keeps it, it is lost", || held.wanted());
+
+    let expired = Switched::new("places-keeper-expired", &world.places);
+    let held = take(&expired);
+    expired.go(Way::Failing(ferrite_core::machine::Failure::Revoked));
+    until("lost at once", || held.wanted());
 }

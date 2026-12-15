@@ -8,7 +8,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 
@@ -18,14 +18,14 @@ use ferrite_core::server::ServerId;
 use ferrite_engine::api::schema::{EndpointHoldParams, EndpointParams, EndpointReleaseParams, HoldSpot};
 use ferrite_engine::api::{ApiError, CallerId, Code, Method};
 
-use super::{spawn, Spot, ASK};
+use super::{spawn, Spot, ASK, SILENT};
 use crate::peers::{PeerFailure, Peers};
 use crate::Server;
 
 /// How long a holder that could not reach its home waits to ask again.
 const AGAIN: Duration = Duration::from_secs(2);
 /// How long an ask waits for its answer: the home's wait, and the way.
-const ANSWER: Duration = Duration::from_secs(ASK.as_secs() + 10);
+pub(super) const ANSWER: Duration = Duration::from_secs(ASK.as_secs() + 10);
 
 impl Server {
     /// Where a holder on another computer stands for a place on a server
@@ -129,7 +129,7 @@ impl Holders {
         };
         let mut seen = None;
         loop {
-            let answer = match heard(&ask.off(false, seen.clone()), || cancelled.load(Ordering::Relaxed)) {
+            let answer = match heard(&ask.off(false, seen.clone()), || cancelled.load(Ordering::Relaxed), &self.peers) {
                 Heard::Answer(answer) => answer,
                 Heard::GivenUp => {
                     ask.release();
@@ -222,8 +222,9 @@ struct Kept {
 impl RemotePlace {
     /// Keep the place `ask` holds, last heard `wanted`: ask again for as
     /// long as it is kept, each ask answered once its spot moves from what
-    /// was last heard. Lost once the home says so, or an ask goes
-    /// unanswered past its deadline, after which the home lets go of it.
+    /// was last heard. Lost once the home says so, or refuses in a way no
+    /// ask again changes, or once it has not answered for as long as it
+    /// keeps a holder it does not hear from: it has let the place go.
     fn keep(ask: Ask, machine: Machine, wanted: bool) -> Self {
         let kept = Arc::new(Kept {
             wanted: AtomicBool::new(wanted),
@@ -233,27 +234,33 @@ impl RemotePlace {
         let asking = ask.clone();
         spawn("ferrite-endpoint-keep", move || {
             let mut seen = HoldSpot::Held { wanted };
+            let mut answered = asking.peers.now();
             loop {
-                let answer = match heard(&asking.off(true, Some(seen.clone())), || keeper.dropped.load(Ordering::Relaxed)) {
+                let failure = match heard(&asking.off(true, Some(seen.clone())), || keeper.dropped.load(Ordering::Relaxed), &asking.peers) {
                     Heard::GivenUp => return,
-                    Heard::Late => {
+                    Heard::Answer(Ok(HoldSpot::Lost)) => {
                         keeper.lost.store(true, Ordering::Relaxed);
                         return;
                     }
-                    Heard::Answer(answer) => answer,
-                };
-                match answer {
-                    Ok(HoldSpot::Lost) | Err(PeerFailure::Refused(_)) => {
-                        keeper.lost.store(true, Ordering::Relaxed);
-                        return;
-                    }
-                    Ok(spot) => {
+                    Heard::Answer(Ok(spot)) => {
                         if let HoldSpot::Held { wanted } = spot {
                             keeper.wanted.store(wanted, Ordering::Relaxed);
                         }
                         seen = spot;
+                        answered = asking.peers.now();
+                        continue;
                     }
-                    Err(_) => std::thread::sleep(AGAIN),
+                    Heard::Answer(Err(failure)) => Some(failure),
+                    // Waited out already: asked again at once.
+                    Heard::Late => None,
+                };
+                let unheard = asking.peers.now().saturating_duration_since(answered);
+                if failure.as_ref().is_some_and(|failure| !passes(failure)) || unheard >= SILENT {
+                    keeper.lost.store(true, Ordering::Relaxed);
+                    return;
+                }
+                if failure.is_some() {
+                    std::thread::sleep(AGAIN);
                 }
             }
         });
@@ -287,15 +294,27 @@ enum Heard {
     GivenUp,
 }
 
-/// Wait on `asked` until it is answered, its deadline passes, or
-/// `given_up` says so: a link that died without a word answers nothing.
-fn heard(asked: &mpsc::Receiver<Result<HoldSpot, PeerFailure>>, given_up: impl Fn() -> bool) -> Heard {
-    let deadline = Instant::now() + ANSWER;
+/// Whether asking again may yet be answered: a home not reached now may be
+/// soon. A refusal, an expired pairing, a Server too old, another Server
+/// answering, or a machine turned off or no longer saved answers the same
+/// however often it is asked.
+fn passes(failure: &PeerFailure) -> bool {
+    match failure {
+        PeerFailure::Unreachable(_) | PeerFailure::Silent(_) | PeerFailure::SignIn | PeerFailure::NoFerrited => true,
+        PeerFailure::Refused(_) | PeerFailure::Expired | PeerFailure::Final(_) | PeerFailure::Unsupported(_) | PeerFailure::OtherServer { .. } => false,
+    }
+}
+
+/// Wait on `asked` until it is answered, its deadline on `peers`' clock
+/// passes, or `given_up` says so: a link that died without a word answers
+/// nothing.
+fn heard(asked: &mpsc::Receiver<Result<HoldSpot, PeerFailure>>, given_up: impl Fn() -> bool, peers: &Peers) -> Heard {
+    let deadline = peers.now() + ANSWER;
     loop {
         match asked.recv_timeout(Duration::from_millis(100)) {
             Ok(answer) => return Heard::Answer(answer),
             Err(mpsc::RecvTimeoutError::Timeout) if given_up() => return Heard::GivenUp,
-            Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() >= deadline => return Heard::Late,
+            Err(mpsc::RecvTimeoutError::Timeout) if peers.now() >= deadline => return Heard::Late,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 return Heard::Answer(Err(PeerFailure::Unreachable("the ask ended".into())))

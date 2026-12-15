@@ -143,6 +143,11 @@ impl Peers {
         }
     }
 
+    /// Now, on the clock its waits are timed by.
+    pub fn now(&self) -> Instant {
+        (self.clock)()
+    }
+
     /// The Server the saved machine `name` (by its name, else its target)
     /// answers as.
     pub fn identify(&self, name: &str) -> Result<Peer, PeerFailure> {
