@@ -82,7 +82,7 @@ fn a_starting_session_is_not_working(cx: &mut TestAppContext) {
         ) -> std::io::Result<SessionLifecycle> {
             let (gate, held) = ferrite_core::doorbell::channel::<()>();
             self.0.push(gate);
-            SessionLifecycle::background(move || {
+            SessionLifecycle::background(move |_| {
                 let _ = held.recv();
                 Err(std::io::Error::other("test over"))
             })

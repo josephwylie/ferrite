@@ -124,7 +124,7 @@ impl Spawner for ControlledSpawner {
     fn start(&mut self, _: SpawnRequest) -> io::Result<SessionLifecycle> {
         match self.0.pop_front().expect("unexpected extra startup") {
             Plan::Ready(session) => Ok(SessionLifecycle::ready(session)),
-            Plan::Delayed(session, gate) => SessionLifecycle::background(move || {
+            Plan::Delayed(session, gate) => SessionLifecycle::background(move |_| {
                 gate.recv().unwrap()?;
                 Ok(session)
             }),

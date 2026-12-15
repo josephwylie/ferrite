@@ -540,7 +540,7 @@ fn delayed_bootstrap_preserves_edited_composer_focus_and_another_drafts_picker(
         ) -> std::io::Result<SessionLifecycle> {
             let gate = self.gates.pop_front().expect("one start per submission");
             let sent = self.sent.clone();
-            SessionLifecycle::background(move || {
+            SessionLifecycle::background(move |_| {
                 gate.recv().unwrap();
                 let (_, events) = ferrite_core::doorbell::channel();
                 Ok(Box::new(Ready { events, sent }) as Box<dyn Session + Send>)
