@@ -1953,7 +1953,7 @@ mod tests {
                 working: crate::pane::working_tail(crate::pane::WorkingFacts {
                     transcript,
                     thread: ferrite_core::ThreadId::new(1),
-                    starting: false,
+                    starting: None,
                     solo: true,
                     focused: true,
                     // Still marks: their loops would ask for every frame.

@@ -525,6 +525,7 @@ mod tests {
             resolved: None,
             efforts: efforts.iter().map(|effort| effort.to_string()).collect(),
             default_effort: None,
+            endpoint: None,
         }
     }
 

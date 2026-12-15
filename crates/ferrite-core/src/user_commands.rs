@@ -74,16 +74,7 @@ impl Run {
 
     fn command(&self) -> Option<Command> {
         match self {
-            Run::Shell(line) if cfg!(windows) => {
-                let mut command = Command::new("cmd");
-                command.args(["/d", "/c", line]);
-                Some(command)
-            }
-            Run::Shell(line) => {
-                let mut command = Command::new("sh");
-                command.args(["-c", line]);
-                Some(command)
-            }
+            Run::Shell(line) => Some(shell(line)),
             Run::Argv(argv) => {
                 let (program, args) = argv.split_first()?;
                 // `code` is `code.cmd` on Windows, as the npm CLIs are.
@@ -92,6 +83,27 @@ impl Run {
                 Some(command)
             }
         }
+    }
+}
+
+/// `line` run by the platform shell: `cmd /d /s /c "line"` on Windows,
+/// `sh -c` elsewhere.
+pub fn shell(line: &str) -> Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // cmd reads its own command line, not argv: std's quoting would
+        // escape the line's quotes with backslashes cmd never strips, so a
+        // quoted path broke. `/s` strips the one pair around the line.
+        let mut command = Command::new("cmd");
+        command.args(["/d", "/s", "/c"]).raw_arg(format!("\"{line}\""));
+        command
+    }
+    #[cfg(not(windows))]
+    {
+        let mut command = Command::new("sh");
+        command.args(["-c", line]);
+        command
     }
 }
 
@@ -295,6 +307,25 @@ mod tests {
         assert_eq!(commands[1].run, Run::Argv(vec!["code".into(), ".".into()]));
         assert_eq!(commands[1].output, Output::Toast);
         assert_eq!(commands[1].run.label(), "code .");
+    }
+
+    /// A shell line runs as typed, its quotes the shell's: a quoted
+    /// argument stays one, and on Windows a quoted program path runs.
+    #[test]
+    fn a_shell_line_keeps_its_quotes() {
+        let said = |line: &str| {
+            let output = shell(line).output().unwrap();
+            assert!(output.status.success(), "{line}: {output:?}");
+            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        };
+        let quoted = said(r#"echo "a  b""#);
+        if cfg!(windows) {
+            assert_eq!(quoted, r#""a  b""#);
+            let system = std::env::var("SystemRoot").unwrap();
+            assert_eq!(said(&format!(r#""{system}\System32\cmd.exe" /d /c echo ran"#)), "ran");
+        } else {
+            assert_eq!(quoted, "a  b");
+        }
     }
 
     /// The command stands in the Thread's directory and is told which

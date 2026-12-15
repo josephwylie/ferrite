@@ -621,6 +621,9 @@ impl CockpitView {
         if let Some(sheet) = self.sheets.read(cx).sign_in().cloned() {
             sheet.update(cx, |sheet, cx| sheet.poll(cx));
         }
+        if let Some(sheet) = self.sheets.read(cx).endpoint().cloned() {
+            sheet.update(cx, |sheet, cx| sheet.poll(cx));
+        }
         let sign_ins = &mut self.environment.sign_ins;
         let mut statuses = Vec::new();
         sign_ins.asked.retain(|(machine, provider, answer)| match try_answer(answer) {

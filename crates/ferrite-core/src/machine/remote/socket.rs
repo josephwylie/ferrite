@@ -8,6 +8,14 @@ use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
 pub type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
+/// The Text frame a Tunnel sends once its writer is done. Every route
+/// takes it as the end of the connection and closes it, the stream's other
+/// way open until then, so what the route sent before its Close arrives.
+pub const END_OF_UPLOAD: &str = "end-of-upload";
+
+/// How long a Tunnel's Close has to be sent.
+const CLOSE: std::time::Duration = std::time::Duration::from_secs(2);
+
 pub async fn connect(profile: &Profile, secret: &str, path: &str) -> io::Result<Socket> {
     super::configure_tls();
     let origin = profile
@@ -57,27 +65,45 @@ pub fn runtime() -> io::Result<tokio::runtime::Runtime> {
 
 pub fn tunnel(profile: &Profile, secret: &str, path: &str) -> io::Result<Tunnel> {
     let runtime = runtime()?;
-    let mut socket = runtime.block_on(connect(profile, secret, path))?;
+    let socket = runtime.block_on(connect(profile, secret, path))?;
     let (input, mut incoming) = mpsc::channel::<Vec<u8>>(8);
     let (output, outgoing) = mpsc::channel::<Vec<u8>>(8);
     let worker = std::thread::Builder::new().name("ferrite-link".into()).spawn(move || {
         runtime.block_on(async move {
-            loop {
-                tokio::select! {
-                    _ = output.closed() => break,
-                    data = incoming.recv() => match data {
-                        Some(data) => if socket.send(Message::Binary(data.into())).await.is_err() { break; },
-                        None => break,
-                    },
-                    message = socket.next() => match message {
-                        Some(Ok(Message::Binary(data))) => if output.send(data.to_vec()).await.is_err() { break; },
-                        Some(Ok(Message::Ping(_))) => { let _ = socket.flush().await; },
-                        Some(Ok(Message::Pong(_))) => {},
-                        _ => break,
-                    },
+            // Each way on its own, so a write waiting on a slow reader
+            // never stops what comes the other way.
+            let (mut sink, mut stream) = socket.split();
+            let upload = async move {
+                while let Some(data) = incoming.recv().await {
+                    if sink.send(Message::Binary(data.into())).await.is_err() {
+                        break;
+                    }
                 }
+                // The writer is done: the other way runs on to its end.
+                let _ = sink.send(Message::Text(END_OF_UPLOAD.into())).await;
+                sink
+            };
+            let download = async {
+                loop {
+                    tokio::select! {
+                        _ = output.closed() => break,
+                        message = stream.next() => match message {
+                            Some(Ok(Message::Binary(data))) => if output.send(data.to_vec()).await.is_err() { break; },
+                            Some(Ok(Message::Ping(_) | Message::Pong(_))) => {},
+                            _ => break,
+                        },
+                    }
+                }
+            };
+            tokio::pin!(upload, download);
+            tokio::select! {
+                mut sink = &mut upload => {
+                    download.await;
+                    // A stalled link never holds up the Tunnel's end.
+                    let _ = tokio::time::timeout(CLOSE, sink.close()).await;
+                }
+                () = &mut download => {}
             }
-            let _ = socket.close(None).await;
         });
     })?;
     Ok(Tunnel {

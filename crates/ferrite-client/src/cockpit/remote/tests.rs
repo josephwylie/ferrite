@@ -428,6 +428,55 @@ fn unrelated_messages_do_not_extend_a_commands_reply_deadline() {
     let _ = std::fs::remove_dir_all(&store);
 }
 
+/// A window's first send of "go", in `checkout`.
+fn first_send(checkout: &std::path::Path) -> Op {
+    Op::Bootstrap {
+        provider: Provider::Codex,
+        model: None,
+        effort: None,
+        permission_mode: None,
+        account: None,
+        workspace: WireChoice::Main {
+            checkout: checkout.to_path_buf(),
+        },
+        prompt: "go".into(),
+        group: None,
+        new_group_with: None,
+    }
+}
+
+/// A first send still starting learns its Thread once the Server names
+/// it, so its draft can show what the start waits on; its reply still
+/// settles it.
+#[test]
+fn a_first_send_learns_its_thread_as_it_starts() {
+    let store = scratch("starting-named");
+    let _taken = server_answering_nothing(&store, 0);
+    let mut remote = remote(&store);
+    let request = remote.next_request + 1;
+    let (send, messages) = mpsc::channel();
+    remote.attachment.as_mut().unwrap().client.messages = messages;
+    let draft = DraftId::new(1);
+    remote.bootstrap(draft, "go", first_send(&store)).unwrap();
+    assert_eq!(remote.draft_thread(draft), None, "not named yet");
+
+    let thread = ThreadId::new(4);
+    send.send(ServerMessage::Starting { request, thread }).unwrap();
+    poll_until(&mut remote, |remote| remote.draft_thread(draft).is_some());
+    assert_eq!(remote.draft_thread(draft), Some(thread));
+    assert!(remote.draft_starting(draft));
+
+    send.send(ServerMessage::Reply {
+        id: request,
+        ok: Some(Done::Thread { thread }),
+        error: None,
+    })
+    .unwrap();
+    poll_until(&mut remote, |remote| !remote.draft_starting(draft));
+    assert_eq!(remote.draft_thread(draft), None);
+    let _ = std::fs::remove_dir_all(&store);
+}
+
 /// A first send in flight when an act finds the Server gone is settled
 /// at the next poll: its Draft hears it may not have started, and is no
 /// longer starting, so it can be sent again.
@@ -437,25 +486,7 @@ fn a_first_send_the_connection_took_with_it_is_settled() {
     let _taken = server_answering_nothing(&store, 2);
     let mut remote = remote(&store);
     let draft = DraftId::new(1);
-    remote
-        .bootstrap(
-            draft,
-            "go",
-            Op::Bootstrap {
-                provider: Provider::Codex,
-                model: None,
-                effort: None,
-                permission_mode: None,
-                account: None,
-                workspace: WireChoice::Main {
-                    checkout: store.clone(),
-                },
-                prompt: "go".into(),
-                group: None,
-                new_group_with: None,
-            },
-        )
-        .unwrap();
+    remote.bootstrap(draft, "go", first_send(&store)).unwrap();
     assert!(remote.draft_starting(draft));
 
     assert!(remote.execute(Op::SettingsChanged).is_err());
@@ -537,6 +568,7 @@ fn whether_the_server_names_fork_owners_is_learned_on_every_attach() {
     assert!(matches!(remote.state(), ServerState::Attached { .. }));
     assert!(!remote.names_fork_owners(), "an older Server does not say it");
     assert!(!remote.starts_pinned(), "nor that it starts a draft on its pin");
+    assert!(!remote.holds_endpoints(), "nor that it keeps self-hosted servers");
 
     let _ = remote.execute(Op::Interrupt {
         thread: ThreadId::new(1),
@@ -547,6 +579,7 @@ fn whether_the_server_names_fork_owners_is_learned_on_every_attach() {
     poll_until(&mut remote, |remote| remote.attachment.is_some());
     assert!(remote.names_fork_owners(), "the newer Server says it");
     assert!(remote.starts_pinned());
+    assert!(remote.holds_endpoints());
     let _ = std::fs::remove_dir_all(&store);
 }
 
@@ -1493,4 +1526,145 @@ fn a_prompt_in_flight_across_a_plain_disconnect_is_not_held() {
     assert_eq!(error.code, ErrorCode::Unconfirmed, "{error:?}");
     assert_eq!(error.message, "the Ferrite server went away; this may not have arrived");
     let _ = std::fs::remove_dir_all(&store);
+}
+
+fn connected(op: &Op) -> bool {
+    matches!(op, Op::Accounts { step: protocol::AccountsStep::Connect { .. } })
+}
+
+/// A Server's refusal to keep an Endpoint, `code` and all.
+fn refused(op: &Op, code: ErrorCode, message: &str) -> Option<Result<Done, WireError>> {
+    connected(op).then(|| {
+        Err(WireError {
+            code,
+            message: message.into(),
+        })
+    })
+}
+
+/// A Server that did not reach `gpu`.
+fn unreached(op: &Op) -> Option<Result<Done, WireError>> {
+    refused(op, ErrorCode::Unreached, "gpu did not answer at http://127.0.0.1:8080: connection refused.")
+}
+
+/// What a window that adds `gpu`, hosted as `hosting` says, on two
+/// machines comes to, the first answering as `here` does and the next as
+/// `there`: its answer, and how many times each was asked.
+fn walk(
+    name: &str,
+    hosting: Option<ferrite_core::endpoint::Hosting>,
+    here: fn(&Op) -> Option<Result<Done, WireError>>,
+    there: fn(&Op) -> Option<Result<Done, WireError>>,
+) -> (io::Result<Done>, (usize, usize)) {
+    let here_store = scratch(&format!("{name}-here"));
+    let there_store = scratch(&format!("{name}-there"));
+    let asked_here = server_answering(&here_store, 0, here);
+    let asked_there = server_answering(&there_store, 0, there);
+    let (mut window, _) = window_on(&here_store);
+    pump_until(&mut window, |window| matches!(window.server(window.first_machine()), Some(ServerState::Attached { .. })));
+    let other = window.hold(Attach {
+        store: there_store.clone(),
+        server: Endpoint::Local {
+            executable: "/bin/false".into(),
+        },
+        saved_as: ferrite_core::MachineKey(Some("box".into())),
+        client: Peer {
+            name: "test".into(),
+            version: "0".into(),
+        },
+        renderer: None,
+        browser: false,
+        driven: false,
+    });
+    pump_until(&mut window, |window| matches!(window.server(other), Some(ServerState::Attached { .. })));
+
+    let answer = window
+        .connect_endpoint("gpu".into(), "http://127.0.0.1:8080".into(), None, None, hosting)
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let kept = loop {
+        assert!(Instant::now() < deadline, "timed out");
+        window.pump();
+        if let Ok(kept) = answer.try_recv() {
+            break kept;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let asked = |taken: &Receiver<Op>| {
+        std::iter::from_fn(|| taken.recv_timeout(Duration::from_millis(500)).ok())
+            .filter(connected)
+            .count()
+    };
+    let counted = (asked(&asked_here), asked(&asked_there));
+    let _ = std::fs::remove_dir_all(&here_store);
+    let _ = std::fs::remove_dir_all(&there_store);
+    (kept, counted)
+}
+
+/// A self-hosted server this computer's Server did not reach is asked of
+/// the next machine that keeps Endpoints, which keeps it and is its home:
+/// the operator is answered with that one's Endpoint, never this
+/// computer's refusal.
+#[test]
+fn an_endpoint_this_computer_does_not_reach_is_kept_by_the_next_machine() {
+    fn keeps(op: &Op) -> Option<Result<Done, WireError>> {
+        connected(op).then(|| {
+            Ok(Done::Endpoint {
+                endpoint: protocol::WireHeldEndpoint {
+                    id: ferrite_core::account::AccountId::new("gpu"),
+                    endpoint: protocol::WireEndpoint {
+                        address: "http://127.0.0.1:8080".into(),
+                        models: vec!["qwen4".into()],
+                        context: None,
+                        home: ferrite_core::server::ServerId::new("s-1"),
+                    },
+                    made_ms: 1,
+                    changed_ms: 1,
+                    hosting: None,
+                },
+            })
+        })
+    }
+    let (kept, asked) = walk("endpoint-walk", None, unreached, keeps);
+    let Ok(Done::Endpoint { endpoint }) = kept else {
+        panic!("the next machine keeps it: {kept:?}");
+    };
+    assert_eq!(endpoint.id.as_str(), "gpu");
+    assert_eq!(asked, (1, 1), "each asked once, this computer first");
+}
+
+/// A refusal from the server this computer reached, a wrong key, ends
+/// the walk: no other machine is asked, so none becomes the home of
+/// another server at the same address, given this computer's key.
+#[test]
+fn a_server_that_refuses_is_asked_of_no_other_machine() {
+    fn wrong_key(op: &Op) -> Option<Result<Done, WireError>> {
+        refused(op, ErrorCode::Failed, "gpu at http://127.0.0.1:8080 refused the key (401).")
+    }
+    fn never(op: &Op) -> Option<Result<Done, WireError>> {
+        refused(op, ErrorCode::Failed, "the next machine was asked")
+    }
+    let (kept, asked) = walk("endpoint-walk-refused", None, wrong_key, never);
+    let refusal = kept.unwrap_err().to_string();
+    assert!(refusal.contains("refused the key (401)"), "{refusal}");
+    assert_eq!(asked, (1, 0), "only this computer was asked");
+}
+
+/// A server no machine reached is refused in the first one's words; one
+/// given a start command also hears that it must be running to be
+/// added, since Ferrite starts it only once it is.
+#[test]
+fn a_server_no_machine_reached_says_a_start_command_waits_for_its_add() {
+    let started = ferrite_core::endpoint::Hosting::parse(None, Some("qwen4 start"), None, None).unwrap();
+    let (kept, asked) = walk("endpoint-walk-off", Some(started), unreached, unreached);
+    let refusal = kept.unwrap_err();
+    assert_eq!(refusal.kind(), io::ErrorKind::HostUnreachable);
+    assert_eq!(
+        refusal.to_string(),
+        format!("gpu did not answer at http://127.0.0.1:8080: connection refused. {}", crate::cockpit::account_sync::UNREACHED_WITH_START)
+    );
+    assert_eq!(asked, (1, 1), "each asked once");
+
+    let (kept, _) = walk("endpoint-walk-off-plain", None, unreached, unreached);
+    assert_eq!(kept.unwrap_err().to_string(), "gpu did not answer at http://127.0.0.1:8080: connection refused.", "no start command, nothing more");
 }

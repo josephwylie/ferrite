@@ -31,6 +31,7 @@ pub mod draft;
 pub mod draft_content;
 pub mod drafts;
 pub mod drive;
+pub mod endpoint;
 pub mod factory_board;
 pub mod folder;
 pub mod followup;

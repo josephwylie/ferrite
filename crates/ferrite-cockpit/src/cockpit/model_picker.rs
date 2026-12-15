@@ -1,6 +1,7 @@
 //! The model picker, the prototype's model float: a popup
 //! (`Popup::ModelPicker`) hung from the Composer's foot, its search line
-//! over three columns of the shared menu rows: the provider rail, the model
+//! over three columns of the shared menu rows: the rail (Favourites, each
+//! Provider, and Self-hosted while a server serves a model), the model
 //! list and the Reasoning column (the effort ladder). It stands as tall as
 //! its tallest column could, so a tab or a search never resizes it. The
 //! model chip opens it on the list; `/effort` and the palette's `effort`
@@ -21,11 +22,13 @@
 //! box, whose model chip opens the same picker.
 
 use super::*;
+use ferrite_core::endpoint::{EndpointName, Served};
 use ferrite_core::factory_board::Agent;
 use ferrite_core::settings::FavouriteModel;
 use ferrite_factory::picker::Trigger;
 use ferrite_pane::composer::Role;
 use ferrite_ui::components::MenuItem;
+use ferrite_ui::provider::Origin;
 use ferrite_ui::theme::*;
 
 gpui::actions!(
@@ -34,11 +37,27 @@ gpui::actions!(
 );
 
 /// What the list shows while nothing is searched: the starred models, or
-/// one Provider's.
+/// those of one origin: a Provider's own, or every self-hosted server's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tab {
     Favourites,
-    Provider(Provider),
+    Origin(Origin),
+}
+
+/// What a Thread runs on, as far as a pick crosses it (ADR 0056): its
+/// Provider, and the server its model names when it is a served one. After
+/// the first prompt a pick that changes either is a handover.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Backend {
+    provider: Provider,
+    server: Option<EndpointName>,
+}
+
+impl Backend {
+    fn of(provider: Provider, model: Option<&str>) -> Self {
+        let server = Served::of(provider, model).ok().flatten().map(|served| served.endpoint);
+        Self { provider, server }
+    }
 }
 
 /// Where the arrows and ↵ act: the model list, or the Reasoning column.
@@ -82,11 +101,12 @@ pub(super) struct ModelPickerInputs {
     rows: Vec<Row>,
     /// The Reasoning column's rungs, each carrying its pick.
     efforts: Vec<Row>,
-    /// The Pane's Provider, the tab it opens on with nothing starred.
-    current: Provider,
-    /// The Provider a pick hands the Thread over to, once its first prompt
-    /// has fixed the other.
-    handover: Option<Provider>,
+    /// Where the Pane's model comes from, the tab it opens on with
+    /// nothing starred.
+    current: Origin,
+    /// What the Thread runs on, once its first prompt fixed it: a row on
+    /// anything else is a handover.
+    fixed: Option<Backend>,
     /// Why every row is dead for now (`tuning_hold`).
     hold: Option<&'static str>,
     /// Providers that cannot serve, and why (their CLI is missing).
@@ -131,7 +151,7 @@ pub(super) struct ModelPickerView {
     pub(super) shown: Vec<usize>,
     pub(super) efforts: Vec<Row>,
     pub(super) effort_cursor: usize,
-    handover: Option<Provider>,
+    fixed: Option<Backend>,
     pub(super) unavailable: Vec<(Provider, SharedString)>,
     favourites: Vec<FavouriteModel>,
     /// The list's scroll: the arrows keep the cursor in view, and a fresh
@@ -157,6 +177,23 @@ fn favourite_value(choice: &ProviderChoice) -> &str {
     choice.model.as_deref().unwrap_or("default")
 }
 
+/// Where a model row's model comes from, which the tab it is under says:
+/// a served model's is self-hosted, though its Provider is Claude.
+fn row_origin(row: &Row) -> Option<Origin> {
+    row_choice(row).map(|choice| Origin::of(choice.provider, choice.model.as_deref()))
+}
+
+/// The server a served model's row runs on.
+fn row_server(row: &Row) -> Option<EndpointName> {
+    let choice = row_choice(row)?;
+    Some(Served::of(choice.provider, choice.model.as_deref()).ok()??.endpoint)
+}
+
+/// Every origin, in the rail's order: each Provider, then the servers.
+fn origins() -> impl Iterator<Item = Origin> {
+    Provider::ALL.into_iter().map(Origin::Provider).chain([Origin::SelfHosted])
+}
+
 fn is_favourite(favourites: &[FavouriteModel], row: &Row) -> bool {
     row_choice(row).is_some_and(|choice| {
         favourites.iter().any(|favourite| {
@@ -165,46 +202,77 @@ fn is_favourite(favourites: &[FavouriteModel], row: &Row) -> bool {
     })
 }
 
-/// The rows a tab lists (T3's `sortProviderModelItems`): a Provider's tab
-/// its models with its favourites first; Favourites the starred models in
-/// Provider order.
+/// The rows a tab lists (T3's `sortProviderModelItems`): an origin's tab
+/// its models with its favourites first, Self-hosted's server by server in
+/// the order they first come; Favourites the starred models in the rail's
+/// order.
 fn tab_rows(rows: &[Row], tab: Tab, favourites: &[FavouriteModel]) -> Vec<usize> {
-    let of = |provider: Provider| {
-        (0..rows.len()).filter(move |at| {
-            row_choice(&rows[*at]).is_some_and(|choice| choice.provider == provider)
-        })
+    let of = |origin: Origin| {
+        (0..rows.len()).filter(move |at| row_origin(&rows[*at]) == Some(origin))
     };
     match tab {
-        Tab::Favourites => Provider::ALL
-            .into_iter()
+        Tab::Favourites => origins()
             .flat_map(of)
             .filter(|at| is_favourite(favourites, &rows[*at]))
             .collect(),
-        Tab::Provider(provider) => {
+        Tab::Origin(origin) => {
             let (mut starred, rest): (Vec<usize>, Vec<usize>) =
-                of(provider).partition(|at| is_favourite(favourites, &rows[*at]));
+                of(origin).partition(|at| is_favourite(favourites, &rows[*at]));
             starred.extend(rest);
+            if origin == Origin::SelfHosted {
+                let mut servers: Vec<Option<EndpointName>> = Vec::new();
+                for at in of(origin) {
+                    let server = row_server(&rows[at]);
+                    if !servers.contains(&server) {
+                        servers.push(server);
+                    }
+                }
+                starred.sort_by_key(|at| servers.iter().position(|server| *server == row_server(&rows[*at])));
+            }
             starred
         }
     }
 }
 
+/// The title rows a list of `shown` rows stands under: in Self-hosted's
+/// tab, each server's name over its models, by where in `shown` it goes.
+/// Any other list's rows wear their own mark.
+fn server_titles(rows: &[Row], shown: &[usize], tab: Tab, searching: bool) -> Vec<(usize, EndpointName)> {
+    if searching || tab != Tab::Origin(Origin::SelfHosted) {
+        return Vec::new();
+    }
+    let mut titles: Vec<(usize, EndpointName)> = Vec::new();
+    for (place, at) in shown.iter().enumerate() {
+        let Some(server) = row_server(&rows[*at]) else {
+            continue;
+        };
+        if titles.last().is_none_or(|(_, last)| *last != server) {
+            titles.push((place, server));
+        }
+    }
+    titles
+}
+
 /// The search across every Provider (T3's `rankModelPickerSearch`): each
-/// word of the query must match the model's name or its Provider's, the
-/// closest matches first, a favourite a little ahead, an exact name first
-/// of all; ties keep the catalogue's order.
+/// word of the query must match the model's name or its Provider's, or a
+/// served model's server's (its row's detail), the closest matches first,
+/// a favourite a little ahead, an exact name first of all; ties keep the
+/// catalogue's order.
 fn ranked(rows: &[Row], query: &str, favourites: &[FavouriteModel]) -> Vec<usize> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     let mut scored: Vec<(i64, usize)> = rows
         .iter()
         .enumerate()
         .filter_map(|(at, row)| {
-            let choice = row_choice(row)?;
+            let origin = row_origin(row)?;
             let name = row.name.to_lowercase();
             if words.join(" ") == name {
                 return Some((i64::MAX, at));
             }
-            let haystack = format!("{name} {}", ferrite_ui::provider::word(choice.provider));
+            let haystack = match origin {
+                Origin::Provider(provider) => format!("{name} {}", ferrite_ui::provider::word(provider)),
+                Origin::SelfHosted => format!("{name} {}", row.detail.to_lowercase()),
+            };
             let mut score = 0;
             for word in &words {
                 score += ferrite_ui::fuzzy::matches(word, &haystack)?.0;
@@ -219,9 +287,13 @@ fn ranked(rows: &[Row], query: &str, favourites: &[FavouriteModel]) -> Vec<usize
     scored.into_iter().map(|(_, at)| at).collect()
 }
 
-/// The rail's buttons from the top: Favourites, then each Provider.
-fn rail_tabs() -> impl Iterator<Item = Tab> {
-    std::iter::once(Tab::Favourites).chain(Provider::ALL.into_iter().map(Tab::Provider))
+/// The rail's buttons from the top: Favourites, each Provider, then
+/// Self-hosted while `rows` hold a served model.
+fn rail_tabs(rows: &[Row]) -> Vec<Tab> {
+    let served = rows.iter().any(|row| row_origin(row) == Some(Origin::SelfHosted));
+    std::iter::once(Tab::Favourites)
+        .chain(origins().filter(|origin| *origin != Origin::SelfHosted || served).map(Tab::Origin))
+        .collect()
 }
 
 impl ModelPickerView {
@@ -239,7 +311,7 @@ impl ModelPickerView {
             picker.searched(cx);
         });
         let tab = if inputs.favourites.is_empty() {
-            Tab::Provider(inputs.current)
+            Tab::Origin(inputs.current)
         } else {
             Tab::Favourites
         };
@@ -253,7 +325,7 @@ impl ModelPickerView {
             shown: Vec::new(),
             efforts: Vec::new(),
             effort_cursor: 0,
-            handover: None,
+            fixed: None,
             unavailable: Vec::new(),
             favourites: Vec::new(),
             scroll: ScrollHandle::new(),
@@ -274,7 +346,7 @@ impl ModelPickerView {
         let ModelPickerInputs {
             rows,
             efforts,
-            handover,
+            fixed,
             hold,
             unavailable,
             favourites,
@@ -290,11 +362,16 @@ impl ModelPickerView {
             .or_else(|| efforts.iter().position(|row| row.active))
             .unwrap_or(0);
         self.efforts = efforts;
-        self.handover = handover;
+        self.fixed = fixed;
         self.unavailable = unavailable;
         self.favourites = favourites;
         self.hold = hold;
         self.rows = rows;
+        // A tab the rail no longer shows, as Self-hosted with no served
+        // row, gives way to Claude's, whose CLI runs a served model.
+        if !rail_tabs(&self.rows).contains(&self.tab) {
+            self.tab = Tab::Origin(Origin::Provider(Provider::Claude));
+        }
         self.selected = previous
             .and_then(|consequence| self.rows.iter().position(|row| row.consequence == consequence))
             .or_else(|| self.rows.iter().position(|row| row.active))
@@ -364,17 +441,29 @@ impl ModelPickerView {
             }
         }
         if let Some(at) = self.shown.iter().position(|row| *row == self.selected) {
-            self.scroll.scroll_to_item(at);
+            self.scroll.scroll_to_item(self.child_of(at, cx));
         }
         cx.notify();
     }
 
-    /// ↵: pick the cursor's model, or its rung.
+    /// Which of the list's children the `place`th row shown is: after
+    /// every title row over it.
+    fn child_of(&self, place: usize, cx: &gpui::App) -> usize {
+        let searching = !self.query(cx).is_empty();
+        let titles = server_titles(&self.rows, &self.shown, self.tab, searching);
+        place + titles.iter().filter(|(over, _)| *over <= place).count()
+    }
+
+    /// ↵: pick the cursor's model, or its rung. An empty list has no
+    /// cursor, so nothing is picked.
     fn confirm(&mut self, cx: &mut Context<Self>) {
-        cx.emit(ModelPickerEvent::Pick(match self.column {
-            Column::List => Picked::Model(self.selected),
-            Column::Reasoning => Picked::Rung(self.effort_cursor),
-        }));
+        let picked = match self.column {
+            Column::List => self.shown.contains(&self.selected).then_some(Picked::Model(self.selected)),
+            Column::Reasoning => Some(Picked::Rung(self.effort_cursor)),
+        };
+        if let Some(picked) = picked {
+            cx.emit(ModelPickerEvent::Pick(picked));
+        }
     }
 
     /// ←: from the column back to the list; on the list with nothing
@@ -389,7 +478,7 @@ impl ModelPickerView {
             window.dispatch_action(Box::new(ferrite_pane::composer::Left), cx);
             return;
         }
-        let tabs: Vec<Tab> = rail_tabs().collect();
+        let tabs = rail_tabs(&self.rows);
         let at = tabs.iter().position(|tab| *tab == self.tab).unwrap_or(0);
         let tab = tabs[(at + tabs.len() - 1) % tabs.len()];
         self.show_tab(tab, cx);
@@ -446,7 +535,8 @@ impl ModelPickerView {
     }
 
     /// The rail, the prototype's: a row per tab, the shown one lit; a
-    /// Provider that cannot serve stands dim, its reason its tooltip.
+    /// Provider that cannot serve stands dim, its reason its tooltip, as
+    /// does Self-hosted with Claude's, whose CLI runs a served model.
     fn rail(&self, cx: &mut Context<Self>) -> Div {
         let mut rail = div()
             .debug_selector(|| "model-picker-rail".into())
@@ -458,16 +548,20 @@ impl ModelPickerView {
             .pr(px(S2))
             .border_r_1()
             .border_color(LINE);
-        for tab in rail_tabs() {
+        for tab in rail_tabs(&self.rows) {
             let (word, item) = match tab {
                 Tab::Favourites => ("favourites", MenuItem::new("Favourites")),
-                Tab::Provider(provider) => {
-                    let item = MenuItem::new(ferrite_ui::provider::title(provider));
-                    let item = match self.unavailable.iter().find(|(p, _)| *p == provider) {
+                Tab::Origin(origin) => {
+                    let runs = match origin {
+                        Origin::Provider(provider) => provider,
+                        Origin::SelfHosted => Provider::Claude,
+                    };
+                    let item = MenuItem::new(origin.title());
+                    let item = match self.unavailable.iter().find(|(p, _)| *p == runs) {
                         Some((_, why)) => item.disabled_because(why.clone()),
                         None => item,
                     };
-                    (ferrite_ui::provider::word(provider), item)
+                    (origin.word(), item)
                 }
             };
             let selector = format!("model-picker-rail-{word}");
@@ -525,6 +619,14 @@ impl ModelPickerView {
             )
     }
 
+    /// Whether picking `row` hands the Thread over: it runs on something
+    /// other than what the first prompt fixed.
+    pub(super) fn hands_over(&self, row: &Row) -> bool {
+        row_choice(row).zip(self.fixed.as_ref()).is_some_and(|(choice, fixed)| {
+            Backend::of(choice.provider, choice.model.as_deref()) != *fixed
+        })
+    }
+
     fn list_column(&self, searching: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let mut rows = div()
             .id("model-picker-rows")
@@ -537,25 +639,33 @@ impl ModelPickerView {
             .track_scroll(&self.scroll);
         if !self.revealed.replace(true) {
             if let Some(at) = self.shown.iter().position(|row| *row == self.selected) {
-                self.scroll.scroll_to_item(at);
+                self.scroll.scroll_to_item(self.child_of(at, cx));
             }
         }
         let favourites_tab = self.tab == Tab::Favourites && !searching;
+        let mut titles = server_titles(&self.rows, &self.shown, self.tab, searching).into_iter().peekable();
         for (place, at) in self.shown.iter().copied().enumerate() {
+            if let Some((_, server)) = titles.next_if(|(over, _)| *over == place) {
+                let selector = format!("model-picker-server-{server}");
+                rows = rows.child(
+                    ferrite_ui::menu::section(server.to_string(), None, None).debug_selector(move || selector.clone()),
+                );
+            }
             let row = &self.rows[at];
-            let choice = row_choice(row);
+            let origin = row_origin(row);
             let favourite = is_favourite(&self.favourites, row);
-            let handover = choice.is_some_and(|choice| Some(choice.provider) == self.handover);
             rows = rows.child(model_row(
                 place,
                 at,
                 row,
                 ModelRowFace {
-                    provider: choice.map(|choice| choice.provider),
+                    origin,
                     cursor: self.selected == at,
                     favourite,
                     star_shown: favourite && !favourites_tab,
-                    note: handover.then_some("handover"),
+                    note: self.hands_over(row).then_some("handover"),
+                    // A served model's detail is its server: the id keeps
+                    // the row's width, which a long one needs.
                     why: self.hold.map(SharedString::from).or_else(|| {
                         (!row.detail.is_empty()).then(|| row.detail.clone())
                     }),
@@ -618,12 +728,18 @@ impl ModelPickerView {
     /// the picker. A longer search scrolls, as does anything past
     /// `MENU_MAX_H`.
     fn columns_h(&self) -> f32 {
-        let tallest = rail_tabs()
-            .map(|tab| tab_rows(&self.rows, tab, &self.favourites).len())
-            .chain([rail_tabs().count(), self.efforts.len()])
-            .max()
-            .unwrap_or(1);
-        (tallest as f32 * ROW).min(MENU_MAX_H)
+        let tabs = rail_tabs(&self.rows);
+        let tab_h = |tab: Tab| {
+            let shown = tab_rows(&self.rows, tab, &self.favourites);
+            let titles = server_titles(&self.rows, &shown, tab, false).len();
+            shown.len() as f32 * ROW + titles as f32 * ferrite_ui::menu::SECTION_H
+        };
+        let tallest = tabs
+            .iter()
+            .map(|tab| tab_h(*tab))
+            .chain([tabs.len() as f32 * ROW, self.efforts.len() as f32 * ROW, ROW])
+            .fold(0., f32::max);
+        tallest.min(MENU_MAX_H)
     }
 }
 
@@ -665,7 +781,8 @@ impl Render for ModelPickerView {
 
 /// How one model row reads, beyond the row itself.
 struct ModelRowFace {
-    provider: Option<Provider>,
+    /// Whose mark leads it: its Provider's badge, or the server glyph.
+    origin: Option<Origin>,
     cursor: bool,
     favourite: bool,
     /// A favourite's star stands at rest, but in Favourites, where every
@@ -677,8 +794,8 @@ struct ModelRowFace {
     why: Option<SharedString>,
 }
 
-/// A model row, the prototype's: the Provider's badge, the name, the tick
-/// on the model in force; the star at its right.
+/// A model row, the prototype's: the Provider's badge or the server glyph,
+/// the name, the tick on the model in force; the star at its right.
 fn model_row(
     place: usize,
     at: usize,
@@ -732,7 +849,7 @@ fn model_row(
         .group(id.clone())
         .debug_selector(move || selector.clone())
         .text_color(rgb(ink))
-        .children(face.provider.map(ferrite_ui::provider::badge))
+        .children(face.origin.map(Origin::badge))
         .child(
             div()
                 .flex()
@@ -828,7 +945,7 @@ impl CockpitView {
     /// Coordinator, held while a Thread's turn runs (`tuning_hold`), the
     /// Providers whose CLI is missing, and the favourites.
     fn model_picker_inputs(&self, target: &Target, cx: &gpui::App) -> Option<ModelPickerInputs> {
-        let (mut rows, mut efforts, current, handover, hold) = match *target {
+        let (mut rows, mut efforts, current, fixed, hold) = match *target {
             Target::Pane(PaneIdentity::Thread(thread)) => {
                 let open = self.cockpit.read(cx).thread(thread)?;
                 let current = open.provider();
@@ -853,10 +970,8 @@ impl CockpitView {
                 (
                     self.listable(thread.machine(), rows, current, serving.as_deref(), cx),
                     efforts,
-                    current,
-                    Provider::ALL
-                        .into_iter()
-                        .find(|provider| locked && *provider != current),
+                    Origin::of(current, chosen.as_deref()),
+                    locked.then(|| Backend::of(current, chosen.as_deref())),
                     tuning_hold(&open),
                 )
             }
@@ -878,7 +993,8 @@ impl CockpitView {
                         })
                     })
                     .unwrap_or_default();
-                (self.listable(machine, rows, current, None, cx), efforts, current, None, None)
+                let opens = Origin::of(current, model.as_deref());
+                (self.listable(machine, rows, current, None, cx), efforts, opens, None, None)
             }
             // A pick re-aims it as a Thread's does (`Provision`, `Effort`):
             // it runs on nothing yet, so nothing holds or hands over.
@@ -900,7 +1016,8 @@ impl CockpitView {
                         effort_rows(steps, chosen, |level| Consequence::Effort(Some(level)))
                     })
                     .unwrap_or_default();
-                (self.listable(machine, rows, provider, None, cx), efforts, provider, None, None)
+                let opens = Origin::of(provider, model.as_deref());
+                (self.listable(machine, rows, provider, None, cx), efforts, opens, None, None)
             }
         };
         Self::hold_tuning_rows(&mut rows, hold);
@@ -924,7 +1041,7 @@ impl CockpitView {
             rows,
             efforts,
             current,
-            handover,
+            fixed,
             hold,
             unavailable,
             favourites: self.prefs.settings.favourite_models.clone(),
@@ -1295,9 +1412,11 @@ impl CockpitView {
                     row: pane::MenuRow {
                         insert: SharedString::default(),
                         name: SharedString::from(name),
-                        detail: SharedString::from(ferrite_core::models::groom_detail(
-                            &model.detail,
-                        )),
+                        // A served model's line is its server's name.
+                        detail: SharedString::from(match &model.endpoint {
+                            Some(server) => server.clone(),
+                            None => ferrite_core::models::groom_detail(&model.detail),
+                        }),
                         prose_detail: true,
                         inert: fixed,
                     },
@@ -1514,7 +1633,142 @@ mod tests {
         settings.toggle_favourite(Provider::Claude, "sonnet");
         let favourites = &settings.favourite_models;
         assert_eq!(tab_rows(&rows, Tab::Favourites, favourites), [1, 2]);
-        assert_eq!(tab_rows(&rows, Tab::Provider(Provider::Claude), favourites), [1, 0]);
-        assert_eq!(tab_rows(&rows, Tab::Provider(Provider::Codex), favourites), [2]);
+        assert_eq!(tab_rows(&rows, Tab::Origin(Origin::Provider(Provider::Claude)), favourites), [1, 0]);
+        assert_eq!(tab_rows(&rows, Tab::Origin(Origin::Provider(Provider::Codex)), favourites), [2]);
+    }
+
+    /// `model` on `server`, as `provider_rows` lists it: by the id the
+    /// server knows it by, the server's name its detail.
+    fn served(server: &str, model: &str) -> Row {
+        let value = EndpointName::parse(server).unwrap().model(model);
+        let mut row = row(Provider::Claude, &value, model);
+        row.row.detail = server.to_string().into();
+        row
+    }
+
+    fn inputs(rows: Vec<Row>, current: Origin) -> ModelPickerInputs {
+        ModelPickerInputs {
+            rows,
+            efforts: Vec::new(),
+            current,
+            fixed: None,
+            hold: None,
+            unavailable: Vec::new(),
+            favourites: Vec::new(),
+        }
+    }
+
+    /// The names the picker lists now, in order.
+    fn listed(picker: &ModelPickerView) -> Vec<String> {
+        picker.shown.iter().map(|at| picker.rows[*at].name.to_string()).collect()
+    }
+
+    fn claude() -> Vec<Row> {
+        vec![row(Provider::Claude, "sonnet", "Sonnet 5"), row(Provider::Claude, "opus", "Opus 5.5")]
+    }
+
+    /// Self-hosted stands on the rail only once a server serves a model:
+    /// its tab lists every server's models, each server's name over its
+    /// own; Claude's tab keeps Claude's own; a search, which has no title
+    /// rows, finds a served model by its server's name too.
+    #[gpui::test]
+    fn served_models_have_a_tab_of_their_own(cx: &mut gpui::TestAppContext) {
+        let claude_tab = Origin::Provider(Provider::Claude);
+        let (picker, cx) = cx.add_window_view(|_, cx| {
+            gpui::component::init(cx);
+            ModelPickerView::new(Column::List, inputs(claude(), claude_tab), cx)
+        });
+        cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("model-picker-rail-self-hosted").is_none(), "no server serves yet");
+
+        let mut rows = claude();
+        rows.extend([served("gpu", "qwen3-coder-30b"), served("gpu", "llama-4-scout"), served("studio", "deepseek-v4")]);
+        picker.update(cx, |picker, cx| picker.fill(inputs(rows, claude_tab), cx));
+        cx.run_until_parked();
+        picker.read_with(cx, |picker, _| {
+            assert_eq!(listed(picker), ["Sonnet 5", "Opus 5.5"], "Claude's tab, Claude's own")
+        });
+        let tab = cx.debug_bounds("model-picker-rail-self-hosted").expect("the servers' tab");
+        cx.simulate_click(tab.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        picker.read_with(cx, |picker, _| {
+            assert_eq!(picker.tab, Tab::Origin(Origin::SelfHosted));
+            assert_eq!(listed(picker), ["qwen3-coder-30b", "llama-4-scout", "deepseek-v4"]);
+        });
+        let top = |cx: &mut gpui::VisualTestContext, selector: &'static str| cx.debug_bounds(selector).expect(selector).top();
+        let order = [
+            top(cx, "model-picker-server-gpu"),
+            top(cx, "model-picker-row-0"),
+            top(cx, "model-picker-row-1"),
+            top(cx, "model-picker-server-studio"),
+            top(cx, "model-picker-row-2"),
+        ];
+        assert!(order.is_sorted(), "each server over its models: {order:?}");
+
+        let search = picker.read_with(cx, |picker, _| picker.search.clone());
+        search.update(cx, |line, cx| line.set("studio".into(), cx));
+        cx.run_until_parked();
+        picker.read_with(cx, |picker, _| assert_eq!(listed(picker), ["deepseek-v4"], "found by its server"));
+        assert!(cx.debug_bounds("model-picker-server-studio").is_none(), "a search has no title rows");
+    }
+
+    /// A server's models stand together under its title, whatever order
+    /// the catalogue lists them in; a starred one first among its own.
+    #[test]
+    fn a_servers_models_stand_together_under_its_title() {
+        let rows = vec![served("gpu", "qwen3-coder-30b"), served("studio", "deepseek-v4"), served("gpu", "llama-4-scout")];
+        let mut settings = ferrite_core::settings::Settings::default();
+        settings.toggle_favourite(Provider::Claude, "@gpu/llama-4-scout");
+        let tab = Tab::Origin(Origin::SelfHosted);
+        let shown = tab_rows(&rows, tab, &settings.favourite_models);
+        assert_eq!(shown, [2, 0, 1], "llama-4-scout, qwen3-coder-30b, deepseek-v4");
+        let titles: Vec<(usize, String)> = server_titles(&rows, &shown, tab, false)
+            .into_iter()
+            .map(|(place, server)| (place, server.to_string()))
+            .collect();
+        assert_eq!(titles, [(0, "gpu".to_string()), (2, "studio".to_string())]);
+    }
+
+    /// The picker open on Self-hosted, its one row the Thread's served
+    /// model: once the Thread leaves that server, the tab the rail no
+    /// longer shows gives way to Claude's, the cursor on a row in view;
+    /// and ↵ over a list with nothing in it picks nothing.
+    #[gpui::test]
+    fn a_tab_off_the_rail_gives_way_to_claude_and_an_empty_list_picks_nothing(cx: &mut gpui::TestAppContext) {
+        // A model the catalogue does not list is listed by its value.
+        let mut rows = claude();
+        rows.push(Row {
+            active: true,
+            ..row(Provider::Claude, "@gpu/qwen4", "@gpu/qwen4")
+        });
+        let picker = cx.new(|cx| ModelPickerView::new(Column::List, inputs(rows, Origin::SelfHosted), cx));
+        let picks = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = picks.clone();
+        cx.update(|cx| {
+            cx.subscribe(&picker, move |_, event: &ModelPickerEvent, _| {
+                if matches!(event, ModelPickerEvent::Pick(_)) {
+                    counted.set(counted.get() + 1);
+                }
+            })
+            .detach()
+        });
+        picker.read_with(cx, |picker, _| {
+            assert_eq!(picker.tab, Tab::Origin(Origin::SelfHosted), "it opens where its model is");
+            assert_eq!(listed(picker), ["@gpu/qwen4"], "its one row, the model it is on");
+        });
+
+        let mut rows = claude();
+        rows[1].active = true;
+        picker.update(cx, |picker, cx| picker.fill(inputs(rows, Origin::Provider(Provider::Claude)), cx));
+        picker.read_with(cx, |picker, _| {
+            assert_eq!(picker.tab, Tab::Origin(Origin::Provider(Provider::Claude)), "a tab the rail shows");
+            assert!(picker.shown.contains(&picker.selected), "the cursor is on a row in view");
+        });
+
+        picker.update(cx, |picker, cx| picker.show_tab(Tab::Favourites, cx));
+        picker.read_with(cx, |picker, _| assert!(picker.shown.is_empty(), "nothing is starred"));
+        picker.update(cx, |picker, cx| picker.confirm(cx));
+        assert_eq!(picks.get(), 0, "nothing was picked");
     }
 }

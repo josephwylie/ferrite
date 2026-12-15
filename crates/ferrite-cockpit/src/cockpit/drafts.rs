@@ -541,6 +541,17 @@ impl CockpitView {
         draft
     }
 
+    /// What draft `id`'s first send waits on while it starts, in the words
+    /// a Thread's start says it (`Start::of`): its Thread's wait, once its
+    /// machine named that Thread.
+    pub(super) fn draft_start(&self, id: DraftId, cx: &gpui::App) -> Option<pane::Start> {
+        let cockpit = self.cockpit.read(cx);
+        cockpit.draft_starting(id).then(|| {
+            let open = cockpit.draft_thread(id).and_then(|thread| cockpit.thread(thread));
+            open.map_or(pane::Start::Plain, |open| pane::Start::of(open.waiting(), open.provider(), open.model()))
+        })
+    }
+
     /// Stop the submitted startup before Escape or a choice changes its draft.
     pub(super) fn cancel_focused_draft_start(&mut self, cx: &mut gpui::App) -> bool {
         let Some(id) = self
@@ -614,7 +625,37 @@ impl CockpitView {
         cx.notify();
     }
 
-    pub(super) fn finish_draft_start(
+    /// One frame of the draft starts: each finished start ends in its Pane,
+    /// and a new Pane whose first send still starts shows what its Thread
+    /// waits on (`draft_start`), so it looks again as that Thread moves.
+    /// Whether a start finished.
+    pub(super) fn settle_draft_starts(
+        &mut self,
+        frame: &[ferrite_client::cockpit::PaneUpdate],
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let completions = self.cockpit.update(cx, |cockpit, _| cockpit.take_bootstrap_results());
+        let finished = !completions.is_empty();
+        for completion in completions {
+            if let Some(draft) = completion.draft {
+                self.finish_draft_start(
+                    draft,
+                    &completion.prompt,
+                    completion.result.map(Some).map_err(|e| e.to_string()),
+                    cx,
+                );
+            }
+        }
+        for pane in &self.panes {
+            let starts = pane.identity.draft().and_then(|draft| self.cockpit.read(cx).draft_thread(draft));
+            if starts.is_some_and(|thread| frame.iter().any(|update| update.thread == thread)) {
+                self.notify_part(parts::Part::Pane(pane.identity), cx);
+            }
+        }
+        finished
+    }
+
+    fn finish_draft_start(
         &mut self,
         id: ferrite_core::roster::DraftId,
         text: &str,

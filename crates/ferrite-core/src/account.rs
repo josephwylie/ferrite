@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::endpoint::{Endpoint, EndpointName, Served};
 use crate::provider::Provider;
 
 /// Ferrite's own id for an account it holds a credential for: the same on
@@ -152,31 +153,104 @@ pub struct Record {
     pub held: Option<Held>,
 }
 
-/// What a held account's record says of it. Its token is kept beside it,
-/// by its id, on each computer that holds it.
+/// What a held account's record says of it: a subscription's token, or a
+/// model server the operator hosts. Its secret, the token or the key, is
+/// kept beside it, by its id, on each computer that holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Held {
+pub enum Held {
+    Token(Token),
+    Endpoint(Endpoint),
+}
+
+/// A subscription Ferrite holds a token for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Token {
     pub provider: Provider,
     pub label: AccountLabel,
     /// When its token was made, in milliseconds since the epoch.
     pub made_ms: i64,
 }
 
+impl Held {
+    /// The provider it runs: an Endpoint is driven by Claude's CLI.
+    pub fn provider(&self) -> Provider {
+        match self {
+            Held::Token(token) => token.provider,
+            Held::Endpoint(_) => Provider::Claude,
+        }
+    }
+
+    /// When its secret was made, in milliseconds since the epoch.
+    pub fn made_ms(&self) -> i64 {
+        match self {
+            Held::Token(token) => token.made_ms,
+            Held::Endpoint(endpoint) => endpoint.made_ms,
+        }
+    }
+
+    pub fn token(&self) -> Option<&Token> {
+        match self {
+            Held::Token(token) => Some(token),
+            Held::Endpoint(_) => None,
+        }
+    }
+
+    pub fn endpoint(&self) -> Option<&Endpoint> {
+        match self {
+            Held::Token(_) => None,
+            Held::Endpoint(endpoint) => Some(endpoint),
+        }
+    }
+}
+
+/// How a held record compares with another of its id: its kind, then each
+/// field in turn.
+type HeldRank<'a> = (
+    i64,
+    usize,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<(&'a str, &'a [String], Option<u32>, &'a str)>,
+);
+
 impl Record {
     /// Which of two records of one id wins: the one changed later, and on
     /// the same instant a removal, then the rest of the record, so both
     /// sides of a merge pick the same one without a clock.
-    #[allow(clippy::type_complexity)]
-    fn rank(&self) -> (i64, bool, Option<(i64, usize, Option<&str>, Option<&str>)>) {
+    fn rank(&self) -> (i64, bool, Option<HeldRank<'_>>) {
         let held = self.held.as_ref();
         (
             self.changed_ms,
             held.is_none(),
-            held.map(|held| {
-                let label = &held.label;
-                (held.made_ms, order(held.provider), label.name.as_deref(), label.plan.as_deref())
+            held.map(|held| match held {
+                Held::Token(token) => {
+                    let label = &token.label;
+                    (token.made_ms, order(token.provider), label.name.as_deref(), label.plan.as_deref(), None)
+                }
+                Held::Endpoint(endpoint) => (
+                    endpoint.made_ms,
+                    order(Provider::Claude),
+                    None,
+                    None,
+                    Some((
+                        endpoint.address.as_str(),
+                        endpoint.models.as_slice(),
+                        endpoint.context,
+                        endpoint.home.as_str(),
+                    )),
+                ),
             }),
         )
+    }
+}
+
+/// The account a Session of `provider` on `model` runs on: a served model's
+/// Endpoint, else the `pin`, else the provider's active account. Every
+/// start ends here, so a model and its credential never disagree.
+pub fn runs_on(provider: Provider, model: Option<&str>, pin: Option<&Account>, active: &ActiveAccounts) -> Account {
+    match Served::of(provider, model) {
+        Ok(Some(served)) => served.account(),
+        _ => pin.cloned().unwrap_or_else(|| active.of(provider)),
     }
 }
 
@@ -206,19 +280,35 @@ impl AccountSet {
         self.records.get(id).and_then(|record| record.held.as_ref())
     }
 
+    /// The subscription `id`, unless it is removed, an Endpoint, or was
+    /// never here.
+    pub fn token(&self, id: &AccountId) -> Option<&Token> {
+        self.held(id).and_then(Held::token)
+    }
+
+    /// Each Endpoint held, by name.
+    pub fn endpoints(&self) -> impl Iterator<Item = (EndpointName, &Endpoint)> {
+        self.records.values().filter_map(|record| {
+            let endpoint = record.held.as_ref()?.endpoint()?;
+            Some((EndpointName::parse(record.id.as_str()).ok()?, endpoint))
+        })
+    }
+
     /// Each provider's active account as it was set.
     pub fn active(&self) -> &ActiveAccounts {
         &self.active
     }
 
     /// Each provider's active account as a Thread runs on it: one that was
-    /// removed reads as `Cli`. One not here yet stays, so a Thread on it
-    /// fails its start by name and never runs on another.
+    /// removed, or an Endpoint, which is never one (ADR 0056), reads as
+    /// `Cli`. One not here yet stays, so a Thread on it fails its start by
+    /// name and never runs on another.
     pub fn in_effect(&self) -> ActiveAccounts {
         let mut active = self.active.clone();
         for each in &mut active.0 {
             if let Account::Held(id) = &each.account {
-                if self.records.get(id).is_some_and(|record| record.held.is_none()) {
+                let record = self.records.get(id);
+                if record.is_some_and(|record| record.held.as_ref().is_none_or(|held| held.endpoint().is_some())) {
                     each.account = Account::Cli;
                 }
             }
@@ -258,7 +348,10 @@ impl AccountSet {
     }
 
     /// Forget each removal older than a token's life at `now_ms`, unless
-    /// an active account names it: whether any was forgotten.
+    /// an active account names it: whether any was forgotten. A marker
+    /// keeps no kind, so an Endpoint's removal goes after a year too: a
+    /// computer offline that long that still holds the Endpoint brings it
+    /// back, and the operator removes it again.
     pub fn prune(&mut self, now_ms: i64) -> bool {
         let named: Vec<AccountId> = self
             .active
@@ -308,14 +401,32 @@ mod tests {
         Record {
             id: AccountId::new(id),
             changed_ms,
-            held: Some(Held {
+            held: Some(Held::Token(Token {
                 provider: Provider::Claude,
                 label: AccountLabel {
                     name: Some(name.into()),
                     plan: None,
                 },
                 made_ms: changed_ms,
-            }),
+            })),
+        }
+    }
+
+    fn endpoint(id: &str, changed_ms: i64, address: &str, models: &[&str]) -> Record {
+        homed(id, changed_ms, address, models, "s-pc")
+    }
+
+    fn homed(id: &str, changed_ms: i64, address: &str, models: &[&str], home: &str) -> Record {
+        Record {
+            id: AccountId::new(id),
+            changed_ms,
+            held: Some(Held::Endpoint(Endpoint {
+                address: crate::endpoint::Address::parse(address).unwrap(),
+                models: models.iter().map(|model| (*model).to_owned()).collect(),
+                context: None,
+                made_ms: changed_ms,
+                home: crate::server::ServerId::new(home),
+            })),
         }
     }
 
@@ -374,6 +485,43 @@ mod tests {
         assert_eq!(ids, ["kept", "named"]);
     }
 
+    /// A served model runs on its Endpoint whatever is pinned or active; a
+    /// plain one on the pin, else the active account. A malformed served
+    /// model takes no Endpoint, and its start is refused.
+    #[test]
+    fn a_served_model_decides_its_account() {
+        let work = Account::Held(AccountId::new("work"));
+        let gpu = Account::Held(AccountId::new("gpu"));
+        let mut active = ActiveAccounts::default();
+        active.set(Provider::Claude, work.clone(), 1);
+        let pin = Account::Held(AccountId::new("home"));
+        assert_eq!(runs_on(Provider::Claude, Some("@gpu/qwen"), Some(&pin), &active), gpu);
+        assert_eq!(runs_on(Provider::Claude, Some("@gpu/qwen"), None, &active), gpu);
+        assert_eq!(runs_on(Provider::Claude, Some("sonnet"), Some(&pin), &active), pin);
+        assert_eq!(runs_on(Provider::Claude, Some("sonnet"), None, &active), work);
+        assert_eq!(runs_on(Provider::Claude, None, None, &active), work);
+        assert_eq!(runs_on(Provider::Codex, Some("@gpu/qwen"), None, &active), Account::Cli);
+        assert_eq!(runs_on(Provider::Claude, Some("@gpu"), None, &active), work);
+    }
+
+    /// An Endpoint is a held account that never expires: no removal of it
+    /// is pruned while it is held, and `endpoints` lists it by name. It is
+    /// never in effect as a provider's active account.
+    #[test]
+    fn an_endpoint_is_held_beside_the_subscriptions() {
+        let mut set = AccountSet::default();
+        set.apply(held("work", 0, "w@example.com"));
+        set.apply(endpoint("gpu", 0, "http://127.0.0.1:8080", &["qwen"]));
+        assert!(!set.prune(10 * TOKEN_LIFETIME_MS));
+        let names: Vec<String> = set.endpoints().map(|(name, _)| name.to_string()).collect();
+        assert_eq!(names, ["gpu"]);
+        assert!(set.token(&AccountId::new("gpu")).is_none());
+        assert!(set.token(&AccountId::new("work")).is_some());
+        assert_eq!(set.held(&AccountId::new("gpu")).map(Held::provider), Some(Provider::Claude));
+        set.activate(Provider::Claude, Account::Held(AccountId::new("gpu")), 1);
+        assert_eq!(set.in_effect().of(Provider::Claude), Account::Cli, "an Endpoint carried in as active runs nothing");
+    }
+
     /// A deterministic stream of numbers, so the laws below run over many
     /// states without a dependency.
     struct Lcg(u64);
@@ -385,18 +533,24 @@ mod tests {
         }
     }
 
-    /// A copy of the set as one computer might hold it: a few of three
-    /// accounts, added, renewed or removed, and a few active settings, with
-    /// clocks that collide often so ties are exercised.
+    /// A copy of the set as one computer might hold it: a few of four
+    /// accounts, subscriptions or Endpoints, added, renewed, refreshed,
+    /// homed on one computer or another, or removed, and a few active
+    /// settings, with clocks that collide often so ties are exercised, a
+    /// subscription and an Endpoint of one id among them.
     fn some_set(lcg: &mut Lcg) -> AccountSet {
         let mut set = AccountSet::default();
-        for _ in 0..lcg.next(5) {
-            let id = ["work", "home", "spare"][lcg.next(3) as usize];
+        for _ in 0..lcg.next(6) {
+            let id = ["work", "home", "spare", "gpu"][lcg.next(4) as usize];
             let at = lcg.next(4) as i64;
-            let record = match lcg.next(3) {
+            let record = match lcg.next(7) {
                 0 => removed(id, at),
                 1 => held(id, at, "a@example.com"),
-                _ => held(id, at, "b@example.com"),
+                2 => held(id, at, "b@example.com"),
+                3 => endpoint(id, at, "http://127.0.0.1:8080", &["qwen"]),
+                4 => endpoint(id, at, "http://127.0.0.1:8080", &["qwen", "coder"]),
+                5 => homed(id, at, "http://127.0.0.1:8080", &["qwen"], "s-mac"),
+                _ => endpoint(id, at, "http://100.64.0.7:8080", &["qwen"]),
             };
             set.apply(record);
         }

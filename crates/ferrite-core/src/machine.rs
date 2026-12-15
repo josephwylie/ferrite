@@ -326,7 +326,8 @@ pub fn failure(error: &io::Error) -> Option<&Failure> {
 pub struct Tunnel {
     pub from: Box<dyn Read + Send>,
     pub to: Box<dyn Write + Send>,
-    /// Called once `from` has ended: how the run ended.
+    /// Called once `from` has ended or is dropped, which a run still
+    /// writing into it needs before it ends: how the run ended.
     pub ended: Box<dyn FnOnce() -> Option<Failure> + Send>,
 }
 
@@ -560,7 +561,9 @@ impl Drop for Bridge {
 /// Tunnel ended is recorded before the window's end is closed, so a window
 /// that finds its connection gone can read why.
 fn carry(mut stream: link::Stream, dial: &Dial, failure: &Mutex<Option<Failure>>) {
-    let ended = match dial().and_then(|tunnel| Ok((tunnel, stream.try_clone()?))) {
+    // The window's end is cloned first: a Tunnel once dialled is always
+    // waited for.
+    let ended = match stream.try_clone().and_then(|upload| Ok((dial()?, upload))) {
         Ok((
             Tunnel {
                 mut from,
@@ -577,6 +580,10 @@ fn carry(mut stream: link::Stream, dial: &Dial, failure: &Mutex<Option<Failure>>
             if uploading.is_ok() {
                 let _ = link::relay(&mut from, &mut stream);
             }
+            // Its reader goes first: a Tunnel that still writes into it
+            // (ssh into a full pipe, a link into a full channel) ends only
+            // once nothing reads it, and `ended` waits for that.
+            drop(from);
             ended()
         }
         Err(error) => Some(self::failure(&error).cloned().unwrap_or_else(|| {
@@ -660,8 +667,8 @@ pub fn bridge_args(target: &str, control: &Path, remote: &[&str]) -> Vec<String>
     let mut args = vec!["-T".to_string(), "-o".into(), "BatchMode=yes".into()];
     args.extend(ssh_options(control));
     args.extend(["--".into(), target.into()]);
-    if remote == WINDOW || remote == API {
-        args.push(setup::bridge_command(remote[1]));
+    if let ["ferrited", mode @ ..] = remote {
+        args.push(setup::bridge_command(&mode.join(" ")));
     } else {
         args.extend(remote.iter().map(|word| word.to_string()));
     }
@@ -685,13 +692,27 @@ pub fn api_dial(machine: &Machine, settings_dir: &Path) -> Dial {
     ssh_dial(machine.target.clone(), control, API)
 }
 
-fn ssh_dial(target: String, control: PathBuf, remote: &'static [&'static str]) -> Dial {
+/// Tunnels to the self-hosted server `name` that `machine` is home to,
+/// each one connection to it (ADR 0057): `ferrited endpoint-bridge` over
+/// ssh, or the paired link's route for it. The machine resolves the name
+/// from its own records: nothing here names a host or port there.
+pub fn endpoint_dial(machine: &Machine, settings_dir: &Path, name: &crate::endpoint::EndpointName) -> Dial {
+    if machine.is_link() {
+        return remote::dial(machine, settings_dir, format!("/v1/endpoint/{name}"));
+    }
+    let control = dir(settings_dir, &machine.target).join("c");
+    ssh_dial(machine.target.clone(), control, &["ferrited", "endpoint-bridge", name.as_str()])
+}
+
+fn ssh_dial(target: String, control: PathBuf, remote: &[&str]) -> Dial {
+    let remote: Vec<String> = remote.iter().map(|word| word.to_string()).collect();
     Box::new(move || {
         if let Some(dir) = control.parent() {
             std::fs::create_dir_all(dir)?;
         }
+        let remote: Vec<&str> = remote.iter().map(String::as_str).collect();
         let mut child = Command::new("ssh")
-            .args(bridge_args(&target, &control, remote))
+            .args(bridge_args(&target, &control, &remote))
             .no_console_window()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

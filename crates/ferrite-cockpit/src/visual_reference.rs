@@ -58,7 +58,7 @@ use ferrite_engine::{
 };
 use gpui::{AppContext, Context, HeadlessAppContext, Window};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     io,
     path::{Path, PathBuf},
     rc::Rc,
@@ -68,13 +68,30 @@ use std::{
 type Feeds = Rc<RefCell<Vec<ferrite_core::doorbell::Sender<SessionEvent>>>>;
 
 /// Hands every spawn a fresh channel; the scene keeps the sending half.
-struct Fixture(Feeds);
+struct Fixture(Feeds, Waits);
+
+/// What the next start waits on, as a served model's does at its home
+/// (ADR 0057): it waits until it is given up.
+type Waits = Rc<Cell<Option<ferrite_core::protocol::WireWait>>>;
 struct FixtureSession {
     rx: mpsc::Receiver<SessionEvent>,
     tx: ferrite_core::doorbell::Sender<SessionEvent>,
     provider: Provider,
 }
 impl Spawner for Fixture {
+    fn start(&mut self, request: SpawnRequest) -> io::Result<ferrite_engine::session::SessionLifecycle> {
+        let Some(wait) = self.1.get() else {
+            return self.spawn(request).map(ferrite_engine::session::SessionLifecycle::ready);
+        };
+        ferrite_engine::session::SessionLifecycle::background(move |starting| {
+            starting.wait(Some(wait));
+            while !starting.cancelled().load(std::sync::atomic::Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(io::Error::other("given up"))
+        })
+    }
+
     fn spawn(&mut self, request: SpawnRequest) -> io::Result<Box<dyn Session>> {
         let (tx, rx) = ferrite_core::doorbell::channel();
         self.0.borrow_mut().push(tx.clone());
@@ -309,6 +326,9 @@ impl Feed {
 struct Scene {
     core: Cockpit,
     feeds: Feeds,
+    /// What its next start waits on: `Fixture`'s, which a world with a
+    /// spawner of its own does not read.
+    waits: Waits,
     root: PathBuf,
     /// What must outlive the capture and go with it: a fixture clock, the
     /// HOME a scene pointed at its own root. Dropped after the screenshot.
@@ -366,14 +386,16 @@ impl Scene {
         // reads the operator's home.
         let home = Home::point_at(&root);
         let feeds = Feeds::default();
+        let waits = Waits::default();
         let mut core = Cockpit::new(
             Store::open(root.join("store")).expect("open disposable store"),
-            Box::new(Fixture(feeds.clone())),
+            Box::new(Fixture(feeds.clone(), waits.clone())),
         );
         core.set_suggestions_enabled(false);
         Self {
             core,
             feeds,
+            waits,
             root,
             hold: vec![Box::new(home)],
         }
@@ -653,6 +675,7 @@ fn render(
         feeds,
         root,
         hold,
+        ..
     } = scene;
 
     let mut cx = HeadlessAppContext::with_platform(
@@ -2873,6 +2896,7 @@ fn loops_frames(
         feeds,
         root,
         hold,
+        ..
     } = scene;
     let mut cx = HeadlessAppContext::with_platform(
         platform.text_system(),

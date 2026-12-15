@@ -177,6 +177,11 @@ impl Link for InProcess {
         true
     }
 
+    /// It is this build's, so it does.
+    fn holds_endpoints(&self) -> bool {
+        true
+    }
+
     fn answers_now(&self) -> bool {
         true
     }
@@ -241,7 +246,11 @@ impl Link for InProcess {
     }
 
     fn draft_starting(&self, draft: DraftId) -> bool {
-        self.engine.draft_starting(draft)
+        self.engine.draft_thread(draft).is_some()
+    }
+
+    fn draft_thread(&self, draft: DraftId) -> Option<ThreadId> {
+        self.engine.draft_thread(draft)
     }
 
     fn cancel_bootstrap(&mut self, draft: DraftId) -> io::Result<bool> {
@@ -1209,7 +1218,7 @@ impl HeldMachine {
         ] {
             assert_eq!(
                 self.shared.announced_models(provider),
-                engine.announced_models(provider)
+                engine.listed_models(provider)
             );
             assert_eq!(
                 self.shared.live_sessions(provider),

@@ -138,6 +138,9 @@ fn resendable(method: &Method) -> bool {
             | Method::SubagentGet(_)
             | Method::SubagentList(_)
             | Method::SubagentHostPoll(_)
+            | Method::EndpointHold(_)
+            | Method::EndpointRelease(_)
+            | Method::EndpointAddress(_)
             | Method::ToolsList(_)
             | Method::WindowFind(_)
             | Method::WindowText(_)
@@ -151,6 +154,7 @@ fn spend(method: &mut Method, spent: Duration) {
     let timeout_ms = match method {
         Method::AgentWait(params) => &mut params.timeout_ms,
         Method::SubagentHostPoll(params) => &mut params.timeout_ms,
+        Method::EndpointHold(params) => &mut params.timeout_ms,
         _ => return,
     };
     if let Some(ms) = timeout_ms {

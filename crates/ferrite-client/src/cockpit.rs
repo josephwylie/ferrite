@@ -37,6 +37,7 @@ use ferrite_core::{
     Decision, DecisionAnswer, MachineId, MachineKey, ModelInfo, ProjectKey, SavedThread, ThreadId,
     ThreadKey,
 };
+pub use account_sync::{EndpointHome, EndpointThere, SharedEndpoint};
 pub use ask::Ask;
 use held::{Drawn, Executed, HeldMachine, Link};
 #[cfg(any(test, feature = "test-support"))]
@@ -1400,6 +1401,9 @@ impl Cockpit {
     }
 
     pub fn set_provider(&mut self, thread: ThreadKey, choice: ProviderChoice) -> Ask<()> {
+        if let Err(refusal) = self.refuse_served(thread.machine(), choice.model.as_deref()) {
+            return Ask::answered(Err(refusal));
+        }
         self.ask_on(
             thread,
             |thread| Op::SetProvider {
@@ -2469,13 +2473,28 @@ impl Cockpit {
     }
 
     /// `machine`'s provider's announced model rows, else the fallback
-    /// catalog.
+    /// catalog, and its Endpoints' rows after them.
     pub fn model_catalog(&self, machine: MachineId, provider: Provider) -> Vec<ModelInfo> {
         ferrite_core::models::catalog(provider, &self.announced_models(machine, provider))
     }
 
     pub fn set_model(&mut self, thread: ThreadKey, model: Option<String>) -> Ask<()> {
+        if let Err(refusal) = self.refuse_served(thread.machine(), model.as_deref()) {
+            return Ask::answered(Err(refusal));
+        }
         self.ask_on(thread, |thread| Op::SetModel { thread, model }, done)
+    }
+
+    /// Why `model` is not sent to `machine`: a self-hosted model on a
+    /// Server from before them would run on that machine's own sign-in.
+    fn refuse_served(&self, machine: MachineId, model: Option<&str>) -> io::Result<()> {
+        let older = self.machines.get(&machine).is_some_and(|held| !held.link.holds_endpoints());
+        match model.filter(|model| older && ferrite_core::endpoint::Served::written(model)) {
+            Some(model) => Err(io::Error::other(format!(
+                "That machine runs a Ferrite from before self-hosted models: update Ferrite there to run {model}."
+            ))),
+            None => Ok(()),
+        }
     }
 
     pub fn set_effort(&mut self, thread: ThreadKey, effort: Option<String>) -> Ask<()> {
@@ -2633,6 +2652,14 @@ impl Cockpit {
         self.machines
             .values()
             .any(|held| held.link.draft_starting(draft))
+    }
+
+    /// The Thread `draft`'s first send is starting, once its machine named
+    /// it: its start's wait is the draft's to show.
+    pub fn draft_thread(&self, draft: DraftId) -> Option<ThreadKey> {
+        self.machines
+            .iter()
+            .find_map(|(machine, held)| Some(ThreadKey::new(*machine, held.link.draft_thread(draft)?)))
     }
 }
 
@@ -2828,6 +2855,7 @@ impl Cockpit {
         if !self.roster.has_draft(draft) {
             return Err(io::Error::other("no such draft"));
         }
+        self.refuse_served(machine, choice.model.as_deref())?;
         let op = Op::Bootstrap {
             provider: choice.provider,
             model: choice.model,

@@ -302,6 +302,12 @@ operations! {
         "Stop a hosted remote Subagent Session.";
     SubagentHostSend(SubagentHostSendParams) => "subagent.host_send", ["subagent", "message"], Operator,
         "Send a follow-up message or mid-turn steer to a hosted remote Subagent Session.";
+    EndpointHold(EndpointHoldParams) => "endpoint.hold", ["endpoint", "holder"], Operator,
+        "Ask for a place on a self-hosted server this Server is home to, for a Session on another computer: where the holder stands, answered once it moves or the wait ends.";
+    EndpointRelease(EndpointReleaseParams) => "endpoint.release", ["endpoint", "holder"], Operator,
+        "Give back a place, or a spot in line, on a self-hosted server this Server is home to.";
+    EndpointAddress(EndpointParams) => "endpoint.address", ["endpoint"], Operator,
+        "Where a self-hosted server this Server is home to listens on this computer's loopback, for a connection carried to it from another computer.";
     ToolsList(ToolsListParams) => "tools.list", [], Anyone,
         "List the Ferrite tools offered to a Thread.";
     ToolsCall(ToolsCallParams) => "tools.call", ["tool"], Operator,
@@ -1171,6 +1177,54 @@ pub struct SubagentHostAnswerParams {
     pub subagent: String,
     pub decision: String,
     pub answer: WireAnswer,
+}
+
+/// A holder's ask for a place on an Endpoint (ADR 0057): asked again with
+/// the same `holder` while its Session lives, so asking twice holds one
+/// place.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EndpointHoldParams {
+    /// The Endpoint's name.
+    pub endpoint: String,
+    /// Named by the Server that asks, unique to it.
+    pub holder: String,
+    /// It held a place: a home that no longer knows it, having restarted,
+    /// gives it back when one is free, else answers `lost`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub holding: bool,
+    /// Where it stood when last answered: the answer waits until that
+    /// changes, or `timeout_ms` passes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<HoldSpot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+}
+
+/// Where a holder stands for a place on an Endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum HoldSpot {
+    /// In line, `ahead` before it.
+    Waiting { ahead: u32 },
+    /// Holding a place, while the server's start command wakes it.
+    Waking,
+    /// Holding a place on a server that answers; `wanted` while another
+    /// waits for one.
+    Held { wanted: bool },
+    /// The place it held is gone: its home restarted and gave it away.
+    Lost,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EndpointParams {
+    /// The Endpoint's name.
+    pub endpoint: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EndpointReleaseParams {
+    pub endpoint: String,
+    pub holder: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

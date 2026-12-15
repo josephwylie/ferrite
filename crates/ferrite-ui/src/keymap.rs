@@ -487,8 +487,11 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
         ("down".into(), "folder_browser::Down", Some("FolderBrowser")),
         ("enter".into(), "folder_browser::Open", Some("FolderBrowser")),
         ("escape".into(), "folder_browser::Cancel", Some("FolderBrowser")),
-        // A sign-in's code line, after the Composer's: ⏎ hands the code over.
-        ("enter".into(), "sign_in::Submit", Some("SignIn")),
+        // A compact sheet's lines, after the Composer's: ⏎ goes on, ⇥ and
+        // ⇧⇥ walk its lines and stay on the sheet.
+        ("enter".into(), "form_sheet::Submit", Some("FormSheet")),
+        ("tab".into(), "form_sheet::Next", Some("FormSheet")),
+        ("shift-tab".into(), "form_sheet::Previous", Some("FormSheet")),
         ("up".into(), "nav::SelectPrevious", Some("NavTree")),
         ("down".into(), "nav::SelectNext", Some("NavTree")),
         ("enter".into(), "nav::Open", Some("NavTree")),

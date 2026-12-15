@@ -360,7 +360,7 @@ impl Spawner for Fake {
             .push(request.resume.map(str::to_string));
         let refused = self.refused_resume.borrow().clone();
         if let Some((_, words)) = refused.filter(|(id, _)| request.resume == Some(id.as_str())) {
-            return ferrite_engine::session::SessionLifecycle::background(move || {
+            return ferrite_engine::session::SessionLifecycle::background(move |_| {
                 Err(ferrite_engine::providers::ResumeRefused::error(true, words))
             });
         }
@@ -369,7 +369,7 @@ impl Spawner for Fake {
                 .spawn(request)
                 .map(ferrite_engine::session::SessionLifecycle::ready);
         };
-        ferrite_engine::session::SessionLifecycle::background(move || {
+        ferrite_engine::session::SessionLifecycle::background(move |_| {
             let words = gate.recv().unwrap_or_else(|_| "the gate closed".into());
             Err(std::io::Error::other(words))
         })

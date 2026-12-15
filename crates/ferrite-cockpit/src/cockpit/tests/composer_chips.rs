@@ -1,7 +1,7 @@
 //! The chips under the Composer and the menus they hang.
 #[allow(unused_imports)]
 use super::*;
-use ferrite_core::account::{Account, AccountId, AccountLabel, AccountSet, Held, Record};
+use ferrite_core::account::{Account, AccountId, AccountLabel, AccountSet, Held, Record, Token};
 use ferrite_core::protocol::{WireRateLimits, WireRateWindow};
 use ferrite_settings::accounts::{AccountsInputs, MachineFacts, SignIn};
 
@@ -163,6 +163,59 @@ fn the_context_section_reads_the_window_and_the_ring_the_plan(cx: &mut TestAppCo
     assert_eq!(pin(&view, started, cx), Some(studio()), "the Thread is pinned from its start");
 }
 
+/// A Thread on a served model wears the server glyph on its model chip,
+/// and draws on no subscription: whatever accounts Claude holds and
+/// whatever window a Session reports, it has no ring and nothing to pin.
+#[gpui::test]
+fn a_thread_on_a_served_model_wears_the_server_glyph_and_draws_on_no_plan(cx: &mut TestAppContext) {
+    use crate::cockpit::model_picker::Tab;
+    use ferrite_ui::provider::Origin;
+    let (core, fake) = cockpit("served-chip", 1);
+    bind_production_keys(cx);
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    cx.simulate_resize(gpui::size(px(1600.), px(900.)));
+    tick(cx);
+    let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
+    let gpu = ferrite_core::endpoint::EndpointName::parse("gpu").unwrap();
+    let mut models = vec![ferrite_core::ModelInfo::bare("sonnet")];
+    models.extend(ferrite_core::endpoint::rows(&gpu, &["qwen3-coder-30b".into()]));
+    fake.streams.borrow()[0].send(SessionEvent::Models { models }).unwrap();
+    tick(cx);
+    let mark_holds_the_glyph = |cx: &mut gpui::VisualTestContext| {
+        let mark = cx.debug_bounds("model-chip-mark").expect("the chip's mark");
+        cx.debug_bounds("self-hosted-mark").is_some_and(|glyph| mark.contains(&glyph.center()))
+    };
+    assert!(!mark_holds_the_glyph(cx), "a subscription's model wears Claude's mark");
+
+    view.update(cx, |view, cx| {
+        view.open_provider_picker(thread, cx);
+        let picker = view.model_picker().unwrap().view.clone();
+        picker.update(cx, |picker, cx| picker.show_tab(Tab::Origin(Origin::SelfHosted), cx));
+    });
+    tick(cx);
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    view.update(cx, |view, cx| {
+        view.close_popup(cx);
+        view.accounts_shown = Some(three_accounts(thread.machine()));
+    });
+    fake.streams.borrow().last().unwrap()
+        .send(SessionEvent::RateLimits {
+            five_hour: Some(ferrite_core::RateLimitWindow { used_fraction: 0.52, resets_at: None }),
+            weekly: None,
+        })
+        .unwrap();
+    tick(cx);
+    assert!(mark_holds_the_glyph(cx), "a served model wears the server glyph");
+    assert!(cx.debug_bounds("plan-usage-ring").is_none(), "no subscription: no ring");
+    view.read_with(cx, |view, cx| {
+        let usage = view.plan_usage(PaneIdentity::Thread(thread), cx).expect("its reading");
+        assert!(usage.accounts.is_none(), "nothing to pin");
+        assert_eq!(usage.limits, Default::default(), "no window");
+        assert_eq!(usage.plan.as_deref(), Some("Self-hosted"));
+    });
+}
+
 /// Two held Claude accounts, `work` active at 71% of its week and `studio`
 /// at 93%, and the CLI signed in as `personal`, unread, on `machine`.
 fn three_accounts(machine: MachineId) -> AccountsInputs {
@@ -171,11 +224,11 @@ fn three_accounts(machine: MachineId) -> AccountsInputs {
         set.apply(Record {
             id: AccountId::new(id),
             changed_ms: made_ms,
-            held: Some(Held {
+            held: Some(Held::Token(Token {
                 provider: Provider::Claude,
                 label: AccountLabel::default(),
                 made_ms,
-            }),
+            })),
         });
     }
     set.activate(Provider::Claude, work(), 3);
@@ -218,6 +271,7 @@ fn three_accounts(machine: MachineId) -> AccountsInputs {
             sign_ins: Provider::ALL.map(|provider| (provider, SignIn::SignedIn)).to_vec(),
             failure: None,
         }],
+        endpoints: Vec::new(),
     }
 }
 

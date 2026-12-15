@@ -5,7 +5,10 @@
 
 use ferrite_core::notifications::Notifications;
 use ferrite_core::project::Projects;
-use ferrite_core::account::{Account, AccountSet};
+use std::collections::BTreeMap;
+
+use ferrite_core::account::{Account, AccountId, AccountSet};
+use ferrite_core::endpoint::Hosting;
 use ferrite_core::protocol::{ProviderState, ServerMessage, Snapshot, WireAccountState, WireHeldAccount};
 use ferrite_core::provider::Provider;
 use ferrite_core::transcript::RateLimits;
@@ -29,6 +32,8 @@ pub(crate) struct Shared {
     /// Its copy of the set every machine holds, as its Server last said;
     /// `None` until it says, and from a Server that does not share one.
     set: Option<AccountSet>,
+    /// How it hosts each Endpoint it is home to, as its Server last said.
+    hosting: BTreeMap<AccountId, Hosting>,
 }
 
 impl Shared {
@@ -44,6 +49,7 @@ impl Shared {
             factory_changed: false,
             held: Vec::new(),
             set: None,
+            hosting: BTreeMap::new(),
         }
     }
 
@@ -99,9 +105,20 @@ impl Shared {
                 accounts,
                 active,
                 removed,
+                endpoints,
             } => {
                 self.held = accounts.clone();
-                self.set = AccountSet::from_wire(accounts, removed.as_deref(), active);
+                self.set = AccountSet::from_wire(accounts, endpoints, removed.as_deref(), active);
+                self.hosting = endpoints
+                    .iter()
+                    .filter_map(|endpoint| match endpoint.hosting.as_ref()?.to_core() {
+                        Ok(hosting) => Some((endpoint.id.clone(), hosting)),
+                        Err(error) => {
+                            ferrite_core::log!("the hosting of {} could not be read: {error}", endpoint.id.as_str());
+                            None
+                        }
+                    })
+                    .collect();
             }
             _ => {}
         }
@@ -154,6 +171,11 @@ impl Shared {
     /// says, and from one that does not share it.
     pub(crate) fn account_set(&self) -> Option<&AccountSet> {
         self.set.as_ref()
+    }
+
+    /// How it hosts the Endpoint `id`, when it is its home.
+    pub(crate) fn hosting(&self, id: &AccountId) -> Option<&Hosting> {
+        self.hosting.get(id)
     }
 
     pub(crate) fn take_models_changed(&mut self) -> bool {

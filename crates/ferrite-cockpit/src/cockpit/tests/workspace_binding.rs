@@ -540,7 +540,7 @@ fn delayed_bootstrap_preserves_edited_composer_focus_and_another_drafts_picker(
         ) -> std::io::Result<SessionLifecycle> {
             let gate = self.gates.pop_front().expect("one start per submission");
             let sent = self.sent.clone();
-            SessionLifecycle::background(move || {
+            SessionLifecycle::background(move |_| {
                 gate.recv().unwrap();
                 let (_, events) = ferrite_core::doorbell::channel();
                 Ok(Box::new(Ready { events, sent }) as Box<dyn Session + Send>)
@@ -637,6 +637,107 @@ fn delayed_bootstrap_preserves_edited_composer_focus_and_another_drafts_picker(
     });
     escape_tx.send(()).unwrap();
     assert_eq!(sent.lock().unwrap().as_slice(), ["first"]);
+}
+
+/// A draft whose first send waits for its server says what it waits on,
+/// in the draft and in the words a Thread's start says it, and its button
+/// stops the start; Escape gives the wait back, the prompt still on its
+/// line.
+#[gpui::test]
+fn a_draft_whose_start_waits_says_what_it_waits_on(cx: &mut TestAppContext) {
+    use ferrite_engine::session::SessionLifecycle;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    /// Every start waits for a place on its server, two ahead of it, then
+    /// on that server's start once it `wakes`, until it is given up.
+    struct Waits {
+        given_up: Arc<AtomicBool>,
+        wakes: Arc<AtomicBool>,
+    }
+    impl Spawner for Waits {
+        fn spawn(&mut self, _: ferrite_client::cockpit::SpawnRequest) -> std::io::Result<Box<dyn Session>> {
+            panic!("use start")
+        }
+        fn start(&mut self, _: ferrite_client::cockpit::SpawnRequest) -> std::io::Result<SessionLifecycle> {
+            let (given_up, wakes) = (self.given_up.clone(), self.wakes.clone());
+            SessionLifecycle::background(move |starting| {
+                starting.wait(Some(ferrite_core::protocol::WireWait::Place { ahead: 2 }));
+                let mut woken = false;
+                while !starting.cancelled().load(Ordering::Relaxed) {
+                    if !woken && wakes.load(Ordering::Relaxed) {
+                        woken = true;
+                        starting.wait(Some(ferrite_core::protocol::WireWait::Waking));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                given_up.store(true, Ordering::Relaxed);
+                Err(std::io::Error::other("The wait for gpu was cancelled. Nothing ran."))
+            })
+        }
+    }
+    let base = scratch("draft-start-waits");
+    let repo = repo_in(&base);
+    let (given_up, wakes) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let spawner = Waits {
+        given_up: given_up.clone(),
+        wakes: wakes.clone(),
+    };
+    let core = Cockpit::new(Store::open(base.join("threads")).unwrap(), Box::new(spawner));
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    let draft = view.update(cx, |view, cx| {
+        view.aim_launch(&repo, cx);
+        let served = ProviderChoice {
+            provider: Provider::Claude,
+            model: Some("@gpu/qwen4".into()),
+        };
+        view.update_focused_draft(cx, |draft| draft.binding.choose_provider(served, &[]));
+        let draft = view.panes[view.focused(cx)].identity.draft().unwrap();
+        view.panes[view.focused(cx)]
+            .composer(cx)
+            .update(cx, |composer, cx| composer.set("Keep the cart".into(), cx));
+        view.bootstrap_draft(cx);
+        draft
+    });
+    let waiting = Some(pane::Start::Place {
+        server: "gpu".into(),
+        ahead: 2,
+    });
+    ferrite_core::doorbell::until("the wait never showed", || {
+        view.update(cx, |view, cx| {
+            view.pump(cx);
+            view.draft_start(draft, cx) == waiting
+        })
+    });
+    tick(cx);
+    assert!(cx.debug_bounds("draft-starting").is_some(), "the draft says it");
+    assert!(cx.debug_bounds("composer-stop").is_some(), "its button stops it");
+
+    let part = view.read_with(cx, |view, cx| format!("pane {:?}", view.panes[view.focused(cx)].identity));
+    let drawn = ferrite_ui::testing::builds(&part);
+    wakes.store(true, Ordering::Relaxed);
+    let waking = Some(pane::Start::Waking { server: "gpu".into() });
+    ferrite_core::doorbell::until("the wake never showed", || {
+        view.update(cx, |view, cx| {
+            view.pump(cx);
+            view.draft_start(draft, cx) == waking
+        })
+    });
+    tick(cx);
+    assert!(ferrite_ui::testing::builds(&part) > drawn, "the draft is drawn again as its wait moves");
+
+    cx.update(|window, cx| view.update(cx, |view, cx| view.interrupt(&Interrupt, window, cx)));
+    tick(cx);
+    view.read_with(cx, |view, cx| {
+        assert!(!view.cockpit.read(cx).draft_starting(draft), "the start stopped");
+        assert_eq!(view.draft_start(draft, cx), None);
+        assert_eq!(
+            view.panes[view.focused(cx)].read(cx).composer.read(cx).text(),
+            "Keep the cart",
+            "the prompt stays on its line"
+        );
+    });
+    assert!(cx.debug_bounds("draft-starting").is_none(), "nothing waits");
+    ferrite_core::doorbell::until("the wait was not given back", || given_up.load(Ordering::Relaxed));
 }
 
 /// AC (#29): a failed bootstrap is a no-op with words — no Thread, the

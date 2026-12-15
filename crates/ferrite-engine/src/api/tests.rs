@@ -261,6 +261,9 @@ fn the_operations_are_the_ones_declared_and_never_renamed() {
             "subagent.host_answer",
             "subagent.host_stop",
             "subagent.host_send",
+            "endpoint.hold",
+            "endpoint.release",
+            "endpoint.address",
             "tools.list",
             "tools.call",
         ]
@@ -753,6 +756,18 @@ fn samples() -> Vec<Request> {
             subagent: "rsub-1".into(),
             message: "Also check edge cases.".into(),
         })),
+        request(Method::EndpointHold(EndpointHoldParams {
+            endpoint: "gpu".into(),
+            holder: "0123456789abcdef0123456789abcdef-1".into(),
+            holding: false,
+            seen: Some(HoldSpot::Waiting { ahead: 2 }),
+            timeout_ms: Some(25_000),
+        })),
+        request(Method::EndpointRelease(EndpointReleaseParams {
+            endpoint: "gpu".into(),
+            holder: "0123456789abcdef0123456789abcdef-1".into(),
+        })),
+        request(Method::EndpointAddress(EndpointParams { endpoint: "gpu".into() })),
         request(Method::ToolsList(ToolsListParams {
             thread: Some(thread()),
         })),

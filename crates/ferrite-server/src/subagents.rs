@@ -123,7 +123,7 @@ impl HostedSubagent {
         self.pending_prompts.clear();
         self.turn_active = false;
         self.done = true;
-        self.ended_at = Some(Instant::now());
+        self.ended_at = Some(ferrite_core::clock::instant());
     }
 
     /// Freeze its Session into `handoff` as `id`, once what it had sent is
@@ -145,7 +145,7 @@ impl HostedSubagent {
                 return;
             }
         };
-        take_events(self, Instant::now(), usize::MAX);
+        take_events(self, ferrite_core::clock::instant(), usize::MAX);
         if self.done {
             frozen.end();
         } else {
@@ -673,6 +673,9 @@ impl Follower {
             Ok(peer) => peer,
             Err(err) => return self.fail(format_peer_failure(&spec.machine, &err)),
         };
+        if let Err(refusal) = peer.refuse_served(spec.model.as_deref()) {
+            return self.fail(refusal);
+        }
         if self.halted() {
             self.finish();
             return;
@@ -704,10 +707,9 @@ impl Follower {
         });
         let started = match self.peers.call(&peer.server, start).map_err(PeerFailure::from) {
             Ok(val) => val,
-            Err(PeerFailure::Refused(ApiError {
-                code: Code::UnknownMethod,
-                ..
-            })) => {
+            // `peers` reads an unknown method, or an answer this Server
+            // cannot read, as an older `ferrited`.
+            Err(PeerFailure::Unsupported(_)) => {
                 return self.fail(format!(
                     "{} runs an older ferrited that does not support remote subagents yet: update ferrited there.",
                     spec.machine
@@ -952,7 +954,7 @@ impl Server {
         }
         let (inherited, reach) = self.inheritance(parent);
         let cap = delegates::check_mode(params.mode, reach)?;
-        let runs = inherited.child(params.provider, params.model, params.effort.map(Some));
+        let runs = inherited.child(params.provider, params.model, params.effort.map(Some))?;
         let (provider, model, effort) = (runs.provider, runs.model.clone(), runs.effort.clone());
 
         let machine = params
@@ -1120,14 +1122,16 @@ impl Server {
         }
         let provider = params.provider.unwrap_or(self.default_provider);
         let model = params.model.clone();
-        // Its parent's held account, which it never runs without; else
-        // the provider's active account here.
-        if let Some(refusal) = params.account.as_ref().and_then(|id| self.held.lacks(id)) {
-            return Err(ApiError::new(Code::Failed, refusal));
+        // Its self-hosted model's Endpoint; else its parent's held
+        // account, which it never runs without; else the provider's
+        // active account here.
+        let pin = params.account.map(ferrite_core::account::Account::Held);
+        let account = ferrite_core::account::runs_on(provider, model.as_deref(), pin.as_ref(), &self.held.active());
+        if let ferrite_core::account::Account::Held(id) = &account {
+            if let Some(refusal) = self.held.lacks(id) {
+                return Err(ApiError::new(Code::Failed, refusal));
+            }
         }
-        let account = params
-            .account
-            .map_or_else(|| self.held.active().of(provider), ferrite_core::account::Account::Held);
         let launch = HostedLaunch {
             provider,
             account,
@@ -1229,7 +1233,7 @@ impl Server {
             caller,
             request_id: request_id.to_string(),
             after_seq: params.after_seq,
-            deadline: Instant::now() + Duration::from_millis(wait_ms),
+            deadline: ferrite_core::clock::instant() + Duration::from_millis(wait_ms),
         });
         None
     }
@@ -1413,6 +1417,9 @@ impl Server {
         None
     }
 
+    /// Start a Thread on `machine`. One on a self-hosted model starts only
+    /// where the Server runs them: one before them would send it to
+    /// Anthropic on its own sign-in.
     pub(super) fn api_remote_thread_start(
         &mut self,
         caller: CallerId,
@@ -1439,6 +1446,7 @@ impl Server {
             }
         }
         params.machine = None;
+        let model = ferrite_engine::engine::launch_model(params.provider.unwrap_or(self.default_provider), &params.args);
         let repository = from
             .and_then(|t| self.engine.thread(t))
             .and_then(|view| view.workspace())
@@ -1451,6 +1459,7 @@ impl Server {
                 let peer = peers
                     .identify(&machine)
                     .map_err(|err| ApiError::new(Code::Failed, format_peer_failure(&machine, &err)))?;
+                peer.refuse_served(model.as_deref()).map_err(|refusal| ApiError::new(Code::Failed, refusal))?;
                 if params.cwd.as_os_str().is_empty() {
                     let cwd = resolve_remote_cwd(
                         &peers,
@@ -1486,7 +1495,7 @@ impl Server {
     }
 
     pub(super) fn serve_subagents(&mut self) {
-        let now = Instant::now();
+        let now = ferrite_core::clock::instant();
 
         let mut remaining_calls = Vec::new();
         for pending in std::mem::take(&mut self.subagents.tool_calls) {
@@ -1577,6 +1586,13 @@ impl Server {
             }
 
             take_events(hosted, now, 256);
+            // One holding no place rests no span here: it lives on until
+            // its caller lets it go.
+            let rested = |session: &SessionLifecycle| session.rested(hosted.ended_at.filter(|_| session.holds_place()), now);
+            if !hosted.turn_active && hosted.session.as_ref().is_some_and(rested) {
+                ferrite_core::log!("hosted subagent {id}: session ended, its place rested");
+                hosted.end();
+            }
 
             let mut waiting = Vec::new();
             let current_waiters = std::mem::take(&mut hosted.waiters);
@@ -1750,3 +1766,4 @@ fn hosted_poll_response(hosted: &HostedSubagent, after_seq: u64) -> Value {
         "done": hosted.done,
     })
 }
+

@@ -151,6 +151,7 @@ pub fn fallback(provider: Provider) -> Vec<ModelInfo> {
                 resolved: resolved.map(str::to_string),
                 efforts: efforts.iter().map(|effort| (*effort).to_string()).collect(),
                 default_effort: default_effort.map(str::to_string),
+                endpoint: None,
             },
         )
         .collect()
@@ -172,11 +173,15 @@ pub fn catalog(provider: Provider, announced: &[ModelInfo]) -> Vec<ModelInfo> {
 /// `claude-fable-5-1` beside `fable` → `claude-fable-5-2`). A row is its
 /// resolved id's line — family, suffix words and context tag — so `Sol`
 /// never replaces `Luna` and `(1M)` never replaces the plain window. The
-/// provider's default (the first row) and the `chosen` model always stay.
+/// provider's default (the first row), the `chosen` model and an
+/// Endpoint's rows, whose ids are its server's own, always stay.
 pub fn menu(rows: Vec<ModelInfo>, chosen: Option<&str>) -> Vec<ModelInfo> {
     let lineages: Vec<_> = rows
         .iter()
-        .map(|row| Lineage::of(row.resolved.as_deref().unwrap_or(&row.value)))
+        .map(|row| match row.endpoint {
+            Some(_) => None,
+            None => Lineage::of(row.resolved.as_deref().unwrap_or(&row.value)),
+        })
         .collect();
     let superseded = |at: usize| {
         let Some(own) = &lineages[at] else {
@@ -248,6 +253,9 @@ pub fn efforts_for(
     if let Some(row) = row {
         return row.efforts.clone();
     }
+    if model.is_some_and(crate::endpoint::Served::written) {
+        return Vec::new();
+    }
     let mut union: Vec<String> = Vec::new();
     for effort in rows.iter().flat_map(|row| row.efforts.iter()) {
         if !union.contains(effort) {
@@ -298,12 +306,16 @@ pub fn groom_detail(detail: &str) -> String {
 /// The name to show for `model` — a chosen value or an Init's full id:
 /// the announced row's own display when one matches, else the fallback
 /// catalog's for a value it lists (`fable` → `Fable 5.2`), else groomed
-/// from the id.
+/// from the id. A served model is its server's id, as the server wrote it.
 pub fn label(model: &str, announced: &[ModelInfo]) -> String {
     announced
         .iter()
         .find(|row| row.is(model))
         .map(|row| row.display.clone())
+        .or_else(|| {
+            let served = crate::endpoint::Served::parse(Provider::Claude, model).ok()??;
+            Some(served.model.to_owned())
+        })
         .or_else(|| {
             Provider::ALL
                 .into_iter()
@@ -321,6 +333,9 @@ pub fn label(model: &str, announced: &[ModelInfo]) -> String {
 /// `Default`: a default nobody has resolved yet names the model the CLI
 /// runs then (`cli_default_model`). The context tag (`(1M)`) is neither's.
 pub fn footer_name(provider: Provider, model: Option<&str>, announced: &[ModelInfo]) -> String {
+    if let Some(model) = model.filter(|model| crate::endpoint::Served::written(model)) {
+        return label(model, announced);
+    }
     let name = match model {
         Some(model) => label(model, announced),
         None => catalog(provider, announced)
@@ -486,6 +501,23 @@ mod tests {
         assert_eq!(footer_name(Provider::Codex, None, &[]), "GPT-6 Astra");
     }
 
+    /// A served model keeps its server's id in every name, and no newer
+    /// cloud model hides it; it takes no effort.
+    #[test]
+    fn a_served_model_is_named_as_its_server_wrote_it() {
+        let name = crate::endpoint::EndpointName::parse("gpu").unwrap();
+        let mut rows = fallback(Provider::Claude);
+        rows.extend(crate::endpoint::rows(&name, &["qwen4-35b-a3b".into(), "claude-opus-4-1".into()]));
+        let menu = menu(rows.clone(), None);
+        assert!(menu.iter().any(|row| row.value == "@gpu/claude-opus-4-1"), "never superseded");
+        assert_eq!(label("@gpu/qwen4-35b-a3b", &rows), "qwen4-35b-a3b");
+        assert_eq!(label("@gpu/qwen4-35b-a3b", &[]), "qwen4-35b-a3b");
+        assert_eq!(footer_name(Provider::Claude, Some("@gpu/qwen4-35b-a3b"), &rows), "qwen4-35b-a3b");
+        assert_eq!(footer_name(Provider::Claude, Some("@gpu/Qwen (big)"), &[]), "Qwen (big)");
+        assert!(efforts_for(Provider::Claude, Some("@gpu/gone"), &rows).is_empty());
+        assert_eq!(cli_default_effort(Provider::Claude, Some("@gpu/qwen4-35b-a3b")), None);
+    }
+
     /// The menus the CLIs announced on 2026-11-10, trimmed to what
     /// nothing newer replaces; a pinned older model keeps its row.
     #[test]
@@ -590,6 +622,7 @@ mod tests {
             resolved: Some("claude-opus-5[1m]".into()),
             efforts: Vec::new(),
             default_effort: None,
+            endpoint: None,
         }];
         assert_eq!(label("opus[1m]", &announced), "Opus (1M context)");
         assert_eq!(label("claude-opus-5[1m]", &announced), "Opus (1M context)");
@@ -790,6 +823,7 @@ mod tests {
                 resolved: Some("claude-sonnet-5".into()),
                 efforts: vec!["low".into(), "high".into()],
                 default_effort: None,
+                endpoint: None,
             },
             ModelInfo::bare("haiku"),
         ];

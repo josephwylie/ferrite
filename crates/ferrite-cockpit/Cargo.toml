@@ -38,7 +38,12 @@ headless = [
 # Opt-in native framebuffer artifacts (`cockpit::visual_reference`);
 # excluded from normal application builds. The app's own
 # `visual-reference` feature turns this on.
-visual-reference = ["headless", "ferrite-pane/visual-reference", "ferrite-review/visual-reference"]
+visual-reference = [
+    "headless",
+    "ferrite-pane/visual-reference",
+    "ferrite-review/visual-reference",
+    "ferrite-settings/visual-reference",
+]
 
 browser-smoke = ["gpui/test-support", "dep:gpui-reference-platform", "ferrite-pane/browser-smoke"]
 

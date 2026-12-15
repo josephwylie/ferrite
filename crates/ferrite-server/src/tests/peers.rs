@@ -67,8 +67,17 @@ fn a_peer_is_asked_as_the_server_it_answers_as() {
         Peer {
             server: server_id(&harness),
             label: "box".into(),
+            endpoints: true,
         }
     );
+    assert!(peer.refuse_served(Some("@gpu/qwen4")).is_ok(), "it runs self-hosted models");
+    let older = Peer {
+        endpoints: false,
+        ..peer.clone()
+    };
+    let refused = older.refuse_served(Some("@gpu/qwen4")).unwrap_err();
+    assert!(refused.contains("update Ferrite on box"), "{refused}");
+    assert!(older.refuse_served(Some("sonnet")).is_ok() && older.refuse_served(None).is_ok());
     assert_eq!(peers.identify("me@box").unwrap(), peer, "by its target too");
     assert_eq!(peers.machine(&peer.server).unwrap().name, "box");
     let listed = peers

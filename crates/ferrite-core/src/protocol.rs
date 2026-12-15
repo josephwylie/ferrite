@@ -132,6 +132,11 @@ pub enum Capability {
     PromptIds,
     /// This Server starts a `bootstrap` pinned to the `account` it names.
     BootstrapAccount,
+    /// This Server holds Endpoints (ADR 0056): it keeps one `put` with its
+    /// `endpoint`, and runs a model written `@<name>/<model>` on it alone.
+    /// A Server without it would keep an Endpoint as a Claude subscription,
+    /// so no window puts one there.
+    Endpoints,
     #[serde(other)]
     Unknown,
 }
@@ -1229,6 +1234,12 @@ pub enum AccountsStep {
         /// another machine. Absent: now, a change made there.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         changed_ms: Option<i64>,
+        /// Present for an Endpoint (ADR 0056), whose `token` is its key:
+        /// where it is and what it serves. Absent: a subscription. A
+        /// Server before Endpoints ignores it, so a window puts one only
+        /// on a Server that welcomes with `endpoints`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        endpoint: Option<WireEndpoint>,
     },
     /// Remove the account there: its token is deleted, its Sessions there
     /// end, and a marker of the removal stays so it reaches every machine.
@@ -1265,8 +1276,113 @@ pub enum AccountsStep {
     /// Replied `changed`: whether a read started. A Server before it
     /// answers `unsupported`.
     ReadUsage,
+    /// Hold the model server the operator hosts at `address` as the
+    /// Endpoint `name` (ADR 0056), its name made lowercase words joined by
+    /// hyphens, once it answers what it serves, with this Server as its
+    /// home (ADR 0057). A blank or absent `key` is kept as the word `none`.
+    /// `context` is its context window in tokens; `hosting`, how its home
+    /// runs it. A name held already is refused. Replied `endpoint`, or
+    /// refused in words a sheet shows as they are: `unreached` when the
+    /// address did not answer from there, which another machine may
+    /// reach. A Server before it answers `unsupported`.
+    Connect {
+        name: String,
+        address: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<Withheld>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hosting: Option<WireHosting>,
+    },
+    /// Ask the Endpoint `id` again what it serves, and keep the list.
+    /// Replied `endpoint`. A Server before it answers `unsupported`.
+    Refresh {
+        id: crate::account::AccountId,
+    },
+    /// Change the Endpoint `id` this Server is home to (ADR 0057): its
+    /// address, its key (a blank or absent one keeps the key it has), its
+    /// context window, and how it is hosted, all as given, asked again as
+    /// a new one is. Replied `endpoint`, or refused in words. A Server
+    /// before it answers `unsupported`.
+    Edit {
+        id: crate::account::AccountId,
+        address: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<Withheld>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<u32>,
+        hosting: WireHosting,
+    },
     #[serde(other)]
     Unknown,
+}
+
+/// Where an Endpoint is and what it serves, as its record says (ADR 0056):
+/// never its key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireEndpoint {
+    /// `http(s)://host[:port]`, without `/v1`.
+    pub address: String,
+    /// The model ids it served when last asked.
+    #[serde(default)]
+    pub models: Vec<String>,
+    /// Its context window in tokens, when the operator gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<u32>,
+    /// The Server that keeps it, and decides its wake, rest and slots.
+    pub home: crate::server::ServerId,
+}
+
+/// An Endpoint a machine holds, as a window shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireHeldEndpoint {
+    pub id: crate::account::AccountId,
+    #[serde(flatten)]
+    pub endpoint: WireEndpoint,
+    /// When it was added, in milliseconds since the epoch.
+    pub made_ms: i64,
+    /// When its record last changed.
+    pub changed_ms: i64,
+    /// How its home runs it: told by its home alone, never carried.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hosting: Option<WireHosting>,
+}
+
+/// How an Endpoint's home runs it (ADR 0057), as the operator types it:
+/// `Hosting::parse` makes it whole or refuses it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireHosting {
+    /// How many Sessions use it at once; absent, no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slots: Option<u32>,
+    /// The home's shell line that starts its server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<String>,
+    /// The home's shell line that stops it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop: Option<String>,
+    /// How long it is unused before `stop` runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_minutes: Option<u32>,
+}
+
+impl WireHosting {
+    pub fn to_core(&self) -> Result<crate::endpoint::Hosting, String> {
+        crate::endpoint::Hosting::parse(self.slots, self.start.as_deref(), self.stop.as_deref(), self.idle_minutes)
+    }
+}
+
+impl From<&crate::endpoint::Hosting> for WireHosting {
+    fn from(hosting: &crate::endpoint::Hosting) -> Self {
+        let (slots, start, stop, idle_minutes) = hosting.parts();
+        Self {
+            slots,
+            start: start.map(str::to_owned),
+            stop: stop.map(str::to_owned),
+            idle_minutes,
+        }
+    }
 }
 
 /// A provider's active account on a machine, as it was set.
@@ -1562,6 +1678,13 @@ pub enum ServerMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<WireError>,
     },
+    /// The Thread a window's first send (`Op::Bootstrap`, its command
+    /// `request`) is starting, said to that window alone as it begins, so
+    /// its draft shows what the start waits on. Its reply still settles it.
+    Starting {
+        request: u64,
+        thread: ThreadId,
+    },
     /// Everything a window reads of one Thread that is not its Activity.
     Thread {
         revision: u64,
@@ -1641,6 +1764,10 @@ pub enum ServerMessage {
         /// left to its own.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         removed: Option<Vec<WireRemovedAccount>>,
+        /// The Endpoints it holds (ADR 0056), apart from `accounts`, so a
+        /// window before them never takes one for a subscription.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        endpoints: Vec<WireHeldEndpoint>,
     },
     /// A held account's token expires within `days`: said once per
     /// threshold, the Server remembering it across restarts.
@@ -1850,6 +1977,7 @@ impl From<WireError> for std::io::Error {
     fn from(error: WireError) -> Self {
         match error.code {
             ErrorCode::Unsupported => std::io::Error::new(std::io::ErrorKind::Unsupported, error.message),
+            ErrorCode::Unreached => std::io::Error::new(std::io::ErrorKind::HostUnreachable, error.message),
             _ => std::io::Error::other(error.message),
         }
     }
@@ -1871,6 +1999,9 @@ pub enum ErrorCode {
     Lagged,
     /// The act may or may not have happened: no reply came.
     Unconfirmed,
+    /// Not carried out: what it names did not answer from there, where
+    /// another machine may reach it (an Endpoint's address, ADR 0057).
+    Unreached,
     #[serde(other)]
     Unknown,
 }
@@ -2103,10 +2234,16 @@ pub enum Done {
         accounts: Vec<WireHeldAccount>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         active: Vec<WireActiveAccount>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        endpoints: Vec<WireHeldEndpoint>,
     },
     /// An `accounts` finish: the account it made and now holds.
     AccountAdded {
         account: WireHeldAccount,
+    },
+    /// An `accounts` connect or refresh: the Endpoint as it is held now.
+    Endpoint {
+        endpoint: WireHeldEndpoint,
     },
     /// An `accounts` take: the account's token, withheld from any log.
     AccountToken {
@@ -2306,6 +2443,9 @@ pub struct ThreadState {
     pub has_prompt_history: bool,
     /// A Session is starting or being replaced.
     pub starting: bool,
+    /// What a starting Session waits on (ADR 0057). Absent: nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<WireWait>,
     /// A turn runs.
     pub working: bool,
     /// A model or effort change waits on the provider.
@@ -2364,6 +2504,19 @@ pub struct ThreadState {
     /// provider's active account on its machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin: Option<WireAccount>,
+}
+
+/// What a Session on a served model waits on as it starts (ADR 0057).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum WireWait {
+    /// A place at its Endpoint's home: every slot is held, and `ahead`
+    /// wait before it.
+    Place { ahead: u32 },
+    /// Its server is being started.
+    Waking,
+    #[serde(other)]
+    Unknown,
 }
 
 impl ThreadState {
@@ -2981,6 +3134,7 @@ pub fn welcome(
             Capability::ForkOf,
             Capability::PromptIds,
             Capability::BootstrapAccount,
+            Capability::Endpoints,
         ],
         error: (generation != GENERATION).then(|| WireError {
             code: ErrorCode::UnsupportedGeneration,
@@ -4092,20 +4246,30 @@ impl crate::account::AccountSet {
     /// active setting of a kind this build does not know is left out.
     pub fn from_wire(
         accounts: &[WireHeldAccount],
+        endpoints: &[WireHeldEndpoint],
         removed: Option<&[WireRemovedAccount]>,
         active: &[WireActiveAccount],
     ) -> Option<Self> {
-        use crate::account::{Held, Record};
+        use crate::account::{Held, Record, Token};
         let mut set = Self::default();
+        for held in endpoints {
+            if let Ok(endpoint) = held.endpoint.to_core(held.made_ms) {
+                set.apply(Record {
+                    id: held.id.clone(),
+                    changed_ms: held.changed_ms,
+                    held: Some(Held::Endpoint(endpoint)),
+                });
+            }
+        }
         for account in accounts {
             set.apply(Record {
                 id: account.id.clone(),
                 changed_ms: account.changed_ms.unwrap_or(account.made_ms),
-                held: Some(Held {
+                held: Some(Held::Token(Token {
                     provider: account.provider,
                     label: account.label.clone(),
                     made_ms: account.made_ms,
-                }),
+                })),
             });
         }
         for marker in removed? {
@@ -4123,6 +4287,11 @@ impl crate::account::AccountSet {
         Some(set)
     }
 
+    /// Its Endpoints, as `held_accounts` sends them.
+    pub fn endpoints_wire(&self) -> Vec<WireHeldEndpoint> {
+        self.records().filter_map(WireHeldEndpoint::of).collect()
+    }
+
     /// Its removals, as `held_accounts` sends them.
     pub fn removed_wire(&self) -> Vec<WireRemovedAccount> {
         self.records()
@@ -4132,6 +4301,46 @@ impl crate::account::AccountSet {
                 changed_ms: record.changed_ms,
             })
             .collect()
+    }
+}
+
+impl From<&crate::endpoint::Endpoint> for WireEndpoint {
+    fn from(endpoint: &crate::endpoint::Endpoint) -> Self {
+        Self {
+            address: endpoint.address.to_string(),
+            models: endpoint.models.clone(),
+            context: endpoint.context,
+            home: endpoint.home.clone(),
+        }
+    }
+}
+
+impl WireHeldEndpoint {
+    /// `record` as a window is shown it, when it is an Endpoint's, with no
+    /// hosting: only its home adds that.
+    pub fn of(record: &crate::account::Record) -> Option<Self> {
+        let endpoint = record.held.as_ref()?.endpoint()?;
+        Some(Self {
+            id: record.id.clone(),
+            endpoint: endpoint.into(),
+            made_ms: endpoint.made_ms,
+            changed_ms: record.changed_ms,
+            hosting: None,
+        })
+    }
+}
+
+impl WireEndpoint {
+    /// The Endpoint it describes, added at `made_ms`; or why its address
+    /// is none.
+    pub fn to_core(&self, made_ms: i64) -> Result<crate::endpoint::Endpoint, String> {
+        Ok(crate::endpoint::Endpoint {
+            address: crate::endpoint::Address::parse(&self.address)?,
+            models: self.models.clone(),
+            context: self.context,
+            made_ms,
+            home: self.home.clone(),
+        })
     }
 }
 

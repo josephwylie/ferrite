@@ -10,15 +10,22 @@
 //! sign-in reports a name, so computers signed in as one name are one row;
 //! the other providers report none, so each has one row for its sign-in.
 //! Its usage is the newest reading among the computers it stands for.
+//!
+//! Under the providers, the servers the operator hosts (ADR 0056), each a
+//! row by its name, saying where it answers, what it serves and how it
+//! stands on each Machine. No Thread pins one or follows one, so none is
+//! an account a Thread could run on (`runnable`).
 
 use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use ferrite_client::cockpit::{EndpointThere, SharedEndpoint};
 use ferrite_core::account::{Account, AccountId, AccountLabel, AccountSet};
 use ferrite_core::protocol::{WireHeldAccount, WireHeldStatus, WireRateLimits, WireRateWindow};
 use ferrite_core::provider::Provider;
 use ferrite_core::MachineId;
-use ferrite_ui::frame::settings::{self, AccountMenu, ConnectionAction, Tone};
+use ferrite_ui::frame::settings::{self, AccountMenu, ConnectionAction, DetailBody, Fact, RowEnd, Tone};
+use ferrite_ui::provider::Origin;
 use ferrite_ui::source::Source;
 use gpui::{App, Context, EventEmitter, SharedString, Window};
 
@@ -29,6 +36,9 @@ pub struct AccountsInputs {
     pub set: AccountSet,
     /// This computer first, then every other Machine the window holds.
     pub machines: Vec<MachineFacts>,
+    /// Each self-hosted server in the set, and how it stands on each
+    /// Machine the window reaches.
+    pub endpoints: Vec<SharedEndpoint>,
 }
 
 /// What one Machine says of the accounts.
@@ -68,12 +78,19 @@ pub enum SignIn {
 pub enum AccountsEvent {
     /// Add a Claude account, through the sign-in sheet.
     Add,
+    /// Add a self-hosted server, through its sheet.
+    AddEndpoint,
+    /// Change the self-hosted server `id` on its home, through its sheet.
+    EditEndpoint(AccountId),
+    /// Ask the self-hosted server `id` again what it serves; the window
+    /// says how that went (`refreshed`).
+    Refresh(AccountId),
     /// Make `account` the provider's active account everywhere.
     Activate(Provider, Account),
     /// A new token for the account, named as its row is, through the
     /// sign-in sheet.
     Renew(AccountId, SharedString),
-    /// Remove the account from the set, on every Machine.
+    /// Remove the account or the server from the set, on every Machine.
     Remove(AccountId),
     /// Sign the provider's CLI in on the Machine (ADR 0051).
     SignIn(MachineId, Provider),
@@ -88,6 +105,18 @@ enum Key {
     Held(AccountId),
     /// A provider's CLI sign-in; Claude's by the name it reports.
     Cli(Provider, Option<String>),
+    /// A self-hosted server.
+    Endpoint(AccountId),
+}
+
+impl Key {
+    /// The record it is in the set: a held account's or a server's.
+    fn id(&self) -> Option<&AccountId> {
+        match self {
+            Key::Held(id) | Key::Endpoint(id) => Some(id),
+            Key::Cli(..) => None,
+        }
+    }
 }
 
 /// One row, as the page lists it.
@@ -109,11 +138,38 @@ struct Standing {
     name: SharedString,
     tone: Tone,
     status: SharedString,
+    /// Why, under the pointer.
+    why: Option<SharedString>,
     sign_in: Option<(MachineId, Provider)>,
+}
+
+/// A self-hosted server, as the page lists it.
+struct Served {
+    id: AccountId,
+    name: SharedString,
+    endpoint: ferrite_core::endpoint::Endpoint,
+    /// Its home while the window reaches it (`SharedEndpoint::home`): only
+    /// there is it asked again or changed.
+    home: Option<Home>,
+    machines: Vec<Standing>,
+}
+
+/// The Machine a server was added on, by name, and how it hosts it.
+struct Home {
+    name: SharedString,
+    hosting: ferrite_core::endpoint::Hosting,
+}
+
+/// A server's Refresh models, from its ask until the next.
+enum Refresh {
+    Asking,
+    Refused(SharedString),
 }
 
 /// What the CLI sign-in row is called, with no name to give it.
 const CLI_SIGN_IN: &str = "CLI sign-in";
+/// Where a server lives while the window does not reach that computer.
+const NOT_CONNECTED: &str = "Not connected";
 /// The usage line with no reading.
 const NOT_REPORTED: &str = "Not reported";
 /// The usage line with no reading, while one is being read.
@@ -123,8 +179,12 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 pub struct AccountsView {
     inputs: Source<AccountsInputs, ()>,
     selected: Option<Key>,
-    /// The account whose Remove waits for its confirm.
+    /// The row to select once the set lists it: a server just added.
+    wanted: Option<Key>,
+    /// The account or server whose Remove waits for its confirm.
     asking: Option<AccountId>,
+    /// The server last asked again what it serves, and how that went.
+    refresh: Option<(AccountId, Refresh)>,
 }
 
 impl EventEmitter<AccountsEvent> for AccountsView {}
@@ -144,8 +204,29 @@ impl AccountsView {
         Self {
             inputs,
             selected: None,
+            wanted: None,
             asking: None,
+            refresh: None,
         }
+    }
+
+    /// Select the server `id` as soon as the set lists it: one the window
+    /// just added.
+    pub fn select_endpoint(&mut self, id: AccountId, cx: &mut Context<Self>) {
+        self.wanted = Some(Key::Endpoint(id));
+        cx.notify();
+    }
+
+    /// How the Refresh of `id` went: done, or refused in these words.
+    pub fn refreshed(&mut self, id: AccountId, refused: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.refresh.as_ref().is_some_and(|(asked, _)| *asked == id) {
+            self.refresh = refused.map(|said| (id, Refresh::Refused(said)));
+            cx.notify();
+        }
+    }
+
+    fn refreshing(&self, id: &AccountId) -> bool {
+        matches!(&self.refresh, Some((asked, Refresh::Asking)) if asked == id)
     }
 
     /// Read from `inputs` from now: a visual reference's fixture.
@@ -159,14 +240,24 @@ impl AccountsView {
         let inputs = self.inputs.read(&(), cx).unwrap_or_default();
         let now = ferrite_core::clock::system_time();
         let listed = listed(&inputs, now);
-        if !listed.iter().any(|row| Some(&row.key) == self.selected.as_ref()) {
-            self.selected = listed.first().map(|row| row.key.clone());
-        }
-        if !listed
+        let servers = servers(&inputs);
+        let keys: Vec<Key> = listed
             .iter()
-            .any(|row| matches!(&row.key, Key::Held(id) if Some(id) == self.asking.as_ref()))
-        {
+            .map(|row| row.key.clone())
+            .chain(servers.iter().map(|server| Key::Endpoint(server.id.clone())))
+            .collect();
+        if let Some(wanted) = self.wanted.take_if(|wanted| keys.contains(wanted)) {
+            self.selected = Some(wanted);
+        }
+        if !self.selected.as_ref().is_some_and(|selected| keys.contains(selected)) {
+            self.selected = keys.first().cloned();
+        }
+        let held = |id: &AccountId| keys.iter().any(|key| key.id() == Some(id));
+        if !self.asking.as_ref().is_some_and(held) {
             self.asking = None;
+        }
+        if !self.refresh.as_ref().is_some_and(|(id, _)| held(id)) {
+            self.refresh = None;
         }
         let here = inputs
             .machines
@@ -174,10 +265,10 @@ impl AccountsView {
             .find(|machine| machine.here)
             .or_else(|| inputs.machines.iter().find(|machine| machine.reachable))
             .map(|machine| machine.key);
-        let groups = Provider::ALL
+        let mut groups: Vec<settings::AccountGroup> = Provider::ALL
             .into_iter()
             .map(|provider| settings::AccountGroup {
-                provider,
+                origin: Origin::Provider(provider),
                 add: action(cx, move |_, cx| match (provider, here) {
                     (Provider::Claude, _) => cx.emit(AccountsEvent::Add),
                     (_, Some(here)) => cx.emit(AccountsEvent::SignIn(here, provider)),
@@ -187,30 +278,143 @@ impl AccountsView {
                     .iter()
                     .filter(|row| row.provider == provider)
                     .map(|row| {
-                        let key = row.key.clone();
-                        settings::AccountRow {
-                            name: row.name.clone(),
+                        let end = RowEnd::Account {
                             active: row.active,
                             tight: row
                                 .weekly
                                 .filter(|weekly| tight(weekly.used_fraction))
                                 .map(|weekly| percent(weekly.used_fraction)),
-                            selected: Some(&row.key) == self.selected.as_ref(),
-                            select: action(cx, move |view, cx| {
-                                view.selected = Some(key.clone());
-                                view.asking = None;
-                                cx.notify();
-                            }),
-                        }
+                        };
+                        self.row(row.key.clone(), row.name.clone(), end, cx)
                     })
                     .collect(),
             })
             .collect();
-        let detail = listed
-            .into_iter()
-            .find(|row| Some(&row.key) == self.selected.as_ref())
-            .map(|row| self.detail(row, now, cx));
+        groups.push(settings::AccountGroup {
+            origin: Origin::SelfHosted,
+            add: action(cx, |_, cx| cx.emit(AccountsEvent::AddEndpoint)),
+            rows: servers
+                .iter()
+                .map(|server| {
+                    let end = RowEnd::Models {
+                        count: server.endpoint.models.len().to_string().into(),
+                        refreshing: self.refreshing(&server.id),
+                    };
+                    self.row(Key::Endpoint(server.id.clone()), server.name.clone(), end, cx)
+                })
+                .collect(),
+        });
+        let detail = match &self.selected {
+            Some(Key::Endpoint(id)) => servers
+                .into_iter()
+                .find(|server| &server.id == id)
+                .map(|server| self.server_detail(server, cx)),
+            selected => listed
+                .into_iter()
+                .find(|row| Some(&row.key) == selected.as_ref())
+                .map(|row| self.detail(row, now, cx)),
+        };
         settings::AccountsPage { groups, detail }
+    }
+
+    /// A row of the list, which selects it.
+    fn row(&self, key: Key, name: SharedString, end: RowEnd, cx: &Context<Self>) -> settings::AccountRow {
+        settings::AccountRow {
+            name,
+            end,
+            selected: Some(&key) == self.selected.as_ref(),
+            select: action(cx, move |view, cx| {
+                view.selected = Some(key.clone());
+                view.asking = None;
+                cx.notify();
+            }),
+        }
+    }
+
+    /// The `⋯` of the account or server `id`: `actions`, then Remove, which
+    /// asks for its confirm first.
+    fn menu(&self, id: AccountId, mut actions: Vec<ConnectionAction>, cx: &Context<Self>) -> AccountMenu {
+        if self.asking.as_ref() == Some(&id) {
+            return AccountMenu::Confirm {
+                cancel: action(cx, |view, cx| {
+                    view.asking = None;
+                    cx.notify();
+                }),
+                confirm: action(cx, move |view, cx| {
+                    view.asking = None;
+                    cx.emit(AccountsEvent::Remove(id.clone()));
+                    cx.notify();
+                }),
+            };
+        }
+        actions.push(ConnectionAction {
+            id: "account-remove".into(),
+            label: "Remove".into(),
+            enabled: true,
+            act: action(cx, move |view, cx| {
+                view.asking = Some(id.clone());
+                cx.notify();
+            }),
+        });
+        AccountMenu::Actions(actions)
+    }
+
+    /// The server selected: its facts, what it serves, how it stands on
+    /// each Machine, and its Edit and Refresh models, which its home
+    /// answers, and Remove.
+    fn server_detail(&self, server: Served, cx: &Context<Self>) -> settings::AccountDetail {
+        let facts = facts(&server);
+        let Served {
+            id,
+            name,
+            endpoint,
+            home,
+            machines,
+            ..
+        } = server;
+        let refreshing = self.refreshing(&id);
+        let refresh = ConnectionAction {
+            id: "endpoint-refresh".into(),
+            label: "Refresh models".into(),
+            enabled: !refreshing,
+            act: action(cx, {
+                let id = id.clone();
+                move |view, cx| {
+                    view.refresh = Some((id.clone(), Refresh::Asking));
+                    cx.emit(AccountsEvent::Refresh(id.clone()));
+                    cx.notify();
+                }
+            }),
+        };
+        let refused = match &self.refresh {
+            Some((asked, Refresh::Refused(said))) if *asked == id => Some(said.clone()),
+            _ => None,
+        };
+        let edit = ConnectionAction {
+            id: "endpoint-edit".into(),
+            label: "Edit".into(),
+            enabled: true,
+            act: action(cx, {
+                let id = id.clone();
+                move |_, cx| cx.emit(AccountsEvent::EditEndpoint(id.clone()))
+            }),
+        };
+        let actions = match home {
+            Some(_) => vec![edit, refresh],
+            None => Vec::new(),
+        };
+        settings::AccountDetail {
+            origin: Origin::SelfHosted,
+            name,
+            menu: self.menu(id, actions, cx),
+            body: DetailBody::Endpoint {
+                facts,
+                models: endpoint.models.into_iter().map(SharedString::from).collect(),
+                refreshing,
+                refused,
+            },
+            machines: machines.into_iter().map(|standing| machine(standing, cx)).collect(),
+        }
     }
 
     fn detail(&self, row: Listed, now: SystemTime, cx: &Context<Self>) -> settings::AccountDetail {
@@ -226,48 +430,27 @@ impl AccountsView {
             machines,
         } = row;
         let account = match &key {
-            Key::Held(id) => Account::Held(id.clone()),
+            Key::Held(id) | Key::Endpoint(id) => Account::Held(id.clone()),
             Key::Cli(..) => Account::Cli,
         };
         let make_active = (!active).then(|| {
             action(cx, move |_, cx| cx.emit(AccountsEvent::Activate(provider, account.clone())))
         });
         let menu = match key {
-            Key::Cli(..) => AccountMenu::None,
-            Key::Held(id) if self.asking.as_ref() == Some(&id) => AccountMenu::Confirm {
-                cancel: action(cx, |view, cx| {
-                    view.asking = None;
-                    cx.notify();
-                }),
-                confirm: action(cx, move |view, cx| {
-                    view.asking = None;
-                    cx.emit(AccountsEvent::Remove(id.clone()));
-                    cx.notify();
-                }),
-            },
             Key::Held(id) => {
                 let renew = (id.clone(), name.clone());
-                AccountMenu::Actions(vec![
-                    ConnectionAction {
-                        id: "account-renew".into(),
-                        label: "Renew".into(),
-                        enabled: true,
-                        act: action(cx, move |_, cx| {
-                            let (id, name) = renew.clone();
-                            cx.emit(AccountsEvent::Renew(id, name))
-                        }),
-                    },
-                    ConnectionAction {
-                        id: "account-remove".into(),
-                        label: "Remove".into(),
-                        enabled: true,
-                        act: action(cx, move |view, cx| {
-                            view.asking = Some(id.clone());
-                            cx.notify();
-                        }),
-                    },
-                ])
+                let renew = ConnectionAction {
+                    id: "account-renew".into(),
+                    label: "Renew".into(),
+                    enabled: true,
+                    act: action(cx, move |_, cx| {
+                        let (id, name) = renew.clone();
+                        cx.emit(AccountsEvent::Renew(id, name))
+                    }),
+                };
+                self.menu(id, vec![renew], cx)
             }
+            Key::Cli(..) | Key::Endpoint(_) => AccountMenu::None,
         };
         let read = [five_hour, weekly]
             .into_iter()
@@ -303,26 +486,71 @@ impl AccountsView {
             None => SharedString::default(),
         };
         settings::AccountDetail {
-            provider,
+            origin: Origin::Provider(provider),
             name,
-            plan,
-            make_active,
             menu,
-            read,
-            windows,
-            machines: machines
-                .into_iter()
-                .map(|standing| settings::AccountMachine {
-                    name: standing.name,
-                    tone: standing.tone,
-                    status: standing.status,
-                    sign_in: standing.sign_in.map(|(machine, provider)| {
-                        action(cx, move |_, cx| cx.emit(AccountsEvent::SignIn(machine, provider)))
-                    }),
-                })
-                .collect(),
+            body: DetailBody::Account {
+                plan,
+                make_active,
+                read,
+                windows,
+            },
+            machines: machines.into_iter().map(|standing| machine(standing, cx)).collect(),
         }
     }
+}
+
+/// A Machine's line, its Sign in asking the window.
+fn machine(standing: Standing, cx: &Context<AccountsView>) -> settings::AccountMachine {
+    settings::AccountMachine {
+        name: standing.name,
+        tone: standing.tone,
+        status: standing.status,
+        why: standing.why,
+        sign_in: standing
+            .sign_in
+            .map(|(machine, provider)| action(cx, move |_, cx| cx.emit(AccountsEvent::SignIn(machine, provider)))),
+    }
+}
+
+/// A server's facts, top to bottom, each only with a value: where it
+/// answers, the computer it was added on, its context window, and how
+/// that computer hosts it.
+fn facts(server: &Served) -> Vec<Fact> {
+    let hosting = server.home.as_ref().map(|home| &home.hosting);
+    let power = hosting.and_then(|hosting| hosting.power.as_ref());
+    let fact = |title, value: Option<SharedString>, command| value.map(|value| Fact { title, value, command });
+    let computer = server.home.as_ref().map_or_else(|| NOT_CONNECTED.into(), |home| home.name.clone());
+    [
+        fact("Address", Some(server.endpoint.address.to_string().into()), false),
+        fact("Computer", Some(computer), false),
+        fact("Context window", server.endpoint.context.map(tokens), false),
+        fact("Slots", hosting.and_then(|hosting| hosting.slots).map(|slots| slots.to_string().into()), false),
+        fact("Starts with", power.map(|power| power.start.to_string().into()), true),
+        fact(
+            "Stops after",
+            power
+                .and_then(|power| power.stop.as_ref())
+                .map(|stop| format!("{} min idle", stop.idle_minutes).into()),
+            false,
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// A context window as the detail says it: `131,072 tokens`.
+fn tokens(count: u32) -> SharedString {
+    let digits = count.to_string();
+    let mut grouped = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    format!("{grouped} tokens").into()
 }
 
 /// A share as the usage surfaces print it: `93%`.
@@ -343,8 +571,9 @@ fn newer(a: Option<WireRateWindow>, b: Option<WireRateWindow>) -> Option<WireRat
     }
 }
 
-/// Every row, by provider in `Provider::ALL` order: held accounts by when
-/// they were made, then the CLI sign-in's.
+/// Every row, by provider in `Provider::ALL` order: held subscriptions by
+/// when they were made, then the CLI sign-in's. An Endpoint is no row
+/// here: no Thread pins or follows one.
 fn listed(inputs: &AccountsInputs, now: SystemTime) -> Vec<Listed> {
     let in_effect = inputs.set.in_effect();
     let now_ms = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64;
@@ -354,7 +583,7 @@ fn listed(inputs: &AccountsInputs, now: SystemTime) -> Vec<Listed> {
         let mut held: Vec<_> = inputs
             .set
             .records()
-            .filter_map(|record| Some((&record.id, record.held.as_ref()?)))
+            .filter_map(|record| Some((&record.id, record.held.as_ref()?.token()?)))
             .filter(|(_, held)| held.provider == provider)
             .collect();
         held.sort_by_key(|(id, held)| (held.made_ms, (*id).clone()));
@@ -435,6 +664,41 @@ fn listed(inputs: &AccountsInputs, now: SystemTime) -> Vec<Listed> {
     rows
 }
 
+/// Every self-hosted server, oldest first, and how it stands on each
+/// Machine as the page lists them.
+fn servers(inputs: &AccountsInputs) -> Vec<Served> {
+    let mut servers: Vec<Served> = inputs
+        .endpoints
+        .iter()
+        .map(|shared| Served {
+            id: shared.name.account_id(),
+            name: shared.name.to_string().into(),
+            endpoint: shared.endpoint.clone(),
+            home: shared.home.as_ref().and_then(|home| {
+                let machine = inputs.machines.iter().find(|machine| machine.key == home.machine)?;
+                Some(Home {
+                    name: machine.name.clone(),
+                    hosting: home.hosting.clone(),
+                })
+            }),
+            machines: inputs
+                .machines
+                .iter()
+                .map(|machine| {
+                    let there = shared
+                        .machines
+                        .iter()
+                        .find(|(each, _)| *each == machine.key)
+                        .map(|(_, there)| *there);
+                    served_standing(machine, there)
+                })
+                .collect(),
+        })
+        .collect();
+    servers.sort_by(|a, b| (a.endpoint.made_ms, &a.name).cmp(&(b.endpoint.made_ms, &b.name)));
+    servers
+}
+
 /// An account a Thread could run on, named and read as the page lists it.
 pub struct Runnable {
     pub account: Account,
@@ -459,7 +723,7 @@ pub fn runnable(inputs: &AccountsInputs, provider: Provider, machine: MachineId,
             let account = match row.key {
                 Key::Held(id) => Account::Held(id),
                 Key::Cli(_, name) if name == signed_in_as && !signed_out => Account::Cli,
-                Key::Cli(..) => return None,
+                Key::Cli(..) | Key::Endpoint(_) => return None,
             };
             Some(Runnable {
                 account,
@@ -563,6 +827,27 @@ fn held_standing(machine: &MachineFacts, id: &AccountId, now_ms: i64) -> Standin
         name: machine.name.clone(),
         tone,
         status,
+        why: None,
+        sign_in: None,
+    }
+}
+
+/// Where a self-hosted server stands on `machine`, which holds it, is yet
+/// to (and why it could not be given it, when it says), or must be updated
+/// first.
+fn served_standing(machine: &MachineFacts, there: Option<EndpointThere>) -> Standing {
+    let (tone, status, why) = match there {
+        _ if !machine.reachable => (Tone::Quiet, "Not reachable", None),
+        Some(EndpointThere::Held) => (Tone::Good, "Ready", None),
+        Some(EndpointThere::Lacking) => (Tone::Quiet, "Not there yet", machine.failure.clone()),
+        Some(EndpointThere::Older) => (Tone::Warn, "Update Ferrite", None),
+        None => (Tone::Quiet, "Not known", None),
+    };
+    Standing {
+        name: machine.name.clone(),
+        tone,
+        status: status.into(),
+        why,
         sign_in: None,
     }
 }
@@ -574,6 +859,7 @@ fn cli_standing(machine: &MachineFacts, provider: Provider, name: Option<&str>) 
         name: machine.name.clone(),
         tone,
         status: status.to_string().into(),
+        why: None,
         sign_in: None,
     };
     if !machine.reachable {
@@ -602,7 +888,8 @@ fn cli_standing(machine: &MachineFacts, provider: Provider, name: Option<&str>) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferrite_core::account::{Held, Record};
+    use ferrite_client::cockpit::EndpointHome;
+    use ferrite_core::account::{Held, Record, Token};
     use ferrite_ui::testing::{click, mount, record, shows, Heard};
     use gpui::prelude::*;
     use gpui::{div, px, Entity, FocusHandle, TestAppContext, VisualTestContext};
@@ -657,11 +944,11 @@ mod tests {
         Record {
             id: AccountId::new(id),
             changed_ms: made_ms,
-            held: Some(Held {
+            held: Some(Held::Token(Token {
                 provider: Provider::Claude,
                 label: AccountLabel::default(),
                 made_ms,
-            }),
+            })),
         }
     }
 
@@ -719,7 +1006,46 @@ mod tests {
         AccountsInputs {
             set,
             machines: vec![here, away],
+            endpoints: Vec::new(),
         }
+    }
+
+    /// A self-hosted server called `name`, added `made_ms`, serving
+    /// `models`, standing on `machines` as each says.
+    fn server(name: &str, made_ms: i64, models: &[&str], machines: Vec<(MachineId, EndpointThere)>) -> SharedEndpoint {
+        SharedEndpoint {
+            name: ferrite_core::endpoint::EndpointName::parse(name).unwrap(),
+            endpoint: ferrite_core::endpoint::Endpoint {
+                address: ferrite_core::endpoint::Address::parse("http://100.64.0.7:8080").unwrap(),
+                models: models.iter().map(|model| model.to_string()).collect(),
+                context: None,
+                made_ms,
+                home: ferrite_core::server::ServerId::new("0123456789abcdef0123456789abcdef"),
+            },
+            home: machines.first().map(|(machine, _)| EndpointHome {
+                machine: *machine,
+                hosting: ferrite_core::endpoint::Hosting::default(),
+            }),
+            machines,
+        }
+    }
+
+    /// `two()` and two servers: `gpu`, older, held on this computer and
+    /// lacking on `box`, which could not be given it; and `studio`.
+    fn with_servers() -> AccountsInputs {
+        let mut inputs = two();
+        let (here, away) = (inputs.machines[0].key, inputs.machines[1].key);
+        inputs.machines[1].failure = Some("box refused the key".into());
+        let mut gpu = server(
+            "gpu",
+            1,
+            &["Qwen4-35B-A3B", "Qwen/Qwen3-Coder-30B"],
+            vec![(here, EndpointThere::Held), (away, EndpointThere::Lacking)],
+        );
+        gpu.endpoint.context = Some(131_072);
+        let studio = server("studio", 2, &["llama-4"], vec![(here, EndpointThere::Held), (away, EndpointThere::Older)]);
+        inputs.endpoints = vec![studio, gpu];
+        inputs
     }
 
     fn open(inputs: AccountsInputs, cx: &mut TestAppContext) -> (Entity<Host>, Entity<Kept>, &mut VisualTestContext) {
@@ -782,7 +1108,7 @@ mod tests {
     fn a_typed_name_wins_over_a_reported_one(cx: &mut TestAppContext) {
         let mut inputs = two();
         let mut work = held("work", 1);
-        if let Some(held) = &mut work.held {
+        if let Some(Held::Token(held)) = &mut work.held {
             held.label.name = Some("Work Max".into());
         }
         work.changed_ms = 5;
@@ -948,5 +1274,168 @@ mod tests {
         assert_eq!(cli[0].machines[2].status, "Signed in as studio@work.example");
         assert_eq!(cli[1].name, "studio@work.example");
         assert_eq!(cli[1].machines[2].status, "Signed in");
+    }
+
+    /// The servers are a group of their own under the providers, oldest
+    /// first, each with how many models it serves; with none, the group is
+    /// its head and its `+`, which asks for the sheet.
+    #[gpui::test]
+    fn servers_are_a_group_of_their_own(cx: &mut TestAppContext) {
+        let (host, kept, cx) = open(two(), cx);
+        let heard = heard(&host, cx);
+        assert!(shows(cx, "account-add-self-hosted"));
+        assert!(!shows(cx, "account-row-self-hosted-0"));
+        click(cx, "account-add-self-hosted");
+        assert_eq!(heard.take(), [AccountsEvent::AddEndpoint]);
+
+        keep(&kept, cx, |inputs| *inputs = with_servers());
+        assert!(text(cx, "account-row-self-hosted-0").starts_with("gpu"));
+        assert_eq!(text(cx, "account-models-self-hosted-0"), "2");
+        assert!(text(cx, "account-row-self-hosted-1").starts_with("studio"));
+        assert_eq!(text(cx, "account-models-self-hosted-1"), "1");
+        assert!(!shows(cx, "account-active-self-hosted-0"), "nobody makes a server active");
+    }
+
+    /// A server's detail: where it answers, its context window, each model
+    /// as the server names it, and how it stands on each Machine, with why
+    /// it is not there yet under the pointer. It has no Make active and no
+    /// usage.
+    #[gpui::test]
+    fn a_servers_detail_says_where_it_answers_and_what_it_serves(cx: &mut TestAppContext) {
+        let (_host, _kept, cx) = open(with_servers(), cx);
+        click(cx, "account-row-self-hosted-0");
+        assert_eq!(text(cx, "account-name"), "gpu");
+        assert_eq!(text(cx, "endpoint-address"), "http://100.64.0.7:8080");
+        assert_eq!(text(cx, "endpoint-context"), "131,072 tokens");
+        assert_eq!(text(cx, "endpoint-model-0"), "Qwen4-35B-A3B");
+        assert_eq!(text(cx, "endpoint-model-1"), "Qwen/Qwen3-Coder-30B");
+        assert_eq!(text(cx, "account-machine-status-0"), "Ready");
+        assert_eq!(text(cx, "account-machine-status-1"), "Not there yet");
+        assert!(shows(cx, "account-machine-why-1"), "why, under the pointer");
+        assert!(!shows(cx, "account-make-active") && !shows(cx, "account-is-active"));
+        assert!(!shows(cx, "account-usage-read"));
+
+        click(cx, "account-row-self-hosted-1");
+        assert!(!shows(cx, "endpoint-context"), "no context window given, none said");
+        assert_eq!(text(cx, "account-machine-status-1"), "Update Ferrite");
+        assert!(!shows(cx, "account-machine-why-1"));
+    }
+
+    /// A server's facts follow where it lives: the computer it was added
+    /// on, by name, and how that computer hosts it, each fact only with a
+    /// value; a start command whole under the pointer. Its menu offers
+    /// Edit first, then Refresh models, then Remove. A server whose
+    /// computer the window does not reach says so, and offers only Remove.
+    #[gpui::test]
+    fn a_servers_facts_follow_its_home(cx: &mut TestAppContext) {
+        let mut inputs = with_servers();
+        let away = inputs.machines[1].key;
+        let studio = &mut inputs.endpoints[0];
+        studio.home = Some(EndpointHome {
+            machine: away,
+            hosting: ferrite_core::endpoint::Hosting::parse(Some(2), Some("qwen4 start --port 8080"), Some("qwen4 stop"), Some(10)).unwrap(),
+        });
+        let (host, kept, cx) = open(inputs, cx);
+        let heard = heard(&host, cx);
+
+        click(cx, "account-row-self-hosted-0");
+        assert_eq!(text(cx, "endpoint-computer"), "This computer");
+        for absent in ["endpoint-slots", "endpoint-starts", "endpoint-stops"] {
+            assert!(!shows(cx, absent), "{absent}: not hosted, not said");
+        }
+
+        click(cx, "account-row-self-hosted-1");
+        assert_eq!(text(cx, "endpoint-computer"), "box");
+        assert_eq!(text(cx, "endpoint-slots"), "2");
+        assert_eq!(text(cx, "endpoint-starts"), "qwen4 start --port 8080");
+        assert_eq!(text(cx, "endpoint-stops"), "10 min idle");
+        let order: Vec<f32> = ["endpoint-address", "endpoint-computer", "endpoint-slots", "endpoint-starts", "endpoint-stops"]
+            .map(|fact| f32::from(cx.debug_bounds(fact).unwrap().top()))
+            .to_vec();
+        assert!(order.is_sorted(), "top to bottom: {order:?}");
+        click(cx, "account-menu");
+        let top = |cx: &mut VisualTestContext, item| f32::from(cx.debug_bounds(item).unwrap().top());
+        let order = [top(cx, "endpoint-edit"), top(cx, "endpoint-refresh"), top(cx, "account-remove")];
+        assert!(order.is_sorted(), "Edit first: {order:?}");
+        click(cx, "endpoint-edit");
+        assert_eq!(heard.take(), [AccountsEvent::EditEndpoint(AccountId::new("studio"))]);
+        assert!(!shows(cx, "account-remove"), "the menu shut");
+
+        keep(&kept, cx, |inputs| {
+            inputs.endpoints[0].home = None;
+        });
+        assert_eq!(text(cx, "endpoint-computer"), "Not connected");
+        click(cx, "account-menu");
+        assert!(!shows(cx, "endpoint-refresh") && !shows(cx, "endpoint-edit"), "asked and changed only where it lives");
+        assert!(shows(cx, "account-remove"), "removed from anywhere");
+    }
+
+    /// Refresh models asks the window, works where the models are until it
+    /// says how it went, and keeps the row selected; a failure is said in
+    /// its words under the models. Remove asks first, as an account's does.
+    #[gpui::test]
+    fn refresh_works_where_the_models_are_and_says_why_it_failed(cx: &mut TestAppContext) {
+        let (host, _kept, cx) = open(with_servers(), cx);
+        let heard = heard(&host, cx);
+        click(cx, "account-row-self-hosted-0");
+        click(cx, "account-menu");
+        click(cx, "endpoint-refresh");
+        let gpu = AccountId::new("gpu");
+        assert_eq!(heard.take(), [AccountsEvent::Refresh(gpu.clone())]);
+        assert!(shows(cx, "endpoint-models-refreshing"));
+
+        let page = host.read_with(cx, |host, _| host.page.clone());
+        page.update(cx, |page, cx| page.refreshed(gpu.clone(), Some("gpu did not answer".into()), cx));
+        cx.run_until_parked();
+        assert!(!shows(cx, "endpoint-models-refreshing"));
+        assert_eq!(text(cx, "endpoint-refused"), "gpu did not answer");
+        assert_eq!(text(cx, "account-name"), "gpu", "the row stays selected");
+
+        click(cx, "account-menu");
+        click(cx, "account-remove");
+        assert!(heard.take().is_empty(), "Remove alone removes nothing");
+        click(cx, "account-remove-confirm");
+        assert_eq!(heard.take(), [AccountsEvent::Remove(gpu)]);
+    }
+
+    /// A server just added is selected as soon as the set lists it.
+    #[gpui::test]
+    fn a_server_just_added_is_selected_once_listed(cx: &mut TestAppContext) {
+        let (host, kept, cx) = open(two(), cx);
+        let page = host.read_with(cx, |host, _| host.page.clone());
+        page.update(cx, |page, cx| page.select_endpoint(AccountId::new("gpu"), cx));
+        cx.run_until_parked();
+        assert_eq!(text(cx, "account-name"), "work@example.com", "not listed yet");
+        keep(&kept, cx, |inputs| *inputs = with_servers());
+        assert_eq!(text(cx, "account-name"), "gpu");
+    }
+
+    /// The usage card's choices are subscriptions and a sign-in, never a
+    /// server: a Thread runs on one by its model alone.
+    #[test]
+    fn no_server_is_an_account_to_run_on() {
+        let inputs = with_servers();
+        let machine = inputs.machines[0].key;
+        let now = ferrite_core::clock::system_time();
+        let accounts: Vec<Account> = runnable(&inputs, Provider::Claude, machine, now)
+            .into_iter()
+            .map(|each| each.account)
+            .collect();
+        assert_eq!(
+            accounts,
+            [
+                Account::Held(AccountId::new("work")),
+                Account::Held(AccountId::new("spare")),
+                Account::Cli
+            ]
+        );
+    }
+
+    #[test]
+    fn a_context_window_is_grouped_in_thousands() {
+        assert_eq!(tokens(131_072), "131,072 tokens");
+        assert_eq!(tokens(8_192), "8,192 tokens");
+        assert_eq!(tokens(512), "512 tokens");
+        assert_eq!(tokens(1_048_576), "1,048,576 tokens");
     }
 }

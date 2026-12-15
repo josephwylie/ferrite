@@ -435,56 +435,93 @@ impl Page {
     }
 }
 
-/// Settings › Accounts (ADR 0055): each provider's accounts, beside the one
-/// selected.
+/// Settings › Accounts (ADR 0055): each provider's accounts, then the
+/// servers the operator hosts (ADR 0056), beside the one selected.
 #[derive(Clone)]
 pub struct AccountsPage {
     pub groups: Vec<AccountGroup>,
     pub detail: Option<AccountDetail>,
 }
 
-/// One provider's accounts, under its badge and its `+`.
+/// One group of the list, under its mark, its name and its `+`: a
+/// provider's accounts, or the self-hosted servers.
 #[derive(Clone)]
 pub struct AccountGroup {
-    pub provider: ferrite_core::provider::Provider,
+    pub origin: crate::provider::Origin,
     pub add: WindowAct,
     pub rows: Vec<AccountRow>,
 }
 
-/// An account in the list: its name, a tick while it is its provider's
-/// active one, and its weekly use once that runs tight.
+/// A row of the list: its name, what it says at its end, and its press.
 #[derive(Clone)]
 pub struct AccountRow {
     pub name: SharedString,
-    pub active: bool,
-    /// `93%`, once its weekly use is at or past `USAGE_TIGHT`.
-    pub tight: Option<SharedString>,
+    pub end: RowEnd,
     pub selected: bool,
     pub select: WindowAct,
 }
 
-/// The selected account: who it is, whether it is active, its usage and
-/// where each Machine stands with it.
+/// What a row says at its end.
+#[derive(Clone)]
+pub enum RowEnd {
+    /// An account: its weekly use once that runs tight (`93%`, from
+    /// `USAGE_TIGHT`), and a tick while it is its provider's active one.
+    Account { active: bool, tight: Option<SharedString> },
+    /// A server: how many models it serves, working while it is asked
+    /// again.
+    Models { count: SharedString, refreshing: bool },
+}
+
+/// The one selected: its mark, its name and its `⋯`, what it is, and where
+/// each Machine stands with it.
 #[derive(Clone)]
 pub struct AccountDetail {
-    pub provider: ferrite_core::provider::Provider,
+    pub origin: crate::provider::Origin,
     pub name: SharedString,
-    pub plan: Option<SharedString>,
-    /// Its Make active press; `None` while it is the active one.
-    pub make_active: Option<WindowAct>,
     pub menu: AccountMenu,
-    /// `Read 2m ago`, or `Not reported` with no reading.
-    pub read: SharedString,
-    /// Its 5-hour and Weekly windows; none with no reading.
-    pub windows: Vec<UsageWindow>,
+    pub body: DetailBody,
     pub machines: Vec<AccountMachine>,
+}
+
+/// What the detail says between its head and its Machines.
+#[derive(Clone)]
+pub enum DetailBody {
+    /// An account: its plan and its Make active (`None` while it is the
+    /// active one) in the head, then its usage: `Read 2m ago`, or `Not
+    /// reported` with no reading, and its 5-hour and Weekly windows.
+    Account {
+        plan: Option<SharedString>,
+        make_active: Option<WindowAct>,
+        read: SharedString,
+        windows: Vec<UsageWindow>,
+    },
+    /// A self-hosted server: its facts, each with a value, top to bottom,
+    /// and each model it serves as it names it, working while it is asked
+    /// again, then why that failed.
+    Endpoint {
+        facts: Vec<Fact>,
+        models: Vec<SharedString>,
+        refreshing: bool,
+        refused: Option<SharedString>,
+    },
+}
+
+/// One of a server's facts: `Address`, `http://100.64.0.7:8080`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fact {
+    pub title: &'static str,
+    pub value: SharedString,
+    /// A command its home runs: in the code face, cut short, whole under
+    /// the pointer.
+    pub command: bool,
 }
 
 #[derive(Clone)]
 pub enum AccountMenu {
     /// A CLI sign-in: nothing to renew or remove.
     None,
-    /// Its `⋯`: Renew and Remove.
+    /// Its `⋯`: an account's Renew and Remove, a server's Refresh models
+    /// and Remove.
     Actions(Vec<ConnectionAction>),
     /// Remove pressed: Cancel, and the button that removes it.
     Confirm { cancel: WindowAct, confirm: WindowAct },
@@ -504,12 +541,14 @@ pub struct UsageWindow {
 }
 
 /// A Machine's line in the detail: its mark, its name, where the account
-/// stands there, and a sign-in where its CLI is signed out.
+/// stands there, with why under the pointer when it is known, and a
+/// sign-in where its CLI is signed out.
 #[derive(Clone)]
 pub struct AccountMachine {
     pub name: SharedString,
     pub tone: Tone,
     pub status: SharedString,
+    pub why: Option<SharedString>,
     pub sign_in: Option<WindowAct>,
 }
 
@@ -596,7 +635,7 @@ pub fn model_options(
     for model in catalog.into_iter().filter(|model| model.value != "default") {
         let selected = !represented && chosen.is_some_and(|chosen| model.is(chosen));
         represented |= selected;
-        options.push((model.display.into(), selected, Some(model.value)));
+        options.push((crate::provider::listed_name(&model).into(), selected, Some(model.value)));
     }
     if !represented {
         let chosen = chosen.expect("the default always has a row");
@@ -733,6 +772,18 @@ mod tests {
             &("private-model".into(), true, Some("private-model".into()))
         );
         assert_eq!(options.iter().filter(|(_, on, _)| *on).count(), 1);
+    }
+
+    /// A served model in Claude's chooser names its server, chosen or not.
+    #[test]
+    fn a_served_model_is_offered_with_its_server() {
+        let gpu = ferrite_core::endpoint::EndpointName::parse("gpu").unwrap();
+        let catalog = ferrite_core::endpoint::rows(&gpu, &["qwen3-coder-30b".into()]);
+        let options = model_options(catalog, Some("@gpu/qwen3-coder-30b"));
+        assert_eq!(
+            options.last().unwrap(),
+            &("qwen3-coder-30b \u{b7} gpu".into(), true, Some("@gpu/qwen3-coder-30b".into()))
+        );
     }
 
     #[test]

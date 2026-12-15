@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::transcript::LineDisclosure;
+use ferrite_core::protocol::WireWait;
+use ferrite_core::provider::Provider;
 use std::rc::Rc;
 
 /// What a Thread's running turn draws besides its transcript
@@ -9,8 +11,8 @@ use std::rc::Rc;
 pub struct WorkingFacts<'a> {
     pub transcript: &'a Transcript,
     pub thread: ThreadId,
-    /// The Session is starting, nothing streaming yet.
-    pub starting: bool,
+    /// The Session is starting, nothing streaming yet, and what it waits on.
+    pub starting: Option<Start>,
     pub solo: bool,
     /// The Pane holds the keyboard: only its live row shimmers.
     pub focused: bool,
@@ -48,7 +50,10 @@ impl WorkingTail {
     pub(crate) fn starting(key: u64) -> Self {
         Self {
             key,
-            state: Rc::new(Working::Starting { still: true }),
+            state: Rc::new(Working::Starting {
+                still: true,
+                start: Start::Plain,
+            }),
         }
     }
 
@@ -62,7 +67,7 @@ impl WorkingTail {
     ) -> AnyElement {
         let row = match &*self.state {
             Working::Turn { live, .. } => live_row(live, work, disclosure, cx),
-            Working::Starting { still } => starting_line(*still).into_any_element(),
+            Working::Starting { still, start } => starting_line(*still, start).into_any_element(),
         };
         div()
             .debug_selector(|| "transcript-progress".into())
@@ -85,7 +90,42 @@ fn hash_of(value: &impl std::hash::Hash) -> u64 {
 #[derive(Clone, Debug, Hash, PartialEq)]
 enum Working {
     Turn { header: Header, live: Live },
-    Starting { still: bool },
+    Starting { still: bool, start: Start },
+}
+
+/// What a starting Session waits on, as its tail line says it (ADR 0057).
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub enum Start {
+    /// `Starting`.
+    Plain,
+    /// `Waiting for gpu · 2 ahead`: every place on its server is held,
+    /// `ahead` waiting before it.
+    Place { server: String, ahead: u32 },
+    /// `Starting gpu`: its server is being started.
+    Waking { server: String },
+}
+
+impl Start {
+    /// The start of a Thread on `model`, waiting on `waiting`: a wait says
+    /// its server, the Endpoint the model names; any other is plain.
+    pub fn of(waiting: Option<WireWait>, provider: Provider, model: Option<&str>) -> Self {
+        let served = ferrite_core::endpoint::Served::of(provider, model).ok().flatten();
+        let server = served.map(|served| served.endpoint.to_string());
+        match (waiting, server) {
+            (Some(WireWait::Place { ahead }), Some(server)) => Start::Place { server, ahead },
+            (Some(WireWait::Waking), Some(server)) => Start::Waking { server },
+            _ => Start::Plain,
+        }
+    }
+
+    fn words(&self) -> String {
+        match self {
+            Start::Plain => "Starting".to_owned(),
+            Start::Place { server, ahead: 0 } => format!("Waiting for {server}"),
+            Start::Place { server, ahead } => format!("Waiting for {server} \u{b7} {ahead} ahead"),
+            Start::Waking { server } => format!("Starting {server}"),
+        }
+    }
 }
 
 /// The running turn's header row (`turn_header`) as the transcript's rows
@@ -167,9 +207,10 @@ pub fn working_tail(facts: WorkingFacts) -> Option<WorkingTail> {
                 phase,
             },
         }
-    } else if facts.starting {
+    } else if let Some(start) = facts.starting {
         Working::Starting {
             still: facts.reduce_motion || !facts.focused,
+            start,
         }
     } else {
         return None;
@@ -447,9 +488,9 @@ fn working_mark() -> work_row::StepMark {
 /// The tail's shape while a Session starts: nothing the provider says yet,
 /// so Ferrite's own mark holds the gutter — the working mark on the
 /// focused Pane, assembled and still elsewhere and under reduced motion —
-/// and `Starting` in `TEXT_2`, on the live row's own line, so the row
-/// never shifts when the turn's live step replaces it.
-pub(super) fn starting_line(still: bool) -> Div {
+/// and `Starting`, or what it waits on, in `TEXT_2`, on the live row's own
+/// line, so the row never shifts when the turn's live step replaces it.
+pub(crate) fn starting_line(still: bool, start: &Start) -> Div {
     let mark = if still {
         work_row::mark_slot(theme::ICON_SM, icons::ferrite_icon(theme::ICON_SM))
             .debug_selector(|| "starting-mark-still".into())
@@ -464,7 +505,7 @@ pub(super) fn starting_line(still: bool) -> Div {
         .gap(px(theme::S4))
         .text_size(px(theme::T_MD))
         .child(mark)
-        .child(div().min_w_0().truncate().child("Starting"))
+        .child(div().min_w_0().truncate().child(start.words()))
 }
 
 /// The turn's clock (`1m 4s`), counting from `started` on its own: a loop
@@ -592,13 +633,43 @@ mod tests {
         let tail = working_tail(WorkingFacts {
             transcript,
             thread: ThreadId::new(1),
-            starting: false,
+            starting: None,
             solo: true,
             focused: true,
             reduce_motion: false,
         })
         .expect("a running turn");
         (*tail.state).clone()
+    }
+
+    /// A starting Session's tail line says what it waits on: a place on
+    /// its server, with how many wait before it, or its server starting;
+    /// anything else, and any model but a served one, is plain `Starting`.
+    #[test]
+    fn the_starting_line_says_what_it_waits_on() {
+        let says = |waiting, model: &str| {
+            let transcript = Transcript::default();
+            let tail = working_tail(WorkingFacts {
+                transcript: &transcript,
+                thread: ThreadId::new(1),
+                starting: Some(Start::of(waiting, Provider::Claude, Some(model))),
+                solo: true,
+                focused: true,
+                reduce_motion: false,
+            })
+            .expect("a Session starting");
+            match &*tail.state {
+                Working::Starting { start, .. } => start.words(),
+                Working::Turn { .. } => panic!("no turn runs"),
+            }
+        };
+        let served = "@gpu/qwen4";
+        assert_eq!(says(Some(WireWait::Place { ahead: 2 }), served), "Waiting for gpu \u{b7} 2 ahead");
+        assert_eq!(says(Some(WireWait::Place { ahead: 0 }), served), "Waiting for gpu");
+        assert_eq!(says(Some(WireWait::Waking), served), "Starting gpu");
+        assert_eq!(says(Some(WireWait::Unknown), served), "Starting");
+        assert_eq!(says(None, served), "Starting");
+        assert_eq!(says(Some(WireWait::Waking), "opus"), "Starting", "only a served model waits on a server");
     }
 
     /// The header counts from the turn's start and says when the provider

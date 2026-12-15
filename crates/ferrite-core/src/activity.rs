@@ -2565,6 +2565,10 @@ impl<'a> AgentView<'a> {
     pub fn fresh(self) -> bool {
         self.agent.state.fresh
     }
+    /// Working now: what `ActivityView::working_descendants` counts.
+    pub fn working(self) -> bool {
+        self.agent.working()
+    }
     /// Live and not settled: working, or held on a Decision, or not yet
     /// heard from.
     pub fn running(self) -> bool {

@@ -198,13 +198,16 @@ impl CoordinatorView {
             cx.emit(CoordinatorEvent::Send)
         }));
         let agent = &inputs.agent;
+        let origin = ferrite_ui::provider::Origin::of(agent.provider, agent.model.as_deref());
         let face = ferrite_pane::pane::model_effort_chip(ferrite_pane::pane::ModelChip {
-            provider: agent.provider,
+            origin,
             model: ferrite_core::models::footer_name(agent.provider, agent.model.as_deref(), &inputs.models)
                 .into(),
+            // A served model takes no effort, whatever the agent kept.
             effort: agent
                 .effort
                 .as_deref()
+                .filter(|_| origin != ferrite_ui::provider::Origin::SelfHosted)
                 .map(|effort| ferrite_pane::pane::sentence_case(effort).into()),
             loading: false,
         });

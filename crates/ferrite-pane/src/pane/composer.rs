@@ -18,8 +18,9 @@ pub fn model_label(model: &str) -> SharedString {
 /// The model chip's face (T3's model trigger, Claude's `Opus 5.5 Medium`):
 /// what serves the Thread and how hard it thinks.
 pub struct ModelChip {
-    /// Whose model it is: its badge leads (`provider::badge`).
-    pub provider: ferrite_core::provider::Provider,
+    /// Where its model comes from: its Provider's badge leads, or the
+    /// server glyph for a self-hosted one (`Origin::badge`).
+    pub origin: ferrite_ui::provider::Origin,
     pub model: SharedString,
     /// The effort in force; `None` for a model that takes none.
     pub effort: Option<SharedString>,
@@ -30,11 +31,11 @@ pub struct ModelChip {
 }
 
 /// The model picker's words, the prototype's model `.pick`: the
-/// provider's badge, the model in the picker's ink, cut first in a narrow
+/// origin's mark, the model in the picker's ink, cut first in a narrow
 /// Pane, then the effort in `TEXT_3`, never cut.
 pub fn model_effort_chip(chip: ModelChip) -> Div {
     let ModelChip {
-        provider,
+        origin,
         model,
         effort,
         loading,
@@ -50,9 +51,7 @@ pub fn model_effort_chip(chip: ModelChip) -> Div {
         .min_w_0()
         .items_center()
         .gap(px(theme::S3))
-        .child(
-            ferrite_ui::provider::badge(provider).debug_selector(|| "model-chip-mark".into()),
-        )
+        .child(origin.badge().debug_selector(|| "model-chip-mark".into()))
         .child(div().min_w_0().truncate().child(model))
         .children(effort.map(|effort| {
             div()
@@ -305,6 +304,8 @@ pub(super) struct ComposerStack<'a> {
     /// A draft's Composer: nothing exists to steer yet.
     pub(super) draft: bool,
     pub(super) draft_error: Option<SharedString>,
+    /// A draft's first send still starting: what it waits on.
+    pub(super) draft_start: Option<AnyElement>,
     /// The follow-up predicted for this Thread's last response, if one has
     /// landed. The idle line shows it verbatim and Tab accepts it.
     pub(super) suggestion: Option<&'a str>,
@@ -342,6 +343,7 @@ pub(super) fn composer_card(view: &PaneView, transcript: Option<&Transcript>, st
         menu,
         draft,
         draft_error,
+        draft_start,
         suggestion,
         focused,
         drop_target,
@@ -410,6 +412,19 @@ pub(super) fn composer_card(view: &PaneView, transcript: Option<&Transcript>, st
             ferrite_ui::motion::FADE_QUICK,
             1.0,
         ));
+    }
+    // Where a refusal stands, the start under way, as a Thread's tail says
+    // it.
+    if let Some(start) = draft_start {
+        field = field.child(
+            div()
+                .debug_selector(|| "draft-starting".into())
+                .flex_shrink_0()
+                .min_w_0()
+                .px(px(theme::S5))
+                .pt(px(theme::S4))
+                .child(start),
+        );
     }
     // The pending files ride inside the card, over the text they go with,
     // the prototype's `.tray`: `S4` in at its top and sides.

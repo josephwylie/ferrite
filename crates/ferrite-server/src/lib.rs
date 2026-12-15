@@ -56,6 +56,7 @@ mod factory;
 mod github;
 mod handoff;
 pub mod peers;
+mod places;
 mod pr_watch;
 mod render;
 pub mod remote;
@@ -127,7 +128,8 @@ impl Options {
 /// over ssh — no window, so none of its libraries. `ferrited server` runs
 /// it; `ferrited restart` restarts it, its agents running on (ADR 0054);
 /// `ferrited bridge` is what the window's ssh runs, and `ferrited
-/// api-bridge` the CLI's (ADR 0027); on Linux, `ferrited service
+/// api-bridge` the CLI's (ADR 0027), `ferrited endpoint-bridge` one
+/// connection to a self-hosted server (ADR 0057); on Linux, `ferrited service
 /// install|uninstall` has systemd keep it running.
 pub fn ferrited(args: &[String]) -> i32 {
     let executable = std::env::current_exe().unwrap_or_else(|_| "ferrited".into());
@@ -141,13 +143,14 @@ pub fn ferrited(args: &[String]) -> i32 {
         Some("remote") => remote::cli(&args[2..], &store_dir(), &executable),
         Some("--remote-terminal") => ferrite_core::machine::remote::terminal_dispatch(args).unwrap_or(2),
         Some("api-bridge") => bridge::api(&store_dir()),
+        Some("endpoint-bridge") => bridge::endpoint(&store_dir(), args.get(2).map(String::as_str)),
         Some("mcp") => ferrite_engine::api::mcp::run(&store_dir()),
         Some("bridge") => bridge::run(&store_dir(), &executable),
         #[cfg(target_os = "linux")]
         Some("service") => ferrite_core::server::agent::service(&executable, args.get(2).map(String::as_str)),
         _ => {
             eprintln!(
-                "usage: ferrited --version | ferrited server | ferrited restart [--when idle|now] | ferrited bridge | ferrited api-bridge{USAGE_SERVICE}"
+                "usage: ferrited --version | ferrited server | ferrited restart [--when idle|now] | ferrited bridge | ferrited api-bridge | ferrited endpoint-bridge NAME{USAGE_SERVICE}"
             );
             2
         }
@@ -229,12 +232,16 @@ pub fn run(options: Options) -> i32 {
     let (heard, hear) = mpsc::channel();
     let tools = Tools::new(heard.clone());
     let peers = Arc::new(peers::Peers::new(options.settings_dir.clone()));
-    let held = Arc::new(accounts::Accounts::open(&options.settings_dir, accounts::Vault::System));
+    let held = Arc::new(accounts::Accounts::open(&options.settings_dir, accounts::Vault::System, id.clone()));
+    let hosted = places::Places::hosted(Arc::clone(&held), &options.settings_dir, Arc::new(ferrite_core::clock::instant));
+    let holders = places::Holders::new(Arc::clone(&peers), &id);
+    let taking = places::Taken::new(hosted.clone(), holders, Arc::clone(&held), id.clone(), options.settings_dir.clone());
     let spawner = Spawn {
         browser: Some(browser_client),
         api: api.is_some().then(|| api_address.clone()),
         api_tools: Some(tools.clone()),
         credentials: Some(held.clone()),
+        places: Some(Arc::new(taking)),
         ..Spawn::new(defaults.clone(), Some(Arc::new(renderer)))
     };
     let given = subagents::given(Arc::clone(&peers));
@@ -263,11 +270,14 @@ pub fn run(options: Options) -> i32 {
     };
     let mut server = Server::new(engine, info, id, renders, defaults, options.settings_dir, heard);
     server.delegation = delegates::Delegation::new(peers);
+    server.places = hosted;
     server.held = held;
     server.browser_requests = browser_requests;
     server.tools = tools;
     server.accepting = accepting;
     server.apply_settings(&settings);
+    // What it runs on, before any Thread it reopens starts.
+    server.accounts_to_engine();
     server.boot(carried, reopen);
     ferrite_core::log!(
         "server: {} listening, boot {}",
@@ -609,6 +619,9 @@ struct Server {
     /// The accounts this machine holds (ADR 0055), whose tokens its
     /// Sessions' spawner reads.
     held: Arc<accounts::Accounts>,
+    /// The places on the self-hosted servers this machine is home to
+    /// (ADR 0057).
+    places: places::Places,
     /// An account being added for a window: `claude setup-token` running.
     adding: Option<accounts::Adding>,
     /// GitHub reads still out.
@@ -638,6 +651,10 @@ struct Server {
     /// How many passes the pump has run, for a test to count.
     #[cfg(test)]
     passes: Arc<std::sync::atomic::AtomicUsize>,
+    /// It plays a Server from before Endpoints: its welcome does not say
+    /// `Capability::Endpoints`, nor its `identity.get` `endpoints`.
+    #[cfg(test)]
+    before_endpoints: bool,
 }
 
 impl Server {
@@ -654,6 +671,10 @@ impl Server {
         let browser_disk = browser::Disk::new(engine.browser_store().clone());
         let factory = factory::load(engine.browser_store().dir());
         let tools = Tools::new(heard.clone());
+        // A machine run for a test keeps no token in the operator's
+        // credential store: `run` gives the system's.
+        let held = Arc::new(accounts::Accounts::open(&settings_dir, accounts::Vault::Files, id.clone()));
+        let clock: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(|| ferrite_core::clock::now().timestamp_millis());
         Self {
             engine,
             info,
@@ -706,14 +727,13 @@ impl Server {
             github: Arc::new(Gh),
             clis: Arc::new(Host),
             sign_ins: Vec::new(),
-            // A machine run for a test keeps no token in the operator's
-            // credential store: `run` gives the system's.
-            held: Arc::new(accounts::Accounts::open(&settings_dir, accounts::Vault::Files)),
+            places: places::Places::hosted(Arc::clone(&held), &settings_dir, Arc::new(ferrite_core::clock::instant)),
+            held,
             adding: None,
             github_reads: Vec::new(),
             head_reads: Vec::new(),
             skills_seen: Vec::new(),
-            clock: Arc::new(|| ferrite_core::clock::now().timestamp_millis()),
+            clock,
             watcher: Default::default(),
             checkouts: Default::default(),
             wakes: Default::default(),
@@ -723,12 +743,14 @@ impl Server {
             pace: PACE,
             #[cfg(test)]
             passes: Arc::default(),
+            #[cfg(test)]
+            before_endpoints: false,
         }
     }
 
     fn serve(mut self, hear: Receiver<Heard>) -> i32 {
         ferrite_core::spawn::serve_the_operator();
-        self.engine.set_active_accounts(self.held.active());
+        self.accounts_to_engine();
         let mut bell = Bell::new(self.heard.clone());
         let mut wait = self.pace.busy;
         loop {
@@ -774,6 +796,7 @@ impl Server {
             self.serve_subagents();
             self.serve_wakes();
             self.warn_expiring();
+            self.places.rest();
             if self.swept.elapsed() >= SWEEP_INTERVAL {
                 self.swept = Instant::now();
                 self.engine.sweep();
@@ -837,6 +860,7 @@ impl Server {
     }
 
     fn message(&mut self, id: ClientId, message: ClientMessage) {
+        let runs_endpoints = self.runs_endpoints();
         let Some(client) = self.clients.get_mut(&id) else {
             return;
         };
@@ -848,7 +872,7 @@ impl Server {
             } = message
             {
                 let now = ferrite_core::clock::instant();
-                let welcome = protocol::welcome(
+                let mut welcome = protocol::welcome(
                     generation,
                     self.info.clone(),
                     self.engine.boot_id().into(),
@@ -858,6 +882,9 @@ impl Server {
                     self.instance.clone(),
                     protocol::ms_since(now, self.started),
                 );
+                if let ServerMessage::Welcome { capabilities, .. } = &mut welcome {
+                    capabilities.retain(|said| runs_endpoints || *said != Capability::Endpoints);
+                }
                 let accepted = !matches!(welcome, ServerMessage::Welcome { error: Some(_), .. });
                 let _ = client.connection.send(welcome);
                 if accepted {
@@ -1408,6 +1435,11 @@ impl Server {
                     Ok(Some(thread)) => Ok(Some(Done::Thread { thread })),
                     Ok(None) => {
                         self.starting.insert(tag, (id, request));
+                        // Before the Thread's first state, so the window
+                        // knows whose wait that state shows.
+                        if let Some(thread) = self.engine.draft_thread(tag) {
+                            self.send(id, ServerMessage::Starting { request, thread });
+                        }
                         self.broadcast();
                         return;
                     }
@@ -1872,6 +1904,17 @@ fn failed(error: impl ToString) -> WireError {
     WireError {
         code: ErrorCode::Failed,
         message: error.to_string(),
+    }
+}
+
+impl Server {
+    /// Whether it keeps and runs self-hosted models (ADR 0056): this
+    /// build does, unless a test plays one from before them.
+    fn runs_endpoints(&self) -> bool {
+        #[cfg(test)]
+        return !self.before_endpoints;
+        #[cfg(not(test))]
+        true
     }
 }
 

@@ -27,6 +27,7 @@ mod browser_providers;
 mod delegated;
 mod delegates;
 mod drive;
+mod endpoints;
 mod environment;
 mod factory;
 mod file_operations;
@@ -92,6 +93,8 @@ struct Scripted {
     queued: Queued,
     can_queue: CanQueue,
     controls: Controls,
+    wanted: Wanted,
+    placed: Placed,
     /// Which Session it is, by the order they started in.
     index: usize,
     parked: Parked,
@@ -126,6 +129,14 @@ type Controls = Arc<Mutex<Vec<ferrite_core::SessionControl>>>;
 /// the test holds it shut, as Claude is until its first turn starts.
 type CanQueue = Option<Arc<std::sync::atomic::AtomicBool>>;
 
+/// Whether another wants the place its Sessions hold on a self-hosted
+/// server, as the test sets it.
+type Wanted = Arc<std::sync::atomic::AtomicBool>;
+
+/// Whether its Sessions hold a place on a self-hosted server, as the test
+/// sets it.
+type Placed = Arc<std::sync::atomic::AtomicBool>;
+
 impl Session for Scripted {
     fn events(&self) -> &Receiver<SessionEvent> {
         &self.events
@@ -139,6 +150,12 @@ impl Session for Scripted {
     }
     fn interrupt(&mut self) -> io::Result<()> {
         Ok(())
+    }
+    fn holds_place(&self) -> bool {
+        self.placed.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn wanted(&self) -> bool {
+        self.wanted.load(std::sync::atomic::Ordering::SeqCst)
     }
     /// Answered by the test, as a `RateLimits` sent on its provider.
     fn read_limits(&mut self) -> io::Result<()> {
@@ -239,6 +256,8 @@ struct Spawn {
     gate: Option<Arc<Mutex<Receiver<()>>>>,
     can_queue: CanQueue,
     controls: Controls,
+    wanted: Wanted,
+    placed: Placed,
     installed: Installed,
     parked: Parked,
 }
@@ -259,6 +278,8 @@ impl Spawn {
             gate,
             can_queue: None,
             controls: Controls::default(),
+            wanted: Wanted::default(),
+            placed: Placed::default(),
             installed: Installed::default(),
             parked: Parked::default(),
         };
@@ -295,6 +316,8 @@ impl Spawn {
             queued: self.queued.clone(),
             can_queue: self.can_queue.clone(),
             controls: self.controls.clone(),
+            wanted: self.wanted.clone(),
+            placed: self.placed.clone(),
             index,
             parked: self.parked.clone(),
             frozen: false,
@@ -331,7 +354,7 @@ impl Spawner for Spawn {
             return self.spawn(request).map(SessionLifecycle::ready);
         };
         let session = self.scripted();
-        SessionLifecycle::background(move || {
+        SessionLifecycle::background(move |_| {
             let _ = gate.lock().unwrap().recv();
             Ok(Box::new(session) as Box<dyn ferrite_engine::providers::Session + Send>)
         })
@@ -1783,6 +1806,41 @@ fn a_window_attached_over_the_socket_drives_the_servers_threads() {
     pump_until(&mut second, |second| second.thread(theirs).is_none());
 }
 
+/// A window's first send still starting is told its Thread, whose start
+/// the draft shows; the reply still settles it, and the draft is done.
+#[test]
+fn a_first_send_still_starting_names_its_thread_to_its_window() {
+    let (harness, gate) = start_gated("first-send-named");
+    let mut window = cockpit(&harness);
+    let machine = window.first_machine();
+    let draft = window.open_draft();
+    let started = window
+        .bootstrap_draft(
+            machine,
+            draft,
+            ferrite_core::provider::ProviderChoice {
+                provider: Provider::Claude,
+                model: None,
+            },
+            ferrite_core::checkout::WorkspaceChoice::Main {
+                checkout: harness.dir.clone(),
+            },
+            "go",
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(started.is_none(), "it is still starting");
+    pump_until(&mut window, |window| window.draft_thread(draft).is_some());
+    let thread = window.draft_thread(draft).unwrap();
+    pump_until(&mut window, |window| window.thread(thread).is_some_and(|open| open.starting()));
+
+    gate.send(()).unwrap();
+    pump_until(&mut window, |window| !window.draft_starting(draft));
+    assert_eq!(window.draft_thread(draft), None);
+}
+
 /// A window never saw the requests answered before it attached. Their
 /// serials still belong to the Server, for both providers' question forms.
 #[test]
@@ -2396,6 +2454,26 @@ fn an_updated_cli_ends_a_settled_agent_without_a_trace() {
     let rows = |engine: &Engine| engine.thread(thread).unwrap().transcript().blocks().len();
     let before = rows(&engine);
     engine.end_stale_sessions(Provider::Claude);
+    engine.pump();
+    assert!(!running(&agent), "the agent stopped");
+    assert_eq!(rows(&engine), before, "nothing shows it");
+}
+
+/// A settled agent whose place on its self-hosted server another wants
+/// ends at once, unseen (ADR 0057); one whose place no one wants rests
+/// its span.
+#[test]
+fn a_wanted_place_ends_a_settled_agent_at_once() {
+    let (spawn, providers) = Spawn::new(None);
+    let wanted = spawn.wanted.clone();
+    let (mut engine, thread, agent, clock) = at_rest("wanted-place", Box::new(spawn), &providers);
+    let rows = |engine: &Engine| engine.thread(thread).unwrap().transcript().blocks().len();
+    let before = rows(&engine);
+    engine.pump();
+    clock.advance(HELD_AT_REST - Duration::from_secs(1));
+    engine.pump();
+    assert!(running(&agent), "a place no one wants rests");
+    wanted.store(true, std::sync::atomic::Ordering::SeqCst);
     engine.pump();
     assert!(!running(&agent), "the agent stopped");
     assert_eq!(rows(&engine), before, "nothing shows it");
@@ -3058,7 +3136,7 @@ fn a_window_on_this_computer_lists_its_parked_threads_off_the_published_rows() {
 /// The far end of `ssh box ferrited bridge`, played by the harness's own
 /// socket: every byte the window sends is kept, and the window closing its
 /// end closes the Server's, as ssh does.
-fn fake_ssh(address: PathBuf, sent: Arc<Mutex<Vec<u8>>>) -> ferrite_core::machine::Dial {
+pub(crate) fn fake_ssh(address: PathBuf, sent: Arc<Mutex<Vec<u8>>>) -> ferrite_core::machine::Dial {
     struct Upload(link::Stream, Arc<Mutex<Vec<u8>>>);
     impl io::Write for Upload {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {

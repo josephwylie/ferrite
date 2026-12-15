@@ -675,6 +675,15 @@ impl Composer {
         self.put(content, cx);
     }
 
+    /// Put a kept value in a field to be read before it is edited: the
+    /// caret at its start, so a value longer than the field shows where it
+    /// begins.
+    pub fn fill(&mut self, text: String, cx: &mut Context<Self>) {
+        self.set(text, cx);
+        self.line.place_caret(0);
+        cx.notify();
+    }
+
     /// Replace everything the Composer holds with `content`, as it was
     /// saved. Undo starts from it: a saved draft is not an edit to take
     /// back.

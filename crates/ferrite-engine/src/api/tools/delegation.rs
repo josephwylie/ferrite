@@ -27,6 +27,7 @@ use super::super::schema::{
 use super::super::Method;
 use super::{Answer, Definition, Refusal, Restarting};
 use ferrite_core::delegate::{DelegateId, NEXT};
+use ferrite_core::endpoint::Served;
 use ferrite_core::provider::Provider;
 use ferrite_core::runtime_mode::RuntimeMode;
 use ferrite_core::ThreadId;
@@ -53,6 +54,7 @@ Ordinary coding tasks need no Ferrite tools.
 - Every new delegate review or re-check is a new `delegate_task` (brief, findings, objections). Fix small review findings yourself; start no delegate for them. When told to proceed without a delegate, or to run fewer, `task_cancel` the extras. Start no replacement.
 - Follow a running delegate's `next`. Don't poll it (`task_status`, `sleep`, watchers, Monitor, ScheduleWakeup). Stop a delegate run you replace or no longer need with `task_cancel`.
 - As a subagent or child, do the work yourself. Start no subagents unless your task says to.
+- A model starting `@` (`@gpu/qwen3-coder`) is self-hosted: provider `claude`, listed by `orchestrator_capabilities`, and slow, and its start may wait for its server to start or for a free slot. Start it async and follow its wake. `spawn_subagent` reaches one from any provider.
 - Another machine: `machine_list` lists linked ones. Pass its `machineId` to Ferrite tools.
 - Unlinked (\"delegate this to my vps\"): say the user links it in Settings → Connections, never ask for a pairing code in chat.
 - Ferrite tools may load late. Try the name once before you call it absent.";
@@ -505,6 +507,11 @@ fn delegate(arguments: &Value, restarting: &Restarting, ask: &Ask<'_>) -> Result
             })
         })
         .transpose()?;
+    let model = target["model"].as_str();
+    if let (Some(provider), Some(model)) = (provider, model) {
+        // A self-hosted model runs on Claude alone.
+        Served::parse(provider, model).map_err(invalid)?;
+    }
     let mode = match arguments["runtimeMode"].as_str() {
         None | Some("inherit") => None,
         Some(mode) => Some(of_t3_mode(mode).ok_or_else(|| invalid(format!("Unknown runtimeMode {mode}.")))?),
@@ -523,7 +530,7 @@ fn delegate(arguments: &Value, restarting: &Restarting, ask: &Ask<'_>) -> Result
         title: arguments["title"].as_str().map(str::to_string),
         provider,
         request: arguments["clientRequestId"].as_str().map(str::to_string),
-        model: target["model"].as_str().map(str::to_string),
+        model: model.map(str::to_string),
         effort: effort(&target["options"])?,
         mode,
     }))?;

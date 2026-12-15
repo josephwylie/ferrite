@@ -500,6 +500,7 @@ pub fn model_rows(rows: &[Value]) -> Vec<ModelInfo> {
                     .iter()
                     .find(|effort| effort.get("default").and_then(Value::as_bool) == Some(true))
                     .and_then(|effort| effort.get("value")?.as_str().map(str::to_string)),
+                endpoint: None,
                 value,
             })
         })

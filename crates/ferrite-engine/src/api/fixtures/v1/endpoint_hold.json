@@ -1,0 +1,1 @@
+{"id":"1","method":"endpoint.hold","params":{"endpoint":"gpu","holder":"0123456789abcdef0123456789abcdef-1","seen":{"kind":"waiting","ahead":2},"timeout_ms":25000}}

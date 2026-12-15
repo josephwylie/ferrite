@@ -1084,18 +1084,7 @@ impl CockpitView {
         if models_changed || tuning_availability_changed {
             self.refresh_model_picker(cx);
         }
-        let completions = self.cockpit.update(cx, |cockpit, _| cockpit.take_bootstrap_results());
-        let startup_changed = !completions.is_empty();
-        for completion in completions {
-            if let Some(draft) = completion.draft {
-                self.finish_draft_start(
-                    draft,
-                    &completion.prompt,
-                    completion.result.map(Some).map_err(|e| e.to_string()),
-                    cx,
-                );
-            }
-        }
+        let startup_changed = self.settle_draft_starts(&frame, cx);
         // The Server can open or park Threads without a window action (the
         // board and other windows do both). Keep this mirror in roster order
         // before using pane indices. Finish bootstraps first so a Draft keeps

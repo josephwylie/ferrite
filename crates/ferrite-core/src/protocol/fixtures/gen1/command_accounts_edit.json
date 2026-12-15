@@ -1,0 +1,1 @@
+{"type":"command","id":294,"op":"accounts","step":{"kind":"edit","id":"gpu","address":"http://127.0.0.1:8080","context":65536,"hosting":{"slots":1}}}

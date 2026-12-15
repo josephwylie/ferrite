@@ -4,8 +4,10 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
+use ferrite_core::endpoint::Address;
 use ferrite_engine::providers::handoff::SessionHandoff;
 use ferrite_engine::providers::{ClaudeConfig, ClaudeSession, Session};
+use ferrite_engine::spawner::Place;
 
 use super::{Adapter, Pipe, COUNT, OUT, PACE, PACED, SCENARIO, WAIT};
 
@@ -55,6 +57,39 @@ fn a_freeze_refused_for_a_setting_in_flight_leaves_the_session_running() {
         |session| session.set_effort(Some("high")).unwrap(),
         |ack| assert!(ack.recv_timeout(WAIT).unwrap().is_ok()),
     );
+}
+
+/// A Session holding a place on its self-hosted server is never handed
+/// over, however its freeze is asked for: it runs on, its place held.
+#[test]
+fn a_session_holding_a_place_is_never_frozen() {
+    let mut session = ClaudeSession::spawn(ClaudeConfig {
+        program: super::stand_in::<Claude>().display().to_string(),
+        env: vec![(SCENARIO.into(), "echo".into())],
+        ..Default::default()
+    })
+    .unwrap();
+    session.hold(Some(Box::new(Held(Address::parse("http://127.0.0.1:8080").unwrap()))));
+    let Err(refused) = session.freeze() else {
+        panic!("a Session holding a place was handed over");
+    };
+    assert_eq!(refused.kind(), std::io::ErrorKind::Unsupported, "{refused}");
+    session.send("still here").unwrap();
+    let mut seen = Vec::new();
+    super::until(session.events(), &mut seen, super::is_turn_end);
+    assert_eq!(super::spoken(&seen), "still here");
+}
+
+struct Held(Address);
+
+impl Place for Held {
+    fn address(&self) -> &Address {
+        &self.0
+    }
+
+    fn wanted(&self) -> bool {
+        false
+    }
 }
 
 /// The CLI: stream-json lines both ways.

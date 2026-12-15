@@ -239,7 +239,7 @@ impl Engine {
             (
                 sub_id,
                 parent_provider,
-                thread.account_for(spec.provider, &self.active_accounts),
+                thread.account_for(spec.provider, spec.model.as_deref(), &self.active_accounts),
                 parent_root,
                 parent_cwd,
                 resolved_call_id,

@@ -229,11 +229,18 @@ impl CockpitView {
             PaneAsk::Stop => {
                 self.focus_pane(index, cx);
                 window.focus(&composer.read(cx).focus_handle(cx), cx);
-                if let Some(thread) = identity.thread() {
-                    self.cockpit.update(cx, |cockpit, _| cockpit.interrupt(thread));
-                    self.facts.acted(self.cockpit.read(cx), thread);
-                    cx.notify();
+                match identity.thread() {
+                    Some(thread) => {
+                        self.cockpit.update(cx, |cockpit, _| cockpit.interrupt(thread));
+                        self.facts.acted(self.cockpit.read(cx), thread);
+                    }
+                    // A draft's first send, as Escape stops it: the prompt
+                    // stays in its Composer.
+                    None => {
+                        self.cancel_focused_draft_start(cx);
+                    }
                 }
+                cx.notify();
             }
             PaneAsk::AttachMenu(true) => {
                 self.focus_pane(index, cx);
@@ -504,6 +511,7 @@ impl CockpitView {
                 .then(|| (mark, self.environment_name(machine, cx))),
             environment,
             copy_live: self.waited_on(index, cx).map(|(_, copy)| copy.phase.live()),
+            starting: self.panes[index].identity.draft().and_then(|id| self.draft_start(id, cx)),
             mode: draft
                 .binding
                 .permission_mode()

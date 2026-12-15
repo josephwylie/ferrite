@@ -89,25 +89,32 @@ impl Hearing<'_> {
             return;
         }
         let (provider, account) = (thread.provider, &thread.account);
-        if let SessionEvent::RateLimits { five_hour, weekly } = &event {
-            let limits = ferrite_core::transcript::RateLimits {
-                five_hour: *five_hour,
-                weekly: *weekly,
-            };
-            let warnings = self
-                .limit_cache
-                .hear(provider, account, limits, self.allowance_thresholds);
-            self.allowance_warnings.extend(warnings);
-        }
-        if let SessionEvent::AccountLabel(label) = &event {
-            self.limit_cache.label(provider, account, label.clone());
-        }
-        if let SessionEvent::Models { models } = &event {
-            self.model_cache.remember(thread.provider, models);
-            // Refresh this Session's effort menu even when its catalog
-            // matches the saved provider menu. Child Activity payloads
-            // cannot announce models or alter Main's provider metadata.
-            *self.models_changed |= !models.is_empty();
+        // A Session on an Endpoint speaks for the server, not for Claude:
+        // the menu it announces is the CLI's own, and it has no allowance
+        // or account name of Claude's to report.
+        match &event {
+            _ if thread.on_endpoint() => {}
+            SessionEvent::RateLimits { five_hour, weekly } => {
+                let limits = ferrite_core::transcript::RateLimits {
+                    five_hour: *five_hour,
+                    weekly: *weekly,
+                };
+                let warnings = self
+                    .limit_cache
+                    .hear(provider, account, limits, self.allowance_thresholds);
+                self.allowance_warnings.extend(warnings);
+            }
+            SessionEvent::AccountLabel(label) => {
+                self.limit_cache.label(provider, account, label.clone());
+            }
+            SessionEvent::Models { models } => {
+                self.model_cache.remember(thread.provider, models);
+                // Refresh this Session's effort menu even when its catalog
+                // matches the saved provider menu. Child Activity payloads
+                // cannot announce models or alter Main's provider metadata.
+                *self.models_changed |= !models.is_empty();
+            }
+            _ => {}
         }
         let alias_needs_reload = match &event {
             SessionEvent::Activity(ActivityEvent::Alias { from, to }) => {
@@ -369,6 +376,8 @@ fn follow_move(state: &mut Thread, event: &SessionEvent) -> Option<Move> {
 /// Only Session-level metadata belongs here; execution state lives in Activity.
 fn fold(state: &mut Thread, event: &SessionEvent) {
     match event {
+        // The CLI's own menu, which names Claude's models, not the server's.
+        SessionEvent::Models { .. } if state.on_endpoint() => {}
         SessionEvent::Commands { .. }
         | SessionEvent::Models { .. }
         | SessionEvent::PermissionMode { .. }

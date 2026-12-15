@@ -758,3 +758,66 @@ fn local_and_remote_subagent_send_supports_multi_turn_and_async_default() {
         .contains("Remote 2 done."));
     assert_eq!(thread_count(&peer), 0);
 }
+
+/// AC (ADR 0057): a Subagent hosted here for another machine, whose place
+/// on its self-hosted server another wants, ends once its turn has, so a
+/// finished one holds no slot; mid-turn it runs on.
+#[test]
+fn a_hosted_subagent_whose_place_is_wanted_ends_once_its_turn_has() {
+    let host = start("hosted-place-wanted");
+    write_settings(&host.dir, false);
+    let started = call(&host).answer(
+        "1",
+        "subagent.host_start",
+        serde_json::json!({ "task": "look", "cwd": host.dir }),
+    );
+    let id = started["result"]["subagent"].as_str().unwrap_or_else(|| panic!("{started}")).to_string();
+    let provider = host.sessions.recv_timeout(PATIENCE).unwrap();
+    let done = || {
+        let polled = call(&host).answer("2", "subagent.host_poll", serde_json::json!({ "subagent": id, "after_seq": 0, "timeout_ms": 0 }));
+        polled["result"]["done"].as_bool().unwrap_or_else(|| panic!("{polled}"))
+    };
+    host.spawn.wanted.store(true, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!done(), "mid-turn, it runs on");
+    provider
+        .send(SessionEvent::TurnEnded {
+            outcome: TurnOutcome::Completed,
+            cost_usd: None,
+        })
+        .unwrap();
+    until("the finished Subagent's Session ended", done);
+}
+
+/// AC (ADR 0057): a finished Subagent hosted here for another machine,
+/// holding a place on its self-hosted server, rests its span as a Thread's
+/// Session does and then ends, though no one waits for the place.
+#[test]
+fn a_finished_hosted_subagent_holding_a_place_rests_its_span_and_ends() {
+    let clock = ferrite_core::clock::Fixture::install(chrono::Local::now());
+    let host = start("hosted-place-rested");
+    write_settings(&host.dir, false);
+    host.spawn.placed.store(true, Ordering::SeqCst);
+    let started = call(&host).answer(
+        "1",
+        "subagent.host_start",
+        serde_json::json!({ "task": "look", "cwd": host.dir }),
+    );
+    let id = started["result"]["subagent"].as_str().unwrap_or_else(|| panic!("{started}")).to_string();
+    let provider = host.sessions.recv_timeout(PATIENCE).unwrap();
+    let polled = || call(&host).answer("2", "subagent.host_poll", serde_json::json!({ "subagent": id, "after_seq": 0, "timeout_ms": 0 }));
+    let seen = polled()["result"]["next_seq"].as_u64().unwrap();
+    provider
+        .send(SessionEvent::TurnEnded {
+            outcome: TurnOutcome::Completed,
+            cost_usd: None,
+        })
+        .unwrap();
+    until("its turn's end is taken", || polled()["result"]["next_seq"].as_u64().unwrap() > seen);
+    let done = || polled()["result"]["done"].as_bool().unwrap();
+    clock.advance(HELD_AT_REST - Duration::from_secs(1));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!done(), "within its span, it runs on");
+    clock.advance(Duration::from_secs(1));
+    until("its span rested, its Session ended", done);
+}

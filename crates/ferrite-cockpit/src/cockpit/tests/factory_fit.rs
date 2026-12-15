@@ -643,6 +643,7 @@ fn the_workflow_menus_offer_what_applies_and_keep_the_selection_in_view(cx: &mut
         resolved: None,
         efforts: vec!["high".into()],
         default_effort: None,
+        endpoint: None,
     };
     let (view, cx) = template_window(
         cx,
@@ -758,6 +759,7 @@ fn the_process_menu_opens_over_the_sheet_and_its_pick_starts_the_task(cx: &mut T
         resolved: None,
         efforts: vec!["high".into()],
         default_effort: None,
+        endpoint: None,
     };
     let (view, cx) = template_window(cx, "fit-process", vec![opus]);
     view.update(cx, |view, cx| {
@@ -814,6 +816,7 @@ fn a_long_model_menu_opens_down_and_fits(cx: &mut TestAppContext) {
             resolved: None,
             efforts: vec!["high".into()],
             default_effort: None,
+            endpoint: None,
         })
         .collect();
     let (_view, cx) = template_window(cx, "fit-long-menu", models);

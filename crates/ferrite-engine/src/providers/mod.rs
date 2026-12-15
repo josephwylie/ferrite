@@ -18,6 +18,7 @@ mod grok;
 pub mod commands;
 pub mod discover;
 mod elicitation;
+pub mod endpoint;
 pub mod handoff;
 pub mod limits;
 mod lines;
@@ -25,6 +26,7 @@ pub(crate) mod model_cache;
 pub(crate) mod oneshot;
 mod plugins;
 pub(crate) mod process;
+pub use process::within;
 mod readers;
 mod resume;
 pub mod sign_in;
@@ -229,6 +231,17 @@ pub trait Session {
             "this Session cannot be handed over",
         ))
     }
+
+    /// Whether it holds a place on a self-hosted server (ADR 0057).
+    fn holds_place(&self) -> bool {
+        false
+    }
+
+    /// Whether the place it holds on a self-hosted server is wanted by
+    /// another, or lost (ADR 0057): at rest, it ends at once.
+    fn wanted(&self) -> bool {
+        false
+    }
 }
 
 /// What a rewind asks of a Session (`Session::rewind`).
@@ -393,6 +406,14 @@ impl Session for ClaudeSession {
 
     fn freezable(&self) -> io::Result<()> {
         ClaudeSession::freezable(self)
+    }
+
+    fn holds_place(&self) -> bool {
+        ClaudeSession::holds_place(self)
+    }
+
+    fn wanted(&self) -> bool {
+        ClaudeSession::wanted(self)
     }
 }
 
@@ -571,8 +592,10 @@ pub use resume::{ResumeFailure, ResumeRefused};
 /// Each Provider's title filler, beside its Session — the titler runs
 /// whichever the Thread's Provider is.
 pub use claude::title as claude_title;
+#[cfg(test)]
+pub(crate) use claude::command as claude_command;
 pub use claude::{
-    ClaudeCapabilities, ClaudeConfig, ClaudeSession, ClaudeSpawnError, CLAUDE_CLI_MIN_VERSION,
+    Backing, ClaudeCapabilities, ClaudeConfig, ClaudeSession, ClaudeSpawnError, CLAUDE_CLI_MIN_VERSION,
     CLAUDE_CLI_TESTED_BELOW,
 };
 pub use codex::catalog::list as codex_models;

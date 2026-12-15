@@ -290,6 +290,7 @@ mod tests {
             resolved: None,
             efforts: vec!["low".into()],
             default_effort: None,
+            endpoint: None,
         };
         let today = [
             model(

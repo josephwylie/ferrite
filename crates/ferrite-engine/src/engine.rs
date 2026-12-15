@@ -15,7 +15,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use ferrite_core::account::{Account, ActiveAccounts};
+use ferrite_core::account::{runs_on, Account, ActiveAccounts};
+use ferrite_core::endpoint::Served;
 use ferrite_core::doorbell::Sender;
 use ferrite_core::git_read;
 
@@ -23,7 +24,7 @@ use ferrite_core::activity::{
     Activity, ActivityEvent, ActivityInput, ActivityLimits, ActivityUpdate, ActivityView, AgentKey,
     DecisionHandle, PendingDecision, Subject, ToolTiming,
 };
-use ferrite_core::digest::{title_from_prompt, Digest, HELD_AT_REST};
+use ferrite_core::digest::{title_from_prompt, Digest};
 use ferrite_core::header::LoadError;
 use ferrite_core::memory::Restart;
 use ferrite_core::notifications::{DecisionNoticeId, Frame, NoticeId, Notifications};
@@ -670,6 +671,8 @@ struct Thread {
     /// Its state may differ from what its windows were last told
     /// (`Threads`).
     state_changed: bool,
+    /// What its start waited on when its windows were last told.
+    shown_wait: Option<protocol::WireWait>,
     /// Where the next Session takes up the conversation when not at the
     /// end `resume` names: a rewind or a fork its provider could not make
     /// in place (`ThreadSnapshot::resume_at`).
@@ -682,21 +685,33 @@ struct Thread {
 }
 
 impl Thread {
-    /// The account a Session of `provider` runs on for this Thread: its
-    /// own, or for another Provider, whose accounts are its own, that
-    /// Provider's active one. A Subagent runs on it too (ADR 0055).
-    fn account_for(&self, provider: Provider, active: &ActiveAccounts) -> Account {
-        if provider == self.provider {
-            self.account.clone()
+    /// The account a Session of `provider` on `model` runs on for this
+    /// Thread: a served model's Endpoint; else on its Provider its own
+    /// account, unless that is its Endpoint, when its pin or the active
+    /// one; else, for another Provider, whose accounts are its own, that
+    /// Provider's active one. A Subagent runs on it too (ADR 0055, ADR
+    /// 0056).
+    fn account_for(&self, provider: Provider, model: Option<&str>, active: &ActiveAccounts) -> Account {
+        let standing = if provider != self.provider {
+            None
+        } else if self.on_endpoint() {
+            self.pin.as_ref()
         } else {
-            active.of(provider)
-        }
+            Some(&self.account)
+        };
+        runs_on(provider, model, standing, active)
     }
 
-    /// The account its next turn runs on (ADR 0055): its pin, else its
-    /// provider's active account on this machine.
+    /// Whether its model is served by an Endpoint (ADR 0056).
+    fn on_endpoint(&self) -> bool {
+        matches!(Served::of(self.provider, self.model.as_deref()), Ok(Some(_)))
+    }
+
+    /// The account its next turn runs on (ADR 0055, ADR 0056): its served
+    /// model's Endpoint, else its pin, else its provider's active account
+    /// on this machine.
     fn next_account(&self, active: &ActiveAccounts) -> Account {
-        self.pin.clone().unwrap_or_else(|| active.of(self.provider))
+        runs_on(self.provider, self.model.as_deref(), self.pin.as_ref(), active)
     }
 
     /// Run its next Session on the account its next turn runs on, when it
@@ -822,6 +837,7 @@ impl Thread {
             agent_args: None,
             project: None,
             state_changed: true,
+            shown_wait: None,
             resume_at: None,
             rewinding: None,
             reserved_worktree: None,
@@ -935,7 +951,6 @@ fn read_back_inputs(
 const DIGEST_REFOLD: Duration = Duration::from_millis(250);
 
 impl Thread {
-    /// Everything a window reads of this Thread that is not its Activity.
     /// What a window reads of this Thread beyond its Activity. Whether a
     /// Draft is starting it is the Engine's to say (`Engine::thread_state`).
     fn wire_state(&self, id: ThreadId) -> protocol::ThreadState {
@@ -957,6 +972,7 @@ impl Thread {
             first_prompt_sent: self.first_prompt_sent,
             has_prompt_history: self.prompt_history.has_entries(),
             starting: self.starting(),
+            waiting: self.waiting(),
             working: self.busy(),
             tuning: self.tuning.is_some(),
             native_queue_pending: self.native_queue.pending(),
@@ -1074,6 +1090,24 @@ impl Thread {
                 && (!self.woken || !self.awaiting.prompts.is_empty())
     }
 
+    /// What its start waits on before its CLI can start (ADR 0057), while
+    /// a window shows it starting.
+    fn waiting(&self) -> Option<protocol::WireWait> {
+        if !self.starting() {
+            return None;
+        }
+        let replacing = self.replacement.as_ref().and_then(|replacement| replacement.session.as_ref());
+        replacing.or(self.session.as_ref()).and_then(SessionLifecycle::waiting)
+    }
+
+    /// Whether what its start waits on moved since its windows were told.
+    fn wait_moved(&mut self) -> bool {
+        let waiting = self.waiting();
+        let moved = waiting != self.shown_wait;
+        self.shown_wait = waiting;
+        moved
+    }
+
     /// End a Session started unseen that nothing waits on yet: nothing of
     /// it reached a window, so the generation stands. Answers whether it
     /// did.
@@ -1172,7 +1206,16 @@ impl Thread {
     /// replaced at without cutting anything off: a PR watch is the
     /// Server's, so it goes on whatever the Session does.
     fn settled(&self) -> bool {
+        self.settled_but_for_subagents()
+            && !self.has_active_managed_subagents()
+            && !self.activity.view().running_behind()
+    }
+
+    /// Settled but for the Subagents the Engine runs for it: each runs on a
+    /// Session of its own, and wakes it when it ends.
+    fn settled_but_for_subagents(&self) -> bool {
         let view = self.activity.view();
+        let managed = |key: &AgentKey| self.managed_subagents.values().any(|managed| managed.key == *key);
         !self
             .session
             .as_ref()
@@ -1180,9 +1223,9 @@ impl Thread {
             && self.replacement.is_none()
             && self.tuning.is_none()
             && !self.busy()
-            && !self.has_active_managed_subagents()
             && !view.main_operator_turn()
-            && !view.running_behind()
+            && view.main().transcript().progress().working_background() == 0
+            && !view.children().into_iter().any(|agent| agent.working() && !managed(agent.key()))
             && view.decisions().is_empty()
             && !self.native_queue.pending()
     }
@@ -1246,15 +1289,26 @@ impl Thread {
     }
 
     /// Whether its Session has outlived its use at `now` (ADR 0032): not
-    /// at work for `HELD_AT_REST`, or at all on a `stale` CLI. Starts the
+    /// at work for `HELD_AT_REST`, or at all on a `stale` CLI or one whose
+    /// place on its self-hosted server another wants (ADR 0057). A place
+    /// wanted is given back between turns though the Subagents the Engine
+    /// runs for it work on: one may wait in line for that very place, and
+    /// each wakes it when it ends, as any rested Thread is woken. One a
+    /// wake still waits for keeps its place until the wake is its turn: a
+    /// Session started for that wake is not ended before it. Starts the
     /// count on the first call at rest.
     fn outlived_use(&mut self, now: Instant, stale: bool) -> bool {
-        if self.session.is_none() || self.at_work() {
+        let Some(session) = &self.session else {
             self.settled_at = None;
             return false;
+        };
+        if self.at_work() {
+            self.settled_at = None;
+            let between_turns = !self.scheduled_work && self.awaiting.prompts.is_empty() && self.settled_but_for_subagents();
+            return between_turns && !self.wake_waiting && session.place_wanted();
         }
         let since = *self.settled_at.get_or_insert(now);
-        stale || now.saturating_duration_since(since) >= HELD_AT_REST
+        stale || (!self.wake_waiting && session.rested(Some(since), now))
     }
 
     /// Whether the model and effort can change now: not mid-turn, not
@@ -1356,6 +1410,10 @@ pub struct Engine {
     /// Each provider's active account on this machine (ADR 0055), as its
     /// Server keeps it: what a Thread that pins none runs on.
     active_accounts: ActiveAccounts,
+    /// The Endpoints this machine holds, each with the models it served
+    /// when last asked (ADR 0056), as its Server keeps them: their rows
+    /// join Claude's catalog.
+    endpoints: Vec<(ferrite_core::endpoint::EndpointName, Vec<String>)>,
     allowance_warnings: Vec<ferrite_core::allowance::AllowanceWarning>,
     /// The accounts' usage read with no Thread.
     usage_reads: usage::UsageReads,
@@ -1448,6 +1506,7 @@ impl Engine {
             limit_cache,
             allowance_thresholds: Vec::new(),
             active_accounts: ActiveAccounts::default(),
+            endpoints: Vec::new(),
             allowance_warnings: Vec::new(),
             usage_reads: usage::UsageReads::default(),
             models_changed: false,
@@ -1657,11 +1716,40 @@ impl Engine {
         }
     }
 
+    /// The Endpoint `account` is, if it is one held here.
+    pub(crate) fn endpoint_named(&self, account: &Account) -> Option<&ferrite_core::endpoint::EndpointName> {
+        let Account::Held(id) = account else {
+            return None;
+        };
+        self.endpoints.iter().map(|(name, _)| name).find(|name| name.account_id() == *id)
+    }
+
+    /// Why `pin` is no pin when it names an Endpoint this machine holds: a
+    /// Thread runs on one by picking one of its models.
+    fn refuse_endpoint_pin(&self, pin: Option<&Account>) -> io::Result<()> {
+        match pin.and_then(|pin| self.endpoint_named(pin)) {
+            Some(name) => Err(io::Error::other(format!(
+                "{name} is a self-hosted server: a Thread runs there by picking one of its models, not by a pin."
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    /// The Endpoints this machine holds and what each serves, as its
+    /// Server keeps them (ADR 0056): Claude's catalog lists their models.
+    pub fn set_endpoints(&mut self, endpoints: Vec<(ferrite_core::endpoint::EndpointName, Vec<String>)>) {
+        if self.endpoints != endpoints {
+            self.endpoints = endpoints;
+            self.models_changed = true;
+        }
+    }
+
     /// Pin `thread` to `pin` from its next turn, or with `None` let it
     /// follow its provider's active account again (ADR 0055): a fact of
     /// its log, as its model is. A turn running finishes on the account it
     /// started on.
     pub fn pin_account(&mut self, thread: ThreadId, pin: Option<Account>) -> Result<(), LoadError> {
+        self.refuse_endpoint_pin(pin.as_ref()).map_err(LoadError::Io)?;
         let Some(state) = self.threads.get_mut(&thread) else {
             return self.store.set_pin(thread, pin, None);
         };
@@ -1697,9 +1785,11 @@ impl Engine {
         state.follow(&self.active_accounts);
     }
 
-    /// End each Session its Thread has no use for (ADR 0032). Nothing
-    /// shows it: the Thread keeps its transcript, status and generation,
-    /// and its next use starts a Session on the same conversation.
+    /// End each Session its Thread has no use for (ADR 0032), and each
+    /// finished managed Subagent's holding a place that has rested its span
+    /// (ADR 0057). Nothing shows it: the Thread keeps its transcript, status
+    /// and generation, and its next use starts a Session on the same
+    /// conversation.
     fn end_unused_sessions(&mut self) {
         let now = ferrite_core::clock::instant();
         for (id, thread) in self.threads.walk_mut() {
@@ -1708,6 +1798,16 @@ impl Engine {
                 thread.state_changed = true;
                 thread.end_session();
                 self.stale_sessions.remove(id);
+            }
+            for (sub_id, managed) in &mut thread.managed_subagents {
+                // One holding no place rests no span: it lives as long as
+                // its parent.
+                let rested = |session: &SessionLifecycle| session.rested(managed.ended_at.filter(|_| session.holds_place()), now);
+                if managed.status.is_terminal() && managed.session.as_ref().is_some_and(rested) {
+                    ferrite_core::log!("thread {id}: subagent {sub_id}: session ended, its place rested");
+                    managed.session = None;
+                    thread.state_changed = true;
+                }
             }
         }
         // A stale Session parked, deleted or already ended needs nothing:
@@ -1797,6 +1897,9 @@ impl Engine {
             .unwrap_or_default();
         let model = named.model.or(model);
         let effort = named.effort.or(effort);
+        // A served model names its account: a delegated start that carries
+        // it, so that a machine lacking it refuses, pins nothing.
+        let served = Served::of(provider, model.as_deref()).ok().flatten().map(|served| served.account());
         let agent_args = first_args.clone().and_then(launch_args::LaunchArgs::later);
         let Launch {
             resume,
@@ -1809,7 +1912,9 @@ impl Engine {
             pin,
             ..
         } = launch;
-        let account = pin.clone().unwrap_or_else(|| self.active_accounts.of(provider));
+        let pin = pin.filter(|pin| Some(pin) != served.as_ref());
+        self.refuse_endpoint_pin(pin.as_ref())?;
+        let account = runs_on(provider, model.as_deref(), pin.as_ref(), &self.active_accounts);
         let root =
             match &workspace {
                 WorkspaceChoice::Main { checkout } => checkout,
@@ -2170,6 +2275,7 @@ impl Engine {
         thread: ThreadId,
         choice: ProviderChoice,
     ) -> Result<(), ProvisionError> {
+        Served::of(choice.provider, choice.model.as_deref()).map_err(|words| ProvisionError::Tune(io::Error::other(words)))?;
         self.parked_listing.reread(thread);
         let Some(state) = self.threads.get(&thread) else {
             // Parked: the lock is whether a prompt was ever sent, which the
@@ -2177,9 +2283,11 @@ impl Engine {
             if self.store.prompted(thread).map_err(ProvisionError::Store)? {
                 return Err(ProvisionError::Locked);
             }
+            let standing = self.store.peek(thread).map_err(ProvisionError::Store)?;
+            let effort = (standing.provider == choice.provider).then_some(standing.effort).flatten();
             return self
                 .store
-                .set_provider(thread, choice.provider, choice.model, None, None)
+                .set_provider(thread, choice.provider, choice.model, effort, None)
                 .map_err(ProvisionError::Store);
         };
         if state.provider == choice.provider && state.model == choice.model {
@@ -2268,7 +2376,7 @@ impl Engine {
             state.session_project_root.as_deref(),
             state.workspace.as_ref(),
         );
-        let account = state.account_for(provider, &self.active_accounts);
+        let account = state.account_for(provider, model.as_deref(), &self.active_accounts);
         let session = if state.session.is_none() {
             None
         } else {
@@ -2450,7 +2558,7 @@ impl Engine {
             // A pin is an account of the provider it was made on.
             state.pin = None;
         }
-        state.account = state.account_for(provider, &self.active_accounts);
+        state.account = state.account_for(provider, model.as_deref(), &self.active_accounts);
         state.provider = provider;
         state.model = model;
         state.effort = effort;
@@ -3720,6 +3828,7 @@ impl Engine {
             if let Some(session) = thread.session.as_ref().and_then(SessionLifecycle::session) {
                 thread.state_changed |= thread.announced.ask(session);
             }
+            thread.state_changed |= thread.wait_moved();
             // Fold answers from the previous frame before asking the Lexer
             // for new work; highlighted Blocks remain an explicit next-frame wake.
             let highlighted = thread.activity.apply(ActivityInput::DrainHighlights);
@@ -4426,9 +4535,35 @@ impl Engine {
         self.spawner.discover_commands(provider, cwd)
     }
 
-    /// The provider's announced model rows, else the fallback catalog.
+    /// What windows and the Factory are sent of the provider's models:
+    /// what its agents announced, and for Claude each Endpoint's rows
+    /// after the announced-or-fallback ones. With no Endpoint rows, what
+    /// was announced alone, nothing until then: a window applies the
+    /// fallback itself, and a Factory check leaves an unlisted provider
+    /// unchecked. Endpoint rows never stand in for the fallback, so a
+    /// window from before them still lists Claude's own models.
+    pub fn listed_models(&self, provider: Provider) -> Vec<ModelInfo> {
+        let announced = self.announced_models(provider);
+        let served: Vec<ModelInfo> = match provider {
+            Provider::Claude => self
+                .endpoints
+                .iter()
+                .flat_map(|(name, models)| ferrite_core::endpoint::rows(name, models))
+                .collect(),
+            _ => Vec::new(),
+        };
+        if served.is_empty() {
+            return announced;
+        }
+        let mut rows = ferrite_core::models::catalog(provider, &announced);
+        rows.extend(served);
+        rows
+    }
+
+    /// The provider's listed rows, the fallback catalog standing in for
+    /// what no agent announced: what agents and the titler read.
     pub fn model_catalog(&self, provider: Provider) -> Vec<ModelInfo> {
-        ferrite_core::models::catalog(provider, &self.announced_models(provider))
+        ferrite_core::models::catalog(provider, &self.listed_models(provider))
     }
 
     /// Change an idle Thread's model through its live native Session control.
@@ -4449,7 +4584,27 @@ impl Engine {
         thread: ThreadId,
         model: Option<String>,
     ) -> Result<(), ProvisionError> {
+        if let Some(provider) = self.crossing(thread, model.as_deref())? {
+            return self.change_provider(thread, ProviderChoice { provider, model });
+        }
         let effort = self.tuning(thread)?.1;
+        if model.as_deref().is_some_and(Served::written) {
+            // A Session on a server was started on its model, its aliases
+            // and its place there: one at rest ends, and the next turn
+            // resumes the conversation on the new model, asked of the
+            // server first.
+            if let Some(state) = self.threads.get_mut(&thread) {
+                state.tunable()?;
+                if state.session.is_some() {
+                    if state.at_work() {
+                        return Err(ProvisionError::Busy);
+                    }
+                    ferrite_core::log!("thread {thread}: session ended: its served model changed");
+                    state.end_session();
+                }
+            }
+            return self.retune(thread, model, effort);
+        }
         let Some(state) = self.threads.get_mut(&thread) else {
             return self
                 .store
@@ -4460,11 +4615,12 @@ impl Engine {
         if state.model == model && model.is_some() {
             return Ok(());
         }
+        let told = session_model(state.provider, model.as_deref())?;
         let native = state
             .session
             .as_mut()
             .and_then(SessionLifecycle::session_mut)
-            .map(|session| session.set_model(model.as_deref()));
+            .map(|session| session.set_model(told));
         match native {
             Some(Ok(ack)) => self.await_tuning(thread, Tune::Model(model), ack),
             Some(Err(error)) if error.kind() != io::ErrorKind::Unsupported => {
@@ -4491,6 +4647,11 @@ impl Engine {
         thread: ThreadId,
         effort: Option<String>,
     ) -> Result<(), ProvisionError> {
+        if self.tuning(thread)?.0.as_deref().is_some_and(Served::written) {
+            return Err(ProvisionError::Tune(io::Error::other(
+                "A self-hosted model takes no effort: no server says what one means to it.",
+            )));
+        }
         let Some(state) = self.threads.get_mut(&thread) else {
             let meta = self.store.peek(thread).map_err(ProvisionError::Store)?;
             return self
@@ -4574,7 +4735,10 @@ impl Engine {
             {
                 // Put back, unanswered: the header still names the old.
                 let _ = match change {
-                    Tune::Model(_) => session.set_model(state.model.as_deref()),
+                    Tune::Model(_) => match session_model(state.provider, state.model.as_deref()) {
+                        Ok(told) => session.set_model(told),
+                        Err(_) => Err(io::ErrorKind::InvalidInput.into()),
+                    },
                     Tune::Effort(_) => session.set_effort(
                         state
                             .effort
@@ -4669,6 +4833,24 @@ impl Engine {
         changed
     }
 
+    /// The Provider of `thread` when `model` is served by another backend
+    /// than its model now: an Endpoint where it has none, none where it has
+    /// one, or another Endpoint. Such a change is a Provider change's: no
+    /// conversation is replayed to another backend, whose context window
+    /// differs and which cannot read another's thinking.
+    fn crossing(&self, thread: ThreadId, model: Option<&str>) -> Result<Option<Provider>, ProvisionError> {
+        let (provider, standing) = match self.threads.get(&thread) {
+            Some(state) => (state.provider, state.model.clone()),
+            None => {
+                let meta = self.store.peek(thread).map_err(ProvisionError::Store)?;
+                (meta.provider, meta.model)
+            }
+        };
+        let endpoint = |model| Served::of(provider, model).map(|served| served.map(|served| served.endpoint));
+        let to = endpoint(model).map_err(|words| ProvisionError::Tune(io::Error::other(words)))?;
+        Ok((endpoint(standing.as_deref()).ok().flatten() != to).then_some(provider))
+    }
+
     /// A Thread's current model and effort, live or off the header.
     fn tuning(&self, thread: ThreadId) -> Result<(Option<String>, Option<String>), ProvisionError> {
         match self.threads.get(&thread) {
@@ -4708,6 +4890,15 @@ impl Engine {
         let provider = state.provider;
         self.replace_session(thread, provider, model, effort, ReplacementKind::Retune)
     }
+}
+
+/// `model` as a Session is told it (`endpoint::to_session`): a served
+/// model's id on its server. One written wrong never reaches a Session.
+fn session_model(provider: Provider, model: Option<&str>) -> Result<Option<&str>, ProvisionError> {
+    model
+        .map(|model| ferrite_core::endpoint::to_session(provider, model))
+        .transpose()
+        .map_err(|words| ProvisionError::Tune(io::Error::other(words)))
 }
 
 impl Engine {
@@ -4953,7 +5144,7 @@ impl Engine {
             .map(|provider| protocol::ProviderState {
                 provider,
                 live_sessions: self.live_sessions(provider),
-                models: self.announced_models(provider),
+                models: self.listed_models(provider),
                 limits: Some(self.account_limits(provider, &Account::Cli).into()),
                 accounts: self.account_states(provider),
             })
@@ -5525,11 +5716,7 @@ impl Engine {
     /// Cancel a submitted startup before changing a draft's choices. The
     /// draft slot and Composer remain; cancellation emits no completion.
     pub fn cancel_draft_start(&mut self, draft: DraftId) -> io::Result<bool> {
-        let Some(thread) = self
-            .bootstraps
-            .iter()
-            .find_map(|(id, pending)| (pending.draft == Some(draft)).then_some(*id))
-        else {
+        let Some(thread) = self.draft_thread(draft) else {
             return Ok(false);
         };
         self.bootstraps.remove(&thread);
@@ -5555,10 +5742,11 @@ impl Engine {
             .is_some_and(|pending| pending.draft.is_some())
     }
 
-    pub fn draft_starting(&self, draft: DraftId) -> bool {
+    /// The Thread `draft`'s first send is starting, while it starts.
+    pub fn draft_thread(&self, draft: DraftId) -> Option<ThreadId> {
         self.bootstraps
-            .values()
-            .any(|pending| pending.draft == Some(draft))
+            .iter()
+            .find_map(|(thread, pending)| (pending.draft == Some(draft)).then_some(*thread))
     }
 
     pub fn take_bootstrap_results(&mut self) -> Vec<BootstrapResult> {
@@ -5725,6 +5913,18 @@ impl<'a> ThreadView<'a> {
     /// turn runs on (ADR 0055).
     pub fn account(&self) -> &'a Account {
         &self.state.account
+    }
+
+    /// What a plain child of this Thread runs on, when it is on its
+    /// provider: the account this Thread runs on, unless that is its served
+    /// model's Endpoint, which never takes a plain model; then its pin, or
+    /// with none its provider's active account (`None`), as a managed
+    /// Subagent's (`Thread::account_for`).
+    pub fn plain_account(&self) -> Option<&'a Account> {
+        match self.state.on_endpoint() {
+            true => self.state.pin.as_ref(),
+            false => Some(&self.state.account),
+        }
     }
 
     /// The model this Thread chose, in the window or by its launch
@@ -6120,6 +6320,16 @@ pub const CARRY_CHARS: usize = 6_000;
 /// pairs that fit the budget, oldest first, each `User:`/`Assistant:`
 /// pair as it was said (an answer that never came is left out). One pair
 /// too long for the whole budget keeps its head and says so.
+/// The model a start's launch arguments name for `provider`, as its
+/// first Session takes it: Claude's `--model`, Codex's `-m` too.
+pub fn launch_model(provider: Provider, args: &[String]) -> Option<String> {
+    let mut launch = launch_args::LaunchArgs {
+        provider,
+        args: args.to_vec(),
+    };
+    launch.take_choice().model
+}
+
 pub fn carry_digest(from: Provider, exchanges: &[(String, String)]) -> String {
     let mut entries: Vec<String> = exchanges
         .iter()

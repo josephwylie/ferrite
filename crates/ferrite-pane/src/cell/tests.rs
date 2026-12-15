@@ -37,6 +37,7 @@ impl Kept {
                 environment: None,
                 machine: None,
                 copy_live: None,
+                starting: None,
                 mode: "default".into(),
             }),
         }

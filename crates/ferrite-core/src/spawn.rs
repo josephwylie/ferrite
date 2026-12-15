@@ -3,8 +3,9 @@
 //! class below the Server's (ADR 0034).
 
 use std::ffi::OsStr;
+use std::io;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Child, Command};
 
 /// `CREATE_NO_WINDOW`: the child gets no console of its own.
 ///
@@ -31,6 +32,71 @@ impl NoConsoleWindow for Command {
         }
         self
     }
+}
+
+/// Make `command`'s child outlive this process: a session of its own on
+/// Unix, so the hangup when the session that started this process ends
+/// (`ferrited bridge`'s ssh session, ADR 0026) never reaches it; on
+/// Windows, out of this process's job, in a process group of its own and
+/// with no console.
+pub fn detach(command: &mut Command) -> &mut Command {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: setsid is async-signal-safe, and nothing else runs
+        // between fork and exec.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        command.creation_flags(DETACHED | CREATE_BREAKAWAY_FROM_JOB);
+    }
+    command
+}
+
+/// Spawn a `detach`ed `command`. A job this process cannot leave
+/// (Windows) keeps the child in it: it then lives as long as this process
+/// would have.
+pub fn spawn_detached(command: &mut Command) -> io::Result<Child> {
+    #[cfg(windows)]
+    match command.spawn() {
+        Err(error) if refused_by_job(&error) => {
+            use std::os::windows::process::CommandExt;
+            crate::log!("a detached child starts inside this process's job");
+            command.creation_flags(DETACHED);
+        }
+        spawned => return spawned,
+    }
+    command.spawn()
+}
+
+/// `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`.
+#[cfg(windows)]
+const DETACHED: u32 = 0x0000_0008 | 0x0000_0200 | 0x0800_0000;
+
+/// Whether `error` is a job's refusal to let this process's child leave
+/// it: access denied while this process is in a job. Any other denial is
+/// denied again without the flag, so it is never hidden.
+#[cfg(windows)]
+fn refused_by_job(error: &io::Error) -> bool {
+    use windows_sys::Win32::System::JobObjects::IsProcessInJob;
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    let mut in_job = 0;
+    // SAFETY: the pseudo-handle of this process needs no closing, a null
+    // job asks of any job, and `in_job` outlives the call.
+    error.raw_os_error() == Some(ERROR_ACCESS_DENIED)
+        && unsafe { IsProcessInJob(GetCurrentProcess(), std::ptr::null_mut(), &mut in_job) } != 0
+        && in_job != 0
 }
 
 /// `BELOW_NORMAL_PRIORITY_CLASS`: the class a child of a below-normal

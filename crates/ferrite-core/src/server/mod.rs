@@ -18,7 +18,7 @@ pub mod restart;
 /// A Server's own stable id: made once, the first time a Server starts on
 /// its Store, and kept there, so every boot and every route to it (ssh, a
 /// paired link) names the same Server. Its `welcome` says it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ServerId(String);
 

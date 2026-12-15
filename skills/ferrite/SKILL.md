@@ -88,9 +88,34 @@ Ferrite's server-to-server remote subagent transport and stdio MCP bridge (`ferr
 "$F" subagent host_poll rsub-1
 "$F" subagent host_answer rsub-1 perm_1 --answer '{"kind":"allow","input":{}}'
 "$F" subagent host_stop rsub-1
+"$F" endpoint hold gpu pc-holder-1
+"$F" endpoint release gpu pc-holder-1
+"$F" endpoint address gpu
 "$F" tools list
 "$F" tools call spawn_subagent --arguments '{"task":"Check tests"}'
 ```
+
+## Run on a self-hosted model
+
+A model whose name starts with `@` (`@gpu/qwen3-coder`) runs on a model
+server the user hosts and added in Settings › Accounts (an Endpoint).
+It is a Claude model: pass provider `claude`, from a Thread of any
+provider, and the whole name as the model.
+
+```bash
+"$F" subagent start "Summarise the failing tests." --provider claude --model @gpu/qwen3-coder
+"$F" thread start --provider claude --args --model=@gpu/qwen3-coder --title local
+```
+
+`"$F" provider list` lists each one under `claude`, as
+`orchestrator_capabilities` does. Your `spawn_subagent`, `spawn_thread`
+and `delegate_task` tools take it the same way. Such a model is slow, and
+its start may wait for its server to start or for a free slot: start it
+in the background and let its wake tell you it finished. It runs
+on its server alone, never on a subscription: a machine that does not hold
+the Endpoint refuses the start by name, and so does one that cannot reach
+the server. Its Thread takes its first line as its title, and reports no
+usage.
 
 ## Start a Thread and give it work
 

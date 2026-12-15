@@ -162,7 +162,7 @@ impl Spawner for Spawn {
             return self.spawn(request).map(SessionLifecycle::ready);
         };
         let session = self.started();
-        SessionLifecycle::background(move || {
+        SessionLifecycle::background(move |_| {
             let _ = gate.recv();
             Ok(Box::new(session) as Box<dyn Session + Send>)
         })
@@ -903,6 +903,7 @@ fn an_idle_thread_with_no_session_keeps_its_seq_and_activity() {
 
 /// A Thread pinned to a held account is on it still in the Engine that
 /// continues it: its next Session starts there, not on the CLI's sign-in.
+/// The active accounts go with it.
 #[test]
 fn a_thread_keeps_its_account_across_a_restart() {
     use ferrite_core::account::{Account, AccountId};
@@ -911,6 +912,9 @@ fn a_thread_keeps_its_account_across_a_restart() {
     let mut run = Run::open(&origin, scratch("account-restarted"), thread, at);
     let work = Account::Held(AccountId::new("work"));
     run.engine.pin_account(thread, Some(work.clone())).unwrap();
+    let mut active = ferrite_core::account::ActiveAccounts::default();
+    active.set(Provider::Claude, Account::Held(AccountId::new("home")), 1);
+    run.engine.set_active_accounts(active.clone());
     let Frozen { handoff, left } = run.engine.freeze();
     assert!(left.is_empty());
     let handoff = through_json(handoff);
@@ -926,6 +930,7 @@ fn a_thread_keeps_its_account_across_a_restart() {
     .unwrap();
     assert!(failures.is_empty());
     assert_eq!(engine.threads[&thread].account, work);
+    assert_eq!(engine.active_accounts, active, "what a Subagent thaws on, before the Server says");
 }
 
 /// `actual` is `expected`; where it is not, the first place they part.

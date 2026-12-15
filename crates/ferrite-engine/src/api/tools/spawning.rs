@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use ferrite_core::endpoint::Served;
 use ferrite_core::provider::Provider;
 use ferrite_core::runtime_mode::RuntimeMode;
 use ferrite_core::ThreadId;
@@ -36,13 +37,15 @@ const LOCAL_INSTRUCTIONS: &str = "## Ferrite subagents and threads
 
 - Use `spawn_subagent` when spawning a subagent from another provider (`claude`, `codex`, `gemini`, `grok`). It runs inside this Thread's Lineage and transcript without creating a new sidebar Thread, and runs asynchronously by default (completion wakes this Thread; use `subagent_send` for follow-up messages or mid-turn steers).
 - Use `spawn_thread` only when a brand-new standalone Thread in Ferrite's sidebar is wanted.
-- Never shell out to `ferrite thread start` when spawning a subagent: call `spawn_subagent`.";
+- Never shell out to `ferrite thread start` when spawning a subagent: call `spawn_subagent`.
+- A model starting `@` (`@gpu/qwen3-coder`) runs on a model server the user hosts: pass it with provider `claude`, from a Thread of any provider. `ferrite provider list` lists them. It is slow, and its start may wait for its server to start or for a free slot: start it async and wait for its wake.";
 
 const LINKED_INSTRUCTIONS: &str = "## Ferrite subagents and threads
 
 - Use `spawn_subagent` when spawning a subagent from another provider (`claude`, `codex`, `gemini`, `grok`). It runs inside this Thread's Lineage and transcript without creating a new sidebar Thread, and runs asynchronously by default (completion wakes this Thread; use `subagent_send` for follow-up messages or mid-turn steers).
 - Use `spawn_thread` only when a brand-new standalone Thread in Ferrite's sidebar is wanted.
 - Never shell out to `ferrite thread start` when spawning a subagent: call `spawn_subagent`.
+- A model starting `@` (`@gpu/qwen3-coder`) runs on a model server the user hosts: pass it with provider `claude`, from a Thread of any provider. `ferrite provider list` lists them. It is slow, and its start may wait for its server to start or for a free slot: start it async and wait for its wake.
 - Pass `machine` to `spawn_subagent` or `spawn_thread` to run on a saved remote machine.";
 
 pub(super) fn instructions(linked_machines: bool) -> &'static str {
@@ -91,7 +94,7 @@ pub(super) fn definitions(linked_machines: bool) -> Vec<Definition> {
             json!({
                 "type": "string",
                 "minLength": 1,
-                "description": "Optional model id for the chosen provider."
+                "description": "Optional model id for the chosen provider. One starting `@` is self-hosted, on provider `claude`."
             }),
         ),
         (
@@ -182,7 +185,7 @@ pub(super) fn definitions(linked_machines: bool) -> Vec<Definition> {
             json!({
                 "type": "string",
                 "minLength": 1,
-                "description": "Optional model id."
+                "description": "Optional model id. One starting `@` is self-hosted, on provider `claude`."
             }),
         ),
         (
@@ -410,6 +413,8 @@ fn spawn_subagent(
         .ok_or_else(|| invalid("Pass task: what the subagent should do."))?
         .to_string();
     let provider = parse_provider(&arguments["provider"])?;
+    let model = opt_str(&arguments["model"]);
+    served_on(provider, model.as_deref())?;
     let mode_cap = parse_runtime_mode(&arguments["runtimeMode"])?;
     let machine = resolve_remote_machine(&arguments["machine"], ask)?;
     let wait_mode = arguments["mode"].as_str() == Some("wait");
@@ -425,7 +430,7 @@ fn spawn_subagent(
         thread: None,
         task,
         provider,
-        model: opt_str(&arguments["model"]),
+        model,
         effort: opt_str(&arguments["effort"]),
         title: opt_str(&arguments["title"]),
         role: opt_str(&arguments["role"]),
@@ -593,6 +598,7 @@ fn spawn_thread(
             .and_then(|current| serde_json::from_value::<Provider>(current["thread"]["provider"].clone()).ok()),
         None => None,
     };
+    served_on(effective_provider, model.as_deref())?;
     let args = provider_cli_args(effective_provider, model.as_deref(), effort.as_deref());
 
     let started = ask(Method::ThreadStart(ThreadStartParams {
@@ -741,6 +747,16 @@ fn opt_str(value: &Value) -> Option<String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
+}
+
+/// A self-hosted model runs on Claude alone: on another provider it is
+/// refused here, before anything starts. One whose provider is inherited
+/// is the Server's to refuse.
+fn served_on(provider: Option<Provider>, model: Option<&str>) -> Result<(), Refusal> {
+    match (provider, model) {
+        (Some(provider), Some(model)) => Served::parse(provider, model).map(drop).map_err(invalid),
+        _ => Ok(()),
+    }
 }
 
 fn invalid(message: impl Into<String>) -> Refusal {
@@ -1023,5 +1039,36 @@ mod tests {
             &ask,
         );
         assert!(bad_provider.is_error);
+    }
+
+    /// A self-hosted model on another provider than Claude is refused in
+    /// words before anything is asked; on Claude it is passed on whole,
+    /// as the Thread's model.
+    #[test]
+    fn a_self_hosted_model_runs_on_claude_alone() {
+        let refused = |tool: &str| {
+            let ask = |_: Method| -> Result<Value, Refusal> { unreachable!() };
+            let arguments =
+                json!({ "task": "hi", "prompt": "hi", "cwd": "/repo", "provider": "codex", "model": "@gpu/qwen3-coder" });
+            let answer = call(tool, &arguments, ThreadId::new(1), None, &Default::default(), &ask);
+            assert!(answer.is_error, "{tool}");
+            serde_json::from_str::<Value>(&answer.text).unwrap()["message"].clone()
+        };
+        for tool in ["spawn_subagent", "spawn_thread"] {
+            assert_eq!(refused(tool), "@gpu/qwen3-coder is a self-hosted model, which runs on Claude, not on Codex.");
+        }
+
+        let ask = |method: Method| -> Result<Value, Refusal> {
+            match method {
+                Method::ThreadStart(params) => {
+                    assert_eq!(params.args, ["--model", "@gpu/qwen3-coder"]);
+                    Ok(json!({ "thread": { "thread": 9, "provider": "claude" } }))
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        };
+        let arguments = json!({ "provider": "claude", "model": "@gpu/qwen3-coder", "cwd": "/repo" });
+        let answer = call("spawn_thread", &arguments, ThreadId::new(1), None, &Default::default(), &ask);
+        assert!(!answer.is_error, "{}", answer.text);
     }
 }
