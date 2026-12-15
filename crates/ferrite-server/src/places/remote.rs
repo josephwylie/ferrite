@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use ferrite_core::endpoint::EndpointName;
+use ferrite_core::endpoint::{EndpointName, GivenBack};
 use ferrite_core::machine::Machine;
 use ferrite_core::server::ServerId;
 use ferrite_engine::api::schema::{EndpointHoldParams, EndpointParams, EndpointReleaseParams, HoldSpot};
@@ -51,7 +51,7 @@ impl Server {
     /// home to.
     pub(crate) fn api_endpoint_release(&mut self, params: EndpointReleaseParams) -> Result<Value, ApiError> {
         let name = EndpointName::parse(&params.endpoint).map_err(|why| ApiError::new(Code::InvalidRequest, why))?;
-        self.places.release(&name, params.holder);
+        self.places.release(&name, params.holder, GivenBack::Ended);
         Ok(json!({ "ok": true }))
     }
 

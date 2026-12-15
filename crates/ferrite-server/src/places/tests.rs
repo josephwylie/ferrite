@@ -224,7 +224,7 @@ fn a_full_server_seats_its_line_oldest_first() {
     drop(first);
     until("the second is seated", || world.ask(2) == Spot::Held { wanted: true });
     assert_eq!(world.ask(3), Spot::Waiting { ahead: 0 });
-    world.places.give_back(&gpu(), &HolderId::Here(1002));
+    world.places.give_back(&gpu(), &HolderId::Here(1002), GivenBack::Ended);
     until("the third is seated", || world.ask(3) == Spot::Held { wanted: false });
 }
 
@@ -449,6 +449,65 @@ fn a_place_asked_for_while_the_server_stops_wakes_it_again() {
     assert_eq!(world.stub.starts.load(Ordering::SeqCst), 1, "woken again");
 }
 
+/// A park that gives back the last place rests its server at once, by an
+/// unload or by its stop command, and is told due now while it runs, then
+/// rested; it is not rested again while nobody uses it. A server nothing
+/// rests is rested by no park.
+#[test]
+fn a_park_of_the_last_place_rests_the_server_at_once() {
+    for hosting in [Hosting::unloading(None, Some(10)).unwrap(), hosting(None, true, Some(10))] {
+        let world = world(hosting, true);
+        let rests = || world.stub.unloads.load(Ordering::SeqCst) + world.stub.stops.load(Ordering::SeqCst);
+        let told = || world.places.standing().get(&gpu()).copied();
+        let place = world.take().unwrap();
+        let (release, released) = mpsc::channel();
+        *world.stub.held_stop.lock().unwrap() = Some(released);
+        place.give_back(GivenBack::Parked);
+        until("it is rested at once", || rests() == 1);
+        assert_eq!(told(), Some(Standing::Due(world.places.now())), "due now while it is rested");
+        release.send(()).unwrap();
+        until("it is rested", || told() == Some(Standing::Rested));
+        world.step(60 * MINUTE);
+        world.places.rest();
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(rests(), 1, "rested once while nobody uses it");
+    }
+
+    let unrested = world(hosting(None, true, None), true);
+    unrested.take().unwrap().give_back(GivenBack::Parked);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(unrested.stub.stops.load(Ordering::SeqCst) + unrested.stub.unloads.load(Ordering::SeqCst), 0);
+}
+
+/// A park while another holds a place on the server, or waits for one,
+/// rests nothing: the one waiting is seated. A place given back any other
+/// way, the last one too, waits its idle minutes.
+#[test]
+fn a_park_while_the_server_is_used_rests_nothing() {
+    let world = world(Hosting::unloading(Some(1), Some(10)).unwrap(), true);
+    let unloads = || world.stub.unloads.load(Ordering::SeqCst);
+    let first = world.take().unwrap();
+    let (waiting, _) = world.take_off(Arc::new(AtomicBool::new(false)));
+    until("the second waits", || first.wanted());
+    first.give_back(GivenBack::Parked);
+    let second = waiting.join().unwrap().unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(unloads(), 0, "parked while another waits");
+
+    *world.stub.hosting.lock().unwrap() = Hosting::unloading(Some(2), Some(10)).unwrap();
+    let third = world.take().unwrap();
+    second.give_back(GivenBack::Parked);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(unloads(), 0, "parked while another holds a place");
+
+    drop(third);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(unloads(), 0, "the last place, given back as a Session settles");
+    world.step(10 * MINUTE);
+    world.places.rest();
+    until("rested after its idle minutes", || unloads() == 1);
+}
+
 /// A holder on another computer that stops asking is let go, and the
 /// place it held goes to the next in line.
 #[test]
@@ -484,7 +543,7 @@ fn a_holder_from_before_a_restart_gets_its_place_back_only_if_free() {
     });
     std::thread::sleep(Duration::from_millis(50));
     assert!(!parked.is_finished(), "parked while its spot stands");
-    world.places.release(&gpu(), "before".into());
+    world.places.release(&gpu(), "before".into(), GivenBack::Ended);
     assert!(matches!(parked.join().unwrap(), Spot::Waiting { ahead: 0 } | Spot::Held { .. }));
     assert_eq!(there("before", true), Spot::Lost, "given back, it takes none again");
     until("the next is seated", || there("new", false) == Spot::Held { wanted: false });
@@ -703,7 +762,7 @@ fn home_api(name: &str, places: Arc<Mutex<Places>>, asks: Arc<AtomicUsize>, olde
                         }
                         Some("endpoint.release") if !older => {
                             let params: EndpointReleaseParams = serde_json::from_value(params).unwrap();
-                            places.release(&gpu(), params.holder);
+                            places.release(&gpu(), params.holder, GivenBack::Ended);
                             Ok(serde_json::json!({ "ok": true }))
                         }
                         _ => Err(("unknown_method", "no such method".to_owned())),
