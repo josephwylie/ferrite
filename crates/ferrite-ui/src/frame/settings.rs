@@ -496,14 +496,27 @@ pub enum DetailBody {
         windows: Vec<UsageWindow>,
     },
     /// A self-hosted server: its facts, each with a value, top to bottom,
-    /// and each model it serves as it names it, working while it is asked
-    /// again, then why that failed.
+    /// its "Free the GPU when idle" switch where its home can, and when it
+    /// is rested; then each model it serves as it names it, working while
+    /// it is asked again, then why that failed.
     Endpoint {
         facts: Vec<Fact>,
+        frees: Option<Frees>,
+        /// `Frees the GPU in 6 min`, `GPU freed`, `Stops in 6 min`.
+        rest: Option<SharedString>,
         models: Vec<SharedString>,
         refreshing: bool,
         refused: Option<SharedString>,
     },
+}
+
+/// A server's "Free the GPU when idle" switch: whether it is on, after how
+/// long (`after 10 min`), and what flips it.
+#[derive(Clone)]
+pub struct Frees {
+    pub on: bool,
+    pub after: SharedString,
+    pub toggle: ConnectionAction,
 }
 
 /// One of a server's facts: `Address`, `http://100.64.0.7:8080`.

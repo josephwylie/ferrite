@@ -11,7 +11,7 @@ use super::*;
 use ferrite_client::cockpit::{Ask, ServerState};
 use ferrite_core::account::{Account, AccountId};
 use ferrite_settings::accounts::{AccountsEvent, AccountsInputs, AccountsView, MachineFacts};
-use ferrite_settings::endpoint::{Connect, EndpointEvent, EndpointView, Kept, Purpose};
+use ferrite_settings::endpoint::{Connect, EndpointEvent, EndpointView, Finder, Kept, Purpose};
 use ferrite_settings::sheet::{ProviderInputs, SettingsEvent, SettingsInputs, SettingsView};
 use ferrite_settings::sign_in::{SignInEvent, SignInView, Step};
 use ferrite_ui::source::Source;
@@ -122,9 +122,10 @@ impl CockpitView {
     ) {
         let asked = match event.clone() {
             AccountsEvent::Add => return self.account_sheet(None, cx),
-            AccountsEvent::AddEndpoint => return self.endpoint_sheet(Purpose::Add, cx),
+            AccountsEvent::AddEndpoint => return self.add_endpoint_sheet(cx),
             AccountsEvent::EditEndpoint(id) => return self.edit_endpoint_sheet(id, cx),
             AccountsEvent::Refresh(id) => return self.refresh_endpoint(id, cx),
+            AccountsEvent::SetHosting(id, hosting) => return self.set_hosting(id, hosting, cx),
             AccountsEvent::Renew(id, name) => return self.account_sheet(Some((id, name)), cx),
             AccountsEvent::SignIn(machine, provider) => return self.sign_in_cli(machine, provider, cx),
             AccountsEvent::Shown => {
@@ -178,10 +179,45 @@ impl CockpitView {
         self.show_sheet(sheets::Sheet::SignIn(sheet), cx);
     }
 
-    /// Put up the sheet that adds a self-hosted server on the first
-    /// machine that reaches it, or changes one on its home. Once it is
-    /// kept, Settings › Accounts comes back with it selected.
-    pub(super) fn endpoint_sheet(&mut self, purpose: Purpose, cx: &mut Context<Self>) {
+    /// Put up the sheet that adds a self-hosted server, listing first
+    /// those found on each computer that keeps servers, each beside the
+    /// name the operator knows its computer by.
+    fn add_endpoint_sheet(&mut self, cx: &mut Context<Self>) {
+        let model = self.cockpit.clone();
+        let here = self.cockpit.read(cx).this_computer();
+        let machines = self
+            .cockpit
+            .read(cx)
+            .machines()
+            .map(|machine| {
+                let name: SharedString = match Some(machine) == here {
+                    true => std::env::var("HOSTNAME")
+                        .or_else(|_| std::env::var("COMPUTERNAME"))
+                        .map_or_else(|_| "this computer".into(), Into::into),
+                    false => self.machine_label(machine, cx).map_or_else(|| self.place_of(machine, cx), Into::into),
+                };
+                (machine, name)
+            })
+            .collect();
+        let held = self
+            .accounts_inputs(cx)
+            .endpoints
+            .into_iter()
+            .map(|shared| (shared.name, shared.home.map(|home| home.machine), shared.endpoint.address))
+            .collect();
+        let finder = Finder {
+            find: std::rc::Rc::new(move |cx| model.update(cx, |cockpit, _| cockpit.find_endpoints())),
+            machines,
+            held,
+        };
+        self.endpoint_sheet(Purpose::Add, Some(finder), cx);
+    }
+
+    /// Put up the sheet that adds a self-hosted server on the machine it
+    /// was found on, or the first that reaches it, or changes one on its
+    /// home; adding, with `finder` it lists the servers found first. Once
+    /// it is kept, Settings › Accounts comes back with it selected.
+    pub(super) fn endpoint_sheet(&mut self, purpose: Purpose, finder: Option<Finder>, cx: &mut Context<Self>) {
         let model = self.cockpit.clone();
         let editing = match &purpose {
             Purpose::Add => None,
@@ -195,11 +231,15 @@ impl CockpitView {
                     connection.key,
                     connection.context,
                     Some(connection.hosting),
+                    connection.on,
                 ),
                 Some(id) => cockpit.edit_endpoint(id.clone(), connection.address, connection.key, connection.context, connection.hosting),
             })
         });
-        let sheet = cx.new(|cx| EndpointView::new(purpose, connect, cx));
+        let sheet = cx.new(|cx| match finder {
+            Some(finder) => EndpointView::finding(finder, connect, cx),
+            None => EndpointView::new(purpose, connect, cx),
+        });
         cx.subscribe(&sheet, |root, _, event: &EndpointEvent, cx| match event {
             EndpointEvent::Kept(id) => {
                 let settings = root.show_settings(cx);
@@ -233,8 +273,9 @@ impl CockpitView {
             address: shared.endpoint.address.to_string(),
             context: shared.endpoint.context,
             hosting: home.hosting,
+            unloads: home.reported.unloads,
         };
-        self.endpoint_sheet(Purpose::Edit(kept), cx);
+        self.endpoint_sheet(Purpose::Edit(kept), None, cx);
     }
 
     /// Ask the self-hosted server `id` again what it serves, and tell
@@ -247,6 +288,36 @@ impl CockpitView {
             }
         };
         match self.cockpit.update(cx, |cockpit, _| cockpit.refresh_endpoint(id.clone())) {
+            Ok(answer) => self.when_answered(
+                Ask::of(answer),
+                move |view, answered, cx| {
+                    let refused = answered.err().map(|error| error.to_string().into());
+                    tell(view, id, refused, cx);
+                },
+                cx,
+            ),
+            Err(error) => tell(self, id, Some(error.to_string().into()), cx),
+        }
+    }
+
+    /// Host the self-hosted server `id` as `hosting` on its home, all else
+    /// as it is kept, and tell Settings › Accounts how that went.
+    fn set_hosting(&mut self, id: AccountId, hosting: ferrite_core::endpoint::Hosting, cx: &mut Context<Self>) {
+        let tell = |view: &mut Self, id: AccountId, refused: Option<SharedString>, cx: &mut Context<Self>| {
+            if let Some(settings) = view.settings_sheet(cx) {
+                let accounts = settings.read(cx).accounts().clone();
+                accounts.update(cx, |accounts, cx| accounts.hosted(id, refused, cx));
+            }
+        };
+        let shared = self.accounts_inputs(cx).endpoints.into_iter().find(|shared| shared.name.account_id() == id);
+        let asked = match shared {
+            Some(shared) => self.cockpit.update(cx, |cockpit, _| {
+                let address = shared.endpoint.address.to_string();
+                cockpit.edit_endpoint(id.clone(), address, None, shared.endpoint.context, hosting)
+            }),
+            None => Err(std::io::Error::other(format!("{} is no self-hosted server.", id.as_str()))),
+        };
+        match asked {
             Ok(answer) => self.when_answered(
                 Ask::of(answer),
                 move |view, answered, cx| {

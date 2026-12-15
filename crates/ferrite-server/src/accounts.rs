@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ferrite_core::account::{Account, AccountId, AccountLabel, AccountSet, ActiveAccounts, Held, Record, Token, TOKEN_LIFETIME_MS};
-use ferrite_core::endpoint::{Address, Endpoint, EndpointName, Hosting, Reported, Whose};
+use ferrite_core::endpoint::{Address, Endpoint, EndpointName, Hosting, Kind, Reported, Whose};
 use ferrite_core::machine::remote::{random_secret, write_private};
 use ferrite_core::protocol::{
     AccountsStep, Done, ErrorCode, ServerMessage, WireError, WireHeldAccount, WireHeldEndpoint, WireHeldStatus,
@@ -543,6 +543,21 @@ impl Accounts {
         })
     }
 
+    /// When the Endpoint `name`, homed here, was last added or changed:
+    /// none when this machine is not its home.
+    pub(crate) fn changed(&self, name: &EndpointName) -> Option<i64> {
+        let id = name.account_id();
+        let copy = self.copy();
+        copy.hosted(&id)?;
+        copy.set.record(&id).map(|record| record.changed_ms)
+    }
+
+    /// Which server the Endpoint `name`, homed here, said it is when last
+    /// asked, if it did.
+    pub(crate) fn kind(&self, name: &EndpointName) -> Option<Kind> {
+        self.copy().reported.get(&name.account_id())?.kind
+    }
+
     /// Keep what the server of the Endpoint `id`, homed here, said of
     /// itself when asked what it serves (none: it was not asked). Never
     /// refused: a copy that cannot be written is logged, and the add or
@@ -780,7 +795,7 @@ impl Asking {
         let (models, reported) = match (ferrite_engine::providers::endpoint::models(name, &endpoint.address, &key), &self) {
             // A server its home starts may be off while it is changed: its
             // list, and what it said of itself, stand until it is asked again.
-            (Err(Unanswered::NotReached(_)), Asking::Edit { hosting, .. }) if hosting.power.is_some() => (endpoint.models.clone(), None),
+            (Err(Unanswered::NotReached(_)), Asking::Edit { hosting, .. }) if hosting.start().is_some() => (endpoint.models.clone(), None),
             // No other computer is asked to add one at this computer's own
             // address: say so.
             (Err(Unanswered::NotReached(why)), Asking::New { .. }) if endpoint.address.whose() == Whose::Here => {
@@ -791,16 +806,15 @@ impl Asking {
             }
             (asked, _) => {
                 let listed = asked?;
-                // A model that reports no context window differs from one
-                // that does: a number only when every model reports it.
-                let contexts: BTreeSet<Option<u32>> = listed.iter().map(|model| model.context).collect();
-                let reported = Reported {
-                    context: contexts.first().copied().flatten().filter(|_| contexts.len() == 1),
-                    slots: ferrite_engine::providers::endpoint::slots(&endpoint.address, &key),
-                };
+                let reported = ferrite_engine::providers::endpoint::reported(&endpoint.address, &key, &listed);
                 (listed.into_iter().map(|model| model.id).collect(), Some(reported))
             }
         };
+        if let Asking::New { hosting, .. } | Asking::Edit { hosting, .. } = &self {
+            if hosting.unloads_after().is_some() {
+                unloadable(name, reported.unwrap_or_default())?;
+            }
+        }
         let replaced = match &self {
             Asking::New { .. } => held.copy().set.record(&id).map(|record| record.changed_ms),
             Asking::Again { from } | Asking::Edit { from, .. } => Some(from.changed_ms),
@@ -870,6 +884,21 @@ impl By<'static> {
             standing: &anything,
             hosting: None,
         }
+    }
+}
+
+/// Whether Ferrite can have `name` unload its models, as it just
+/// `reported`; or why its GPU cannot be freed so, in words.
+fn unloadable(name: &EndpointName, reported: Reported) -> Result<(), Unanswered> {
+    let refused = |why: String| Unanswered::Refused(format!("{why} Give it start and stop commands instead, or none."));
+    match reported {
+        Reported { unloads: true, .. } => Ok(()),
+        Reported { kind: None, .. } => Err(refused(format!(
+            "{name} is no server Ferrite knows, so it cannot have it unload its models."
+        ))),
+        Reported { kind: Some(kind), .. } => Err(refused(format!(
+            "{name} runs {kind}, which Ferrite cannot have unload its models."
+        ))),
     }
 }
 
@@ -1103,6 +1132,17 @@ impl Server {
                 }
                 Err(refusal) => Err(failed(refusal)),
             },
+            AccountsStep::Find => {
+                // Off the pump: each port is asked, for up to seconds.
+                let answer = self.answer_later(client, request);
+                let finding = std::thread::Builder::new()
+                    .name("ferrite-endpoint".into())
+                    .spawn(move || answer(Ok(Some(Done::ServersFound { servers: ferrite_engine::providers::endpoint::found::find() }))));
+                if let Err(error) = finding {
+                    ferrite_core::log!("server: the model servers here could not be found: {error}");
+                }
+                return;
+            }
             AccountsStep::Connect {
                 name,
                 address,
@@ -1290,9 +1330,30 @@ impl Server {
         self.engine.set_endpoints(self.held.endpoints());
     }
 
-    /// This machine's copy of the accounts, as a window is told it.
+    /// This machine's copy of the accounts, as a window is told it, with
+    /// where each server this machine rests stands toward its rest.
     pub(super) fn held_now(&self) -> ServerMessage {
-        self.held.message((self.clock)())
+        let now_ms = (self.clock)();
+        let mut held = self.held.message(now_ms);
+        if let ServerMessage::HeldAccounts { endpoints, .. } = &mut held {
+            let now = self.places.now();
+            for endpoint in endpoints {
+                let standing = EndpointName::parse(endpoint.id.as_str()).ok().and_then(|name| self.resting.get(&name).copied());
+                endpoint.resting = standing.map(|standing| standing.told(now, now_ms));
+            }
+        }
+        held
+    }
+
+    /// Tell every window where each server this machine rests stands, when
+    /// that moved since they were last told: the moment a rest is due,
+    /// never a countdown.
+    pub(super) fn tell_resting(&mut self) {
+        let standing = self.places.standing();
+        if standing != self.resting {
+            self.resting = standing;
+            self.tell_held_accounts();
+        }
     }
 
     /// Tell every window this machine's copy of the accounts, as it is now.
@@ -1405,13 +1466,17 @@ mod tests {
         EndpointName::parse("gpu").unwrap()
     }
 
-    /// A model server that answers each ask once `release` lets it.
+    /// A model server that lists what it serves once `release` lets it.
     fn held_back() -> (Address, std::sync::mpsc::Sender<()>) {
         let (release, released) = std::sync::mpsc::channel::<()>();
         let released = Mutex::new(released);
-        let (address, _heads) = ferrite_engine::providers::endpoint::testing::serve(move || {
-            let _ = released.lock().unwrap().recv();
-            (200, r#"{"data":[{"id":"qwen4"},{"id":"coder"}]}"#.into())
+        let (address, _heads) = ferrite_engine::providers::endpoint::testing::routes(move |path| match path {
+            "/v1/models" => {
+                let _ = released.lock().unwrap().recv();
+                (200, r#"{"data":[{"id":"qwen4"},{"id":"coder"}]}"#.into())
+            }
+            // What tells its kind is answered at once: it is none.
+            _ => (404, "{}".into()),
         });
         (address, release)
     }
@@ -1595,10 +1660,10 @@ mod tests {
         assert!(held.hosting(&gpu()).is_err(), "and how it was hosted");
     }
 
-    /// A model server serving `models`, as `/v1/models` lists them, that
-    /// says in `/props` it serves one request at a time.
+    /// A llama.cpp server serving `models`, as `/v1/models` lists them,
+    /// that says in `/props` it serves one request at a time.
     fn one_slot_serving(models: &'static str) -> Address {
-        let (address, _heads) = ferrite_engine::providers::endpoint::testing::routes(move |path| match path {
+        let (address, _heads) = ferrite_engine::providers::endpoint::testing::headed("server: llama.cpp", move |path| match path {
             "/props" => (200, r#"{"total_slots":1}"#.into()),
             _ => (200, models.into()),
         });
@@ -1607,6 +1672,11 @@ mod tests {
 
     /// `gpu` at `address`, added here with nothing typed.
     fn added(held: &Accounts, address: Address) -> WireHeldEndpoint {
+        adding(held, address, Hosting::default()).unwrap()
+    }
+
+    /// `gpu` at `address`, added here hosted as `hosting` says.
+    fn adding(held: &Accounts, address: Address, hosting: Hosting) -> Result<WireHeldEndpoint, Unanswered> {
         let new = Asking::New {
             endpoint: Endpoint {
                 address,
@@ -1616,9 +1686,39 @@ mod tests {
                 home: here(),
             },
             key: Withheld::new("not-a-real-key"),
-            hosting: Hosting::default(),
+            hosting,
         };
-        new.keep(held, &gpu(), 10).unwrap()
+        new.keep(held, &gpu(), 10)
+    }
+
+    /// Ferrite frees the GPU only of a server whose kind it can have
+    /// unload its models; any other is refused in words that say what to
+    /// give instead, and nothing is kept.
+    #[test]
+    fn only_a_server_that_unloads_is_kept_to_free_its_gpu() {
+        use ferrite_engine::providers::endpoint::testing::routes;
+        let held = Accounts::open(&crate::tests::scratch("held-unloads"), Vault::Files, here());
+        let freed = || Hosting::unloading(None, Some(10)).unwrap();
+        let models = r#"{"data":[{"id":"qwen4"}]}"#;
+        let (unknown, _) = routes(move |_| (200, models.into()));
+        let (lm_studio, _) = routes(move |path| match path {
+            "/api/v1/models" => (200, r#"{"models":[{"key":"qwen4","loaded_instances":[]}]}"#.into()),
+            _ => (200, models.into()),
+        });
+        for (address, said) in [(unknown, "is no server Ferrite knows"), (lm_studio, "runs LM Studio, which Ferrite cannot")] {
+            let Err(Unanswered::Refused(why)) = adding(&held, address, freed()) else {
+                panic!("refused");
+            };
+            assert!(why.contains(said) && why.ends_with("Give it start and stop commands instead, or none."), "{why}");
+            assert!(held.copy().set.held(&gpu().account_id()).is_none(), "nothing kept");
+        }
+        let (polystrata, _) = routes(move |path| match path {
+            "/health" => (200, r#"{"status":"ok","service":"strata"}"#.into()),
+            _ => (200, models.into()),
+        });
+        let kept = adding(&held, polystrata, freed()).unwrap();
+        assert_eq!(kept.hosting.and_then(|hosting| hosting.to_core().ok()), Some(freed()));
+        assert_eq!(held.kind(&gpu()), Some(Kind::PolyStrata));
     }
 
     /// What a server says of itself is kept by its home across a reopen,
@@ -1633,7 +1733,7 @@ mod tests {
         let ServerMessage::HeldAccounts { endpoints, .. } = reopened.message(0) else {
             panic!("the message lists the accounts");
         };
-        assert_eq!(endpoints[0].reported, Some(WireReported { context: Some(32_768), slots: Some(1) }), "a restart keeps it");
+        assert_eq!(endpoints[0].reported, Some(WireReported { kind: Some(Kind::LlamaCpp), context: Some(32_768), slots: Some(1), unloads: false }), "a restart keeps it");
         let slots = || reopened.hosting(&gpu()).unwrap().slots.map(|slots| slots.get());
         assert_eq!(slots(), Some(1), "none typed: its own");
 
@@ -1660,7 +1760,7 @@ mod tests {
     fn a_context_window_only_some_models_report_is_none() {
         let held = Accounts::open(&crate::tests::scratch("held-reported-unlike"), Vault::Files, here());
         let shown = added(&held, one_slot_serving(r#"{"data":[{"id":"qwen4","context_length":131072},{"id":"coder"}]}"#));
-        assert_eq!(shown.reported, Some(WireReported { context: None, slots: Some(1) }));
+        assert_eq!(shown.reported, Some(WireReported { kind: Some(Kind::LlamaCpp), context: None, slots: Some(1), unloads: false }));
     }
 
     /// A removed account keeps a marker and no token, here or on disk; a

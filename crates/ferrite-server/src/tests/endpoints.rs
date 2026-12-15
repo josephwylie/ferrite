@@ -62,7 +62,7 @@ fn server_id(window: &Cockpit, machine: MachineId) -> ServerId {
 
 fn connect(window: &mut Cockpit, address: &str) -> io::Result<WireHeldEndpoint> {
     let key = Some(Withheld::new(KEY));
-    let asked = window.connect_endpoint("GPU Box".into(), address.into(), key, Some(65536), Some(hosting()))?;
+    let asked = window.connect_endpoint("GPU Box".into(), address.into(), key, Some(65536), Some(hosting()), None)?;
     match answered(window, |_| Ok(asked))? {
         Done::Endpoint { endpoint } => Ok(endpoint),
         other => panic!("a connect answers with the Endpoint: {other:?}"),
@@ -163,7 +163,7 @@ fn an_endpoint_is_held_as_what_it_serves_and_asked_again_on_refresh() {
 
     let asked = Instant::now();
     let none = answered(&mut window, |window| {
-        window.connect_endpoint("cold".into(), closed().to_string(), None, None, None)
+        window.connect_endpoint("cold".into(), closed().to_string(), None, None, None, None)
     })
     .unwrap_err()
     .to_string();
@@ -246,6 +246,7 @@ fn an_endpoint_is_changed_only_on_its_home() {
         machine: this,
         hosting: hosting(),
         reported: Default::default(),
+        resting: None,
     };
     assert_eq!(shared.home, Some(home), "its server says nothing of itself");
     let Done::HeldAccounts { endpoints, .. } = on(&mut window, other, AccountsStep::List).unwrap() else {
@@ -300,7 +301,7 @@ fn an_endpoint_is_changed_only_on_its_home() {
     assert_eq!(endpoint.hosting, Some(WireHosting::from(&hosting())));
 
     let none = answered(&mut window, |window| {
-        window.connect_endpoint("cold".into(), closed().to_string(), None, None, None)
+        window.connect_endpoint("cold".into(), closed().to_string(), None, None, None, None)
     })
     .unwrap_err()
     .to_string();
@@ -332,7 +333,7 @@ fn a_server_tells_its_own_addresses_and_names_itself_when_one_is_silent() {
         assert_eq!(whose(&mut window, address.clone()).unwrap(), Done::Whose { whose: said }, "{address}");
     }
 
-    let refused = answered(&mut window, |window| window.connect_endpoint("gpu".into(), format!("http://{silent}"), None, None, None))
+    let refused = answered(&mut window, |window| window.connect_endpoint("gpu".into(), format!("http://{silent}"), None, None, None, None))
         .unwrap_err();
     let machine = crate::delegates::this_computer();
     assert_eq!(refused.kind(), io::ErrorKind::HostUnreachable);
@@ -395,7 +396,7 @@ fn a_place_is_held_from_another_computer_over_its_homes_api() {
     let mut window = cockpit(&home);
     let (address, _heads) = model_server(&Arc::new(Mutex::new(vec!["qwen3-coder"])));
     let one_slot = Hosting::parse(Some(1), None, None, None).unwrap();
-    let asked = window.connect_endpoint("gpu".into(), address, None, None, Some(one_slot)).unwrap();
+    let asked = window.connect_endpoint("gpu".into(), address, None, None, Some(one_slot), None).unwrap();
     answered(&mut window, |_| Ok(asked)).unwrap();
     let home_id = server_id(&window, window.first_machine());
 
@@ -450,17 +451,17 @@ fn a_server_that_says_it_has_one_slot_seats_one_session_at_a_time() {
     let mut window = cockpit(&home);
     let slots = Arc::new(AtomicU32::new(1));
     let says = Arc::clone(&slots);
-    let (address, _heads) = ferrite_engine::providers::endpoint::testing::routes(move |path| match path {
+    let (address, _heads) = ferrite_engine::providers::endpoint::testing::headed("server: llama.cpp", move |path| match path {
         "/props" => (200, format!(r#"{{"total_slots":{},"default_generation_settings":{{"n_ctx":131072}}}}"#, says.load(Ordering::SeqCst))),
         _ => (200, r#"{"data":[{"id":"qwen4","context_length":131072}]}"#.into()),
     });
-    let asked = window.connect_endpoint("gpu".into(), address.to_string(), None, None, None).unwrap();
+    let asked = window.connect_endpoint("gpu".into(), address.to_string(), None, None, None, None).unwrap();
     let Done::Endpoint { endpoint } = answered(&mut window, |_| Ok(asked)).unwrap() else {
         panic!("a connect answers with the Endpoint");
     };
     assert_eq!(endpoint.hosting, Some(WireHosting::default()), "nothing typed");
     assert_eq!(endpoint.endpoint.context, None, "nothing typed");
-    assert_eq!(endpoint.reported, Some(WireReported { context: Some(131_072), slots: Some(1) }));
+    assert_eq!(endpoint.reported, Some(WireReported { kind: Some(ferrite_core::endpoint::Kind::LlamaCpp), context: Some(131_072), slots: Some(1), unloads: false }));
     pump_until(&mut window, |window| {
         let home = window.endpoints().first().and_then(|shared| shared.home.clone());
         home.is_some_and(|home| home.reported.slots.map(|slots| slots.get()) == Some(1) && home.hosting.slots.is_none())
@@ -519,7 +520,7 @@ fn a_served_session_on_another_computer_takes_its_place_and_its_connections_are_
     let (address, heads) = model_server(&Arc::new(Mutex::new(vec!["qwen3-coder"])));
     let one_slot = Hosting::parse(Some(1), None, None, None).unwrap();
     let key = Some(Withheld::new(KEY));
-    let asked = window.connect_endpoint("gpu".into(), address.clone(), key, None, Some(one_slot)).unwrap();
+    let asked = window.connect_endpoint("gpu".into(), address.clone(), key, None, Some(one_slot), None).unwrap();
     answered(&mut window, |_| Ok(asked)).unwrap();
     while heads.try_recv().is_ok() {}
     let home_id = server_id(&window, window.first_machine());
@@ -600,4 +601,50 @@ fn a_served_session_on_another_computer_takes_its_place_and_its_connections_are_
     third_start.cancelled().store(true, Ordering::Relaxed);
     let refused = third.join().unwrap().err().unwrap();
     assert_eq!(refused, "The wait for gpu was cancelled. Nothing ran.");
+}
+
+/// A server Ferrite frees is freed by its home: while a place on it is
+/// held every window is told it is in use; given back, the moment it is
+/// due; once its idle minutes pass, its home has it unload its models with
+/// its own key, and every window is told it is rested.
+#[test]
+fn a_home_frees_its_servers_gpu_and_tells_each_window_where_it_stands() {
+    use crate::places::Places;
+    use ferrite_core::endpoint::{EndpointName, Resting};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    let dir = scratch("endpoint-frees");
+    let stepped = Arc::new(AtomicU64::new(0));
+    let (installed, places) = std::sync::mpsc::channel();
+    let (read, logs) = (Arc::clone(&stepped), dir.clone());
+    let configure = move |server: &mut Server| {
+        let origin = Instant::now();
+        let clock = Arc::new(move || origin + Duration::from_secs(read.load(Ordering::SeqCst)));
+        server.places = Places::hosted(Arc::clone(&server.held), &logs, clock);
+        installed.send(server.places.clone()).unwrap();
+    };
+    let harness = serve_configured(dir, None, Tuning::default(), Box::new(configure));
+    let places = places.recv_timeout(PATIENCE).unwrap();
+    let mut window = cockpit(&harness);
+    let (address, heads) = ferrite_engine::providers::endpoint::testing::routes(|path| match path {
+        "/health" => (200, r#"{"status":"ok","max_context":32768,"service":"strata"}"#.into()),
+        "/v1/models" => (200, r#"{"data":[{"id":"qwen4"}]}"#.into()),
+        "/unload" => (200, r#"{"status":"unloaded"}"#.into()),
+        _ => (404, "{}".into()),
+    });
+    let freed = Hosting::unloading(None, Some(1)).unwrap();
+    let asked = window.connect_endpoint("gpu".into(), address.to_string(), Some(Withheld::new(KEY)), None, Some(freed), None).unwrap();
+    answered(&mut window, |_| Ok(asked)).unwrap();
+
+    let resting = |window: &Cockpit| window.endpoints().first().and_then(|shared| shared.home.as_ref()?.resting);
+    let place = places.take(&EndpointName::parse("gpu").unwrap(), &mut |_| {}, &AtomicBool::new(false)).unwrap();
+    pump_until(&mut window, |window| resting(window) == Some(Resting::InUse));
+    drop(place);
+    pump_until(&mut window, |window| matches!(resting(window), Some(Resting::Due { .. })));
+    assert!(!heads.try_iter().any(|head| head.starts_with("POST")), "nothing unloads before its minute");
+    stepped.store(60, Ordering::SeqCst);
+    pump_until(&mut window, |window| resting(window) == Some(Resting::Rested));
+    let unload = heads.try_iter().find(|head| head.starts_with("POST ")).expect("it was asked to unload");
+    assert!(unload.starts_with("POST /unload "), "{unload}");
+    assert!(unload.to_ascii_lowercase().contains(&format!("x-api-key: {KEY}")), "with its own key: {unload}");
 }

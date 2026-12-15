@@ -114,7 +114,7 @@ pub(super) fn build(state: &str) -> (Scene, Setup) {
             view.account_sheet(None, cx);
         }
         if refused {
-            view.endpoint_sheet(ferrite_settings::endpoint::Purpose::Add, cx);
+            view.endpoint_sheet(ferrite_settings::endpoint::Purpose::Add, None, cx);
             if let Some(sheet) = view.sheets.read(cx).endpoint().cloned() {
                 sheet.update(cx, |sheet, cx| {
                     sheet.type_and_submit(["gpu", "http://100.64.0.7:8080", "", "128k", "", "", "", ""], cx)
@@ -127,8 +127,9 @@ pub(super) fn build(state: &str) -> (Scene, Setup) {
                 address: "http://127.0.0.1:8080".into(),
                 context: Some(131_072),
                 hosting: gpu_hosting(),
+                unloads: false,
             };
-            view.endpoint_sheet(ferrite_settings::endpoint::Purpose::Edit(kept), cx);
+            view.endpoint_sheet(ferrite_settings::endpoint::Purpose::Edit(kept), None, cx);
         }
     });
     (Scene::new("settings-accounts"), setup)
@@ -440,6 +441,7 @@ fn at_home(machine: MachineId, hosting: ferrite_core::endpoint::Hosting) -> Endp
         machine,
         hosting,
         reported: Default::default(),
+        resting: None,
     }
 }
 

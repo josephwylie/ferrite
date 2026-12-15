@@ -14,7 +14,7 @@ use crate::server::ServerId;
 use crate::ModelInfo;
 
 /// The longest name an Endpoint takes.
-const NAME_MAX: usize = 32;
+pub const NAME_MAX: usize = 32;
 
 /// An Endpoint's identity: `[a-z0-9][a-z0-9-]{0,31}`, never renamed. It is
 /// its record's `AccountId` verbatim.
@@ -232,7 +232,8 @@ pub struct Hosting {
     /// How many Sessions use it at once, across every computer: none is
     /// as many as the server reports (`Reported::slots`), else no limit.
     pub slots: Option<NonZeroU32>,
-    /// How its server is started when asleep: none, and it is never.
+    /// How its server is rested once unused, and woken: none, and it is
+    /// neither.
     pub power: Option<Power>,
 }
 
@@ -241,18 +242,137 @@ pub struct Hosting {
 /// carried. What the operator typed wins over each.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Reported {
-    /// The context window its models report, when they report one alike.
+    /// Which server it is, when it told without a key (ADR 0058).
+    pub kind: Option<Kind>,
+    /// The context window its models report, when they report one alike,
+    /// else the one its kind reports.
     pub context: Option<u32>,
     /// How many requests it serves at once.
     pub slots: Option<NonZeroU32>,
+    /// Ferrite can have it unload its models (`Power::Unload`), asked with
+    /// its key (ADR 0058).
+    pub unloads: bool,
 }
 
-/// How an Endpoint's server is started, and stopped.
+/// Which model server one is, as Ferrite tells them apart without a key
+/// (ADR 0058): what decides how it reports its context window and slots,
+/// and whether Ferrite can have it unload its models.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Kind {
+    PolyStrata,
+    LlamaCpp,
+    Ollama,
+    LmStudio,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 4] = [Kind::PolyStrata, Kind::LlamaCpp, Kind::Ollama, Kind::LmStudio];
+
+    /// Its name on the wire and in a file.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::PolyStrata => "polystrata",
+            Kind::LlamaCpp => "llama_cpp",
+            Kind::Ollama => "ollama",
+            Kind::LmStudio => "lm_studio",
+        }
+    }
+
+    /// The kind named `wire`: none for a name this build does not know.
+    pub fn named(wire: &str) -> Option<Kind> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == wire)
+    }
+}
+
+/// Its name as its makers write it.
+impl std::fmt::Display for Kind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Kind::PolyStrata => "PolyStrata",
+            Kind::LlamaCpp => "llama.cpp",
+            Kind::Ollama => "Ollama",
+            Kind::LmStudio => "LM Studio",
+        })
+    }
+}
+
+/// An optional `Kind` on the wire, by `#[serde(with)]`: a kind a later
+/// build names is none here, never a message refused.
+pub mod kind_on_the_wire {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use super::Kind;
+
+    pub fn serialize<S: Serializer>(kind: &Option<Kind>, serializer: S) -> Result<S::Ok, S::Error> {
+        match kind {
+            Some(kind) => serializer.serialize_some(kind.as_str()),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Kind>, D::Error> {
+        let named = Option::<String>::deserialize(deserializer)?;
+        Ok(named.as_deref().and_then(Kind::named))
+    }
+}
+
+/// A model server found listening on a computer (ADR 0058), as it said
+/// with no key: what an add of it starts from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Found {
+    /// Where it answers: its port on that computer's loopback.
+    pub address: Address,
+    #[serde(default, with = "kind_on_the_wire", skip_serializing_if = "Option::is_none")]
+    pub kind: Option<Kind>,
+    /// The model ids it serves; none when it is `keyed`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
+    /// The context window it reports, as `Reported::context` is read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slots: Option<NonZeroU32>,
+    /// It says what it serves only with a key: it was found by its kind,
+    /// and adding it takes the key.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keyed: bool,
+    /// Ferrite can have it unload its models (`Power::Unload`), as far as
+    /// it said with no key.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unloads: bool,
+}
+
+/// Where a server its home rests stands (ADR 0058), as the home tells
+/// windows: told again only when it changes, so a window counts down to
+/// `Due` itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Resting {
+    /// A Session holds a place on it, or waits for one.
+    InUse,
+    /// Unused since its last place was given back: rested at `at_ms`,
+    /// milliseconds since the epoch on its home's clock, unless a place is
+    /// taken first.
+    Due { at_ms: i64 },
+    /// Rested since it was last used: its models unloaded, or its stop
+    /// command ran.
+    Rested,
+    /// A state a later build tells: nothing known.
+    #[serde(other)]
+    Unknown,
+}
+
+/// How an Endpoint's server is rested once unused, and woken.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Power {
-    pub start: Command,
-    /// None: it is never stopped.
-    pub stop: Option<Stop>,
+pub enum Power {
+    /// Ferrite has it unload its models once unused for `idle_minutes`,
+    /// freeing its GPU (ADR 0058): it loads them again at its next
+    /// request, so nothing starts it. Only for a server whose kind
+    /// unloads, which its home checks as it keeps it.
+    Unload { idle_minutes: NonZeroU32 },
+    /// The operator's commands: `start` wakes it, and `stop`, when given,
+    /// rests it.
+    Commands { start: Command, stop: Option<Stop> },
 }
 
 /// How an Endpoint's server is stopped once it has been unused for
@@ -293,16 +413,21 @@ impl std::fmt::Display for Command {
     }
 }
 
+/// `slots` as typed: none is no limit, and zero none at all.
+fn slots(slots: Option<u32>) -> Result<Option<NonZeroU32>, String> {
+    match slots {
+        Some(0) => Err("Give at least one slot, or none for no limit.".into()),
+        slots => Ok(slots.and_then(NonZeroU32::new)),
+    }
+}
+
 impl Hosting {
     /// The hosting `slots`, `start`, `stop` and `idle_minutes` say, as a
     /// window types them or a file keeps them: or why they are none. No
     /// stop without a start, nor an idle time without a stop.
     pub fn parse(slots: Option<u32>, start: Option<&str>, stop: Option<&str>, idle_minutes: Option<u32>) -> Result<Self, String> {
         let typed = |line: Option<&str>| line.map(str::trim).filter(|line| !line.is_empty()).map(Command::parse).transpose();
-        let slots = match slots {
-            Some(0) => return Err("Give at least one slot, or none for no limit.".into()),
-            slots => slots.and_then(NonZeroU32::new),
-        };
+        let slots = self::slots(slots)?;
         let (start, stop) = (typed(start)?, typed(stop)?);
         let stop = match (stop, idle_minutes.map(NonZeroU32::new)) {
             (None, None) => None,
@@ -313,20 +438,46 @@ impl Hosting {
         let power = match (start, stop) {
             (None, Some(_)) => return Err("A stop command needs a start command.".into()),
             (None, None) => None,
-            (Some(start), stop) => Some(Power { start, stop }),
+            (Some(start), stop) => Some(Power::Commands { start, stop }),
         };
         Ok(Self { slots, power })
     }
 
-    /// Its parts as `parse` takes them.
-    pub fn parts(&self) -> (Option<u32>, Option<&str>, Option<&str>, Option<u32>) {
-        let stop = self.power.as_ref().and_then(|power| power.stop.as_ref());
-        (
-            self.slots.map(NonZeroU32::get),
-            self.power.as_ref().map(|power| power.start.as_str()),
-            stop.map(|stop| stop.command.as_str()),
-            stop.map(|stop| stop.idle_minutes.get()),
-        )
+    /// The hosting that frees its server's GPU once it has been unused
+    /// for `idle_minutes`, with `slots`: or why not.
+    pub fn unloading(slots: Option<u32>, idle_minutes: Option<u32>) -> Result<Self, String> {
+        let idle_minutes = idle_minutes
+            .and_then(NonZeroU32::new)
+            .ok_or("Give how many idle minutes pass before the GPU is freed.")?;
+        Ok(Self {
+            slots: self::slots(slots)?,
+            power: Some(Power::Unload { idle_minutes }),
+        })
+    }
+
+    /// Its start command, when the operator's commands wake its server.
+    pub fn start(&self) -> Option<&Command> {
+        match &self.power {
+            Some(Power::Commands { start, .. }) => Some(start),
+            _ => None,
+        }
+    }
+
+    /// Its stop command and the idle minutes after which it runs.
+    pub fn stop(&self) -> Option<&Stop> {
+        match &self.power {
+            Some(Power::Commands { stop, .. }) => stop.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// The idle minutes after which Ferrite frees its server's GPU, when
+    /// it does.
+    pub fn unloads_after(&self) -> Option<NonZeroU32> {
+        match self.power {
+            Some(Power::Unload { idle_minutes }) => Some(idle_minutes),
+            _ => None,
+        }
     }
 }
 
@@ -483,10 +634,18 @@ mod tests {
         assert_eq!(Hosting::parse(None, Some("  "), Some(""), None), Ok(Hosting::default()), "blank is none");
         let whole = Hosting::parse(Some(4), Some("qwen4 start"), Some("qwen4 stop"), Some(15)).unwrap();
         assert_eq!(whole.slots.map(NonZeroU32::get), Some(4));
-        assert_eq!(whole.parts(), (Some(4), Some("qwen4 start"), Some("qwen4 stop"), Some(15)));
-        assert_eq!(Hosting::parse(whole.parts().0, whole.parts().1, whole.parts().2, whole.parts().3), Ok(whole));
+        assert_eq!(whole.start().map(Command::as_str), Some("qwen4 start"));
+        let stop = whole.stop().unwrap();
+        assert_eq!((stop.command.as_str(), stop.idle_minutes.get()), ("qwen4 stop", 15));
+        assert_eq!(whole.unloads_after(), None);
         let started = Hosting::parse(None, Some("qwen4 start"), None, None).unwrap();
-        assert!(started.power.is_some_and(|power| power.stop.is_none()));
+        assert!(started.start().is_some() && started.stop().is_none());
+        let freed = Hosting::unloading(Some(2), Some(10)).unwrap();
+        assert_eq!((freed.unloads_after().map(NonZeroU32::get), freed.start(), freed.stop()), (Some(10), None, None));
+        for idle in [None, Some(0)] {
+            assert!(Hosting::unloading(None, idle).unwrap_err().contains("idle minutes"), "{idle:?}");
+        }
+        assert!(Hosting::unloading(Some(0), Some(10)).unwrap_err().contains("at least one slot"));
         for (slots, start, stop, idle, said) in [
             (Some(0), None, None, None, "at least one slot"),
             (None, None, Some("qwen4 stop"), Some(5), "needs a start"),
@@ -498,6 +657,54 @@ mod tests {
             let refused = Hosting::parse(slots, start, stop, idle).unwrap_err();
             assert!(refused.contains(said), "{refused}");
         }
+    }
+
+    /// A server Ferrite unloads runs none of the operator's commands: a
+    /// window that sends both is refused in words, and either way goes
+    /// over the wire and back whole.
+    #[test]
+    fn a_server_is_rested_by_ferrite_or_by_commands_never_both() {
+        use crate::protocol::WireHosting;
+        let freed = WireHosting { idle_minutes: Some(10), unloads: true, ..WireHosting::default() };
+        assert_eq!(freed.to_core(), Hosting::unloading(None, Some(10)));
+        for (start, stop) in [(Some("qwen4 start"), None), (None, Some("qwen4 stop"))] {
+            let both = WireHosting { start: start.map(Into::into), stop: stop.map(Into::into), ..freed.clone() };
+            assert!(both.to_core().unwrap_err().contains("no start or stop command"), "{both:?}");
+        }
+        let blank = WireHosting { start: Some("  ".into()), ..freed.clone() };
+        assert!(blank.to_core().is_ok(), "a blank line is none");
+        for hosting in [
+            Hosting::unloading(Some(2), Some(10)).unwrap(),
+            Hosting::parse(Some(4), Some("qwen4 start"), Some("qwen4 stop"), Some(15)).unwrap(),
+            Hosting::parse(None, Some("qwen4 start"), None, None).unwrap(),
+            Hosting::default(),
+        ] {
+            assert_eq!(WireHosting::from(&hosting).to_core(), Ok(hosting));
+        }
+    }
+
+    /// Each kind goes by its wire name and back; one a later build names
+    /// is no kind here, and the message it came in still reads.
+    #[test]
+    fn a_kind_this_build_does_not_know_is_none() {
+        use crate::protocol::WireReported;
+        for kind in Kind::ALL {
+            let sent = serde_json::to_string(&WireReported { kind: Some(kind), ..WireReported::default() }).unwrap();
+            assert_eq!(serde_json::from_str::<WireReported>(&sent).unwrap().kind, Some(kind), "{sent}");
+        }
+        let later: WireReported = serde_json::from_str(r#"{"kind":"vllm","slots":2}"#).unwrap();
+        assert_eq!((later.kind, later.slots), (None, Some(2)));
+        assert_eq!(Kind::LlamaCpp.to_string(), "llama.cpp");
+    }
+
+    /// A rest is told as the moment it is due; a state a later build tells
+    /// reads as nothing known, and the message it came in still reads.
+    #[test]
+    fn a_rest_this_build_does_not_know_is_unknown() {
+        let due: Resting = serde_json::from_str(r#"{"state":"due","at_ms":1796000600000}"#).unwrap();
+        assert_eq!(due, Resting::Due { at_ms: 1_796_000_600_000 });
+        let later: Resting = serde_json::from_str(r#"{"state":"draining","left":2}"#).unwrap();
+        assert_eq!(later, Resting::Unknown);
     }
 
     #[test]

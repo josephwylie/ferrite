@@ -1,4 +1,4 @@
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicI64, AtomicUsize};
 use std::sync::mpsc;
 
 use super::*;
@@ -17,11 +17,14 @@ enum Starting {
 struct Stub {
     hosting: Mutex<Hosting>,
     home: AtomicBool,
+    /// When its Endpoint was last added or changed.
+    changed: AtomicI64,
     up: AtomicBool,
     starting: Mutex<Starting>,
     starts: AtomicUsize,
     stops: AtomicUsize,
-    /// A stop waits until this is told, when it is set.
+    unloads: AtomicUsize,
+    /// A stop or an unload waits until this is told, when it is set.
     held_stop: Mutex<Option<mpsc::Receiver<()>>>,
     /// Reading how `gpu` is hosted waits until this is told, when it is set.
     held_hosting: Mutex<Option<mpsc::Receiver<()>>>,
@@ -54,6 +57,10 @@ impl Host for Arc<Stub> {
             let _ = released.recv();
         }
         Ok(self.hosting.lock().unwrap().clone())
+    }
+
+    fn changed(&self, _: &EndpointName) -> Option<i64> {
+        self.home.load(Ordering::SeqCst).then(|| self.changed.load(Ordering::SeqCst))
     }
 
     fn reach(&self, _: &EndpointName) -> Result<(Address, Withheld), String> {
@@ -98,6 +105,14 @@ impl Host for Arc<Stub> {
         Ok(())
     }
 
+    fn unload(&self, _: &EndpointName) -> Result<(), String> {
+        self.unloads.fetch_add(1, Ordering::SeqCst);
+        if let Some(released) = self.held_stop.lock().unwrap().take() {
+            let _ = released.recv();
+        }
+        Ok(())
+    }
+
     fn trim(&self, _: &[EndpointName]) {}
 }
 
@@ -114,10 +129,12 @@ fn world(hosting: Hosting, up: bool) -> World {
     let stub = Arc::new(Stub {
         hosting: Mutex::new(hosting),
         home: AtomicBool::new(true),
+        changed: AtomicI64::new(1),
         up: AtomicBool::new(up),
         starting: Mutex::new(Starting::Comes),
         starts: AtomicUsize::new(0),
         stops: AtomicUsize::new(0),
+        unloads: AtomicUsize::new(0),
         held_stop: Mutex::new(None),
         held_hosting: Mutex::new(None),
         panics: AtomicBool::new(false),
@@ -303,6 +320,112 @@ fn a_server_rests_after_its_idle_minutes_and_not_before() {
     world.places.rest();
     std::thread::sleep(Duration::from_millis(50));
     assert_eq!(world.stub.stops.load(Ordering::SeqCst), 1, "stopped once");
+}
+
+/// A server Ferrite unloads is rested once its idle minutes pass, and not
+/// again while nobody uses it, however long; a use and its idle minutes
+/// rest it again. Nothing ever starts it: one that does not answer is
+/// refused in words.
+#[test]
+fn a_server_ferrite_unloads_is_rested_once_for_each_use_and_never_started() {
+    let world = world(Hosting::unloading(None, Some(15)).unwrap(), true);
+    let unloads = || world.stub.unloads.load(Ordering::SeqCst);
+    drop(world.take().unwrap());
+    world.step(14 * MINUTE);
+    world.places.rest();
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(unloads(), 0, "fourteen minutes is not idle enough");
+    world.step(MINUTE);
+    world.places.rest();
+    until("it unloads", || unloads() == 1);
+    for _ in 0..3 {
+        world.step(60 * MINUTE);
+        world.places.rest();
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(unloads(), 1, "unloaded once while nobody uses it");
+
+    drop(world.take().unwrap());
+    world.step(15 * MINUTE);
+    world.places.rest();
+    until("a use rests it again", || unloads() == 2);
+    assert_eq!(world.stub.stops.load(Ordering::SeqCst), 0, "no stop command runs");
+
+    world.stub.up.store(false, Ordering::SeqCst);
+    assert_eq!(world.take().err().unwrap(), "On pc, gpu did not answer at http://127.0.0.1:9: refused. Nothing ran.");
+    assert_eq!(world.stub.starts.load(Ordering::SeqCst), 0, "nothing starts it");
+}
+
+/// Where a server stands toward its rest, as windows are told it: nothing
+/// before it is used; in use while a place is held; once the last is given
+/// back, the moment its rest is due, which stands as time passes and while
+/// the rest runs; rested once it ran. A server nothing rests tells none,
+/// held or not.
+#[test]
+fn a_server_tells_when_it_is_rested() {
+    for hosting in [Hosting::unloading(None, Some(10)).unwrap(), hosting(None, true, Some(10))] {
+        let world = world(hosting, true);
+        let told = || world.places.standing().get(&gpu()).copied();
+        assert_eq!(told(), None, "nothing known before a use");
+        let place = world.take().unwrap();
+        assert_eq!(told(), Some(Standing::InUse));
+        let due = world.places.now() + 10 * MINUTE;
+        drop(place);
+        assert_eq!(told(), Some(Standing::Due(due)));
+        world.step(4 * MINUTE);
+        world.places.rest();
+        assert_eq!(told(), Some(Standing::Due(due)), "the moment, not a countdown");
+
+        let (release, released) = mpsc::channel();
+        *world.stub.held_stop.lock().unwrap() = Some(released);
+        world.step(6 * MINUTE);
+        world.places.rest();
+        assert_eq!(told(), Some(Standing::Due(due)), "while it is rested");
+        release.send(()).ok();
+        until("it is rested", || told() == Some(Standing::Rested));
+    }
+
+    let unrested = world(hosting(None, true, None), true);
+    let place = unrested.take().unwrap();
+    assert_eq!(unrested.places.standing().get(&gpu()), None, "held, and nothing rests it");
+    drop(place);
+    assert_eq!(unrested.places.standing().get(&gpu()), None, "nothing rests it");
+}
+
+/// A rest is told of the server as its Endpoint stood when it was rested:
+/// once nothing rests it, or it is changed, or removed and added again, it
+/// is no longer told rested.
+#[test]
+fn a_rest_is_no_longer_told_once_its_endpoint_changes() {
+    for change in ["no rest", "changed", "added again"] {
+        let world = world(Hosting::unloading(None, Some(10)).unwrap(), true);
+        let told = || world.places.standing().get(&gpu()).copied();
+        drop(world.take().unwrap());
+        world.step(10 * MINUTE);
+        world.places.rest();
+        until("it is rested", || told() == Some(Standing::Rested));
+        match change {
+            "no rest" => *world.stub.hosting.lock().unwrap() = Hosting::default(),
+            "changed" => world.stub.changed.store(2, Ordering::SeqCst),
+            _ => {
+                world.stub.home.store(false, Ordering::SeqCst);
+                assert_eq!(told(), None, "removed");
+                world.stub.home.store(true, Ordering::SeqCst);
+                world.stub.changed.store(2, Ordering::SeqCst);
+            }
+        }
+        assert_eq!(told(), None, "{change}");
+    }
+}
+
+/// A rest due is told as its moment on the wall clock, before or after now.
+#[test]
+fn a_rest_is_told_as_its_moment_on_the_wall_clock() {
+    use ferrite_core::endpoint::Resting;
+    let now = Instant::now();
+    assert_eq!(Standing::Due(now + 6 * MINUTE).told(now, 1_000_000), Resting::Due { at_ms: 1_360_000 });
+    assert_eq!(Standing::Due(now).told(now + MINUTE, 1_000_000), Resting::Due { at_ms: 940_000 });
+    assert_eq!(Standing::Rested.told(now, 1_000_000), Resting::Rested);
 }
 
 /// A place asked for while the stop command runs waits for it to end,

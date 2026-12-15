@@ -498,9 +498,10 @@ pub(super) fn group(group: &Group, window: &Window, cx: &App) -> Div {
         )
 }
 
-/// A switch on an environment's card (`components::toggle_button`): a
-/// stop that flips on a press, Enter or Space.
-fn switch(toggle: ConnectionAction, on: bool, label: String, cx: &App) -> Div {
+/// A switch on an environment's or a server's card
+/// (`components::toggle_button`): a stop that flips on a press, Enter or
+/// Space.
+pub(super) fn switch(toggle: ConnectionAction, on: bool, label: String, cx: &App) -> Div {
     let id = toggle.id.clone();
     div().debug_selector(move || id.to_string()).child(
         components::toggle_button(toggle.id.clone(), on, label, cx)

@@ -329,6 +329,7 @@ fn held_wire_endpoint() -> WireHeldEndpoint {
         changed_ms: 1_796_000_000_500,
         hosting: None,
         reported: None,
+        resting: None,
     }
 }
 
@@ -340,6 +341,7 @@ fn hosted_wire_endpoint() -> WireHeldEndpoint {
             start: Some("qwen4 start".into()),
             stop: Some("qwen4 stop".into()),
             idle_minutes: Some(15),
+            unloads: false,
         }),
         ..held_wire_endpoint()
     }
@@ -1886,6 +1888,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                             start: Some("qwen4 start".into()),
                             stop: Some("qwen4 stop".into()),
                             idle_minutes: Some(15),
+                            unloads: false,
                         }),
                     },
                 },
@@ -1936,6 +1939,25 @@ fn samples() -> Vec<(&'static str, Sample)> {
             ),
         ),
         (
+            "command_accounts_edit_unloads",
+            command(
+                296,
+                Op::Accounts {
+                    step: AccountsStep::Edit {
+                        id: crate::account::AccountId::new("gpu"),
+                        address: "http://127.0.0.1:8095".into(),
+                        key: None,
+                        context: None,
+                        hosting: WireHosting {
+                            idle_minutes: Some(10),
+                            unloads: true,
+                            ..WireHosting::default()
+                        },
+                    },
+                },
+            ),
+        ),
+        (
             "command_accounts_put_endpoint",
             command(
                 293,
@@ -1969,10 +1991,53 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 ok: Some(Done::Endpoint {
                     endpoint: WireHeldEndpoint {
                         reported: Some(WireReported {
+                            kind: None,
                             context: Some(131_072),
                             slots: Some(1),
+                            unloads: false,
                         }),
                         ..hosted_wire_endpoint()
+                    },
+                }),
+                error: None,
+            }),
+        ),
+        (
+            "reply_endpoint_reported_kind",
+            Sample::Server(ServerMessage::Reply {
+                id: 290,
+                ok: Some(Done::Endpoint {
+                    endpoint: WireHeldEndpoint {
+                        reported: Some(WireReported {
+                            kind: Some(crate::endpoint::Kind::LlamaCpp),
+                            context: Some(131_072),
+                            slots: Some(1),
+                            unloads: false,
+                        }),
+                        ..hosted_wire_endpoint()
+                    },
+                }),
+                error: None,
+            }),
+        ),
+        (
+            "reply_endpoint_reported_unloads",
+            Sample::Server(ServerMessage::Reply {
+                id: 290,
+                ok: Some(Done::Endpoint {
+                    endpoint: WireHeldEndpoint {
+                        hosting: Some(WireHosting {
+                            idle_minutes: Some(10),
+                            unloads: true,
+                            ..WireHosting::default()
+                        }),
+                        reported: Some(WireReported {
+                            kind: Some(crate::endpoint::Kind::PolyStrata),
+                            context: Some(131_072),
+                            slots: Some(1),
+                            unloads: true,
+                        }),
+                        ..held_wire_endpoint()
                     },
                 }),
                 error: None,
@@ -2000,6 +2065,48 @@ fn samples() -> Vec<(&'static str, Sample)> {
             }),
         ),
         (
+            "command_accounts_find",
+            command(297, Op::Accounts { step: AccountsStep::Find }),
+        ),
+        (
+            "reply_servers_found",
+            Sample::Server(ServerMessage::Reply {
+                id: 297,
+                ok: Some(Done::ServersFound {
+                    servers: vec![
+                        crate::endpoint::Found {
+                            address: crate::endpoint::Address::parse("http://127.0.0.1:8095").unwrap(),
+                            kind: Some(crate::endpoint::Kind::PolyStrata),
+                            models: vec![],
+                            context: Some(131_072),
+                            slots: None,
+                            keyed: true,
+                            unloads: true,
+                        },
+                        crate::endpoint::Found {
+                            address: crate::endpoint::Address::parse("http://127.0.0.1:11434").unwrap(),
+                            kind: Some(crate::endpoint::Kind::Ollama),
+                            models: vec!["qwen4:latest".into()],
+                            context: None,
+                            slots: None,
+                            keyed: false,
+                            unloads: true,
+                        },
+                        crate::endpoint::Found {
+                            address: crate::endpoint::Address::parse("http://[::1]:9000").unwrap(),
+                            kind: None,
+                            models: vec!["coder".into()],
+                            context: Some(32_768),
+                            slots: std::num::NonZeroU32::new(2),
+                            keyed: false,
+                            unloads: false,
+                        },
+                    ],
+                }),
+                error: None,
+            }),
+        ),
+        (
             "reply_held_accounts_endpoints",
             Sample::Server(ServerMessage::Reply {
                 id: 250,
@@ -2018,6 +2125,30 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 active: vec![],
                 removed: Some(vec![]),
                 endpoints: vec![held_wire_endpoint()],
+            }),
+        ),
+        (
+            "held_accounts_endpoints_resting",
+            Sample::Server(ServerMessage::HeldAccounts {
+                accounts: vec![],
+                active: vec![],
+                removed: Some(vec![]),
+                endpoints: vec![
+                    WireHeldEndpoint {
+                        resting: Some(crate::endpoint::Resting::Due { at_ms: 1_796_000_600_000 }),
+                        ..hosted_wire_endpoint()
+                    },
+                    WireHeldEndpoint {
+                        id: crate::account::AccountId::new("studio"),
+                        resting: Some(crate::endpoint::Resting::InUse),
+                        ..hosted_wire_endpoint()
+                    },
+                    WireHeldEndpoint {
+                        id: crate::account::AccountId::new("coder"),
+                        resting: Some(crate::endpoint::Resting::Rested),
+                        ..hosted_wire_endpoint()
+                    },
+                ],
             }),
         ),
         (

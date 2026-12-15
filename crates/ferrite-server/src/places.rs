@@ -4,10 +4,12 @@
 //! first; holding one, it waits while the server is woken, if it does not
 //! answer, by its start command, run once for all who wait on it and never
 //! beside one still running. Once the last place is given back and no place
-//! is taken for the server's idle minutes, its stop command runs. Ferrite
-//! runs these commands and never owns the server they start. Places, the
-//! line and what is known of the server's power live in memory alone, timed
-//! by a monotonic clock.
+//! is taken for the server's idle minutes, it is rested: its stop command
+//! runs, or Ferrite has it unload its models (ADR 0058), which it loads
+//! again at its next request. Ferrite runs these commands and never owns
+//! the server they start. Places, the line and what is known of the
+//! server's power live in memory alone, timed by a monotonic clock; where
+//! the server stands toward its rest is told windows (`standing`).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::{File, OpenOptions};
@@ -61,6 +63,9 @@ const TRIM: Duration = Duration::from_secs(60);
 pub(crate) trait Host: Send + Sync + 'static {
     /// How this machine hosts `name`, or why it is not its home.
     fn hosting(&self, name: &EndpointName) -> Result<Hosting, String>;
+    /// When `name` was last added or changed, while this machine is its
+    /// home: a rest told is of the server as it stood then.
+    fn changed(&self, name: &EndpointName) -> Option<i64>;
     /// Where `name` listens and its key, or why not.
     fn reach(&self, name: &EndpointName) -> Result<(Address, Withheld), String>;
     /// Whether `name` answers when asked what it serves, or why not.
@@ -70,6 +75,9 @@ pub(crate) trait Host: Send + Sync + 'static {
     fn start(&self, name: &EndpointName, command: &Command) -> io::Result<Box<dyn Started>>;
     /// Run `command`, a stop command, to its end: why not, when it failed.
     fn stop(&self, command: &Command) -> Result<(), String>;
+    /// Have `name`'s server unload its models, with its own key: why not,
+    /// when it did not.
+    fn unload(&self, name: &EndpointName) -> Result<(), String>;
     /// Let go of what each server's start command wrote, but `needed`'s,
     /// whose last line a wake may still read.
     fn trim(&self, needed: &[EndpointName]);
@@ -156,17 +164,48 @@ struct Line {
 /// What is known of a server's power.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum Power {
-    /// Nothing: not asked since this Server started, nor since a wake
-    /// failed or its stop command ran.
+    /// Nothing: not asked since this Server started, nor since a wake or
+    /// a rest failed.
     #[default]
     Unknown,
     /// A wake runs: asking whether it answers, and starting it if not.
     Waking,
     /// It answered; `idle_since` when the last place was given back, with
-    /// none taken since and a stop command to run.
+    /// none taken since and a way to rest it.
     Up { idle_since: Option<Instant> },
-    /// Its stop command runs.
-    Stopping,
+    /// It is being rested, as it was due to be: its stop command runs, or
+    /// it unloads.
+    Stopping { due: Instant },
+    /// It was rested, as it stood when last `changed`. Nothing else is
+    /// known of it since, as for `Unknown`; once it is changed, removed or
+    /// added again, windows are not told it was rested either.
+    Rested { changed: Option<i64> },
+}
+
+/// Where a server this machine rests stands, as windows are told it
+/// (`endpoint::Resting`), on the monotonic clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Standing {
+    /// A place on it is held or waited for.
+    InUse,
+    /// Unused: it is rested at this instant, unless a place is taken first.
+    Due(Instant),
+    Rested,
+}
+
+impl Standing {
+    /// As windows are told it, `now` being `now_ms` on the wall clock.
+    pub(crate) fn told(self, now: Instant, now_ms: i64) -> ferrite_core::endpoint::Resting {
+        use ferrite_core::endpoint::Resting;
+        match self {
+            Standing::InUse => Resting::InUse,
+            Standing::Due(at) => {
+                let ahead = at.saturating_duration_since(now).as_millis() as i64 - now.saturating_duration_since(at).as_millis() as i64;
+                Resting::Due { at_ms: now_ms + ahead }
+            }
+            Standing::Rested => Resting::Rested,
+        }
+    }
 }
 
 /// A place held, and what is known of its server since it was taken.
@@ -298,7 +337,7 @@ impl Places {
         self.0.lines.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn now(&self) -> Instant {
+    pub(crate) fn now(&self) -> Instant {
         (self.0.clock)()
     }
 
@@ -410,7 +449,7 @@ impl Places {
             line.released.insert(holder.clone(), now);
         }
         line.refused.remove(holder);
-        line.leave(holder, now, stops(&hosting));
+        line.leave(holder, now, rests(&hosting));
         line.seat(hosting.slots);
         self.wake_if_due(name, line);
         self.0.moved.notify_all();
@@ -425,7 +464,7 @@ impl Places {
     }
 
     /// Each pass of the pump: let go of each holder on another computer
-    /// gone silent, stop each server idle its minutes, and let go of start
+    /// gone silent, rest each server idle its minutes, and let go of start
     /// output no wake needs. How a server is hosted is read with no line
     /// held: another thread may hold the accounts across a credential
     /// store's answer.
@@ -457,7 +496,7 @@ impl Places {
                 .map(|(holder, _)| holder.clone())
                 .collect();
             for holder in &silent {
-                line.leave(holder, now, stops(&hosting));
+                line.leave(holder, now, rests(&hosting));
             }
             if !silent.is_empty() {
                 line.seat(hosting.slots);
@@ -467,20 +506,58 @@ impl Places {
             let Power::Up { idle_since: Some(since) } = line.power else {
                 continue;
             };
-            let Some(stop) = hosting.power.and_then(|power| power.stop) else {
-                // Removed, or no longer stopped: nothing idles it.
+            let Some((idle_minutes, rest)) = Rest::of(&hosting) else {
+                // Removed, or no longer rested: nothing idles it.
                 line.power = Power::Up { idle_since: None };
                 continue;
             };
-            let idle = Duration::from_secs(u64::from(stop.idle_minutes.get()) * 60);
-            if line.idle() && now.saturating_duration_since(since) >= idle {
-                let (places, stopped) = (self.clone(), name.clone());
-                if spawn("ferrite-endpoint-stop", move || places.stop(&stopped, &stop.command)) {
-                    line.power = Power::Stopping;
+            let due = since + minutes(idle_minutes);
+            if line.idle() && now >= due {
+                let (places, rested) = (self.clone(), name.clone());
+                if spawn("ferrite-endpoint-stop", move || places.stop(&rested, &rest)) {
+                    line.power = Power::Stopping { due };
                 }
             }
         }
         self.trim(now);
+    }
+
+    /// Where each server whose places were asked for since this Server
+    /// started, and that its hosting rests, stands toward its rest, when
+    /// that is known. How a server is hosted is read with no line held, as
+    /// `rest` reads it, for each line that may stand: its idle minutes say
+    /// when it is due, and whether it is changed since it was rested.
+    pub(crate) fn standing(&self) -> BTreeMap<EndpointName, Standing> {
+        let standing: Vec<EndpointName> = self
+            .lines()
+            .iter()
+            .filter(|(_, line)| !line.idle() || !matches!(line.power, Power::Unknown | Power::Up { idle_since: None }))
+            .map(|(name, _)| name.clone())
+            .collect();
+        let rests: BTreeMap<EndpointName, (NonZeroU32, Option<i64>)> = standing
+            .into_iter()
+            .filter_map(|name| {
+                let (idle_minutes, _) = Rest::of(&self.0.host.hosting(&name).ok()?)?;
+                let changed = self.0.host.changed(&name);
+                Some((name, (idle_minutes, changed)))
+            })
+            .collect();
+        self.lines()
+            .iter()
+            .filter_map(|(name, line)| {
+                // A server nothing rests stands nowhere, held or not.
+                let (idle_minutes, changed) = *rests.get(name)?;
+                let standing = match line.power {
+                    _ if !line.idle() => Standing::InUse,
+                    Power::Waking => Standing::InUse,
+                    Power::Up { idle_since: Some(since) } => Standing::Due(since + minutes(idle_minutes)),
+                    Power::Stopping { due } => Standing::Due(due),
+                    Power::Rested { changed: rested } if rested == changed => Standing::Rested,
+                    Power::Rested { .. } | Power::Up { idle_since: None } | Power::Unknown => return None,
+                };
+                Some((name.clone(), standing))
+            })
+            .collect()
     }
 
     /// Let go of start output, once each `TRIM`, but that of a server whose
@@ -499,7 +576,7 @@ impl Places {
             .filter(|(_, line)| match line.power {
                 Power::Up { .. } => false,
                 Power::Waking => true,
-                Power::Unknown | Power::Stopping => line.start.is_some(),
+                Power::Unknown | Power::Stopping { .. } | Power::Rested { .. } => line.start.is_some(),
             })
             .map(|(name, _)| name.clone())
             .collect();
@@ -509,7 +586,7 @@ impl Places {
     /// Start a thread that wakes `name`'s server for the places taken on
     /// it, unless one does or its stop command runs.
     fn wake_if_due(&self, name: &EndpointName, line: &mut Line) {
-        if !line.unchecked() || matches!(line.power, Power::Waking | Power::Stopping) {
+        if !line.unchecked() || matches!(line.power, Power::Waking | Power::Stopping { .. }) {
             return;
         }
         let (places, woken) = (self.clone(), name.clone());
@@ -546,7 +623,7 @@ impl Places {
                 // has since ended: its stop command runs once it idles.
                 line.power = match line.up() || matches!(woken, Woken::Up | Woken::Full(_)) {
                     true => Power::Up {
-                        idle_since: (line.idle() && stops(&hosting)).then_some(now),
+                        idle_since: (line.idle() && rests(&hosting)).then_some(now),
                     },
                     false => Power::Unknown,
                 };
@@ -579,9 +656,11 @@ impl Places {
                 false => Woken::Full(unanswered),
             }
         } else {
-            match &hosting.power {
+            // A server Ferrite unloads is never started: it loads again
+            // when asked, so one that does not answer is down.
+            match hosting.start() {
                 None => Woken::Refused(unanswered),
-                Some(power) => match self.start(name, &address, &key, &power.start) {
+                Some(start) => match self.start(name, &address, &key, start) {
                     Ok(()) => Woken::Up,
                     Err(why) => Woken::Refused(why),
                 },
@@ -645,14 +724,24 @@ impl Places {
         self.0.moved.notify_all();
     }
 
-    fn stop(&self, name: &EndpointName, command: &Command) {
+    /// Rest `name` as `rest` says. Nothing else is known of it after, so
+    /// it is rested again only once a place has been taken on it since.
+    fn stop(&self, name: &EndpointName, rest: &Rest) {
         let _settled = Settled { places: self, name };
-        if let Err(why) = self.0.host.stop(command) {
-            ferrite_core::log!("server: the stop command of {name} failed: {why}");
+        let changed = self.0.host.changed(name);
+        let rested = match rest {
+            Rest::Stop(command) => self.0.host.stop(command).map_err(|why| format!("the stop command of {name} failed: {why}")),
+            Rest::Unload => self.0.host.unload(name),
+        };
+        if let Err(why) = &rested {
+            ferrite_core::log!("server: {why}");
         }
         let mut lines = self.lines();
         let line = lines.entry(name.clone()).or_default();
-        line.power = Power::Unknown;
+        line.power = match rested {
+            Ok(()) => Power::Rested { changed },
+            Err(_) => Power::Unknown,
+        };
         self.wake_if_due(name, line);
         self.0.moved.notify_all();
     }
@@ -681,8 +770,29 @@ impl Drop for Settled<'_> {
     }
 }
 
-fn stops(hosting: &Hosting) -> bool {
-    hosting.power.as_ref().is_some_and(|power| power.stop.is_some())
+/// How an idle server is rested.
+enum Rest {
+    Stop(Command),
+    Unload,
+}
+
+impl Rest {
+    /// How `hosting` rests its server, and after how many idle minutes:
+    /// none when nothing does.
+    fn of(hosting: &Hosting) -> Option<(NonZeroU32, Rest)> {
+        match hosting.power.as_ref()? {
+            ferrite_core::endpoint::Power::Unload { idle_minutes } => Some((*idle_minutes, Rest::Unload)),
+            ferrite_core::endpoint::Power::Commands { stop, .. } => stop.as_ref().map(|stop| (stop.idle_minutes, Rest::Stop(stop.command.clone()))),
+        }
+    }
+}
+
+fn rests(hosting: &Hosting) -> bool {
+    Rest::of(hosting).is_some()
+}
+
+fn minutes(count: NonZeroU32) -> Duration {
+    Duration::from_secs(u64::from(count.get()) * 60)
 }
 
 /// Run `run` on a thread called `name`: whether it started.
@@ -748,6 +858,10 @@ impl Host for Hosted {
         self.held.hosting(name)
     }
 
+    fn changed(&self, name: &EndpointName) -> Option<i64> {
+        self.held.changed(name)
+    }
+
     fn reach(&self, name: &EndpointName) -> Result<(Address, Withheld), String> {
         self.held.reach(name)
     }
@@ -781,6 +895,15 @@ impl Host for Hosted {
             .find_map(|bytes| last_line(&String::from_utf8_lossy(bytes)))
             .unwrap_or_default();
         Err(format!("`{command}` ended with {}: {said}", output.status))
+    }
+
+    fn unload(&self, name: &EndpointName) -> Result<(), String> {
+        let (address, key) = self.held.reach(name)?;
+        let kind = self
+            .held
+            .kind(name)
+            .ok_or_else(|| format!("{name} never said what server it is, so Ferrite cannot have it unload its models"))?;
+        ferrite_engine::providers::endpoint::unload(name, &address, kind, &key)
     }
 
     fn trim(&self, needed: &[EndpointName]) {

@@ -21,7 +21,7 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use ferrite_core::account::{Account, AccountId, AccountSet, Held, Record};
-use ferrite_core::endpoint::{Address, Endpoint, EndpointName, Hosting, Reported, Whose};
+use ferrite_core::endpoint::{Address, Endpoint, EndpointName, Found, Hosting, Reported, Resting, Whose};
 use ferrite_core::protocol::{AccountsStep, Done, WireEndpoint, WireHosting, Withheld};
 use ferrite_core::server::ServerId;
 use ferrite_core::provider::Provider;
@@ -34,9 +34,10 @@ type Answer = Receiver<io::Result<Done>>;
 /// was given: an add asks the server what it serves before it is kept.
 pub(crate) const UNREACHED_WITH_START: &str = "It must be running to be added: Ferrite starts it from then on.";
 
-/// How long a machine is given to say whose an address is: one silent
-/// that long, its link half-open or a name lookup stalled there, claims
-/// nothing, and the add goes on without it.
+/// How long a machine is given to say whose an address is, or what model
+/// servers it found: one silent that long, its link half-open or a name
+/// lookup stalled there, claims nothing and found none, and the add or
+/// find goes on without it.
 pub(crate) const WHOSE_WAIT: Duration = Duration::from_secs(5);
 
 /// The steps under way, and what each machine was last asked.
@@ -48,6 +49,18 @@ pub(super) struct AccountSync {
     asked: BTreeMap<MachineId, Asked>,
     /// An Endpoint being added.
     connecting: Option<Connecting>,
+    /// The model servers being found.
+    finding: Option<Finding>,
+}
+
+/// The model servers being found on each machine that keeps Endpoints
+/// (ADR 0058): each machine still asked, what each found so far, each by
+/// its place in the answer, and until when the rest are waited for.
+struct Finding {
+    asked: Vec<(usize, MachineId, Answer)>,
+    found: Vec<(usize, MachineId, Vec<Found>)>,
+    by: Instant,
+    reply: Sender<Vec<(MachineId, Found)>>,
 }
 
 /// An Endpoint being added (ADR 0057). Each machine that keeps Endpoints
@@ -116,13 +129,16 @@ pub struct SharedEndpoint {
 }
 
 /// The machine an Endpoint was added on, its home, which alone starts,
-/// stops and shares out its server, how it hosts it, and what the server
-/// said of itself, as it last said.
+/// stops and shares out its server, how it hosts it, what the server said
+/// of itself, and where it stands toward its rest, as it last said.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EndpointHome {
     pub machine: MachineId,
     pub hosting: Hosting,
     pub reported: Reported,
+    /// None while the home knows nothing of it; a rest `Due` is on this
+    /// computer's clock.
+    pub resting: Option<Resting>,
 }
 
 /// How an Endpoint stands on one machine.
@@ -202,18 +218,90 @@ impl Cockpit {
             .fold(AccountSet::default(), |merged, copy| merged.merge(copy))
     }
 
+    /// Find the model servers listening on each connected machine that
+    /// keeps Endpoints (ADR 0058), each machine asked at once. The answer
+    /// is every server found, each with the machine it was found on, this
+    /// computer's first: once every machine has answered, or `WHOSE_WAIT`
+    /// has passed, a machine silent so long, or one from before finding,
+    /// having found none. A find replaces one under way, whose answer
+    /// never comes.
+    pub fn find_endpoints(&mut self) -> io::Result<Receiver<Vec<(MachineId, Found)>>> {
+        let keepers = self.keepers()?;
+        let asked = keepers
+            .into_iter()
+            .enumerate()
+            .filter_map(|(at, machine)| Some((at, machine, self.account_step(machine, AccountsStep::Find).ok()?)))
+            .collect();
+        let (reply, answer) = mpsc::channel();
+        self.account_sync.finding = Some(Finding {
+            asked,
+            found: Vec::new(),
+            by: ferrite_core::clock::instant() + WHOSE_WAIT,
+            reply,
+        });
+        Ok(answer)
+    }
+
+    /// Each connected machine that keeps Endpoints, this computer first;
+    /// or why there is none.
+    fn keepers(&self) -> io::Result<Vec<MachineId>> {
+        let mut keepers: Vec<MachineId> = self
+            .machines()
+            .filter(|machine| matches!(self.server(*machine), Some(ServerState::Attached { .. })))
+            .filter(|machine| self.machines.get(machine).is_some_and(|held| held.link.holds_endpoints()))
+            .collect();
+        let here = self.this_computer();
+        keepers.sort_by_key(|machine| Some(*machine) != here);
+        match keepers.is_empty() {
+            true => Err(io::Error::other("No machine this window is connected to keeps self-hosted servers.")),
+            false => Ok(keepers),
+        }
+    }
+
+    /// Hear what each machine asked found, and answer once all have, or
+    /// their time is up.
+    fn find_next(&mut self) {
+        let Some(mut finding) = self.account_sync.finding.take() else {
+            return;
+        };
+        let late = ferrite_core::clock::instant() >= finding.by;
+        let mut still = Vec::new();
+        for (at, machine, answer) in finding.asked {
+            let servers = match answer.try_recv() {
+                Err(TryRecvError::Empty) if !late => {
+                    still.push((at, machine, answer));
+                    continue;
+                }
+                Ok(Ok(Done::ServersFound { servers })) => servers,
+                // Silent too long, gone, or from before finding: none.
+                Ok(_) | Err(_) => Vec::new(),
+            };
+            finding.found.push((at, machine, servers));
+        }
+        if !still.is_empty() {
+            finding.asked = still;
+            self.account_sync.finding = Some(finding);
+            return;
+        }
+        finding.found.sort_by_key(|(at, _, _)| *at);
+        let found = finding.found.into_iter().flat_map(|(_, machine, servers)| servers.into_iter().map(move |server| (machine, server)));
+        let _ = finding.reply.send(found.collect());
+    }
+
     /// Add a self-hosted model server to the set, called `name`, at
     /// `address`, with `key` (none: it takes no key), the context window
-    /// its models run with, and how its home hosts it. Its home is the
-    /// connected machine that keeps Endpoints whose own address it is,
-    /// which alone is asked what it serves and keeps it; when none says
-    /// so within `WHOSE_WAIT`, and with none asked for loopback, which is
-    /// every computer's, this computer's Server asks it first, then each
-    /// other's in turn, and the first it answers keeps it. Refused, in the
-    /// words of the first asked, when none reaches it; and before any
-    /// machine is asked, when the address is none or the name is held
-    /// already. The answer is `Done::Endpoint`; `endpoints` says where its
-    /// home is.
+    /// its models run with, and how its home hosts it. Added `on` a
+    /// connected machine that keeps Endpoints, as a server found there
+    /// is, that machine alone is asked to keep it, and is its home.
+    /// Otherwise its home is the connected machine that keeps Endpoints
+    /// whose own address it is, which alone is asked what it serves and
+    /// keeps it; when none says so within `WHOSE_WAIT`, and with none
+    /// asked for loopback, which is every computer's, this computer's
+    /// Server asks it first, then each other's in turn, and the first it
+    /// answers keeps it. Refused, in the words of the first asked, when
+    /// none reaches it; and before any machine is asked, when the address
+    /// is none, the name is held already, or `on` keeps no Endpoints. The
+    /// answer is `Done::Endpoint`; `endpoints` says where its home is.
     pub fn connect_endpoint(
         &mut self,
         name: String,
@@ -221,6 +309,7 @@ impl Cockpit {
         key: Option<Withheld>,
         context: Option<u32>,
         hosting: Option<Hosting>,
+        on: Option<MachineId>,
     ) -> io::Result<Answer> {
         let slug = EndpointName::slug(&name).map_err(io::Error::other)?;
         let everyones = Address::parse(&address).map_err(io::Error::other)?.is_everyones();
@@ -229,15 +318,11 @@ impl Cockpit {
                 "{slug} is held already: give the server another name, or remove {slug} first."
             )));
         }
-        let mut keepers: Vec<MachineId> = self
-            .machines()
-            .filter(|machine| matches!(self.server(*machine), Some(ServerState::Attached { .. })))
-            .filter(|machine| self.machines.get(machine).is_some_and(|held| held.link.holds_endpoints()))
-            .collect();
-        let here = self.this_computer();
-        keepers.sort_by_key(|machine| Some(*machine) != here);
-        if keepers.is_empty() {
-            return Err(io::Error::other("No machine this window is connected to keeps self-hosted servers."));
+        let keepers = self.keepers()?;
+        if on.is_some_and(|on| !keepers.contains(&on)) {
+            return Err(io::Error::other(
+                "That computer is not connected to this window, or keeps no self-hosted servers.",
+            ));
         }
         let whose = (!everyones).then(|| AccountsStep::Whose { address: address.clone() });
         let step = AccountsStep::Connect {
@@ -248,6 +333,10 @@ impl Cockpit {
             hosting: hosting.as_ref().map(WireHosting::from),
         };
         let (reply, answer) = mpsc::channel();
+        if let Some(on) = on {
+            self.keep_next(step, reply, VecDeque::from([on]), None);
+            return Ok(answer);
+        }
         let Some(whose) = whose else {
             self.keep_next(step, reply, keepers.into(), None);
             return Ok(answer);
@@ -357,7 +446,20 @@ impl Cockpit {
                     let shared = self.shared(machine);
                     let hosting = shared.hosting(&id)?.clone();
                     let reported = shared.reported(&id);
-                    Some(EndpointHome { machine, hosting, reported })
+                    let resting = shared.resting(&id).map(|resting| match resting {
+                        Resting::Due { at_ms } => Resting::Due {
+                            at_ms: self.machines.get(&machine).map_or(at_ms, |held| {
+                                held.wall(at_ms).duration_since(std::time::UNIX_EPOCH).map_or(0, |at| at.as_millis() as i64)
+                            }),
+                        },
+                        resting => resting,
+                    });
+                    Some(EndpointHome {
+                        machine,
+                        hosting,
+                        reported,
+                        resting,
+                    })
                 });
                 SharedEndpoint {
                     home,
@@ -411,6 +513,7 @@ impl Cockpit {
     /// machine with none under way for the first thing its copy lacks.
     pub(super) fn sync_accounts(&mut self) {
         self.connect_next();
+        self.find_next();
         let running: Vec<MachineId> = self.account_sync.running.keys().copied().collect();
         for machine in running {
             self.hear(machine);

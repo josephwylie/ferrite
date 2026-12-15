@@ -1282,6 +1282,11 @@ pub enum AccountsStep {
     Whose {
         address: String,
     },
+    /// Find the model servers listening on that computer (ADR 0058),
+    /// asking each port it listens on at loopback, with no key, what it
+    /// serves. Replied `servers_found`. A Server before it answers `unsupported`,
+    /// which a window counts as none found.
+    Find,
     /// Hold the model server the operator hosts at `address` as the
     /// Endpoint `name` (ADR 0056), its name made lowercase words joined by
     /// hyphens, once it answers what it serves, with this Server as its
@@ -1357,23 +1362,35 @@ pub struct WireHeldEndpoint {
     /// its home alone, and only what it said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported: Option<WireReported>,
+    /// Where its server stands toward being rested: told by its home
+    /// alone, while it knows (ADR 0058).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resting: Option<crate::endpoint::Resting>,
 }
 
 /// What an Endpoint's server said of itself (`Reported`), as its home
 /// tells it and keeps it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WireReported {
+    /// Which server it is: a kind this build does not know is none.
+    #[serde(default, with = "crate::endpoint::kind_on_the_wire", skip_serializing_if = "Option::is_none")]
+    pub kind: Option<crate::endpoint::Kind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slots: Option<u32>,
+    /// Ferrite can have it unload its models (ADR 0058).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unloads: bool,
 }
 
 impl From<WireReported> for crate::endpoint::Reported {
     fn from(reported: WireReported) -> Self {
         Self {
+            kind: reported.kind,
             context: reported.context.filter(|context| *context > 0),
             slots: reported.slots.and_then(std::num::NonZeroU32::new),
+            unloads: reported.unloads,
         }
     }
 }
@@ -1381,8 +1398,10 @@ impl From<WireReported> for crate::endpoint::Reported {
 impl From<crate::endpoint::Reported> for WireReported {
     fn from(reported: crate::endpoint::Reported) -> Self {
         Self {
+            kind: reported.kind,
             context: reported.context,
             slots: reported.slots.map(std::num::NonZeroU32::get),
+            unloads: reported.unloads,
         }
     }
 }
@@ -1401,25 +1420,51 @@ pub struct WireHosting {
     /// The home's shell line that stops it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop: Option<String>,
-    /// How long it is unused before `stop` runs.
+    /// How long it is unused before `stop` runs, or its models unload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_minutes: Option<u32>,
+    /// Ferrite has it unload its models once idle, and no command runs
+    /// (ADR 0058). A Server before it takes the idle minutes alone, and
+    /// refuses them as needing a stop command.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unloads: bool,
 }
 
 impl WireHosting {
+    /// The hosting it says, or why it is none: a server Ferrite unloads
+    /// runs none of the operator's commands.
     pub fn to_core(&self) -> Result<crate::endpoint::Hosting, String> {
-        crate::endpoint::Hosting::parse(self.slots, self.start.as_deref(), self.stop.as_deref(), self.idle_minutes)
+        use crate::endpoint::Hosting;
+        let typed = |line: &Option<String>| line.as_deref().is_some_and(|line| !line.trim().is_empty());
+        match self.unloads {
+            true if typed(&self.start) || typed(&self.stop) => {
+                Err("Ferrite frees the GPU itself, with no start or stop command: give one or the other.".into())
+            }
+            true => Hosting::unloading(self.slots, self.idle_minutes),
+            false => Hosting::parse(self.slots, self.start.as_deref(), self.stop.as_deref(), self.idle_minutes),
+        }
     }
 }
 
 impl From<&crate::endpoint::Hosting> for WireHosting {
     fn from(hosting: &crate::endpoint::Hosting) -> Self {
-        let (slots, start, stop, idle_minutes) = hosting.parts();
-        Self {
-            slots,
-            start: start.map(str::to_owned),
-            stop: stop.map(str::to_owned),
-            idle_minutes,
+        use crate::endpoint::Power;
+        let slots = hosting.slots.map(std::num::NonZeroU32::get);
+        match &hosting.power {
+            None => Self { slots, ..Self::default() },
+            Some(Power::Unload { idle_minutes }) => Self {
+                slots,
+                idle_minutes: Some(idle_minutes.get()),
+                unloads: true,
+                ..Self::default()
+            },
+            Some(Power::Commands { start, stop }) => Self {
+                slots,
+                start: Some(start.to_string()),
+                stop: stop.as_ref().map(|stop| stop.command.to_string()),
+                idle_minutes: stop.as_ref().map(|stop| stop.idle_minutes.get()),
+                unloads: false,
+            },
         }
     }
 }
@@ -2287,6 +2332,12 @@ pub enum Done {
     /// An `accounts` whose: whose the address is, as that computer tells.
     Whose {
         whose: crate::endpoint::Whose,
+    },
+    /// An `accounts` find: the model servers listening on that computer,
+    /// by port.
+    ServersFound {
+        #[serde(default)]
+        servers: Vec<crate::endpoint::Found>,
     },
     /// An `accounts` take: the account's token, withheld from any log.
     AccountToken {
@@ -4360,7 +4411,8 @@ impl From<&crate::endpoint::Endpoint> for WireEndpoint {
 
 impl WireHeldEndpoint {
     /// `record` as a window is shown it, when it is an Endpoint's, with no
-    /// hosting nor what its server reported: only its home adds those.
+    /// hosting, what its server reported nor where it stands toward its
+    /// rest: only its home adds those.
     pub fn of(record: &crate::account::Record) -> Option<Self> {
         let endpoint = record.held.as_ref()?.endpoint()?;
         Some(Self {
@@ -4370,6 +4422,7 @@ impl WireHeldEndpoint {
             changed_ms: record.changed_ms,
             hosting: None,
             reported: None,
+            resting: None,
         })
     }
 }

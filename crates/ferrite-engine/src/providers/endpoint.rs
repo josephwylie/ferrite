@@ -6,11 +6,13 @@
 //! refused"; adding or refreshing one asks here too.
 
 use std::io::Read;
-use std::num::NonZeroU32;
 use std::time::Duration;
 
-use ferrite_core::endpoint::{Address, EndpointName};
+use ferrite_core::endpoint::{Address, EndpointName, Kind, Reported};
 use ferrite_core::protocol::Withheld;
+
+pub mod found;
+mod kinds;
 
 /// How long an Endpoint's name has to resolve, and then its connection to
 /// be made: a server that is up takes one at once.
@@ -18,8 +20,22 @@ const REACH: Duration = Duration::from_secs(3);
 /// How long the whole ask has: a server that is up answers its model list
 /// at once, and one busy with a turn soon after.
 const TIMEOUT: Duration = Duration::from_secs(6);
-/// The most of a model list read: a list of ids is small.
+/// The most of an answer read: a list of ids is small.
 const LIMIT: u64 = 1024 * 1024;
+
+/// How long one ask of a server has: to resolve its name and connect, and
+/// in all.
+#[derive(Debug, Clone, Copy)]
+struct Limits {
+    reach: Duration,
+    whole: Duration,
+}
+
+/// The limits of every ask of an Endpoint.
+const ASKED: Limits = Limits {
+    reach: REACH,
+    whole: TIMEOUT,
+};
 
 /// Where a server is asked, as its refusals name it: at the address the
 /// operator typed, or through the computer that carries its connections,
@@ -103,65 +119,117 @@ pub fn models(name: &EndpointName, address: &Address, key: &Withheld) -> Result<
     ask(name, address, Reached::At(address), key)
 }
 
-/// How many requests the server at `address` serves at once, when it says
-/// so: llama.cpp's `GET /props` `total_slots`. Asked of a server that just
-/// answered what it serves, and none for any failure: a server need not
-/// say.
-pub fn slots(address: &Address, key: &Withheld) -> Option<NonZeroU32> {
-    let mut response = get(address, "/props", key).ok().filter(|response| response.status().is_success())?;
-    let props = read_json(&mut response)?;
-    let slots = u32::try_from(props.get("total_slots")?.as_u64()?).ok()?;
-    NonZeroU32::new(slots)
+/// What the server at `address`, which just listed `models`, says of
+/// itself, asked with `key`: its kind, told with no key; the context
+/// window its models report alike, else the one its kind reports; the
+/// slots its kind reports; and whether its kind unloads, with what it
+/// has loaded listed where its kind's unload reads it. Each is none for
+/// any failure: a server need not say.
+pub fn reported(address: &Address, key: &Withheld, models: &[Model]) -> Reported {
+    let kind = kinds::tell(address, ASKED);
+    let (context, slots) = kinds::read(kind, address, Some(key), ASKED);
+    Reported {
+        kind,
+        context: alike(models).or(context),
+        slots,
+        unloads: kind.is_some_and(|kind| kinds::unloads(kind, address, Some(key), ASKED)),
+    }
 }
 
-/// `GET <address><path>`, with `key` as a bearer token and as `x-api-key`,
-/// within this file's deadlines, never following a redirect.
-fn get(address: &Address, path: &str, key: &Withheld) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+/// The context window every one of `models` reports, when they report
+/// the same: a model that reports none differs from one that does.
+fn alike(models: &[Model]) -> Option<u32> {
+    let mut contexts = models.iter().map(|model| model.context);
+    let first = contexts.next()??;
+    contexts.all(|context| context == Some(first)).then_some(first)
+}
+
+/// Have `name`, at `address` and of `kind`, unload every model it has
+/// loaded, asked with `key`: why not, in words, when it did not.
+pub fn unload(name: &EndpointName, address: &Address, kind: Kind, key: &Withheld) -> Result<(), String> {
+    kinds::unload(kind, address, key, ASKED).map_err(|why| format!("{name} at {address} did not unload its models: {why}"))
+}
+
+/// A response as ureq gives it.
+type Response = ureq::http::Response<ureq::Body>;
+
+/// An agent within `limits` that never follows a redirect and hands back
+/// every status as an answer.
+fn agent(limits: Limits) -> ureq::Agent {
     ferrite_core::machine::remote::configure_tls();
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    ureq::Agent::config_builder()
         .tls_config(
             ureq::tls::TlsConfig::builder()
                 .root_certs(ureq::tls::RootCerts::PlatformVerifier)
                 .build(),
         )
-        .timeout_resolve(Some(REACH))
-        .timeout_connect(Some(REACH))
-        .timeout_global(Some(TIMEOUT))
+        .timeout_resolve(Some(limits.reach))
+        .timeout_connect(Some(limits.reach))
+        .timeout_global(Some(limits.whole))
         // A redirect would carry `x-api-key` to wherever it points: ureq
         // drops only `Authorization` on the way.
         .max_redirects(0)
         .max_redirects_will_error(false)
+        .http_status_as_error(false)
         .build()
-        .into();
-    agent
-        .get(format!("{address}{path}"))
-        .header("Authorization", format!("Bearer {}", key.reveal()))
-        .header("x-api-key", key.reveal())
-        .call()
+        .into()
+}
+
+/// `request` with `key`, when there is one, as a bearer token and as
+/// `x-api-key`: a server reads one or the other.
+fn keyed<B>(request: ureq::RequestBuilder<B>, key: Option<&Withheld>) -> ureq::RequestBuilder<B> {
+    match key {
+        Some(key) => request
+            .header("Authorization", format!("Bearer {}", key.reveal()))
+            .header("x-api-key", key.reveal()),
+        None => request,
+    }
+}
+
+/// `GET <address><path>`, with `key` when there is one, within `limits`.
+fn get(address: &Address, path: &str, key: Option<&Withheld>, limits: Limits) -> Result<Response, ureq::Error> {
+    keyed(agent(limits).get(format!("{address}{path}")), key).call()
+}
+
+/// `POST <address><path>` with the JSON `body` and `key`, within `limits`.
+fn post(address: &Address, path: &str, key: &Withheld, body: &serde_json::Value, limits: Limits) -> Result<Response, ureq::Error> {
+    keyed(agent(limits).post(format!("{address}{path}")), Some(key))
+        .content_type("application/json")
+        .send(body.to_string())
+}
+
+/// A body as text, at most `LIMIT` of it.
+fn read_text(response: &mut Response) -> Option<String> {
+    let mut body = String::new();
+    response.body_mut().as_reader().take(LIMIT).read_to_string(&mut body).ok()?;
+    Some(body)
 }
 
 /// A body read as JSON, at most `LIMIT` of it.
-fn read_json(response: &mut ureq::http::Response<ureq::Body>) -> Option<serde_json::Value> {
-    let mut body = String::new();
-    response.body_mut().as_reader().take(LIMIT).read_to_string(&mut body).ok()?;
-    serde_json::from_str(&body).ok()
+fn read_json(response: &mut Response) -> Option<serde_json::Value> {
+    serde_json::from_str(&read_text(response)?).ok()
+}
+
+/// What `GET <address><path>` answered as JSON with a success, with `key`
+/// when there is one; none for anything else.
+fn get_json(address: &Address, path: &str, key: Option<&Withheld>, limits: Limits) -> Option<serde_json::Value> {
+    let mut response = get(address, path, key, limits).ok().filter(|response| response.status().is_success())?;
+    read_json(&mut response)
 }
 
 /// `models`, asked at `address` and refused in words that name it as
 /// `reached`.
 fn ask(name: &EndpointName, address: &Address, reached: Reached, key: &Withheld) -> Result<Vec<Model>, Unanswered> {
-    let mut response = match get(address, "/v1/models", key) {
-        Ok(response) if response.status().is_redirection() => {
+    let mut response = match get(address, "/v1/models", Some(key), ASKED) {
+        Ok(response) if matches!(response.status().as_u16(), 401 | 403) => {
+            let status = response.status().as_u16();
+            return Err(Unanswered::Refused(format!("{name} {reached} refused the key ({status}).")));
+        }
+        Ok(response) if !response.status().is_success() => {
             let status = response.status().as_u16();
             return Err(Unanswered::Refused(format!("{name} {reached} answered {status} when asked what it serves.")));
         }
         Ok(response) => response,
-        Err(ureq::Error::StatusCode(status @ (401 | 403))) => {
-            return Err(Unanswered::Refused(format!("{name} {reached} refused the key ({status}).")));
-        }
-        Err(ureq::Error::StatusCode(status)) => {
-            return Err(Unanswered::Refused(format!("{name} {reached} answered {status} when asked what it serves.")));
-        }
         Err(error) => {
             let why = match reached {
                 Reached::At(address) => format!("{name} did not answer at {address}: {error}."),
@@ -173,9 +241,14 @@ fn ask(name: &EndpointName, address: &Address, reached: Reached, key: &Withheld)
             });
         }
     };
-    let listed = read_json(&mut response)
-        .and_then(|list| list.get("data")?.as_array()?.iter().map(Model::read).collect::<Option<Vec<Model>>>());
+    let listed = read_json(&mut response).and_then(|list| listed(&list));
     listed.ok_or_else(|| Unanswered::Refused(format!("{name} {reached} answered, but with no list of models.")))
+}
+
+/// The models a `/v1/models` answer lists (OpenAI's and Anthropic's
+/// shape: `data[].id`), or none when it is no such list.
+fn listed(list: &serde_json::Value) -> Option<Vec<Model>> {
+    list.get("data")?.as_array()?.iter().map(Model::read).collect()
 }
 
 /// Whether `error` came before a connection to the address was made: no
@@ -219,7 +292,7 @@ pub fn ready(name: &EndpointName, address: &Address, reached: Reached, key: &Wit
 /// Model servers that stand in for one on this computer.
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing {
-    use std::io::{BufRead, BufReader, Write};
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
 
     use ferrite_core::endpoint::Address;
@@ -237,11 +310,21 @@ pub mod testing {
     }
 
     /// A model server that answers each request with what `answer` makes
-    /// of its path, and hands back each request's head.
+    /// of its path, and hands back each request's head, then its body.
     pub fn routes(answer: impl Fn(&str) -> (u16, String) + Send + 'static) -> (Address, std::sync::mpsc::Receiver<String>) {
+        headed("", answer)
+    }
+
+    /// `routes`, its every answer carrying the header line `header` too
+    /// (`server: llama.cpp`), when it is not blank.
+    pub fn headed(header: &'static str, answer: impl Fn(&str) -> (u16, String) + Send + 'static) -> (Address, std::sync::mpsc::Receiver<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = Address::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
         let (heads, heard) = std::sync::mpsc::channel();
+        let header = match header {
+            "" => String::new(),
+            header => format!("{header}\r\n"),
+        };
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -251,13 +334,23 @@ pub mod testing {
                     head.push_str(&line);
                     line.clear();
                 }
+                let length = head
+                    .lines()
+                    .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").map(|length| length.trim().to_owned()))
+                    .and_then(|length| length.parse().ok())
+                    .unwrap_or(0);
+                let mut sent = vec![0; length];
+                if length > 0 && reader.read_exact(&mut sent).is_ok() {
+                    head.push_str("\r\n");
+                    head.push_str(&String::from_utf8_lossy(&sent));
+                }
                 let path = head.split(' ').nth(1).unwrap_or_default().to_owned();
                 let _ = heads.send(head);
                 let (status, body) = answer(&path);
                 let mut stream = stream;
                 let _ = write!(
                     stream,
-                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\n{header}content-length: {}\r\nconnection: close\r\n\r\n{body}",
                     body.len()
                 );
             }
@@ -319,22 +412,35 @@ mod tests {
         }
     }
 
-    /// A server that says how many it serves at once (`/props`) is heard;
-    /// one that does not, or answers something else, says none.
+    /// A server says its kind, what its kind reports of its context window
+    /// and slots, and whether it unloads, asked with its key; its models' own context
+    /// window wins when they report one alike. One that says nothing, or
+    /// answers something else, says none.
     #[test]
-    fn a_server_says_its_slots_or_nothing() {
-        use super::testing::routes;
-        let key = Withheld::new("none");
-        let (llama, heads) = routes(|path| match path {
-            "/props" => (200, r#"{"total_slots":1,"default_generation_settings":{"n_ctx":131072}}"#.into()),
+    fn a_server_says_its_kind_context_and_slots_or_nothing() {
+        use super::testing::headed;
+        use std::num::NonZeroU32;
+        let key = Withheld::new("not-a-real-key");
+        let model = |context| Model { id: "qwen4".into(), context };
+        let (llama, heads) = headed("server: llama.cpp", |path| match path {
+            "/props" => (200, r#"{"total_slots":2,"default_generation_settings":{"n_ctx":65536}}"#.into()),
+            _ => (200, "{}".into()),
+        });
+        let said = reported(&llama, &key, &[model(None)]);
+        assert_eq!(said, Reported { kind: Some(Kind::LlamaCpp), context: Some(65_536), slots: NonZeroU32::new(2), unloads: false });
+        let (polystrata, _) = super::testing::routes(|path| match path {
+            "/health" => (200, r#"{"status":"ok","service":"strata"}"#.into()),
             _ => (404, "{}".into()),
         });
-        assert_eq!(slots(&llama, &key), NonZeroU32::new(1));
-        assert!(heads.recv().unwrap().starts_with("GET /props "));
-        for (status, body) in [(404, "{}"), (200, r#"{"total_slots":0}"#), (200, "not json"), (200, r#"{"model_alias":"x"}"#)] {
-            assert_eq!(slots(&stub(status, body).0, &key), None, "{status} {body}");
+        assert!(reported(&polystrata, &key, &[]).unloads, "its kind unloads, and it says so");
+        let props = heads.try_iter().find(|head| head.starts_with("GET /props ")).expect("its props were read");
+        assert!(props.contains("x-api-key: not-a-real-key"), "{props}");
+        assert_eq!(reported(&llama, &key, &[model(Some(8_192)), model(Some(8_192))]).context, Some(8_192), "its models' own");
+        assert_eq!(reported(&llama, &key, &[model(Some(8_192)), model(None)]).context, Some(65_536), "not alike");
+        for (status, body) in [(404, "{}"), (200, r#"{"total_slots":0}"#), (200, "not json"), (200, r#"{"total_slots":4}"#)] {
+            assert_eq!(reported(&stub(status, body).0, &key, &[]), Reported::default(), "{status} {body}: no kind, nothing read");
         }
-        assert_eq!(slots(&closed(), &key), None, "nothing there");
+        assert_eq!(reported(&closed(), &key, &[]), Reported::default(), "nothing there");
     }
 
     /// Each refusal names the Endpoint and its address, and comes in well
