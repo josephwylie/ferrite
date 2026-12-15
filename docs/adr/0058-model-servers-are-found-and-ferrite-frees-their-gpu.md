@@ -102,9 +102,48 @@ a rest nothing is known of the server, as after a stop, so it is
 unloaded once for each use: not again while nobody uses it, however
 long.
 
+The home says in `Reported` whether it can unload a server (`unloads`,
+asked with its key as it is kept), so a window knows whether to offer
+the switch, and keeps `Power::Unload` on that alone. On the wire it is
+left out while false.
+
+### When the GPU is freed
+
+Places know where each server stands toward its rest. After every pump
+pass the Server compares it with what it last told and, on a change
+only, tells every window in `held_accounts`: each held Endpoint gains
+`resting`, in use, due at a moment (`at_ms`, the home's wall clock), or
+rested. It sends the moment, never a countdown; a window reads it on
+its own clock and counts down itself. A server whose hosting rests
+nothing has no `resting`, and a state a later build names reads as
+unknown.
+
+### In Settings
+
+A server whose home can unload it has "Free the GPU when idle" on its
+card, `after N min` beside it, in place of the command rows: one flip
+changes its hosting through the same change Edit sends, on with 10
+idle minutes and its slots kept, off with nothing to rest it. Under it
+the card says where it stands: `In use`, `Frees the GPU in 6 min` and
+then `GPU freed`, or `Stops in 6 min` and `Stopped` for commands;
+nothing while it is unknown. Edit has the same switch and its idle
+minutes; the commands stay under Options and are not drawn or sent
+while it is on.
+
+Add first lists the servers found on every computer, a row each:
+`qwen4 · devbox`, the name it will be added as and its computer, over
+what it said of itself (`PolyStrata · 131,072 tokens · 1 slot`,
+`Ollama · 3 models`). A name is its one model's id up to its first `-`,
+`_`, `:` or `/`, else its kind's, else `server`; one taken takes the
+computer's name after it, then `-2`, `-3`. Its Add adds it on its own
+computer with no key, freed after 10 idle minutes when it unloads. One
+held on that computer at that address shows Added; one that needs a key
+opens the typed form filled in and bound to its computer. Under the
+list "On a computer without Ferrite…" unfolds the typed form, open
+already when nothing was found.
+
 ## Cut
 
-- Telling windows a server is unloaded or idle.
 - Scanning other hosts, or addresses other than loopback.
 - Finding in the background, or on a timer.
 - Reading or guessing a server's key, and changing any server's own
@@ -123,6 +162,9 @@ long.
 
 ## What is not proven
 
+- The window's own find and Add end to end: a test of it would ask
+  every port this computer listens on. The sheet is tested over a
+  stand-in finder, and adding on a machine in the client.
 - Each kind's rows against a real server of that kind: the tests run
   stand-ins shaped as each one's makers document it.
 - `listening` on Linux and macOS:

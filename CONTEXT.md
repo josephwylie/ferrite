@@ -85,7 +85,8 @@ cannot disagree. Nobody pins an Endpoint or makes it active: a Thread on
 one of its models runs on it, and on nothing else. Like every account it
 is the same on every linked computer (ADR 0056); how it is hosted, its
 slots and how it is rested, by commands that start and stop it or by
-Ferrite unloading its models, is its Home's alone (ADR 0057, ADR 0058).
+Ferrite unloading its models, is its Home's alone, and the Home tells
+windows when it next rests it (ADR 0057, ADR 0058).
 _Avoid_: provider (its Provider is Claude); local model (the server may
 be on another computer); base URL (that is its address).
 
@@ -120,7 +121,8 @@ _Avoid_: type, backend, engine (Ferrite's own Engine), provider.
 A model server listening on one of the operator's computers, found when
 they ask: its port on that computer's loopback answered what it serves
 with no key, or its Kind with none. Adding one makes that computer its
-Home. Finding never runs on its own (ADR 0058).
+Home. Finding never runs on its own: Add asks, and lists each beside
+its computer (ADR 0058).
 _Avoid_: discovered, detected, scanned (nothing beyond loopback is asked).
 
 **Pane**
