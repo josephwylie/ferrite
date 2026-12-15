@@ -26,6 +26,10 @@ const ASKED: Limits = Limits {
 /// found.
 const WITHIN: Duration = Duration::from_secs(3);
 
+/// How many ports one find asks at most, the lowest first: each is asked
+/// on a thread of its own.
+const MOST: usize = 256;
+
 /// The model servers listening on this computer, by port.
 pub fn find() -> Vec<Found> {
     match listening() {
@@ -39,8 +43,8 @@ pub fn find() -> Vec<Found> {
 
 /// Where each port `listening` names is asked, by port: this computer's
 /// IPv4 loopback for one listening there or at every address, else its
-/// IPv6 loopback. A port listening only at another address is never
-/// asked.
+/// IPv6 loopback; the lowest `MOST` alone. A port listening only at
+/// another address is never asked.
 fn asked_at(listening: &[SocketAddr]) -> Vec<Address> {
     let here = |ip: &IpAddr| ip.is_loopback() || ip.is_unspecified();
     let ports = |v4: bool| -> BTreeSet<u16> {
@@ -56,6 +60,7 @@ fn asked_at(listening: &[SocketAddr]) -> Vec<Address> {
     asked.sort_by_key(SocketAddr::port);
     asked
         .into_iter()
+        .take(MOST)
         .filter_map(|at| Address::parse(&format!("http://{at}")).ok())
         .collect()
 }
@@ -295,6 +300,17 @@ mod tests {
             .into();
         let asked: Vec<String> = asked_at(&listening).iter().map(ToString::to_string).collect();
         assert_eq!(asked, ["http://127.0.0.1:7000", "http://127.0.0.1:7001", "http://[::1]:7002"]);
+    }
+
+    /// A computer holding thousands of ports has only the lowest `MOST`
+    /// asked.
+    #[test]
+    fn a_find_asks_the_lowest_ports_alone() {
+        let listening: Vec<SocketAddr> = (1000..6000).rev().map(|port| SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port)).collect();
+        let asked = asked_at(&listening);
+        assert_eq!(asked.len(), MOST);
+        assert_eq!(asked.first().map(ToString::to_string).as_deref(), Some("http://127.0.0.1:1000"));
+        assert_eq!(asked.last().map(ToString::to_string), Some(format!("http://127.0.0.1:{}", 1000 + MOST - 1)));
     }
 
     #[test]

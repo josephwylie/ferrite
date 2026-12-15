@@ -38,7 +38,8 @@ enum Told {
     },
     /// Its answer's body begins with `text`.
     Text { path: &'static str, text: &'static str },
-    /// Its JSON answer holds a list at `pointer`, each item with `field`.
+    /// Its JSON answer holds a list at `pointer`, not empty, each item
+    /// with `field`.
     Lists {
         path: &'static str,
         pointer: &'static str,
@@ -109,12 +110,12 @@ fn rows() -> [Row; 4] {
                 at: |props| props.get("total_slots"),
             }),
             // Only a router, serving many models, unloads one; a server of
-            // one lists it with no status, and has no unload.
+            // one lists it with no status, or lists none, and has no unload.
             unload: Some(Unload {
                 loaded: Some(Loaded {
                     path: "/models",
                     ids: |models| {
-                        let listed = models.get("data")?.as_array()?;
+                        let listed = models.get("data")?.as_array().filter(|listed| !listed.is_empty())?;
                         let status = |model: &Value| model.pointer("/status/value").and_then(Value::as_str).map(str::to_owned);
                         let statuses = listed.iter().map(status).collect::<Option<Vec<String>>>()?;
                         let loaded = listed.iter().zip(statuses).filter(|(_, status)| status == "loaded");
@@ -200,7 +201,7 @@ impl Told {
             Told::Lists { path, pointer, field } => get_json(address, path, None, limits).is_some_and(|said| {
                 said.pointer(pointer)
                     .and_then(Value::as_array)
-                    .is_some_and(|items| items.iter().all(|item| item.get(field).is_some()))
+                    .is_some_and(|items| !items.is_empty() && items.iter().all(|item| item.get(field).is_some()))
             }),
         }
     }
@@ -378,6 +379,23 @@ mod tests {
     /// The JSON body of a request `heard` hands back.
     fn body(heard: &str) -> Value {
         serde_json::from_str(heard.split("\r\n\r\n").nth(1).unwrap_or_default()).unwrap()
+    }
+
+    /// An empty list tells nothing: a llama.cpp that lists no model has no
+    /// unload, and a server that lists none where LM Studio lists its own
+    /// is no LM Studio.
+    #[test]
+    fn an_empty_list_tells_nothing() {
+        let (none_listed, _) = headed("server: llama.cpp", |path| match path {
+            "/models" => (200, r#"{"data":[]}"#.into()),
+            _ => (404, "{}".into()),
+        });
+        assert!(!unloads(Kind::LlamaCpp, &none_listed, None, ASKED));
+        let (locked, _) = routes(|path| match path {
+            "/api/v1/models" => (200, r#"{"models":[]}"#.into()),
+            _ => (401, "{}".into()),
+        });
+        assert_eq!(tell(&locked, ASKED), None);
     }
 
     /// A refused unload says how.

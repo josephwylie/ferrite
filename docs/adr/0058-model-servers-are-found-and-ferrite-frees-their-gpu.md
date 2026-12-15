@@ -57,7 +57,8 @@ a refused message.
 listens on at loopback or at every address: `GetExtendedTcpTable` on
 Windows, `/proc/net/tcp` and `tcp6` on Linux, `lsof -nP -iTCP
 -sTCP:LISTEN` on macOS (`netstat` prints nothing there when a program
-that is not Apple's own runs it; measured on macOS 27). It then asks every port at once, at `127.0.0.1`, or `[::1]` for
+that is not Apple's own runs it; measured on macOS 27). It then asks every port at once, the lowest 256 alone, each on a
+thread of its own, at `127.0.0.1`, or `[::1]` for
 one listening on IPv6 alone, `GET /v1/models` with no key: 300 ms to
 connect, 1 s for each ask, 3 s for the whole find. A port that lists
 models is found, with its kind, its models and what its kind reports. A
@@ -154,7 +155,7 @@ already when nothing was found.
 ## Tradeoffs
 
 - **A find asks every port.** Each port this computer listens on at
-  loopback gets one keyless `GET /v1/models`, and a model server a few
+  loopback, up to the lowest 256, gets one keyless `GET /v1/models`, and a model server a few
   more. A service that acts on a `GET` it does not expect would act.
 - **A kind is told by what it says now.** A server that changes how it
   answers is no kind, and reports nothing, until this table follows it.
