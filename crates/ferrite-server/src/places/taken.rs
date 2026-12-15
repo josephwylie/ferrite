@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use ferrite_core::endpoint::{Address, EndpointName};
+use ferrite_core::endpoint::{Address, EndpointName, GivenBack};
 use ferrite_core::machine::{self, Dial, Machine};
 use ferrite_core::protocol::WireWait;
 use ferrite_core::server::ServerId;
@@ -104,6 +104,9 @@ impl spawner::Place for Here {
     fn wanted(&self) -> bool {
         self.place.wanted()
     }
+    fn give_back(self: Box<Self>, why: GivenBack) {
+        self.place.give_back(why);
+    }
 }
 
 /// A place on a server another computer is home to; its listener, when
@@ -123,5 +126,10 @@ impl spawner::Place for Away {
     }
     fn through(&self) -> Option<&str> {
         self.carried.as_ref().map(|_| self.held.machine().name.as_str())
+    }
+    fn give_back(self: Box<Self>, why: GivenBack) {
+        let Away { carried, held, .. } = *self;
+        drop(carried);
+        held.give_back(why);
     }
 }

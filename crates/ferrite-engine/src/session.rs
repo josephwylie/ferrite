@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use ferrite_core::digest::HELD_AT_REST;
+use ferrite_core::endpoint::GivenBack;
 use ferrite_core::protocol::WireWait;
 
 use crate::providers::Session;
@@ -144,6 +145,14 @@ impl SessionLifecycle {
     /// one rule each Session at rest ends by.
     pub fn rested(&self, since: Option<Instant>, now: Instant) -> bool {
         self.place_wanted() || since.is_some_and(|since| now.saturating_duration_since(since) >= HELD_AT_REST)
+    }
+
+    /// End it: a ready Session's place is given back as `why` says, and a
+    /// start is cancelled as a drop cancels it.
+    pub fn end(self, why: GivenBack) {
+        if let State::Ready(session) = self.state {
+            session.end(why);
+        }
     }
 
     pub fn session_mut(&mut self) -> Option<&mut (dyn Session + 'static)> {

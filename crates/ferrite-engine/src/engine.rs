@@ -16,7 +16,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use ferrite_core::account::{runs_on, Account, ActiveAccounts};
-use ferrite_core::endpoint::Served;
+use ferrite_core::endpoint::{GivenBack, Served};
 use ferrite_core::doorbell::Sender;
 use ferrite_core::git_read;
 
@@ -2697,8 +2697,12 @@ impl Engine {
         self.notifications.disconnect(thread);
         self.visible_subjects.remove(&thread);
         self.open.retain(|open| *open != thread);
-        state.session = None;
-        state.replacement = None;
+        // Each place its Sessions hold is given back as parked: a server
+        // they leave unused is rested at once (ADR 0058).
+        let replaced = state.replacement.take().and_then(|replacement| replacement.session);
+        for session in state.session.take().into_iter().chain(replaced) {
+            session.end(GivenBack::Parked);
+        }
         #[cfg(any(test, feature = "test-support"))]
         if self.refuse_park.contains(&thread) {
             return Err(io::Error::other("stub refused to park"));

@@ -6,6 +6,7 @@ use std::io;
 use std::sync::mpsc::{sync_channel, Receiver};
 
 use ferrite_core::activity::AgentKey;
+use ferrite_core::endpoint::GivenBack;
 use ferrite_core::prompt_files::FileSuggestion;
 use ferrite_core::{ControlKind, DecisionAnswer, PermissionModeChoice, SessionControl, SessionEvent};
 
@@ -242,6 +243,12 @@ pub trait Session {
     fn wanted(&self) -> bool {
         false
     }
+
+    /// End it, then give back any place it holds as `why` says (ADR 0058).
+    /// Dropped, it gives its place back as `GivenBack::Ended`.
+    fn end(self: Box<Self>, why: GivenBack) {
+        let _ = why;
+    }
 }
 
 /// What a rewind asks of a Session (`Session::rewind`).
@@ -414,6 +421,10 @@ impl Session for ClaudeSession {
 
     fn wanted(&self) -> bool {
         ClaudeSession::wanted(self)
+    }
+
+    fn end(self: Box<Self>, why: GivenBack) {
+        ClaudeSession::end(*self, why)
     }
 }
 

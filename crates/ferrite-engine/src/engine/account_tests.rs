@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use super::*;
 use ferrite_core::account::AccountId;
+use ferrite_core::endpoint::GivenBack;
 use ferrite_core::TurnOutcome;
 
 /// What each Session was started on, in the order they started: its
@@ -27,6 +28,9 @@ type Retold = Arc<Mutex<Vec<Option<String>>>>;
 /// Whether the place each Session holds is wanted by another.
 type Wanted = Arc<AtomicBool>;
 
+/// Why each Session ended by `Session::end` gave its place back, in order.
+type Ended = Arc<Mutex<Vec<GivenBack>>>;
+
 /// A Session that takes every prompt and model change, and says what the
 /// test says.
 struct Told {
@@ -35,6 +39,7 @@ struct Told {
     wanted: Wanted,
     /// It holds a place on a self-hosted server.
     placed: bool,
+    ended: Ended,
 }
 
 impl Session for Told {
@@ -62,6 +67,9 @@ impl Session for Told {
     fn wanted(&self) -> bool {
         self.wanted.load(Ordering::SeqCst)
     }
+    fn end(self: Box<Self>, why: GivenBack) {
+        self.ended.lock().unwrap().push(why);
+    }
 }
 
 /// Starts a `Told` Session for each start, noting what it started on.
@@ -70,6 +78,7 @@ struct Notes {
     said: Said,
     retold: Retold,
     wanted: Wanted,
+    ended: Ended,
 }
 
 impl Spawner for Notes {
@@ -85,6 +94,7 @@ impl Spawner for Notes {
             retold,
             wanted,
             placed: false,
+            ended: self.ended.clone(),
         }))
     }
 }
@@ -97,6 +107,7 @@ struct World {
     said: Said,
     retold: Retold,
     wanted: Wanted,
+    ended: Ended,
 }
 
 impl World {
@@ -107,11 +118,13 @@ impl World {
         let checkout = root.join("checkout");
         fs::create_dir_all(&checkout).unwrap();
         let (started, said, retold, wanted) = (Started::default(), Said::default(), Retold::default(), Wanted::default());
+        let ended = Ended::default();
         let notes = Notes {
             started: started.clone(),
             said: said.clone(),
             retold: retold.clone(),
             wanted: wanted.clone(),
+            ended: ended.clone(),
         };
         let mut engine = Engine::try_new(Store::open(&root.join("store")).unwrap(), Box::new(notes)).unwrap();
         let binding = WorkspaceBinding::Main {
@@ -127,6 +140,7 @@ impl World {
             said,
             retold,
             wanted,
+            ended,
         }
     }
 
@@ -173,6 +187,7 @@ impl World {
             retold: Retold::default(),
             wanted: wanted.clone(),
             placed,
+            ended: Ended::default(),
         };
         let spec = ManagedSubagentSpec {
             provider: Provider::Claude,
@@ -538,4 +553,23 @@ fn a_finished_subagent_holding_a_place_rests_its_span_and_ends() {
     world.engine.pump();
     assert!(!world.runs(&placed), "its span rested, its place is given back");
     assert!(world.runs(&plain), "one holding no place lives on");
+}
+
+/// A parked Thread's Session ends giving back its place as parked, so its
+/// home rests a server it leaves unused at once (ADR 0058); one that rests
+/// because its place is wanted gives it back as any other way does.
+#[test]
+fn a_park_gives_back_the_threads_place_as_parked() {
+    let mut world = World::new("place-parked");
+    world.turn("first");
+    world.wanted.store(true, Ordering::SeqCst);
+    world.end_turn();
+    assert!(world.engine.threads[&world.thread].session.is_none(), "rested, its place wanted");
+    assert!(!world.ended.lock().unwrap().contains(&GivenBack::Parked), "given back as any other way");
+
+    world.wanted.store(false, Ordering::SeqCst);
+    world.turn("second");
+    world.end_turn();
+    world.engine.park(world.thread).unwrap();
+    assert_eq!(*world.ended.lock().unwrap(), vec![GivenBack::Parked]);
 }
