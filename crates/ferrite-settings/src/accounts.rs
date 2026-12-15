@@ -674,7 +674,7 @@ fn rest(hosting: &Hosting, resting: Option<Resting>, now: SystemTime) -> Option<
 }
 
 /// A context window as the detail says it: `131,072 tokens`.
-fn tokens(count: u32) -> SharedString {
+pub(crate) fn tokens(count: u32) -> SharedString {
     let digits = count.to_string();
     let mut grouped = String::new();
     for (at, digit) in digits.chars().enumerate() {

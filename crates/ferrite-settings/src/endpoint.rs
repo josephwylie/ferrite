@@ -1,6 +1,9 @@
 //! The sheet that adds a self-hosted model server (ADR 0056), or changes
-//! one (ADR 0057). Adding, it takes the server's name, its address and its
-//! key; one press unfolds the rest: its context window and how its home
+//! one (ADR 0057). Adding, it lists first the servers found on each of the
+//! operator's computers (ADR 0058), each added where it was found with one
+//! press; under them one press unfolds the typed form, which takes the
+//! server's name, its address and its key, and one more the rest: its
+//! context window and how its home
 //! hosts it (slots, a start command, a stop command and the idle minutes
 //! before it). Changing, it shows the server's name, fixed, and fills in
 //! the rest as its home keeps it, the key left blank to keep it; a server
@@ -18,13 +21,17 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use ferrite_core::account::AccountId;
-use ferrite_core::endpoint::Hosting;
+use ferrite_core::endpoint::{Found, Hosting, Power};
 use ferrite_core::protocol::{Done, Withheld};
+use ferrite_core::MachineId;
 use ferrite_pane::composer::Composer;
 use gpui::prelude::*;
 use gpui::{App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString, Window};
 
 use crate::form_sheet::{self, field, Next, Previous, Submit};
+
+mod found;
+pub use found::{Find, Finder};
 
 /// What the sheet asks the server's home to keep.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +42,9 @@ pub struct Connection {
     pub key: Option<Withheld>,
     pub context: Option<u32>,
     pub hosting: Hosting,
+    /// Adding, the computer that alone is asked to keep it, as its home:
+    /// the one it was found on. None: the first that reaches it.
+    pub on: Option<MachineId>,
 }
 
 /// Ask a server's home to keep a server, answered later.
@@ -112,6 +122,17 @@ pub struct EndpointView {
     /// "Free the GPU when idle", on or off, on a server its home can
     /// unload: while on, the idle minutes are its, and no command is sent.
     frees: Option<bool>,
+    /// Adding, the servers found on each computer, while it looks and once
+    /// it has, beside what the set holds already.
+    finding: Option<(Finder, Finding)>,
+    /// The typed form is drawn: always to change a server; to add one,
+    /// once asked for, or when none was found.
+    typed: bool,
+    /// The computer a typed add is kept on: the one a server that needs a
+    /// key was found on.
+    on: Option<MachineId>,
+    /// The found server being added, by its row.
+    adding: Option<usize>,
     /// The connect out, while the home asks the server.
     asking: Option<Receiver<io::Result<Done>>>,
     /// Why the last Add or Save did not take, as it was said.
@@ -121,6 +142,12 @@ pub struct EndpointView {
 
 impl EventEmitter<EndpointEvent> for EndpointView {}
 
+/// The servers found on each computer: being looked for, or listed.
+enum Finding {
+    Looking(Receiver<Vec<(MachineId, Found)>>),
+    Listed(Vec<found::Row>),
+}
+
 /// The words a context window that is no number of tokens is refused in.
 const NO_CONTEXT: &str = "The context window is a number of tokens, like 131072";
 const NO_SLOTS: &str = "Slots is a whole number, 1 or more";
@@ -128,6 +155,15 @@ const NO_IDLE: &str = "Stop after idle minutes is a whole number, 1 or more";
 const NO_FREE_IDLE: &str = "Idle minutes is a whole number, 1 or more";
 /// The switch that has the home free the server's GPU once it idles.
 const FREES: &str = "Free the GPU when idle";
+/// The servers found on the operator's computers, and what a row says.
+const FOUND: &str = "Found on your computers";
+const LOOKING: &str = "Looking\u{2026}";
+const NONE_FOUND: &str = "No model servers found on your computers.";
+const MANUAL: &str = "On a computer without Ferrite\u{2026}";
+const ADD: &str = "Add";
+const ADDING: &str = "Adding\u{2026}";
+const ADDED: &str = "Added";
+const NEEDS_KEY: &str = "Needs a key";
 const STOP_WITHOUT_START: &str = "A stop command needs a start command";
 const IDLE_WITHOUT_STOP: &str = "Stop after idle minutes needs a stop command";
 /// The idle minutes a stop command waits when none are given, and those
@@ -190,15 +226,36 @@ impl EndpointView {
             lines,
             unfolded,
             frees,
+            finding: None,
+            typed: true,
+            on: None,
+            adding: None,
             asking: None,
             refused: None,
             focus: cx.focus_handle(),
         }
     }
 
-    /// What takes the keyboard as the sheet comes up: its first line.
+    /// The sheet that adds a server, asking `finder` at once for those
+    /// found on each computer, which it lists above its typed form. When
+    /// the window cannot ask, none was found.
+    pub fn finding(finder: Finder, connect: Connect, cx: &mut Context<Self>) -> Self {
+        let mut view = Self::new(Purpose::Add, connect, cx);
+        let finding = match (finder.find)(cx) {
+            Ok(looking) => {
+                view.typed = false;
+                Finding::Looking(looking)
+            }
+            Err(_) => Finding::Listed(Vec::new()),
+        };
+        view.finding = Some((finder, finding));
+        view
+    }
+
+    /// What takes the keyboard as the sheet comes up: its first line, or
+    /// the sheet while no line is drawn.
     pub fn focus(&self, cx: &App) -> FocusHandle {
-        self.shown()[0].read(cx).focus_handle(cx)
+        self.shown().first().map_or_else(|| self.focus.clone(), |line| line.read(cx).focus_handle(cx))
     }
 
     /// Whether the keyboard is in the sheet, in any of its lines.
@@ -210,6 +267,9 @@ impl EndpointView {
     /// minutes follow "Free the GPU when idle" while it is on, and the
     /// folded lines are drawn while unfolded.
     fn shown(&self) -> Vec<&Entity<Composer>> {
+        if !self.typed {
+            return Vec::new();
+        }
         let editing = matches!(self.purpose, Purpose::Edit(_));
         let frees = self.frees == Some(true);
         let lines = &self.lines;
@@ -227,16 +287,28 @@ impl EndpointView {
         cx.notify();
     }
 
+    /// Unfold the typed form under the servers found, or fold it away;
+    /// unfolded so, it adds where the first that reaches the server is.
+    fn unfold_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.typed = !self.typed;
+        if self.typed {
+            self.on = None;
+            window.focus(&self.focus(cx), cx);
+        }
+        cx.notify();
+    }
+
     /// Unfold the folded lines, or fold them away; what they hold stays.
     fn fold(&mut self, cx: &mut Context<Self>) {
         self.unfolded = !self.unfolded;
         cx.notify();
     }
 
-    /// Add or Save takes no press while the name or the address is blank,
-    /// or while the home is asked.
+    /// Add or Save takes no press while the typed form is folded away, its
+    /// name or its address is blank, or the home is asked.
     fn ready(&self, cx: &App) -> bool {
-        self.asking.is_none()
+        self.typed
+            && self.asking.is_none()
             && form_sheet::typed(&self.lines.name, cx).is_some()
             && form_sheet::typed(&self.lines.address, cx).is_some()
     }
@@ -254,6 +326,7 @@ impl EndpointView {
             key: typed(&self.lines.key).map(Withheld::new),
             context,
             hosting,
+            on: self.on,
         };
         if frees {
             return Ok(connection(Hosting::unloading(slots, Some(idle.unwrap_or(IDLE_MINUTES.get())))?));
@@ -301,8 +374,82 @@ impl EndpointView {
         self.submit(cx);
     }
 
-    /// Take the home's answer, once it lands.
+    /// List what was found, once it lands; when nothing was, the typed
+    /// form unfolds.
+    fn poll_found(&mut self, cx: &mut Context<Self>) {
+        let Some((finder, Finding::Looking(looking))) = &self.finding else {
+            return;
+        };
+        let found = match looking.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Ok(found) => found,
+            Err(TryRecvError::Disconnected) => Vec::new(),
+        };
+        let rows = found::rows(found, finder);
+        self.typed |= rows.is_empty();
+        if let Some((_, finding)) = &mut self.finding {
+            *finding = Finding::Listed(rows);
+        }
+        cx.notify();
+    }
+
+    /// The found server in row `at`: added where it was found, no key,
+    /// its GPU freed after 10 idle minutes when its home can; or, when it
+    /// takes a key, the typed form unfolded with it filled in, bound to
+    /// that computer, the keyboard on the key.
+    fn add_found(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, Finding::Listed(rows))) = &self.finding else {
+            return;
+        };
+        let Some(row) = rows.get(at).cloned() else {
+            return;
+        };
+        if self.asking.is_some() {
+            return;
+        }
+        match row.offer {
+            found::Offer::Added => return,
+            found::Offer::NeedsKey => {
+                self.typed = true;
+                self.on = Some(row.machine);
+                let filled = [(&self.lines.name, row.name.to_string()), (&self.lines.address, row.found.address.to_string())];
+                for (line, text) in filled {
+                    line.update(cx, |line, cx| line.fill(text, cx));
+                }
+                let key = self.lines.key.read(cx).focus_handle(cx);
+                window.focus(&key, cx);
+            }
+            found::Offer::Add => {
+                let hosting = Hosting {
+                    slots: None,
+                    power: row.found.unloads.then_some(Power::Unload {
+                        idle_minutes: IDLE_MINUTES,
+                    }),
+                };
+                let connection = Connection {
+                    name: row.name.to_string(),
+                    address: row.found.address.to_string(),
+                    key: None,
+                    context: None,
+                    hosting,
+                    on: Some(row.machine),
+                };
+                match (self.connect)(connection, cx) {
+                    Ok(answer) => {
+                        self.asking = Some(answer);
+                        self.adding = Some(at);
+                        self.refused = None;
+                    }
+                    Err(error) => self.refused = Some(error.to_string().into()),
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Take what was found, and the home's answer, once each lands.
     pub fn poll(&mut self, cx: &mut Context<Self>) {
+        self.poll_found(cx);
         let Some(asking) = &self.asking else {
             return;
         };
@@ -312,6 +459,7 @@ impl EndpointView {
             Err(TryRecvError::Disconnected) => Err(io::Error::other("Lost the connection to the server's home")),
         };
         self.asking = None;
+        self.adding = None;
         match answer {
             Ok(Done::Endpoint { endpoint }) => cx.emit(EndpointEvent::Kept(endpoint.id)),
             Ok(other) => self.refused = Some(format!("An answer this sheet does not expect: {other:?}").into()),
@@ -349,6 +497,91 @@ impl EndpointView {
             focused,
             selector,
         )
+    }
+
+    /// The servers found, each in its row, while it looks the one quiet
+    /// line that says so, or the one that says none was found; and under
+    /// them the press that unfolds the typed form.
+    fn found(&self, finding: &Finding, cx: &mut Context<Self>) -> gpui::Div {
+        use ferrite_ui::components::{self, ButtonKind};
+        use ferrite_ui::theme;
+        let quiet = |said: &'static str, selector: &'static str| {
+            components::text_ui()
+                .text_color(gpui::rgb(theme::TEXT_3))
+                .debug_selector(move || selector.into())
+                .child(said)
+                .into_any_element()
+        };
+        let listed = match finding {
+            Finding::Looking(_) => quiet(LOOKING, "endpoint-looking"),
+            Finding::Listed(rows) if rows.is_empty() => quiet(NONE_FOUND, "endpoint-none-found"),
+            Finding::Listed(rows) => gpui::div()
+                .flex()
+                .flex_col()
+                .child(components::section_label(FOUND))
+                .child(ferrite_ui::form::directory_list(
+                    rows.iter().enumerate().map(|(at, row)| self.found_row(at, row, cx)),
+                ))
+                .into_any_element(),
+        };
+        let manual = components::text_button(
+            "endpoint-manual",
+            ButtonKind::Quiet,
+            gpui::div()
+                .flex()
+                .items_center()
+                .gap(gpui::px(theme::S2))
+                .child(MANUAL)
+                .child(components::fold_chevron("endpoint-manual-chevron", self.typed, theme::ICON_SM, theme::TEXT_3)),
+            false,
+            cx,
+        )
+        .debug_selector(|| "endpoint-manual".into())
+        .on_click(cx.listener(|view, _: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            view.unfold_typed(window, cx);
+        }));
+        gpui::div()
+            .flex()
+            .flex_col()
+            .gap(gpui::px(theme::S4))
+            .child(listed)
+            .child(gpui::div().flex().ml(gpui::px(-theme::S4)).child(manual))
+    }
+
+    /// A found server's row: its name and computer, what it said of
+    /// itself under them, and at its end Add, or what stands for it.
+    fn found_row(&self, at: usize, row: &found::Row, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        use ferrite_ui::components::{self, ButtonKind, MenuItem};
+        let detail = row.detail();
+        let mut item = MenuItem::new(row.title());
+        if !detail.is_empty() {
+            item = item.note(detail);
+        }
+        let press = match row.offer {
+            found::Offer::Added => {
+                item = item.tag(ADDED);
+                None
+            }
+            found::Offer::NeedsKey => Some(NEEDS_KEY),
+            found::Offer::Add if self.adding == Some(at) => Some(ADDING),
+            found::Offer::Add => Some(ADD),
+        };
+        let button = press.map(|label| {
+            components::text_button(("endpoint-found-add", at), ButtonKind::Plain, label, self.asking.is_some(), cx)
+                .debug_selector(move || format!("endpoint-found-add-{at}"))
+                .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    view.add_found(at, window, cx);
+                }))
+        });
+        ferrite_ui::menu::row_face(&item, false, false)
+            .id(("endpoint-found", at))
+            .debug_selector(move || format!("endpoint-found-{at}"))
+            .flex_shrink_0()
+            .mx(gpui::px(-ferrite_ui::theme::MENU_ROW_PAD_X))
+            .cursor_default()
+            .children(button)
     }
 
     /// The card, for the sheet host (`form_sheet::card`).
@@ -410,19 +643,25 @@ impl EndpointView {
                 .child(gpui::div().debug_selector(|| "endpoint-frees".into()).child(toggle))
         });
         let idle = frees.then(|| self.line("Idle minutes", "10", &lines.idle, "endpoint-idle-focused", window, cx));
+        let typed = self.typed.then(|| {
+            [
+                matches!(self.purpose, Purpose::Add)
+                    .then(|| self.line("Name", "gpu", &lines.name, "endpoint-name-focused", window, cx)),
+                Some(self.line("Address", "http://127.0.0.1:8080", &lines.address, "endpoint-address-focused", window, cx)),
+                Some(self.line("Key", key_hint, &lines.key, "endpoint-key-focused", window, cx)),
+                switch,
+                idle,
+                folded,
+            ]
+        });
+        let found = self.finding.as_ref().map(|(_, finding)| self.found(finding, cx));
         let body = gpui::div()
             .flex()
             .flex_col()
             .gap(gpui::px(ferrite_ui::theme::S5))
             .debug_selector(|| "endpoint-fields".into())
-            .when(matches!(self.purpose, Purpose::Add), |body| {
-                body.child(self.line("Name", "gpu", &lines.name, "endpoint-name-focused", window, cx))
-            })
-            .child(self.line("Address", "http://127.0.0.1:8080", &lines.address, "endpoint-address-focused", window, cx))
-            .child(self.line("Key", key_hint, &lines.key, "endpoint-key-focused", window, cx))
-            .children(switch)
-            .children(idle)
-            .children(folded)
+            .children(found)
+            .children(typed.into_iter().flatten().flatten())
             .children(
                 self.refused
                     .clone()
@@ -460,14 +699,15 @@ impl EndpointView {
                         cx.emit(EndpointEvent::Close);
                     })),
             )
-            .child(
+            .children(self.typed.then(|| {
                 ferrite_ui::form::primary_button(primary_id, label, !self.ready(cx), cx)
                     .debug_selector(move || primary_id.into())
                     .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         view.submit(cx);
-                    })),
-            );
+                    }))
+            }));
+        let options = gpui::div().children(self.typed.then_some(options));
         let card = form_sheet::card("endpoint-card", title, x, body, options, right)
             .on_action(cx.listener(|view, _: &Submit, _, cx| view.submit(cx)))
             .on_action(cx.listener(|view, _: &Next, window, cx| view.walk(1, window, cx)))
@@ -482,6 +722,7 @@ mod tests {
     use std::cell::RefCell;
     use std::sync::mpsc::{channel, Sender};
 
+    use ferrite_core::endpoint::{Address, Kind};
     use ferrite_core::protocol::{WireEndpoint, WireHeldEndpoint};
     use ferrite_ui::testing::{click, mount, record, shows, Heard};
     use gpui::{div, KeyBinding, TestAppContext, VisualTestContext};
@@ -510,6 +751,13 @@ mod tests {
     type Opened<'a> = (Entity<EndpointView>, Rc<RefCell<Server>>, Heard<EndpointEvent>, &'a mut VisualTestContext);
 
     fn open(cx: &mut TestAppContext, purpose: Purpose) -> Opened<'_> {
+        open_as(cx, move |connect, cx| EndpointView::new(purpose, connect, cx))
+    }
+
+    fn open_as(
+        cx: &mut TestAppContext,
+        make: impl FnOnce(Connect, &mut Context<EndpointView>) -> EndpointView + 'static,
+    ) -> Opened<'_> {
         cx.update(|cx| {
             cx.bind_keys([
                 KeyBinding::new("enter", Submit, Some(form_sheet::KEY_CONTEXT)),
@@ -527,7 +775,7 @@ mod tests {
             Ok(answered)
         });
         let (owner, cx) = mount(cx, move |_, cx| Owner {
-            view: cx.new(|cx| EndpointView::new(purpose, connect, cx)),
+            view: cx.new(|cx| make(connect, cx)),
         });
         let view = owner.read_with(cx, |owner, _| owner.view.clone());
         let heard = record(cx, &view, |event: &EndpointEvent| event.clone());
@@ -622,6 +870,7 @@ mod tests {
                 key: Some(Withheld::new("sk-local")),
                 context: None,
                 hosting: Hosting::default(),
+                on: None,
             }]
         );
         assert_eq!(primary(cx, "endpoint-add"), ["Checking\u{2026}"]);
@@ -779,6 +1028,7 @@ mod tests {
             key: None,
             context: Some(131_072),
             hosting: Hosting::parse(Some(3), Some("qwen4 start"), Some("qwen4 stop"), Some(15)).unwrap(),
+            on: None,
         };
         assert_eq!(server.borrow().asked, [expected]);
         assert_eq!(primary(cx, "endpoint-save"), ["Checking\u{2026}"]);
@@ -841,5 +1091,147 @@ mod tests {
         let (_, _, _, cx) = open(cx, Purpose::Edit(plain));
         assert!(!shows(cx, "endpoint-options-fields"));
         click(cx, "endpoint-cancel");
+    }
+
+    /// The computers a test finds servers on, and the server it holds.
+    fn finder(found: Receiver<Vec<(MachineId, Found)>>, here: MachineId, there: MachineId) -> Finder {
+        let found = RefCell::new(Some(found));
+        Finder {
+            find: Rc::new(move |_| found.borrow_mut().take().ok_or_else(|| io::Error::other("asked twice"))),
+            machines: vec![(here, "devbox".into()), (there, "studio".into())],
+            held: vec![(
+                ferrite_core::endpoint::EndpointName::parse("coder").unwrap(),
+                Some(there),
+                Address::parse("http://127.0.0.1:9000").unwrap(),
+            )],
+        }
+    }
+
+    fn served(port: u16, kind: Option<Kind>, models: &[&str]) -> Found {
+        Found {
+            address: Address::parse(&format!("http://127.0.0.1:{port}")).unwrap(),
+            kind,
+            models: models.iter().map(|model| model.to_string()).collect(),
+            context: None,
+            slots: None,
+            keyed: false,
+            unloads: false,
+        }
+    }
+
+    fn texts(cx: &mut VisualTestContext, selector: &str) -> String {
+        cx.update(|window, _| window.debug_text(selector)).unwrap_or_default().join(" ")
+    }
+
+    /// Add looks first, in one quiet line, the typed form folded away;
+    /// then lists each server found beside its computer and what it said
+    /// of itself. Add adds it on the computer it was found on, no key, its
+    /// GPU freed after 10 idle minutes when its home can; one held shows
+    /// Added and no press.
+    #[gpui::test]
+    fn add_lists_the_servers_found_and_adds_one_where_it_was_found(cx: &mut TestAppContext) {
+        let (here, there) = (MachineId::mint(), MachineId::mint());
+        let (tell, found) = channel();
+        let (view, server, heard, cx) = open_as(cx, move |connect, cx| {
+            EndpointView::finding(finder(found, here, there), connect, cx)
+        });
+        assert_eq!(texts(cx, "endpoint-looking"), "Looking\u{2026}");
+        assert!(shows(cx, "endpoint-manual"));
+        assert!(!shows(cx, "endpoint-name-focused") && !shows(cx, "endpoint-add"), "{}", says(cx));
+
+        let poly = Found {
+            context: Some(131_072),
+            slots: std::num::NonZeroU32::new(1),
+            unloads: true,
+            ..served(8080, Some(Kind::PolyStrata), &["Qwen4-35B-A3B"])
+        };
+        tell.send(vec![
+            (here, poly),
+            (here, served(11434, Some(Kind::Ollama), &["a", "b", "c"])),
+            (there, served(9000, None, &["coder"])),
+        ])
+        .unwrap();
+        pump(&view, cx);
+        assert!(!shows(cx, "endpoint-looking"));
+        assert!(says(cx).contains("Found on your computers"), "{}", says(cx));
+        assert_eq!(texts(cx, "endpoint-found-0"), "qwen4 \u{b7} devbox PolyStrata \u{b7} 131,072 tokens \u{b7} 1 slot Add");
+        assert_eq!(texts(cx, "endpoint-found-1"), "ollama \u{b7} devbox Ollama \u{b7} 3 models Add");
+        assert_eq!(texts(cx, "endpoint-found-2"), "coder \u{b7} studio Added");
+        assert!(!shows(cx, "endpoint-found-add-2"), "held already: no press");
+
+        click(cx, "endpoint-found-add-0");
+        let expected = Connection {
+            name: "qwen4".into(),
+            address: "http://127.0.0.1:8080".into(),
+            key: None,
+            context: None,
+            hosting: Hosting::unloading(None, Some(10)).unwrap(),
+            on: Some(here),
+        };
+        assert_eq!(server.borrow().asked, [expected]);
+        assert_eq!(texts(cx, "endpoint-found-add-0"), "Adding\u{2026}");
+        click(cx, "endpoint-found-add-1");
+        assert_eq!(server.borrow().asked.len(), 1, "one add at a time");
+
+        server.borrow_mut().waiting.remove(0).send(Err(io::Error::other("qwen4 did not answer"))).unwrap();
+        pump(&view, cx);
+        assert_eq!(texts(cx, "endpoint-refused"), "qwen4 did not answer");
+        click(cx, "endpoint-found-add-1");
+        assert_eq!(server.borrow().asked[1].hosting, Hosting::default(), "its home cannot unload it");
+        server.borrow_mut().waiting.remove(0).send(Ok(kept("ollama"))).unwrap();
+        pump(&view, cx);
+        assert_eq!(heard.take(), [EndpointEvent::Kept(AccountId::new("ollama"))]);
+    }
+
+    /// A server that answers only with a key opens the typed form filled
+    /// in, bound to the computer it was found on, the keyboard on the key;
+    /// the press under the list opens it bound to none.
+    #[gpui::test]
+    fn a_server_that_needs_a_key_opens_the_typed_form_bound_to_its_computer(cx: &mut TestAppContext) {
+        let (here, there) = (MachineId::mint(), MachineId::mint());
+        let (tell, found) = channel();
+        let (view, server, _, cx) = open_as(cx, move |connect, cx| {
+            EndpointView::finding(finder(found, here, there), connect, cx)
+        });
+        let keyed = Found {
+            keyed: true,
+            ..served(8095, Some(Kind::LlamaCpp), &["gemma5-it"])
+        };
+        tell.send(vec![(there, keyed)]).unwrap();
+        pump(&view, cx);
+        assert_eq!(texts(cx, "endpoint-found-add-0"), "Needs a key");
+        click(cx, "endpoint-found-add-0");
+        assert!(shows(cx, "endpoint-key-focused"), "{}", says(cx));
+        assert_eq!(text_of(&view, cx, |lines| &lines.name), "gemma5");
+        assert_eq!(text_of(&view, cx, |lines| &lines.address), "http://127.0.0.1:8095");
+        type_in(&view, cx, |lines| &lines.key, "sk-local");
+        click(cx, "endpoint-add");
+        let asked = server.borrow().asked[0].clone();
+        assert_eq!((asked.on, asked.key), (Some(there), Some(Withheld::new("sk-local"))));
+        server.borrow_mut().waiting.remove(0).send(Err(io::Error::other("no"))).unwrap();
+        pump(&view, cx);
+
+        click(cx, "endpoint-manual");
+        assert!(!shows(cx, "endpoint-name-focused"), "folded away");
+        click(cx, "endpoint-manual");
+        assert!(shows(cx, "endpoint-name-focused"), "the keyboard on its first line");
+        click(cx, "endpoint-add");
+        assert_eq!(server.borrow().asked[1].on, None, "typed, it is kept where it is reached first");
+    }
+
+    /// When none is found, it says so and the typed form is open.
+    #[gpui::test]
+    fn when_none_is_found_the_typed_form_opens(cx: &mut TestAppContext) {
+        let (here, there) = (MachineId::mint(), MachineId::mint());
+        let (tell, found) = channel();
+        let (view, _, _, cx) = open_as(cx, move |connect, cx| {
+            EndpointView::finding(finder(found, here, there), connect, cx)
+        });
+        tell.send(Vec::new()).unwrap();
+        pump(&view, cx);
+        assert_eq!(texts(cx, "endpoint-none-found"), "No model servers found on your computers.");
+        assert!(!says(cx).contains("Found on your computers"), "{}", says(cx));
+        assert_eq!(primary(cx, "endpoint-add"), ["Add"]);
+        assert!(says(cx).contains("Name"), "{}", says(cx));
     }
 }

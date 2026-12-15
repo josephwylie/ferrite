@@ -14,7 +14,7 @@ use crate::server::ServerId;
 use crate::ModelInfo;
 
 /// The longest name an Endpoint takes.
-const NAME_MAX: usize = 32;
+pub const NAME_MAX: usize = 32;
 
 /// An Endpoint's identity: `[a-z0-9][a-z0-9-]{0,31}`, never renamed. It is
 /// its record's `AccountId` verbatim.
