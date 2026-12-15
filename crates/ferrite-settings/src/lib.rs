@@ -7,6 +7,7 @@
 pub mod accounts;
 pub mod connections;
 pub mod folder_browser;
+pub mod form_sheet;
 pub mod project_editor;
 pub mod projects;
 pub mod sheet;
@@ -21,6 +22,7 @@ mod tests {
             ("accounts.rs", include_str!("accounts.rs")),
             ("connections.rs", include_str!("connections.rs")),
             ("folder_browser.rs", include_str!("folder_browser.rs")),
+            ("form_sheet.rs", include_str!("form_sheet.rs")),
             ("project_editor.rs", include_str!("project_editor.rs")),
             ("projects.rs", include_str!("projects.rs")),
             ("sheet.rs", include_str!("sheet.rs")),

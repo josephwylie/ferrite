@@ -15,7 +15,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 
 use ferrite_core::protocol::{Done, SignInStep, Withheld};
 use ferrite_core::provider::Provider;
-use ferrite_pane::composer::{Composer, Role};
+use ferrite_pane::composer::Composer;
 use ferrite_ui::theme::*;
 use gpui::prelude::*;
 use gpui::{
@@ -23,10 +23,7 @@ use gpui::{
     Window,
 };
 
-gpui::actions!(sign_in, [Submit]);
-
-/// The key context of the code's line (`ferrite_ui::keymap`): ↵ signs in.
-const KEY_CONTEXT: &str = "SignIn";
+use crate::form_sheet::{self, field, note, Next, Previous, Submit};
 
 /// Ask the Machine's Server one step of the sign-in, answered later.
 pub type Ask = Rc<dyn Fn(Step, &mut App) -> io::Result<Receiver<io::Result<Done>>>>;
@@ -169,8 +166,7 @@ impl SignInView {
 
     /// The new account's name, once one is typed.
     fn named(&self, cx: &App) -> Option<String> {
-        let name = self.name.as_ref()?.read(cx).text().trim().to_string();
-        (!name.is_empty()).then_some(name)
+        form_sheet::typed(self.name.as_ref()?, cx)
     }
 
     /// What holds the keyboard while the sheet is up: the name's or the
@@ -313,7 +309,7 @@ impl SignInView {
     /// footer's left and right hold.
     fn face(&self, window: &Window, cx: &mut Context<Self>) -> (Div, Div, Div) {
         let mut left = div();
-        let mut right = div().flex().items_center().gap(px(S4));
+        let mut right = form_sheet::buttons();
         let body = div().flex().flex_col().gap(px(S5));
         let body = match &self.flow {
             Flow::Naming => {
@@ -440,9 +436,8 @@ impl SignInView {
         (body, left, right)
     }
 
-    /// The card, for the sheet host: the prototype's dialog
-    /// (`sheet::dialog`) at the compact form's width, on the form's head,
-    /// body and footer.
+    /// The card, for the sheet host (`form_sheet::card`). Its one line at a
+    /// time keeps ⇥ in the sheet.
     pub fn card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<ferrite_ui::sheet::Drawn> {
         let close = ferrite_ui::sheet::sheet_close("sign-in-x", "Close", cx).on_click(cx.listener(
             |_, _: &ClickEvent, _, cx| {
@@ -451,26 +446,19 @@ impl SignInView {
             },
         ));
         let (body, left, right) = self.face(window, cx);
-        let card = ferrite_ui::sheet::dialog(ferrite_ui::form::COMPACT_WIDTH)
-            .max_h(gpui::relative(MODAL_VIEWPORT_FRACTION))
-            .id("sign-in-card")
-            .debug_selector(|| "sign-in-card".into())
-            .key_context(KEY_CONTEXT)
+        let card = form_sheet::card("sign-in-card", self.title(), close, body, left, right)
             .on_action(cx.listener(|view, _: &Submit, _, cx| view.submit(cx)))
-            .track_focus(&self.focus)
-            .occlude()
-            .child(ferrite_ui::form::head(self.title(), close))
-            .child(ferrite_ui::form::body().child(body))
-            .child(ferrite_ui::form::footer(left, right));
+            .on_action(cx.listener(|view, _: &Next, window, cx| view.stay(window, cx)))
+            .on_action(cx.listener(|view, _: &Previous, window, cx| view.stay(window, cx)))
+            .track_focus(&self.focus);
         Some(ferrite_ui::sheet::Drawn { card, above: None })
     }
-}
 
-/// A line the sheet takes a name or a code on: ↵ goes on.
-fn field(cx: &mut App) -> Entity<Composer> {
-    let field = cx.new(Composer::new);
-    field.update(cx, |field, cx| field.set_role(Role::Field(Some(KEY_CONTEXT)), cx));
-    field
+    /// ⇥ on the sheet: the keyboard stays where it waits for words.
+    fn stay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let line = self.focus(cx);
+        form_sheet::walk(&[line], 1, window, cx);
+    }
 }
 
 /// Ask the Machine `place` names to start the sign-in, of an account
@@ -489,13 +477,6 @@ fn said(place: &str, error: &io::Error) -> SharedString {
         io::ErrorKind::Unsupported => format!("Update Ferrite on {place} to sign in from here").into(),
         _ => error.to_string().into(),
     }
-}
-
-/// A line of the sheet's words.
-fn note(text: impl Into<SharedString>) -> Div {
-    ferrite_ui::components::text_ui()
-        .text_color(rgb(TEXT))
-        .child(text.into())
 }
 
 #[cfg(test)]
@@ -561,7 +542,7 @@ mod tests {
         cx: &mut TestAppContext,
         make: impl FnOnce(Ask, &mut Context<SignInView>) -> SignInView + 'static,
     ) -> (Entity<SignInView>, Rc<RefCell<Machine>>, Heard<SignInEvent>, &mut VisualTestContext) {
-        cx.update(|cx| cx.bind_keys([KeyBinding::new("enter", Submit, Some(KEY_CONTEXT))]));
+        cx.update(|cx| cx.bind_keys([KeyBinding::new("enter", Submit, Some(form_sheet::KEY_CONTEXT))]));
         let machine = Rc::new(RefCell::new(machine));
         let kept = machine.clone();
         let ask: Ask = Rc::new(move |step, _| {
