@@ -479,14 +479,17 @@ impl Accounts {
 
     /// Mark `id` removed as at `changed_ms`, unless its record here changed
     /// later, and delete its token: whether it was marked. Removed by the
-    /// operator here (`asked`), only an account held here is. Carried from
-    /// another machine, it removes an Endpoint homed here too, and how it
-    /// was hosted with it: a removal anywhere stands everywhere.
+    /// operator here (`asked`), only an account held here is, and it is
+    /// stamped later than its record whatever this computer's clock says.
+    /// Carried from another machine, it removes an Endpoint homed here too,
+    /// and how it was hosted with it: a removal anywhere stands everywhere.
     fn remove(&self, id: &AccountId, changed_ms: i64, asked: bool) -> io::Result<bool> {
         let mut copy = self.copy();
-        if asked && copy.set.held(id).is_none() {
-            return Ok(false);
-        }
+        let changed_ms = match (asked, copy.set.record(id)) {
+            (true, Some(record)) if record.held.is_some() => changed_ms.max(record.changed_ms + 1),
+            (true, _) => return Ok(false),
+            (false, _) => changed_ms,
+        };
         let marker = Record {
             id: id.clone(),
             changed_ms,
@@ -1479,8 +1482,9 @@ mod tests {
     }
 
     /// A change asked on a computer whose clock is behind the record's
-    /// stamp is stamped after it and kept, hosting and all; a refresh that
-    /// finds nothing new shows how the server is hosted.
+    /// stamp is stamped after it and kept, hosting and all, and so is a
+    /// removal; a refresh that finds nothing new shows how the server is
+    /// hosted.
     #[test]
     fn a_change_is_kept_whatever_the_clock_says() {
         let held = Accounts::open(&crate::tests::scratch("held-behind"), Vault::Files, here());
@@ -1503,6 +1507,10 @@ mod tests {
         let from = held.copy().set.record(&gpu().account_id()).cloned().unwrap();
         let refreshed = Asking::Again { from }.keep(&held, &gpu(), 10).unwrap();
         assert_eq!(refreshed.hosting, Some(WireHosting::from(&after)), "a refresh with nothing new shows its hosting");
+
+        assert!(held.remove(&gpu().account_id(), 10, true).unwrap(), "a removal asked then removes it");
+        assert!(held.copy().set.held(&gpu().account_id()).is_none());
+        assert!(held.hosting(&gpu()).is_err(), "and how it was hosted");
     }
 
     /// A removed account keeps a marker and no token, here or on disk; a
