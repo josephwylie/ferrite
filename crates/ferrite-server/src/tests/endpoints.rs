@@ -602,3 +602,49 @@ fn a_served_session_on_another_computer_takes_its_place_and_its_connections_are_
     let refused = third.join().unwrap().err().unwrap();
     assert_eq!(refused, "The wait for gpu was cancelled. Nothing ran.");
 }
+
+/// A server Ferrite frees is freed by its home: while a place on it is
+/// held every window is told it is in use; given back, the moment it is
+/// due; once its idle minutes pass, its home has it unload its models with
+/// its own key, and every window is told it is rested.
+#[test]
+fn a_home_frees_its_servers_gpu_and_tells_each_window_where_it_stands() {
+    use crate::places::Places;
+    use ferrite_core::endpoint::{EndpointName, Resting};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    let dir = scratch("endpoint-frees");
+    let stepped = Arc::new(AtomicU64::new(0));
+    let (installed, places) = std::sync::mpsc::channel();
+    let (read, logs) = (Arc::clone(&stepped), dir.clone());
+    let configure = move |server: &mut Server| {
+        let origin = Instant::now();
+        let clock = Arc::new(move || origin + Duration::from_secs(read.load(Ordering::SeqCst)));
+        server.places = Places::hosted(Arc::clone(&server.held), &logs, clock);
+        installed.send(server.places.clone()).unwrap();
+    };
+    let harness = serve_configured(dir, None, Tuning::default(), Box::new(configure));
+    let places = places.recv_timeout(PATIENCE).unwrap();
+    let mut window = cockpit(&harness);
+    let (address, heads) = ferrite_engine::providers::endpoint::testing::routes(|path| match path {
+        "/health" => (200, r#"{"status":"ok","max_context":32768,"service":"strata"}"#.into()),
+        "/v1/models" => (200, r#"{"data":[{"id":"qwen4"}]}"#.into()),
+        "/unload" => (200, r#"{"status":"unloaded"}"#.into()),
+        _ => (404, "{}".into()),
+    });
+    let freed = Hosting::unloading(None, Some(1)).unwrap();
+    let asked = window.connect_endpoint("gpu".into(), address.to_string(), Some(Withheld::new(KEY)), None, Some(freed), None).unwrap();
+    answered(&mut window, |_| Ok(asked)).unwrap();
+
+    let resting = |window: &Cockpit| window.endpoints().first().and_then(|shared| shared.home.as_ref()?.resting);
+    let place = places.take(&EndpointName::parse("gpu").unwrap(), &mut |_| {}, &AtomicBool::new(false)).unwrap();
+    pump_until(&mut window, |window| resting(window) == Some(Resting::InUse));
+    drop(place);
+    pump_until(&mut window, |window| matches!(resting(window), Some(Resting::Due { .. })));
+    assert!(!heads.try_iter().any(|head| head.starts_with("POST")), "nothing unloads before its minute");
+    stepped.store(60, Ordering::SeqCst);
+    pump_until(&mut window, |window| resting(window) == Some(Resting::Rested));
+    let unload = heads.try_iter().find(|head| head.starts_with("POST ")).expect("it was asked to unload");
+    assert!(unload.starts_with("POST /unload "), "{unload}");
+    assert!(unload.to_ascii_lowercase().contains(&format!("x-api-key: {KEY}")), "with its own key: {unload}");
+}
