@@ -1496,3 +1496,86 @@ fn a_prompt_in_flight_across_a_plain_disconnect_is_not_held() {
     assert_eq!(error.message, "the Ferrite server went away; this may not have arrived");
     let _ = std::fs::remove_dir_all(&store);
 }
+
+/// A self-hosted server this computer's Server cannot reach is asked of
+/// the next machine that keeps Endpoints, which keeps it and is its home:
+/// the operator is answered with that one's Endpoint, never this
+/// computer's refusal.
+#[test]
+fn an_endpoint_this_computer_refuses_is_kept_by_the_next_machine() {
+    fn connected(op: &Op) -> bool {
+        matches!(op, Op::Accounts { step: protocol::AccountsStep::Connect { .. } })
+    }
+    fn refuses(op: &Op) -> Option<Result<Done, WireError>> {
+        connected(op).then(|| {
+            Err(WireError {
+                code: ErrorCode::Failed,
+                message: "gpu did not answer at http://127.0.0.1:8080: connection refused.".into(),
+            })
+        })
+    }
+    fn keeps(op: &Op) -> Option<Result<Done, WireError>> {
+        connected(op).then(|| {
+            Ok(Done::Endpoint {
+                endpoint: protocol::WireHeldEndpoint {
+                    id: ferrite_core::account::AccountId::new("gpu"),
+                    endpoint: protocol::WireEndpoint {
+                        address: "http://127.0.0.1:8080".into(),
+                        models: vec!["qwen4".into()],
+                        context: None,
+                        home: ferrite_core::server::ServerId::new("s-1"),
+                    },
+                    made_ms: 1,
+                    changed_ms: 1,
+                    hosting: None,
+                },
+            })
+        })
+    }
+    let here = scratch("endpoint-walk-here");
+    let there = scratch("endpoint-walk-there");
+    let asked_here = server_answering(&here, 0, refuses);
+    let asked_there = server_answering(&there, 0, keeps);
+    let (mut window, _) = window_on(&here);
+    pump_until(&mut window, |window| matches!(window.server(window.first_machine()), Some(ServerState::Attached { .. })));
+    let other = window.hold(Attach {
+        store: there.clone(),
+        server: Endpoint::Local {
+            executable: "/bin/false".into(),
+        },
+        saved_as: ferrite_core::MachineKey(Some("box".into())),
+        client: Peer {
+            name: "test".into(),
+            version: "0".into(),
+        },
+        renderer: None,
+        browser: false,
+        driven: false,
+    });
+    pump_until(&mut window, |window| matches!(window.server(other), Some(ServerState::Attached { .. })));
+
+    let answer = window
+        .connect_endpoint("gpu".into(), "http://127.0.0.1:8080".into(), None, None, None)
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let kept = loop {
+        assert!(Instant::now() < deadline, "timed out");
+        window.pump();
+        if let Ok(kept) = answer.try_recv() {
+            break kept;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let Ok(Done::Endpoint { endpoint }) = kept else {
+        panic!("the next machine keeps it: {kept:?}");
+    };
+    assert_eq!(endpoint.id.as_str(), "gpu");
+    let asked = |taken: &Receiver<Op>| {
+        std::iter::from_fn(|| taken.recv_timeout(Duration::from_millis(500)).ok())
+            .filter(connected)
+            .count()
+    };
+    assert_eq!((asked(&asked_here), asked(&asked_there)), (1, 1), "each asked once, this computer first");
+    let _ = std::fs::remove_dir_all(&here);
+    let _ = std::fs::remove_dir_all(&there);
+}
