@@ -124,7 +124,11 @@ fn listening() -> io::Result<Vec<SocketAddr>> {
     for row in unsafe { rows::<MIB_TCPTABLE_OWNER_PID, _>(&v4, |table| table.table.as_ptr()) } {
         listening.push(SocketAddr::new(Ipv4Addr::from(row.dwLocalAddr.to_ne_bytes()).into(), port(row.dwLocalPort)));
     }
-    let v6 = tcp_table(V6)?;
+    // A computer with IPv6 off has no table of it: its IPv4 ports stand.
+    let v6 = tcp_table(V6).unwrap_or_else(|error| {
+        ferrite_core::log!("endpoint: the IPv6 ports this computer listens on could not be read: {error}");
+        Vec::new()
+    });
     // SAFETY: as above, for an `MIB_TCP6TABLE_OWNER_PID`.
     for row in unsafe { rows::<MIB_TCP6TABLE_OWNER_PID, _>(&v6, |table| table.table.as_ptr()) } {
         listening.push(SocketAddr::new(Ipv6Addr::from(row.ucLocalAddr).into(), port(row.dwLocalPort)));
@@ -157,16 +161,18 @@ fn tcp_table(family: u32) -> io::Result<Vec<u32>> {
 }
 
 /// The rows of the table `T` held in `table`, which starts with their
-/// count, as far as `table` holds them whole.
+/// count, as far as `table` holds them whole. With no row it may hold
+/// the count alone, shorter than a `T`: none is read then.
 ///
 /// # Safety
 /// `table` holds a `T` as `GetExtendedTcpTable` writes one, and `first`
 /// gives where its rows start.
 #[cfg(windows)]
 unsafe fn rows<T, R: Copy>(table: &[u32], first: impl Fn(&T) -> *const R) -> Vec<R> {
-    let Some(&count) = table.first() else {
+    let count = table.first().copied().unwrap_or(0);
+    if count == 0 || size_of_val(table) < size_of::<T>() {
         return Vec::new();
-    };
+    }
     let header = table.as_ptr().cast::<T>();
     // SAFETY: the caller's.
     let start = first(unsafe { &*header });
