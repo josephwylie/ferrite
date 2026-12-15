@@ -218,36 +218,42 @@ fn proc_listener(line: &str) -> Option<SocketAddr> {
 }
 
 /// Each address and port a TCP socket on this computer listens on, as
-/// its `netstat` lists them.
+/// its `lsof` lists them. Not `netstat`: run by a program that is not
+/// Apple's own it ends well and prints nothing (measured, macOS 27).
 #[cfg(target_os = "macos")]
 fn listening() -> io::Result<Vec<SocketAddr>> {
     use ferrite_core::spawn::NoConsoleWindow as _;
-    let mut netstat = std::process::Command::new("/usr/sbin/netstat");
-    netstat.args(["-a", "-n", "-p", "tcp"]).no_console_window();
-    let output = netstat.output()?;
-    if !output.status.success() {
-        return Err(io::Error::other(format!("netstat ended with {}", output.status)));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).lines().filter_map(netstat_listener).collect())
+    let mut lsof = std::process::Command::new("/usr/sbin/lsof");
+    lsof.args(["-nP", "-iTCP", "-sTCP:LISTEN", "-Ftn"]).no_console_window();
+    // It ends with 1 when nothing listens, so only what it printed is read.
+    Ok(lsof_listeners(&String::from_utf8_lossy(&lsof.output()?.stdout)))
 }
 
-/// The listener a line of macOS's `netstat -anp tcp` is, if it is one:
-/// `tcp4 0 0 127.0.0.1.8080 *.* LISTEN`, the port after the address's
-/// last dot, `*` for every address.
+/// The listeners in macOS's `lsof -nP -iTCP -sTCP:LISTEN -Ftn`: for each,
+/// a `tIPv4` or `tIPv6` line, then `n127.0.0.1:8080`, `n[::1]:8080` or
+/// `n*:8080`, `*` for every address of that family.
 #[cfg(any(target_os = "macos", test))]
-fn netstat_listener(line: &str) -> Option<SocketAddr> {
-    let fields: Vec<&str> = line.split_whitespace().collect();
-    let [proto, _, _, local, _, "LISTEN", ..] = fields.as_slice() else {
-        return None;
-    };
-    let (host, port) = local.rsplit_once('.')?;
-    let ip: IpAddr = match (host, *proto) {
-        // `tcp46` takes IPv4 too.
-        ("*", "tcp4" | "tcp46") => Ipv4Addr::UNSPECIFIED.into(),
-        ("*", "tcp6") => Ipv6Addr::UNSPECIFIED.into(),
-        (host, _) => host.parse().ok()?,
-    };
-    Some(SocketAddr::new(ip, port.parse().ok()?))
+fn lsof_listeners(listed: &str) -> Vec<SocketAddr> {
+    let mut v6 = false;
+    listed
+        .lines()
+        .filter_map(|line| match line.split_at_checked(1)? {
+            ("t", family) => {
+                v6 = family == "IPv6";
+                None
+            }
+            ("n", name) => {
+                let (host, port) = name.rsplit_once(':')?;
+                let ip: IpAddr = match host {
+                    "*" if v6 => Ipv6Addr::UNSPECIFIED.into(),
+                    "*" => Ipv4Addr::UNSPECIFIED.into(),
+                    host => host.trim_start_matches('[').trim_end_matches(']').parse().ok()?,
+                };
+                Some(SocketAddr::new(ip, port.parse().ok()?))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
@@ -297,17 +303,11 @@ mod tests {
     }
 
     #[test]
-    fn a_listening_port_is_read_from_netstat() {
-        for (line, at) in [
-            ("tcp4       0      0  127.0.0.1.8095         *.*                    LISTEN     ", Some("127.0.0.1:8095")),
-            ("tcp46      0      0  *.11434                *.*                    LISTEN     ", Some("0.0.0.0:11434")),
-            ("tcp6       0      0  ::1.1234               *.*                    LISTEN     ", Some("[::1]:1234")),
-            ("tcp6       0      0  *.5000                 *.*                    LISTEN     ", Some("[::]:5000")),
-            ("tcp4       0      0  127.0.0.1.52000        127.0.0.1.8095         ESTABLISHED", None),
-            ("Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)    ", None),
-        ] {
-            assert_eq!(netstat_listener(line), at.map(|at| at.parse().unwrap()), "{line}");
-        }
+    fn a_listening_port_is_read_from_lsof() {
+        let listed = "p412\nf7\ntIPv4\nn127.0.0.1:8095\nf8\ntIPv6\nn*:11434\np977\nf5\ntIPv6\nn[::1]:1234\nf6\ntIPv4\nn*:5000\nf9\ntIPv6\nn[fe80::1%lo0]:6000\n";
+        let listeners: Vec<String> = lsof_listeners(listed).iter().map(ToString::to_string).collect();
+        assert_eq!(listeners, ["127.0.0.1:8095", "[::]:11434", "[::1]:1234", "0.0.0.0:5000"], "one with a zone is at no loopback");
+        assert_eq!(lsof_listeners(""), [], "nothing listens");
     }
 
     /// A port that lists models is found with what its kind reports, one

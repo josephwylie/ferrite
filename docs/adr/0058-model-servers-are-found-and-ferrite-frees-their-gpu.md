@@ -55,8 +55,9 @@ a refused message.
 
 `providers::endpoint::found::find` lists the TCP ports this computer
 listens on at loopback or at every address: `GetExtendedTcpTable` on
-Windows, `/proc/net/tcp` and `tcp6` on Linux, `netstat -anp tcp` on
-macOS. It then asks every port at once, at `127.0.0.1`, or `[::1]` for
+Windows, `/proc/net/tcp` and `tcp6` on Linux, `lsof -nP -iTCP
+-sTCP:LISTEN` on macOS (`netstat` prints nothing there when a program
+that is not Apple's own runs it; measured on macOS 27). It then asks every port at once, at `127.0.0.1`, or `[::1]` for
 one listening on IPv6 alone, `GET /v1/models` with no key: 300 ms to
 connect, 1 s for each ask, 3 s for the whole find. A port that lists
 models is found, with its kind, its models and what its kind reports. A
@@ -167,6 +168,7 @@ already when nothing was found.
   stand-in finder, and adding on a machine in the client.
 - Each kind's rows against a real server of that kind: the tests run
   stand-ins shaped as each one's makers document it.
-- `listening` on Linux and macOS:
-  `a_port_this_computer_listens_on_is_listed` is the test to run there.
+- `listening` from inside the signed app on macOS:
+  `a_port_this_computer_listens_on_is_listed` passes on Windows, Linux
+  and macOS run from a checkout.
 - That LM Studio loads a model again at its next request once unloaded.
