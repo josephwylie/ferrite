@@ -11,6 +11,7 @@ use std::time::Duration;
 use ferrite_core::endpoint::{Address, EndpointName, Kind, Reported};
 use ferrite_core::protocol::Withheld;
 
+pub mod found;
 mod kinds;
 
 /// How long an Endpoint's name has to resolve, and then its connection to
@@ -245,9 +246,14 @@ fn ask(name: &EndpointName, address: &Address, reached: Reached, key: &Withheld)
             });
         }
     };
-    let listed = read_json(&mut response)
-        .and_then(|list| list.get("data")?.as_array()?.iter().map(Model::read).collect::<Option<Vec<Model>>>());
+    let listed = read_json(&mut response).and_then(|list| listed(&list));
     listed.ok_or_else(|| Unanswered::Refused(format!("{name} {reached} answered, but with no list of models.")))
+}
+
+/// The models a `/v1/models` answer lists (OpenAI's and Anthropic's
+/// shape: `data[].id`), or none when it is no such list.
+fn listed(list: &serde_json::Value) -> Option<Vec<Model>> {
+    list.get("data")?.as_array()?.iter().map(Model::read).collect()
 }
 
 /// Whether `error` came before a connection to the address was made: no

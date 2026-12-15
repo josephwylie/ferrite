@@ -313,6 +313,32 @@ pub mod kind_on_the_wire {
     }
 }
 
+/// A model server found listening on a computer (ADR 0058), as it said
+/// with no key: what an add of it starts from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Found {
+    /// Where it answers: its port on that computer's loopback.
+    pub address: Address,
+    #[serde(default, with = "kind_on_the_wire", skip_serializing_if = "Option::is_none")]
+    pub kind: Option<Kind>,
+    /// The model ids it serves; none when it is `keyed`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
+    /// The context window it reports, as `Reported::context` is read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slots: Option<NonZeroU32>,
+    /// It says what it serves only with a key: it was found by its kind,
+    /// and adding it takes the key.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keyed: bool,
+    /// Ferrite can have it unload its models (`Power::Unload`), as far as
+    /// it said with no key.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unloads: bool,
+}
+
 /// How an Endpoint's server is rested once unused, and woken.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Power {
