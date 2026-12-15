@@ -23,11 +23,11 @@ fn model_server(models: &[&str]) -> (String, Answers) {
 }
 
 /// What it answers every path while it serves `models`: each with a
-/// context window of 32,768 tokens (`/v1/models`), and one request at a
-/// time (`/props`).
+/// context window of 32,768 tokens (`/v1/models`), one request at a time
+/// (`/props`), and that it is PolyStrata (`/health`).
 fn serving(models: &[&str]) -> String {
     let data: Vec<_> = models.iter().map(|id| serde_json::json!({ "id": id, "context_length": 32_768 })).collect();
-    serde_json::json!({ "data": data, "total_slots": 1 }).to_string()
+    serde_json::json!({ "data": data, "total_slots": 1, "service": "strata" }).to_string()
 }
 
 fn gpu() -> AccountId {
@@ -165,7 +165,7 @@ fn edit_leaves_what_the_server_said_untyped(cx: &mut TestAppContext) {
         view.read_with(cx, |view, cx| view.cockpit.read(cx).endpoints()[0].home.as_ref().map(|home| home.reported))
     };
     let said = ferrite_core::endpoint::Reported {
-        kind: None,
+        kind: Some(ferrite_core::endpoint::Kind::PolyStrata),
         context: Some(32_768),
         slots: std::num::NonZeroU32::new(1),
     };
