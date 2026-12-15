@@ -1,4 +1,4 @@
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicI64, AtomicUsize};
 use std::sync::mpsc;
 
 use super::*;
@@ -17,6 +17,8 @@ enum Starting {
 struct Stub {
     hosting: Mutex<Hosting>,
     home: AtomicBool,
+    /// When its Endpoint was last added or changed.
+    changed: AtomicI64,
     up: AtomicBool,
     starting: Mutex<Starting>,
     starts: AtomicUsize,
@@ -55,6 +57,10 @@ impl Host for Arc<Stub> {
             let _ = released.recv();
         }
         Ok(self.hosting.lock().unwrap().clone())
+    }
+
+    fn changed(&self, _: &EndpointName) -> Option<i64> {
+        self.home.load(Ordering::SeqCst).then(|| self.changed.load(Ordering::SeqCst))
     }
 
     fn reach(&self, _: &EndpointName) -> Result<(Address, Withheld), String> {
@@ -123,6 +129,7 @@ fn world(hosting: Hosting, up: bool) -> World {
     let stub = Arc::new(Stub {
         hosting: Mutex::new(hosting),
         home: AtomicBool::new(true),
+        changed: AtomicI64::new(1),
         up: AtomicBool::new(up),
         starting: Mutex::new(Starting::Comes),
         starts: AtomicUsize::new(0),
@@ -352,7 +359,8 @@ fn a_server_ferrite_unloads_is_rested_once_for_each_use_and_never_started() {
 /// Where a server stands toward its rest, as windows are told it: nothing
 /// before it is used; in use while a place is held; once the last is given
 /// back, the moment its rest is due, which stands as time passes and while
-/// the rest runs; rested once it ran. A server nothing rests tells none.
+/// the rest runs; rested once it ran. A server nothing rests tells none,
+/// held or not.
 #[test]
 fn a_server_tells_when_it_is_rested() {
     for hosting in [Hosting::unloading(None, Some(10)).unwrap(), hosting(None, true, Some(10))] {
@@ -378,8 +386,36 @@ fn a_server_tells_when_it_is_rested() {
     }
 
     let unrested = world(hosting(None, true, None), true);
-    drop(unrested.take().unwrap());
+    let place = unrested.take().unwrap();
+    assert_eq!(unrested.places.standing().get(&gpu()), None, "held, and nothing rests it");
+    drop(place);
     assert_eq!(unrested.places.standing().get(&gpu()), None, "nothing rests it");
+}
+
+/// A rest is told of the server as its Endpoint stood when it was rested:
+/// once nothing rests it, or it is changed, or removed and added again, it
+/// is no longer told rested.
+#[test]
+fn a_rest_is_no_longer_told_once_its_endpoint_changes() {
+    for change in ["no rest", "changed", "added again"] {
+        let world = world(Hosting::unloading(None, Some(10)).unwrap(), true);
+        let told = || world.places.standing().get(&gpu()).copied();
+        drop(world.take().unwrap());
+        world.step(10 * MINUTE);
+        world.places.rest();
+        until("it is rested", || told() == Some(Standing::Rested));
+        match change {
+            "no rest" => *world.stub.hosting.lock().unwrap() = Hosting::default(),
+            "changed" => world.stub.changed.store(2, Ordering::SeqCst),
+            _ => {
+                world.stub.home.store(false, Ordering::SeqCst);
+                assert_eq!(told(), None, "removed");
+                world.stub.home.store(true, Ordering::SeqCst);
+                world.stub.changed.store(2, Ordering::SeqCst);
+            }
+        }
+        assert_eq!(told(), None, "{change}");
+    }
 }
 
 /// A rest due is told as its moment on the wall clock, before or after now.

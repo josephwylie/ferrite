@@ -116,8 +116,9 @@ only, tells every window in `held_accounts`: each held Endpoint gains
 `resting`, in use, due at a moment (`at_ms`, the home's wall clock), or
 rested. It sends the moment, never a countdown; a window reads it on
 its own clock and counts down itself. A server whose hosting rests
-nothing has no `resting`, and a state a later build names reads as
-unknown.
+nothing has no `resting`, held or not; one changed, or removed and added
+again, since it was rested is no longer told rested. A state a later
+build names reads as unknown.
 
 ### In Settings
 

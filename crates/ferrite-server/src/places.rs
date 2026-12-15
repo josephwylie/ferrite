@@ -63,6 +63,9 @@ const TRIM: Duration = Duration::from_secs(60);
 pub(crate) trait Host: Send + Sync + 'static {
     /// How this machine hosts `name`, or why it is not its home.
     fn hosting(&self, name: &EndpointName) -> Result<Hosting, String>;
+    /// When `name` was last added or changed, while this machine is its
+    /// home: a rest told is of the server as it stood then.
+    fn changed(&self, name: &EndpointName) -> Option<i64>;
     /// Where `name` listens and its key, or why not.
     fn reach(&self, name: &EndpointName) -> Result<(Address, Withheld), String>;
     /// Whether `name` answers when asked what it serves, or why not.
@@ -173,8 +176,10 @@ enum Power {
     /// It is being rested, as it was due to be: its stop command runs, or
     /// it unloads.
     Stopping { due: Instant },
-    /// It was rested. Nothing else is known of it since, as for `Unknown`.
-    Rested,
+    /// It was rested, as it stood when last `changed`. Nothing else is
+    /// known of it since, as for `Unknown`; once it is changed, removed or
+    /// added again, windows are not told it was rested either.
+    Rested { changed: Option<i64> },
 }
 
 /// Where a server this machine rests stands, as windows are told it
@@ -518,33 +523,37 @@ impl Places {
     }
 
     /// Where each server whose places were asked for since this Server
-    /// started stands toward its rest, when that is known. How a server
-    /// is hosted is read with no line held, as `rest` reads it, and only
-    /// for one idle: its idle minutes say when it is due.
+    /// started, and that its hosting rests, stands toward its rest, when
+    /// that is known. How a server is hosted is read with no line held, as
+    /// `rest` reads it, for each line that may stand: its idle minutes say
+    /// when it is due, and whether it is changed since it was rested.
     pub(crate) fn standing(&self) -> BTreeMap<EndpointName, Standing> {
-        let idle: Vec<EndpointName> = self
+        let standing: Vec<EndpointName> = self
             .lines()
             .iter()
-            .filter(|(_, line)| line.idle() && matches!(line.power, Power::Up { idle_since: Some(_) }))
+            .filter(|(_, line)| !line.idle() || !matches!(line.power, Power::Unknown | Power::Up { idle_since: None }))
             .map(|(name, _)| name.clone())
             .collect();
-        let rests: BTreeMap<EndpointName, NonZeroU32> = idle
+        let rests: BTreeMap<EndpointName, (NonZeroU32, Option<i64>)> = standing
             .into_iter()
             .filter_map(|name| {
                 let (idle_minutes, _) = Rest::of(&self.0.host.hosting(&name).ok()?)?;
-                Some((name, idle_minutes))
+                let changed = self.0.host.changed(&name);
+                Some((name, (idle_minutes, changed)))
             })
             .collect();
         self.lines()
             .iter()
             .filter_map(|(name, line)| {
+                // A server nothing rests stands nowhere, held or not.
+                let (idle_minutes, changed) = *rests.get(name)?;
                 let standing = match line.power {
                     _ if !line.idle() => Standing::InUse,
                     Power::Waking => Standing::InUse,
-                    Power::Up { idle_since: Some(since) } => Standing::Due(since + minutes(*rests.get(name)?)),
+                    Power::Up { idle_since: Some(since) } => Standing::Due(since + minutes(idle_minutes)),
                     Power::Stopping { due } => Standing::Due(due),
-                    Power::Rested => Standing::Rested,
-                    Power::Up { idle_since: None } | Power::Unknown => return None,
+                    Power::Rested { changed: rested } if rested == changed => Standing::Rested,
+                    Power::Rested { .. } | Power::Up { idle_since: None } | Power::Unknown => return None,
                 };
                 Some((name.clone(), standing))
             })
@@ -567,7 +576,7 @@ impl Places {
             .filter(|(_, line)| match line.power {
                 Power::Up { .. } => false,
                 Power::Waking => true,
-                Power::Unknown | Power::Stopping { .. } | Power::Rested => line.start.is_some(),
+                Power::Unknown | Power::Stopping { .. } | Power::Rested { .. } => line.start.is_some(),
             })
             .map(|(name, _)| name.clone())
             .collect();
@@ -719,6 +728,7 @@ impl Places {
     /// it is rested again only once a place has been taken on it since.
     fn stop(&self, name: &EndpointName, rest: &Rest) {
         let _settled = Settled { places: self, name };
+        let changed = self.0.host.changed(name);
         let rested = match rest {
             Rest::Stop(command) => self.0.host.stop(command).map_err(|why| format!("the stop command of {name} failed: {why}")),
             Rest::Unload => self.0.host.unload(name),
@@ -729,7 +739,7 @@ impl Places {
         let mut lines = self.lines();
         let line = lines.entry(name.clone()).or_default();
         line.power = match rested {
-            Ok(()) => Power::Rested,
+            Ok(()) => Power::Rested { changed },
             Err(_) => Power::Unknown,
         };
         self.wake_if_due(name, line);
@@ -846,6 +856,10 @@ impl Hosted {
 impl Host for Hosted {
     fn hosting(&self, name: &EndpointName) -> Result<Hosting, String> {
         self.held.hosting(name)
+    }
+
+    fn changed(&self, name: &EndpointName) -> Option<i64> {
+        self.held.changed(name)
     }
 
     fn reach(&self, name: &EndpointName) -> Result<(Address, Withheld), String> {

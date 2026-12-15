@@ -543,6 +543,15 @@ impl Accounts {
         })
     }
 
+    /// When the Endpoint `name`, homed here, was last added or changed:
+    /// none when this machine is not its home.
+    pub(crate) fn changed(&self, name: &EndpointName) -> Option<i64> {
+        let id = name.account_id();
+        let copy = self.copy();
+        copy.hosted(&id)?;
+        copy.set.record(&id).map(|record| record.changed_ms)
+    }
+
     /// Which server the Endpoint `name`, homed here, said it is when last
     /// asked, if it did.
     pub(crate) fn kind(&self, name: &EndpointName) -> Option<Kind> {
