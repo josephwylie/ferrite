@@ -1,10 +1,11 @@
 //! Claude's part: the CLI's stream-json, in and out, as scripted.
 
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
-use ferrite_core::endpoint::Address;
+use ferrite_core::endpoint::{Address, GivenBack};
 use ferrite_engine::providers::handoff::SessionHandoff;
 use ferrite_engine::providers::{ClaudeConfig, ClaudeSession, Session};
 use ferrite_engine::spawner::Place;
@@ -69,7 +70,7 @@ fn a_session_holding_a_place_is_never_frozen() {
         ..Default::default()
     })
     .unwrap();
-    session.hold(Some(Box::new(Held(Address::parse("http://127.0.0.1:8080").unwrap()))));
+    session.hold(Some(Box::new(Held::new())));
     let Err(refused) = session.freeze() else {
         panic!("a Session holding a place was handed over");
     };
@@ -80,15 +81,50 @@ fn a_session_holding_a_place_is_never_frozen() {
     assert_eq!(super::spoken(&seen), "still here");
 }
 
-struct Held(Address);
+/// A Session ended for a park gives its place back as parked
+/// (`Session::end`), so its home rests a server it leaves unused at once.
+#[test]
+fn a_parked_session_gives_back_its_place_as_parked() {
+    let mut session = ClaudeSession::spawn(ClaudeConfig {
+        program: super::stand_in::<Claude>().display().to_string(),
+        env: vec![(SCENARIO.into(), "echo".into())],
+        ..Default::default()
+    })
+    .unwrap();
+    let held = Held::new();
+    let given = Arc::clone(&held.given);
+    session.hold(Some(Box::new(held)));
+    let session: Box<dyn Session> = Box::new(session);
+    session.end(GivenBack::Parked);
+    assert_eq!(*given.lock().unwrap(), Some(GivenBack::Parked));
+}
+
+/// A place on a server nothing reaches, and why it was given back.
+struct Held {
+    address: Address,
+    given: Arc<Mutex<Option<GivenBack>>>,
+}
+
+impl Held {
+    fn new() -> Self {
+        Self {
+            address: Address::parse("http://127.0.0.1:9").unwrap(),
+            given: Arc::default(),
+        }
+    }
+}
 
 impl Place for Held {
     fn address(&self) -> &Address {
-        &self.0
+        &self.address
     }
 
     fn wanted(&self) -> bool {
         false
+    }
+
+    fn give_back(self: Box<Self>, why: GivenBack) {
+        *self.given.lock().unwrap() = Some(why);
     }
 }
 

@@ -497,6 +497,52 @@ fn a_server_that_says_it_has_one_slot_seats_one_session_at_a_time() {
     });
 }
 
+/// The places a Server named `here` takes, from its own `places` on the
+/// servers it is home to, else from `home` over Peers set up in
+/// `settings`, each connection carried as `ferrited endpoint-bridge`
+/// carries it on the home.
+fn taking(
+    home: &Harness,
+    settings: &Path,
+    here: ServerId,
+    places: crate::places::Places,
+    held: Arc<crate::accounts::Accounts>,
+) -> crate::places::Taken {
+    use crate::places::{DialEndpoint, Holders, Taken};
+    use ferrite_core::machine::Tunnel;
+    std::fs::write(settings.join("settings.json"), r#"{"machines":[{"name":"pc","target":"me@pc"}]}"#).unwrap();
+    let api = home.api.clone();
+    let dial = move |_: &ferrite_core::machine::Machine| fake_ssh(api.clone(), Arc::default());
+    let peers = Arc::new(crate::peers::Peers::with(settings.to_path_buf(), Box::new(dial), Box::new(Instant::now)));
+    let bridge_api = home.api.clone();
+    let carry: DialEndpoint = Box::new(move |_, name| {
+        let (api, name) = (bridge_api.clone(), name.as_str().to_owned());
+        Box::new(move || {
+            let target = crate::bridge::carried_target(&api, &name)?;
+            let stream = std::net::TcpStream::connect(target)?;
+            Ok(Tunnel {
+                from: Box::new(stream.try_clone()?),
+                to: Box::new(stream),
+                ended: Box::new(|| None),
+            })
+        })
+    });
+    Taken::dialing(places, Holders::new(peers, &here), held, here, carry)
+}
+
+/// The places a Server on another computer than `home` takes: it keeps
+/// the Endpoints `home` keeps, home and all, and is home to none.
+fn elsewhere(home: &Harness, name: &str) -> crate::places::Taken {
+    let settings = scratch(name);
+    std::fs::create_dir_all(settings.join("accounts")).unwrap();
+    let kept = |dir: &Path| dir.join("accounts").join("accounts.json");
+    std::fs::copy(kept(&home.dir), kept(&settings)).unwrap();
+    let here = ServerId::new("fedcba9876543210fedcba9876543210");
+    let held = Arc::new(crate::accounts::Accounts::open(&settings, crate::accounts::Vault::Files, here.clone()));
+    let none_here = crate::places::Places::hosted(Arc::clone(&held), &settings, Arc::new(Instant::now));
+    taking(home, &settings, here, none_here, held)
+}
+
 /// A Session on another computer than its server's home takes its place
 /// there over Peers before its CLI starts, and reaches the server, which
 /// listens on its home's loopback, through a listener on its own computer
@@ -506,9 +552,7 @@ fn a_server_that_says_it_has_one_slot_seats_one_session_at_a_time() {
 /// is given back. A third, cancelled while it waits, is refused.
 #[test]
 fn a_served_session_on_another_computer_takes_its_place_and_its_connections_are_carried() {
-    use crate::places::{DialEndpoint, Holders, Places, Taken};
     use ferrite_core::endpoint::{Address, EndpointName};
-    use ferrite_core::machine::Tunnel;
     use ferrite_core::protocol::WireWait;
     use ferrite_engine::session::Starting;
     use ferrite_engine::spawner::Places as _;
@@ -523,36 +567,8 @@ fn a_served_session_on_another_computer_takes_its_place_and_its_connections_are_
     let asked = window.connect_endpoint("gpu".into(), address.clone(), key, None, Some(one_slot), None).unwrap();
     answered(&mut window, |_| Ok(asked)).unwrap();
     while heads.try_recv().is_ok() {}
-    let home_id = server_id(&window, window.first_machine());
 
-    // The Session's computer keeps the Endpoint as its home does, home and all.
-    let settings = scratch("endpoint-taken-there");
-    std::fs::create_dir_all(settings.join("accounts")).unwrap();
-    let kept = |dir: &Path| dir.join("accounts").join("accounts.json");
-    std::fs::copy(kept(&home.dir), kept(&settings)).unwrap();
-    std::fs::write(settings.join("settings.json"), r#"{"machines":[{"name":"pc","target":"me@pc"}]}"#).unwrap();
-    let here = ServerId::new("fedcba9876543210fedcba9876543210");
-    let held = Arc::new(crate::accounts::Accounts::open(&settings, crate::accounts::Vault::Files, here.clone()));
-    assert_eq!(held.home_of(&EndpointName::parse("gpu").unwrap()), Some(home_id));
-    let api = home.api.clone();
-    let dial = move |_: &ferrite_core::machine::Machine| fake_ssh(api.clone(), Arc::default());
-    let peers = Arc::new(crate::peers::Peers::with(settings.clone(), Box::new(dial), Box::new(Instant::now)));
-    // As `ferrited endpoint-bridge` reaches it on the home.
-    let bridge_api = home.api.clone();
-    let carry: DialEndpoint = Box::new(move |_, name| {
-        let (api, name) = (bridge_api.clone(), name.as_str().to_owned());
-        Box::new(move || {
-            let target = crate::bridge::carried_target(&api, &name)?;
-            let stream = std::net::TcpStream::connect(target)?;
-            Ok(Tunnel {
-                from: Box::new(stream.try_clone()?),
-                to: Box::new(stream),
-                ended: Box::new(|| None),
-            })
-        })
-    });
-    let none_here = Places::hosted(Arc::clone(&held), &settings, Arc::new(Instant::now));
-    let taking = Arc::new(Taken::dialing(none_here, Holders::new(peers, &here), held, here, carry));
+    let taking = Arc::new(elsewhere(&home, "endpoint-taken-there"));
     let gpu = EndpointName::parse("gpu").unwrap();
     let served = Address::parse(&address).unwrap();
 
@@ -655,4 +671,43 @@ fn a_home_frees_its_servers_gpu_and_tells_each_window_where_it_stands() {
     place.give_back(ferrite_core::endpoint::GivenBack::Parked);
     pump_until(&mut window, |window| resting(window) == Some(Resting::Rested));
     assert!(heads.try_iter().any(|head| head.starts_with("POST /unload ")), "it was asked to unload again");
+}
+
+/// A park gives a place back the way it was taken, saying why: one held
+/// on its server's home, and one held from another computer, whose reason
+/// reaches the home through its API. Either way the home frees the server
+/// at once, its idle minutes far off.
+#[test]
+fn a_park_frees_the_gpu_wherever_its_place_was_taken() {
+    use ferrite_core::endpoint::{Address, EndpointName, GivenBack, Resting};
+    use ferrite_engine::session::Starting;
+    use ferrite_engine::spawner::Places as _;
+
+    let (installed, kept) = std::sync::mpsc::channel();
+    let configure = move |server: &mut Server| installed.send((server.places.clone(), Arc::clone(&server.held))).unwrap();
+    let home = serve_configured(scratch("endpoint-park-home"), None, Tuning::default(), Box::new(configure));
+    let (places, held) = kept.recv_timeout(PATIENCE).unwrap();
+    let mut window = cockpit(&home);
+    let (address, heads) = ferrite_engine::providers::endpoint::testing::routes(|path| match path {
+        "/health" => (200, r#"{"status":"ok","max_context":32768,"service":"strata"}"#.into()),
+        "/v1/models" => (200, r#"{"data":[{"id":"qwen4"}]}"#.into()),
+        "/unload" => (200, r#"{"status":"unloaded"}"#.into()),
+        _ => (404, "{}".into()),
+    });
+    let freed = Hosting::unloading(None, Some(10)).unwrap();
+    let asked = window.connect_endpoint("gpu".into(), address.to_string(), Some(Withheld::new(KEY)), None, Some(freed), None).unwrap();
+    answered(&mut window, |_| Ok(asked)).unwrap();
+    let home_id = server_id(&window, window.first_machine());
+
+    let resting = |window: &Cockpit| window.endpoints().first().and_then(|shared| shared.home.as_ref()?.resting);
+    let (gpu, served) = (EndpointName::parse("gpu").unwrap(), Address::parse(&address.to_string()).unwrap());
+    let here = taking(&home, &scratch("endpoint-park-here"), home_id, places, held);
+    let there = elsewhere(&home, "endpoint-park-there");
+    for (taken, way) in [(here, "here"), (there, "there")] {
+        let place = taken.take(&gpu, &served, &Starting::default()).unwrap();
+        pump_until(&mut window, |window| resting(window) == Some(Resting::InUse));
+        place.give_back(GivenBack::Parked);
+        pump_until(&mut window, |window| resting(window) == Some(Resting::Rested));
+        assert!(heads.try_iter().any(|head| head.starts_with("POST /unload ")), "{way}: asked to unload");
+    }
 }
