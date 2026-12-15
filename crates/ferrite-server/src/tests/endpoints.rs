@@ -606,7 +606,8 @@ fn a_served_session_on_another_computer_takes_its_place_and_its_connections_are_
 /// A server Ferrite frees is freed by its home: while a place on it is
 /// held every window is told it is in use; given back, the moment it is
 /// due; once its idle minutes pass, its home has it unload its models with
-/// its own key, and every window is told it is rested.
+/// its own key, and every window is told it is rested. A park of the last
+/// place frees it at once.
 #[test]
 fn a_home_frees_its_servers_gpu_and_tells_each_window_where_it_stands() {
     use crate::places::Places;
@@ -647,4 +648,11 @@ fn a_home_frees_its_servers_gpu_and_tells_each_window_where_it_stands() {
     let unload = heads.try_iter().find(|head| head.starts_with("POST ")).expect("it was asked to unload");
     assert!(unload.starts_with("POST /unload "), "{unload}");
     assert!(unload.to_ascii_lowercase().contains(&format!("x-api-key: {KEY}")), "with its own key: {unload}");
+
+    // Parked, the last place frees it at once, its idle minute not passed.
+    let place = places.take(&EndpointName::parse("gpu").unwrap(), &mut |_| {}, &AtomicBool::new(false)).unwrap();
+    pump_until(&mut window, |window| resting(window) == Some(Resting::InUse));
+    place.give_back(ferrite_core::endpoint::GivenBack::Parked);
+    pump_until(&mut window, |window| resting(window) == Some(Resting::Rested));
+    assert!(heads.try_iter().any(|head| head.starts_with("POST /unload ")), "it was asked to unload again");
 }

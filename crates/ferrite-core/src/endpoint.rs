@@ -729,6 +729,15 @@ mod tests {
         assert_eq!(later, Resting::Unknown);
     }
 
+    /// A place given back says why by name; a reason a later build names
+    /// reads as ended, so the server waits its idle minutes.
+    #[test]
+    fn a_reason_this_build_does_not_know_is_ended() {
+        assert_eq!(serde_json::to_string(&GivenBack::Parked).unwrap(), r#""parked""#);
+        assert_eq!(serde_json::from_str::<GivenBack>(r#""parked""#).unwrap(), GivenBack::Parked);
+        assert_eq!(serde_json::from_str::<GivenBack>(r#""switched""#).unwrap(), GivenBack::Ended);
+    }
+
     #[test]
     fn an_address_is_its_origin_without_v1() {
         for (typed, address) in [
