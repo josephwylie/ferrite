@@ -68,7 +68,7 @@ fn gpu_on_box<'a>(
         matches!(core.server(core.first_machine()), Some(ServerState::Attached { .. }))
     });
     let (address, answers) = model_server(&["qwen4"]);
-    let asked = core.connect_endpoint("gpu".into(), address, None, context, Some(hosting)).unwrap();
+    let asked = core.connect_endpoint("gpu".into(), address, None, context, Some(hosting), None).unwrap();
     let kept = loop {
         core.pump();
         if let Ok(kept) = asked.try_recv() {

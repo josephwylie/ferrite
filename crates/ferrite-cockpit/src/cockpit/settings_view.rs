@@ -195,6 +195,7 @@ impl CockpitView {
                     connection.key,
                     connection.context,
                     Some(connection.hosting),
+                    None,
                 ),
                 Some(id) => cockpit.edit_endpoint(id.clone(), connection.address, connection.key, connection.context, connection.hosting),
             })

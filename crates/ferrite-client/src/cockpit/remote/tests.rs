@@ -1661,7 +1661,7 @@ fn asked(taken: &[Receiver<Op>; 2]) -> Asked {
 /// next as `there`: its answer, and what each was asked.
 fn walk(name: &str, address: &str, hosting: Option<ferrite_core::endpoint::Hosting>, here: Answers, there: Answers) -> (io::Result<Done>, Asked) {
     let (mut window, taken, stores) = two_machines(name, here, there);
-    let answer = window.connect_endpoint("gpu".into(), address.into(), None, None, hosting).unwrap();
+    let answer = window.connect_endpoint("gpu".into(), address.into(), None, None, hosting, None).unwrap();
     let kept = answered_by(&mut window, &answer);
     let counted = asked(&taken);
     for store in stores {
@@ -1712,7 +1712,7 @@ fn an_endpoint_at_loopback_is_kept_by_the_first_that_reaches_it() {
 #[test]
 fn an_address_that_is_none_is_refused_with_nothing_asked() {
     let (mut window, taken, stores) = two_machines("endpoint-walk-none", elsewhere_keeps, elsewhere_keeps);
-    let refusal = window.connect_endpoint("gpu".into(), "gpu box:8080".into(), None, None, None).unwrap_err();
+    let refusal = window.connect_endpoint("gpu".into(), "gpu box:8080".into(), None, None, None, None).unwrap_err();
     assert!(refusal.to_string().contains("is no address"), "{refusal}");
     assert_eq!(asked(&taken), Asked { kept: (0, 0), whose: (0, 0) });
     for store in stores {
@@ -1742,7 +1742,7 @@ fn a_machine_silent_on_whose_holds_the_add_only_so_long() {
     let (mut window, taken, stores) = two_machines("endpoint-walk-silent", elsewhere_keeps, silent);
     let here = window.first_machine();
     let clock = ferrite_core::clock::ThreadFixture::install(ferrite_core::clock::now());
-    let answer = window.connect_endpoint("gpu".into(), ON_THE_NETWORK.into(), None, None, None).unwrap();
+    let answer = window.connect_endpoint("gpu".into(), ON_THE_NETWORK.into(), None, None, None, None).unwrap();
     heard_from(&mut window, here);
     assert!(answer.try_recv().is_err(), "this computer has said, the other not yet");
 
@@ -1766,7 +1766,7 @@ fn an_owner_gone_before_it_keeps_says_why() {
     let (mut window, _taken, stores) = two_machines("endpoint-walk-owner-gone", mine_keeps, silent);
     let here = window.first_machine();
     let clock = ferrite_core::clock::ThreadFixture::install(ferrite_core::clock::now());
-    let answer = window.connect_endpoint("gpu".into(), ON_THE_NETWORK.into(), None, None, None).unwrap();
+    let answer = window.connect_endpoint("gpu".into(), ON_THE_NETWORK.into(), None, None, None, None).unwrap();
     heard_from(&mut window, here);
     window.let_go(here);
 
@@ -1840,4 +1840,117 @@ fn a_server_no_machine_reached_says_a_start_command_waits_for_its_add() {
 
     let (kept, _) = walk("endpoint-walk-off-plain", ON_THE_NETWORK, None, elsewhere_unreached, elsewhere_unreached);
     assert_eq!(kept.unwrap_err().to_string(), "gpu did not answer at http://127.0.0.1:8080: connection refused.", "no start command, nothing more");
+}
+
+/// A Server that found one model server listening on its computer, and
+/// answers a connect as `connect` does.
+fn finding(op: &Op, connect: Answers) -> Option<Result<Done, WireError>> {
+    match op {
+        Op::Accounts {
+            step: protocol::AccountsStep::Find,
+        } => Some(Ok(Done::ServersFound { servers: vec![found_here()] })),
+        _ => connect(op),
+    }
+}
+
+/// What every Server that finds one found.
+fn found_here() -> ferrite_core::endpoint::Found {
+    ferrite_core::endpoint::Found {
+        address: ferrite_core::endpoint::Address::parse("http://127.0.0.1:8095").unwrap(),
+        kind: Some(ferrite_core::endpoint::Kind::PolyStrata),
+        models: vec![],
+        context: None,
+        slots: None,
+        keyed: true,
+        unloads: true,
+    }
+}
+
+/// A Server from before finding.
+fn older(op: &Op) -> Option<Result<Done, WireError>> {
+    matches!(op, Op::Accounts { .. }).then(|| {
+        Err(WireError {
+            code: ErrorCode::Unsupported,
+            message: "this server does not know that accounts step".into(),
+        })
+    })
+}
+
+/// What `answer` comes to, pumping `window` until it comes.
+fn found_by(window: &mut super::super::Cockpit, answer: &Receiver<Vec<(MachineId, ferrite_core::endpoint::Found)>>) -> Vec<(MachineId, ferrite_core::endpoint::Found)> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(Instant::now() < deadline, "timed out");
+        window.pump();
+        if let Ok(found) = answer.try_recv() {
+            return found;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Every machine that keeps Endpoints is asked what it found, and each
+/// server comes back with the machine it was found on, this computer's
+/// first; a Server from before finding found none, and nothing is added.
+#[test]
+fn servers_found_on_each_machine_come_back_by_machine() {
+    fn finds(op: &Op) -> Option<Result<Done, WireError>> {
+        finding(op, elsewhere_keeps)
+    }
+    let (mut window, taken, stores) = two_machines("endpoint-find", finds, finds);
+    let here = window.first_machine();
+    let other = window.machines().find(|machine| *machine != here).unwrap();
+    let answer = window.find_endpoints().unwrap();
+    let found = found_by(&mut window, &answer);
+    assert_eq!(found, [(here, found_here()), (other, found_here())]);
+    assert_eq!(asked(&taken), Asked { kept: (0, 0), whose: (0, 0) }, "a find adds nothing");
+    for store in stores {
+        let _ = std::fs::remove_dir_all(store);
+    }
+
+    let (mut window, _taken, stores) = two_machines("endpoint-find-older", finds, older);
+    let here = window.first_machine();
+    let answer = window.find_endpoints().unwrap();
+    let found = found_by(&mut window, &answer);
+    assert_eq!(found, [(here, found_here())], "the older Server found none");
+    for store in stores {
+        let _ = std::fs::remove_dir_all(store);
+    }
+}
+
+/// A machine silent on a find holds it only until `WHOSE_WAIT` passes:
+/// then it found none, and what the others found comes back.
+#[test]
+fn a_machine_silent_on_a_find_holds_it_only_so_long() {
+    fn finds(op: &Op) -> Option<Result<Done, WireError>> {
+        finding(op, elsewhere_keeps)
+    }
+    let (mut window, _taken, stores) = two_machines("endpoint-find-silent", finds, silent);
+    let here = window.first_machine();
+    let clock = ferrite_core::clock::ThreadFixture::install(ferrite_core::clock::now());
+    let answer = window.find_endpoints().unwrap();
+    heard_from(&mut window, here);
+    assert!(answer.try_recv().is_err(), "this computer has said, the other not yet");
+
+    clock.advance(crate::cockpit::account_sync::WHOSE_WAIT);
+    assert_eq!(found_by(&mut window, &answer), [(here, found_here())]);
+    for store in stores {
+        let _ = std::fs::remove_dir_all(store);
+    }
+}
+
+/// A server added on the machine it was found on is kept there alone,
+/// its home, with no machine asked whose its address is, though this
+/// computer would have been asked first.
+#[test]
+fn a_server_added_on_its_machine_is_kept_there_alone() {
+    let (mut window, taken, stores) = two_machines("endpoint-add-on", elsewhere_keeps, elsewhere_keeps);
+    let here = window.first_machine();
+    let other = window.machines().find(|machine| *machine != here).unwrap();
+    let answer = window.connect_endpoint("gpu".into(), "http://127.0.0.1:8095".into(), None, None, None, Some(other)).unwrap();
+    assert!(matches!(answered_by(&mut window, &answer), Ok(Done::Endpoint { .. })));
+    assert_eq!(asked(&taken), Asked { kept: (0, 1), whose: (0, 0) });
+    for store in stores {
+        let _ = std::fs::remove_dir_all(store);
+    }
 }

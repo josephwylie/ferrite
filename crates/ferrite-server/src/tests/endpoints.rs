@@ -62,7 +62,7 @@ fn server_id(window: &Cockpit, machine: MachineId) -> ServerId {
 
 fn connect(window: &mut Cockpit, address: &str) -> io::Result<WireHeldEndpoint> {
     let key = Some(Withheld::new(KEY));
-    let asked = window.connect_endpoint("GPU Box".into(), address.into(), key, Some(65536), Some(hosting()))?;
+    let asked = window.connect_endpoint("GPU Box".into(), address.into(), key, Some(65536), Some(hosting()), None)?;
     match answered(window, |_| Ok(asked))? {
         Done::Endpoint { endpoint } => Ok(endpoint),
         other => panic!("a connect answers with the Endpoint: {other:?}"),
@@ -163,7 +163,7 @@ fn an_endpoint_is_held_as_what_it_serves_and_asked_again_on_refresh() {
 
     let asked = Instant::now();
     let none = answered(&mut window, |window| {
-        window.connect_endpoint("cold".into(), closed().to_string(), None, None, None)
+        window.connect_endpoint("cold".into(), closed().to_string(), None, None, None, None)
     })
     .unwrap_err()
     .to_string();
@@ -300,7 +300,7 @@ fn an_endpoint_is_changed_only_on_its_home() {
     assert_eq!(endpoint.hosting, Some(WireHosting::from(&hosting())));
 
     let none = answered(&mut window, |window| {
-        window.connect_endpoint("cold".into(), closed().to_string(), None, None, None)
+        window.connect_endpoint("cold".into(), closed().to_string(), None, None, None, None)
     })
     .unwrap_err()
     .to_string();
@@ -332,7 +332,7 @@ fn a_server_tells_its_own_addresses_and_names_itself_when_one_is_silent() {
         assert_eq!(whose(&mut window, address.clone()).unwrap(), Done::Whose { whose: said }, "{address}");
     }
 
-    let refused = answered(&mut window, |window| window.connect_endpoint("gpu".into(), format!("http://{silent}"), None, None, None))
+    let refused = answered(&mut window, |window| window.connect_endpoint("gpu".into(), format!("http://{silent}"), None, None, None, None))
         .unwrap_err();
     let machine = crate::delegates::this_computer();
     assert_eq!(refused.kind(), io::ErrorKind::HostUnreachable);
@@ -395,7 +395,7 @@ fn a_place_is_held_from_another_computer_over_its_homes_api() {
     let mut window = cockpit(&home);
     let (address, _heads) = model_server(&Arc::new(Mutex::new(vec!["qwen3-coder"])));
     let one_slot = Hosting::parse(Some(1), None, None, None).unwrap();
-    let asked = window.connect_endpoint("gpu".into(), address, None, None, Some(one_slot)).unwrap();
+    let asked = window.connect_endpoint("gpu".into(), address, None, None, Some(one_slot), None).unwrap();
     answered(&mut window, |_| Ok(asked)).unwrap();
     let home_id = server_id(&window, window.first_machine());
 
@@ -454,7 +454,7 @@ fn a_server_that_says_it_has_one_slot_seats_one_session_at_a_time() {
         "/props" => (200, format!(r#"{{"total_slots":{},"default_generation_settings":{{"n_ctx":131072}}}}"#, says.load(Ordering::SeqCst))),
         _ => (200, r#"{"data":[{"id":"qwen4","context_length":131072}]}"#.into()),
     });
-    let asked = window.connect_endpoint("gpu".into(), address.to_string(), None, None, None).unwrap();
+    let asked = window.connect_endpoint("gpu".into(), address.to_string(), None, None, None, None).unwrap();
     let Done::Endpoint { endpoint } = answered(&mut window, |_| Ok(asked)).unwrap() else {
         panic!("a connect answers with the Endpoint");
     };
@@ -519,7 +519,7 @@ fn a_served_session_on_another_computer_takes_its_place_and_its_connections_are_
     let (address, heads) = model_server(&Arc::new(Mutex::new(vec!["qwen3-coder"])));
     let one_slot = Hosting::parse(Some(1), None, None, None).unwrap();
     let key = Some(Withheld::new(KEY));
-    let asked = window.connect_endpoint("gpu".into(), address.clone(), key, None, Some(one_slot)).unwrap();
+    let asked = window.connect_endpoint("gpu".into(), address.clone(), key, None, Some(one_slot), None).unwrap();
     answered(&mut window, |_| Ok(asked)).unwrap();
     while heads.try_recv().is_ok() {}
     let home_id = server_id(&window, window.first_machine());
