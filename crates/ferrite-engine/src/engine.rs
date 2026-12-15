@@ -948,7 +948,6 @@ fn read_back_inputs(
 const DIGEST_REFOLD: Duration = Duration::from_millis(250);
 
 impl Thread {
-    /// Everything a window reads of this Thread that is not its Activity.
     /// What a window reads of this Thread beyond its Activity. Whether a
     /// Draft is starting it is the Engine's to say (`Engine::thread_state`).
     fn wire_state(&self, id: ThreadId) -> protocol::ThreadState {
@@ -970,6 +969,7 @@ impl Thread {
             first_prompt_sent: self.first_prompt_sent,
             has_prompt_history: self.prompt_history.has_entries(),
             starting: self.starting(),
+            waiting: None,
             working: self.busy(),
             tuning: self.tuning.is_some(),
             native_queue_pending: self.native_queue.pending(),

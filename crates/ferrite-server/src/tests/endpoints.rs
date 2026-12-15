@@ -3,15 +3,20 @@
 //! it serves and keeps its key as it keeps a token, and the window carries
 //! it to every machine whose Server keeps Endpoints, never to one before
 //! them. A stand-in model server on this computer answers in its place.
+//! The machine that first reaches it is its home (ADR 0057): it alone
+//! keeps how it is hosted, asks it again, and takes a change of it.
 
 use std::time::Instant;
 
 use super::accounts::{hold, holding, on, sends_nothing_more, settle};
 use super::environment::answered;
 use super::*;
-use ferrite_client::cockpit::{Cockpit, EndpointThere};
+use ferrite_client::cockpit::{Cockpit, EndpointThere, ServerState};
+use ferrite_core::MachineId;
 use ferrite_core::account::AccountId;
-use ferrite_core::protocol::{AccountsStep, Done, WireHeldEndpoint, Withheld};
+use ferrite_core::endpoint::Hosting;
+use ferrite_core::protocol::{AccountsStep, Done, WireHeldEndpoint, WireHosting, Withheld};
+use ferrite_core::server::ServerId;
 use ferrite_engine::providers::endpoint::testing::{closed, serve};
 
 const KEY: &str = "not-a-real-key";
@@ -42,9 +47,22 @@ fn gpu() -> AccountId {
     AccountId::new("gpu-box")
 }
 
+fn hosting() -> Hosting {
+    Hosting::parse(Some(2), Some("qwen4 start"), Some("qwen4 stop"), Some(15)).unwrap()
+}
+
+/// Which Server `machine` runs.
+fn server_id(window: &Cockpit, machine: MachineId) -> ServerId {
+    match window.server(machine) {
+        Some(ServerState::Attached { id: Some(id), .. }) => id,
+        other => panic!("{machine:?} is attached: {other:?}"),
+    }
+}
+
 fn connect(window: &mut Cockpit, address: &str) -> io::Result<WireHeldEndpoint> {
     let key = Some(Withheld::new(KEY));
-    match answered(window, |window| window.connect_endpoint("GPU Box".into(), address.into(), key, Some(65536)))? {
+    let asked = window.connect_endpoint("GPU Box".into(), address.into(), key, Some(65536), Some(hosting()))?;
+    match answered(window, |_| Ok(asked))? {
         Done::Endpoint { endpoint } => Ok(endpoint),
         other => panic!("a connect answers with the Endpoint: {other:?}"),
     }
@@ -80,6 +98,8 @@ fn an_endpoint_is_held_as_what_it_serves_and_asked_again_on_refresh() {
     assert_eq!(held.endpoint.address.to_string(), address, "its address without /v1");
     assert_eq!(held.endpoint.models, ["qwen3-coder"]);
     assert_eq!(held.endpoint.context, Some(65536));
+    assert_eq!(held.endpoint.home, server_id(&window, this), "its home is the Server that reached it");
+    assert_eq!(held.hosting, Some(WireHosting::from(&hosting())));
     let head = heads.recv_timeout(PATIENCE).unwrap().to_ascii_lowercase();
     assert!(head.contains(&format!("authorization: bearer {KEY}")), "{head}");
 
@@ -136,7 +156,7 @@ fn an_endpoint_is_held_as_what_it_serves_and_asked_again_on_refresh() {
 
     let asked = Instant::now();
     let none = answered(&mut window, |window| {
-        window.connect_endpoint("cold".into(), closed().to_string(), None, None)
+        window.connect_endpoint("cold".into(), closed().to_string(), None, None, None)
     })
     .unwrap_err()
     .to_string();
@@ -191,4 +211,69 @@ fn an_endpoint_reaches_every_server_that_keeps_one_and_no_older_one() {
     let refused = window.set_model(on_old, Some("@gpu-box/qwen3-coder".into())).now().unwrap_err().to_string();
     assert!(refused.contains("update Ferrite there"), "never sent to run on its own sign-in: {refused}");
     sends_nothing_more(&mut [&mut window]);
+}
+
+/// Only an Endpoint's home lists how it is hosted, asks it again or takes
+/// a change of it; the other machine refuses either in words. A change
+/// with no key keeps its key; one its server does not answer is refused
+/// and changes nothing. A name no machine reaches is refused in this
+/// computer's words, once every machine was asked.
+#[test]
+fn an_endpoint_is_changed_only_on_its_home() {
+    let here = server("endpoint-home", false);
+    let there = server("endpoint-home-box", false);
+    let mut window = cockpit(&here);
+    let this = window.first_machine();
+    let other = hold(&mut window, &there, "box");
+    let (address, _heads) = model_server(&Arc::new(Mutex::new(vec!["qwen3-coder"])));
+
+    connect(&mut window, &address).unwrap();
+    settle(&mut [&mut window], |windows| {
+        windows[0]
+            .endpoints()
+            .first()
+            .is_some_and(|shared| shared.machines.contains(&(other, EndpointThere::Held)))
+    });
+    let shared = window.endpoints().remove(0);
+    assert_eq!((shared.home, shared.hosting), (Some(this), Some(hosting())));
+    let Done::HeldAccounts { endpoints, .. } = on(&mut window, other, AccountsStep::List).unwrap() else {
+        panic!("a list answers with the accounts");
+    };
+    assert_eq!(endpoints[0].hosting, None, "kept by its home alone");
+
+    let change = |address: &str, key: Option<&str>, hosting: Option<WireHosting>| AccountsStep::Connect {
+        name: gpu().as_str().into(),
+        address: address.into(),
+        key: key.map(Withheld::new),
+        context: Some(1000),
+        hosting,
+    };
+    let refused = on(&mut window, other, change(&address, None, None)).unwrap_err().to_string();
+    assert!(refused.contains("added on another computer"), "{refused}");
+    let refused = on(&mut window, other, AccountsStep::Refresh { id: gpu() }).unwrap_err().to_string();
+    assert!(refused.contains("added on another computer"), "{refused}");
+
+    let edit = |window: &mut Cockpit, address: String| {
+        answered(window, |window| window.edit_endpoint(gpu(), address, Some(Withheld::new(" ")), Some(1000), None))
+    };
+    let Done::Endpoint { endpoint } = edit(&mut window, address.clone()).unwrap() else {
+        panic!("a change answers with the Endpoint");
+    };
+    assert_eq!(endpoint.endpoint.context, Some(1000));
+    assert_eq!(endpoint.hosting, Some(WireHosting::default()), "hosted as the change says: no slots, no power");
+    let taken = on(&mut window, this, AccountsStep::Take { id: gpu() }).unwrap();
+    assert!(matches!(taken, Done::AccountToken { token, .. } if token.reveal() == KEY), "a blank key keeps its key");
+    let unanswered = edit(&mut window, closed().to_string()).unwrap_err().to_string();
+    assert!(unanswered.contains("did not answer at"), "{unanswered}");
+    let set = window.account_set();
+    let kept = set.held(&gpu()).and_then(|held| held.endpoint()).unwrap();
+    assert_eq!(kept.address.to_string(), address, "a change refused changes nothing");
+
+    let none = answered(&mut window, |window| {
+        window.connect_endpoint("cold".into(), closed().to_string(), None, None, None)
+    })
+    .unwrap_err()
+    .to_string();
+    assert!(none.contains("cold did not answer at"), "{none}");
+    assert!(window.endpoints().iter().all(|shared| shared.name.as_str() != "cold"));
 }

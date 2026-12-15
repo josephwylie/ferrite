@@ -74,16 +74,7 @@ impl Run {
 
     fn command(&self) -> Option<Command> {
         match self {
-            Run::Shell(line) if cfg!(windows) => {
-                let mut command = Command::new("cmd");
-                command.args(["/d", "/c", line]);
-                Some(command)
-            }
-            Run::Shell(line) => {
-                let mut command = Command::new("sh");
-                command.args(["-c", line]);
-                Some(command)
-            }
+            Run::Shell(line) => Some(shell(line)),
             Run::Argv(argv) => {
                 let (program, args) = argv.split_first()?;
                 // `code` is `code.cmd` on Windows, as the npm CLIs are.
@@ -93,6 +84,20 @@ impl Run {
             }
         }
     }
+}
+
+/// `line` run by the platform shell: `cmd /d /c` on Windows, `sh -c`
+/// elsewhere.
+pub fn shell(line: &str) -> Command {
+    let mut command;
+    if cfg!(windows) {
+        command = Command::new("cmd");
+        command.args(["/d", "/c", line]);
+    } else {
+        command = Command::new("sh");
+        command.args(["-c", line]);
+    }
+    command
 }
 
 /// How often a running command is checked for its end or a stop.

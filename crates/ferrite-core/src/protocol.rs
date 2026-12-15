@@ -1278,10 +1278,13 @@ pub enum AccountsStep {
     ReadUsage,
     /// Hold the model server the operator hosts at `address` as the
     /// Endpoint `name` (ADR 0056), its name made lowercase words joined by
-    /// hyphens, once it answers what it serves. A blank or absent `key` is
-    /// kept as the word `none`. `context` is its context window in tokens.
-    /// Replied `endpoint`, or refused in words a sheet shows as they are.
-    /// A Server before it answers `unsupported`.
+    /// hyphens, once it answers what it serves, with this Server as its
+    /// home (ADR 0057). A blank or absent `key` is kept as the word `none`.
+    /// `context` is its context window in tokens; `hosting`, how its home
+    /// runs it. Sent for a name this Server is home to, it replaces the
+    /// record and its hosting, asked again as a new one is, a blank key
+    /// keeping the key. Replied `endpoint`, or refused in words a sheet
+    /// shows as they are. A Server before it answers `unsupported`.
     Connect {
         name: String,
         address: String,
@@ -1289,6 +1292,8 @@ pub enum AccountsStep {
         key: Option<Withheld>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hosting: Option<WireHosting>,
     },
     /// Ask the Endpoint `id` again what it serves, and keep the list.
     /// Replied `endpoint`. A Server before it answers `unsupported`.
@@ -1311,6 +1316,8 @@ pub struct WireEndpoint {
     /// Its context window in tokens, when the operator gave one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<u32>,
+    /// The Server that keeps it, and decides its wake, rest and slots.
+    pub home: crate::server::ServerId,
 }
 
 /// An Endpoint a machine holds, as a window shows it.
@@ -1323,6 +1330,45 @@ pub struct WireHeldEndpoint {
     pub made_ms: i64,
     /// When its record last changed.
     pub changed_ms: i64,
+    /// How its home runs it: told by its home alone, never carried.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hosting: Option<WireHosting>,
+}
+
+/// How an Endpoint's home runs it (ADR 0057), as the operator types it:
+/// `Hosting::parse` makes it whole or refuses it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireHosting {
+    /// How many Sessions use it at once; absent, no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slots: Option<u32>,
+    /// The home's shell line that starts its server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<String>,
+    /// The home's shell line that stops it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop: Option<String>,
+    /// How long it is unused before `stop` runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_minutes: Option<u32>,
+}
+
+impl WireHosting {
+    pub fn to_core(&self) -> Result<crate::endpoint::Hosting, String> {
+        crate::endpoint::Hosting::parse(self.slots, self.start.as_deref(), self.stop.as_deref(), self.idle_minutes)
+    }
+}
+
+impl From<&crate::endpoint::Hosting> for WireHosting {
+    fn from(hosting: &crate::endpoint::Hosting) -> Self {
+        let (slots, start, stop, idle_minutes) = hosting.parts();
+        Self {
+            slots,
+            start: start.map(str::to_owned),
+            stop: stop.map(str::to_owned),
+            idle_minutes,
+        }
+    }
 }
 
 /// A provider's active account on a machine, as it was set.
@@ -2372,6 +2418,9 @@ pub struct ThreadState {
     pub has_prompt_history: bool,
     /// A Session is starting or being replaced.
     pub starting: bool,
+    /// What a starting Session waits on (ADR 0057). Absent: nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<WireWait>,
     /// A turn runs.
     pub working: bool,
     /// A model or effort change waits on the provider.
@@ -2430,6 +2479,19 @@ pub struct ThreadState {
     /// provider's active account on its machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin: Option<WireAccount>,
+}
+
+/// What a Session on a served model waits on as it starts (ADR 0057).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum WireWait {
+    /// A place at its Endpoint's home: every slot is held, and `ahead`
+    /// wait before it.
+    Place { ahead: u32 },
+    /// Its server is being started.
+    Waking,
+    #[serde(other)]
+    Unknown,
 }
 
 impl ThreadState {
@@ -4223,12 +4285,14 @@ impl From<&crate::endpoint::Endpoint> for WireEndpoint {
             address: endpoint.address.to_string(),
             models: endpoint.models.clone(),
             context: endpoint.context,
+            home: endpoint.home.clone(),
         }
     }
 }
 
 impl WireHeldEndpoint {
-    /// `record` as a window is shown it, when it is an Endpoint's.
+    /// `record` as a window is shown it, when it is an Endpoint's, with no
+    /// hosting: only its home adds that.
     pub fn of(record: &crate::account::Record) -> Option<Self> {
         let endpoint = record.held.as_ref()?.endpoint()?;
         Some(Self {
@@ -4236,6 +4300,7 @@ impl WireHeldEndpoint {
             endpoint: endpoint.into(),
             made_ms: endpoint.made_ms,
             changed_ms: record.changed_ms,
+            hosting: None,
         })
     }
 }
@@ -4249,6 +4314,7 @@ impl WireEndpoint {
             models: self.models.clone(),
             context: self.context,
             made_ms,
+            home: self.home.clone(),
         })
     }
 }

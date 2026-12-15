@@ -210,7 +210,7 @@ type HeldRank<'a> = (
     usize,
     Option<&'a str>,
     Option<&'a str>,
-    Option<(&'a str, &'a [String], Option<u32>)>,
+    Option<(&'a str, &'a [String], Option<u32>, &'a str)>,
 );
 
 impl Record {
@@ -232,7 +232,12 @@ impl Record {
                     order(Provider::Claude),
                     None,
                     None,
-                    Some((endpoint.address.as_str(), endpoint.models.as_slice(), endpoint.context)),
+                    Some((
+                        endpoint.address.as_str(),
+                        endpoint.models.as_slice(),
+                        endpoint.context,
+                        endpoint.home.as_str(),
+                    )),
                 ),
             }),
         )
@@ -408,6 +413,10 @@ mod tests {
     }
 
     fn endpoint(id: &str, changed_ms: i64, address: &str, models: &[&str]) -> Record {
+        homed(id, changed_ms, address, models, "s-pc")
+    }
+
+    fn homed(id: &str, changed_ms: i64, address: &str, models: &[&str], home: &str) -> Record {
         Record {
             id: AccountId::new(id),
             changed_ms,
@@ -416,6 +425,7 @@ mod tests {
                 models: models.iter().map(|model| (*model).to_owned()).collect(),
                 context: None,
                 made_ms: changed_ms,
+                home: crate::server::ServerId::new(home),
             })),
         }
     }
@@ -524,21 +534,22 @@ mod tests {
     }
 
     /// A copy of the set as one computer might hold it: a few of four
-    /// accounts, subscriptions or Endpoints, added, renewed, refreshed or
-    /// removed, and a few active settings, with clocks that collide often
-    /// so ties are exercised, a subscription and an Endpoint of one id
-    /// among them.
+    /// accounts, subscriptions or Endpoints, added, renewed, refreshed,
+    /// homed on one computer or another, or removed, and a few active
+    /// settings, with clocks that collide often so ties are exercised, a
+    /// subscription and an Endpoint of one id among them.
     fn some_set(lcg: &mut Lcg) -> AccountSet {
         let mut set = AccountSet::default();
         for _ in 0..lcg.next(6) {
             let id = ["work", "home", "spare", "gpu"][lcg.next(4) as usize];
             let at = lcg.next(4) as i64;
-            let record = match lcg.next(6) {
+            let record = match lcg.next(7) {
                 0 => removed(id, at),
                 1 => held(id, at, "a@example.com"),
                 2 => held(id, at, "b@example.com"),
                 3 => endpoint(id, at, "http://127.0.0.1:8080", &["qwen"]),
                 4 => endpoint(id, at, "http://127.0.0.1:8080", &["qwen", "coder"]),
+                5 => homed(id, at, "http://127.0.0.1:8080", &["qwen"], "s-mac"),
                 _ => endpoint(id, at, "http://100.64.0.7:8080", &["qwen"]),
             };
             set.apply(record);

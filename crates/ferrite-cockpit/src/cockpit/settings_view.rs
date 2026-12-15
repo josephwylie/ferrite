@@ -183,7 +183,7 @@ impl CockpitView {
         let model = self.cockpit.clone();
         let connect: Connect = std::rc::Rc::new(move |connection, cx| {
             model.update(cx, |cockpit, _| {
-                cockpit.connect_endpoint(connection.name, connection.address, connection.key, connection.context)
+                cockpit.connect_endpoint(connection.name, connection.address, connection.key, connection.context, None)
             })
         });
         let sheet = cx.new(|cx| EndpointView::new(connect, cx));

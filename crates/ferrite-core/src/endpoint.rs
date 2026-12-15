@@ -4,10 +4,13 @@
 //! `@<name>/<model>` wherever a model is written, so the model alone decides
 //! which server, and so which credential, a Session runs on.
 
+use std::num::NonZeroU32;
+
 use serde::{Deserialize, Serialize};
 
 use crate::account::{Account, AccountId};
 use crate::provider::Provider;
+use crate::server::ServerId;
 use crate::ModelInfo;
 
 /// The longest name an Endpoint takes.
@@ -99,6 +102,26 @@ impl Address {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Whether it is its own computer's loopback (`127.0.0.0/8`,
+    /// `localhost`, `[::1]`): only that computer can dial it.
+    pub fn is_loopback(&self) -> bool {
+        match url::Url::parse(&self.0).ok().and_then(|url| url.host().map(|host| host.to_owned())) {
+            Some(url::Host::Domain(name)) => name == "localhost",
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            None => false,
+        }
+    }
+
+    /// The same scheme and host at `port`: where a connection carried to
+    /// its home is listened for on another computer.
+    pub fn at_port(&self, port: u16) -> Address {
+        let mut url = url::Url::parse(&self.0).expect("an address is a URL");
+        let _ = url.set_port(Some(port));
+        let host = url.host_str().unwrap_or_default();
+        Self(format!("{}://{host}:{port}", url.scheme()))
+    }
 }
 
 impl TryFrom<String> for Address {
@@ -132,6 +155,98 @@ pub struct Endpoint {
     pub context: Option<u32>,
     /// When it was added, in milliseconds since the epoch.
     pub made_ms: i64,
+    /// The computer whose Server added it, which proved it could reach
+    /// the address: wake, rest and slots are decided there alone.
+    pub home: ServerId,
+}
+
+/// How its home hosts an Endpoint: kept by the home alone, beside its
+/// record, and never sent to another Server. A command a computer runs is
+/// that computer's own (ADR 0050).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Hosting {
+    /// How many Sessions use it at once, across every computer: none is
+    /// no limit.
+    pub slots: Option<NonZeroU32>,
+    /// How its server is started when asleep: none, and it is never.
+    pub power: Option<Power>,
+}
+
+/// How an Endpoint's server is started, and stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Power {
+    pub start: Command,
+    /// None: it is never stopped.
+    pub stop: Option<Stop>,
+}
+
+/// How an Endpoint's server is stopped once it has been unused for
+/// `idle_minutes`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stop {
+    pub command: Command,
+    pub idle_minutes: NonZeroU32,
+}
+
+/// A line the home's shell runs, as Settings `commands` run one: never
+/// blank, one line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Command(String);
+
+impl Command {
+    pub fn parse(typed: &str) -> Result<Self, String> {
+        let line = typed.trim();
+        if line.is_empty() || line.contains(['\n', '\r']) {
+            return Err(format!("{typed:?} is no command: give one line for the shell."));
+        }
+        Ok(Self(line.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The process that runs it.
+    pub fn process(&self) -> std::process::Command {
+        crate::user_commands::shell(&self.0)
+    }
+}
+
+impl Hosting {
+    /// The hosting `slots`, `start`, `stop` and `idle_minutes` say, as a
+    /// window types them or a file keeps them: or why they are none. No
+    /// stop without a start, nor an idle time without a stop.
+    pub fn parse(slots: Option<u32>, start: Option<&str>, stop: Option<&str>, idle_minutes: Option<u32>) -> Result<Self, String> {
+        let typed = |line: Option<&str>| line.map(str::trim).filter(|line| !line.is_empty()).map(Command::parse).transpose();
+        let slots = match slots {
+            Some(0) => return Err("Give at least one slot, or none for no limit.".into()),
+            slots => slots.and_then(NonZeroU32::new),
+        };
+        let (start, stop) = (typed(start)?, typed(stop)?);
+        let stop = match (stop, idle_minutes.map(NonZeroU32::new)) {
+            (None, None) => None,
+            (None, Some(_)) => return Err("An idle time stops the server only with a stop command.".into()),
+            (Some(_), None | Some(None)) => return Err("Give how many idle minutes pass before the stop command runs.".into()),
+            (Some(command), Some(Some(idle_minutes))) => Some(Stop { command, idle_minutes }),
+        };
+        let power = match (start, stop) {
+            (None, Some(_)) => return Err("A stop command needs a start command.".into()),
+            (None, None) => None,
+            (Some(start), stop) => Some(Power { start, stop }),
+        };
+        Ok(Self { slots, power })
+    }
+
+    /// Its parts as `parse` takes them.
+    pub fn parts(&self) -> (Option<u32>, Option<&str>, Option<&str>, Option<u32>) {
+        let stop = self.power.as_ref().and_then(|power| power.stop.as_ref());
+        (
+            self.slots.map(NonZeroU32::get),
+            self.power.as_ref().map(|power| power.start.as_str()),
+            stop.map(|stop| stop.command.as_str()),
+            stop.map(|stop| stop.idle_minutes.get()),
+        )
+    }
 }
 
 /// A model an Endpoint serves, as a Thread's model names it.
@@ -232,6 +347,44 @@ mod tests {
         }
         assert!(EndpointName::parse(&"a".repeat(33)).is_err());
         assert!(EndpointName::parse("gpu-2").is_ok());
+    }
+
+    #[test]
+    fn a_loopback_address_is_its_computers_alone() {
+        for loopback in ["http://127.0.0.1:8080", "http://127.4.5.6", "http://localhost:8080", "https://LOCALHOST", "http://[::1]:8080"] {
+            assert!(Address::parse(loopback).unwrap().is_loopback(), "{loopback}");
+        }
+        for network in ["http://100.64.0.7:8080", "https://gpu.example.com", "http://[fd00::1]:8080", "http://localhost.example.com"] {
+            assert!(!Address::parse(network).unwrap().is_loopback(), "{network}");
+        }
+        assert_eq!(Address::parse("http://127.0.0.1:8080").unwrap().at_port(51234).as_str(), "http://127.0.0.1:51234");
+        assert_eq!(Address::parse("https://localhost").unwrap().at_port(443).as_str(), "https://localhost:443");
+        assert_eq!(Address::parse("http://[::1]:8080").unwrap().at_port(9).as_str(), "http://[::1]:9");
+    }
+
+    /// Hosting takes no stop without a start, no idle time without a stop,
+    /// no stop without an idle time, and no zero slots.
+    #[test]
+    fn hosting_is_whole_or_refused() {
+        assert_eq!(Hosting::parse(None, None, None, None), Ok(Hosting::default()));
+        assert_eq!(Hosting::parse(None, Some("  "), Some(""), None), Ok(Hosting::default()), "blank is none");
+        let whole = Hosting::parse(Some(4), Some("qwen4 start"), Some("qwen4 stop"), Some(15)).unwrap();
+        assert_eq!(whole.slots.map(NonZeroU32::get), Some(4));
+        assert_eq!(whole.parts(), (Some(4), Some("qwen4 start"), Some("qwen4 stop"), Some(15)));
+        assert_eq!(Hosting::parse(whole.parts().0, whole.parts().1, whole.parts().2, whole.parts().3), Ok(whole));
+        let started = Hosting::parse(None, Some("qwen4 start"), None, None).unwrap();
+        assert!(started.power.is_some_and(|power| power.stop.is_none()));
+        for (slots, start, stop, idle, said) in [
+            (Some(0), None, None, None, "at least one slot"),
+            (None, None, Some("qwen4 stop"), Some(5), "needs a start"),
+            (None, Some("qwen4 start"), None, Some(5), "only with a stop"),
+            (None, Some("qwen4 start"), Some("qwen4 stop"), None, "idle minutes"),
+            (None, Some("qwen4 start"), Some("qwen4 stop"), Some(0), "idle minutes"),
+            (None, Some("a\nb"), None, None, "one line"),
+        ] {
+            let refused = Hosting::parse(slots, start, stop, idle).unwrap_err();
+            assert!(refused.contains(said), "{refused}");
+        }
     }
 
     #[test]

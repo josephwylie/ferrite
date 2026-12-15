@@ -400,7 +400,10 @@ fn served(server: &str, address: &str, made_days_ago: i64, models: &[&str]) -> S
             models: models.iter().map(|model| model.to_string()).collect(),
             context: None,
             made_ms: (now_s() as i64 - made_days_ago * 86_400) * 1000,
+            home: ferrite_core::server::ServerId::new("0123456789abcdef0123456789abcdef"),
         },
+        home: None,
+        hosting: None,
         machines: Vec::new(),
     }
 }

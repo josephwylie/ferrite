@@ -908,6 +908,7 @@ fn a_delegate_on_a_self_hosted_model_runs_on_its_endpoint_or_not_at_all() {
                 address: "http://127.0.0.1:9".into(),
                 models: vec!["qwen3-coder".into()],
                 context: None,
+                home: ferrite_core::server::ServerId::new("fedcba9876543210fedcba9876543210"),
             }),
         },
     );

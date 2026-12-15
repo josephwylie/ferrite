@@ -11,15 +11,18 @@
 //! nothing is queued.
 //!
 //! The operator's changes are to the whole set, each made on this
-//! computer's Server, from which the merge carries it.
+//! computer's Server, from which the merge carries it; but an Endpoint is
+//! added on the first machine that reaches it, its home, and only there
+//! asked again or changed (ADR 0057).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 
 use ferrite_core::account::{Account, AccountId, AccountSet, Held, Record};
-use ferrite_core::endpoint::{Endpoint, EndpointName};
-use ferrite_core::protocol::{AccountsStep, Done, WireEndpoint, Withheld};
+use ferrite_core::endpoint::{Endpoint, EndpointName, Hosting};
+use ferrite_core::protocol::{AccountsStep, Done, WireEndpoint, WireHosting, Withheld};
+use ferrite_core::server::ServerId;
 use ferrite_core::provider::Provider;
 
 use super::{Cockpit, MachineId, ServerState};
@@ -33,6 +36,20 @@ pub(super) struct AccountSync {
     running: BTreeMap<MachineId, Running>,
     /// What each machine was last asked, with its copy as it was then.
     asked: BTreeMap<MachineId, Asked>,
+    /// An Endpoint being added.
+    connecting: Option<Connecting>,
+}
+
+/// An Endpoint being added: each machine that keeps Endpoints is asked in
+/// turn, this computer first, until one reaches it and keeps it.
+struct Connecting {
+    step: AccountsStep,
+    left: VecDeque<MachineId>,
+    asking: Answer,
+    /// Why the first machine asked refused it: what the operator is shown
+    /// when none keeps it.
+    refused: Option<io::Error>,
+    reply: Sender<io::Result<Done>>,
 }
 
 /// A machine is not asked the same again while its copy has not moved:
@@ -64,6 +81,11 @@ enum Want {
 pub struct SharedEndpoint {
     pub name: EndpointName,
     pub endpoint: Endpoint,
+    /// The machine it was added on, which alone starts, stops and shares
+    /// out its server: `None` while that machine is not connected.
+    pub home: Option<MachineId>,
+    /// How its home hosts it, as its home last said.
+    pub hosting: Option<Hosting>,
     pub machines: Vec<(MachineId, EndpointThere)>,
 }
 
@@ -113,9 +135,15 @@ impl Cockpit {
     }
 
     /// Remove the account `id` from the set: its token is deleted on every
-    /// machine, and its Sessions end, as each machine hears of it.
+    /// machine, and its Sessions end, as each machine hears of it. An
+    /// Endpoint is removed on its home while it is connected, so its home
+    /// lets go of how it hosts it at once.
     pub fn remove_account(&mut self, id: AccountId) -> io::Result<Answer> {
-        self.on_this_computer(AccountsStep::Remove { id, changed_ms: None })
+        let step = AccountsStep::Remove { id: id.clone(), changed_ms: None };
+        match self.home_of(&id) {
+            Some(Some(home)) => self.account_step(home, step),
+            _ => self.on_this_computer(step),
+        }
     }
 
     /// Make `account` `provider`'s active account on every machine. `Cli`
@@ -138,31 +166,115 @@ impl Cockpit {
             .fold(AccountSet::default(), |merged, copy| merged.merge(copy))
     }
 
-    /// Add a self-hosted model server to the set on this computer, called
-    /// `name`, at `address`, with `key` (none: it takes no key) and the
-    /// context window its models run with. Its Server asks it what it
-    /// serves first, and refuses it in words if it does not answer. The
-    /// answer is `Done::Endpoint`.
+    /// Add a self-hosted model server to the set, called `name`, at
+    /// `address`, with `key` (none: it takes no key), the context window
+    /// its models run with, and how its home hosts it. This computer's
+    /// Server asks it what it serves first, then each other connected
+    /// machine's that keeps Endpoints in turn: the first it answers keeps
+    /// it and is its home. Refused, in this computer's words, when none
+    /// reaches it, and when the name is held already. The answer is
+    /// `Done::Endpoint`; `endpoints` says where its home is.
     pub fn connect_endpoint(
         &mut self,
         name: String,
         address: String,
         key: Option<Withheld>,
         context: Option<u32>,
+        hosting: Option<Hosting>,
     ) -> io::Result<Answer> {
-        self.on_this_computer(AccountsStep::Connect {
+        let slug = EndpointName::slug(&name).map_err(io::Error::other)?;
+        if self.account_set().held(&slug.account_id()).is_some() {
+            return Err(io::Error::other(format!(
+                "{slug} is held already: give the server another name, or remove {slug} first."
+            )));
+        }
+        let mut left: VecDeque<MachineId> = self
+            .machines()
+            .filter(|machine| matches!(self.server(*machine), Some(ServerState::Attached { .. })))
+            .filter(|machine| self.machines.get(machine).is_some_and(|held| held.link.holds_endpoints()))
+            .collect();
+        let here = self.this_computer();
+        left.make_contiguous().sort_by_key(|machine| Some(*machine) != here);
+        let step = AccountsStep::Connect {
             name,
             address,
             key,
             context,
-        })
+            hosting: hosting.as_ref().map(WireHosting::from),
+        };
+        let (reply, answer) = mpsc::channel();
+        let first = left
+            .pop_front()
+            .ok_or_else(|| io::Error::other("No machine this window is connected to keeps self-hosted servers."))?;
+        let asking = self.account_step(first, step.clone())?;
+        self.account_sync.connecting = Some(Connecting {
+            step,
+            left,
+            asking,
+            refused: None,
+            reply,
+        });
+        Ok(answer)
     }
 
-    /// Ask the Endpoint `id` again what it serves, which every machine
-    /// then lists. The answer is `Done::Endpoint`. It is removed as any
-    /// account is (`remove_account`).
+    /// Change the Endpoint `id` on its home: its address, its key (none
+    /// keeps the key it has), its context window and how its home hosts
+    /// it. Its home asks it again what it serves first, and refuses the
+    /// change in words if it does not answer. The answer is
+    /// `Done::Endpoint`.
+    pub fn edit_endpoint(
+        &mut self,
+        id: AccountId,
+        address: String,
+        key: Option<Withheld>,
+        context: Option<u32>,
+        hosting: Option<Hosting>,
+    ) -> io::Result<Answer> {
+        let home = self.endpoint_home(&id)?;
+        let step = AccountsStep::Connect {
+            name: id.as_str().to_owned(),
+            address,
+            key,
+            context,
+            hosting: hosting.as_ref().map(WireHosting::from),
+        };
+        self.account_step(home, step)
+    }
+
+    /// Ask the Endpoint `id` again, on its home, what it serves, which
+    /// every machine then lists. The answer is `Done::Endpoint`. It is
+    /// removed as any account is (`remove_account`).
     pub fn refresh_endpoint(&mut self, id: AccountId) -> io::Result<Answer> {
-        self.on_this_computer(AccountsStep::Refresh { id })
+        let home = self.endpoint_home(&id)?;
+        self.account_step(home, AccountsStep::Refresh { id })
+    }
+
+    /// The machine the Endpoint `id` was added on, or why it cannot be
+    /// asked there now.
+    fn endpoint_home(&self, id: &AccountId) -> io::Result<MachineId> {
+        match self.home_of(id) {
+            Some(Some(home)) => Ok(home),
+            Some(None) => Err(io::Error::other(format!(
+                "{} was added on a computer this window is not connected to: connect it to change {}.",
+                id.as_str(),
+                id.as_str()
+            ))),
+            None => Err(io::Error::other(format!("{} is no self-hosted server.", id.as_str()))),
+        }
+    }
+
+    /// Where the Endpoint `id` lives: `None` when `id` is no Endpoint,
+    /// `Some(None)` when its home is not connected.
+    fn home_of(&self, id: &AccountId) -> Option<Option<MachineId>> {
+        let set = self.account_set();
+        let endpoint = set.held(id)?.endpoint()?;
+        Some(self.machine_of_server(&endpoint.home))
+    }
+
+    /// The connected machine whose Server is `server`.
+    fn machine_of_server(&self, server: &ServerId) -> Option<MachineId> {
+        self.machines()
+            .find(|machine| matches!(self.server(*machine), Some(ServerState::Attached { id: Some(id), .. }) if id == *server))
     }
 
     /// Each Endpoint in the set, and how it stands on each machine
@@ -187,7 +299,10 @@ impl Cockpit {
                         (*machine, there)
                     })
                     .collect();
+                let home = self.machine_of_server(&endpoint.home);
                 SharedEndpoint {
+                    hosting: home.and_then(|home| self.shared(home).hosting(&id).cloned()),
+                    home,
                     name,
                     endpoint: endpoint.clone(),
                     machines,
@@ -237,6 +352,7 @@ impl Cockpit {
     /// One pump's worth: hear each step's answer, then ask each connected
     /// machine with none under way for the first thing its copy lacks.
     pub(super) fn sync_accounts(&mut self) {
+        self.connect_next();
         let running: Vec<MachineId> = self.account_sync.running.keys().copied().collect();
         for machine in running {
             self.hear(machine);
@@ -261,6 +377,36 @@ impl Cockpit {
             }
             self.ask(machine, want, theirs.clone());
         }
+    }
+
+    /// Hear the machine asked to keep the Endpoint being added: kept, it
+    /// is the answer; refused, the next machine is asked, and when none is
+    /// left, the first refusal is the answer.
+    fn connect_next(&mut self) {
+        let Some(mut connecting) = self.account_sync.connecting.take() else {
+            return;
+        };
+        let refused = match connecting.asking.try_recv() {
+            Err(TryRecvError::Empty) => {
+                self.account_sync.connecting = Some(connecting);
+                return;
+            }
+            Ok(Ok(kept)) => {
+                let _ = connecting.reply.send(Ok(kept));
+                return;
+            }
+            Ok(Err(refused)) => refused,
+            Err(TryRecvError::Disconnected) => io::Error::other("The machine did not answer"),
+        };
+        connecting.refused.get_or_insert(refused);
+        while let Some(next) = connecting.left.pop_front() {
+            if let Ok(asking) = self.account_step(next, connecting.step.clone()) {
+                connecting.asking = asking;
+                self.account_sync.connecting = Some(connecting);
+                return;
+            }
+        }
+        let _ = connecting.reply.send(Err(connecting.refused.expect("refused")));
     }
 
     /// The copy of each connected machine whose Server shares one.

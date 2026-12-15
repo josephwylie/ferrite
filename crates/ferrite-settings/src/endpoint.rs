@@ -346,9 +346,11 @@ mod tests {
                     address: "http://127.0.0.1:8080".into(),
                     models: vec!["Qwen4-35B-A3B".into()],
                     context: None,
+                    home: ferrite_core::server::ServerId::new("0123456789abcdef0123456789abcdef"),
                 },
                 made_ms: 1,
                 changed_ms: 1,
+                hosting: None,
             },
         }
     }

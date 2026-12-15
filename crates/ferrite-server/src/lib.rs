@@ -229,7 +229,7 @@ pub fn run(options: Options) -> i32 {
     let (heard, hear) = mpsc::channel();
     let tools = Tools::new(heard.clone());
     let peers = Arc::new(peers::Peers::new(options.settings_dir.clone()));
-    let held = Arc::new(accounts::Accounts::open(&options.settings_dir, accounts::Vault::System));
+    let held = Arc::new(accounts::Accounts::open(&options.settings_dir, accounts::Vault::System, id.clone()));
     let spawner = Spawn {
         browser: Some(browser_client),
         api: api.is_some().then(|| api_address.clone()),
@@ -660,6 +660,7 @@ impl Server {
         let browser_disk = browser::Disk::new(engine.browser_store().clone());
         let factory = factory::load(engine.browser_store().dir());
         let tools = Tools::new(heard.clone());
+        let held_by = id.clone();
         Self {
             engine,
             info,
@@ -714,7 +715,7 @@ impl Server {
             sign_ins: Vec::new(),
             // A machine run for a test keeps no token in the operator's
             // credential store: `run` gives the system's.
-            held: Arc::new(accounts::Accounts::open(&settings_dir, accounts::Vault::Files)),
+            held: Arc::new(accounts::Accounts::open(&settings_dir, accounts::Vault::Files, held_by)),
             adding: None,
             github_reads: Vec::new(),
             head_reads: Vec::new(),

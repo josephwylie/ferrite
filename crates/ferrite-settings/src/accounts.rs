@@ -956,7 +956,10 @@ mod tests {
                 models: models.iter().map(|model| model.to_string()).collect(),
                 context: None,
                 made_ms,
+                home: ferrite_core::server::ServerId::new("0123456789abcdef0123456789abcdef"),
             },
+            home: machines.first().map(|(machine, _)| *machine),
+            hosting: None,
             machines,
         }
     }

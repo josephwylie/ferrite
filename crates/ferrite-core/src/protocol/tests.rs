@@ -269,6 +269,7 @@ fn state() -> ThreadState {
         has_prompt_history: true,
         resume_lost: false,
         starting: false,
+        waiting: None,
         working: true,
         tuning: false,
         native_queue_pending: false,
@@ -322,9 +323,24 @@ fn held_wire_endpoint() -> WireHeldEndpoint {
             address: "http://100.64.0.7:8080".into(),
             models: vec!["Qwen4-35B-A3B".into()],
             context: Some(65_536),
+            home: ServerId::new("0123456789abcdef0123456789abcdef"),
         },
         made_ms: 1_796_000_000_000,
         changed_ms: 1_796_000_000_500,
+        hosting: None,
+    }
+}
+
+/// The same, as its home lists it: with how it runs it.
+fn hosted_wire_endpoint() -> WireHeldEndpoint {
+    WireHeldEndpoint {
+        hosting: Some(WireHosting {
+            slots: Some(1),
+            start: Some("qwen4 start".into()),
+            stop: Some("qwen4 stop".into()),
+            idle_minutes: Some(15),
+        }),
+        ..held_wire_endpoint()
     }
 }
 
@@ -1864,6 +1880,12 @@ fn samples() -> Vec<(&'static str, Sample)> {
                         address: "http://100.64.0.7:8080".into(),
                         key: Some(Withheld::new("not-a-real-key")),
                         context: Some(65_536),
+                        hosting: Some(WireHosting {
+                            slots: Some(1),
+                            start: Some("qwen4 start".into()),
+                            stop: Some("qwen4 stop".into()),
+                            idle_minutes: Some(15),
+                        }),
                     },
                 },
             ),
@@ -1878,6 +1900,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                         address: "http://127.0.0.1:8080".into(),
                         key: None,
                         context: None,
+                        hosting: None,
                     },
                 },
             ),
@@ -1915,7 +1938,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
             Sample::Server(ServerMessage::Reply {
                 id: 290,
                 ok: Some(Done::Endpoint {
-                    endpoint: held_wire_endpoint(),
+                    endpoint: hosted_wire_endpoint(),
                 }),
                 error: None,
             }),
@@ -1927,7 +1950,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 ok: Some(Done::HeldAccounts {
                     accounts: vec![held_wire_account()],
                     active: vec![],
-                    endpoints: vec![held_wire_endpoint()],
+                    endpoints: vec![hosted_wire_endpoint()],
                 }),
                 error: None,
             }),
@@ -2943,6 +2966,30 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 state: ThreadState {
                     account: held_account(),
                     pin: Some(held_account()),
+                    ..state()
+                },
+            }),
+        ),
+        (
+            "thread_waiting_for_a_place",
+            Sample::Server(ServerMessage::Thread {
+                revision: 20,
+                state: ThreadState {
+                    starting: true,
+                    waiting: Some(WireWait::Place { ahead: 2 }),
+                    working: false,
+                    ..state()
+                },
+            }),
+        ),
+        (
+            "thread_waiting_for_its_server",
+            Sample::Server(ServerMessage::Thread {
+                revision: 21,
+                state: ThreadState {
+                    starting: true,
+                    waiting: Some(WireWait::Waking),
+                    working: false,
                     ..state()
                 },
             }),
