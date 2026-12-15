@@ -10,8 +10,8 @@
 //! a start and a stop command; the sheet its + puts up refusing a context
 //! window that is no number; the sheet its Edit puts up, filled in; the
 //! model picker on its Self-hosted tab, each server's models under its
-//! name, over a Thread on a served model; and a Thread on `gpu` waiting
-//! for a place, two ahead.
+//! name, over a Thread on a served model; a Thread on `gpu` waiting for a
+//! place, two ahead; and a new chat's first send on `gpu` waiting the same.
 //! The window is real; what the page reads is a fixture handed to its
 //! `Source`, and the card's accounts a fixture in place of the machines'
 //! (`accounts_shown`), as no scene runs Servers that hold accounts. Seeded
@@ -44,6 +44,7 @@ pub(super) const STATES: &[&str] = &[
     "settings-accounts-server-hosted",
     "accounts-server-edit",
     "thread-waiting-place",
+    "draft-waiting-place",
 ];
 
 pub(super) fn handles(state: &str) -> bool {
@@ -65,6 +66,9 @@ pub(super) fn build(state: &str) -> (Scene, Setup) {
     }
     if state == "thread-waiting-place" {
         return waiting_for_a_place();
+    }
+    if state == "draft-waiting-place" {
+        return draft_waiting_for_a_place();
     }
     if state.starts_with("usage-") {
         return usage(state);
@@ -540,4 +544,30 @@ fn waiting_for_a_place() -> (Scene, Setup) {
     let _ = scene.core.send(thread, "A declined card empties the cart. Keep the cart.".into());
     scene.core.pump();
     (scene, Box::new(|_, _, _| {}))
+}
+
+/// A new chat on `gpu`'s `qwen3-coder-30b` whose first send waits for a
+/// place on `gpu`, two ahead of it: the draft says so, its prompt still on
+/// its line and its button stopping the start.
+fn draft_waiting_for_a_place() -> (Scene, Setup) {
+    let mut scene = Scene::new("draft-waiting-place");
+    let shop = scene.project("shop");
+    // A Thread to start from: a new chat opens in its Project.
+    let _ = scene.open(Provider::Claude, &shop, "Checkout keeps the cart on a failed card");
+    scene.core.pump();
+    scene.waits.set(Some(ferrite_core::protocol::WireWait::Place { ahead: 2 }));
+    let setup: Setup = Box::new(|view, _, cx| {
+        view.open_draft_with_provider(DraftTarget::Main, Provider::Claude, cx);
+        let served = ferrite_core::provider::ProviderChoice {
+            provider: Provider::Claude,
+            model: Some("@gpu/qwen3-coder-30b".into()),
+        };
+        view.update_focused_draft(cx, |draft| draft.binding.choose_provider(served, &[]));
+        let composer = view.panes[view.focused(cx)].composer(cx);
+        composer.update(cx, |composer, cx| {
+            composer.set("A declined card empties the cart. Keep the cart.".into(), cx)
+        });
+        view.bootstrap_draft(cx);
+    });
+    (scene, setup)
 }

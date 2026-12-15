@@ -3409,6 +3409,13 @@ fn samples() -> Vec<(&'static str, Sample)> {
         ),
         ("stopping", Sample::Server(ServerMessage::Stopping)),
         (
+            "starting",
+            Sample::Server(ServerMessage::Starting {
+                request: 12,
+                thread: ThreadId::new(7),
+            }),
+        ),
+        (
             "focus",
             Sample::Server(ServerMessage::Focus {
                 thread: ThreadId::new(7),

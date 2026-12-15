@@ -236,8 +236,17 @@ pub(crate) enum Arrival {
     /// A first send settled: its Thread, or why not.
     Started(BootstrapResult),
     /// A command the window takes the reply of later was answered, or ran
-    /// out of time: what asked hears it (ADR 0041).
+    /// out of time, or a first send named the Thread it starts: what asked
+    /// hears it (ADR 0041).
     Answered,
+}
+
+/// A first send in flight: its Draft and prompt, and the Thread it is
+/// starting once the Server says (`ServerMessage::Starting`).
+struct Starting {
+    draft: DraftId,
+    prompt: String,
+    thread: Option<ThreadId>,
 }
 
 /// The open connection.
@@ -289,7 +298,7 @@ pub(crate) struct Remote {
     /// What the Server said while an act waited for its reply.
     inbox: VecDeque<ServerMessage>,
     /// First sends in flight, by command.
-    starting: BTreeMap<u64, (DraftId, String)>,
+    starting: BTreeMap<u64, Starting>,
     /// First sends the connection took with it, for the next `poll`.
     abandoned: Vec<Arrival>,
     searches: BTreeMap<u64, Sender<io::Result<Vec<FileSuggestion>>>>,
@@ -1013,7 +1022,7 @@ impl Remote {
                     return vec![Arrival::Answered];
                 }
                 let result = error.map_or(Ok(ok), Err);
-                if let Some((draft, prompt)) = self.starting.remove(&id) {
+                if let Some(Starting { draft, prompt, .. }) = self.starting.remove(&id) {
                     let result = result.map_err(io::Error::from).and_then(|done| match done {
                         Some(Done::Thread { thread }) => Ok(Bootstrapped { thread }),
                         _ => Err(io::Error::other("the server started no Thread")),
@@ -1054,6 +1063,12 @@ impl Remote {
             } => {
                 self.render(request, RenderRequest { id, title, html });
                 Vec::new()
+            }
+            ServerMessage::Starting { request, thread } => {
+                if let Some(starting) = self.starting.get_mut(&request) {
+                    starting.thread = Some(thread);
+                }
+                vec![Arrival::Answered]
             }
             // The connection closes after either; attaching again follows.
             ServerMessage::Restarting { .. } => {
@@ -1166,7 +1181,7 @@ impl Remote {
     fn abandon_starting(&mut self) {
         let abandoned = std::mem::take(&mut self.starting)
             .into_values()
-            .map(|(draft, prompt)| {
+            .map(|Starting { draft, prompt, .. }| {
                 Arrival::Started(BootstrapResult {
                     draft: Some(draft),
                     prompt,
@@ -1463,14 +1478,26 @@ impl Link for Remote {
     /// A Draft's first send: answered when the Thread starts, in `poll`.
     fn bootstrap(&mut self, draft: DraftId, prompt: &str, op: Op) -> io::Result<Option<ThreadId>> {
         let id = self.send_command(op).map_err(io::Error::from)?;
-        self.starting.insert(id, (draft, prompt.to_string()));
+        self.starting.insert(
+            id,
+            Starting {
+                draft,
+                prompt: prompt.to_string(),
+                thread: None,
+            },
+        );
         Ok(None)
     }
 
     fn draft_starting(&self, draft: DraftId) -> bool {
+        self.starting.values().any(|starting| starting.draft == draft)
+    }
+
+    fn draft_thread(&self, draft: DraftId) -> Option<ThreadId> {
         self.starting
             .values()
-            .any(|(starting, _)| *starting == draft)
+            .find(|starting| starting.draft == draft)
+            .and_then(|starting| starting.thread)
     }
 
     /// Take back a first send still starting. True when one was.
@@ -1478,7 +1505,7 @@ impl Link for Remote {
         let Some(request) = self
             .starting
             .iter()
-            .find(|(_, (starting, _))| *starting == draft)
+            .find(|(_, starting)| starting.draft == draft)
             .map(|(request, _)| *request)
         else {
             return Ok(false);

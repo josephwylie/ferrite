@@ -541,6 +541,17 @@ impl CockpitView {
         draft
     }
 
+    /// What draft `id`'s first send waits on while it starts, in the words
+    /// a Thread's start says it (`Start::of`): its Thread's wait, once its
+    /// machine named that Thread.
+    pub(super) fn draft_start(&self, id: DraftId, cx: &gpui::App) -> Option<pane::Start> {
+        let cockpit = self.cockpit.read(cx);
+        cockpit.draft_starting(id).then(|| {
+            let open = cockpit.draft_thread(id).and_then(|thread| cockpit.thread(thread));
+            open.map_or(pane::Start::Plain, |open| pane::Start::of(open.waiting(), open.provider(), open.model()))
+        })
+    }
+
     /// Stop the submitted startup before Escape or a choice changes its draft.
     pub(super) fn cancel_focused_draft_start(&mut self, cx: &mut gpui::App) -> bool {
         let Some(id) = self

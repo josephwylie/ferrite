@@ -50,14 +50,13 @@ pub use usage::{
     plan_usage_popover, plan_usage_ring, reset_label, usage_ink, AccountChoice, AccountChoices, PlanUsage,
 };
 pub(crate) use work_row::{StepControl, StepPress};
-pub(crate) use working::{turn_fold, FoldFace, TurnHeading};
+pub(crate) use working::{starting_line, turn_fold, FoldFace, TurnHeading};
 pub use working::{background_clock, background_link, working_tail, Start, WorkingFacts, WorkingTail};
 pub(crate) use next_steps::render_next_steps;
 #[cfg(test)]
 use {
     composer::{composer_fixed_height, composer_queue_height, placeholder, queued_preview},
     output::{changed_words, result_highlights},
-    working::starting_line,
 };
 
 use ferrite_core::activity::{AgentStatus, Subject};
@@ -802,6 +801,7 @@ fn composer_slot(cx: &mut PaneCtx) -> Option<AnyElement> {
                 menu: cx.menu.take(),
                 draft: false,
                 draft_error: None,
+                draft_start: None,
                 suggestion: cx.suggestion,
                 focused: cx.focused,
                 drop_target: cx.drop_target,
@@ -879,6 +879,9 @@ pub struct DraftState<'a> {
     pub focused: bool,
     /// A failed bootstrap's words, shown where the band is.
     pub error: Option<&'a SharedString>,
+    /// Its first send still starting: the starting line a Thread's tail
+    /// shows (`starting_line`), there too.
+    pub starting: Option<AnyElement>,
     /// Native files hover the draft (`PaneFacts::drop_target`).
     pub drop_target: bool,
     /// The box's controls (`PaneWiring::toolbar`).
@@ -900,6 +903,7 @@ pub fn render_draft(view: &PaneView, state: DraftState<'_>) -> impl IntoElement 
         menu,
         focused,
         error,
+        starting,
         drop_target,
         toolbar,
         start,
@@ -916,6 +920,7 @@ pub fn render_draft(view: &PaneView, state: DraftState<'_>) -> impl IntoElement 
             menu,
             draft: true,
             draft_error: error.cloned(),
+            draft_start: starting,
             // A draft has no conversation yet, so nothing to predict.
             suggestion: None,
             focused,

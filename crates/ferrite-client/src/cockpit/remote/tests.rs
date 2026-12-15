@@ -428,6 +428,55 @@ fn unrelated_messages_do_not_extend_a_commands_reply_deadline() {
     let _ = std::fs::remove_dir_all(&store);
 }
 
+/// A window's first send of "go", in `checkout`.
+fn first_send(checkout: &std::path::Path) -> Op {
+    Op::Bootstrap {
+        provider: Provider::Codex,
+        model: None,
+        effort: None,
+        permission_mode: None,
+        account: None,
+        workspace: WireChoice::Main {
+            checkout: checkout.to_path_buf(),
+        },
+        prompt: "go".into(),
+        group: None,
+        new_group_with: None,
+    }
+}
+
+/// A first send still starting learns its Thread once the Server names
+/// it, so its draft can show what the start waits on; its reply still
+/// settles it.
+#[test]
+fn a_first_send_learns_its_thread_as_it_starts() {
+    let store = scratch("starting-named");
+    let _taken = server_answering_nothing(&store, 0);
+    let mut remote = remote(&store);
+    let request = remote.next_request + 1;
+    let (send, messages) = mpsc::channel();
+    remote.attachment.as_mut().unwrap().client.messages = messages;
+    let draft = DraftId::new(1);
+    remote.bootstrap(draft, "go", first_send(&store)).unwrap();
+    assert_eq!(remote.draft_thread(draft), None, "not named yet");
+
+    let thread = ThreadId::new(4);
+    send.send(ServerMessage::Starting { request, thread }).unwrap();
+    poll_until(&mut remote, |remote| remote.draft_thread(draft).is_some());
+    assert_eq!(remote.draft_thread(draft), Some(thread));
+    assert!(remote.draft_starting(draft));
+
+    send.send(ServerMessage::Reply {
+        id: request,
+        ok: Some(Done::Thread { thread }),
+        error: None,
+    })
+    .unwrap();
+    poll_until(&mut remote, |remote| !remote.draft_starting(draft));
+    assert_eq!(remote.draft_thread(draft), None);
+    let _ = std::fs::remove_dir_all(&store);
+}
+
 /// A first send in flight when an act finds the Server gone is settled
 /// at the next poll: its Draft hears it may not have started, and is no
 /// longer starting, so it can be sent again.
@@ -437,25 +486,7 @@ fn a_first_send_the_connection_took_with_it_is_settled() {
     let _taken = server_answering_nothing(&store, 2);
     let mut remote = remote(&store);
     let draft = DraftId::new(1);
-    remote
-        .bootstrap(
-            draft,
-            "go",
-            Op::Bootstrap {
-                provider: Provider::Codex,
-                model: None,
-                effort: None,
-                permission_mode: None,
-                account: None,
-                workspace: WireChoice::Main {
-                    checkout: store.clone(),
-                },
-                prompt: "go".into(),
-                group: None,
-                new_group_with: None,
-            },
-        )
-        .unwrap();
+    remote.bootstrap(draft, "go", first_send(&store)).unwrap();
     assert!(remote.draft_starting(draft));
 
     assert!(remote.execute(Op::SettingsChanged).is_err());

@@ -5694,11 +5694,7 @@ impl Engine {
     /// Cancel a submitted startup before changing a draft's choices. The
     /// draft slot and Composer remain; cancellation emits no completion.
     pub fn cancel_draft_start(&mut self, draft: DraftId) -> io::Result<bool> {
-        let Some(thread) = self
-            .bootstraps
-            .iter()
-            .find_map(|(id, pending)| (pending.draft == Some(draft)).then_some(*id))
-        else {
+        let Some(thread) = self.draft_thread(draft) else {
             return Ok(false);
         };
         self.bootstraps.remove(&thread);
@@ -5724,10 +5720,11 @@ impl Engine {
             .is_some_and(|pending| pending.draft.is_some())
     }
 
-    pub fn draft_starting(&self, draft: DraftId) -> bool {
+    /// The Thread `draft`'s first send is starting, while it starts.
+    pub fn draft_thread(&self, draft: DraftId) -> Option<ThreadId> {
         self.bootstraps
-            .values()
-            .any(|pending| pending.draft == Some(draft))
+            .iter()
+            .find_map(|(thread, pending)| (pending.draft == Some(draft)).then_some(*thread))
     }
 
     pub fn take_bootstrap_results(&mut self) -> Vec<BootstrapResult> {

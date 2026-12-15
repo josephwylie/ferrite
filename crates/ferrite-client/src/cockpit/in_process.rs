@@ -246,7 +246,11 @@ impl Link for InProcess {
     }
 
     fn draft_starting(&self, draft: DraftId) -> bool {
-        self.engine.draft_starting(draft)
+        self.engine.draft_thread(draft).is_some()
+    }
+
+    fn draft_thread(&self, draft: DraftId) -> Option<ThreadId> {
+        self.engine.draft_thread(draft)
     }
 
     fn cancel_bootstrap(&mut self, draft: DraftId) -> io::Result<bool> {

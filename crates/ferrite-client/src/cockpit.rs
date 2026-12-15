@@ -2653,6 +2653,14 @@ impl Cockpit {
             .values()
             .any(|held| held.link.draft_starting(draft))
     }
+
+    /// The Thread `draft`'s first send is starting, once its machine named
+    /// it: its start's wait is the draft's to show.
+    pub fn draft_thread(&self, draft: DraftId) -> Option<ThreadKey> {
+        self.machines
+            .iter()
+            .find_map(|(machine, held)| Some(ThreadKey::new(*machine, held.link.draft_thread(draft)?)))
+    }
 }
 
 /// A command that answers with a new or adopted Thread.

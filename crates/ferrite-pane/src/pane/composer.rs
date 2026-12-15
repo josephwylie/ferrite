@@ -304,6 +304,8 @@ pub(super) struct ComposerStack<'a> {
     /// A draft's Composer: nothing exists to steer yet.
     pub(super) draft: bool,
     pub(super) draft_error: Option<SharedString>,
+    /// A draft's first send still starting: what it waits on.
+    pub(super) draft_start: Option<AnyElement>,
     /// The follow-up predicted for this Thread's last response, if one has
     /// landed. The idle line shows it verbatim and Tab accepts it.
     pub(super) suggestion: Option<&'a str>,
@@ -341,6 +343,7 @@ pub(super) fn composer_card(view: &PaneView, transcript: Option<&Transcript>, st
         menu,
         draft,
         draft_error,
+        draft_start,
         suggestion,
         focused,
         drop_target,
@@ -409,6 +412,19 @@ pub(super) fn composer_card(view: &PaneView, transcript: Option<&Transcript>, st
             ferrite_ui::motion::FADE_QUICK,
             1.0,
         ));
+    }
+    // Where a refusal stands, the start under way, as a Thread's tail says
+    // it.
+    if let Some(start) = draft_start {
+        field = field.child(
+            div()
+                .debug_selector(|| "draft-starting".into())
+                .flex_shrink_0()
+                .min_w_0()
+                .px(px(theme::S5))
+                .pt(px(theme::S4))
+                .child(start),
+        );
     }
     // The pending files ride inside the card, over the text they go with,
     // the prototype's `.tray`: `S4` in at its top and sides.

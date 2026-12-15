@@ -149,7 +149,12 @@ pub(super) fn toolbar(
     asks: &PaneAsks,
     cx: &mut App,
 ) -> pane::ComposerControls {
-    let (running, line_empty) = running_and_empty(identity.thread(), pane, model, cx);
+    let (running, line_empty) = match &kind {
+        // A starting draft's line holds the prompt it sent, which nothing
+        // steers: its button stops the start, as Escape does.
+        Kind::Draft(draft) if draft.starting.is_some() => (true, true),
+        _ => running_and_empty(identity.thread(), pane, model, cx),
+    };
     let queue = identity
         .thread()
         .map_or_else(Vec::new, |thread| queue_acts(thread, model, running, asks, cx));

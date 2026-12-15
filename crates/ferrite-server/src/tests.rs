@@ -1795,6 +1795,41 @@ fn a_window_attached_over_the_socket_drives_the_servers_threads() {
     pump_until(&mut second, |second| second.thread(theirs).is_none());
 }
 
+/// A window's first send still starting is told its Thread, whose start
+/// the draft shows; the reply still settles it, and the draft is done.
+#[test]
+fn a_first_send_still_starting_names_its_thread_to_its_window() {
+    let (harness, gate) = start_gated("first-send-named");
+    let mut window = cockpit(&harness);
+    let machine = window.first_machine();
+    let draft = window.open_draft();
+    let started = window
+        .bootstrap_draft(
+            machine,
+            draft,
+            ferrite_core::provider::ProviderChoice {
+                provider: Provider::Claude,
+                model: None,
+            },
+            ferrite_core::checkout::WorkspaceChoice::Main {
+                checkout: harness.dir.clone(),
+            },
+            "go",
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(started.is_none(), "it is still starting");
+    pump_until(&mut window, |window| window.draft_thread(draft).is_some());
+    let thread = window.draft_thread(draft).unwrap();
+    pump_until(&mut window, |window| window.thread(thread).is_some_and(|open| open.starting()));
+
+    gate.send(()).unwrap();
+    pump_until(&mut window, |window| !window.draft_starting(draft));
+    assert_eq!(window.draft_thread(draft), None);
+}
+
 /// A window never saw the requests answered before it attached. Their
 /// serials still belong to the Server, for both providers' question forms.
 #[test]

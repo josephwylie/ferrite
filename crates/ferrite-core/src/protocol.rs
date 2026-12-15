@@ -1678,6 +1678,13 @@ pub enum ServerMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<WireError>,
     },
+    /// The Thread a window's first send (`Op::Bootstrap`, its command
+    /// `request`) is starting, said to that window alone as it begins, so
+    /// its draft shows what the start waits on. Its reply still settles it.
+    Starting {
+        request: u64,
+        thread: ThreadId,
+    },
     /// Everything a window reads of one Thread that is not its Activity.
     Thread {
         revision: u64,

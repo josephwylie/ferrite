@@ -1436,6 +1436,9 @@ impl Server {
                     Ok(None) => {
                         self.starting.insert(tag, (id, request));
                         self.broadcast();
+                        if let Some(thread) = self.engine.draft_thread(tag) {
+                            self.send(id, ServerMessage::Starting { request, thread });
+                        }
                         return;
                     }
                     Err(error) => Err(error),

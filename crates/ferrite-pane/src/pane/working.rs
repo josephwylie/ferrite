@@ -490,7 +490,7 @@ fn working_mark() -> work_row::StepMark {
 /// focused Pane, assembled and still elsewhere and under reduced motion —
 /// and `Starting`, or what it waits on, in `TEXT_2`, on the live row's own
 /// line, so the row never shifts when the turn's live step replaces it.
-pub(super) fn starting_line(still: bool, start: &Start) -> Div {
+pub(crate) fn starting_line(still: bool, start: &Start) -> Div {
     let mark = if still {
         work_row::mark_slot(theme::ICON_SM, icons::ferrite_icon(theme::ICON_SM))
             .debug_selector(|| "starting-mark-still".into())

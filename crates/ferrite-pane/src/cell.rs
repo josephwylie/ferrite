@@ -201,6 +201,8 @@ pub struct DraftInputs {
     pub machine: Option<(&'static str, SharedString)>,
     /// The copy it waits on: whether that still runs.
     pub copy_live: Option<bool>,
+    /// Its first send is starting: what that start waits on.
+    pub starting: Option<pane::Start>,
     /// The mode a new Thread starts in (Settings).
     pub mode: String,
 }
@@ -492,6 +494,12 @@ fn content(
                 )
             });
             // The parts above draw with `cx`; the Pane is read after.
+            // Its mark moves on the focused Pane alone, as a Thread's does.
+            let still = !focused || cx.reduce_motion();
+            let starting = draft
+                .starting
+                .as_ref()
+                .map(|start| pane::starting_line(still, start).into_any_element());
             let view = pane.read(cx);
             let draft = view.draft().expect("a Pane is a Thread or a draft");
             return cell.child(pane::render_draft(
@@ -502,6 +510,7 @@ fn content(
                     menu,
                     focused,
                     error: draft.error.as_ref(),
+                    starting,
                     drop_target,
                     toolbar,
                 },

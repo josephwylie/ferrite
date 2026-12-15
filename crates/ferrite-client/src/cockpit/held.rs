@@ -464,6 +464,10 @@ pub(super) trait Link {
 
     fn draft_starting(&self, draft: DraftId) -> bool;
 
+    /// The Thread `draft`'s first send is starting, once its Server named
+    /// it: what the draft shows of its start.
+    fn draft_thread(&self, draft: DraftId) -> Option<ThreadId>;
+
     /// Take back a first send still starting. True when one was.
     fn cancel_bootstrap(&mut self, draft: DraftId) -> io::Result<bool>;
 
