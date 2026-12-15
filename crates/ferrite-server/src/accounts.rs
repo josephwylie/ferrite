@@ -1321,9 +1321,30 @@ impl Server {
         self.engine.set_endpoints(self.held.endpoints());
     }
 
-    /// This machine's copy of the accounts, as a window is told it.
+    /// This machine's copy of the accounts, as a window is told it, with
+    /// where each server this machine rests stands toward its rest.
     pub(super) fn held_now(&self) -> ServerMessage {
-        self.held.message((self.clock)())
+        let now_ms = (self.clock)();
+        let mut held = self.held.message(now_ms);
+        if let ServerMessage::HeldAccounts { endpoints, .. } = &mut held {
+            let now = self.places.now();
+            for endpoint in endpoints {
+                let standing = EndpointName::parse(endpoint.id.as_str()).ok().and_then(|name| self.resting.get(&name).copied());
+                endpoint.resting = standing.map(|standing| standing.told(now, now_ms));
+            }
+        }
+        held
+    }
+
+    /// Tell every window where each server this machine rests stands, when
+    /// that moved since they were last told: the moment a rest is due,
+    /// never a countdown.
+    pub(super) fn tell_resting(&mut self) {
+        let standing = self.places.standing();
+        if standing != self.resting {
+            self.resting = standing;
+            self.tell_held_accounts();
+        }
     }
 
     /// Tell every window this machine's copy of the accounts, as it is now.

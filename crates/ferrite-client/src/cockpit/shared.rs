@@ -8,7 +8,7 @@ use ferrite_core::project::Projects;
 use std::collections::BTreeMap;
 
 use ferrite_core::account::{Account, AccountId, AccountSet};
-use ferrite_core::endpoint::{Hosting, Reported};
+use ferrite_core::endpoint::{Hosting, Reported, Resting};
 use ferrite_core::protocol::{ProviderState, ServerMessage, Snapshot, WireAccountState, WireHeldAccount};
 use ferrite_core::provider::Provider;
 use ferrite_core::transcript::RateLimits;
@@ -37,6 +37,9 @@ pub(crate) struct Shared {
     /// What each server it is home to said of itself, as its Server last
     /// said.
     reported: BTreeMap<AccountId, Reported>,
+    /// Where each server it rests stands toward its rest, as its Server
+    /// last said, on its clock.
+    resting: BTreeMap<AccountId, Resting>,
 }
 
 impl Shared {
@@ -54,6 +57,7 @@ impl Shared {
             set: None,
             hosting: BTreeMap::new(),
             reported: BTreeMap::new(),
+            resting: BTreeMap::new(),
         }
     }
 
@@ -127,6 +131,10 @@ impl Shared {
                     .iter()
                     .filter_map(|endpoint| Some((endpoint.id.clone(), Reported::from(endpoint.reported?))))
                     .collect();
+                self.resting = endpoints
+                    .iter()
+                    .filter_map(|endpoint| Some((endpoint.id.clone(), endpoint.resting?)))
+                    .collect();
             }
             _ => {}
         }
@@ -190,6 +198,12 @@ impl Shared {
     /// home: nothing, when it said nothing.
     pub(crate) fn reported(&self, id: &AccountId) -> Reported {
         self.reported.get(id).copied().unwrap_or_default()
+    }
+
+    /// Where the server of the Endpoint `id` stands toward its rest, when
+    /// it is its home and knows, on its own clock.
+    pub(crate) fn resting(&self, id: &AccountId) -> Option<Resting> {
+        self.resting.get(id).copied()
     }
 
     pub(crate) fn take_models_changed(&mut self) -> bool {

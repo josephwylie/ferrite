@@ -1362,6 +1362,10 @@ pub struct WireHeldEndpoint {
     /// its home alone, and only what it said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported: Option<WireReported>,
+    /// Where its server stands toward being rested: told by its home
+    /// alone, while it knows (ADR 0058).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resting: Option<crate::endpoint::Resting>,
 }
 
 /// What an Endpoint's server said of itself (`Reported`), as its home
@@ -4407,7 +4411,8 @@ impl From<&crate::endpoint::Endpoint> for WireEndpoint {
 
 impl WireHeldEndpoint {
     /// `record` as a window is shown it, when it is an Endpoint's, with no
-    /// hosting nor what its server reported: only its home adds those.
+    /// hosting, what its server reported nor where it stands toward its
+    /// rest: only its home adds those.
     pub fn of(record: &crate::account::Record) -> Option<Self> {
         let endpoint = record.held.as_ref()?.endpoint()?;
         Some(Self {
@@ -4417,6 +4422,7 @@ impl WireHeldEndpoint {
             changed_ms: record.changed_ms,
             hosting: None,
             reported: None,
+            resting: None,
         })
     }
 }

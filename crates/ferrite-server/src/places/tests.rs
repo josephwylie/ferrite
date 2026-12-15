@@ -22,7 +22,7 @@ struct Stub {
     starts: AtomicUsize,
     stops: AtomicUsize,
     unloads: AtomicUsize,
-    /// A stop waits until this is told, when it is set.
+    /// A stop or an unload waits until this is told, when it is set.
     held_stop: Mutex<Option<mpsc::Receiver<()>>>,
     /// Reading how `gpu` is hosted waits until this is told, when it is set.
     held_hosting: Mutex<Option<mpsc::Receiver<()>>>,
@@ -101,6 +101,9 @@ impl Host for Arc<Stub> {
 
     fn unload(&self, _: &EndpointName) -> Result<(), String> {
         self.unloads.fetch_add(1, Ordering::SeqCst);
+        if let Some(released) = self.held_stop.lock().unwrap().take() {
+            let _ = released.recv();
+        }
         Ok(())
     }
 
@@ -344,6 +347,49 @@ fn a_server_ferrite_unloads_is_rested_once_for_each_use_and_never_started() {
     world.stub.up.store(false, Ordering::SeqCst);
     assert_eq!(world.take().err().unwrap(), "On pc, gpu did not answer at http://127.0.0.1:9: refused. Nothing ran.");
     assert_eq!(world.stub.starts.load(Ordering::SeqCst), 0, "nothing starts it");
+}
+
+/// Where a server stands toward its rest, as windows are told it: nothing
+/// before it is used; in use while a place is held; once the last is given
+/// back, the moment its rest is due, which stands as time passes and while
+/// the rest runs; rested once it ran. A server nothing rests tells none.
+#[test]
+fn a_server_tells_when_it_is_rested() {
+    for hosting in [Hosting::unloading(None, Some(10)).unwrap(), hosting(None, true, Some(10))] {
+        let world = world(hosting, true);
+        let told = || world.places.standing().get(&gpu()).copied();
+        assert_eq!(told(), None, "nothing known before a use");
+        let place = world.take().unwrap();
+        assert_eq!(told(), Some(Standing::InUse));
+        let due = world.places.now() + 10 * MINUTE;
+        drop(place);
+        assert_eq!(told(), Some(Standing::Due(due)));
+        world.step(4 * MINUTE);
+        world.places.rest();
+        assert_eq!(told(), Some(Standing::Due(due)), "the moment, not a countdown");
+
+        let (release, released) = mpsc::channel();
+        *world.stub.held_stop.lock().unwrap() = Some(released);
+        world.step(6 * MINUTE);
+        world.places.rest();
+        assert_eq!(told(), Some(Standing::Due(due)), "while it is rested");
+        release.send(()).ok();
+        until("it is rested", || told() == Some(Standing::Rested));
+    }
+
+    let unrested = world(hosting(None, true, None), true);
+    drop(unrested.take().unwrap());
+    assert_eq!(unrested.places.standing().get(&gpu()), None, "nothing rests it");
+}
+
+/// A rest due is told as its moment on the wall clock, before or after now.
+#[test]
+fn a_rest_is_told_as_its_moment_on_the_wall_clock() {
+    use ferrite_core::endpoint::Resting;
+    let now = Instant::now();
+    assert_eq!(Standing::Due(now + 6 * MINUTE).told(now, 1_000_000), Resting::Due { at_ms: 1_360_000 });
+    assert_eq!(Standing::Due(now).told(now + MINUTE, 1_000_000), Resting::Due { at_ms: 940_000 });
+    assert_eq!(Standing::Rested.told(now, 1_000_000), Resting::Rested);
 }
 
 /// A place asked for while the stop command runs waits for it to end,

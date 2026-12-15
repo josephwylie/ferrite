@@ -342,6 +342,26 @@ pub struct Found {
     pub unloads: bool,
 }
 
+/// Where a server its home rests stands (ADR 0058), as the home tells
+/// windows: told again only when it changes, so a window counts down to
+/// `Due` itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Resting {
+    /// A Session holds a place on it, or waits for one.
+    InUse,
+    /// Unused since its last place was given back: rested at `at_ms`,
+    /// milliseconds since the epoch on its home's clock, unless a place is
+    /// taken first.
+    Due { at_ms: i64 },
+    /// Rested since it was last used: its models unloaded, or its stop
+    /// command ran.
+    Rested,
+    /// A state a later build tells: nothing known.
+    #[serde(other)]
+    Unknown,
+}
+
 /// How an Endpoint's server is rested once unused, and woken.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Power {
@@ -675,6 +695,16 @@ mod tests {
         let later: WireReported = serde_json::from_str(r#"{"kind":"vllm","slots":2}"#).unwrap();
         assert_eq!((later.kind, later.slots), (None, Some(2)));
         assert_eq!(Kind::LlamaCpp.to_string(), "llama.cpp");
+    }
+
+    /// A rest is told as the moment it is due; a state a later build tells
+    /// reads as nothing known, and the message it came in still reads.
+    #[test]
+    fn a_rest_this_build_does_not_know_is_unknown() {
+        let due: Resting = serde_json::from_str(r#"{"state":"due","at_ms":1796000600000}"#).unwrap();
+        assert_eq!(due, Resting::Due { at_ms: 1_796_000_600_000 });
+        let later: Resting = serde_json::from_str(r#"{"state":"draining","left":2}"#).unwrap();
+        assert_eq!(later, Resting::Unknown);
     }
 
     #[test]

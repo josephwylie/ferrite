@@ -329,6 +329,7 @@ fn held_wire_endpoint() -> WireHeldEndpoint {
         changed_ms: 1_796_000_000_500,
         hosting: None,
         reported: None,
+        resting: None,
     }
 }
 
@@ -2124,6 +2125,30 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 active: vec![],
                 removed: Some(vec![]),
                 endpoints: vec![held_wire_endpoint()],
+            }),
+        ),
+        (
+            "held_accounts_endpoints_resting",
+            Sample::Server(ServerMessage::HeldAccounts {
+                accounts: vec![],
+                active: vec![],
+                removed: Some(vec![]),
+                endpoints: vec![
+                    WireHeldEndpoint {
+                        resting: Some(crate::endpoint::Resting::Due { at_ms: 1_796_000_600_000 }),
+                        ..hosted_wire_endpoint()
+                    },
+                    WireHeldEndpoint {
+                        id: crate::account::AccountId::new("studio"),
+                        resting: Some(crate::endpoint::Resting::InUse),
+                        ..hosted_wire_endpoint()
+                    },
+                    WireHeldEndpoint {
+                        id: crate::account::AccountId::new("coder"),
+                        resting: Some(crate::endpoint::Resting::Rested),
+                        ..hosted_wire_endpoint()
+                    },
+                ],
             }),
         ),
         (

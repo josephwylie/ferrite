@@ -622,6 +622,9 @@ struct Server {
     /// The places on the self-hosted servers this machine is home to
     /// (ADR 0057).
     places: places::Places,
+    /// Where each server this machine rests stood when windows were last
+    /// told (ADR 0058).
+    resting: std::collections::BTreeMap<ferrite_core::endpoint::EndpointName, places::Standing>,
     /// An account being added for a window: `claude setup-token` running.
     adding: Option<accounts::Adding>,
     /// GitHub reads still out.
@@ -728,6 +731,7 @@ impl Server {
             clis: Arc::new(Host),
             sign_ins: Vec::new(),
             places: places::Places::hosted(Arc::clone(&held), &settings_dir, Arc::new(ferrite_core::clock::instant)),
+            resting: Default::default(),
             held,
             adding: None,
             github_reads: Vec::new(),
@@ -797,6 +801,7 @@ impl Server {
             self.serve_wakes();
             self.warn_expiring();
             self.places.rest();
+            self.tell_resting();
             if self.swept.elapsed() >= SWEEP_INTERVAL {
                 self.swept = Instant::now();
                 self.engine.sweep();

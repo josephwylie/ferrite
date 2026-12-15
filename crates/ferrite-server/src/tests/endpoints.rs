@@ -246,6 +246,7 @@ fn an_endpoint_is_changed_only_on_its_home() {
         machine: this,
         hosting: hosting(),
         reported: Default::default(),
+        resting: None,
     };
     assert_eq!(shared.home, Some(home), "its server says nothing of itself");
     let Done::HeldAccounts { endpoints, .. } = on(&mut window, other, AccountsStep::List).unwrap() else {

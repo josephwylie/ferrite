@@ -531,6 +531,7 @@ mod tests {
                 changed_ms: 1,
                 hosting: None,
                 reported: None,
+                resting: None,
             },
         }
     }

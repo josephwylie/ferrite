@@ -1567,6 +1567,7 @@ fn keeps(op: &Op) -> Option<Result<Done, WireError>> {
                 changed_ms: 1,
                 hosting: None,
                 reported: None,
+                resting: None,
             },
         })
     })

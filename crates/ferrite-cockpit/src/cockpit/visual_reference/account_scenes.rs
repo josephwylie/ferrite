@@ -440,6 +440,7 @@ fn at_home(machine: MachineId, hosting: ferrite_core::endpoint::Hosting) -> Endp
         machine,
         hosting,
         reported: Default::default(),
+        resting: None,
     }
 }
 

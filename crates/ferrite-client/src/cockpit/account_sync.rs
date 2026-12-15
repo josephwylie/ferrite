@@ -21,7 +21,7 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use ferrite_core::account::{Account, AccountId, AccountSet, Held, Record};
-use ferrite_core::endpoint::{Address, Endpoint, EndpointName, Found, Hosting, Reported, Whose};
+use ferrite_core::endpoint::{Address, Endpoint, EndpointName, Found, Hosting, Reported, Resting, Whose};
 use ferrite_core::protocol::{AccountsStep, Done, WireEndpoint, WireHosting, Withheld};
 use ferrite_core::server::ServerId;
 use ferrite_core::provider::Provider;
@@ -129,13 +129,16 @@ pub struct SharedEndpoint {
 }
 
 /// The machine an Endpoint was added on, its home, which alone starts,
-/// stops and shares out its server, how it hosts it, and what the server
-/// said of itself, as it last said.
+/// stops and shares out its server, how it hosts it, what the server said
+/// of itself, and where it stands toward its rest, as it last said.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EndpointHome {
     pub machine: MachineId,
     pub hosting: Hosting,
     pub reported: Reported,
+    /// None while the home knows nothing of it; a rest `Due` is on this
+    /// computer's clock.
+    pub resting: Option<Resting>,
 }
 
 /// How an Endpoint stands on one machine.
@@ -443,7 +446,20 @@ impl Cockpit {
                     let shared = self.shared(machine);
                     let hosting = shared.hosting(&id)?.clone();
                     let reported = shared.reported(&id);
-                    Some(EndpointHome { machine, hosting, reported })
+                    let resting = shared.resting(&id).map(|resting| match resting {
+                        Resting::Due { at_ms } => Resting::Due {
+                            at_ms: self.machines.get(&machine).map_or(at_ms, |held| {
+                                held.wall(at_ms).duration_since(std::time::UNIX_EPOCH).map_or(0, |at| at.as_millis() as i64)
+                            }),
+                        },
+                        resting => resting,
+                    });
+                    Some(EndpointHome {
+                        machine,
+                        hosting,
+                        reported,
+                        resting,
+                    })
                 });
                 SharedEndpoint {
                     home,

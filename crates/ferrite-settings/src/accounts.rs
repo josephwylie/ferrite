@@ -1029,6 +1029,7 @@ mod tests {
                 machine: *machine,
                 hosting: ferrite_core::endpoint::Hosting::default(),
                 reported: Default::default(),
+                resting: None,
             }),
             machines,
         }
@@ -1339,6 +1340,7 @@ mod tests {
             machine: away,
             hosting: ferrite_core::endpoint::Hosting::parse(Some(2), Some("qwen4 start --port 8080"), Some("qwen4 stop"), Some(10)).unwrap(),
             reported: Default::default(),
+            resting: None,
         });
         let (host, kept, cx) = open(inputs, cx);
         let heard = heard(&host, cx);
