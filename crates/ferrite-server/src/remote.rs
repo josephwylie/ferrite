@@ -3,7 +3,7 @@
 use ferrite_core::{
     link::{self, TryClone},
     machine::remote::{
-        random_secret, socket, write_private, Descriptor, Exchange, Granted, PairingFields,
+        random_secret, write_private, Descriptor, Exchange, Granted, PairingFields,
         FRAME_LIMIT,
     },
 };
@@ -314,19 +314,12 @@ async fn carry(mut websocket: WebSocket, gateway: Gateway, session: String, addr
     let _ = downstream.await;
 }
 
-/// How a carried connection's way from the Session ended.
-#[derive(PartialEq)]
-enum Upload {
-    /// The Session sent all it will: the server still answers.
-    Done,
-    /// Closed, broken or revoked: the whole connection ends.
-    Broken,
-}
-
-/// Carry `websocket` to `target` and back as raw bytes until the server
-/// ends, the Session closes or its session is revoked; the Session's
-/// end-of-upload frame ends its way alone. Each write is awaited however
-/// slow its reader, and the connection pinged while it is silent.
+/// Carry `websocket` to `target` and back as raw bytes until either side
+/// ends or its session is revoked. The Session's end-of-upload frame ends
+/// it, as it ends every route: a client that closes is gone, so a server
+/// silent mid-prefill is held for nothing. Each write is awaited however
+/// slow its reader, and the connection pinged while it is silent; a write
+/// waiting on a reader stops for a revocation.
 async fn carry_endpoint(websocket: WebSocket, gateway: Gateway, session: String, target: String) {
     let Ok(stream) = tokio::net::TcpStream::connect(&target).await else {
         return;
@@ -339,48 +332,43 @@ async fn carry_endpoint(websocket: WebSocket, gateway: Gateway, session: String,
                 match message {
                     Message::Binary(bytes) if gateway.active(&session) => {
                         if to_server.write_all(&bytes).await.is_err() {
-                            return Upload::Broken;
+                            return;
                         }
                     }
-                    Message::Text(text) if text.as_str() == socket::END_OF_UPLOAD => {
-                        let _ = to_server.shutdown().await;
-                        return Upload::Done;
-                    }
                     Message::Ping(_) | Message::Pong(_) => {}
-                    _ => return Upload::Broken,
+                    _ => return,
                 }
             }
-            Upload::Broken
         };
         let downstream = async {
             let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + gateway.ping, gateway.ping);
-            let mut revoked = tokio::time::interval(REVOKED);
             let mut buffer = vec![0; 64 * 1024];
             loop {
-                tokio::select! {
-                    _ = revoked.tick() => if !gateway.active(&session) {
-                        break;
-                    },
-                    _ = ping.tick() => if to_client.send(Message::Ping(Vec::new().into())).await.is_err() {
-                        break;
-                    },
+                let message = tokio::select! {
+                    _ = ping.tick() => Message::Ping(Vec::new().into()),
                     read = from_server.read(&mut buffer) => match read {
-                        Ok(count @ 1..) => {
-                            if to_client.send(Message::Binary(buffer[..count].to_vec().into())).await.is_err() {
-                                break;
-                            }
-                        }
-                        _ => break,
+                        Ok(count @ 1..) => Message::Binary(buffer[..count].to_vec().into()),
+                        _ => return,
                     },
+                };
+                if to_client.send(message).await.is_err() {
+                    return;
                 }
             }
         };
-        tokio::pin!(upstream, downstream);
+        let revoked = async {
+            let mut revoked = tokio::time::interval(REVOKED);
+            loop {
+                revoked.tick().await;
+                if !gateway.active(&session) {
+                    return;
+                }
+            }
+        };
         tokio::select! {
-            upload = &mut upstream => if upload == Upload::Done {
-                downstream.await;
-            },
-            () = &mut downstream => {}
+            () = upstream => {}
+            () = downstream => {}
+            () = revoked => {}
         }
     }
     let _ = tokio::time::timeout(Duration::from_secs(2), to_client.close()).await;

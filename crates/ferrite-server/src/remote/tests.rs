@@ -807,19 +807,28 @@ mod endpoint {
         address
     }
 
-    /// A server that reads what it is sent to its end, then answers with
-    /// it, as a request sent whole is answered.
-    fn answers_at_end() -> SocketAddr {
+    /// A server that reads a request and then neither reads, writes nor
+    /// closes, as one deep in a long prompt's prefill: each connection to
+    /// it is kept in `held`.
+    fn thinking(held: Arc<Mutex<Vec<std::net::TcpStream>>>) -> SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         std::thread::spawn(move || {
             for mut stream in listener.incoming().flatten() {
-                std::thread::spawn(move || {
-                    let mut request = Vec::new();
-                    if stream.read_to_end(&mut request).is_ok() {
-                        let _ = stream.write_all(&[b"heard: ".as_slice(), &request].concat());
-                    }
-                });
+                let _ = stream.read(&mut [0; 4096]);
+                held.lock().unwrap().push(stream);
+            }
+        });
+        address
+    }
+
+    /// A server that writes without end to each connection.
+    fn flood() -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                std::thread::spawn(move || while stream.write_all(&[b'x'; 64 * 1024]).is_ok() {});
             }
         });
         address
@@ -868,18 +877,23 @@ mod endpoint {
         session: String,
         gateway: Gateway,
         asked: std::sync::mpsc::Receiver<String>,
+        /// The server's end of each connection to `thinking`.
+        thinking: Arc<Mutex<Vec<std::net::TcpStream>>>,
     }
 
     /// The gateway, pinging a carried connection every `ping` and carrying
     /// at most `most` at once: `gpu` to a server that sends back what it is
-    /// sent, `late` to one that answers once what it is sent ends, `mute`
-    /// to one that never answers.
+    /// sent, `thinking` to one that reads and never answers, `mute` to one
+    /// that never reads nor answers, `flood` to one that writes without
+    /// end.
     fn gateway(name: &str, most: usize, ping: Duration) -> Carrying {
         let store = crate::tests::scratch(name).join("threads");
         std::fs::create_dir_all(&store).unwrap();
         let (told, asked) = std::sync::mpsc::channel();
         let api_socket = ferrite_core::link::api_address(&store);
-        api(api_socket.clone(), vec![("gpu", echo()), ("late", answers_at_end()), ("mute", silent())], told);
+        let held = Arc::new(Mutex::new(Vec::new()));
+        let servers = vec![("gpu", echo()), ("thinking", thinking(Arc::clone(&held))), ("mute", silent()), ("flood", flood())];
+        api(api_socket.clone(), servers, told);
         let mut access = Access::open(&store).unwrap();
         let code = access.issue().unwrap();
         let granted = access.exchange(&code, "test desktop").unwrap();
@@ -914,6 +928,7 @@ mod endpoint {
             session: granted.session_id,
             gateway,
             asked,
+            thinking: held,
         }
     }
 
@@ -960,9 +975,9 @@ mod endpoint {
     }
 
     /// How long the tests below wait for a connection to end.
-    const ENDS: Duration = Duration::from_secs(3);
+    const ENDS: Duration = Duration::from_secs(5);
 
-    fn until(what: &str, done: impl Fn() -> bool) {
+    fn until(what: &str, mut done: impl FnMut() -> bool) {
         let deadline = Instant::now() + ENDS;
         while !done() {
             assert!(Instant::now() < deadline, "{what}");
@@ -970,18 +985,39 @@ mod endpoint {
         }
     }
 
-    /// A Session that has sent its whole request, and says so, is still
-    /// answered: the end of its way is not the end of the connection.
+    /// A Session whose CLI closed its connection ends it, though the
+    /// server is silent mid-prefill: the Session's Tunnel reads its end,
+    /// the slot is given back, and the server's connection is closed.
     #[test]
-    fn a_request_sent_whole_is_answered_after_its_end() {
-        let carrying = gateway("gateway-endpoint-half", 2, PING);
-        let ferrite_core::machine::Tunnel { mut from, mut to, .. } = carrying.carry("late").unwrap();
-        to.write_all(b"ping").unwrap();
+    fn a_session_that_ends_its_way_ends_the_connection() {
+        let carrying = gateway("gateway-endpoint-ended", 2, PING);
+        let ferrite_core::machine::Tunnel { mut from, mut to, .. } = carrying.carry("thinking").unwrap();
+        to.write_all(b"POST /v1/messages").unwrap();
+        until("the server has the request", || !carrying.thinking.lock().unwrap().is_empty());
         drop(to);
-        let mut answer = Vec::new();
-        from.read_to_end(&mut answer).unwrap();
-        assert_eq!(answer, b"heard: ping");
+        let reading = std::thread::spawn(move || from.read_to_end(&mut Vec::new()));
+        until("the Tunnel reads its end", || reading.is_finished());
         until("its slot is given back", || carrying.gateway.carried.available_permits() == 2);
+        let mut server = carrying.thinking.lock().unwrap().pop().unwrap();
+        until("what the server writes goes nowhere", || server.write_all(b"late").is_err());
+    }
+
+    /// A revoked session's carried connection ends though the gateway
+    /// waits to write to a client that stopped reading.
+    #[test]
+    fn a_revoked_session_ends_a_connection_whose_client_stopped_reading() {
+        let carrying = gateway("gateway-endpoint-stalled", 2, Duration::from_secs(600));
+        let runtime = socket::runtime().unwrap();
+        let _stalled = runtime.block_on(async {
+            let mut stalled = socket::connect(&carrying.profile, &carrying.secret, "/v1/endpoint/flood").await.unwrap();
+            stalled.send(tokio_tungstenite::tungstenite::Message::Binary(b"go".to_vec().into())).await.unwrap();
+            stalled
+        });
+        assert_eq!(carrying.asked.recv_timeout(ENDS).unwrap(), "flood");
+        // Long enough for every buffer between to fill.
+        std::thread::sleep(Duration::from_secs(1));
+        carrying.gateway.access.lock().unwrap().revoke(&carrying.session).unwrap();
+        until("the connection ends and gives back its slot", || carrying.gateway.carried.available_permits() == 2);
     }
 
     /// A revoked session's carried connection ends at once, though it is

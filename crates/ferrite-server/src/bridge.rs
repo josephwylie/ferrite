@@ -9,7 +9,7 @@
 //! where it listens.
 
 use std::io;
-use std::net::{Shutdown, TcpStream};
+use std::net::TcpStream;
 use std::path::Path;
 
 use ferrite_core::endpoint::Address;
@@ -35,6 +35,7 @@ pub fn api(store: &Path) -> i32 {
 }
 
 /// Carry one connection to the self-hosted server `name`, or say why not.
+/// It ends when either side does.
 pub fn endpoint(store: &Path, name: Option<&str>) -> i32 {
     let connected = name
         .ok_or_else(|| io::Error::other("name the self-hosted server: ferrited endpoint-bridge NAME"))
@@ -46,8 +47,10 @@ pub fn endpoint(store: &Path, name: Option<&str>) -> i32 {
             .name("ferrited-endpoint-up".into())
             .spawn(move || {
                 let _ = io::copy(&mut io::stdin(), &mut upload);
-                // The Session's side is done sending: the server still answers.
-                let _ = upload.shutdown(Shutdown::Write);
+                // The Session closed its connection: this one ends with it,
+                // though the server is silent. Only the process ending is
+                // sure to wake the read below on every system.
+                std::process::exit(0);
             })?;
         link::relay(&mut stream, &mut io::stdout())
     });

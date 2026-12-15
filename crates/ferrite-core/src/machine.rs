@@ -561,7 +561,9 @@ impl Drop for Bridge {
 /// Tunnel ended is recorded before the window's end is closed, so a window
 /// that finds its connection gone can read why.
 fn carry(mut stream: link::Stream, dial: &Dial, failure: &Mutex<Option<Failure>>) {
-    let ended = match dial().and_then(|tunnel| Ok((tunnel, stream.try_clone()?))) {
+    // The window's end is cloned first: a Tunnel once dialled is always
+    // waited for.
+    let ended = match stream.try_clone().and_then(|upload| Ok((dial()?, upload))) {
         Ok((
             Tunnel {
                 mut from,

@@ -8,10 +8,13 @@ use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
 pub type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-/// The Text frame a Tunnel sends once its writer is done, the stream's
-/// other way still open: a WebSocket Close would end both. A route that
-/// carries lines takes it as the end of the connection.
+/// The Text frame a Tunnel sends once its writer is done. Every route
+/// takes it as the end of the connection and closes it, the stream's other
+/// way open until then, so what the route sent before its Close arrives.
 pub const END_OF_UPLOAD: &str = "end-of-upload";
+
+/// How long a Tunnel's Close has to be sent.
+const CLOSE: std::time::Duration = std::time::Duration::from_secs(2);
 
 pub async fn connect(profile: &Profile, secret: &str, path: &str) -> io::Result<Socket> {
     super::configure_tls();
@@ -96,7 +99,8 @@ pub fn tunnel(profile: &Profile, secret: &str, path: &str) -> io::Result<Tunnel>
             tokio::select! {
                 mut sink = &mut upload => {
                     download.await;
-                    let _ = sink.close().await;
+                    // A stalled link never holds up the Tunnel's end.
+                    let _ = tokio::time::timeout(CLOSE, sink.close()).await;
                 }
                 () = &mut download => {}
             }

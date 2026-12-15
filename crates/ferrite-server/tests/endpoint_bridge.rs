@@ -47,6 +47,22 @@ fn echo() -> SocketAddr {
     address
 }
 
+/// A server that reads a request and then neither reads, writes nor
+/// closes, as one deep in a long prompt's prefill: its end of each
+/// connection comes on the channel.
+fn thinking() -> (SocketAddr, std::sync::mpsc::Receiver<std::net::TcpStream>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (held, holding) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = held.send(stream);
+        }
+    });
+    (address, holding)
+}
+
 /// The Endpoint `id` at `address`, homed at `home`, as an accounts file
 /// keeps it.
 fn kept(id: &str, address: &str, home: &str) -> serde_json::Value {
@@ -65,9 +81,10 @@ impl Drop for Running {
     }
 }
 
-/// Bytes go both ways, a large body whole past a slow reader; a name the
-/// machine is not home to, and one at a network address, are refused in
-/// words, nothing carried.
+/// Bytes go both ways, a large body whole past a slow reader; a Session
+/// that closes its connection ends it, though the server is silent, and
+/// the server's with it; a name the machine is not home to, and one at a
+/// network address, are refused in words, nothing carried.
 #[test]
 fn the_endpoint_bridge_carries_a_connection_to_the_server_it_is_home_to() {
     let root = std::env::temp_dir().join(format!("ferrite-endpoint-bridge-{}", std::process::id()));
@@ -76,9 +93,11 @@ fn the_endpoint_bridge_carries_a_connection_to_the_server_it_is_home_to() {
     std::fs::create_dir_all(&store).unwrap();
     std::fs::write(store.join("server-id"), HOME).unwrap();
     std::fs::create_dir_all(root.join("accounts")).unwrap();
+    let (quiet, held) = thinking();
     let records = serde_json::json!({
         "endpoints": [
             kept("gpu", &format!("http://{}", echo()), HOME),
+            kept("quiet", &format!("http://{quiet}"), HOME),
             kept("studio", "http://127.0.0.1:9", "fedcba9876543210fedcba9876543210"),
             kept("lan", "http://192.0.2.7:8080", HOME),
         ],
@@ -108,6 +127,24 @@ fn the_endpoint_bridge_carries_a_connection_to_the_server_it_is_home_to() {
     assert!(back == body, "the body came back whole");
     drop(writer.join().unwrap());
     assert!(bridge.wait().unwrap().success(), "it ends once the Session's side is done and the server's answer is in");
+
+    let mut silent = ferrited(&store, &["endpoint-bridge", "quiet"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    silent.stdin.as_mut().unwrap().write_all(b"POST /v1/messages").unwrap();
+    let mut server = held.recv_timeout(Duration::from_secs(10)).expect("the server has the request");
+    drop(silent.stdin.take());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while silent.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "the Session's end ends the bridge, though the server is silent");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    while server.write_all(b"late").is_ok() {
+        assert!(Instant::now() < deadline, "the server's connection ends with it");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 
     for (name, words) in [
         ("studio", "studio is no self-hosted server"),
