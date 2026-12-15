@@ -2658,7 +2658,9 @@ impl Engine {
         self.end_pr_watches(thread)?;
         // And it waits on no Delegate: T3's archive stops them there.
         self.stop_delegates(thread)?;
-        self.stop_all_managed_subagents(thread);
+        // Its Subagents' places too: one may hold the only place on its
+        // server while Main gave its own back between turns.
+        self.stop_all_managed_subagents(thread, GivenBack::Parked);
         if let Some(pending) = self.bootstraps.remove(&thread) {
             self.rollback_bootstrap(thread)?;
             self.bootstrap_results.push(BootstrapResult {

@@ -126,8 +126,10 @@ build names reads as unknown.
 The operator parks a Thread to be done with it for now, and expects its
 model out of GPU memory then, not after the idle minutes. A place given
 back says why (`endpoint::GivenBack`): parked, or ended any other way.
-`Engine::park` ends the Thread's Sessions with `Session::end(Parked)`; a
-Claude Session ends its CLI, then gives its place back with that reason.
+`Engine::park` ends the Thread's Sessions with `Session::end(Parked)`,
+each of its managed Subagents' too: on a one-slot server a Subagent may
+hold the only place while Main gave its own back between turns. A Claude
+Session ends its CLI, then gives its place back with that reason.
 Under the line's lock the home rests the server at once when the reason
 is a park, nobody holds or waits for a place on it, it answered, and its
 hosting rests it. It rests through the same path the idle minutes take:

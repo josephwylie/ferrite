@@ -187,7 +187,7 @@ impl World {
             retold: Retold::default(),
             wanted: wanted.clone(),
             placed,
-            ended: Ended::default(),
+            ended: self.ended.clone(),
         };
         let spec = ManagedSubagentSpec {
             provider: Provider::Claude,
@@ -570,6 +570,23 @@ fn a_park_gives_back_the_threads_place_as_parked() {
     world.wanted.store(false, Ordering::SeqCst);
     world.turn("second");
     world.end_turn();
+    world.engine.park(world.thread).unwrap();
+    assert_eq!(*world.ended.lock().unwrap(), vec![GivenBack::Parked]);
+}
+
+/// A parked Thread whose Subagent alone holds the place on its server,
+/// Main's given back between turns, gives that place back as parked too:
+/// its home rests the server at once (ADR 0058).
+#[test]
+fn a_park_gives_back_its_subagents_place_as_parked() {
+    let mut world = World::new("place-parked-subagent");
+    world.turn("first");
+    let (_said, sub) = world.subagent(&Wanted::default(), true);
+    world.wanted.store(true, Ordering::SeqCst);
+    world.end_turn();
+    assert!(world.engine.threads[&world.thread].session.is_none(), "Main gave its place back");
+    assert!(world.runs(&sub), "the Subagent holds its own");
+
     world.engine.park(world.thread).unwrap();
     assert_eq!(*world.ended.lock().unwrap(), vec![GivenBack::Parked]);
 }
