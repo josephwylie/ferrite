@@ -183,6 +183,12 @@ fn row_origin(row: &Row) -> Option<Origin> {
     row_choice(row).map(|choice| Origin::of(choice.provider, choice.model.as_deref()))
 }
 
+/// The server a served model's row runs on.
+fn row_server(row: &Row) -> Option<EndpointName> {
+    let choice = row_choice(row)?;
+    Some(Served::of(choice.provider, choice.model.as_deref()).ok()??.endpoint)
+}
+
 /// Every origin, in the rail's order: each Provider, then the servers.
 fn origins() -> impl Iterator<Item = Origin> {
     Provider::ALL.into_iter().map(Origin::Provider).chain([Origin::SelfHosted])
@@ -197,8 +203,9 @@ fn is_favourite(favourites: &[FavouriteModel], row: &Row) -> bool {
 }
 
 /// The rows a tab lists (T3's `sortProviderModelItems`): an origin's tab
-/// its models with its favourites first; Favourites the starred models in
-/// the rail's order.
+/// its models with its favourites first, Self-hosted's server by server in
+/// the order they first come; Favourites the starred models in the rail's
+/// order.
 fn tab_rows(rows: &[Row], tab: Tab, favourites: &[FavouriteModel]) -> Vec<usize> {
     let of = |origin: Origin| {
         (0..rows.len()).filter(move |at| row_origin(&rows[*at]) == Some(origin))
@@ -212,9 +219,38 @@ fn tab_rows(rows: &[Row], tab: Tab, favourites: &[FavouriteModel]) -> Vec<usize>
             let (mut starred, rest): (Vec<usize>, Vec<usize>) =
                 of(origin).partition(|at| is_favourite(favourites, &rows[*at]));
             starred.extend(rest);
+            if origin == Origin::SelfHosted {
+                let mut servers: Vec<Option<EndpointName>> = Vec::new();
+                for at in of(origin) {
+                    let server = row_server(&rows[at]);
+                    if !servers.contains(&server) {
+                        servers.push(server);
+                    }
+                }
+                starred.sort_by_key(|at| servers.iter().position(|server| *server == row_server(&rows[*at])));
+            }
             starred
         }
     }
+}
+
+/// The title rows a list of `shown` rows stands under: in Self-hosted's
+/// tab, each server's name over its models, by where in `shown` it goes.
+/// Any other list's rows wear their own mark.
+fn server_titles(rows: &[Row], shown: &[usize], tab: Tab, searching: bool) -> Vec<(usize, EndpointName)> {
+    if searching || tab != Tab::Origin(Origin::SelfHosted) {
+        return Vec::new();
+    }
+    let mut titles: Vec<(usize, EndpointName)> = Vec::new();
+    for (place, at) in shown.iter().enumerate() {
+        let Some(server) = row_server(&rows[*at]) else {
+            continue;
+        };
+        if titles.last().is_none_or(|(_, last)| *last != server) {
+            titles.push((place, server));
+        }
+    }
+    titles
 }
 
 /// The search across every Provider (T3's `rankModelPickerSearch`): each
@@ -400,9 +436,17 @@ impl ModelPickerView {
             }
         }
         if let Some(at) = self.shown.iter().position(|row| *row == self.selected) {
-            self.scroll.scroll_to_item(at);
+            self.scroll.scroll_to_item(self.child_of(at, cx));
         }
         cx.notify();
+    }
+
+    /// Which of the list's children the `place`th row shown is: after
+    /// every title row over it.
+    fn child_of(&self, place: usize, cx: &gpui::App) -> usize {
+        let searching = !self.query(cx).is_empty();
+        let titles = server_titles(&self.rows, &self.shown, self.tab, searching);
+        place + titles.iter().filter(|(over, _)| *over <= place).count()
     }
 
     /// ↵: pick the cursor's model, or its rung.
@@ -586,11 +630,18 @@ impl ModelPickerView {
             .track_scroll(&self.scroll);
         if !self.revealed.replace(true) {
             if let Some(at) = self.shown.iter().position(|row| *row == self.selected) {
-                self.scroll.scroll_to_item(at);
+                self.scroll.scroll_to_item(self.child_of(at, cx));
             }
         }
         let favourites_tab = self.tab == Tab::Favourites && !searching;
+        let mut titles = server_titles(&self.rows, &self.shown, self.tab, searching).into_iter().peekable();
         for (place, at) in self.shown.iter().copied().enumerate() {
+            if let Some((_, server)) = titles.next_if(|(over, _)| *over == place) {
+                let selector = format!("model-picker-server-{server}");
+                rows = rows.child(
+                    ferrite_ui::menu::section(server.to_string(), None, None).debug_selector(move || selector.clone()),
+                );
+            }
             let row = &self.rows[at];
             let origin = row_origin(row);
             let favourite = is_favourite(&self.favourites, row);
@@ -669,15 +720,22 @@ impl ModelPickerView {
     /// `MENU_MAX_H`.
     fn columns_h(&self) -> f32 {
         let tabs = rail_tabs(&self.rows);
+        let tab_h = |tab: Tab| {
+            let shown = tab_rows(&self.rows, tab, &self.favourites);
+            let titles = server_titles(&self.rows, &shown, tab, false).len();
+            shown.len() as f32 * ROW + titles as f32 * SECTION_H
+        };
         let tallest = tabs
             .iter()
-            .map(|tab| tab_rows(&self.rows, *tab, &self.favourites).len())
-            .chain([tabs.len(), self.efforts.len()])
-            .max()
-            .unwrap_or(1);
-        (tallest as f32 * ROW).min(MENU_MAX_H)
+            .map(|tab| tab_h(*tab))
+            .chain([tabs.len() as f32 * ROW, self.efforts.len() as f32 * ROW, ROW])
+            .fold(0., f32::max);
+        tallest.min(MENU_MAX_H)
     }
 }
+
+/// How tall a server's title row stands (`menu::section`).
+const SECTION_H: f32 = CTL_SM + S1;
 
 /// The picker's body: the search line over the rail (unless a search lists
 /// every Provider), the list and the Reasoning column. Its keys answer

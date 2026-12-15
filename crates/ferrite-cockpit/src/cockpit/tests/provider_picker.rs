@@ -916,8 +916,9 @@ fn listed_with_detail(view: &CockpitView, cx: &gpui::App) -> Vec<(String, String
 
 /// Self-hosted stands on the rail only once a server serves a model: its
 /// tab lists every server's models by the id each server knows them by,
-/// the server's name the row's detail; Claude's tab keeps Claude's own;
-/// a search finds a served model by its server's name too.
+/// under a title row with the server's name, the server's name the row's
+/// detail; Claude's tab keeps Claude's own; a search, which has no title
+/// rows, finds a served model by its server's name too.
 #[gpui::test]
 fn served_models_have_a_tab_of_their_own(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("picker-self-hosted", 1);
@@ -953,10 +954,57 @@ fn served_models_have_a_tab_of_their_own(cx: &mut TestAppContext) {
             ]
         );
     });
+    let top = |cx: &mut gpui::VisualTestContext, selector: &'static str| cx.debug_bounds(selector).expect(selector).top();
+    let order = [
+        top(cx, "model-picker-server-gpu"),
+        top(cx, "model-picker-row-0"),
+        top(cx, "model-picker-row-1"),
+        top(cx, "model-picker-server-studio"),
+        top(cx, "model-picker-row-2"),
+    ];
+    assert!(order.is_sorted(), "each server over its models: {order:?}");
 
     cx.simulate_input("studio");
     tick(cx);
     view.read_with(cx, |view, cx| assert_eq!(listed(view, cx), ["deepseek-v4"], "found by its server"));
+    assert!(cx.debug_bounds("model-picker-server-studio").is_none(), "a search has no title rows");
+    let detail = view.read_with(cx, |view, cx| listed_with_detail(view, cx));
+    assert_eq!(detail, [("deepseek-v4".into(), "studio".into())], "and still says which server");
+}
+
+/// A server's models stand together under its title, whatever order the
+/// catalogue lists them in; a starred one first among its own.
+#[gpui::test]
+fn a_servers_models_stand_together_under_its_title(cx: &mut TestAppContext) {
+    let (core, fake) = cockpit("picker-server-titles", 1);
+    bind_production_keys(cx);
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    tick(cx);
+    let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
+    let server = |name: &str, models: &[&str]| {
+        let name = ferrite_core::endpoint::EndpointName::parse(name).unwrap();
+        let models: Vec<String> = models.iter().map(|model| model.to_string()).collect();
+        ferrite_core::endpoint::rows(&name, &models)
+    };
+    let mut models = server("gpu", &["qwen3-coder-30b"]);
+    models.extend(server("studio", &["deepseek-v4"]));
+    models.extend(server("gpu", &["llama-4-scout"]));
+    announce(&fake, 0, models);
+    tick(cx);
+    view.update(cx, |view, cx| {
+        view.change_settings(|settings| settings.toggle_favourite(Provider::Claude, "@gpu/llama-4-scout"), cx);
+        view.open_provider_picker(thread, cx);
+        let picker = view.model_picker().unwrap().view.clone();
+        picker.update(cx, |picker, cx| picker.show_tab(Tab::Origin(Origin::SelfHosted), cx));
+    });
+    tick(cx);
+    view.read_with(cx, |view, cx| {
+        assert_eq!(listed(view, cx), ["llama-4-scout", "qwen3-coder-30b", "deepseek-v4"]);
+    });
+    let top = |cx: &mut gpui::VisualTestContext, selector: &'static str| cx.debug_bounds(selector).expect(selector).top();
+    assert!(top(cx, "model-picker-row-1") < top(cx, "model-picker-server-studio"));
+    assert!(top(cx, "model-picker-server-gpu") < top(cx, "model-picker-row-0"));
 }
 
 /// A served pick runs the model on its server, offers no effort, and the
