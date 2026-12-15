@@ -807,13 +807,44 @@ mod endpoint {
         address
     }
 
-    /// The Server's API as far as the route asks it: where `gpu` listens,
-    /// and every other name refused; each name asked is sent on `asked`.
-    fn api(path: PathBuf, gpu: SocketAddr, asked: std::sync::mpsc::Sender<String>) {
+    /// A server that reads what it is sent to its end, then answers with
+    /// it, as a request sent whole is answered.
+    fn answers_at_end() -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut request = Vec::new();
+                    if stream.read_to_end(&mut request).is_ok() {
+                        let _ = stream.write_all(&[b"heard: ".as_slice(), &request].concat());
+                    }
+                });
+            }
+        });
+        address
+    }
+
+    /// A server that takes connections and neither reads, writes nor
+    /// closes them.
+    fn silent() -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let held: Vec<_> = listener.incoming().flatten().collect();
+            drop(held);
+        });
+        address
+    }
+
+    /// The Server's API as far as the route asks it: where each of
+    /// `servers` listens, and every other name refused; each name asked is
+    /// sent on `asked`.
+    fn api(path: PathBuf, servers: Vec<(&'static str, SocketAddr)>, asked: std::sync::mpsc::Sender<String>) {
         let listener = link::listen(&path).unwrap();
         std::thread::spawn(move || {
             while let Ok(stream) = listener.accept() {
-                let asked = asked.clone();
+                let (asked, servers) = (asked.clone(), servers.clone());
                 std::thread::spawn(move || {
                     let mut answering = stream.try_clone().unwrap();
                     let Ok(Some(request)) = link::Lines::new(stream).next_message::<serde_json::Value>() else {
@@ -821,9 +852,9 @@ mod endpoint {
                     };
                     let name = request["params"]["endpoint"].as_str().unwrap_or_default().to_owned();
                     let _ = asked.send(name.clone());
-                    let answer = match name.as_str() {
-                        "gpu" => serde_json::json!({ "id": "1", "result": { "address": format!("http://{gpu}") } }),
-                        _ => serde_json::json!({ "id": "1", "error": { "code": "failed", "message": format!("{name} is no self-hosted server pc is home to.") } }),
+                    let answer = match servers.iter().find(|(served, _)| *served == name) {
+                        Some((_, address)) => serde_json::json!({ "id": "1", "result": { "address": format!("http://{address}") } }),
+                        None => serde_json::json!({ "id": "1", "error": { "code": "failed", "message": format!("{name} is no self-hosted server pc is home to.") } }),
                     };
                     let _ = link::send(&mut answering, &answer);
                 });
@@ -834,17 +865,21 @@ mod endpoint {
     struct Carrying {
         profile: Profile,
         secret: String,
+        session: String,
+        gateway: Gateway,
         asked: std::sync::mpsc::Receiver<String>,
     }
 
-    /// The gateway, pinging a carried connection every 50 ms and carrying
-    /// at most `most` at once.
-    fn gateway(name: &str, most: usize) -> Carrying {
+    /// The gateway, pinging a carried connection every `ping` and carrying
+    /// at most `most` at once: `gpu` to a server that sends back what it is
+    /// sent, `late` to one that answers once what it is sent ends, `mute`
+    /// to one that never answers.
+    fn gateway(name: &str, most: usize, ping: Duration) -> Carrying {
         let store = crate::tests::scratch(name).join("threads");
         std::fs::create_dir_all(&store).unwrap();
         let (told, asked) = std::sync::mpsc::channel();
         let api_socket = ferrite_core::link::api_address(&store);
-        api(api_socket.clone(), echo(), told);
+        api(api_socket.clone(), vec![("gpu", echo()), ("late", answers_at_end()), ("mute", silent())], told);
         let mut access = Access::open(&store).unwrap();
         let code = access.issue().unwrap();
         let granted = access.exchange(&code, "test desktop").unwrap();
@@ -855,8 +890,9 @@ mod endpoint {
             slots: Arc::new(Semaphore::new(32)),
             shell: None,
             carried: Arc::new(Semaphore::new(most)),
-            ping: Duration::from_millis(50),
+            ping,
         };
+        let served = gateway.clone();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap();
@@ -864,7 +900,7 @@ mod endpoint {
             let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
             runtime.block_on(async {
                 let listener = tokio::net::TcpListener::from_std(listener).unwrap();
-                axum::serve(listener, app(gateway)).await.unwrap();
+                axum::serve(listener, app(served)).await.unwrap();
             });
         });
         Carrying {
@@ -875,6 +911,8 @@ mod endpoint {
                 expires: granted.expires,
             },
             secret: granted.secret,
+            session: granted.session_id,
+            gateway,
             asked,
         }
     }
@@ -891,7 +929,7 @@ mod endpoint {
     /// connection is carried, and carried connections are counted apart.
     #[test]
     fn a_connection_is_carried_to_the_server_the_machine_is_home_to() {
-        let carrying = gateway("gateway-endpoint", 2);
+        let carrying = gateway("gateway-endpoint", 2, Duration::from_millis(50));
         let mut tunnel = carrying.carry("gpu").unwrap();
         assert_eq!(carrying.asked.recv_timeout(Duration::from_secs(5)).unwrap(), "gpu");
 
@@ -919,5 +957,55 @@ mod endpoint {
 
         let _second = carrying.carry("gpu").unwrap();
         assert!(carrying.carry("gpu").is_err(), "two at most");
+    }
+
+    /// How long the tests below wait for a connection to end.
+    const ENDS: Duration = Duration::from_secs(3);
+
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let deadline = Instant::now() + ENDS;
+        while !done() {
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// A Session that has sent its whole request, and says so, is still
+    /// answered: the end of its way is not the end of the connection.
+    #[test]
+    fn a_request_sent_whole_is_answered_after_its_end() {
+        let carrying = gateway("gateway-endpoint-half", 2, PING);
+        let ferrite_core::machine::Tunnel { mut from, mut to, .. } = carrying.carry("late").unwrap();
+        to.write_all(b"ping").unwrap();
+        drop(to);
+        let mut answer = Vec::new();
+        from.read_to_end(&mut answer).unwrap();
+        assert_eq!(answer, b"heard: ping");
+        until("its slot is given back", || carrying.gateway.carried.available_permits() == 2);
+    }
+
+    /// A revoked session's carried connection ends at once, though it is
+    /// silent and not yet due a ping, and gives back its slot.
+    #[test]
+    fn a_revoked_session_ends_its_carried_connections() {
+        let carrying = gateway("gateway-endpoint-revoked", 2, Duration::from_secs(600));
+        let mut tunnel = carrying.carry("gpu").unwrap();
+        tunnel.to.write_all(b"ping").unwrap();
+        tunnel.from.read_exact(&mut [0; 4]).unwrap();
+        assert_eq!(carrying.gateway.carried.available_permits(), 1);
+        carrying.gateway.access.lock().unwrap().revoke(&carrying.session).unwrap();
+        until("the connection ends and gives back its slot", || carrying.gateway.carried.available_permits() == 2);
+    }
+
+    /// A Session gone mid-stream, with no word, ends its carried connection
+    /// though the server never ends it, and gives back its slot.
+    #[test]
+    fn a_session_gone_mid_stream_gives_back_its_slot() {
+        let carrying = gateway("gateway-endpoint-gone", 2, Duration::from_secs(600));
+        socket::runtime().unwrap().block_on(async {
+            let mut gone = socket::connect(&carrying.profile, &carrying.secret, "/v1/endpoint/mute").await.unwrap();
+            gone.send(tokio_tungstenite::tungstenite::Message::Binary(b"ping".to_vec().into())).await.unwrap();
+        });
+        until("the connection ends and gives back its slot", || carrying.gateway.carried.available_permits() == 2);
     }
 }

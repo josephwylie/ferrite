@@ -326,7 +326,8 @@ pub fn failure(error: &io::Error) -> Option<&Failure> {
 pub struct Tunnel {
     pub from: Box<dyn Read + Send>,
     pub to: Box<dyn Write + Send>,
-    /// Called once `from` has ended: how the run ended.
+    /// Called once `from` has ended or is dropped, which a run still
+    /// writing into it needs before it ends: how the run ended.
     pub ended: Box<dyn FnOnce() -> Option<Failure> + Send>,
 }
 
@@ -577,6 +578,10 @@ fn carry(mut stream: link::Stream, dial: &Dial, failure: &Mutex<Option<Failure>>
             if uploading.is_ok() {
                 let _ = link::relay(&mut from, &mut stream);
             }
+            // Its reader goes first: a Tunnel that still writes into it
+            // (ssh into a full pipe, a link into a full channel) ends only
+            // once nothing reads it, and `ended` waits for that.
+            drop(from);
             ended()
         }
         Err(error) => Some(self::failure(&error).cloned().unwrap_or_else(|| {

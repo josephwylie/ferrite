@@ -3,7 +3,8 @@
 use ferrite_core::{
     link::{self, TryClone},
     machine::remote::{
-        random_secret, write_private, Descriptor, Exchange, Granted, PairingFields, FRAME_LIMIT,
+        random_secret, socket, write_private, Descriptor, Exchange, Granted, PairingFields,
+        FRAME_LIMIT,
     },
 };
 use axum::{
@@ -51,6 +52,8 @@ struct Gateway {
 const CARRIED: usize = 64;
 /// How often a carried connection is pinged.
 const PING: Duration = Duration::from_secs(20);
+/// How often a carried connection asks whether its session still stands.
+const REVOKED: Duration = Duration::from_millis(200);
 impl Gateway {
     fn active(&self, session: &str) -> bool {
         self.access
@@ -311,53 +314,76 @@ async fn carry(mut websocket: WebSocket, gateway: Gateway, session: String, addr
     let _ = downstream.await;
 }
 
-/// Carry `websocket` to `target` and back as raw bytes until either side
-/// ends: each write awaited however slow its reader, the connection pinged
-/// while it is silent, and ended once its session is revoked.
+/// How a carried connection's way from the Session ended.
+#[derive(PartialEq)]
+enum Upload {
+    /// The Session sent all it will: the server still answers.
+    Done,
+    /// Closed, broken or revoked: the whole connection ends.
+    Broken,
+}
+
+/// Carry `websocket` to `target` and back as raw bytes until the server
+/// ends, the Session closes or its session is revoked; the Session's
+/// end-of-upload frame ends its way alone. Each write is awaited however
+/// slow its reader, and the connection pinged while it is silent.
 async fn carry_endpoint(websocket: WebSocket, gateway: Gateway, session: String, target: String) {
     let Ok(stream) = tokio::net::TcpStream::connect(&target).await else {
         return;
     };
     let (mut from_server, mut to_server) = stream.into_split();
     let (mut to_client, mut from_client) = websocket.split();
-    let upstream = async {
-        while let Some(Ok(message)) = from_client.next().await {
-            match message {
-                Message::Binary(bytes) => {
-                    if to_server.write_all(&bytes).await.is_err() {
-                        break;
-                    }
-                }
-                Message::Ping(_) | Message::Pong(_) => {}
-                _ => break,
-            }
-        }
-        // The Session's side is done sending: the server still answers.
-        let _ = to_server.shutdown().await;
-    };
-    let downstream = async {
-        let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + gateway.ping, gateway.ping);
-        let mut buffer = vec![0; 64 * 1024];
-        loop {
-            tokio::select! {
-                _ = ping.tick() => {
-                    if !gateway.active(&session) || to_client.send(Message::Ping(Vec::new().into())).await.is_err() {
-                        break;
-                    }
-                }
-                read = from_server.read(&mut buffer) => match read {
-                    Ok(count @ 1..) => {
-                        if to_client.send(Message::Binary(buffer[..count].to_vec().into())).await.is_err() {
-                            break;
+    {
+        let upstream = async {
+            while let Some(Ok(message)) = from_client.next().await {
+                match message {
+                    Message::Binary(bytes) if gateway.active(&session) => {
+                        if to_server.write_all(&bytes).await.is_err() {
+                            return Upload::Broken;
                         }
                     }
-                    _ => break,
-                },
+                    Message::Text(text) if text.as_str() == socket::END_OF_UPLOAD => {
+                        let _ = to_server.shutdown().await;
+                        return Upload::Done;
+                    }
+                    Message::Ping(_) | Message::Pong(_) => {}
+                    _ => return Upload::Broken,
+                }
             }
+            Upload::Broken
+        };
+        let downstream = async {
+            let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + gateway.ping, gateway.ping);
+            let mut revoked = tokio::time::interval(REVOKED);
+            let mut buffer = vec![0; 64 * 1024];
+            loop {
+                tokio::select! {
+                    _ = revoked.tick() => if !gateway.active(&session) {
+                        break;
+                    },
+                    _ = ping.tick() => if to_client.send(Message::Ping(Vec::new().into())).await.is_err() {
+                        break;
+                    },
+                    read = from_server.read(&mut buffer) => match read {
+                        Ok(count @ 1..) => {
+                            if to_client.send(Message::Binary(buffer[..count].to_vec().into())).await.is_err() {
+                                break;
+                            }
+                        }
+                        _ => break,
+                    },
+                }
+            }
+        };
+        tokio::pin!(upstream, downstream);
+        tokio::select! {
+            upload = &mut upstream => if upload == Upload::Done {
+                downstream.await;
+            },
+            () = &mut downstream => {}
         }
-        let _ = to_client.close().await;
-    };
-    tokio::join!(upstream, downstream);
+    }
+    let _ = tokio::time::timeout(Duration::from_secs(2), to_client.close()).await;
 }
 
 fn admin(gateway: Gateway, listener: link::Listener, public_url: String) -> io::Result<()> {

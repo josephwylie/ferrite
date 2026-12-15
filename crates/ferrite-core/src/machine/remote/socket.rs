@@ -8,6 +8,11 @@ use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
 pub type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
+/// The Text frame a Tunnel sends once its writer is done, the stream's
+/// other way still open: a WebSocket Close would end both. A route that
+/// carries lines takes it as the end of the connection.
+pub const END_OF_UPLOAD: &str = "end-of-upload";
+
 pub async fn connect(profile: &Profile, secret: &str, path: &str) -> io::Result<Socket> {
     super::configure_tls();
     let origin = profile
@@ -65,14 +70,15 @@ pub fn tunnel(profile: &Profile, secret: &str, path: &str) -> io::Result<Tunnel>
             // Each way on its own, so a write waiting on a slow reader
             // never stops what comes the other way.
             let (mut sink, mut stream) = socket.split();
-            let upload = async {
+            let upload = async move {
                 while let Some(data) = incoming.recv().await {
                     if sink.send(Message::Binary(data.into())).await.is_err() {
                         break;
                     }
                 }
                 // The writer is done: the other way runs on to its end.
-                let _ = sink.close().await;
+                let _ = sink.send(Message::Text(END_OF_UPLOAD.into())).await;
+                sink
             };
             let download = async {
                 loop {
@@ -88,7 +94,10 @@ pub fn tunnel(profile: &Profile, secret: &str, path: &str) -> io::Result<Tunnel>
             };
             tokio::pin!(upload, download);
             tokio::select! {
-                () = &mut upload => download.await,
+                mut sink = &mut upload => {
+                    download.await;
+                    let _ = sink.close().await;
+                }
                 () = &mut download => {}
             }
         });
