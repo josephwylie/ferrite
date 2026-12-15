@@ -115,9 +115,9 @@ impl EventEmitter<EndpointEvent> for EndpointView {}
 /// The words a context window that is no number of tokens is refused in.
 const NO_CONTEXT: &str = "The context window is a number of tokens, like 131072";
 const NO_SLOTS: &str = "Slots is a whole number, 1 or more";
-const NO_IDLE: &str = "Stop after is a whole number of minutes, 1 or more";
+const NO_IDLE: &str = "Stop after idle minutes is a whole number, 1 or more";
 const STOP_WITHOUT_START: &str = "A stop command needs a start command";
-const IDLE_WITHOUT_STOP: &str = "Stop after needs a stop command";
+const IDLE_WITHOUT_STOP: &str = "Stop after idle minutes needs a stop command";
 /// The idle minutes a stop command waits when none are given.
 const IDLE_MINUTES: u32 = 10;
 

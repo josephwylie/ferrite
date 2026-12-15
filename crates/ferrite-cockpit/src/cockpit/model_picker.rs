@@ -723,7 +723,7 @@ impl ModelPickerView {
         let tab_h = |tab: Tab| {
             let shown = tab_rows(&self.rows, tab, &self.favourites);
             let titles = server_titles(&self.rows, &shown, tab, false).len();
-            shown.len() as f32 * ROW + titles as f32 * SECTION_H
+            shown.len() as f32 * ROW + titles as f32 * ferrite_ui::menu::SECTION_H
         };
         let tallest = tabs
             .iter()
@@ -733,9 +733,6 @@ impl ModelPickerView {
         tallest.min(MENU_MAX_H)
     }
 }
-
-/// How tall a server's title row stands (`menu::section`).
-const SECTION_H: f32 = CTL_SM + S1;
 
 /// The picker's body: the search line over the rail (unless a search lists
 /// every Provider), the list and the Reasoning column. Its keys answer

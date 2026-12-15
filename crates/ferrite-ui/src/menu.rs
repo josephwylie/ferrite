@@ -82,7 +82,10 @@ pub fn head(title: impl Into<SharedString>) -> Div {
         )
 }
 
-/// A heading, the prototype's `.mh`: `CTL_SM + S1` high, its word in
+/// How tall a heading (`section`) stands.
+pub const SECTION_H: f32 = CTL_SM + S1;
+
+/// A heading, the prototype's `.mh`: `SECTION_H` high, its word in
 /// `T_XS` `TEXT_3` on the rows' text edge, led by a provider's logomark in
 /// its brand colour, an optional note after a `·`. The caller hangs
 /// anything at its right (a key) after it.
@@ -96,7 +99,7 @@ pub fn section(
         .flex_shrink_0()
         .items_center()
         .gap(px(S3))
-        .h(px(CTL_SM + S1))
+        .h(px(SECTION_H))
         .px(px(FLOAT_PAD_X))
         .whitespace_nowrap()
         .cursor_default()
