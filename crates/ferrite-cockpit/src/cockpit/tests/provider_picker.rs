@@ -2,6 +2,7 @@
 #[allow(unused_imports)]
 use super::*;
 use crate::cockpit::model_picker::{ModelPickerView, Picked, Tab};
+use ferrite_ui::provider::Origin;
 
 #[gpui::test]
 fn draft_commands_arrive_before_first_send_and_follow_provider_changes(cx: &mut TestAppContext) {
@@ -381,7 +382,7 @@ fn the_slash_provider_row_opens_the_picker_and_picks_codex(cx: &mut TestAppConte
     );
     view.read_with(cx, |view, cx| {
         let picker = picker(view, cx);
-        assert_eq!(picker.tab, Tab::Provider(Provider::Claude));
+        assert_eq!(picker.tab, Tab::Origin(Origin::Provider(Provider::Claude)));
         let names = listed(view, cx);
         assert!(
             names
@@ -393,7 +394,7 @@ fn the_slash_provider_row_opens_the_picker_and_picks_codex(cx: &mut TestAppConte
     });
     view.update(cx, |view, cx| {
         let picker = view.model_picker().unwrap().view.clone();
-        picker.update(cx, |picker, cx| picker.show_tab(Tab::Provider(Provider::Codex), cx))
+        picker.update(cx, |picker, cx| picker.show_tab(Tab::Origin(Origin::Provider(Provider::Codex)), cx))
     });
     tick(cx);
     cx.simulate_keystrokes("enter");
@@ -557,7 +558,7 @@ fn the_first_prompt_fixes_the_provider_but_the_model_picker_stays_open(cx: &mut 
     view.update(cx, |view, cx| {
         view.open_provider_picker(thread, cx);
         let picker = view.model_picker().unwrap().view.clone();
-        picker.update(cx, |picker, cx| picker.show_tab(Tab::Provider(Provider::Codex), cx));
+        picker.update(cx, |picker, cx| picker.show_tab(Tab::Origin(Origin::Provider(Provider::Codex)), cx));
     });
     tick(cx);
     assert!(
@@ -795,7 +796,7 @@ fn the_model_picker_is_one_popover_of_one_size(cx: &mut TestAppContext) {
     cx.simulate_click(codex.center(), gpui::Modifiers::none());
     tick(cx);
     view.read_with(cx, |view, cx| {
-        assert_eq!(picker(view, cx).tab, Tab::Provider(Provider::Codex))
+        assert_eq!(picker(view, cx).tab, Tab::Origin(Origin::Provider(Provider::Codex)))
     });
     assert_eq!(cx.debug_bounds("model-picker").unwrap(), whole, "a tab never resizes it");
 
@@ -839,7 +840,7 @@ fn favourites_persist_and_open_the_picker(cx: &mut TestAppContext) {
     tick(cx);
     let (starred, name) = view.read_with(cx, |view, cx| {
         let picker = picker(view, cx);
-        assert_eq!(picker.tab, Tab::Provider(Provider::Claude), "nothing starred yet");
+        assert_eq!(picker.tab, Tab::Origin(Origin::Provider(Provider::Claude)), "nothing starred yet");
         let at = picker.shown[0];
         (at, picker.rows[at].name.to_string())
     });
@@ -889,7 +890,123 @@ fn a_provider_that_cannot_serve_is_dimmed_on_the_rail(cx: &mut TestAppContext) {
     cx.simulate_click(codex.center(), gpui::Modifiers::none());
     tick(cx);
     view.read_with(cx, |view, cx| {
-        assert_eq!(picker(view, cx).tab, Tab::Provider(Provider::Claude), "a dead button");
+        assert_eq!(picker(view, cx).tab, Tab::Origin(Origin::Provider(Provider::Claude)), "a dead button");
+    });
+}
+
+/// Claude's catalog with two self-hosted servers' models after its own.
+fn claude_and_two_servers() -> Vec<ferrite_core::ModelInfo> {
+    let server = |name: &str, models: &[&str]| {
+        let name = ferrite_core::endpoint::EndpointName::parse(name).unwrap();
+        let models: Vec<String> = models.iter().map(|model| model.to_string()).collect();
+        ferrite_core::endpoint::rows(&name, &models)
+    };
+    let mut models = vec![model("sonnet", "Sonnet 5", &["low", "high"]), model("opus", "Opus 5.5", &["low", "high"])];
+    models.extend(server("gpu", &["qwen3-coder-30b", "llama-4-scout"]));
+    models.extend(server("studio", &["deepseek-v4"]));
+    models
+}
+
+/// The tab, row by row: each row's name and detail.
+fn listed_with_detail(view: &CockpitView, cx: &gpui::App) -> Vec<(String, String)> {
+    let picker = picker(view, cx);
+    let rows = picker.shown.iter().map(|at| &picker.rows[*at]);
+    rows.map(|row| (row.name.to_string(), row.detail.to_string())).collect()
+}
+
+/// Self-hosted stands on the rail only once a server serves a model: its
+/// tab lists every server's models by the id each server knows them by,
+/// the server's name the row's detail; Claude's tab keeps Claude's own;
+/// a search finds a served model by its server's name too.
+#[gpui::test]
+fn served_models_have_a_tab_of_their_own(cx: &mut TestAppContext) {
+    let (core, fake) = cockpit("picker-self-hosted", 1);
+    bind_production_keys(cx);
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    tick(cx);
+    let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
+    view.update(cx, |view, cx| view.open_provider_picker(thread, cx));
+    tick(cx);
+    assert!(cx.debug_bounds("model-picker-rail-self-hosted").is_none(), "no server serves yet");
+    view.update(cx, |view, cx| view.close_popup(cx));
+
+    announce(&fake, 0, claude_and_two_servers());
+    tick(cx);
+    view.update(cx, |view, cx| view.open_provider_picker(thread, cx));
+    tick(cx);
+    view.read_with(cx, |view, cx| {
+        assert_eq!(picker(view, cx).tab, Tab::Origin(Origin::Provider(Provider::Claude)));
+        assert_eq!(listed(view, cx), ["Sonnet 5", "Opus 5.5"], "Claude's tab, Claude's own");
+    });
+    let tab = cx.debug_bounds("model-picker-rail-self-hosted").expect("the servers' tab");
+    cx.simulate_click(tab.center(), gpui::Modifiers::none());
+    tick(cx);
+    view.read_with(cx, |view, cx| {
+        assert_eq!(picker(view, cx).tab, Tab::Origin(Origin::SelfHosted));
+        assert_eq!(
+            listed_with_detail(view, cx),
+            [
+                ("qwen3-coder-30b".into(), "gpu".into()),
+                ("llama-4-scout".into(), "gpu".into()),
+                ("deepseek-v4".into(), "studio".into()),
+            ]
+        );
+    });
+
+    cx.simulate_input("studio");
+    tick(cx);
+    view.read_with(cx, |view, cx| assert_eq!(listed(view, cx), ["deepseek-v4"], "found by its server"));
+}
+
+/// A served pick runs the model on its server, offers no effort, and the
+/// next picker opens on Self-hosted. Once the first prompt fixed it, a
+/// row of another server or of a subscription is a handover; its own
+/// server's rows are not.
+#[gpui::test]
+fn a_served_model_opens_its_tab_and_hands_over_only_off_its_server(cx: &mut TestAppContext) {
+    let (core, fake) = cockpit("picker-served-pick", 1);
+    bind_production_keys(cx);
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    tick(cx);
+    let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
+    announce(&fake, 0, claude_and_two_servers());
+    tick(cx);
+    view.update(cx, |view, cx| {
+        view.open_provider_picker(thread, cx);
+        let picker = view.model_picker().unwrap().view.clone();
+        picker.update(cx, |picker, cx| picker.show_tab(Tab::Origin(Origin::SelfHosted), cx));
+    });
+    tick(cx);
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    view.read_with(cx, |view, cx| {
+        let model = view.cockpit.read(cx).thread(thread).and_then(|open| open.model().map(str::to_string));
+        assert_eq!(model.as_deref(), Some("@gpu/qwen3-coder-30b"));
+    });
+    announce(&fake, fake.streams.borrow().len() - 1, claude_and_two_servers());
+    view.update(cx, |view, cx| view.close_popup(cx));
+    tick(cx);
+
+    cx.simulate_input("hello");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    view.update(cx, |view, cx| view.open_provider_picker(thread, cx));
+    tick(cx);
+    view.read_with(cx, |view, cx| {
+        let picker = picker(view, cx);
+        assert_eq!(picker.tab, Tab::Origin(Origin::SelfHosted), "it opens where its model is");
+        assert!(picker.efforts.is_empty(), "a served model takes no effort");
+        let hands_over = |name: &str| {
+            let row = picker.rows.iter().find(|row| row.name.as_ref() == name).expect(name);
+            picker.hands_over(row)
+        };
+        assert!(hands_over("Sonnet 5") && hands_over("Opus 5.5"), "a subscription's model");
+        assert!(!hands_over("qwen3-coder-30b") && !hands_over("llama-4-scout"), "its own server's");
+        assert!(hands_over("deepseek-v4"), "another server's");
+        let codex = picker.rows.iter().find(|row| row.name.starts_with("GPT")).expect("Codex's");
+        assert!(picker.hands_over(codex));
     });
 }
 
