@@ -18,9 +18,10 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::time::{Duration, Instant};
 
 use ferrite_core::account::{Account, AccountId, AccountSet, Held, Record};
-use ferrite_core::endpoint::{Endpoint, EndpointName, Hosting, Reported, Whose};
+use ferrite_core::endpoint::{Address, Endpoint, EndpointName, Hosting, Reported, Whose};
 use ferrite_core::protocol::{AccountsStep, Done, WireEndpoint, WireHosting, Withheld};
 use ferrite_core::server::ServerId;
 use ferrite_core::provider::Provider;
@@ -32,6 +33,11 @@ type Answer = Receiver<io::Result<Done>>;
 /// What an add no computer reached says after why, when a start command
 /// was given: an add asks the server what it serves before it is kept.
 pub(crate) const UNREACHED_WITH_START: &str = "It must be running to be added: Ferrite starts it from then on.";
+
+/// How long a machine is given to say whose an address is: one silent
+/// that long, its link half-open or a name lookup stalled there, claims
+/// nothing, and the add goes on without it.
+pub(crate) const WHOSE_WAIT: Duration = Duration::from_secs(5);
 
 /// The steps under way, and what each machine was last asked.
 #[derive(Default)]
@@ -55,8 +61,9 @@ struct Connecting {
 }
 
 enum Stage {
-    /// Each machine in the walk's order, and whose it says the address is.
-    Finding(Vec<(MachineId, Told)>),
+    /// Each machine in the walk's order, and whose it says the address is,
+    /// heard until `by`.
+    Finding { told: Vec<(MachineId, Told)>, by: Instant },
     Keeping {
         asking: Answer,
         left: VecDeque<MachineId>,
@@ -68,8 +75,8 @@ enum Stage {
 
 enum Told {
     Asking(Answer),
-    /// A Server before `whose`, or one that did not answer, cannot claim
-    /// the address: `Elsewhere`.
+    /// A Server before `whose`, or one that did not answer within
+    /// `WHOSE_WAIT`, cannot claim the address: `Elsewhere`.
     Whose(Whose),
 }
 
@@ -200,11 +207,13 @@ impl Cockpit {
     /// its models run with, and how its home hosts it. Its home is the
     /// connected machine that keeps Endpoints whose own address it is,
     /// which alone is asked what it serves and keeps it; when none says
-    /// so (loopback is every computer's), this computer's Server asks it
-    /// first, then each other's in turn, and the first it answers keeps
-    /// it. Refused, in the words of the first asked, when none reaches it,
-    /// and when the name is held already. The answer is `Done::Endpoint`;
-    /// `endpoints` says where its home is.
+    /// so within `WHOSE_WAIT`, and with none asked for loopback, which is
+    /// every computer's, this computer's Server asks it first, then each
+    /// other's in turn, and the first it answers keeps it. Refused, in the
+    /// words of the first asked, when none reaches it; and before any
+    /// machine is asked, when the address is none or the name is held
+    /// already. The answer is `Done::Endpoint`; `endpoints` says where its
+    /// home is.
     pub fn connect_endpoint(
         &mut self,
         name: String,
@@ -214,6 +223,7 @@ impl Cockpit {
         hosting: Option<Hosting>,
     ) -> io::Result<Answer> {
         let slug = EndpointName::slug(&name).map_err(io::Error::other)?;
+        let everyones = Address::parse(&address).map_err(io::Error::other)?.is_everyones();
         if self.account_set().held(&slug.account_id()).is_some() {
             return Err(io::Error::other(format!(
                 "{slug} is held already: give the server another name, or remove {slug} first."
@@ -229,15 +239,7 @@ impl Cockpit {
         if keepers.is_empty() {
             return Err(io::Error::other("No machine this window is connected to keeps self-hosted servers."));
         }
-        let finding = keepers
-            .into_iter()
-            .map(|machine| {
-                let told = self
-                    .account_step(machine, AccountsStep::Whose { address: address.clone() })
-                    .map_or(Told::Whose(Whose::Elsewhere), Told::Asking);
-                (machine, told)
-            })
-            .collect();
+        let whose = (!everyones).then(|| AccountsStep::Whose { address: address.clone() });
         let step = AccountsStep::Connect {
             name,
             address,
@@ -246,10 +248,24 @@ impl Cockpit {
             hosting: hosting.as_ref().map(WireHosting::from),
         };
         let (reply, answer) = mpsc::channel();
+        let Some(whose) = whose else {
+            self.keep_next(step, reply, keepers.into(), None);
+            return Ok(answer);
+        };
+        let told = keepers
+            .into_iter()
+            .map(|machine| {
+                let told = self
+                    .account_step(machine, whose.clone())
+                    .map_or(Told::Whose(Whose::Elsewhere), Told::Asking);
+                (machine, told)
+            })
+            .collect();
+        let by = ferrite_core::clock::instant() + WHOSE_WAIT;
         self.account_sync.connecting = Some(Connecting {
             step,
             reply,
-            stage: Stage::Finding(finding),
+            stage: Stage::Finding { told, by },
         });
         Ok(answer)
     }
@@ -422,8 +438,9 @@ impl Cockpit {
     }
 
     /// Carry the Endpoint being added a step. Once every machine has said
-    /// whose its address is, the first whose own it is is asked to keep
-    /// it, alone; else every machine is, in turn. Kept, it is the answer;
+    /// whose its address is, or been silent too long to claim it, the
+    /// first whose own it is is asked to keep it, alone; else every
+    /// machine is, in turn. Kept, it is the answer;
     /// not reached from there, the next machine is asked, and when none is
     /// left, the first such refusal is the answer, which says, for one
     /// given a start command, that it is started only once added. Any
@@ -434,17 +451,18 @@ impl Cockpit {
             return;
         };
         match stage {
-            Stage::Finding(mut told) => {
+            Stage::Finding { mut told, by } => {
+                let late = ferrite_core::clock::instant() >= by;
                 for (_, told) in &mut told {
                     let Told::Asking(answer) = told else { continue };
                     *told = match answer.try_recv() {
-                        Err(TryRecvError::Empty) => continue,
+                        Err(TryRecvError::Empty) if !late => continue,
                         Ok(Ok(Done::Whose { whose })) => Told::Whose(whose),
-                        Ok(_) | Err(TryRecvError::Disconnected) => Told::Whose(Whose::Elsewhere),
+                        Ok(_) | Err(_) => Told::Whose(Whose::Elsewhere),
                     };
                 }
                 if told.iter().any(|(_, told)| matches!(told, Told::Asking(_))) {
-                    let stage = Stage::Finding(told);
+                    let stage = Stage::Finding { told, by };
                     self.account_sync.connecting = Some(Connecting { step, reply, stage });
                     return;
                 }
@@ -478,16 +496,23 @@ impl Cockpit {
     }
 
     /// Ask the next machine `left` to keep the Endpoint being added, or,
-    /// when none is left, answer with why the first did not reach it.
+    /// when none is left, answer with why the first did not reach it, else
+    /// why the last could not be asked: its link went since it was counted.
     fn keep_next(&mut self, step: AccountsStep, reply: Sender<io::Result<Done>>, mut left: VecDeque<MachineId>, refused: Option<io::Error>) {
+        let mut unasked = None;
         while let Some(next) = left.pop_front() {
-            if let Ok(asking) = self.account_step(next, step.clone()) {
-                let stage = Stage::Keeping { asking, left, refused };
-                self.account_sync.connecting = Some(Connecting { step, reply, stage });
-                return;
+            match self.account_step(next, step.clone()) {
+                Ok(asking) => {
+                    let stage = Stage::Keeping { asking, left, refused };
+                    self.account_sync.connecting = Some(Connecting { step, reply, stage });
+                    return;
+                }
+                Err(error) => unasked = Some(error),
             }
         }
-        let refused = refused.unwrap_or_else(|| io::Error::other("No machine this window is connected to could be asked."));
+        let refused = refused
+            .or(unasked)
+            .unwrap_or_else(|| io::Error::other("No machine this window is connected to could be asked."));
         let started = matches!(
             &step,
             AccountsStep::Connect { hosting: Some(hosting), .. } if hosting.start.is_some()

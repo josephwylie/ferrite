@@ -791,9 +791,11 @@ impl Asking {
             }
             (asked, _) => {
                 let listed = asked?;
-                let contexts: BTreeSet<u32> = listed.iter().filter_map(|model| model.context).collect();
+                // A model that reports no context window differs from one
+                // that does: a number only when every model reports it.
+                let contexts: BTreeSet<Option<u32>> = listed.iter().map(|model| model.context).collect();
                 let reported = Reported {
-                    context: contexts.first().copied().filter(|_| contexts.len() == 1),
+                    context: contexts.first().copied().flatten().filter(|_| contexts.len() == 1),
                     slots: ferrite_engine::providers::endpoint::slots(&endpoint.address, &key),
                 };
                 (listed.into_iter().map(|model| model.id).collect(), Some(reported))
@@ -1591,6 +1593,74 @@ mod tests {
         assert!(held.remove(&gpu().account_id(), 10, true).unwrap(), "a removal asked then removes it");
         assert!(held.copy().set.held(&gpu().account_id()).is_none());
         assert!(held.hosting(&gpu()).is_err(), "and how it was hosted");
+    }
+
+    /// A model server serving `models`, as `/v1/models` lists them, that
+    /// says in `/props` it serves one request at a time.
+    fn one_slot_serving(models: &'static str) -> Address {
+        let (address, _heads) = ferrite_engine::providers::endpoint::testing::routes(move |path| match path {
+            "/props" => (200, r#"{"total_slots":1}"#.into()),
+            _ => (200, models.into()),
+        });
+        address
+    }
+
+    /// `gpu` at `address`, added here with nothing typed.
+    fn added(held: &Accounts, address: Address) -> WireHeldEndpoint {
+        let new = Asking::New {
+            endpoint: Endpoint {
+                address,
+                models: Vec::new(),
+                context: None,
+                made_ms: 1,
+                home: here(),
+            },
+            key: Withheld::new("not-a-real-key"),
+            hosting: Hosting::default(),
+        };
+        new.keep(held, &gpu(), 10).unwrap()
+    }
+
+    /// What a server says of itself is kept by its home across a reopen,
+    /// as a Server's restart reopens it, and listed with it. Slots typed
+    /// win over the ones it says; cleared, its own count again.
+    #[test]
+    fn what_a_server_says_of_itself_outlives_a_restart_and_typed_slots_win() {
+        let settings = crate::tests::scratch("held-reported");
+        let held = Accounts::open(&settings, Vault::Files, here());
+        added(&held, one_slot_serving(r#"{"data":[{"id":"qwen4","context_length":32768}]}"#));
+        let reopened = Accounts::open(&settings, Vault::Files, here());
+        let ServerMessage::HeldAccounts { endpoints, .. } = reopened.message(0) else {
+            panic!("the message lists the accounts");
+        };
+        assert_eq!(endpoints[0].reported, Some(WireReported { context: Some(32_768), slots: Some(1) }), "a restart keeps it");
+        let slots = || reopened.hosting(&gpu()).unwrap().slots.map(|slots| slots.get());
+        assert_eq!(slots(), Some(1), "none typed: its own");
+
+        let edit = |slots: Option<u32>| {
+            let from = reopened.copy().set.record(&gpu().account_id()).cloned().unwrap();
+            let change = Asking::Edit {
+                endpoint: from.held.as_ref().and_then(Held::endpoint).cloned().unwrap(),
+                from,
+                key: None,
+                hosting: Hosting::parse(slots, None, None, None).unwrap(),
+            };
+            change.keep(&reopened, &gpu(), 20).unwrap()
+        };
+        edit(Some(3));
+        assert_eq!(slots(), Some(3), "typed wins");
+        let cleared = edit(None);
+        assert_eq!(slots(), Some(1), "cleared: its own again");
+        assert_eq!(cleared.hosting, Some(WireHosting::default()), "never kept as typed");
+    }
+
+    /// A context window one model reports and another does not is none
+    /// for the server: it would be false for the other.
+    #[test]
+    fn a_context_window_only_some_models_report_is_none() {
+        let held = Accounts::open(&crate::tests::scratch("held-reported-unlike"), Vault::Files, here());
+        let shown = added(&held, one_slot_serving(r#"{"data":[{"id":"qwen4","context_length":131072},{"id":"coder"}]}"#));
+        assert_eq!(shown.reported, Some(WireReported { context: None, slots: Some(1) }));
     }
 
     /// A removed account keeps a marker and no token, here or on disk; a

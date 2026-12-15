@@ -103,10 +103,14 @@ impl Address {
         &self.0
     }
 
+    fn host(&self) -> Option<url::Host<String>> {
+        url::Url::parse(&self.0).ok().and_then(|url| url.host().map(|host| host.to_owned()))
+    }
+
     /// Whether it is its own computer's loopback (`127.0.0.0/8`,
     /// `localhost`, `[::1]`): only that computer can dial it.
     pub fn is_loopback(&self) -> bool {
-        match url::Url::parse(&self.0).ok().and_then(|url| url.host().map(|host| host.to_owned())) {
+        match self.host() {
             Some(url::Host::Domain(name)) => name == "localhost",
             Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
             Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
@@ -114,12 +118,24 @@ impl Address {
         }
     }
 
+    /// Whether it is every computer's own by its look alone: loopback or
+    /// the unspecified address. No computer can call it its own, so none
+    /// need be asked whose it is.
+    pub fn is_everyones(&self) -> bool {
+        let unspecified = match self.host() {
+            Some(url::Host::Ipv4(ip)) => ip.is_unspecified(),
+            Some(url::Host::Ipv6(ip)) => ip.is_unspecified(),
+            _ => false,
+        };
+        unspecified || self.is_loopback()
+    }
+
     /// Whose address it is, as this computer tells from its own addresses
     /// alone, never asking what listens there: its host, or each address
     /// its name resolves to here, is one this computer can bind.
     pub fn whose(&self) -> Whose {
         use std::net::{IpAddr, ToSocketAddrs, UdpSocket};
-        let ips: Vec<IpAddr> = match url::Url::parse(&self.0).ok().and_then(|url| url.host().map(|host| host.to_owned())) {
+        let ips: Vec<IpAddr> = match self.host() {
             Some(url::Host::Ipv4(ip)) => vec![ip.into()],
             Some(url::Host::Ipv6(ip)) => vec![ip.into()],
             Some(url::Host::Domain(name)) => (name.as_str(), 0)
@@ -432,18 +448,22 @@ mod tests {
 
     /// An address is this computer's when it is one of its own network
     /// addresses, every computer's when it is loopback or unspecified,
-    /// and otherwise another's.
+    /// which its look alone tells, and otherwise another's.
     #[test]
     fn an_address_says_whose_it_is() {
-        let at = |host: &str| Address::parse(&format!("http://{host}:8080")).unwrap().whose();
-        for everyones in ["127.0.0.1", "127.4.5.6", "localhost", "[::1]", "0.0.0.0"] {
-            assert_eq!(at(everyones), Whose::Everywhere, "{everyones}");
+        let address = |host: &str| Address::parse(&format!("http://{host}:8080")).unwrap();
+        for everyones in ["127.0.0.1", "127.4.5.6", "localhost", "[::1]", "0.0.0.0", "[::]"] {
+            assert_eq!(address(everyones).whose(), Whose::Everywhere, "{everyones}");
+            assert!(address(everyones).is_everyones(), "{everyones}");
         }
         // TEST-NET-1 and documentation IPv6 are never a computer's own.
         for elsewhere in ["192.0.2.1", "[2001:db8::1]"] {
-            assert_eq!(at(elsewhere), Whose::Elsewhere, "{elsewhere}");
+            assert_eq!(address(elsewhere).whose(), Whose::Elsewhere, "{elsewhere}");
+            assert!(!address(elsewhere).is_everyones(), "{elsewhere}");
         }
-        assert_eq!(at(&this_computers_address().to_string()), Whose::Here);
+        let own = address(&this_computers_address().to_string());
+        assert_eq!(own.whose(), Whose::Here);
+        assert!(!own.is_everyones());
     }
 
     /// One of this computer's own network addresses: the one a datagram

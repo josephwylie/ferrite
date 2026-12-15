@@ -55,7 +55,9 @@ which needs neither the key nor the server: its Server answers from the
 computer's own addresses alone (`Address::whose`). The host, or each
 address its name resolves to there, is that computer's when a socket
 binds to it, which only a computer's own address takes; loopback and
-the unspecified address are every computer's. The machine whose own
+the unspecified address are every computer's. So the window asks no
+machine of an address that is loopback or unspecified by its look, and
+a machine silent for 5 s claims nothing. The machine whose own
 address it is, the first in the nav's order should two say so, is asked
 to keep it, and only it: if its server does not answer there, it
 refuses in words that name it, and nothing is kept elsewhere. Only when
@@ -250,12 +252,20 @@ small GPU is silent for minutes before its first token.
   writes to it through the handle it inherited: the test cuts one this
   process appends to.
 - That no console window opens for a start or stop command.
-- That a socket binds only to a computer's own address on macOS and
-  Linux. On Windows, 2026-12-15, a UDP socket bound to the computer's
-  own Tailscale and LAN addresses, loopback and the unspecified
-  address, and was refused (10049) for a neighbour's Tailscale address,
-  a public one, broadcast, multicast and documentation IPv6. A Linux
-  computer set to `ip_nonlocal_bind` would call every address its own.
+- That a socket binds only to a computer's own address on Linux. On
+  Windows, 2026-12-15, a UDP socket bound to the computer's own
+  Tailscale and LAN addresses, loopback and the unspecified address,
+  and was refused (10049) for a neighbour's Tailscale address, a public
+  one, broadcast, multicast and documentation IPv6. On a Mac the same
+  day it bound the Mac's own LAN and Tailscale addresses, loopback and
+  `0.0.0.0`, and was refused (`EADDRNOTAVAIL`, 49) for another
+  computer's Tailscale address and a public one. Linux is known to be
+  wrong two ways. One set to `ip_nonlocal_bind` would call every
+  address its own. A Debian or Ubuntu host whose `/etc/hosts` maps its
+  own short hostname to `127.0.1.1` resolves that name to loopback: its
+  own computer calls a server added by that name every computer's, and
+  the add falls back to the first that reaches it. Added by its IP
+  address, it is not.
 - A server's own slots and context window against a live server: the
   tests read the answers the operator's one-slot llama.cpp server gave,
   served by a stub. A llama.cpp server with several slots splits its

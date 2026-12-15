@@ -439,16 +439,19 @@ fn a_place_is_held_from_another_computer_over_its_homes_api() {
 /// A server added with no slots typed, which says it serves one request at
 /// a time (`/props`), seats one Session at a time: the next waits in line.
 /// What it said of itself, its context window too, its home tells the
-/// window, apart from what the operator typed.
+/// window, apart from what the operator typed; and tells it again after a
+/// Refresh that finds the same models but hears a new count.
 #[test]
 fn a_server_that_says_it_has_one_slot_seats_one_session_at_a_time() {
     use crate::places::{Holders, Spot};
     use ferrite_core::protocol::WireReported;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     let home = server("endpoint-reported-home", false);
     let mut window = cockpit(&home);
-    let (address, _heads) = ferrite_engine::providers::endpoint::testing::routes(|path| match path {
-        "/props" => (200, r#"{"total_slots":1,"default_generation_settings":{"n_ctx":131072}}"#.into()),
+    let slots = Arc::new(AtomicU32::new(1));
+    let says = Arc::clone(&slots);
+    let (address, _heads) = ferrite_engine::providers::endpoint::testing::routes(move |path| match path {
+        "/props" => (200, format!(r#"{{"total_slots":{},"default_generation_settings":{{"n_ctx":131072}}}}"#, says.load(Ordering::SeqCst))),
         _ => (200, r#"{"data":[{"id":"qwen4","context_length":131072}]}"#.into()),
     });
     let asked = window.connect_endpoint("gpu".into(), address.to_string(), None, None, None).unwrap();
@@ -480,6 +483,17 @@ fn a_server_that_says_it_has_one_slot_seats_one_session_at_a_time() {
     assert_eq!(moves.recv_timeout(PATIENCE).unwrap(), Spot::Waiting { ahead: 0 }, "the second waits in line");
     drop(first);
     assert!(second.join().unwrap().is_ok(), "seated once the first is given back");
+
+    slots.store(2, Ordering::SeqCst);
+    let refreshed = answered(&mut window, |window| window.refresh_endpoint(AccountId::new("gpu"))).unwrap();
+    let Done::Endpoint { endpoint } = refreshed else {
+        panic!("a refresh answers with the Endpoint: {refreshed:?}");
+    };
+    assert_eq!(endpoint.endpoint.models, ["qwen4"], "the same models");
+    pump_until(&mut window, |window| {
+        let home = window.endpoints().first().and_then(|shared| shared.home.clone());
+        home.is_some_and(|home| home.reported.slots.map(|slots| slots.get()) == Some(2))
+    });
 }
 
 /// A Session on another computer than its server's home takes its place
