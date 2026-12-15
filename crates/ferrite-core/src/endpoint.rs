@@ -249,6 +249,9 @@ pub struct Reported {
     pub context: Option<u32>,
     /// How many requests it serves at once.
     pub slots: Option<NonZeroU32>,
+    /// Ferrite can have it unload its models (`Power::Unload`), asked with
+    /// its key (ADR 0058).
+    pub unloads: bool,
 }
 
 /// Which model server one is, as Ferrite tells them apart without a key

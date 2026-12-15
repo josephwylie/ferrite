@@ -168,6 +168,7 @@ fn edit_leaves_what_the_server_said_untyped(cx: &mut TestAppContext) {
         kind: Some(ferrite_core::endpoint::Kind::PolyStrata),
         context: Some(32_768),
         slots: std::num::NonZeroU32::new(1),
+        unloads: true,
     };
     until(cx, |cx| reported(&view, cx) == Some(said));
     let before = changed(&view, cx).expect("gpu is held");

@@ -460,7 +460,7 @@ fn a_server_that_says_it_has_one_slot_seats_one_session_at_a_time() {
     };
     assert_eq!(endpoint.hosting, Some(WireHosting::default()), "nothing typed");
     assert_eq!(endpoint.endpoint.context, None, "nothing typed");
-    assert_eq!(endpoint.reported, Some(WireReported { kind: Some(ferrite_core::endpoint::Kind::LlamaCpp), context: Some(131_072), slots: Some(1) }));
+    assert_eq!(endpoint.reported, Some(WireReported { kind: Some(ferrite_core::endpoint::Kind::LlamaCpp), context: Some(131_072), slots: Some(1), unloads: false }));
     pump_until(&mut window, |window| {
         let home = window.endpoints().first().and_then(|shared| shared.home.clone());
         home.is_some_and(|home| home.reported.slots.map(|slots| slots.get()) == Some(1) && home.hosting.slots.is_none())

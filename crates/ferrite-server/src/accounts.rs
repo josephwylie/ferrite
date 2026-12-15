@@ -803,8 +803,7 @@ impl Asking {
         };
         if let Asking::New { hosting, .. } | Asking::Edit { hosting, .. } = &self {
             if hosting.unloads_after().is_some() {
-                let kind = reported.and_then(|reported| reported.kind);
-                unloadable(name, &endpoint.address, kind, &key)?;
+                unloadable(name, reported.unwrap_or_default())?;
             }
         }
         let replaced = match &self {
@@ -879,16 +878,18 @@ impl By<'static> {
     }
 }
 
-/// Whether Ferrite can have `name`, at `address` and of `kind`, unload its
-/// models, asked with `key`; or why its GPU cannot be freed so, in words.
-fn unloadable(name: &EndpointName, address: &Address, kind: Option<Kind>, key: &Withheld) -> Result<(), Unanswered> {
+/// Whether Ferrite can have `name` unload its models, as it just
+/// `reported`; or why its GPU cannot be freed so, in words.
+fn unloadable(name: &EndpointName, reported: Reported) -> Result<(), Unanswered> {
     let refused = |why: String| Unanswered::Refused(format!("{why} Give it start and stop commands instead, or none."));
-    let Some(kind) = kind else {
-        return Err(refused(format!("{name} is no server Ferrite knows, so it cannot have it unload its models.")));
-    };
-    match ferrite_engine::providers::endpoint::unloads(address, kind, key) {
-        true => Ok(()),
-        false => Err(refused(format!("{name} runs {kind}, which Ferrite cannot have unload its models."))),
+    match reported {
+        Reported { unloads: true, .. } => Ok(()),
+        Reported { kind: None, .. } => Err(refused(format!(
+            "{name} is no server Ferrite knows, so it cannot have it unload its models."
+        ))),
+        Reported { kind: Some(kind), .. } => Err(refused(format!(
+            "{name} runs {kind}, which Ferrite cannot have unload its models."
+        ))),
     }
 }
 
@@ -1702,7 +1703,7 @@ mod tests {
         let ServerMessage::HeldAccounts { endpoints, .. } = reopened.message(0) else {
             panic!("the message lists the accounts");
         };
-        assert_eq!(endpoints[0].reported, Some(WireReported { kind: Some(Kind::LlamaCpp), context: Some(32_768), slots: Some(1) }), "a restart keeps it");
+        assert_eq!(endpoints[0].reported, Some(WireReported { kind: Some(Kind::LlamaCpp), context: Some(32_768), slots: Some(1), unloads: false }), "a restart keeps it");
         let slots = || reopened.hosting(&gpu()).unwrap().slots.map(|slots| slots.get());
         assert_eq!(slots(), Some(1), "none typed: its own");
 
@@ -1729,7 +1730,7 @@ mod tests {
     fn a_context_window_only_some_models_report_is_none() {
         let held = Accounts::open(&crate::tests::scratch("held-reported-unlike"), Vault::Files, here());
         let shown = added(&held, one_slot_serving(r#"{"data":[{"id":"qwen4","context_length":131072},{"id":"coder"}]}"#));
-        assert_eq!(shown.reported, Some(WireReported { kind: Some(Kind::LlamaCpp), context: None, slots: Some(1) }));
+        assert_eq!(shown.reported, Some(WireReported { kind: Some(Kind::LlamaCpp), context: None, slots: Some(1), unloads: false }));
     }
 
     /// A removed account keeps a marker and no token, here or on disk; a

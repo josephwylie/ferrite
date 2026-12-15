@@ -121,9 +121,10 @@ pub fn models(name: &EndpointName, address: &Address, key: &Withheld) -> Result<
 
 /// What the server at `address`, which just listed `models`, says of
 /// itself, asked with `key`: its kind, told with no key; the context
-/// window its models report alike, else the one its kind reports; and
-/// the slots its kind reports. Each is none for any failure: a server
-/// need not say.
+/// window its models report alike, else the one its kind reports; the
+/// slots its kind reports; and whether its kind unloads, with what it
+/// has loaded listed where its kind's unload reads it. Each is none for
+/// any failure: a server need not say.
 pub fn reported(address: &Address, key: &Withheld, models: &[Model]) -> Reported {
     let kind = kinds::tell(address, ASKED);
     let (context, slots) = kinds::read(kind, address, Some(key), ASKED);
@@ -131,6 +132,7 @@ pub fn reported(address: &Address, key: &Withheld, models: &[Model]) -> Reported
         kind,
         context: alike(models).or(context),
         slots,
+        unloads: kind.is_some_and(|kind| kinds::unloads(kind, address, Some(key), ASKED)),
     }
 }
 
@@ -140,13 +142,6 @@ fn alike(models: &[Model]) -> Option<u32> {
     let mut contexts = models.iter().map(|model| model.context);
     let first = contexts.next()??;
     contexts.all(|context| context == Some(first)).then_some(first)
-}
-
-/// Whether Ferrite can have the server at `address`, of `kind`, unload
-/// its models, asked with `key`: its kind unloads, and it lists what it
-/// has loaded where its kind's unload reads it.
-pub fn unloads(address: &Address, kind: Kind, key: &Withheld) -> bool {
-    kinds::unloads(kind, address, Some(key), ASKED)
 }
 
 /// Have `name`, at `address` and of `kind`, unload every model it has
@@ -417,8 +412,8 @@ mod tests {
         }
     }
 
-    /// A server says its kind, and what its kind reports of its context
-    /// window and slots, asked with its key; its models' own context
+    /// A server says its kind, what its kind reports of its context window
+    /// and slots, and whether it unloads, asked with its key; its models' own context
     /// window wins when they report one alike. One that says nothing, or
     /// answers something else, says none.
     #[test]
@@ -432,7 +427,12 @@ mod tests {
             _ => (200, "{}".into()),
         });
         let said = reported(&llama, &key, &[model(None)]);
-        assert_eq!(said, Reported { kind: Some(Kind::LlamaCpp), context: Some(65_536), slots: NonZeroU32::new(2) });
+        assert_eq!(said, Reported { kind: Some(Kind::LlamaCpp), context: Some(65_536), slots: NonZeroU32::new(2), unloads: false });
+        let (polystrata, _) = super::testing::routes(|path| match path {
+            "/health" => (200, r#"{"status":"ok","service":"strata"}"#.into()),
+            _ => (404, "{}".into()),
+        });
+        assert!(reported(&polystrata, &key, &[]).unloads, "its kind unloads, and it says so");
         let props = heads.try_iter().find(|head| head.starts_with("GET /props ")).expect("its props were read");
         assert!(props.contains("x-api-key: not-a-real-key"), "{props}");
         assert_eq!(reported(&llama, &key, &[model(Some(8_192)), model(Some(8_192))]).context, Some(8_192), "its models' own");

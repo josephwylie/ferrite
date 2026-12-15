@@ -1375,6 +1375,9 @@ pub struct WireReported {
     pub context: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slots: Option<u32>,
+    /// Ferrite can have it unload its models (ADR 0058).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unloads: bool,
 }
 
 impl From<WireReported> for crate::endpoint::Reported {
@@ -1383,6 +1386,7 @@ impl From<WireReported> for crate::endpoint::Reported {
             kind: reported.kind,
             context: reported.context.filter(|context| *context > 0),
             slots: reported.slots.and_then(std::num::NonZeroU32::new),
+            unloads: reported.unloads,
         }
     }
 }
@@ -1393,6 +1397,7 @@ impl From<crate::endpoint::Reported> for WireReported {
             kind: reported.kind,
             context: reported.context,
             slots: reported.slots.map(std::num::NonZeroU32::get),
+            unloads: reported.unloads,
         }
     }
 }

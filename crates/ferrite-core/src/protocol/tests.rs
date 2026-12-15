@@ -1993,6 +1993,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                             kind: None,
                             context: Some(131_072),
                             slots: Some(1),
+                            unloads: false,
                         }),
                         ..hosted_wire_endpoint()
                     },
@@ -2010,8 +2011,32 @@ fn samples() -> Vec<(&'static str, Sample)> {
                             kind: Some(crate::endpoint::Kind::LlamaCpp),
                             context: Some(131_072),
                             slots: Some(1),
+                            unloads: false,
                         }),
                         ..hosted_wire_endpoint()
+                    },
+                }),
+                error: None,
+            }),
+        ),
+        (
+            "reply_endpoint_reported_unloads",
+            Sample::Server(ServerMessage::Reply {
+                id: 290,
+                ok: Some(Done::Endpoint {
+                    endpoint: WireHeldEndpoint {
+                        hosting: Some(WireHosting {
+                            idle_minutes: Some(10),
+                            unloads: true,
+                            ..WireHosting::default()
+                        }),
+                        reported: Some(WireReported {
+                            kind: Some(crate::endpoint::Kind::PolyStrata),
+                            context: Some(131_072),
+                            slots: Some(1),
+                            unloads: true,
+                        }),
+                        ..held_wire_endpoint()
                     },
                 }),
                 error: None,
