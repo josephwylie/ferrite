@@ -150,16 +150,18 @@ impl EndpointView {
         }
         let mut unfolded = false;
         if let Purpose::Edit(kept) = &purpose {
-            let (slots, start, stop, idle) = kept.hosting.parts();
+            let hosting = &kept.hosting;
+            let (start, stop) = (hosting.start(), hosting.stop());
             let number = |count: Option<u32>| count.map(|count| count.to_string()).unwrap_or_default();
+            let line = |command: Option<&ferrite_core::endpoint::Command>| command.map(ToString::to_string).unwrap_or_default();
             let filled = [
                 (&lines.name, kept.name.clone()),
                 (&lines.address, kept.address.clone()),
                 (&lines.context, number(kept.context)),
-                (&lines.slots, number(slots)),
-                (&lines.start, start.unwrap_or_default().to_owned()),
-                (&lines.stop, stop.unwrap_or_default().to_owned()),
-                (&lines.idle, number(idle)),
+                (&lines.slots, number(hosting.slots.map(|slots| slots.get()))),
+                (&lines.start, line(start)),
+                (&lines.stop, line(stop.map(|stop| &stop.command))),
+                (&lines.idle, number(stop.map(|stop| stop.idle_minutes.get()))),
             ];
             for (line, text) in filled {
                 line.update(cx, |line, cx| line.fill(text, cx));

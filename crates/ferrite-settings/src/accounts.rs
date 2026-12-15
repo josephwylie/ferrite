@@ -522,7 +522,6 @@ fn machine(standing: Standing, cx: &Context<AccountsView>) -> settings::AccountM
 fn facts(server: &Served) -> Vec<Fact> {
     let hosting = server.home.as_ref().map(|home| &home.hosting);
     let reported = server.home.as_ref().map(|home| home.reported).unwrap_or_default();
-    let power = hosting.and_then(|hosting| hosting.power.as_ref());
     let fact = |title, value: Option<SharedString>, command| value.map(|value| Fact { title, value, command });
     let computer = server.home.as_ref().map_or_else(|| NOT_CONNECTED.into(), |home| home.name.clone());
     let slots = hosting.and_then(|hosting| hosting.slots).or(reported.slots);
@@ -531,12 +530,10 @@ fn facts(server: &Served) -> Vec<Fact> {
         fact("Computer", Some(computer), false),
         fact("Context window", server.endpoint.context.or(reported.context).map(tokens), false),
         fact("Slots", slots.map(|slots| slots.to_string().into()), false),
-        fact("Starts with", power.map(|power| power.start.to_string().into()), true),
+        fact("Starts with", hosting.and_then(ferrite_core::endpoint::Hosting::start).map(|start| start.to_string().into()), true),
         fact(
             "Stops after",
-            power
-                .and_then(|power| power.stop.as_ref())
-                .map(|stop| format!("{} min idle", stop.idle_minutes).into()),
+            hosting.and_then(ferrite_core::endpoint::Hosting::stop).map(|stop| format!("{} min idle", stop.idle_minutes).into()),
             false,
         ),
     ]

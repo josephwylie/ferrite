@@ -340,6 +340,7 @@ fn hosted_wire_endpoint() -> WireHeldEndpoint {
             start: Some("qwen4 start".into()),
             stop: Some("qwen4 stop".into()),
             idle_minutes: Some(15),
+            unloads: false,
         }),
         ..held_wire_endpoint()
     }
@@ -1886,6 +1887,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                             start: Some("qwen4 start".into()),
                             stop: Some("qwen4 stop".into()),
                             idle_minutes: Some(15),
+                            unloads: false,
                         }),
                     },
                 },
@@ -1929,6 +1931,25 @@ fn samples() -> Vec<(&'static str, Sample)> {
                         context: Some(65_536),
                         hosting: WireHosting {
                             slots: Some(1),
+                            ..WireHosting::default()
+                        },
+                    },
+                },
+            ),
+        ),
+        (
+            "command_accounts_edit_unloads",
+            command(
+                296,
+                Op::Accounts {
+                    step: AccountsStep::Edit {
+                        id: crate::account::AccountId::new("gpu"),
+                        address: "http://127.0.0.1:8095".into(),
+                        key: None,
+                        context: None,
+                        hosting: WireHosting {
+                            idle_minutes: Some(10),
+                            unloads: true,
                             ..WireHosting::default()
                         },
                     },

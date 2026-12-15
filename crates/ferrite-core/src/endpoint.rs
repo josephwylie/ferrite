@@ -232,7 +232,8 @@ pub struct Hosting {
     /// How many Sessions use it at once, across every computer: none is
     /// as many as the server reports (`Reported::slots`), else no limit.
     pub slots: Option<NonZeroU32>,
-    /// How its server is started when asleep: none, and it is never.
+    /// How its server is rested once unused, and woken: none, and it is
+    /// neither.
     pub power: Option<Power>,
 }
 
@@ -312,12 +313,17 @@ pub mod kind_on_the_wire {
     }
 }
 
-/// How an Endpoint's server is started, and stopped.
+/// How an Endpoint's server is rested once unused, and woken.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Power {
-    pub start: Command,
-    /// None: it is never stopped.
-    pub stop: Option<Stop>,
+pub enum Power {
+    /// Ferrite has it unload its models once unused for `idle_minutes`,
+    /// freeing its GPU (ADR 0058): it loads them again at its next
+    /// request, so nothing starts it. Only for a server whose kind
+    /// unloads, which its home checks as it keeps it.
+    Unload { idle_minutes: NonZeroU32 },
+    /// The operator's commands: `start` wakes it, and `stop`, when given,
+    /// rests it.
+    Commands { start: Command, stop: Option<Stop> },
 }
 
 /// How an Endpoint's server is stopped once it has been unused for
@@ -358,16 +364,21 @@ impl std::fmt::Display for Command {
     }
 }
 
+/// `slots` as typed: none is no limit, and zero none at all.
+fn slots(slots: Option<u32>) -> Result<Option<NonZeroU32>, String> {
+    match slots {
+        Some(0) => Err("Give at least one slot, or none for no limit.".into()),
+        slots => Ok(slots.and_then(NonZeroU32::new)),
+    }
+}
+
 impl Hosting {
     /// The hosting `slots`, `start`, `stop` and `idle_minutes` say, as a
     /// window types them or a file keeps them: or why they are none. No
     /// stop without a start, nor an idle time without a stop.
     pub fn parse(slots: Option<u32>, start: Option<&str>, stop: Option<&str>, idle_minutes: Option<u32>) -> Result<Self, String> {
         let typed = |line: Option<&str>| line.map(str::trim).filter(|line| !line.is_empty()).map(Command::parse).transpose();
-        let slots = match slots {
-            Some(0) => return Err("Give at least one slot, or none for no limit.".into()),
-            slots => slots.and_then(NonZeroU32::new),
-        };
+        let slots = self::slots(slots)?;
         let (start, stop) = (typed(start)?, typed(stop)?);
         let stop = match (stop, idle_minutes.map(NonZeroU32::new)) {
             (None, None) => None,
@@ -378,20 +389,46 @@ impl Hosting {
         let power = match (start, stop) {
             (None, Some(_)) => return Err("A stop command needs a start command.".into()),
             (None, None) => None,
-            (Some(start), stop) => Some(Power { start, stop }),
+            (Some(start), stop) => Some(Power::Commands { start, stop }),
         };
         Ok(Self { slots, power })
     }
 
-    /// Its parts as `parse` takes them.
-    pub fn parts(&self) -> (Option<u32>, Option<&str>, Option<&str>, Option<u32>) {
-        let stop = self.power.as_ref().and_then(|power| power.stop.as_ref());
-        (
-            self.slots.map(NonZeroU32::get),
-            self.power.as_ref().map(|power| power.start.as_str()),
-            stop.map(|stop| stop.command.as_str()),
-            stop.map(|stop| stop.idle_minutes.get()),
-        )
+    /// The hosting that frees its server's GPU once it has been unused
+    /// for `idle_minutes`, with `slots`: or why not.
+    pub fn unloading(slots: Option<u32>, idle_minutes: Option<u32>) -> Result<Self, String> {
+        let idle_minutes = idle_minutes
+            .and_then(NonZeroU32::new)
+            .ok_or("Give how many idle minutes pass before the GPU is freed.")?;
+        Ok(Self {
+            slots: self::slots(slots)?,
+            power: Some(Power::Unload { idle_minutes }),
+        })
+    }
+
+    /// Its start command, when the operator's commands wake its server.
+    pub fn start(&self) -> Option<&Command> {
+        match &self.power {
+            Some(Power::Commands { start, .. }) => Some(start),
+            _ => None,
+        }
+    }
+
+    /// Its stop command and the idle minutes after which it runs.
+    pub fn stop(&self) -> Option<&Stop> {
+        match &self.power {
+            Some(Power::Commands { stop, .. }) => stop.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// The idle minutes after which Ferrite frees its server's GPU, when
+    /// it does.
+    pub fn unloads_after(&self) -> Option<NonZeroU32> {
+        match self.power {
+            Some(Power::Unload { idle_minutes }) => Some(idle_minutes),
+            _ => None,
+        }
     }
 }
 
@@ -548,10 +585,18 @@ mod tests {
         assert_eq!(Hosting::parse(None, Some("  "), Some(""), None), Ok(Hosting::default()), "blank is none");
         let whole = Hosting::parse(Some(4), Some("qwen4 start"), Some("qwen4 stop"), Some(15)).unwrap();
         assert_eq!(whole.slots.map(NonZeroU32::get), Some(4));
-        assert_eq!(whole.parts(), (Some(4), Some("qwen4 start"), Some("qwen4 stop"), Some(15)));
-        assert_eq!(Hosting::parse(whole.parts().0, whole.parts().1, whole.parts().2, whole.parts().3), Ok(whole));
+        assert_eq!(whole.start().map(Command::as_str), Some("qwen4 start"));
+        let stop = whole.stop().unwrap();
+        assert_eq!((stop.command.as_str(), stop.idle_minutes.get()), ("qwen4 stop", 15));
+        assert_eq!(whole.unloads_after(), None);
         let started = Hosting::parse(None, Some("qwen4 start"), None, None).unwrap();
-        assert!(started.power.is_some_and(|power| power.stop.is_none()));
+        assert!(started.start().is_some() && started.stop().is_none());
+        let freed = Hosting::unloading(Some(2), Some(10)).unwrap();
+        assert_eq!((freed.unloads_after().map(NonZeroU32::get), freed.start(), freed.stop()), (Some(10), None, None));
+        for idle in [None, Some(0)] {
+            assert!(Hosting::unloading(None, idle).unwrap_err().contains("idle minutes"), "{idle:?}");
+        }
+        assert!(Hosting::unloading(Some(0), Some(10)).unwrap_err().contains("at least one slot"));
         for (slots, start, stop, idle, said) in [
             (Some(0), None, None, None, "at least one slot"),
             (None, None, Some("qwen4 stop"), Some(5), "needs a start"),
@@ -562,6 +607,30 @@ mod tests {
         ] {
             let refused = Hosting::parse(slots, start, stop, idle).unwrap_err();
             assert!(refused.contains(said), "{refused}");
+        }
+    }
+
+    /// A server Ferrite unloads runs none of the operator's commands: a
+    /// window that sends both is refused in words, and either way goes
+    /// over the wire and back whole.
+    #[test]
+    fn a_server_is_rested_by_ferrite_or_by_commands_never_both() {
+        use crate::protocol::WireHosting;
+        let freed = WireHosting { idle_minutes: Some(10), unloads: true, ..WireHosting::default() };
+        assert_eq!(freed.to_core(), Hosting::unloading(None, Some(10)));
+        for (start, stop) in [(Some("qwen4 start"), None), (None, Some("qwen4 stop"))] {
+            let both = WireHosting { start: start.map(Into::into), stop: stop.map(Into::into), ..freed.clone() };
+            assert!(both.to_core().unwrap_err().contains("no start or stop command"), "{both:?}");
+        }
+        let blank = WireHosting { start: Some("  ".into()), ..freed.clone() };
+        assert!(blank.to_core().is_ok(), "a blank line is none");
+        for hosting in [
+            Hosting::unloading(Some(2), Some(10)).unwrap(),
+            Hosting::parse(Some(4), Some("qwen4 start"), Some("qwen4 stop"), Some(15)).unwrap(),
+            Hosting::parse(None, Some("qwen4 start"), None, None).unwrap(),
+            Hosting::default(),
+        ] {
+            assert_eq!(WireHosting::from(&hosting).to_core(), Ok(hosting));
         }
     }
 

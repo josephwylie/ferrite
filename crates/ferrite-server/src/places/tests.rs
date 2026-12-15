@@ -21,6 +21,7 @@ struct Stub {
     starting: Mutex<Starting>,
     starts: AtomicUsize,
     stops: AtomicUsize,
+    unloads: AtomicUsize,
     /// A stop waits until this is told, when it is set.
     held_stop: Mutex<Option<mpsc::Receiver<()>>>,
     /// Reading how `gpu` is hosted waits until this is told, when it is set.
@@ -98,6 +99,11 @@ impl Host for Arc<Stub> {
         Ok(())
     }
 
+    fn unload(&self, _: &EndpointName) -> Result<(), String> {
+        self.unloads.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
     fn trim(&self, _: &[EndpointName]) {}
 }
 
@@ -118,6 +124,7 @@ fn world(hosting: Hosting, up: bool) -> World {
         starting: Mutex::new(Starting::Comes),
         starts: AtomicUsize::new(0),
         stops: AtomicUsize::new(0),
+        unloads: AtomicUsize::new(0),
         held_stop: Mutex::new(None),
         held_hosting: Mutex::new(None),
         panics: AtomicBool::new(false),
@@ -303,6 +310,40 @@ fn a_server_rests_after_its_idle_minutes_and_not_before() {
     world.places.rest();
     std::thread::sleep(Duration::from_millis(50));
     assert_eq!(world.stub.stops.load(Ordering::SeqCst), 1, "stopped once");
+}
+
+/// A server Ferrite unloads is rested once its idle minutes pass, and not
+/// again while nobody uses it, however long; a use and its idle minutes
+/// rest it again. Nothing ever starts it: one that does not answer is
+/// refused in words.
+#[test]
+fn a_server_ferrite_unloads_is_rested_once_for_each_use_and_never_started() {
+    let world = world(Hosting::unloading(None, Some(15)).unwrap(), true);
+    let unloads = || world.stub.unloads.load(Ordering::SeqCst);
+    drop(world.take().unwrap());
+    world.step(14 * MINUTE);
+    world.places.rest();
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(unloads(), 0, "fourteen minutes is not idle enough");
+    world.step(MINUTE);
+    world.places.rest();
+    until("it unloads", || unloads() == 1);
+    for _ in 0..3 {
+        world.step(60 * MINUTE);
+        world.places.rest();
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(unloads(), 1, "unloaded once while nobody uses it");
+
+    drop(world.take().unwrap());
+    world.step(15 * MINUTE);
+    world.places.rest();
+    until("a use rests it again", || unloads() == 2);
+    assert_eq!(world.stub.stops.load(Ordering::SeqCst), 0, "no stop command runs");
+
+    world.stub.up.store(false, Ordering::SeqCst);
+    assert_eq!(world.take().err().unwrap(), "On pc, gpu did not answer at http://127.0.0.1:9: refused. Nothing ran.");
+    assert_eq!(world.stub.starts.load(Ordering::SeqCst), 0, "nothing starts it");
 }
 
 /// A place asked for while the stop command runs waits for it to end,

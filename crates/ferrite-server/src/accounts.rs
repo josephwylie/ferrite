@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ferrite_core::account::{Account, AccountId, AccountLabel, AccountSet, ActiveAccounts, Held, Record, Token, TOKEN_LIFETIME_MS};
-use ferrite_core::endpoint::{Address, Endpoint, EndpointName, Hosting, Reported, Whose};
+use ferrite_core::endpoint::{Address, Endpoint, EndpointName, Hosting, Kind, Reported, Whose};
 use ferrite_core::machine::remote::{random_secret, write_private};
 use ferrite_core::protocol::{
     AccountsStep, Done, ErrorCode, ServerMessage, WireError, WireHeldAccount, WireHeldEndpoint, WireHeldStatus,
@@ -543,6 +543,12 @@ impl Accounts {
         })
     }
 
+    /// Which server the Endpoint `name`, homed here, said it is when last
+    /// asked, if it did.
+    pub(crate) fn kind(&self, name: &EndpointName) -> Option<Kind> {
+        self.copy().reported.get(&name.account_id())?.kind
+    }
+
     /// Keep what the server of the Endpoint `id`, homed here, said of
     /// itself when asked what it serves (none: it was not asked). Never
     /// refused: a copy that cannot be written is logged, and the add or
@@ -780,7 +786,7 @@ impl Asking {
         let (models, reported) = match (ferrite_engine::providers::endpoint::models(name, &endpoint.address, &key), &self) {
             // A server its home starts may be off while it is changed: its
             // list, and what it said of itself, stand until it is asked again.
-            (Err(Unanswered::NotReached(_)), Asking::Edit { hosting, .. }) if hosting.power.is_some() => (endpoint.models.clone(), None),
+            (Err(Unanswered::NotReached(_)), Asking::Edit { hosting, .. }) if hosting.start().is_some() => (endpoint.models.clone(), None),
             // No other computer is asked to add one at this computer's own
             // address: say so.
             (Err(Unanswered::NotReached(why)), Asking::New { .. }) if endpoint.address.whose() == Whose::Here => {
@@ -795,6 +801,12 @@ impl Asking {
                 (listed.into_iter().map(|model| model.id).collect(), Some(reported))
             }
         };
+        if let Asking::New { hosting, .. } | Asking::Edit { hosting, .. } = &self {
+            if hosting.unloads_after().is_some() {
+                let kind = reported.and_then(|reported| reported.kind);
+                unloadable(name, &endpoint.address, kind, &key)?;
+            }
+        }
         let replaced = match &self {
             Asking::New { .. } => held.copy().set.record(&id).map(|record| record.changed_ms),
             Asking::Again { from } | Asking::Edit { from, .. } => Some(from.changed_ms),
@@ -864,6 +876,19 @@ impl By<'static> {
             standing: &anything,
             hosting: None,
         }
+    }
+}
+
+/// Whether Ferrite can have `name`, at `address` and of `kind`, unload its
+/// models, asked with `key`; or why its GPU cannot be freed so, in words.
+fn unloadable(name: &EndpointName, address: &Address, kind: Option<Kind>, key: &Withheld) -> Result<(), Unanswered> {
+    let refused = |why: String| Unanswered::Refused(format!("{why} Give it start and stop commands instead, or none."));
+    let Some(kind) = kind else {
+        return Err(refused(format!("{name} is no server Ferrite knows, so it cannot have it unload its models.")));
+    };
+    match ferrite_engine::providers::endpoint::unloads(address, kind, key) {
+        true => Ok(()),
+        false => Err(refused(format!("{name} runs {kind}, which Ferrite cannot have unload its models."))),
     }
 }
 
@@ -1311,7 +1336,6 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferrite_core::endpoint::Kind;
 
     /// The Server these tests' accounts are kept by.
     fn here() -> ServerId {
@@ -1602,6 +1626,11 @@ mod tests {
 
     /// `gpu` at `address`, added here with nothing typed.
     fn added(held: &Accounts, address: Address) -> WireHeldEndpoint {
+        adding(held, address, Hosting::default()).unwrap()
+    }
+
+    /// `gpu` at `address`, added here hosted as `hosting` says.
+    fn adding(held: &Accounts, address: Address, hosting: Hosting) -> Result<WireHeldEndpoint, Unanswered> {
         let new = Asking::New {
             endpoint: Endpoint {
                 address,
@@ -1611,9 +1640,39 @@ mod tests {
                 home: here(),
             },
             key: Withheld::new("not-a-real-key"),
-            hosting: Hosting::default(),
+            hosting,
         };
-        new.keep(held, &gpu(), 10).unwrap()
+        new.keep(held, &gpu(), 10)
+    }
+
+    /// Ferrite frees the GPU only of a server whose kind it can have
+    /// unload its models; any other is refused in words that say what to
+    /// give instead, and nothing is kept.
+    #[test]
+    fn only_a_server_that_unloads_is_kept_to_free_its_gpu() {
+        use ferrite_engine::providers::endpoint::testing::routes;
+        let held = Accounts::open(&crate::tests::scratch("held-unloads"), Vault::Files, here());
+        let freed = || Hosting::unloading(None, Some(10)).unwrap();
+        let models = r#"{"data":[{"id":"qwen4"}]}"#;
+        let (unknown, _) = routes(move |_| (200, models.into()));
+        let (lm_studio, _) = routes(move |path| match path {
+            "/api/v1/models" => (200, r#"{"models":[{"key":"qwen4","loaded_instances":[]}]}"#.into()),
+            _ => (200, models.into()),
+        });
+        for (address, said) in [(unknown, "is no server Ferrite knows"), (lm_studio, "runs LM Studio, which Ferrite cannot")] {
+            let Err(Unanswered::Refused(why)) = adding(&held, address, freed()) else {
+                panic!("refused");
+            };
+            assert!(why.contains(said) && why.ends_with("Give it start and stop commands instead, or none."), "{why}");
+            assert!(held.copy().set.held(&gpu().account_id()).is_none(), "nothing kept");
+        }
+        let (polystrata, _) = routes(move |path| match path {
+            "/health" => (200, r#"{"status":"ok","service":"strata"}"#.into()),
+            _ => (200, models.into()),
+        });
+        let kept = adding(&held, polystrata, freed()).unwrap();
+        assert_eq!(kept.hosting.and_then(|hosting| hosting.to_core().ok()), Some(freed()));
+        assert_eq!(held.kind(&gpu()), Some(Kind::PolyStrata));
     }
 
     /// What a server says of itself is kept by its home across a reopen,
