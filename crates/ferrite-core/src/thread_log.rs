@@ -645,10 +645,14 @@ impl LogRecord {
 }
 
 /// The Notice a provider switch leaves in the transcript, live and on
-/// replay alike.
+/// replay alike. A served model continues on its server, not on Claude.
 pub fn handover_notice(to: Provider, model: Option<&str>) -> String {
     let label = crate::models::label(model.unwrap_or("default"), &[]);
-    format!("continued on {to} · {label} — the earlier conversation is handed over as context")
+    let on = match crate::endpoint::Served::of(to, model) {
+        Ok(Some(served)) => served.endpoint.to_string(),
+        _ => to.to_string(),
+    };
+    format!("continued on {on} · {label} — the earlier conversation is handed over as context")
 }
 
 /// How a persisted turn ended: `"completed"`, `"interrupted"`, or
@@ -1654,6 +1658,18 @@ impl Record {
 mod tests {
     use super::*;
     use crate::account::{Account, AccountId};
+
+    /// A handover onto a served model says the server it continues on and
+    /// the model by the server's id; onto a Provider's, the Provider.
+    #[test]
+    fn a_handover_names_the_server_a_served_model_continues_on() {
+        let tail = " — the earlier conversation is handed over as context";
+        assert_eq!(
+            handover_notice(Provider::Claude, Some("@gpu/qwen3-coder-30b")),
+            format!("continued on gpu · qwen3-coder-30b{tail}")
+        );
+        assert_eq!(handover_notice(Provider::Codex, None), format!("continued on Codex · default{tail}"));
+    }
 
     #[test]
     fn a_turns_record_names_its_account() {

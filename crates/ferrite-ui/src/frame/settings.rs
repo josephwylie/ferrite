@@ -626,7 +626,7 @@ pub fn model_options(
     for model in catalog.into_iter().filter(|model| model.value != "default") {
         let selected = !represented && chosen.is_some_and(|chosen| model.is(chosen));
         represented |= selected;
-        options.push((model.display.into(), selected, Some(model.value)));
+        options.push((crate::provider::listed_name(&model).into(), selected, Some(model.value)));
     }
     if !represented {
         let chosen = chosen.expect("the default always has a row");
@@ -763,6 +763,18 @@ mod tests {
             &("private-model".into(), true, Some("private-model".into()))
         );
         assert_eq!(options.iter().filter(|(_, on, _)| *on).count(), 1);
+    }
+
+    /// A served model in Claude's chooser names its server, chosen or not.
+    #[test]
+    fn a_served_model_is_offered_with_its_server() {
+        let gpu = ferrite_core::endpoint::EndpointName::parse("gpu").unwrap();
+        let catalog = ferrite_core::endpoint::rows(&gpu, &["qwen3-coder-30b".into()]);
+        let options = model_options(catalog, Some("@gpu/qwen3-coder-30b"));
+        assert_eq!(
+            options.last().unwrap(),
+            &("qwen3-coder-30b \u{b7} gpu".into(), true, Some("@gpu/qwen3-coder-30b".into()))
+        );
     }
 
     #[test]
