@@ -508,6 +508,26 @@ fn a_park_while_the_server_is_used_rests_nothing() {
     until("rested after its idle minutes", || unloads() == 1);
 }
 
+/// A park by a holder on another computer whose place was let go already,
+/// silent too long, rests nothing: the server another used since waits its
+/// idle minutes.
+#[test]
+fn a_park_by_a_holder_let_go_already_rests_nothing() {
+    let world = world(Hosting::unloading(Some(1), Some(10)).unwrap(), true);
+    let unloads = || world.stub.unloads.load(Ordering::SeqCst);
+    until("the other computer's holder is seated", || world.there("there", false) == Spot::Held { wanted: false });
+    world.step(SILENT);
+    world.places.rest();
+    drop(world.take().unwrap());
+
+    world.places.release(&gpu(), "there".into(), GivenBack::Parked);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(unloads(), 0, "it held no place when parked");
+    world.step(10 * MINUTE);
+    world.places.rest();
+    until("rested after its idle minutes", || unloads() == 1);
+}
+
 /// A holder on another computer that stops asking is let go, and the
 /// place it held goes to the next in line.
 #[test]

@@ -244,15 +244,17 @@ impl Line {
     }
 
     /// Let `holder` go; the last place given back on a server that answers
-    /// and `stops` starts its idle time.
-    fn leave(&mut self, holder: &HolderId, now: Instant, stops: bool) {
+    /// and `stops` starts its idle time. Whether it held a place.
+    fn leave(&mut self, holder: &HolderId, now: Instant, stops: bool) -> bool {
         self.waiting.retain(|waiting| waiting != holder);
         self.heard.remove(holder);
-        if self.held.remove(holder).is_some() && self.idle() && stops {
+        let held = self.held.remove(holder).is_some();
+        if held && self.idle() && stops {
             if let Power::Up { idle_since } = &mut self.power {
                 *idle_since = Some(now);
             }
         }
+        held
     }
 
     fn idle(&self) -> bool {
@@ -443,9 +445,10 @@ impl Places {
         self.leave(name, &HolderId::There(holder), true, why);
     }
 
-    /// Let `holder` go. A park that leaves a server that answers unused,
-    /// nobody holding or waiting, rests it now if its hosting rests it;
-    /// any other way starts its idle minutes.
+    /// Let `holder` go. A park that gives back a place and leaves a server
+    /// that answers unused, nobody holding or waiting, rests it now if its
+    /// hosting rests it; any other way starts its idle minutes. A holder
+    /// that no longer holds one, let go already, rests nothing.
     fn leave(&self, name: &EndpointName, holder: &HolderId, released: bool, why: GivenBack) {
         let hosting = self.0.host.hosting(name).unwrap_or_default();
         let now = self.now();
@@ -455,10 +458,10 @@ impl Places {
             line.released.insert(holder.clone(), now);
         }
         line.refused.remove(holder);
-        line.leave(holder, now, rests(&hosting));
+        let held = line.leave(holder, now, rests(&hosting));
         line.seat(hosting.slots);
         self.wake_if_due(name, line);
-        let unused = line.idle() && matches!(line.power, Power::Up { idle_since: Some(_) });
+        let unused = held && line.idle() && matches!(line.power, Power::Up { idle_since: Some(_) });
         match Rest::of(&hosting) {
             Some((_, rest)) if why == GivenBack::Parked && unused => self.begin_rest(name, line, rest, now),
             _ => {}
