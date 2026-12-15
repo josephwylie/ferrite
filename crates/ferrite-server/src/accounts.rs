@@ -728,7 +728,12 @@ impl Asking {
             }
             Asking::Edit { endpoint, key, .. } => (endpoint.clone(), key.clone().map_or_else(kept_key, Ok)?),
         };
-        let models = ferrite_engine::providers::endpoint::models(name, &endpoint.address, &key)?;
+        let models = match (ferrite_engine::providers::endpoint::models(name, &endpoint.address, &key), &self) {
+            // A server its home starts may be off while it is changed: its
+            // list stands until a Session wakes it.
+            (Err(Unanswered::NotReached(_)), Asking::Edit { hosting, .. }) if hosting.power.is_some() => endpoint.models.clone(),
+            (asked, _) => asked?,
+        };
         let replaced = match &self {
             Asking::New { .. } => held.copy().set.record(&id).map(|record| record.changed_ms),
             Asking::Again { from } | Asking::Edit { from, .. } => Some(from.changed_ms),

@@ -47,7 +47,10 @@ keeps it and is its home (`Cockpit::connect_endpoint`). The operator
 never picks a computer. A change is its own step, `accounts edit`, sent
 to the home (`Cockpit::edit_endpoint`): it replaces the record and its
 hosting whole, asked again as a new one is, and a blank key keeps the
-key. It is stamped later than the record it replaces, whatever the
+key. One the change gives a start command may be off: unreached, it
+keeps the models it listed, which a Session's start checks anyway. An
+add has no such leave, since answering is how its home is found. It is
+stamped later than the record it replaces, whatever the
 home's clock says. `refresh` and `remove` go to the home too. Another
 Server refuses a change of an Endpoint homed elsewhere in words, and a
 sync from another Server never changes an Endpoint homed here; a

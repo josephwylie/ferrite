@@ -284,6 +284,15 @@ fn an_endpoint_is_changed_only_on_its_home() {
     let kept = set.held(&gpu()).and_then(|held| held.endpoint()).unwrap();
     assert_eq!(kept.address.to_string(), address, "a change refused changes nothing");
 
+    let off = closed().to_string();
+    let started = answered(&mut window, |window| window.edit_endpoint(gpu(), off.clone(), None, Some(1000), hosting()));
+    let Done::Endpoint { endpoint } = started.unwrap() else {
+        panic!("a change answers with the Endpoint");
+    };
+    assert_eq!(endpoint.endpoint.address.to_string(), off, "one its home starts is changed while it is off");
+    assert_eq!(endpoint.endpoint.models, ["qwen3-coder"], "its list stands until it is woken");
+    assert_eq!(endpoint.hosting, Some(WireHosting::from(&hosting())));
+
     let none = answered(&mut window, |window| {
         window.connect_endpoint("cold".into(), closed().to_string(), None, None, None)
     })

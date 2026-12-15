@@ -220,7 +220,8 @@ impl Cockpit {
     /// Change the Endpoint `id` on its home: its address, its key (none
     /// keeps the key it has), its context window and how its home hosts
     /// it. Its home asks it again what it serves first, and refuses the
-    /// change in words if it does not answer. The answer is
+    /// change in words if it does not answer, unless the change gives it
+    /// a start command: one its home starts may be off. The answer is
     /// `Done::Endpoint`.
     pub fn edit_endpoint(
         &mut self,
