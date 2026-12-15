@@ -13,6 +13,7 @@ use super::cli::{self, Context};
 use super::schema::*;
 use super::*;
 use ferrite_core::drive;
+use ferrite_core::endpoint::GivenBack;
 use ferrite_core::protocol::{WireAnswer, WireSound};
 
 // ------------------------------------------------------------ waiting
@@ -766,6 +767,7 @@ fn samples() -> Vec<Request> {
         request(Method::EndpointRelease(EndpointReleaseParams {
             endpoint: "gpu".into(),
             holder: "0123456789abcdef0123456789abcdef-1".into(),
+            why: GivenBack::Ended,
         })),
         request(Method::EndpointAddress(EndpointParams { endpoint: "gpu".into() })),
         request(Method::ToolsList(ToolsListParams {
@@ -990,6 +992,14 @@ fn later_samples() -> Vec<(&'static str, Request)> {
                     account: None,
                 }),
                 ..thread_start()
+            })),
+        ),
+        (
+            "endpoint_release_parked",
+            request(Method::EndpointRelease(EndpointReleaseParams {
+                endpoint: "gpu".into(),
+                holder: "0123456789abcdef0123456789abcdef-1".into(),
+                why: GivenBack::Parked,
             })),
         ),
     ]

@@ -714,8 +714,8 @@ const HOME: &str = "0123456789abcdef0123456789abcdef";
 
 /// The holders a Server names, reaching through `api` the home's API of
 /// `home_api`, their waits on the system clock.
-fn home(name: &str, places: Arc<Mutex<Places>>, asks: Arc<AtomicUsize>, older: bool) -> Holders {
-    let (dir, api) = home_api(name, places, asks, older);
+fn home(name: &str, places: Arc<Mutex<Places>>, asks: Arc<AtomicUsize>, built: Built) -> Holders {
+    let (dir, api) = home_api(name, places, asks, built);
     let dial = move |_: &ferrite_core::machine::Machine| crate::tests::fake_ssh(api.clone(), Arc::default());
     holders(dir, Box::new(dial), Box::new(Instant::now))
 }
@@ -728,12 +728,21 @@ fn holders(dir: std::path::PathBuf, dial: crate::peers::DialMachine, clock: Box<
     Holders::new(peers, &ferrite_core::server::ServerId::new("fedcba9876543210fedcba9876543210"))
 }
 
+/// Which Server a fake home answers as.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Built {
+    /// From before places: it knows neither method.
+    BeforePlaces,
+    /// From before a place given back said why: it reads no reason.
+    BeforeReasons,
+    Now,
+}
+
 /// A home's API, answering `endpoint.hold` and `endpoint.release` from
-/// whatever `places` holds now, as its Server does, but waiting at most
-/// 200 ms on a spot that stands; each hold asked is counted in `asks`. An
-/// `older` home is a Server from before places, which knows neither. Its
-/// scratch directory, and where the API listens.
-fn home_api(name: &str, places: Arc<Mutex<Places>>, asks: Arc<AtomicUsize>, older: bool) -> (std::path::PathBuf, std::path::PathBuf) {
+/// whatever `places` holds now, as its Server does when `built` so, but
+/// waiting at most 200 ms on a spot that stands; each hold asked is
+/// counted in `asks`. Its scratch directory, and where the API listens.
+fn home_api(name: &str, places: Arc<Mutex<Places>>, asks: Arc<AtomicUsize>, built: Built) -> (std::path::PathBuf, std::path::PathBuf) {
     use ferrite_core::link;
     use ferrite_engine::api::schema::{EndpointHoldParams, EndpointReleaseParams};
     let dir = crate::tests::scratch(name);
@@ -751,7 +760,7 @@ fn home_api(name: &str, places: Arc<Mutex<Places>>, asks: Arc<AtomicUsize>, olde
                     let places = places.lock().unwrap().clone();
                     let result = match request["method"].as_str() {
                         Some("identity.get") => Ok(serde_json::json!({ "server_id": HOME, "endpoints": true })),
-                        Some("endpoint.hold") if !older => {
+                        Some("endpoint.hold") if built != Built::BeforePlaces => {
                             asks.fetch_add(1, Ordering::SeqCst);
                             let params: EndpointHoldParams = serde_json::from_value(params).unwrap();
                             let seen = params.seen.map(remote::spot);
@@ -760,9 +769,10 @@ fn home_api(name: &str, places: Arc<Mutex<Places>>, asks: Arc<AtomicUsize>, olde
                                 spot => Ok(serde_json::json!({ "spot": remote::wire(&spot) })),
                             }
                         }
-                        Some("endpoint.release") if !older => {
+                        Some("endpoint.release") if built != Built::BeforePlaces => {
                             let params: EndpointReleaseParams = serde_json::from_value(params).unwrap();
-                            places.release(&gpu(), params.holder, GivenBack::Ended);
+                            let why = if built == Built::Now { params.why } else { GivenBack::Ended };
+                            places.release(&gpu(), params.holder, why);
                             Ok(serde_json::json!({ "ok": true }))
                         }
                         _ => Err(("unknown_method", "no such method".to_owned())),
@@ -789,7 +799,7 @@ fn home_id() -> ferrite_core::server::ServerId {
 #[test]
 fn a_home_from_before_places_says_to_update_it() {
     let world = world(hosting(None, false, None), true);
-    let holders = home("places-older-home", Arc::new(Mutex::new(world.places.clone())), Arc::default(), true);
+    let holders = home("places-older-home", Arc::new(Mutex::new(world.places.clone())), Arc::default(), Built::BeforePlaces);
     let refused = holders.take(&home_id(), &gpu(), &mut |_| {}, &AtomicBool::new(false)).err().unwrap();
     assert_eq!(refused, "Update Ferrite on pc to run gpu from here. Nothing ran.");
 }
@@ -804,7 +814,7 @@ fn a_kept_place_waits_on_its_home_across_a_restart() {
     let before = world(hosting(Some(1), true, None), true);
     let places = Arc::new(Mutex::new(before.places.clone()));
     let asks = Arc::new(AtomicUsize::new(0));
-    let holders = home("places-keeper", Arc::clone(&places), Arc::clone(&asks), false);
+    let holders = home("places-keeper", Arc::clone(&places), Arc::clone(&asks), Built::Now);
     let held = holders.take(&home_id(), &gpu(), &mut |_| {}, &AtomicBool::new(false)).unwrap();
     assert!(!held.wanted());
 
@@ -823,6 +833,36 @@ fn a_kept_place_waits_on_its_home_across_a_restart() {
     *places.lock().unwrap() = taken.places.clone();
     until("the place given to another is wanted", || held.wanted());
     drop(other);
+}
+
+/// A park on another computer reaches the home with its reason: the home
+/// rests the server it leaves unused at once. A place given back any other
+/// way, or parked through a home from before reasons, waits its idle
+/// minutes.
+#[test]
+fn a_park_from_another_computer_rests_its_server_at_once() {
+    for (built, given) in [
+        (Built::Now, GivenBack::Parked),
+        (Built::Now, GivenBack::Ended),
+        (Built::BeforeReasons, GivenBack::Parked),
+    ] {
+        let world = world(Hosting::unloading(None, Some(10)).unwrap(), true);
+        let unloads = || world.stub.unloads.load(Ordering::SeqCst);
+        let name = format!("places-park-{}-{given:?}", built == Built::Now);
+        let holders = home(&name, Arc::new(Mutex::new(world.places.clone())), Arc::default(), built);
+        let held = holders.take(&home_id(), &gpu(), &mut |_| {}, &AtomicBool::new(false)).unwrap();
+        held.give_back(given);
+        if (built, given) == (Built::Now, GivenBack::Parked) {
+            until("rested at once", || unloads() == 1);
+            continue;
+        }
+        until("given back", || world.line(Line::idle));
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(unloads(), 0, "built now: {}, {given:?}", built == Built::Now);
+        world.step(10 * MINUTE);
+        world.places.rest();
+        until("rested after its idle minutes", || unloads() == 1);
+    }
 }
 
 /// A server refused as busy is still up, though the Session that kept it
@@ -908,7 +948,7 @@ struct Switched {
 
 impl Switched {
     fn new(name: &str, places: &Places) -> Self {
-        let (dir, api) = home_api(name, Arc::new(Mutex::new(places.clone())), Arc::default(), false);
+        let (dir, api) = home_api(name, Arc::new(Mutex::new(places.clone())), Arc::default(), Built::Now);
         let (way, dials, silent) = (Arc::new(Mutex::new(Way::Open)), Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(Vec::new())));
         let (going, dialled, kept) = (Arc::clone(&way), Arc::clone(&dials), Arc::clone(&silent));
         let dial = move |_: &ferrite_core::machine::Machine| -> ferrite_core::machine::Dial {
