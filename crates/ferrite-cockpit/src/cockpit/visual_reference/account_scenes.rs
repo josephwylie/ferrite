@@ -127,6 +127,7 @@ pub(super) fn build(state: &str) -> (Scene, Setup) {
                 address: "http://127.0.0.1:8080".into(),
                 context: Some(131_072),
                 hosting: gpu_hosting(),
+                unloads: false,
             };
             view.endpoint_sheet(ferrite_settings::endpoint::Purpose::Edit(kept), cx);
         }

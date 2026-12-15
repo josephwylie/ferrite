@@ -235,6 +235,7 @@ impl CockpitView {
             address: shared.endpoint.address.to_string(),
             context: shared.endpoint.context,
             hosting: home.hosting,
+            unloads: home.reported.unloads,
         };
         self.endpoint_sheet(Purpose::Edit(kept), cx);
     }

@@ -3,7 +3,9 @@
 //! key; one press unfolds the rest: its context window and how its home
 //! hosts it (slots, a start command, a stop command and the idle minutes
 //! before it). Changing, it shows the server's name, fixed, and fills in
-//! the rest as its home keeps it, the key left blank to keep it. What is
+//! the rest as its home keeps it, the key left blank to keep it; a server
+//! its home can unload has "Free the GPU when idle" and its idle minutes,
+//! which stand in for the commands while it is on (ADR 0058). What is
 //! typed is parsed at this edge: a number or a pairing that cannot be is
 //! refused under the fields before anything is asked. The rest goes out
 //! through its `Connect`, which the Cockpit makes over the server's home
@@ -54,6 +56,8 @@ pub struct Kept {
     pub address: String,
     pub context: Option<u32>,
     pub hosting: Hosting,
+    /// Its home says Ferrite can have it unload its models.
+    pub unloads: bool,
 }
 
 /// What the sheet asks of the window.
@@ -91,9 +95,11 @@ impl Lines {
         ]
     }
 
-    /// The lines that fold away, in order.
-    fn folded(&self) -> [&Entity<Composer>; 5] {
-        [&self.context, &self.slots, &self.start, &self.stop, &self.idle]
+    /// The lines that fold away, in order: the commands and their idle
+    /// minutes only while Ferrite does not free the GPU (`frees`).
+    fn folded(&self, frees: bool) -> Vec<&Entity<Composer>> {
+        let commands = [&self.start, &self.stop, &self.idle];
+        [&self.context, &self.slots].into_iter().chain(commands.into_iter().filter(|_| !frees)).collect()
     }
 }
 
@@ -103,6 +109,9 @@ pub struct EndpointView {
     lines: Lines,
     /// The context window and the hosting lines are shown.
     unfolded: bool,
+    /// "Free the GPU when idle", on or off, on a server its home can
+    /// unload: while on, the idle minutes are its, and no command is sent.
+    frees: Option<bool>,
     /// The connect out, while the home asks the server.
     asking: Option<Receiver<io::Result<Done>>>,
     /// Why the last Add or Save did not take, as it was said.
@@ -116,6 +125,9 @@ impl EventEmitter<EndpointEvent> for EndpointView {}
 const NO_CONTEXT: &str = "The context window is a number of tokens, like 131072";
 const NO_SLOTS: &str = "Slots is a whole number, 1 or more";
 const NO_IDLE: &str = "Stop after idle minutes is a whole number, 1 or more";
+const NO_FREE_IDLE: &str = "Idle minutes is a whole number, 1 or more";
+/// The switch that has the home free the server's GPU once it idles.
+const FREES: &str = "Free the GPU when idle";
 const STOP_WITHOUT_START: &str = "A stop command needs a start command";
 const IDLE_WITHOUT_STOP: &str = "Stop after idle minutes needs a stop command";
 /// The idle minutes a stop command waits when none are given, and those
@@ -149,10 +161,11 @@ impl EndpointView {
         for line in lines.all() {
             cx.observe(line, |_, _, cx| cx.notify()).detach();
         }
-        let mut unfolded = false;
+        let (mut unfolded, mut frees) = (false, None);
         if let Purpose::Edit(kept) = &purpose {
             let hosting = &kept.hosting;
             let (start, stop) = (hosting.start(), hosting.stop());
+            let idle = stop.map(|stop| stop.idle_minutes).or(hosting.unloads_after());
             let number = |count: Option<u32>| count.map(|count| count.to_string()).unwrap_or_default();
             let line = |command: Option<&ferrite_core::endpoint::Command>| command.map(ToString::to_string).unwrap_or_default();
             let filled = [
@@ -162,18 +175,21 @@ impl EndpointView {
                 (&lines.slots, number(hosting.slots.map(|slots| slots.get()))),
                 (&lines.start, line(start)),
                 (&lines.stop, line(stop.map(|stop| &stop.command))),
-                (&lines.idle, number(stop.map(|stop| stop.idle_minutes.get()))),
+                (&lines.idle, number(idle.map(std::num::NonZeroU32::get))),
             ];
             for (line, text) in filled {
                 line.update(cx, |line, cx| line.fill(text, cx));
             }
-            unfolded = kept.context.is_some() || kept.hosting != Hosting::default();
+            unfolded = kept.context.is_some() || hosting.slots.is_some() || start.is_some();
+            let freed = hosting.unloads_after().is_some();
+            frees = (kept.unloads || freed).then_some(freed);
         }
         Self {
             purpose,
             connect,
             lines,
             unfolded,
+            frees,
             asking: None,
             refused: None,
             focus: cx.focus_handle(),
@@ -190,16 +206,25 @@ impl EndpointView {
         self.focus.contains_focused(window, cx)
     }
 
-    /// The lines drawn now, in order: a change's name is fixed, and the
+    /// The lines drawn now, in order: a change's name is fixed, the idle
+    /// minutes follow "Free the GPU when idle" while it is on, and the
     /// folded lines are drawn while unfolded.
     fn shown(&self) -> Vec<&Entity<Composer>> {
         let editing = matches!(self.purpose, Purpose::Edit(_));
+        let frees = self.frees == Some(true);
         let lines = &self.lines;
         [&lines.name, &lines.address, &lines.key]
             .into_iter()
             .skip(usize::from(editing))
-            .chain(self.unfolded.then(|| lines.folded()).into_iter().flatten())
+            .chain(frees.then_some(&lines.idle))
+            .chain(self.unfolded.then(|| lines.folded(frees)).into_iter().flatten())
             .collect()
+    }
+
+    /// Flip "Free the GPU when idle"; what each line holds stays.
+    fn flip(&mut self, cx: &mut Context<Self>) {
+        self.frees = self.frees.map(|on| !on);
+        cx.notify();
     }
 
     /// Unfold the folded lines, or fold them away; what they hold stays.
@@ -221,7 +246,18 @@ impl EndpointView {
         let typed = |line: &Entity<Composer>| form_sheet::typed(line, cx);
         let context = whole(typed(&self.lines.context), NO_CONTEXT)?;
         let slots = whole(typed(&self.lines.slots), NO_SLOTS)?;
-        let idle = whole(typed(&self.lines.idle), NO_IDLE)?;
+        let frees = self.frees == Some(true);
+        let idle = whole(typed(&self.lines.idle), if frees { NO_FREE_IDLE } else { NO_IDLE })?;
+        let connection = |hosting| Connection {
+            name: typed(&self.lines.name).unwrap_or_default(),
+            address: typed(&self.lines.address).unwrap_or_default(),
+            key: typed(&self.lines.key).map(Withheld::new),
+            context,
+            hosting,
+        };
+        if frees {
+            return Ok(connection(Hosting::unloading(slots, Some(idle.unwrap_or(IDLE_MINUTES.get())))?));
+        }
         let (start, stop) = (typed(&self.lines.start), typed(&self.lines.stop));
         if stop.is_some() && start.is_none() {
             return Err(STOP_WITHOUT_START.into());
@@ -230,14 +266,7 @@ impl EndpointView {
             return Err(IDLE_WITHOUT_STOP.into());
         }
         let idle = stop.as_ref().map(|_| idle.unwrap_or(IDLE_MINUTES.get()));
-        let hosting = Hosting::parse(slots, start.as_deref(), stop.as_deref(), idle)?;
-        Ok(Connection {
-            name: typed(&self.lines.name).unwrap_or_default(),
-            address: typed(&self.lines.address).unwrap_or_default(),
-            key: typed(&self.lines.key).map(Withheld::new),
-            context,
-            hosting,
-        })
+        Ok(connection(Hosting::parse(slots, start.as_deref(), stop.as_deref(), idle)?))
     }
 
     /// Add or Save: what cannot be is refused here; the rest goes to the
@@ -335,7 +364,15 @@ impl EndpointView {
             Purpose::Add => ("Self-hosted server".into(), "Optional", "Add", "endpoint-add"),
             Purpose::Edit(kept) => (kept.name.clone().into(), "Unchanged", "Save", "endpoint-save"),
         };
+        let frees = self.frees == Some(true);
         let folded = self.unfolded.then(|| {
+            let commands = (!frees).then(|| {
+                [
+                    self.line("Start command", "Optional, like qwen4 start", &lines.start, "endpoint-start-focused", window, cx),
+                    self.line("Stop command", "Optional", &lines.stop, "endpoint-stop-focused", window, cx),
+                    self.line("Stop after idle minutes", "10", &lines.idle, "endpoint-idle-focused", window, cx),
+                ]
+            });
             gpui::div()
                 .flex()
                 .flex_col()
@@ -357,17 +394,22 @@ impl EndpointView {
                     window,
                     cx,
                 ))
-                .child(self.line(
-                    "Start command",
-                    "Optional, like qwen4 start",
-                    &lines.start,
-                    "endpoint-start-focused",
-                    window,
-                    cx,
-                ))
-                .child(self.line("Stop command", "Optional", &lines.stop, "endpoint-stop-focused", window, cx))
-                .child(self.line("Stop after idle minutes", "10", &lines.idle, "endpoint-idle-focused", window, cx))
+                .children(commands.into_iter().flatten())
         });
+        let switch = self.frees.map(|on| {
+            let toggle = ferrite_ui::components::toggle_button("endpoint-frees", on, FREES, cx)
+                .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    view.flip(cx);
+                }));
+            gpui::div()
+                .flex()
+                .items_center()
+                .gap(gpui::px(ferrite_ui::theme::S5))
+                .child(ferrite_ui::components::text_ui().flex_1().min_w_0().child(FREES))
+                .child(gpui::div().debug_selector(|| "endpoint-frees".into()).child(toggle))
+        });
+        let idle = frees.then(|| self.line("Idle minutes", "10", &lines.idle, "endpoint-idle-focused", window, cx));
         let body = gpui::div()
             .flex()
             .flex_col()
@@ -378,6 +420,8 @@ impl EndpointView {
             })
             .child(self.line("Address", "http://127.0.0.1:8080", &lines.address, "endpoint-address-focused", window, cx))
             .child(self.line("Key", key_hint, &lines.key, "endpoint-key-focused", window, cx))
+            .children(switch)
+            .children(idle)
             .children(folded)
             .children(
                 self.refused
@@ -545,6 +589,7 @@ mod tests {
             address: "http://100.64.0.7:8080".into(),
             context: Some(131_072),
             hosting: Hosting::parse(Some(2), Some("qwen4 start"), Some("qwen4 stop"), Some(15)).unwrap(),
+            unloads: false,
         }
     }
 
@@ -711,6 +756,7 @@ mod tests {
         assert!(said.starts_with("gpu"), "its name, its title: {said}");
         assert!(!said.contains("Name") && !said.contains("Self-hosted server"), "{said}");
         assert!(said.contains("Unchanged"), "{said}");
+        assert!(!shows(cx, "endpoint-frees"), "its home cannot unload it");
         assert!(shows(cx, "endpoint-options-fields"), "what is set shows");
         assert!(shows(cx, "endpoint-address-focused"), "the keyboard on its first line");
         assert_eq!(text_of(&view, cx, |lines| &lines.address), "http://100.64.0.7:8080");
@@ -739,6 +785,49 @@ mod tests {
         server.borrow_mut().waiting.remove(0).send(Ok(kept("gpu"))).unwrap();
         pump(&view, cx);
         assert_eq!(heard.take(), [EndpointEvent::Kept(AccountId::new("gpu"))]);
+    }
+
+    /// A server its home can unload opens with "Free the GPU when idle" and
+    /// its idle minutes, no command line drawn while it is on, and Save
+    /// sends the unload, its slots kept. Off, the commands are back under
+    /// Options, the minutes a stop command's; on again, what they hold is
+    /// not sent.
+    #[gpui::test]
+    fn a_server_that_unloads_saves_its_switch_and_minutes(cx: &mut TestAppContext) {
+        let freed = Kept {
+            context: None,
+            hosting: Hosting::unloading(Some(2), Some(15)).unwrap(),
+            unloads: true,
+            ..gpu()
+        };
+        let (view, server, _, cx) = open(cx, Purpose::Edit(freed));
+        let saved = |cx: &mut VisualTestContext| {
+            click(cx, "endpoint-save");
+            let asked = server.borrow().asked.last().cloned().map(|asked| asked.hosting);
+            if let Some(waiting) = server.borrow_mut().waiting.pop() {
+                waiting.send(Err(io::Error::other("not yet"))).unwrap();
+            }
+            pump(&view, cx);
+            asked
+        };
+        assert!(shows(cx, "endpoint-frees"));
+        assert_eq!(text_of(&view, cx, |lines| &lines.idle), "15");
+        let said = says(cx);
+        assert!(said.contains("Idle minutes") && !said.contains("Start command"), "{said}");
+        assert_eq!(saved(cx), Hosting::unloading(Some(2), Some(15)).ok());
+        type_in(&view, cx, |lines| &lines.idle, "0");
+        click(cx, "endpoint-save");
+        assert_eq!(cx.update(|window, _| window.debug_text("endpoint-refused")).unwrap_or_default(), [NO_FREE_IDLE]);
+        type_in(&view, cx, |lines| &lines.idle, "15");
+
+        click(cx, "endpoint-frees");
+        let said = says(cx);
+        assert!(said.contains("Start command") && said.contains("Stop after idle minutes"), "{said}");
+        type_in(&view, cx, |lines| &lines.start, "qwen4 start");
+        type_in(&view, cx, |lines| &lines.stop, "qwen4 stop");
+        assert_eq!(saved(cx), Hosting::parse(Some(2), Some("qwen4 start"), Some("qwen4 stop"), Some(15)).ok());
+        click(cx, "endpoint-frees");
+        assert_eq!(saved(cx), Hosting::unloading(Some(2), Some(15)).ok(), "the commands are not sent");
     }
 
     /// A server with nothing optional set opens folded for a change too.
