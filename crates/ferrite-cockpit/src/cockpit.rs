@@ -1183,6 +1183,14 @@ impl CockpitView {
         if idle {
             return brought;
         }
+        // A new Pane whose first send still starts shows what its Thread
+        // waits on (`draft_start`), so it looks again as that Thread moves.
+        for pane in &self.panes {
+            let starts = pane.identity.draft().and_then(|draft| self.cockpit.read(cx).draft_thread(draft));
+            if starts.is_some_and(|thread| frame.iter().any(|update| update.thread == thread)) {
+                self.notify_part(parts::Part::Pane(pane.identity), cx);
+            }
+        }
         let mut turn_ended = false;
         for update in &frame {
             if let Some(index) = self.pane_for(update.thread) {

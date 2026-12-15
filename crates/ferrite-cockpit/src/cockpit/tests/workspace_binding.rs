@@ -648,18 +648,26 @@ fn a_draft_whose_start_waits_says_what_it_waits_on(cx: &mut TestAppContext) {
     use ferrite_engine::session::SessionLifecycle;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
-    /// Every start waits for a place on its server, two ahead of it, until
-    /// it is given up.
-    struct Waits(Arc<AtomicBool>);
+    /// Every start waits for a place on its server, two ahead of it, then
+    /// on that server's start once it `wakes`, until it is given up.
+    struct Waits {
+        given_up: Arc<AtomicBool>,
+        wakes: Arc<AtomicBool>,
+    }
     impl Spawner for Waits {
         fn spawn(&mut self, _: ferrite_client::cockpit::SpawnRequest) -> std::io::Result<Box<dyn Session>> {
             panic!("use start")
         }
         fn start(&mut self, _: ferrite_client::cockpit::SpawnRequest) -> std::io::Result<SessionLifecycle> {
-            let given_up = self.0.clone();
+            let (given_up, wakes) = (self.given_up.clone(), self.wakes.clone());
             SessionLifecycle::background(move |starting| {
                 starting.wait(Some(ferrite_core::protocol::WireWait::Place { ahead: 2 }));
+                let mut woken = false;
                 while !starting.cancelled().load(Ordering::Relaxed) {
+                    if !woken && wakes.load(Ordering::Relaxed) {
+                        woken = true;
+                        starting.wait(Some(ferrite_core::protocol::WireWait::Waking));
+                    }
                     std::thread::sleep(std::time::Duration::from_millis(5));
                 }
                 given_up.store(true, Ordering::Relaxed);
@@ -669,8 +677,12 @@ fn a_draft_whose_start_waits_says_what_it_waits_on(cx: &mut TestAppContext) {
     }
     let base = scratch("draft-start-waits");
     let repo = repo_in(&base);
-    let given_up = Arc::new(AtomicBool::new(false));
-    let core = Cockpit::new(Store::open(base.join("threads")).unwrap(), Box::new(Waits(given_up.clone())));
+    let (given_up, wakes) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let spawner = Waits {
+        given_up: given_up.clone(),
+        wakes: wakes.clone(),
+    };
+    let core = Cockpit::new(Store::open(base.join("threads")).unwrap(), Box::new(spawner));
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     let draft = view.update(cx, |view, cx| {
         view.aim_launch(&repo, cx);
@@ -699,6 +711,19 @@ fn a_draft_whose_start_waits_says_what_it_waits_on(cx: &mut TestAppContext) {
     tick(cx);
     assert!(cx.debug_bounds("draft-starting").is_some(), "the draft says it");
     assert!(cx.debug_bounds("composer-stop").is_some(), "its button stops it");
+
+    let part = view.read_with(cx, |view, cx| format!("pane {:?}", view.panes[view.focused(cx)].identity));
+    let drawn = ferrite_ui::testing::builds(&part);
+    wakes.store(true, Ordering::Relaxed);
+    let waking = Some(pane::Start::Waking { server: "gpu".into() });
+    ferrite_core::doorbell::until("the wake never showed", || {
+        view.update(cx, |view, cx| {
+            view.pump(cx);
+            view.draft_start(draft, cx) == waking
+        })
+    });
+    tick(cx);
+    assert!(ferrite_ui::testing::builds(&part) > drawn, "the draft is drawn again as its wait moves");
 
     cx.update(|window, cx| view.update(cx, |view, cx| view.interrupt(&Interrupt, window, cx)));
     tick(cx);
