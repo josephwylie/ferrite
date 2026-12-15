@@ -223,7 +223,9 @@ fn run_on(command: &mut std::process::Command, backing: &Backing, model: Option<
     match backing {
         Backing::Cli => {}
         Backing::Token(token) => {
-            for name in OUTRANKING {
+            // A base URL or alias the Server inherited would send the
+            // subscription's token, or its turns, to another server.
+            for name in OUTRANKING.iter().chain(&["ANTHROPIC_BASE_URL"]).chain(&ALIASES) {
                 command.env_remove(name);
             }
             command.env("CLAUDE_CODE_OAUTH_TOKEN", token.reveal());
@@ -240,9 +242,10 @@ fn run_on(command: &mut std::process::Command, backing: &Backing, model: Option<
                 command.env(alias, model.unwrap_or_default());
             }
             command.env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
-            if let Some(context) = context {
-                command.env("CLAUDE_CODE_MAX_CONTEXT_TOKENS", context.to_string());
-            }
+            match context {
+                Some(context) => command.env("CLAUDE_CODE_MAX_CONTEXT_TOKENS", context.to_string()),
+                None => command.env_remove("CLAUDE_CODE_MAX_CONTEXT_TOKENS"),
+            };
         }
     }
 }

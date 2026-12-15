@@ -1055,12 +1055,14 @@ mod tests {
     /// subscription `work` and the Endpoint `gpu`, at `gpu_address`.
     struct Holds {
         gpu_address: &'static str,
+        gpu_context: Option<u32>,
     }
 
     impl Default for Holds {
         fn default() -> Self {
             Self {
                 gpu_address: "http://100.64.0.7:8080",
+                gpu_context: Some(65_536),
             }
         }
     }
@@ -1073,7 +1075,7 @@ mod tests {
                     name: ferrite_core::endpoint::EndpointName::parse("gpu").unwrap(),
                     address: ferrite_core::endpoint::Address::parse(self.gpu_address).unwrap(),
                     key: ferrite_core::protocol::Withheld::new("not-a-real-key"),
-                    context: Some(65_536),
+                    context: self.gpu_context,
                 }),
                 other => Err(format!("The Claude account {other} is not on box.")),
             }
@@ -1170,6 +1172,11 @@ mod tests {
             "CLAUDE_CODE_USE_FOUNDRY",
             "ANTHROPIC_AUTH_TOKEN",
             "ANTHROPIC_API_KEY",
+            "ANTHROPIC_BASE_URL",
+            "ANTHROPIC_DEFAULT_OPUS_MODEL",
+            "ANTHROPIC_DEFAULT_SONNET_MODEL",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+            "ANTHROPIC_DEFAULT_FABLE_MODEL",
         ])
         .into_iter()
         .chain(set(&[("CLAUDE_CODE_OAUTH_TOKEN", "not-a-real-token")]))
@@ -1203,6 +1210,13 @@ mod tests {
         assert!(!args.iter().any(|arg| arg.starts_with("--effort")), "{args:?}");
         let (_, args) = launched(&spawn, start(Provider::Claude, Some("sonnet"), held("work"))).unwrap();
         assert!(args.iter().any(|arg| arg == "--effort=high"), "a plain model keeps its effort: {args:?}");
+
+        let unsized_window = holding(Holds {
+            gpu_context: None,
+            ..Holds::default()
+        });
+        let (env, _) = launched(&unsized_window, start(Provider::Claude, Some("@gpu/Qwen4-35B-A3B"), held("gpu"))).unwrap();
+        assert_eq!(env.get("CLAUDE_CODE_MAX_CONTEXT_TOKENS"), Some(&None), "an inherited window is taken away");
     }
 
     /// No start runs a served model on anything but its own Endpoint, nor a
@@ -1256,7 +1270,10 @@ mod tests {
         let (elsewhere, _) = crate::providers::endpoint::testing::stub(200, r#"{"data":[{"id":"llama"}]}"#);
         for (address, said) in [(closed, "did not answer"), (elsewhere, "no longer serves qwen4: it serves llama")] {
             let address: &'static str = Box::leak(address.as_str().to_owned().into_boxed_str());
-            let spawn = holding(Holds { gpu_address: address });
+            let spawn = holding(Holds {
+                gpu_address: address,
+                ..Holds::default()
+            });
             let Ok(SessionConfig::Claude(mut config)) = spawn.config(start(Provider::Claude, Some("@gpu/qwen4"), held("gpu"))) else {
                 panic!("a Claude start");
             };
