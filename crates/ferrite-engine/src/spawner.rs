@@ -446,8 +446,7 @@ impl Spawn {
                     program: program.clone(),
                     cwd,
                     model,
-                    // A served model takes no effort.
-                    effort: (!endpoint).then(|| own_effort.or_else(default_effort)).flatten(),
+                    effort: own_effort.or_else(default_effort),
                     name,
                     permission_mode: {
                         let own = request.permission_mode.map(str::to_string);
@@ -1201,7 +1200,7 @@ mod tests {
     /// CLI's sign-in none, a subscription its token and nothing above it,
     /// an Endpoint its address, its key, its id for every alias and its
     /// context, with no token of Claude's; and a served model is told its
-    /// bare id, at no effort and with no suggestions.
+    /// bare id, with no suggestions.
     #[test]
     fn each_backing_starts_the_cli_on_exactly_its_own_environment() {
         let spawn = holding(Holds::default());
@@ -1253,9 +1252,6 @@ mod tests {
         assert_eq!(env, endpoint);
         assert_eq!(after(&args, "--model"), Some("Qwen4-35B-A3B"));
         assert_eq!(after(&args, "--prompt-suggestions"), Some("false"));
-        assert!(!args.iter().any(|arg| arg.starts_with("--effort")), "{args:?}");
-        let (_, args) = launched(&spawn, start(Provider::Claude, Some("sonnet"), held("work"))).unwrap();
-        assert!(args.iter().any(|arg| arg == "--effort=high"), "a plain model keeps its effort: {args:?}");
 
         let unsized_window = holding(Holds {
             gpu_context: None,
@@ -1263,6 +1259,29 @@ mod tests {
         });
         let (env, _) = launched(&unsized_window, start(Provider::Claude, Some("@gpu/Qwen4-35B-A3B"), held("gpu"))).unwrap();
         assert_eq!(env.get("CLAUDE_CODE_MAX_CONTEXT_TOKENS"), Some(&None), "an inherited window is taken away");
+    }
+
+    /// A Session on an Endpoint takes its effort as one on a Claude model
+    /// does: the Thread's own, else the operator's default, else none, and
+    /// the CLI then sends its own.
+    #[test]
+    fn a_served_model_takes_its_effort_as_any_claude_model_does() {
+        let efforts = |args: &[String]| args.iter().filter(|arg| arg.starts_with("--effort")).cloned().collect::<Vec<_>>();
+        for model in ["@gpu/Qwen4-35B-A3B", "sonnet"] {
+            let account = if model.starts_with('@') { held("gpu") } else { held("work") };
+            let spawn = holding(Holds::default());
+            let chosen = SpawnRequest {
+                effort: Some("max"),
+                ..start(Provider::Claude, Some(model), account.clone())
+            };
+            let (_, args) = launched(&spawn, chosen).unwrap();
+            assert_eq!(efforts(&args), ["--effort=max"], "{model}: the Thread's own");
+            let (_, args) = launched(&spawn, start(Provider::Claude, Some(model), account.clone())).unwrap();
+            assert_eq!(efforts(&args), ["--effort=high"], "{model}: the operator's default");
+            spawn.defaults.lock().unwrap().claude_effort = None;
+            let (_, args) = launched(&spawn, start(Provider::Claude, Some(model), account)).unwrap();
+            assert_eq!(efforts(&args), Vec::<String>::new(), "{model}: none chosen, none passed");
+        }
     }
 
     /// No start runs a served model on anything but its own Endpoint, nor a

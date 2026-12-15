@@ -89,13 +89,11 @@ pub fn model_picks(
 }
 
 /// A Step's Effort choices: its model's, else any of its Provider's
-/// `models`; a served model's none, as a server takes no effort.
+/// `models`.
 pub fn effort_picks(
     step: &Step,
     models: &[ferrite_core::ModelInfo],
 ) -> Vec<(ferrite_ui::menu::Item, Pick)> {
-    let served = ferrite_core::endpoint::Served::of(step.agent.provider, step.agent.model.as_deref())
-        .is_ok_and(|served| served.is_some());
     let mut efforts: Vec<String> = match &step.agent.model {
         Some(value) => models
             .iter()
@@ -104,7 +102,7 @@ pub fn effort_picks(
             .unwrap_or_default(),
         None => Vec::new(),
     };
-    if efforts.is_empty() && !served {
+    if efforts.is_empty() {
         for model in models {
             for effort in &model.efforts {
                 if !efforts.contains(effort) {
@@ -149,16 +147,19 @@ mod tests {
         models
     }
 
-    /// A Step on a served model names it with its server, and offers no
-    /// effort but the default: not Claude's, though Claude's list holds it.
+    /// A Step on a served model names it with its server, and offers its
+    /// row's efforts, Claude's.
     #[test]
-    fn a_served_step_names_its_server_and_takes_no_effort() {
+    fn a_served_step_names_its_server_and_offers_claudes_efforts() {
         let catalog = catalog();
         assert_eq!(model_name(&catalog, "@gpu/qwen3-coder-30b"), "qwen3-coder-30b \u{b7} gpu");
         let labels = |picks: Vec<(ferrite_ui::menu::Item, Pick)>| {
             picks.into_iter().map(|(item, _)| item.label.to_string()).collect::<Vec<_>>()
         };
-        assert_eq!(labels(effort_picks(&step("@gpu/qwen3-coder-30b"), &catalog)), ["Default"]);
+        assert_eq!(
+            labels(effort_picks(&step("@gpu/qwen3-coder-30b"), &catalog)),
+            ["Default", "low", "medium", "high", "xhigh", "max"]
+        );
         assert_eq!(labels(effort_picks(&step("sonnet"), &catalog)), ["Default", "low", "high"]);
     }
 }

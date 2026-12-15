@@ -203,12 +203,7 @@ impl CoordinatorView {
             origin,
             model: ferrite_core::models::footer_name(agent.provider, agent.model.as_deref(), &inputs.models)
                 .into(),
-            // A served model takes no effort, whatever the agent kept.
-            effort: agent
-                .effort
-                .as_deref()
-                .filter(|_| origin != ferrite_ui::provider::Origin::SelfHosted)
-                .map(|effort| ferrite_pane::pane::sentence_case(effort).into()),
+            effort: agent.effort.as_deref().map(|effort| ferrite_pane::pane::sentence_case(effort).into()),
             loading: false,
         });
         let (chip, card) = (self.chip.clone(), self.card.clone());

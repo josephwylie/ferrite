@@ -321,7 +321,8 @@ pub fn to_session(provider: Provider, model: &str) -> Result<&str, String> {
 }
 
 /// The catalog rows the Endpoint `name` adds: one per model it serves, its
-/// id as the server names it, with no effort ladder.
+/// id as the server names it, with Claude's effort ladder: the CLI sends
+/// the chosen level, and a server that does not read it ignores it.
 pub fn rows(name: &EndpointName, models: &[String]) -> Vec<ModelInfo> {
     models
         .iter()
@@ -330,7 +331,7 @@ pub fn rows(name: &EndpointName, models: &[String]) -> Vec<ModelInfo> {
             display: model.clone(),
             detail: String::new(),
             resolved: None,
-            efforts: Vec::new(),
+            efforts: crate::models::CLAUDE_EFFORTS.iter().map(|effort| (*effort).to_string()).collect(),
             default_effort: None,
             endpoint: Some(name.to_string()),
         })
@@ -453,6 +454,6 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!((rows[0].value.as_str(), rows[0].display.as_str()), ("@gpu/Qwen4-35B-A3B", "Qwen4-35B-A3B"));
         assert_eq!(rows[0].endpoint.as_deref(), Some("gpu"));
-        assert!(rows[0].efforts.is_empty());
+        assert_eq!(rows[0].efforts, ["low", "medium", "high", "xhigh", "max"]);
     }
 }

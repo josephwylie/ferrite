@@ -499,7 +499,7 @@ fn with_hosted_server() -> AccountsInputs {
 
 /// The model picker on its Self-hosted tab: a Thread on `gpu`'s
 /// `qwen3-coder-30b`, whose Session announced Claude's models and the
-/// models of `gpu` and `studio`. A served model takes no effort.
+/// models of `gpu` and `studio`.
 fn served_picker() -> (Scene, Setup) {
     let mut scene = Scene::new("picker-self-hosted");
     let shop = scene.project("shop");

@@ -190,6 +190,19 @@ fn options_override_inherit_or_clear_the_effort() {
     }
 }
 
+/// A self-hosted model takes an effort as any Claude model does.
+#[test]
+fn a_self_hosted_model_is_delegated_with_its_effort() {
+    let server = Server::answering(vec![Ok(json!({ "delegate": info("starting", None) }))]);
+    let target = json!({ "machineId": "pc", "providerInstanceId": "claude", "model": "@gpu/qwen3-coder", "options": { "effort": "max" } });
+    let (answer, error) = server.call("delegate_task", json!({ "task": "x", "target": target }));
+    assert!(!error, "{answer}");
+    let Method::DelegateStart(start) = server.asked.borrow_mut().remove(0) else {
+        panic!("a delegate.start");
+    };
+    assert_eq!((start.model.as_deref(), start.effort), (Some("@gpu/qwen3-coder"), Some(Some("max".to_string()))));
+}
+
 /// `mode: "wait"` reads the Delegate until it ends and answers its result;
 /// past `timeoutMs` it answers T3's timed-out wait, the child still
 /// running.
@@ -476,7 +489,7 @@ fn providers() -> Value {
         "models": [
             { "model": "opus", "label": "Opus", "efforts": ["low", "high"], "default_effort": "high" },
             { "model": "haiku", "label": "Haiku", "efforts": [] },
-            { "model": "@gpu/qwen3-coder", "label": "qwen3-coder", "efforts": [] },
+            { "model": "@gpu/qwen3-coder", "label": "qwen3-coder", "efforts": ["low", "medium", "high", "xhigh", "max"] },
         ],
         "modes": ["approval_required", "full_access"],
         "mode": "approval_required",
@@ -520,7 +533,7 @@ fn capabilities_are_t3s_here_and_there() {
             "models": [
                 { "id": "opus", "options": [{ "id": "effort", "values": ["low", "high"], "default": "high" }] },
                 { "id": "haiku" },
-                { "id": "@gpu/qwen3-coder", "label": "qwen3-coder" },
+                { "id": "@gpu/qwen3-coder", "label": "qwen3-coder", "options": [{ "id": "effort", "values": ["low", "medium", "high", "xhigh", "max"] }] },
             ],
             "runtimeModes": ["approval-required", "full-access"],
             "canRunChildTask": true,

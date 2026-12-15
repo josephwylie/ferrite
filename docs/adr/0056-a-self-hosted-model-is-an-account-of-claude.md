@@ -37,7 +37,7 @@ credential cannot disagree.
   its own sign-in to the address.
 - **What it serves** is the list its `/v1/models` gave when it was added
   or refreshed. Each model is a row of Claude's catalog, named by its raw
-  id, with no efforts.
+  id, with Claude's efforts (low, medium, high, xhigh, max).
 - **Its context window**, optional, is the operator's: no server reports
   one portably.
 
@@ -74,8 +74,16 @@ A Session on an Endpoint starts the CLI with:
 - `CLAUDE_CODE_MAX_CONTEXT_TOKENS`, when the operator gave a context
   window.
 
-It starts with no effort and with prompt suggestions off: a suggestion is
-one more whole-context generation on a GPU with one slot.
+It starts at the Thread's effort, else the operator's default for Claude,
+as any Claude Session does, and with prompt suggestions off: a suggestion
+is one more whole-context generation on a GPU with one slot.
+
+**Effort is the operator's.** The CLI sends an effort to a server whatever
+Ferrite does: `output_config.effort`, with adaptive thinking, on every
+request, its own default when it is given no `--effort`. So Ferrite lets
+the operator choose it, from the same levels as any Claude model. A
+server that reads the field maps each level as it likes; one that does
+not ignores it and loses nothing.
 
 ## Asked before it starts
 
@@ -180,6 +188,10 @@ a stub server:
 - The CLI sends the key as `Authorization: Bearer <key>`, and the model
   as it was given.
 - Its `contextWindow` follows `CLAUDE_CODE_MAX_CONTEXT_TOKENS`.
+- Given `--effort low|medium|high|xhigh|max` for a model it does not
+  know, it sends `"output_config": {"effort": "<level>"}` and
+  `"thinking": {"type": "adaptive"}` on every `/v1/messages` request.
+  Given none, it sends its own default, `xhigh` there.
 - It retries a refused connection for 175 s, then says only "Connection
   refused". Hence the preflight.
 
@@ -203,8 +215,9 @@ request timeout, now an hour on an Endpoint.
 - **The list goes stale.** What an Endpoint serves is read when it is
   added or refreshed. A model it stopped serving is refused at the start,
   naming what it serves now.
-- **Effort is dropped.** A served model takes no `--effort`, since no
-  server says what a budget means to it.
+- **An effort a server may ignore.** Every served model offers Claude's
+  five levels, though no server says what each means to it, and one that
+  does not read `output_config.effort` runs them all alike.
 
 ## What is not proven
 
