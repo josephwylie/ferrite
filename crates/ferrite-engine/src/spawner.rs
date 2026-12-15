@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use crate::engine::{Preparation, RssSampler, SpawnRequest, Spawner};
 use ferrite_core::memory::rss_bytes;
 use ferrite_core::provider::Provider;
+use crate::providers::endpoint::Reached;
 use crate::providers::{
     AcpConfig, AcpSession, Backing, ClaudeConfig, ClaudeSession, CodexConfig, CodexSession,
     ResumeRefused, Session,
@@ -53,6 +54,11 @@ pub trait Place: Send {
     fn address(&self) -> &Address;
     /// Whether another waits for it, or it is lost.
     fn wanted(&self) -> bool;
+    /// The computer its connections are carried through, which a refusal
+    /// names in place of the listener here.
+    fn through(&self) -> Option<&str> {
+        None
+    }
 }
 
 /// How the app starts Sessions: the Thread's stored choice becomes a
@@ -334,7 +340,11 @@ impl SessionConfig {
                         place = Some(taken);
                     }
                     let model = config.model.as_deref().unwrap_or_default();
-                    crate::providers::endpoint::ready(name, address, key, model).map_err(io::Error::other)?;
+                    let reached = match place.as_ref().and_then(|place| place.through()) {
+                        Some(home) => Reached::Through(home),
+                        None => Reached::At(address),
+                    };
+                    crate::providers::endpoint::ready(name, address, reached, key, model).map_err(io::Error::other)?;
                 }
                 let resuming = config.resume.is_some();
                 let mut session = ClaudeSession::spawn(config)
@@ -1325,10 +1335,12 @@ mod tests {
     /// given back.
     struct Lined {
         at: Result<Address, String>,
+        /// The computer the place's connections are carried through.
+        through: Option<&'static str>,
         given_back: Arc<std::sync::atomic::AtomicUsize>,
     }
 
-    struct Seat(Address, Arc<std::sync::atomic::AtomicUsize>);
+    struct Seat(Address, Option<&'static str>, Arc<std::sync::atomic::AtomicUsize>);
 
     impl Place for Seat {
         fn address(&self) -> &Address {
@@ -1337,11 +1349,14 @@ mod tests {
         fn wanted(&self) -> bool {
             false
         }
+        fn through(&self) -> Option<&str> {
+            self.1
+        }
     }
 
     impl Drop for Seat {
         fn drop(&mut self) {
-            self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
     }
 
@@ -1349,7 +1364,7 @@ mod tests {
         fn take(&self, _: &EndpointName, _: &Address, starting: &Starting) -> Result<Box<dyn Place>, String> {
             starting.wait(Some(ferrite_core::protocol::WireWait::Waking));
             let at = self.at.clone()?;
-            Ok(Box::new(Seat(at, Arc::clone(&self.given_back))))
+            Ok(Box::new(Seat(at, self.through, Arc::clone(&self.given_back))))
         }
     }
 
@@ -1371,7 +1386,11 @@ mod tests {
                 gpu_address: address,
                 ..Holds::default()
             });
-            spawn.places = Some(Arc::new(Lined { at, given_back: Arc::clone(&given_back) }));
+            spawn.places = Some(Arc::new(Lined {
+                at,
+                through: None,
+                given_back: Arc::clone(&given_back),
+            }));
             let Ok(SessionConfig::Claude(mut config, places)) = spawn.config(start(Provider::Claude, Some("@gpu/qwen4"), held("gpu"))) else {
                 panic!("a Claude start");
             };
@@ -1385,5 +1404,30 @@ mod tests {
         }
         assert!(heard.try_recv().unwrap().contains("GET /v1/models"), "asked at its place's address");
         assert_eq!(given_back.load(std::sync::atomic::Ordering::SeqCst), 1, "the place taken was given back");
+    }
+
+    /// A served model asked through the computer that carries its
+    /// connections, and not answering, is refused naming it and that
+    /// computer, never the port it was carried to here.
+    #[test]
+    fn a_carried_refusal_names_the_home_not_the_port() {
+        let typed: &'static str = "http://127.0.0.1:8080";
+        let carried = crate::providers::endpoint::testing::closed();
+        let mut spawn = holding(Holds {
+            gpu_address: typed,
+            ..Holds::default()
+        });
+        spawn.places = Some(Arc::new(Lined {
+            at: Ok(carried.clone()),
+            through: Some("josephpc"),
+            given_back: Arc::default(),
+        }));
+        let Ok(SessionConfig::Claude(config, places)) = spawn.config(start(Provider::Claude, Some("@gpu/qwen4"), held("gpu"))) else {
+            panic!("a Claude start");
+        };
+        let refused = SessionConfig::Claude(config, places).spawn(&Starting::default()).err().unwrap().to_string();
+        assert!(refused.starts_with("gpu could not be reached through josephpc: "), "{refused}");
+        assert!(refused.ends_with(". Nothing ran."), "{refused}");
+        assert!(!refused.contains(carried.as_str()), "{refused}");
     }
 }

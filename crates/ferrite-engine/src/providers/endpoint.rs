@@ -16,10 +16,34 @@ const TIMEOUT: Duration = Duration::from_secs(3);
 /// The most of a model list read: a list of ids is small.
 const LIMIT: u64 = 1024 * 1024;
 
+/// Where a server is asked, as its refusals name it: at the address the
+/// operator typed, or through the computer that carries its connections,
+/// never at the carried port, which no operator typed.
+#[derive(Clone, Copy, Debug)]
+pub enum Reached<'a> {
+    At(&'a Address),
+    Through(&'a str),
+}
+
+impl std::fmt::Display for Reached<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Reached::At(address) => write!(f, "at {address}"),
+            Reached::Through(home) => write!(f, "through {home}"),
+        }
+    }
+}
+
 /// The model ids `name` at `address` serves (`GET /v1/models`, OpenAI's and
 /// Anthropic's shape: `data[].id`), asked with `key`; or why not, in words
 /// that name it and its address.
 pub fn models(name: &EndpointName, address: &Address, key: &Withheld) -> Result<Vec<String>, String> {
+    ask(name, address, Reached::At(address), key)
+}
+
+/// `models`, asked at `address` and refused in words that name it as
+/// `reached`.
+fn ask(name: &EndpointName, address: &Address, reached: Reached, key: &Withheld) -> Result<Vec<String>, String> {
     ferrite_core::machine::remote::configure_tls();
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .tls_config(
@@ -42,16 +66,21 @@ pub fn models(name: &EndpointName, address: &Address, key: &Withheld) -> Result<
     let mut response = match asked {
         Ok(response) if response.status().is_redirection() => {
             let status = response.status().as_u16();
-            return Err(format!("{name} at {address} answered {status} when asked what it serves."));
+            return Err(format!("{name} {reached} answered {status} when asked what it serves."));
         }
         Ok(response) => response,
         Err(ureq::Error::StatusCode(status @ (401 | 403))) => {
-            return Err(format!("{name} at {address} refused the key ({status})."));
+            return Err(format!("{name} {reached} refused the key ({status})."));
         }
         Err(ureq::Error::StatusCode(status)) => {
-            return Err(format!("{name} at {address} answered {status} when asked what it serves."));
+            return Err(format!("{name} {reached} answered {status} when asked what it serves."));
         }
-        Err(error) => return Err(format!("{name} did not answer at {address}: {error}.")),
+        Err(error) => {
+            return Err(match reached {
+                Reached::At(address) => format!("{name} did not answer at {address}: {error}."),
+                Reached::Through(home) => format!("{name} could not be reached through {home}: {error}."),
+            })
+        }
     };
     let mut body = String::new();
     let listed = response
@@ -68,13 +97,14 @@ pub fn models(name: &EndpointName, address: &Address, key: &Withheld) -> Result<
                 .map(|model| model.get("id")?.as_str().map(str::to_owned))
                 .collect::<Option<Vec<String>>>()
         });
-    listed.ok_or_else(|| format!("{name} at {address} answered, but with no list of models."))
+    listed.ok_or_else(|| format!("{name} {reached} answered, but with no list of models."))
 }
 
 /// Whether `name` at `address` serves `model` now: a Session on it starts
-/// only then, and otherwise is refused in words that say why.
-pub fn ready(name: &EndpointName, address: &Address, key: &Withheld, model: &str) -> Result<(), String> {
-    let models = models(name, address, key).map_err(|why| format!("{why} Nothing ran."))?;
+/// only then, and otherwise is refused in words that say why, naming the
+/// server as `reached`.
+pub fn ready(name: &EndpointName, address: &Address, reached: Reached, key: &Withheld, model: &str) -> Result<(), String> {
+    let models = ask(name, address, reached, key).map_err(|why| format!("{why} Nothing ran."))?;
     if models.iter().any(|served| served == model) {
         return Ok(());
     }
@@ -83,7 +113,7 @@ pub fn ready(name: &EndpointName, address: &Address, key: &Withheld, model: &str
     } else {
         format!("it serves {}", models.join(", "))
     };
-    Err(format!("{name} at {address} no longer serves {model}: {serves}. Nothing ran."))
+    Err(format!("{name} {reached} no longer serves {model}: {serves}. Nothing ran."))
 }
 
 /// Model servers that stand in for one on this computer.
@@ -156,7 +186,7 @@ mod tests {
         assert!(head.starts_with("get /v1/models "), "{head}");
         assert!(head.contains("authorization: bearer not-a-real-key"), "{head}");
         assert!(head.contains("x-api-key: not-a-real-key"), "{head}");
-        assert_eq!(ready(&gpu(), &address, &key, "coder"), Ok(()));
+        assert_eq!(ready(&gpu(), &address, Reached::At(&address), &key, "coder"), Ok(()));
     }
 
     /// Each refusal names the Endpoint and its address, and comes in well
@@ -172,7 +202,7 @@ mod tests {
         ];
         for (address, said) in cases {
             let began = Instant::now();
-            let refusal = ready(&gpu(), &address, &key, "qwen4").unwrap_err();
+            let refusal = ready(&gpu(), &address, Reached::At(&address), &key, "qwen4").unwrap_err();
             assert!(began.elapsed() < Duration::from_secs(4), "{refusal}");
             assert!(refusal.contains(said), "{refusal}");
             assert!(refusal.starts_with("gpu") && refusal.contains(address.as_str()), "{refusal}");

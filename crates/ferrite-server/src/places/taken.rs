@@ -66,7 +66,7 @@ impl spawner::Places for Taken {
         if !address.is_loopback() {
             return Ok(Box::new(Away {
                 held,
-                _carried: None,
+                carried: None,
                 address: address.clone(),
             }));
         }
@@ -76,7 +76,7 @@ impl spawner::Places for Taken {
         let address = address.carried_at(carried.port());
         Ok(Box::new(Away {
             held,
-            _carried: Some(carried),
+            carried: Some(carried),
             address,
         }))
     }
@@ -109,7 +109,7 @@ impl spawner::Place for Here {
 /// A place on a server another computer is home to; its listener, when
 /// its connections are carried, closes before the place is given back.
 struct Away {
-    _carried: Option<Carried>,
+    carried: Option<Carried>,
     held: RemotePlace,
     address: Address,
 }
@@ -120,5 +120,8 @@ impl spawner::Place for Away {
     }
     fn wanted(&self) -> bool {
         self.held.wanted()
+    }
+    fn through(&self) -> Option<&str> {
+        self.carried.as_ref().map(|_| self.held.machine().name.as_str())
     }
 }

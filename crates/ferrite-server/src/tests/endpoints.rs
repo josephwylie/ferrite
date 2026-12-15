@@ -402,7 +402,7 @@ fn a_served_session_on_another_computer_takes_its_place_and_its_connections_are_
             break head;
         }
     };
-    ferrite_engine::providers::endpoint::ready(&gpu, &carried, &Withheld::new(KEY), "qwen3-coder").unwrap();
+    ferrite_engine::providers::endpoint::ready(&gpu, &carried, ferrite_engine::providers::endpoint::Reached::At(&carried), &Withheld::new(KEY), "qwen3-coder").unwrap();
     let ready = next_carried();
     assert!(ready.starts_with("GET /v1/models ") && ready.contains(KEY), "asked with its key: {ready}");
     let mut stream = std::net::TcpStream::connect(carried.target()).unwrap();
