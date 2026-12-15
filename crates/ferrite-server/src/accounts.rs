@@ -23,11 +23,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ferrite_core::account::{Account, AccountId, AccountLabel, AccountSet, ActiveAccounts, Held, Record, Token, TOKEN_LIFETIME_MS};
-use ferrite_core::endpoint::{Address, Endpoint, EndpointName, Hosting, Whose};
+use ferrite_core::endpoint::{Address, Endpoint, EndpointName, Hosting, Reported, Whose};
 use ferrite_core::machine::remote::{random_secret, write_private};
 use ferrite_core::protocol::{
     AccountsStep, Done, ErrorCode, ServerMessage, WireError, WireHeldAccount, WireHeldEndpoint, WireHeldStatus,
-    WireHosting, Withheld,
+    WireHosting, WireReported, Withheld,
 };
 use ferrite_core::server::ServerId;
 use ferrite_core::provider::Provider;
@@ -85,10 +85,14 @@ struct KeptEndpoint {
     /// sends it and read as one is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hosting: Option<WireHosting>,
+    /// What its server said of itself when this machine, its home, last
+    /// asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reported: Option<WireReported>,
 }
 
 impl KeptEndpoint {
-    fn of(id: &AccountId, changed_ms: i64, endpoint: &Endpoint, hosting: Option<&Hosting>) -> Self {
+    fn of(id: &AccountId, changed_ms: i64, endpoint: &Endpoint, hosting: Option<&Hosting>, reported: Option<&Reported>) -> Self {
         Self {
             id: id.clone(),
             address: endpoint.address.to_string(),
@@ -98,12 +102,15 @@ impl KeptEndpoint {
             changed_ms,
             home: Some(endpoint.home.clone()),
             hosting: hosting.map(WireHosting::from),
+            reported: reported.map(|reported| WireReported::from(*reported)),
         }
     }
 
-    /// Its record and hosting, or why it is none.
-    fn read(self) -> Result<(Record, Option<Hosting>), String> {
+    /// Its record, hosting and what its server reported, or why it is
+    /// none.
+    fn read(self) -> Result<(Record, Option<Hosting>, Option<Reported>), String> {
         let hosting = self.hosting.as_ref().map(WireHosting::to_core).transpose()?;
+        let reported = self.reported.map(Reported::from);
         let record = Record {
             id: self.id,
             changed_ms: self.changed_ms,
@@ -115,7 +122,7 @@ impl KeptEndpoint {
                 home: self.home.ok_or("it names no home")?,
             })),
         };
-        Ok((record, hosting))
+        Ok((record, hosting, reported))
     }
 }
 
@@ -143,11 +150,12 @@ struct Records {
 
 /// This machine's copy of the set, and what is this machine's own: the
 /// expiry warnings given here, and how it hosts each Endpoint it is home
-/// to.
+/// to and what that server last said of itself.
 struct Replica {
     set: AccountSet,
     warned: BTreeMap<AccountId, BTreeSet<u16>>,
     hosting: BTreeMap<AccountId, Hosting>,
+    reported: BTreeMap<AccountId, Reported>,
     /// This machine's Server.
     home: ServerId,
 }
@@ -158,6 +166,7 @@ impl Replica {
             set: AccountSet::default(),
             warned: BTreeMap::new(),
             hosting: BTreeMap::new(),
+            reported: BTreeMap::new(),
             home,
         };
         for kept in records.accounts {
@@ -175,10 +184,13 @@ impl Replica {
         for kept in records.endpoints {
             let id = kept.id.clone();
             match kept.read() {
-                Ok((record, hosting)) => {
+                Ok((record, hosting, reported)) => {
                     copy.set.apply(record);
                     if let Some(hosting) = hosting {
-                        copy.hosting.insert(id, hosting);
+                        copy.hosting.insert(id.clone(), hosting);
+                    }
+                    if let Some(reported) = reported {
+                        copy.reported.insert(id, reported);
                     }
                 }
                 Err(error) => ferrite_core::log!("server: the Endpoint {} could not be read: {error}", id.as_str()),
@@ -198,11 +210,14 @@ impl Replica {
         copy
     }
 
-    /// Forget the hosting of each Endpoint this machine is no longer home
-    /// to: removed, or replaced by a record homed elsewhere.
+    /// Forget the hosting, and what its server said, of each Endpoint this
+    /// machine is no longer home to: removed, or replaced by a record
+    /// homed elsewhere.
     fn tidy(&mut self) {
-        let Replica { set, hosting, home, .. } = self;
-        hosting.retain(|id, _| set.held(id).and_then(Held::endpoint).is_some_and(|endpoint| endpoint.home == *home));
+        let Replica { set, hosting, reported, home, .. } = self;
+        let homed = |id: &AccountId| set.held(id).and_then(Held::endpoint).is_some_and(|endpoint| endpoint.home == *home);
+        hosting.retain(|id, _| homed(id));
+        reported.retain(|id, _| homed(id));
     }
 
     /// The Endpoint `id` and how it is hosted here, when this machine is
@@ -222,10 +237,12 @@ impl Replica {
         shown
     }
 
-    /// `endpoint` with how this machine hosts it, when it is its home.
+    /// `endpoint` with how this machine hosts it, and what its server said
+    /// of itself, when it is its home.
     fn show_hosting(&self, endpoint: &mut WireHeldEndpoint) {
         if endpoint.endpoint.home == self.home {
             endpoint.hosting = Some(self.hosting.get(&endpoint.id).map(WireHosting::from).unwrap_or_default());
+            endpoint.reported = self.reported.get(&endpoint.id).map(|reported| WireReported::from(*reported));
         }
     }
 
@@ -264,6 +281,7 @@ impl Replica {
                     record.changed_ms,
                     endpoint,
                     self.hosting.get(&record.id),
+                    self.reported.get(&record.id),
                 )),
                 None => records.removed.push(Removed {
                     id: record.id.clone(),
@@ -511,11 +529,39 @@ impl Accounts {
         copy.set.held(&name.account_id()).and_then(Held::endpoint).map(|endpoint| endpoint.home.clone())
     }
 
-    /// How this machine hosts the Endpoint `name`, when it is its home; or
+    /// How this machine hosts the Endpoint `name`, when it is its home, its
+    /// slots the operator's else as many as its server says it serves; or
     /// why not, in words.
     pub(crate) fn hosting(&self, name: &EndpointName) -> Result<Hosting, String> {
-        let (_, hosting) = self.copy().hosted(&name.account_id()).ok_or_else(|| self.not_home(name))?;
-        Ok(hosting)
+        let id = name.account_id();
+        let copy = self.copy();
+        let (_, hosting) = copy.hosted(&id).ok_or_else(|| self.not_home(name))?;
+        let reported = copy.reported.get(&id).copied().unwrap_or_default();
+        Ok(Hosting {
+            slots: hosting.slots.or(reported.slots),
+            ..hosting
+        })
+    }
+
+    /// Keep what the server of the Endpoint `id`, homed here, said of
+    /// itself when asked what it serves (none: it was not asked). Never
+    /// refused: a copy that cannot be written is logged, and the add or
+    /// change it came with stands.
+    fn report(&self, id: &AccountId, reported: Option<Reported>) {
+        let Some(reported) = reported else {
+            return;
+        };
+        let mut copy = self.copy();
+        if !copy.homed_here(copy.set.record(id)) || copy.reported.get(id).copied().unwrap_or_default() == reported {
+            return;
+        }
+        match reported == Reported::default() {
+            true => copy.reported.remove(id),
+            false => copy.reported.insert(id.clone(), reported),
+        };
+        if let Err(error) = self.save(&copy) {
+            ferrite_core::log!("server: what {} said of itself could not be written: {error}", id.as_str());
+        }
     }
 
     /// Where the Endpoint `name` listens, and its key, when this machine is
@@ -731,10 +777,10 @@ impl Asking {
             }
             Asking::Edit { endpoint, key, .. } => (endpoint.clone(), key.clone().map_or_else(kept_key, Ok)?),
         };
-        let models = match (ferrite_engine::providers::endpoint::models(name, &endpoint.address, &key), &self) {
+        let (models, reported) = match (ferrite_engine::providers::endpoint::models(name, &endpoint.address, &key), &self) {
             // A server its home starts may be off while it is changed: its
-            // list stands until a Session wakes it.
-            (Err(Unanswered::NotReached(_)), Asking::Edit { hosting, .. }) if hosting.power.is_some() => endpoint.models.clone(),
+            // list, and what it said of itself, stand until it is asked again.
+            (Err(Unanswered::NotReached(_)), Asking::Edit { hosting, .. }) if hosting.power.is_some() => (endpoint.models.clone(), None),
             // No other computer is asked to add one at this computer's own
             // address: say so.
             (Err(Unanswered::NotReached(why)), Asking::New { .. }) if endpoint.address.whose() == Whose::Here => {
@@ -743,7 +789,15 @@ impl Asking {
                     "{why} That address is {machine}'s own, so {name} is added on {machine} alone."
                 )));
             }
-            (asked, _) => asked?,
+            (asked, _) => {
+                let listed = asked?;
+                let contexts: BTreeSet<u32> = listed.iter().filter_map(|model| model.context).collect();
+                let reported = Reported {
+                    context: contexts.first().copied().filter(|_| contexts.len() == 1),
+                    slots: ferrite_engine::providers::endpoint::slots(&endpoint.address, &key),
+                };
+                (listed.into_iter().map(|model| model.id).collect(), Some(reported))
+            }
         };
         let replaced = match &self {
             Asking::New { .. } => held.copy().set.record(&id).map(|record| record.changed_ms),
@@ -753,13 +807,16 @@ impl Asking {
             if from.held.as_ref().and_then(Held::endpoint).is_some_and(|kept| kept.models == models) {
                 let standing = held.copy().set.record(&id).cloned();
                 return match standing.filter(|standing| standing == from) {
-                    Some(record) => held.shown(&record).ok_or_else(no_server),
+                    Some(record) => {
+                        held.report(&id, reported);
+                        held.shown(&record).ok_or_else(no_server)
+                    }
                     None => Err(Unanswered::Refused(changed_meanwhile(name))),
                 };
             }
         }
         let record = Record {
-            id,
+            id: id.clone(),
             // A clock behind the record's own stamp would lose the change.
             changed_ms: replaced.map_or(now_ms, |replaced| now_ms.max(replaced + 1)),
             held: Some(Held::Endpoint(Endpoint { models, ..endpoint })),
@@ -782,6 +839,7 @@ impl Asking {
         if !kept {
             return Err(Unanswered::Refused(changed_meanwhile(name)));
         }
+        held.report(&id, reported);
         held.shown(&record).ok_or_else(no_server)
     }
 }

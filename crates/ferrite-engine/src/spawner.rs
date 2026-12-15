@@ -331,21 +331,7 @@ impl SessionConfig {
     fn spawn(self, starting: &Starting) -> io::Result<Box<dyn Session + Send>> {
         match self {
             SessionConfig::Claude(mut config, places) => {
-                let mut place = None;
-                if let Backing::Endpoint { name, address, key, .. } = &mut config.backing {
-                    if let Some(places) = &places {
-                        let taken = places.take(name, address, starting).map_err(io::Error::other)?;
-                        starting.wait(None);
-                        *address = taken.address().clone();
-                        place = Some(taken);
-                    }
-                    let model = config.model.as_deref().unwrap_or_default();
-                    let reached = match place.as_ref().and_then(|place| place.through()) {
-                        Some(home) => Reached::Through(home),
-                        None => Reached::At(address),
-                    };
-                    crate::providers::endpoint::ready(name, address, reached, key, model).map_err(io::Error::other)?;
-                }
+                let place = served(&mut config, places.as_ref(), starting)?;
                 let resuming = config.resume.is_some();
                 let mut session = ClaudeSession::spawn(config)
                     .map_err(|e| ResumeRefused::error(resuming, e.to_string()))?;
@@ -383,6 +369,31 @@ impl SessionConfig {
             SessionConfig::Acp(config) => Ok(Box::new(AcpSession::thaw(config, handoff)?)),
         }
     }
+}
+
+/// For a served model's Session, before its CLI starts: take its place,
+/// and ask its server, through the address its CLI is given, whether it
+/// serves the model. The CLI runs with the operator's context window, else
+/// the one the model reports. The place, held for the Session's life.
+fn served(config: &mut ClaudeConfig, places: Option<&Arc<dyn Places>>, starting: &Starting) -> io::Result<Option<Box<dyn Place>>> {
+    let Backing::Endpoint { name, address, key, context } = &mut config.backing else {
+        return Ok(None);
+    };
+    let mut place = None;
+    if let Some(places) = places {
+        let taken = places.take(name, address, starting).map_err(io::Error::other)?;
+        starting.wait(None);
+        *address = taken.address().clone();
+        place = Some(taken);
+    }
+    let model = config.model.as_deref().unwrap_or_default();
+    let reached = match place.as_ref().and_then(|place| place.through()) {
+        Some(home) => Reached::Through(home),
+        None => Reached::At(address),
+    };
+    let reported = crate::providers::endpoint::ready(name, address, reached, key, model).map_err(io::Error::other)?;
+    *context = context.or(reported);
+    Ok(place)
 }
 
 impl Spawn {
@@ -1423,6 +1434,32 @@ mod tests {
         }
         assert!(heard.try_recv().unwrap().contains("GET /v1/models"), "asked at its place's address");
         assert_eq!(given_back.load(std::sync::atomic::Ordering::SeqCst), 1, "the place taken was given back");
+    }
+
+    /// A served model's CLI runs with the context window its server
+    /// reports for it when the operator gave none, and with the
+    /// operator's when given; with neither, with none.
+    #[test]
+    fn a_served_model_runs_with_the_operators_context_window_else_its_own() {
+        let (server, _) = crate::providers::endpoint::testing::stub(200, r#"{"data":[{"id":"qwen4","context_length":131072},{"id":"coder"}]}"#);
+        let address: &'static str = Box::leak(server.as_str().to_owned().into_boxed_str());
+        let window = |typed: Option<u32>, model: &str| {
+            let spawn = holding(Holds {
+                gpu_address: address,
+                gpu_context: typed,
+            });
+            let model = format!("@gpu/{model}");
+            let Ok(SessionConfig::Claude(mut config, _)) = spawn.config(start(Provider::Claude, Some(&model), held("gpu"))) else {
+                panic!("a Claude start");
+            };
+            served(&mut config, None, &Starting::default()).unwrap();
+            let command = crate::providers::claude_command(&config.program, &config);
+            let window = command.get_envs().find(|(name, _)| *name == "CLAUDE_CODE_MAX_CONTEXT_TOKENS");
+            window.and_then(|(_, value)| value).map(|value| value.to_string_lossy().into_owned())
+        };
+        assert_eq!(window(None, "qwen4").as_deref(), Some("131072"), "the model's own");
+        assert_eq!(window(Some(65_536), "qwen4").as_deref(), Some("65536"), "the operator's wins");
+        assert_eq!(window(None, "coder"), None, "none reported, none given");
     }
 
     /// A served model asked through the computer that carries its

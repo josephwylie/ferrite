@@ -1353,13 +1353,46 @@ pub struct WireHeldEndpoint {
     /// How its home runs it: told by its home alone, never carried.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hosting: Option<WireHosting>,
+    /// What its server said of itself when its home last asked: told by
+    /// its home alone, and only what it said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported: Option<WireReported>,
+}
+
+/// What an Endpoint's server said of itself (`Reported`), as its home
+/// tells it and keeps it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireReported {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slots: Option<u32>,
+}
+
+impl From<WireReported> for crate::endpoint::Reported {
+    fn from(reported: WireReported) -> Self {
+        Self {
+            context: reported.context.filter(|context| *context > 0),
+            slots: reported.slots.and_then(std::num::NonZeroU32::new),
+        }
+    }
+}
+
+impl From<crate::endpoint::Reported> for WireReported {
+    fn from(reported: crate::endpoint::Reported) -> Self {
+        Self {
+            context: reported.context,
+            slots: reported.slots.map(std::num::NonZeroU32::get),
+        }
+    }
 }
 
 /// How an Endpoint's home runs it (ADR 0057), as the operator types it:
 /// `Hosting::parse` makes it whole or refuses it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WireHosting {
-    /// How many Sessions use it at once; absent, no limit.
+    /// How many Sessions use it at once; absent, as many as its server
+    /// says it serves (`reported`), else no limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slots: Option<u32>,
     /// The home's shell line that starts its server.
@@ -4327,7 +4360,7 @@ impl From<&crate::endpoint::Endpoint> for WireEndpoint {
 
 impl WireHeldEndpoint {
     /// `record` as a window is shown it, when it is an Endpoint's, with no
-    /// hosting: only its home adds that.
+    /// hosting nor what its server reported: only its home adds those.
     pub fn of(record: &crate::account::Record) -> Option<Self> {
         let endpoint = record.held.as_ref()?.endpoint()?;
         Some(Self {
@@ -4336,6 +4369,7 @@ impl WireHeldEndpoint {
             made_ms: endpoint.made_ms,
             changed_ms: record.changed_ms,
             hosting: None,
+            reported: None,
         })
     }
 }

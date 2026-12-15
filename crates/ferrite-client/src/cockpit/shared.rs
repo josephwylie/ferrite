@@ -8,7 +8,7 @@ use ferrite_core::project::Projects;
 use std::collections::BTreeMap;
 
 use ferrite_core::account::{Account, AccountId, AccountSet};
-use ferrite_core::endpoint::Hosting;
+use ferrite_core::endpoint::{Hosting, Reported};
 use ferrite_core::protocol::{ProviderState, ServerMessage, Snapshot, WireAccountState, WireHeldAccount};
 use ferrite_core::provider::Provider;
 use ferrite_core::transcript::RateLimits;
@@ -34,6 +34,9 @@ pub(crate) struct Shared {
     set: Option<AccountSet>,
     /// How it hosts each Endpoint it is home to, as its Server last said.
     hosting: BTreeMap<AccountId, Hosting>,
+    /// What each server it is home to said of itself, as its Server last
+    /// said.
+    reported: BTreeMap<AccountId, Reported>,
 }
 
 impl Shared {
@@ -50,6 +53,7 @@ impl Shared {
             held: Vec::new(),
             set: None,
             hosting: BTreeMap::new(),
+            reported: BTreeMap::new(),
         }
     }
 
@@ -119,6 +123,10 @@ impl Shared {
                         }
                     })
                     .collect();
+                self.reported = endpoints
+                    .iter()
+                    .filter_map(|endpoint| Some((endpoint.id.clone(), Reported::from(endpoint.reported?))))
+                    .collect();
             }
             _ => {}
         }
@@ -176,6 +184,12 @@ impl Shared {
     /// How it hosts the Endpoint `id`, when it is its home.
     pub(crate) fn hosting(&self, id: &AccountId) -> Option<&Hosting> {
         self.hosting.get(id)
+    }
+
+    /// What the server of the Endpoint `id` said of itself, when it is its
+    /// home: nothing, when it said nothing.
+    pub(crate) fn reported(&self, id: &AccountId) -> Reported {
+        self.reported.get(id).copied().unwrap_or_default()
     }
 
     pub(crate) fn take_models_changed(&mut self) -> bool {

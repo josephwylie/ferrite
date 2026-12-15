@@ -528,6 +528,7 @@ mod tests {
                 made_ms: 1,
                 changed_ms: 1,
                 hosting: None,
+                reported: None,
             },
         }
     }

@@ -242,7 +242,12 @@ fn an_endpoint_is_changed_only_on_its_home() {
             .is_some_and(|shared| shared.machines.contains(&(other, EndpointThere::Held)))
     });
     let shared = window.endpoints().remove(0);
-    assert_eq!(shared.home, Some(EndpointHome { machine: this, hosting: hosting() }));
+    let home = EndpointHome {
+        machine: this,
+        hosting: hosting(),
+        reported: Default::default(),
+    };
+    assert_eq!(shared.home, Some(home), "its server says nothing of itself");
     let Done::HeldAccounts { endpoints, .. } = on(&mut window, other, AccountsStep::List).unwrap() else {
         panic!("a list answers with the accounts");
     };
@@ -429,6 +434,52 @@ fn a_place_is_held_from_another_computer_over_its_homes_api() {
         .err()
         .unwrap();
     assert_eq!(unlinked, "gpu lives on another computer, which this one is not linked to. Nothing ran.");
+}
+
+/// A server added with no slots typed, which says it serves one request at
+/// a time (`/props`), seats one Session at a time: the next waits in line.
+/// What it said of itself, its context window too, its home tells the
+/// window, apart from what the operator typed.
+#[test]
+fn a_server_that_says_it_has_one_slot_seats_one_session_at_a_time() {
+    use crate::places::{Holders, Spot};
+    use ferrite_core::protocol::WireReported;
+    use std::sync::atomic::AtomicBool;
+    let home = server("endpoint-reported-home", false);
+    let mut window = cockpit(&home);
+    let (address, _heads) = ferrite_engine::providers::endpoint::testing::routes(|path| match path {
+        "/props" => (200, r#"{"total_slots":1,"default_generation_settings":{"n_ctx":131072}}"#.into()),
+        _ => (200, r#"{"data":[{"id":"qwen4","context_length":131072}]}"#.into()),
+    });
+    let asked = window.connect_endpoint("gpu".into(), address.to_string(), None, None, None).unwrap();
+    let Done::Endpoint { endpoint } = answered(&mut window, |_| Ok(asked)).unwrap() else {
+        panic!("a connect answers with the Endpoint");
+    };
+    assert_eq!(endpoint.hosting, Some(WireHosting::default()), "nothing typed");
+    assert_eq!(endpoint.endpoint.context, None, "nothing typed");
+    assert_eq!(endpoint.reported, Some(WireReported { context: Some(131_072), slots: Some(1) }));
+    pump_until(&mut window, |window| {
+        let home = window.endpoints().first().and_then(|shared| shared.home.clone());
+        home.is_some_and(|home| home.reported.slots.map(|slots| slots.get()) == Some(1) && home.hosting.slots.is_none())
+    });
+    let home_id = server_id(&window, window.first_machine());
+
+    let settings = scratch("endpoint-reported-there");
+    std::fs::write(settings.join("settings.json"), r#"{"machines":[{"name":"pc","target":"me@pc"}]}"#).unwrap();
+    let api = home.api.clone();
+    let dial = move |_: &ferrite_core::machine::Machine| fake_ssh(api.clone(), Arc::default());
+    let peers = Arc::new(crate::peers::Peers::with(settings, Box::new(dial), Box::new(Instant::now)));
+    let holders = Arc::new(Holders::new(peers, &ServerId::new("fedcba9876543210fedcba9876543210")));
+    let gpu = ferrite_core::endpoint::EndpointName::parse("gpu").unwrap();
+    let first = holders.take(&home_id, &gpu, &mut |_| {}, &AtomicBool::new(false)).unwrap();
+    let (told, moves) = std::sync::mpsc::channel();
+    let second = {
+        let (holders, home_id, gpu) = (Arc::clone(&holders), home_id.clone(), gpu.clone());
+        std::thread::spawn(move || holders.take(&home_id, &gpu, &mut |spot| drop(told.send(spot.clone())), &AtomicBool::new(false)))
+    };
+    assert_eq!(moves.recv_timeout(PATIENCE).unwrap(), Spot::Waiting { ahead: 0 }, "the second waits in line");
+    drop(first);
+    assert!(second.join().unwrap().is_ok(), "seated once the first is given back");
 }
 
 /// A Session on another computer than its server's home takes its place

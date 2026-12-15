@@ -38,8 +38,12 @@ credential cannot disagree.
 - **What it serves** is the list its `/v1/models` gave when it was added
   or refreshed. Each model is a row of Claude's catalog, named by its raw
   id, with Claude's efforts (low, medium, high, xhigh, max).
-- **Its context window**, optional, is the operator's: no server reports
-  one portably.
+- **Its context window**, optional, is the operator's. Given none, a
+  Session runs with the one its model reports in the answer its start
+  asks for (below), under any name a server is known to give it:
+  `context_length`, `max_model_len`, `meta.n_ctx`, `max_context_length`.
+  No name is portable, so a server that gives none leaves the CLI to its
+  own guess.
 
 A model starting `@` is never passed on as a plain model. One that names
 no model, or names another Provider, is refused in words.
@@ -71,8 +75,9 @@ A Session on an Endpoint starts the CLI with:
   to the bare model, so an alias a Subagent inside it asks for stays on
   the server;
 - `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`;
-- `CLAUDE_CODE_MAX_CONTEXT_TOKENS`, when the operator gave a context
-  window.
+- `CLAUDE_CODE_MAX_CONTEXT_TOKENS`, the operator's context window, else
+  the one the model reported as the Session started, when either is
+  known.
 
 It starts at the Thread's effort, else the operator's default for Claude,
 as any Claude Session does, and with prompt suggestions off: a suggestion

@@ -328,6 +328,7 @@ fn held_wire_endpoint() -> WireHeldEndpoint {
         made_ms: 1_796_000_000_000,
         changed_ms: 1_796_000_000_500,
         hosting: None,
+        reported: None,
     }
 }
 
@@ -1957,6 +1958,22 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 id: 290,
                 ok: Some(Done::Endpoint {
                     endpoint: hosted_wire_endpoint(),
+                }),
+                error: None,
+            }),
+        ),
+        (
+            "reply_endpoint_reported",
+            Sample::Server(ServerMessage::Reply {
+                id: 290,
+                ok: Some(Done::Endpoint {
+                    endpoint: WireHeldEndpoint {
+                        reported: Some(WireReported {
+                            context: Some(131_072),
+                            slots: Some(1),
+                        }),
+                        ..hosted_wire_endpoint()
+                    },
                 }),
                 error: None,
             }),

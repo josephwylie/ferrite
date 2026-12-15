@@ -197,8 +197,9 @@ pub struct Endpoint {
     pub address: Address,
     /// The model ids it served when last asked, as it names them.
     pub models: Vec<String>,
-    /// Its context window in tokens, when the operator gave one: the CLI
-    /// takes an id it does not know for a 1M window.
+    /// Its context window in tokens, when the operator gave one; else a
+    /// Session runs with the one its model reports as it starts, if any:
+    /// the CLI takes an id it does not know for a 1M window.
     pub context: Option<u32>,
     /// When it was added, in milliseconds since the epoch.
     pub made_ms: i64,
@@ -213,10 +214,21 @@ pub struct Endpoint {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Hosting {
     /// How many Sessions use it at once, across every computer: none is
-    /// no limit.
+    /// as many as the server reports (`Reported::slots`), else no limit.
     pub slots: Option<NonZeroU32>,
     /// How its server is started when asleep: none, and it is never.
     pub power: Option<Power>,
+}
+
+/// What an Endpoint's server said of itself when its home last asked what
+/// it serves: kept by the home beside its hosting, never typed, never
+/// carried. What the operator typed wins over each.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Reported {
+    /// The context window its models report, when they report one alike.
+    pub context: Option<u32>,
+    /// How many requests it serves at once.
+    pub slots: Option<NonZeroU32>,
 }
 
 /// How an Endpoint's server is started, and stopped.

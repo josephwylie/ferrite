@@ -433,9 +433,14 @@ fn served(server: &str, address: &str, made_days_ago: i64, models: &[&str]) -> S
     }
 }
 
-/// A server's home: `machine`, hosting it as `hosting` says.
+/// A server's home: `machine`, hosting it as `hosting` says, its server
+/// saying nothing of itself.
 fn at_home(machine: MachineId, hosting: ferrite_core::endpoint::Hosting) -> EndpointHome {
-    EndpointHome { machine, hosting }
+    EndpointHome {
+        machine,
+        hosting,
+        reported: Default::default(),
+    }
 }
 
 /// `many()` and two servers: `gpu`, older, with a context window and four

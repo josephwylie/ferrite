@@ -20,7 +20,7 @@ use std::io;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 
 use ferrite_core::account::{Account, AccountId, AccountSet, Held, Record};
-use ferrite_core::endpoint::{Endpoint, EndpointName, Hosting, Whose};
+use ferrite_core::endpoint::{Endpoint, EndpointName, Hosting, Reported, Whose};
 use ferrite_core::protocol::{AccountsStep, Done, WireEndpoint, WireHosting, Withheld};
 use ferrite_core::server::ServerId;
 use ferrite_core::provider::Provider;
@@ -109,11 +109,13 @@ pub struct SharedEndpoint {
 }
 
 /// The machine an Endpoint was added on, its home, which alone starts,
-/// stops and shares out its server, and how it hosts it, as it last said.
+/// stops and shares out its server, how it hosts it, and what the server
+/// said of itself, as it last said.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EndpointHome {
     pub machine: MachineId,
     pub hosting: Hosting,
+    pub reported: Reported,
 }
 
 /// How an Endpoint stands on one machine.
@@ -336,8 +338,10 @@ impl Cockpit {
                     })
                     .collect();
                 let home = self.machine_of_server(&endpoint.home).and_then(|machine| {
-                    let hosting = self.shared(machine).hosting(&id)?.clone();
-                    Some(EndpointHome { machine, hosting })
+                    let shared = self.shared(machine);
+                    let hosting = shared.hosting(&id)?.clone();
+                    let reported = shared.reported(&id);
+                    Some(EndpointHome { machine, hosting, reported })
                 });
                 SharedEndpoint {
                     home,

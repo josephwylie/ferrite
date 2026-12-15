@@ -32,6 +32,15 @@ check with homes among the states.
 How the home hosts it stays on the home (`Hosting`): how many Sessions
 it takes at once (`slots`), and its power, a start command and,
 optionally, a stop command with the idle minutes after which it runs.
+With no slots given, the home counts places against as many as the
+server says it serves at once (`total_slots` in llama.cpp's `GET
+/props`), asked each time an add, a change or a refresh hears what it
+serves, never failing it, and kept beside the
+hosting as what the server said (`Reported`, with the context window
+its models report alike). A server that says nothing takes any number,
+as before. The home tells a window what the server said apart from what
+was typed: Settings shows it in the rows a typed value takes, and a
+change never saves it as typed.
 No stop without a start, no idle minutes without a stop. A command is a
 non-empty line run as a Settings command is (`cmd /d /c` or `sh -c`,
 `user_commands::shell`). Like any command a computer runs (ADR 0050), it
@@ -247,3 +256,7 @@ small GPU is silent for minutes before its first token.
   address, and was refused (10049) for a neighbour's Tailscale address,
   a public one, broadcast, multicast and documentation IPv6. A Linux
   computer set to `ip_nonlocal_bind` would call every address its own.
+- A server's own slots and context window against a live server: the
+  tests read the answers the operator's one-slot llama.cpp server gave,
+  served by a stub. A llama.cpp server with several slots splits its
+  context among them, which none of its names was seen to report.
