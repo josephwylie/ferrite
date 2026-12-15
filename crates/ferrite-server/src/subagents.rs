@@ -123,7 +123,7 @@ impl HostedSubagent {
         self.pending_prompts.clear();
         self.turn_active = false;
         self.done = true;
-        self.ended_at = Some(Instant::now());
+        self.ended_at = Some(ferrite_core::clock::instant());
     }
 
     /// Freeze its Session into `handoff` as `id`, once what it had sent is
@@ -145,7 +145,7 @@ impl HostedSubagent {
                 return;
             }
         };
-        take_events(self, Instant::now(), usize::MAX);
+        take_events(self, ferrite_core::clock::instant(), usize::MAX);
         if self.done {
             frozen.end();
         } else {
@@ -1233,7 +1233,7 @@ impl Server {
             caller,
             request_id: request_id.to_string(),
             after_seq: params.after_seq,
-            deadline: Instant::now() + Duration::from_millis(wait_ms),
+            deadline: ferrite_core::clock::instant() + Duration::from_millis(wait_ms),
         });
         None
     }
@@ -1495,7 +1495,7 @@ impl Server {
     }
 
     pub(super) fn serve_subagents(&mut self) {
-        let now = Instant::now();
+        let now = ferrite_core::clock::instant();
 
         let mut remaining_calls = Vec::new();
         for pending in std::mem::take(&mut self.subagents.tool_calls) {
@@ -1586,8 +1586,11 @@ impl Server {
             }
 
             take_events(hosted, now, 256);
-            if !hosted.turn_active && hosted.session.as_ref().is_some_and(SessionLifecycle::place_wanted) {
-                ferrite_core::log!("hosted subagent {id}: session ended, its place wanted");
+            // One holding no place rests no span here: it lives on until
+            // its caller lets it go.
+            let rested = |session: &SessionLifecycle| session.rested(hosted.ended_at.filter(|_| session.holds_place()), now);
+            if !hosted.turn_active && hosted.session.as_ref().is_some_and(rested) {
+                ferrite_core::log!("hosted subagent {id}: session ended, its place rested");
                 hosted.end();
             }
 

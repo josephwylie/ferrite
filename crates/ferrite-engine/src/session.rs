@@ -7,7 +7,9 @@ use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
+use ferrite_core::digest::HELD_AT_REST;
 use ferrite_core::protocol::WireWait;
 
 use crate::providers::Session;
@@ -129,6 +131,19 @@ impl SessionLifecycle {
     /// one ends at once, a Thread's and each Subagent's alike.
     pub fn place_wanted(&self) -> bool {
         self.session().is_some_and(|session| session.wanted())
+    }
+
+    /// Whether its Session holds a place on a self-hosted server (ADR
+    /// 0057): a Subagent's that does rests as a Thread's does, and ends.
+    pub fn holds_place(&self) -> bool {
+        self.session().is_some_and(|session| session.holds_place())
+    }
+
+    /// Whether its Session, at rest since `since`, has rested its span by
+    /// `now`: `HELD_AT_REST` (ADR 0032), none once its place is wanted. The
+    /// one rule each Session at rest ends by.
+    pub fn rested(&self, since: Option<Instant>, now: Instant) -> bool {
+        self.place_wanted() || since.is_some_and(|since| now.saturating_duration_since(since) >= HELD_AT_REST)
     }
 
     pub fn session_mut(&mut self) -> Option<&mut (dyn Session + 'static)> {

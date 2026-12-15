@@ -94,6 +94,7 @@ struct Scripted {
     can_queue: CanQueue,
     controls: Controls,
     wanted: Wanted,
+    placed: Placed,
     /// Which Session it is, by the order they started in.
     index: usize,
     parked: Parked,
@@ -132,6 +133,10 @@ type CanQueue = Option<Arc<std::sync::atomic::AtomicBool>>;
 /// server, as the test sets it.
 type Wanted = Arc<std::sync::atomic::AtomicBool>;
 
+/// Whether its Sessions hold a place on a self-hosted server, as the test
+/// sets it.
+type Placed = Arc<std::sync::atomic::AtomicBool>;
+
 impl Session for Scripted {
     fn events(&self) -> &Receiver<SessionEvent> {
         &self.events
@@ -145,6 +150,9 @@ impl Session for Scripted {
     }
     fn interrupt(&mut self) -> io::Result<()> {
         Ok(())
+    }
+    fn holds_place(&self) -> bool {
+        self.placed.load(std::sync::atomic::Ordering::SeqCst)
     }
     fn wanted(&self) -> bool {
         self.wanted.load(std::sync::atomic::Ordering::SeqCst)
@@ -249,6 +257,7 @@ struct Spawn {
     can_queue: CanQueue,
     controls: Controls,
     wanted: Wanted,
+    placed: Placed,
     installed: Installed,
     parked: Parked,
 }
@@ -270,6 +279,7 @@ impl Spawn {
             can_queue: None,
             controls: Controls::default(),
             wanted: Wanted::default(),
+            placed: Placed::default(),
             installed: Installed::default(),
             parked: Parked::default(),
         };
@@ -307,6 +317,7 @@ impl Spawn {
             can_queue: self.can_queue.clone(),
             controls: self.controls.clone(),
             wanted: self.wanted.clone(),
+            placed: self.placed.clone(),
             index,
             parked: self.parked.clone(),
             frozen: false,

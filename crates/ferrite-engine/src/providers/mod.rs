@@ -232,6 +232,11 @@ pub trait Session {
         ))
     }
 
+    /// Whether it holds a place on a self-hosted server (ADR 0057).
+    fn holds_place(&self) -> bool {
+        false
+    }
+
     /// Whether the place it holds on a self-hosted server is wanted by
     /// another, or lost (ADR 0057): at rest, it ends at once.
     fn wanted(&self) -> bool {
@@ -401,6 +406,10 @@ impl Session for ClaudeSession {
 
     fn freezable(&self) -> io::Result<()> {
         ClaudeSession::freezable(self)
+    }
+
+    fn holds_place(&self) -> bool {
+        ClaudeSession::holds_place(self)
     }
 
     fn wanted(&self) -> bool {

@@ -33,6 +33,8 @@ struct Told {
     events: Receiver<SessionEvent>,
     retold: Retold,
     wanted: Wanted,
+    /// It holds a place on a self-hosted server.
+    placed: bool,
 }
 
 impl Session for Told {
@@ -53,6 +55,9 @@ impl Session for Told {
         let (took, ack) = mpsc::channel();
         took.send(Ok(())).unwrap();
         Ok(ack)
+    }
+    fn holds_place(&self) -> bool {
+        self.placed
     }
     fn wanted(&self) -> bool {
         self.wanted.load(Ordering::SeqCst)
@@ -75,7 +80,12 @@ impl Spawner for Notes {
         self.said.lock().unwrap().push(said);
         let retold = self.retold.clone();
         let wanted = self.wanted.clone();
-        Ok(Box::new(Told { events, retold, wanted }))
+        Ok(Box::new(Told {
+            events,
+            retold,
+            wanted,
+            placed: false,
+        }))
     }
 }
 
@@ -151,6 +161,39 @@ impl World {
             outcome: TurnOutcome::Completed,
             cost_usd: None,
         });
+    }
+
+    /// Start a managed Subagent of the Thread on a Session the test plays,
+    /// whose place is wanted as `wanted` says, holding one when `placed`:
+    /// its provider's end, and its id.
+    fn subagent(&mut self, wanted: &Wanted, placed: bool) -> (mpsc::Sender<SessionEvent>, String) {
+        let (said, events) = mpsc::channel();
+        let subagent = Told {
+            events,
+            retold: Retold::default(),
+            wanted: wanted.clone(),
+            placed,
+        };
+        let spec = ManagedSubagentSpec {
+            provider: Provider::Claude,
+            model: None,
+            effort: None,
+            title: None,
+            role: None,
+            task: "look".into(),
+            cwd: None,
+            cap: None,
+            call_id: None,
+            machine: None,
+            notify_on_complete: false,
+        };
+        let id = self.engine.start_managed_subagent(self.thread, spec, Some(Box::new(subagent))).unwrap().id;
+        (said, id)
+    }
+
+    /// Whether the Subagent `id` still has its Session.
+    fn runs(&mut self, id: &str) -> bool {
+        self.engine.managed_subagent_get(self.thread, id, false).unwrap().can_message
     }
 
     fn started(&self) -> Vec<(Account, Option<String>)> {
@@ -415,31 +458,12 @@ fn a_parked_threads_model_change_keeps_its_effort() {
 fn a_session_whose_place_is_wanted_ends_once_at_rest() {
     let mut world = World::new("place-wanted");
     world.turn("first");
-    let (said, events) = mpsc::channel();
-    let subagent = Told {
-        events,
-        retold: Retold::default(),
-        wanted: world.wanted.clone(),
-    };
-    let spec = ManagedSubagentSpec {
-        provider: Provider::Claude,
-        model: None,
-        effort: None,
-        title: None,
-        role: None,
-        task: "look".into(),
-        cwd: None,
-        cap: None,
-        call_id: None,
-        machine: None,
-        notify_on_complete: false,
-    };
-    let sub = world.engine.start_managed_subagent(world.thread, spec, Some(Box::new(subagent))).unwrap().id;
+    let wanted = world.wanted.clone();
+    let (said, sub) = world.subagent(&wanted, true);
     world.wanted.store(true, Ordering::SeqCst);
     world.engine.pump();
     assert!(world.engine.threads[&world.thread].session.is_some(), "mid-turn, the Thread's runs on");
-    let can_message = |world: &mut World| world.engine.managed_subagent_get(world.thread, &sub, false).unwrap().can_message;
-    assert!(can_message(&mut world), "mid-turn, the Subagent's runs on");
+    assert!(world.runs(&sub), "mid-turn, the Subagent's runs on");
 
     said.send(SessionEvent::TurnEnded {
         outcome: TurnOutcome::Completed,
@@ -448,5 +472,60 @@ fn a_session_whose_place_is_wanted_ends_once_at_rest() {
     .unwrap();
     world.end_turn();
     assert!(world.engine.threads[&world.thread].session.is_none(), "the Thread's ends at rest, at once");
-    assert!(!can_message(&mut world), "the finished Subagent's ends");
+    assert!(!world.runs(&sub), "the finished Subagent's ends");
+}
+
+/// A Thread whose place another wants gives it back between turns though
+/// a Subagent the Engine runs for it works on, one that may wait in line
+/// for that very place; a wake resumes its conversation, as it resumes any
+/// rested Thread's.
+#[test]
+fn a_thread_waiting_on_its_subagent_gives_back_a_wanted_place() {
+    let mut world = World::new("place-wanted-working-subagent");
+    world.turn("first");
+    let (_said, sub) = world.subagent(&Wanted::default(), false);
+    world.wanted.store(true, Ordering::SeqCst);
+    world.end_turn();
+    assert!(world.engine.threads[&world.thread].session.is_none(), "given back, its Subagent at work");
+    assert!(world.runs(&sub), "the Subagent works on");
+
+    world.wanted.store(false, Ordering::SeqCst);
+    let wake = ferrite_core::wake::Wake {
+        text: "Completed subagent results".into(),
+        outcome: ferrite_core::wake::Outcome::Completed,
+        summary: "Subagent finished".into(),
+        source: ferrite_core::wake::Source::Subagents,
+    };
+    assert_eq!(world.engine.send_wake(world.thread, &wake), WakeTaken::NotYet, "its Session starts");
+    assert_eq!(world.started().last().unwrap().1.as_deref(), Some("conversation-1"), "on its conversation");
+}
+
+/// A finished Subagent holding a place on its self-hosted server rests
+/// its span, as a Thread's Session does, then ends, though no one waits
+/// for the place; one holding no place lives on.
+#[test]
+fn a_finished_subagent_holding_a_place_rests_its_span_and_ends() {
+    let clock = ferrite_core::clock::ThreadFixture::install(chrono::Local::now());
+    let mut world = World::new("place-rested");
+    world.turn("first");
+    let wanted = Wanted::default();
+    let (placed_said, placed) = world.subagent(&wanted, true);
+    let (plain_said, plain) = world.subagent(&wanted, false);
+    for said in [&placed_said, &plain_said] {
+        said.send(SessionEvent::TurnEnded {
+            outcome: TurnOutcome::Completed,
+            cost_usd: None,
+        })
+        .unwrap();
+    }
+    for _ in 0..3 {
+        world.engine.pump();
+    }
+    clock.advance(ferrite_core::digest::HELD_AT_REST - std::time::Duration::from_secs(1));
+    world.engine.pump();
+    assert!(world.runs(&placed), "within its span");
+    clock.advance(std::time::Duration::from_secs(1));
+    world.engine.pump();
+    assert!(!world.runs(&placed), "its span rested, its place is given back");
+    assert!(world.runs(&plain), "one holding no place lives on");
 }

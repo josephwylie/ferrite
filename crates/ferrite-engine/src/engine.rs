@@ -24,7 +24,7 @@ use ferrite_core::activity::{
     Activity, ActivityEvent, ActivityInput, ActivityLimits, ActivityUpdate, ActivityView, AgentKey,
     DecisionHandle, PendingDecision, Subject, ToolTiming,
 };
-use ferrite_core::digest::{title_from_prompt, Digest, HELD_AT_REST};
+use ferrite_core::digest::{title_from_prompt, Digest};
 use ferrite_core::header::LoadError;
 use ferrite_core::memory::Restart;
 use ferrite_core::notifications::{DecisionNoticeId, Frame, NoticeId, Notifications};
@@ -1206,7 +1206,16 @@ impl Thread {
     /// replaced at without cutting anything off: a PR watch is the
     /// Server's, so it goes on whatever the Session does.
     fn settled(&self) -> bool {
+        self.settled_but_for_subagents()
+            && !self.has_active_managed_subagents()
+            && !self.activity.view().running_behind()
+    }
+
+    /// Settled but for the Subagents the Engine runs for it: each runs on a
+    /// Session of its own, and wakes it when it ends.
+    fn settled_but_for_subagents(&self) -> bool {
         let view = self.activity.view();
+        let managed = |key: &AgentKey| self.managed_subagents.values().any(|managed| managed.key == *key);
         !self
             .session
             .as_ref()
@@ -1214,9 +1223,9 @@ impl Thread {
             && self.replacement.is_none()
             && self.tuning.is_none()
             && !self.busy()
-            && !self.has_active_managed_subagents()
             && !view.main_operator_turn()
-            && !view.running_behind()
+            && view.main().transcript().progress().working_background() == 0
+            && !view.children().into_iter().any(|agent| agent.working() && !managed(agent.key()))
             && view.decisions().is_empty()
             && !self.native_queue.pending()
     }
@@ -1281,16 +1290,23 @@ impl Thread {
 
     /// Whether its Session has outlived its use at `now` (ADR 0032): not
     /// at work for `HELD_AT_REST`, or at all on a `stale` CLI or one whose
-    /// place on its self-hosted server another wants (ADR 0057). Starts
+    /// place on its self-hosted server another wants (ADR 0057). A place
+    /// wanted is given back between turns though the Subagents the Engine
+    /// runs for it work on: one may wait in line for that very place, and
+    /// each wakes it when it ends, as any rested Thread is woken. Starts
     /// the count on the first call at rest.
     fn outlived_use(&mut self, now: Instant, stale: bool) -> bool {
-        if self.session.is_none() || self.at_work() {
+        let Some(session) = &self.session else {
             self.settled_at = None;
             return false;
+        };
+        if self.at_work() {
+            self.settled_at = None;
+            let between_turns = !self.scheduled_work && self.awaiting.prompts.is_empty() && self.settled_but_for_subagents();
+            return between_turns && session.place_wanted();
         }
         let since = *self.settled_at.get_or_insert(now);
-        let wanted = self.session.as_ref().is_some_and(SessionLifecycle::place_wanted);
-        stale || wanted || now.saturating_duration_since(since) >= HELD_AT_REST
+        stale || session.rested(Some(since), now)
     }
 
     /// Whether the model and effort can change now: not mid-turn, not
@@ -1768,9 +1784,10 @@ impl Engine {
     }
 
     /// End each Session its Thread has no use for (ADR 0032), and each
-    /// finished managed Subagent's whose place is wanted (ADR 0057). Nothing
-    /// shows it: the Thread keeps its transcript, status and generation,
-    /// and its next use starts a Session on the same conversation.
+    /// finished managed Subagent's holding a place that has rested its span
+    /// (ADR 0057). Nothing shows it: the Thread keeps its transcript, status
+    /// and generation, and its next use starts a Session on the same
+    /// conversation.
     fn end_unused_sessions(&mut self) {
         let now = ferrite_core::clock::instant();
         for (id, thread) in self.threads.walk_mut() {
@@ -1781,8 +1798,11 @@ impl Engine {
                 self.stale_sessions.remove(id);
             }
             for (sub_id, managed) in &mut thread.managed_subagents {
-                if managed.status.is_terminal() && managed.session.as_ref().is_some_and(SessionLifecycle::place_wanted) {
-                    ferrite_core::log!("thread {id}: subagent {sub_id}: session ended, its place wanted");
+                // One holding no place rests no span: it lives as long as
+                // its parent.
+                let rested = |session: &SessionLifecycle| session.rested(managed.ended_at.filter(|_| session.holds_place()), now);
+                if managed.status.is_terminal() && managed.session.as_ref().is_some_and(rested) {
+                    ferrite_core::log!("thread {id}: subagent {sub_id}: session ended, its place rested");
                     managed.session = None;
                     thread.state_changed = true;
                 }

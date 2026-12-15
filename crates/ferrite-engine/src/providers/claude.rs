@@ -748,6 +748,11 @@ impl ClaudeSession {
         self.place = place;
     }
 
+    /// Whether it holds a place (`Session::holds_place`).
+    pub fn holds_place(&self) -> bool {
+        self.place.is_some()
+    }
+
     /// Whether another wants its place, or it lost it (`Session::wanted`).
     pub fn wanted(&self) -> bool {
         self.place.as_ref().is_some_and(|place| place.wanted())
