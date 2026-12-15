@@ -1435,13 +1435,17 @@ mod tests {
         EndpointName::parse("gpu").unwrap()
     }
 
-    /// A model server that answers each ask once `release` lets it.
+    /// A model server that lists what it serves once `release` lets it.
     fn held_back() -> (Address, std::sync::mpsc::Sender<()>) {
         let (release, released) = std::sync::mpsc::channel::<()>();
         let released = Mutex::new(released);
-        let (address, _heads) = ferrite_engine::providers::endpoint::testing::serve(move || {
-            let _ = released.lock().unwrap().recv();
-            (200, r#"{"data":[{"id":"qwen4"},{"id":"coder"}]}"#.into())
+        let (address, _heads) = ferrite_engine::providers::endpoint::testing::routes(move |path| match path {
+            "/v1/models" => {
+                let _ = released.lock().unwrap().recv();
+                (200, r#"{"data":[{"id":"qwen4"},{"id":"coder"}]}"#.into())
+            }
+            // What tells its kind is answered at once: it is none.
+            _ => (404, "{}".into()),
         });
         (address, release)
     }
