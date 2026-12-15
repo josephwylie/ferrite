@@ -386,7 +386,7 @@ fn a_served_session_on_another_computer_takes_its_place_and_its_connections_are_
             })
         })
     });
-    let none_here = Places::hosted(Arc::clone(&held), &settings, Arc::new(|| 0));
+    let none_here = Places::hosted(Arc::clone(&held), &settings, Arc::new(Instant::now));
     let taking = Arc::new(Taken::dialing(none_here, Holders::new(peers, &here), held, here, carry));
     let gpu = EndpointName::parse("gpu").unwrap();
     let served = Address::parse(&address).unwrap();

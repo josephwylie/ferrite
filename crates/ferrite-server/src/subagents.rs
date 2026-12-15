@@ -707,10 +707,9 @@ impl Follower {
         });
         let started = match self.peers.call(&peer.server, start).map_err(PeerFailure::from) {
             Ok(val) => val,
-            Err(PeerFailure::Refused(ApiError {
-                code: Code::UnknownMethod,
-                ..
-            })) => {
+            // `peers` reads an unknown method, or an answer this Server
+            // cannot read, as an older `ferrited`.
+            Err(PeerFailure::Unsupported(_)) => {
                 return self.fail(format!(
                     "{} runs an older ferrited that does not support remote subagents yet: update ferrited there.",
                     spec.machine

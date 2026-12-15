@@ -2,25 +2,26 @@
 //! A Session takes a place before its CLI starts and gives it back when it
 //! ends. While every slot of the server is held it waits in line, oldest
 //! first; holding one, it waits while the server is woken, if it does not
-//! answer, by its start command, run once for all who wait on it. Once the
-//! last place is given back and no place is taken for the server's idle
-//! minutes, its stop command runs. Ferrite runs these commands and never
-//! owns the server they start. Places, the line and whether the server is
-//! up live in memory alone.
+//! answer, by its start command, run once for all who wait on it and never
+//! beside one still running. Once the last place is given back and no place
+//! is taken for the server's idle minutes, its stop command runs. Ferrite
+//! runs these commands and never owns the server they start. Places, the
+//! line and what is known of the server's power live in memory alone, timed
+//! by a monotonic clock.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use ferrite_core::account::AccountId;
 use ferrite_core::endpoint::{Address, Command, EndpointName, Hosting};
 use ferrite_core::protocol::Withheld;
+use ferrite_core::spawn::NoConsoleWindow as _;
 
 use crate::accounts::Accounts;
 
@@ -34,7 +35,8 @@ pub(crate) use taken::Taken;
 pub(crate) use taken::DialEndpoint;
 
 /// How long a start command has for its server to answer.
-const WAKE_MINUTES: i64 = 10;
+const WAKE: Duration = Duration::from_secs(WAKE_MINUTES * 60);
+const WAKE_MINUTES: u64 = 10;
 /// How long a stop command has to end.
 const STOP_DEADLINE: Duration = Duration::from_secs(120);
 /// How long an ask from another computer waits for its spot to move
@@ -42,11 +44,17 @@ const STOP_DEADLINE: Duration = Duration::from_secs(120);
 pub(crate) const ASK: Duration = Duration::from_secs(25);
 /// How long a holder on another computer may go unheard, two of its asks,
 /// before its place or spot is let go.
-const SILENT_MS: i64 = 2 * ASK.as_millis() as i64 + 10_000;
+const SILENT: Duration = Duration::from_secs(2 * ASK.as_secs() + 10);
 /// How often a server being woken is asked again whether it answers.
 const POLL: Duration = Duration::from_secs(1);
-/// How much of a start command's output its last line is looked for in.
+/// How many times a server a Session runs on is asked whether it answers
+/// before a new place on it is refused: it is never started beside them.
+const BUSY_ASKS: u32 = 3;
+/// How much of a start command's output its last line is looked for in,
+/// and all that is kept of it once its server answers.
 const TAIL: u64 = 64 * 1024;
+/// How often start output no wake needs is let go.
+const TRIM: Duration = Duration::from_secs(60);
 
 /// What places ask of the world: how this machine hosts a server, whether
 /// it answers, and running its commands.
@@ -62,6 +70,9 @@ pub(crate) trait Host: Send + Sync + 'static {
     fn start(&self, name: &EndpointName, command: &Command) -> io::Result<Box<dyn Started>>;
     /// Run `command`, a stop command, to its end: why not, when it failed.
     fn stop(&self, command: &Command) -> Result<(), String>;
+    /// Let go of what each server's start command wrote, but `needed`'s,
+    /// whose last line a wake may still read.
+    fn trim(&self, needed: &[EndpointName]);
 }
 
 /// A start command running.
@@ -94,25 +105,13 @@ pub(crate) enum Spot {
     Refused(String),
 }
 
-/// Who asks for a place.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Asker {
-    /// A Session on this computer.
-    Here,
-    /// A holder on another computer, kept only while it keeps asking;
-    /// `holding` once it was told it holds a place.
-    There { holding: bool },
-}
-
-/// One who asks for a place: a Session here, or a holder on another
-/// computer, named by the Server that asks.
+/// One who asks for a place. A Session here is numbered by this Server;
+/// a holder on another computer is named by the Server that asks, and no
+/// name it sends is ever one here.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct HolderId(String);
-
-impl HolderId {
-    pub(crate) fn new(id: impl Into<String>) -> Self {
-        Self(id.into())
-    }
+pub(crate) enum HolderId {
+    Here(u64),
+    There(String),
 }
 
 /// The places on every server this machine is home to.
@@ -120,7 +119,7 @@ impl HolderId {
 pub(crate) struct Places(Arc<Shared>);
 
 struct Shared {
-    lines: Mutex<BTreeMap<AccountId, Line>>,
+    lines: Mutex<BTreeMap<EndpointName, Line>>,
     /// Told whenever any line moves.
     moved: Condvar,
     host: Box<dyn Host>,
@@ -129,27 +128,45 @@ struct Shared {
     machine: String,
     poll: Duration,
     holders: AtomicU64,
+    /// When start output was last let go.
+    trimmed: Mutex<Option<Instant>>,
 }
 
-pub(crate) type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+/// A monotonic clock: a step of the wall clock never moves a place.
+pub(crate) type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 
 /// One server's places.
 #[derive(Default)]
 struct Line {
     waiting: VecDeque<HolderId>,
     held: BTreeMap<HolderId, Seat>,
-    /// Refusals not yet read by whom they refuse.
-    refused: BTreeMap<HolderId, String>,
+    /// Refusals not yet read by whom they refuse, and when each was made.
+    refused: BTreeMap<HolderId, (String, Instant)>,
     /// When each holder on another computer last asked.
-    heard: BTreeMap<HolderId, i64>,
+    heard: BTreeMap<HolderId, Instant>,
     /// Holders on another computer that gave back their place, and when:
     /// an ask of theirs still under way never takes another.
-    released: BTreeMap<HolderId, i64>,
-    /// A thread asks whether the server answers, and wakes it if not.
-    waking: bool,
-    stopping: bool,
-    /// When the last place was given back, with none taken since.
-    idle_since: Option<i64>,
+    released: BTreeMap<HolderId, Instant>,
+    power: Power,
+    /// Its start command while it runs, from a wake that ended or not:
+    /// never a second beside it.
+    start: Option<Box<dyn Started>>,
+}
+
+/// What is known of a server's power.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Power {
+    /// Nothing: not asked since this Server started, nor since a wake
+    /// failed or its stop command ran.
+    #[default]
+    Unknown,
+    /// A wake runs: asking whether it answers, and starting it if not.
+    Waking,
+    /// It answered; `idle_since` when the last place was given back, with
+    /// none taken since and a stop command to run.
+    Up { idle_since: Option<Instant> },
+    /// Its stop command runs.
+    Stopping,
 }
 
 /// A place held, and what is known of its server since it was taken.
@@ -166,7 +183,9 @@ impl Line {
         while !self.waiting.is_empty() && self.room(slots) {
             let next = self.waiting.pop_front().expect("one waits");
             self.held.insert(next, Seat::Unchecked);
-            self.idle_since = None;
+            if let Power::Up { idle_since } = &mut self.power {
+                *idle_since = None;
+            }
         }
     }
 
@@ -184,13 +203,15 @@ impl Line {
         Some(Spot::Waiting { ahead: ahead as u32 })
     }
 
-    /// Let `holder` go; the last place given back starts the idle time of
-    /// a server that has a stop command.
-    fn leave(&mut self, holder: &HolderId, now_ms: i64, stops: bool) {
+    /// Let `holder` go; the last place given back on a server that answers
+    /// and `stops` starts its idle time.
+    fn leave(&mut self, holder: &HolderId, now: Instant, stops: bool) {
         self.waiting.retain(|waiting| waiting != holder);
         self.heard.remove(holder);
         if self.held.remove(holder).is_some() && self.idle() && stops {
-            self.idle_since = Some(now_ms);
+            if let Power::Up { idle_since } = &mut self.power {
+                *idle_since = Some(now);
+            }
         }
     }
 
@@ -206,22 +227,43 @@ impl Line {
         self.held.values().any(|seat| *seat != Seat::Up)
     }
 
-    /// Refuse every place not on a server that answers, and, when none is,
-    /// every spot in line too: they waited on the same wake.
-    fn refuse(&mut self, why: &str, now_ms: i64, stops: bool) {
-        let refused: Vec<HolderId> = self
-            .held
-            .iter()
-            .filter(|(_, seat)| **seat != Seat::Up)
-            .map(|(holder, _)| holder.clone())
-            .collect();
-        let up = refused.len() < self.held.len();
-        let waiting: Vec<HolderId> = if up { Vec::new() } else { self.waiting.drain(..).collect() };
-        for holder in refused.into_iter().chain(waiting) {
-            self.leave(&holder, now_ms, stops);
-            self.refused.insert(holder, why.to_owned());
+    fn up(&self) -> bool {
+        self.held.values().any(|seat| *seat == Seat::Up)
+    }
+
+    /// Refuse every place not on a server that answers, and the `waiting`
+    /// too when they waited on the same wake.
+    fn refuse(&mut self, why: &str, waiting: bool, now: Instant) {
+        let unchecked = self.held.iter().filter(|(_, seat)| **seat != Seat::Up).map(|(holder, _)| holder.clone());
+        let mut refused: Vec<HolderId> = unchecked.collect();
+        if waiting {
+            refused.extend(self.waiting.drain(..));
+        }
+        for holder in refused {
+            self.leave(&holder, now, false);
+            self.refused.insert(holder, (why.to_owned(), now));
         }
     }
+
+    /// Whether the start command it ran still runs; one that ended is let
+    /// go.
+    fn start_runs(&mut self) -> bool {
+        let runs = self.start.as_mut().is_some_and(|start| start.ended().is_none());
+        if !runs {
+            self.start = None;
+        }
+        runs
+    }
+}
+
+/// What came of asking a server whether it answers, and starting it.
+enum Woken {
+    Up,
+    /// It did not answer while a Session runs on it: ask again.
+    Busy,
+    /// Refused with `why`, the `waiting` too when they wait on the same
+    /// wake.
+    Refused { why: String, waiting: bool },
 }
 
 impl Places {
@@ -244,14 +286,15 @@ impl Places {
             machine,
             poll,
             holders: AtomicU64::new(0),
+            trimmed: Mutex::new(None),
         }))
     }
 
-    fn lines(&self) -> MutexGuard<'_, BTreeMap<AccountId, Line>> {
-        self.0.lines.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    fn lines(&self) -> MutexGuard<'_, BTreeMap<EndpointName, Line>> {
+        self.0.lines.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn now(&self) -> i64 {
+    fn now(&self) -> Instant {
         (self.0.clock)()
     }
 
@@ -264,10 +307,10 @@ impl Places {
         told: &mut dyn FnMut(&Spot),
         cancelled: &AtomicBool,
     ) -> Result<Place, String> {
-        let holder = HolderId(format!("here-{}", self.0.holders.fetch_add(1, Ordering::Relaxed)));
+        let holder = HolderId::Here(self.0.holders.fetch_add(1, Ordering::Relaxed));
         let mut last = None;
         loop {
-            let spot = self.ask(name, &holder, Asker::Here);
+            let spot = self.ask(name, &holder, false);
             match spot {
                 Spot::Held { .. } => {
                     return Ok(Place {
@@ -293,10 +336,11 @@ impl Places {
 
     /// Where `holder`, on another computer, stands for a place on `name`,
     /// as `ask` says: answered once that is not `seen`, or `wait` passed.
-    pub(crate) fn hold(&self, name: &EndpointName, holder: &HolderId, holding: bool, seen: Option<&Spot>, wait: Duration) -> Spot {
+    pub(crate) fn hold(&self, name: &EndpointName, holder: String, holding: bool, seen: Option<&Spot>, wait: Duration) -> Spot {
+        let holder = HolderId::There(holder);
         let deadline = Instant::now() + wait;
         loop {
-            let spot = self.ask(name, holder, Asker::There { holding });
+            let spot = self.ask(name, &holder, holding);
             let left = deadline.saturating_duration_since(Instant::now());
             if Some(&spot) != seen || matches!(spot, Spot::Lost | Spot::Refused(_)) || left.is_zero() {
                 return spot;
@@ -307,10 +351,10 @@ impl Places {
     }
 
     /// Where `holder` stands for a place on `name`, joining its line when
-    /// it is in none. A holder on another computer that held a place and
-    /// is not known here gets one back when one is free, and is otherwise
-    /// told it lost it.
-    pub(crate) fn ask(&self, name: &EndpointName, holder: &HolderId, asker: Asker) -> Spot {
+    /// it is in none. A holder on another computer that was told it holds
+    /// a place (`holding`) and is not known here gets one back when one is
+    /// free, and is otherwise told it lost it.
+    fn ask(&self, name: &EndpointName, holder: &HolderId, holding: bool) -> Spot {
         let hosting = match self.0.host.hosting(name) {
             Ok(hosting) => hosting,
             Err(why) => {
@@ -318,21 +362,21 @@ impl Places {
                 return Spot::Refused(format!("{why} Nothing ran."));
             }
         };
-        let now_ms = self.now();
+        let now = self.now();
         let mut lines = self.lines();
-        let line = lines.entry(name.account_id()).or_default();
-        if let Some(why) = line.refused.remove(holder) {
+        let line = lines.entry(name.clone()).or_default();
+        if let Some((why, _)) = line.refused.remove(holder) {
             return Spot::Refused(why);
         }
         if line.released.contains_key(holder) {
             return Spot::Lost;
         }
         let known = line.spot(holder).is_some();
-        if let Asker::There { holding } = asker {
+        if let HolderId::There(_) = holder {
             if holding && !known && !(line.room(hosting.slots) && line.waiting.is_empty()) {
                 return Spot::Lost;
             }
-            line.heard.insert(holder.clone(), now_ms);
+            line.heard.insert(holder.clone(), now);
         }
         if !known {
             line.waiting.push_back(holder.clone());
@@ -349,20 +393,20 @@ impl Places {
 
     /// Give back the place, or spot, of `holder` on another computer, which
     /// asks for none again.
-    pub(crate) fn release(&self, name: &EndpointName, holder: &HolderId) {
-        self.leave(name, holder, true);
+    pub(crate) fn release(&self, name: &EndpointName, holder: String) {
+        self.leave(name, &HolderId::There(holder), true);
     }
 
     fn leave(&self, name: &EndpointName, holder: &HolderId, released: bool) {
         let hosting = self.0.host.hosting(name).unwrap_or_default();
-        let now_ms = self.now();
+        let now = self.now();
         let mut lines = self.lines();
-        let line = lines.entry(name.account_id()).or_default();
+        let line = lines.entry(name.clone()).or_default();
         if released {
-            line.released.insert(holder.clone(), now_ms);
+            line.released.insert(holder.clone(), now);
         }
         line.refused.remove(holder);
-        line.leave(holder, now_ms, stops(&hosting));
+        line.leave(holder, now, stops(&hosting));
         line.seat(hosting.slots);
         self.wake_if_due(name, line);
         self.0.moved.notify_all();
@@ -372,125 +416,204 @@ impl Places {
     pub(crate) fn wanted(&self, name: &EndpointName, holder: &HolderId) -> bool {
         let lines = self.lines();
         lines
-            .get(&name.account_id())
+            .get(name)
             .is_some_and(|line| line.held.contains_key(holder) && !line.waiting.is_empty())
     }
 
     /// Each pass of the pump: let go of each holder on another computer
-    /// gone silent, and stop each server idle its minutes.
+    /// gone silent, stop each server idle its minutes, and let go of start
+    /// output no wake needs. How a server is hosted is read with no line
+    /// held: another thread may hold the accounts across a credential
+    /// store's answer.
     pub(crate) fn rest(&self) {
-        let now_ms = self.now();
-        let mut lines = self.lines();
-        for (id, line) in lines.iter_mut() {
-            line.released.retain(|_, released_ms| now_ms - *released_ms < SILENT_MS);
-            if line.heard.is_empty() && line.idle_since.is_none() {
-                continue;
-            }
-            let Ok(name) = EndpointName::parse(id.as_str()) else {
+        let now = self.now();
+        let due: Vec<EndpointName> = {
+            let mut lines = self.lines();
+            let gone = |at: &Instant| now.saturating_duration_since(*at) >= SILENT;
+            lines
+                .iter_mut()
+                .filter_map(|(name, line)| {
+                    line.released.retain(|_, at| !gone(at));
+                    line.refused.retain(|_, (_, at)| !gone(at));
+                    let idle = matches!(line.power, Power::Up { idle_since: Some(_) });
+                    (idle || line.heard.values().any(gone)).then(|| name.clone())
+                })
+                .collect()
+        };
+        for name in due {
+            let hosting = self.0.host.hosting(&name).unwrap_or_default();
+            let mut lines = self.lines();
+            let Some(line) = lines.get_mut(&name) else {
                 continue;
             };
-            let hosting = self.0.host.hosting(&name).unwrap_or_default();
             let silent: Vec<HolderId> = line
                 .heard
                 .iter()
-                .filter(|(_, heard_ms)| now_ms - **heard_ms >= SILENT_MS)
+                .filter(|(_, heard)| now.saturating_duration_since(**heard) >= SILENT)
                 .map(|(holder, _)| holder.clone())
                 .collect();
             for holder in &silent {
-                line.leave(holder, now_ms, stops(&hosting));
+                line.leave(holder, now, stops(&hosting));
             }
             if !silent.is_empty() {
                 line.seat(hosting.slots);
                 self.wake_if_due(&name, line);
                 self.0.moved.notify_all();
             }
-            let Some(stop) = hosting.power.and_then(|power| power.stop) else {
+            let (Some(stop), Power::Up { idle_since: Some(since) }) = (hosting.power.and_then(|power| power.stop), line.power) else {
                 continue;
             };
-            let idle_ms = i64::from(stop.idle_minutes.get()) * 60_000;
-            let due = line.idle_since.is_some_and(|since| now_ms - since >= idle_ms);
-            if due && line.idle() && !line.waking && !line.stopping {
-                line.stopping = true;
-                line.idle_since = None;
-                let places = self.clone();
-                spawn("ferrite-endpoint-stop", move || places.stop(&name, &stop.command));
+            let idle = Duration::from_secs(u64::from(stop.idle_minutes.get()) * 60);
+            if line.idle() && now.saturating_duration_since(since) >= idle {
+                let (places, stopped) = (self.clone(), name.clone());
+                if spawn("ferrite-endpoint-stop", move || places.stop(&stopped, &stop.command)) {
+                    line.power = Power::Stopping;
+                }
             }
         }
+        self.trim(now);
+    }
+
+    /// Let go of start output, once each `TRIM`, but that of a server whose
+    /// wake may still read its last line.
+    fn trim(&self, now: Instant) {
+        {
+            let mut trimmed = self.0.trimmed.lock().unwrap_or_else(PoisonError::into_inner);
+            if trimmed.is_some_and(|at| now.saturating_duration_since(at) < TRIM) {
+                return;
+            }
+            *trimmed = Some(now);
+        }
+        let needed: Vec<EndpointName> = self
+            .lines()
+            .iter()
+            .filter(|(_, line)| match line.power {
+                Power::Up { .. } => false,
+                Power::Waking => true,
+                Power::Unknown | Power::Stopping => line.start.is_some(),
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        self.0.host.trim(&needed);
     }
 
     /// Start a thread that wakes `name`'s server for the places taken on
     /// it, unless one does or its stop command runs.
     fn wake_if_due(&self, name: &EndpointName, line: &mut Line) {
-        if line.unchecked() && !line.waking && !line.stopping {
-            line.waking = true;
-            let places = self.clone();
-            let name = name.clone();
-            spawn("ferrite-endpoint-wake", move || places.wake(&name));
+        if !line.unchecked() || matches!(line.power, Power::Waking | Power::Stopping) {
+            return;
+        }
+        let (places, woken) = (self.clone(), name.clone());
+        if spawn("ferrite-endpoint-wake", move || places.wake(&woken)) {
+            line.power = Power::Waking;
         }
     }
 
     /// Until every place on `name` is on a server that answers or refused:
     /// ask whether it answers, and when not, run its start command.
     fn wake(&self, name: &EndpointName) {
+        let _settled = Settled { places: self, name };
+        let mut busy = 0;
         loop {
-            let hosting = self.0.host.hosting(name);
-            let answered = match (&hosting, &self.0.host.reach(name)) {
-                (Err(why), _) | (_, Err(why)) => Err(format!("{why} Nothing ran.")),
-                (Ok(hosting), Ok((address, key))) => match self.0.host.answers(name, &address, &key) {
-                    Ok(()) => Ok(()),
-                    Err(why) => match &hosting.power {
-                        None => Err(format!("On {}, {why} Nothing ran.", self.0.machine)),
-                        Some(power) => self.start(name, &address, &key, &power.start),
-                    },
-                },
-            };
-            let hosting = hosting.unwrap_or_default();
-            let now_ms = self.now();
+            let (woken, hosting) = self.woken(name, &mut busy);
+            let now = self.now();
             let mut lines = self.lines();
-            let line = lines.entry(name.account_id()).or_default();
-            match answered {
-                Ok(()) => line.held.values_mut().for_each(|seat| *seat = Seat::Up),
-                Err(why) => {
-                    line.refuse(&why, now_ms, stops(&hosting));
+            let line = lines.entry(name.clone()).or_default();
+            match &woken {
+                Woken::Up => line.held.values_mut().for_each(|seat| *seat = Seat::Up),
+                Woken::Busy => {}
+                Woken::Refused { why, waiting } => {
+                    line.refuse(why, *waiting, now);
                     line.seat(hosting.slots);
                 }
             }
             self.0.moved.notify_all();
             if !line.unchecked() {
-                line.waking = false;
+                line.power = match line.up() || matches!(woken, Woken::Up) {
+                    true => Power::Up {
+                        idle_since: (line.idle() && stops(&hosting)).then_some(now),
+                    },
+                    false => Power::Unknown,
+                };
                 return;
+            }
+            drop(lines);
+            if matches!(woken, Woken::Busy) {
+                std::thread::sleep(self.0.poll);
             }
         }
     }
 
-    /// Run `command` and ask `name` until it answers: why not, when the
-    /// command failed first or its time ran out.
+    /// Ask `name` whether it answers, and start it when it does not and no
+    /// Session runs on it; `busy` counts the asks made while one does.
+    fn woken(&self, name: &EndpointName, busy: &mut u32) -> (Woken, Hosting) {
+        let machine = &self.0.machine;
+        let (hosting, (address, key)) = match (self.0.host.hosting(name), self.0.host.reach(name)) {
+            (Ok(hosting), Ok(reach)) => (hosting, reach),
+            (Err(why), _) | (_, Err(why)) => {
+                let why = format!("{why} Nothing ran.");
+                return (Woken::Refused { why, waiting: true }, Hosting::default());
+            }
+        };
+        let Err(why) = self.0.host.answers(name, &address, &key) else {
+            return (Woken::Up, hosting);
+        };
+        let unanswered = |waiting| Woken::Refused {
+            why: format!("On {machine}, {why} Nothing ran."),
+            waiting,
+        };
+        let woken = if self.lines().get(name).is_some_and(Line::up) {
+            *busy += 1;
+            match *busy < BUSY_ASKS {
+                true => Woken::Busy,
+                false => unanswered(false),
+            }
+        } else {
+            match &hosting.power {
+                None => unanswered(true),
+                Some(power) => match self.start(name, &address, &key, &power.start) {
+                    Ok(()) => Woken::Up,
+                    Err(why) => Woken::Refused { why, waiting: true },
+                },
+            }
+        };
+        (woken, hosting)
+    }
+
+    /// Run `command`, unless the one run before still runs, and ask `name`
+    /// until it answers: why not, when the command failed first or its time
+    /// ran out.
     fn start(&self, name: &EndpointName, address: &Address, key: &Withheld, command: &Command) -> Result<(), String> {
         let machine = &self.0.machine;
+        let began = self.now();
         self.mark_waking(name);
-        let started_ms = self.now();
-        let mut started = self.0.host.start(name, command).map_err(|error| {
-            format!("{name} did not start on {machine}: `{command}` could not run: {error}. Nothing ran.")
-        })?;
-        let mut running = true;
+        if !self.lines().entry(name.clone()).or_default().start_runs() {
+            let started = self.0.host.start(name, command).map_err(|error| {
+                format!("{name} did not start on {machine}: `{command}` could not run: {error}. Nothing ran.")
+            })?;
+            self.lines().entry(name.clone()).or_default().start = Some(started);
+        }
         loop {
             if self.0.host.answers(name, address, key).is_ok() {
                 return Ok(());
             }
-            if running {
-                match started.ended() {
-                    Some(Ended { code: Some(0), .. }) => running = false,
-                    Some(Ended { code, last }) => {
-                        let code = code.map_or("a signal".to_owned(), |code| code.to_string());
-                        let said = if last.is_empty() { String::new() } else { format!(": {last}") };
-                        return Err(format!(
-                            "{name} did not start on {machine}: `{command}` ended with {code}{said}. Nothing ran."
-                        ));
-                    }
-                    None => {}
+            let ended = {
+                let mut lines = self.lines();
+                let line = lines.entry(name.clone()).or_default();
+                let ended = line.start.as_mut().and_then(|start| start.ended());
+                if ended.is_some() {
+                    line.start = None;
                 }
+                ended
+            };
+            if let Some(Ended { code, last }) = ended.filter(|ended| ended.code != Some(0)) {
+                let code = code.map_or("a signal".to_owned(), |code| code.to_string());
+                let said = if last.is_empty() { String::new() } else { format!(": {last}") };
+                return Err(format!(
+                    "{name} did not start on {machine}: `{command}` ended with {code}{said}. Nothing ran."
+                ));
             }
-            if self.now() - started_ms >= WAKE_MINUTES * 60_000 {
+            if self.now().saturating_duration_since(began) >= WAKE {
                 return Err(format!(
                     "{name} did not answer on {machine} within {WAKE_MINUTES} minutes of `{command}`. Nothing ran."
                 ));
@@ -504,7 +627,7 @@ impl Places {
     /// waits on its wake.
     fn mark_waking(&self, name: &EndpointName) {
         let mut lines = self.lines();
-        if let Some(line) = lines.get_mut(&name.account_id()) {
+        if let Some(line) = lines.get_mut(name) {
             for seat in line.held.values_mut().filter(|seat| **seat == Seat::Unchecked) {
                 *seat = Seat::Waking;
             }
@@ -513,14 +636,38 @@ impl Places {
     }
 
     fn stop(&self, name: &EndpointName, command: &Command) {
+        let _settled = Settled { places: self, name };
         if let Err(why) = self.0.host.stop(command) {
             ferrite_core::log!("server: the stop command of {name} failed: {why}");
         }
         let mut lines = self.lines();
-        let line = lines.entry(name.account_id()).or_default();
-        line.stopping = false;
+        let line = lines.entry(name.clone()).or_default();
+        line.power = Power::Unknown;
         self.wake_if_due(name, line);
         self.0.moved.notify_all();
+    }
+}
+
+/// Settles the line of a wake or a stop that failed on its way: nothing is
+/// known of its server, and every place it woke for is refused, so no
+/// later place waits on it for good.
+struct Settled<'a> {
+    places: &'a Places,
+    name: &'a EndpointName,
+}
+
+impl Drop for Settled<'_> {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        let (places, name) = (self.places, self.name);
+        let why = format!("{name} could not be woken on {}: Ferrite failed as it tried. Nothing ran.", places.0.machine);
+        let mut lines = places.lines();
+        let line = lines.entry(name.clone()).or_default();
+        line.power = Power::Unknown;
+        line.refuse(&why, true, places.now());
+        places.0.moved.notify_all();
     }
 }
 
@@ -528,9 +675,14 @@ fn stops(hosting: &Hosting) -> bool {
     hosting.power.as_ref().is_some_and(|power| power.stop.is_some())
 }
 
-fn spawn(name: &str, run: impl FnOnce() + Send + 'static) {
-    if let Err(error) = std::thread::Builder::new().name(name.into()).spawn(run) {
-        ferrite_core::log!("server: {name} could not start: {error}");
+/// Run `run` on a thread called `name`: whether it started.
+fn spawn(name: &str, run: impl FnOnce() + Send + 'static) -> bool {
+    match std::thread::Builder::new().name(name.into()).spawn(run) {
+        Ok(_) => true,
+        Err(error) => {
+            ferrite_core::log!("server: {name} could not start: {error}");
+            false
+        }
     }
 }
 
@@ -555,13 +707,30 @@ impl Drop for Place {
 }
 
 /// The servers this machine's accounts keep, and their commands run as
-/// Settings commands are. A start command's output goes to
-/// `<logs>/<name>.log`, written afresh each start, where a failure's last
-/// line is read: never a pipe, which would break when this process ends
-/// while the server it started runs on.
+/// Settings commands are, from the home directory with no console window.
+/// A start command's output is appended to `<logs>/<name>.log`, emptied
+/// each start, where a failure's last line is read: never a pipe, which
+/// would break when this process ends while the server it started runs on.
+/// Appended, it can be let go of while the server writes on.
 struct Hosted {
     held: Arc<Accounts>,
     logs: PathBuf,
+}
+
+impl Hosted {
+    fn log(&self, name: &EndpointName) -> PathBuf {
+        self.logs.join(format!("{}.log", name.as_str()))
+    }
+
+    /// Where a start command of `name` writes: its log, emptied.
+    fn output(&self, name: &EndpointName) -> io::Result<File> {
+        std::fs::create_dir_all(&self.logs)?;
+        let log = self.log(name);
+        // Emptied through a handle of its own: one that only appends may
+        // not cut its file.
+        File::create(&log)?;
+        OpenOptions::new().append(true).open(log)
+    }
 }
 
 impl Host for Hosted {
@@ -574,25 +743,25 @@ impl Host for Hosted {
     }
 
     fn answers(&self, name: &EndpointName, address: &Address, key: &Withheld) -> Result<(), String> {
-        ferrite_engine::providers::endpoint::models(name, address, key).map(drop)
+        ferrite_engine::providers::endpoint::models(name, address, key)
+            .map(drop)
+            .map_err(String::from)
     }
 
     fn start(&self, name: &EndpointName, command: &Command) -> io::Result<Box<dyn Started>> {
-        std::fs::create_dir_all(&self.logs)?;
-        let log = self.logs.join(format!("{}.log", name.as_str()));
-        let out = File::create(&log)?;
-        let mut process = command.process();
+        let out = self.output(name)?;
+        let mut process = homed(command);
         process.stdin(Stdio::null()).stdout(out.try_clone()?).stderr(out);
-        if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
-            process.current_dir(home);
-        }
         ferrite_core::spawn::detach(&mut process);
         let child = ferrite_core::spawn::spawn_detached(&mut process)?;
-        Ok(Box::new(Running { child: Some(child), log }))
+        Ok(Box::new(Running {
+            child: Some(child),
+            log: self.log(name),
+        }))
     }
 
     fn stop(&self, command: &Command) -> Result<(), String> {
-        let output = ferrite_engine::providers::within(command.process(), STOP_DEADLINE)
+        let output = ferrite_engine::providers::within(homed(command), STOP_DEADLINE)
             .map_err(|error| format!("`{command}` did not end: {error}"))?;
         if output.status.success() {
             return Ok(());
@@ -603,6 +772,35 @@ impl Host for Hosted {
             .unwrap_or_default();
         Err(format!("`{command}` ended with {}: {said}", output.status))
     }
+
+    fn trim(&self, needed: &[EndpointName]) {
+        let Ok(logs) = std::fs::read_dir(&self.logs) else {
+            return;
+        };
+        for log in logs.flatten() {
+            let path = log.path();
+            let named = path.file_stem().and_then(|stem| EndpointName::parse(&stem.to_string_lossy()).ok());
+            let Some(name) = named.filter(|name| !needed.contains(name)) else {
+                continue;
+            };
+            if log.metadata().is_ok_and(|kept| kept.len() > TAIL) {
+                if let Err(error) = OpenOptions::new().write(true).open(&path).and_then(|log| log.set_len(0)) {
+                    ferrite_core::log!("server: the start output of {name} could not be let go: {error}");
+                }
+            }
+        }
+    }
+}
+
+/// `command` run as the home's own: from its home directory, with no
+/// console window.
+fn homed(command: &Command) -> std::process::Command {
+    let mut process = command.process();
+    process.no_console_window();
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+        process.current_dir(home);
+    }
+    process
 }
 
 /// A start command's process and where its output goes.

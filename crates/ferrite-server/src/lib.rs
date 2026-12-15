@@ -233,8 +233,7 @@ pub fn run(options: Options) -> i32 {
     let tools = Tools::new(heard.clone());
     let peers = Arc::new(peers::Peers::new(options.settings_dir.clone()));
     let held = Arc::new(accounts::Accounts::open(&options.settings_dir, accounts::Vault::System, id.clone()));
-    let wall: places::Clock = Arc::new(|| ferrite_core::clock::now().timestamp_millis());
-    let hosted = places::Places::hosted(Arc::clone(&held), &options.settings_dir, wall);
+    let hosted = places::Places::hosted(Arc::clone(&held), &options.settings_dir, Arc::new(ferrite_core::clock::instant));
     let holders = places::Holders::new(Arc::clone(&peers), &id);
     let taking = places::Taken::new(hosted.clone(), holders, Arc::clone(&held), id.clone(), options.settings_dir.clone());
     let spawner = Spawn {
@@ -675,7 +674,7 @@ impl Server {
         // A machine run for a test keeps no token in the operator's
         // credential store: `run` gives the system's.
         let held = Arc::new(accounts::Accounts::open(&settings_dir, accounts::Vault::Files, id.clone()));
-        let clock: places::Clock = Arc::new(|| ferrite_core::clock::now().timestamp_millis());
+        let clock: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(|| ferrite_core::clock::now().timestamp_millis());
         Self {
             engine,
             info,
@@ -728,7 +727,7 @@ impl Server {
             github: Arc::new(Gh),
             clis: Arc::new(Host),
             sign_ins: Vec::new(),
-            places: places::Places::hosted(Arc::clone(&held), &settings_dir, Arc::clone(&clock)),
+            places: places::Places::hosted(Arc::clone(&held), &settings_dir, Arc::new(ferrite_core::clock::instant)),
             held,
             adding: None,
             github_reads: Vec::new(),

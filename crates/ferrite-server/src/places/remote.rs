@@ -8,7 +8,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -18,12 +18,14 @@ use ferrite_core::server::ServerId;
 use ferrite_engine::api::schema::{EndpointHoldParams, EndpointParams, EndpointReleaseParams, HoldSpot};
 use ferrite_engine::api::{ApiError, CallerId, Code, Method};
 
-use super::{spawn, HolderId, Spot, ASK};
+use super::{spawn, Spot, ASK};
 use crate::peers::{PeerFailure, Peers};
 use crate::Server;
 
 /// How long a holder that could not reach its home waits to ask again.
 const AGAIN: Duration = Duration::from_secs(2);
+/// How long an ask waits for its answer: the home's wait, and the way.
+const ANSWER: Duration = Duration::from_secs(ASK.as_secs() + 10);
 
 impl Server {
     /// Where a holder on another computer stands for a place on a server
@@ -37,7 +39,7 @@ impl Server {
         let wait = params.timeout_ms.map_or(ASK, Duration::from_millis).min(ASK);
         self.answer_off_pump(caller, request.to_owned(), move || {
             let seen = params.seen.map(spot);
-            match places.hold(&name, &HolderId::new(params.holder), params.holding, seen.as_ref(), wait) {
+            match places.hold(&name, params.holder, params.holding, seen.as_ref(), wait) {
                 Spot::Refused(why) => Err(ApiError::new(Code::Failed, why)),
                 held => Ok(json!({ "spot": wire(&held) })),
             }
@@ -49,7 +51,7 @@ impl Server {
     /// home to.
     pub(crate) fn api_endpoint_release(&mut self, params: EndpointReleaseParams) -> Result<Value, ApiError> {
         let name = EndpointName::parse(&params.endpoint).map_err(|why| ApiError::new(Code::InvalidRequest, why))?;
-        self.places.release(&name, &HolderId::new(params.holder));
+        self.places.release(&name, params.holder);
         Ok(json!({ "ok": true }))
     }
 
@@ -63,7 +65,7 @@ impl Server {
     }
 }
 
-fn spot(wire: HoldSpot) -> Spot {
+pub(super) fn spot(wire: HoldSpot) -> Spot {
     match wire {
         HoldSpot::Waiting { ahead } => Spot::Waiting { ahead },
         HoldSpot::Waking => Spot::Waking,
@@ -72,7 +74,7 @@ fn spot(wire: HoldSpot) -> Spot {
     }
 }
 
-fn wire(spot: &Spot) -> Option<HoldSpot> {
+pub(super) fn wire(spot: &Spot) -> Option<HoldSpot> {
     Some(match spot {
         Spot::Waiting { ahead } => HoldSpot::Waiting { ahead: *ahead },
         Spot::Waking => HoldSpot::Waking,
@@ -86,17 +88,17 @@ fn wire(spot: &Spot) -> Option<HoldSpot> {
 /// computer is home to.
 pub(crate) struct Holders {
     peers: Arc<Peers>,
-    /// Unique to this Server and this run of it.
+    /// Unique to this Server and this run of it, and unguessable: a holder
+    /// is the only name a home knows it by.
     prefix: String,
     made: AtomicU64,
 }
 
 impl Holders {
     pub(crate) fn new(peers: Arc<Peers>, server: &ServerId) -> Self {
-        let started = ferrite_core::clock::now().timestamp_millis();
         Self {
             peers,
-            prefix: format!("{}-{started}", server.as_str()),
+            prefix: format!("{}-{}", server.as_str(), ferrite_core::machine::remote::random_secret(16)),
             made: AtomicU64::new(0),
         }
     }
@@ -127,19 +129,13 @@ impl Holders {
         };
         let mut seen = None;
         loop {
-            let asked = ask.off(false, seen.clone());
-            let answer = loop {
-                match asked.recv_timeout(Duration::from_millis(100)) {
-                    Ok(answer) => break answer,
-                    Err(mpsc::RecvTimeoutError::Timeout) if cancelled.load(Ordering::Relaxed) => {
-                        ask.release();
-                        return Err(format!("The wait for {name} was cancelled. Nothing ran."));
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {}
-                    Err(mpsc::RecvTimeoutError::Disconnected) => {
-                        break Err(PeerFailure::Unreachable("the ask ended".into()));
-                    }
+            let answer = match heard(&ask.off(false, seen.clone()), || cancelled.load(Ordering::Relaxed)) {
+                Heard::Answer(answer) => answer,
+                Heard::GivenUp => {
+                    ask.release();
+                    return Err(format!("The wait for {name} was cancelled. Nothing ran."));
                 }
+                Heard::Late => Err(late()),
             };
             match answer {
                 Ok(HoldSpot::Held { wanted }) => return Ok(RemotePlace::keep(ask, machine, wanted)),
@@ -224,6 +220,10 @@ struct Kept {
 }
 
 impl RemotePlace {
+    /// Keep the place `ask` holds, last heard `wanted`: ask again for as
+    /// long as it is kept, each ask answered once its spot moves from what
+    /// was last heard. Lost once the home says so, or an ask goes
+    /// unanswered past its deadline, after which the home lets go of it.
     fn keep(ask: Ask, machine: Machine, wanted: bool) -> Self {
         let kept = Arc::new(Kept {
             wanted: AtomicBool::new(wanted),
@@ -232,16 +232,26 @@ impl RemotePlace {
         let keeper = Arc::clone(&kept);
         let asking = ask.clone();
         spawn("ferrite-endpoint-keep", move || {
-            while !keeper.dropped.load(Ordering::Relaxed) {
-                let seen = HoldSpot::Held {
-                    wanted: keeper.wanted.load(Ordering::Relaxed),
+            let mut seen = HoldSpot::Held { wanted };
+            loop {
+                let answer = match heard(&asking.off(true, Some(seen.clone())), || keeper.dropped.load(Ordering::Relaxed)) {
+                    Heard::GivenUp => return,
+                    Heard::Late => {
+                        keeper.lost.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                    Heard::Answer(answer) => answer,
                 };
-                match asking.hold(true, Some(seen)) {
-                    Ok(HoldSpot::Held { wanted }) => keeper.wanted.store(wanted, Ordering::Relaxed),
-                    Ok(HoldSpot::Waiting { .. } | HoldSpot::Waking) => {}
+                match answer {
                     Ok(HoldSpot::Lost) | Err(PeerFailure::Refused(_)) => {
                         keeper.lost.store(true, Ordering::Relaxed);
                         return;
+                    }
+                    Ok(spot) => {
+                        if let HoldSpot::Held { wanted } = spot {
+                            keeper.wanted.store(wanted, Ordering::Relaxed);
+                        }
+                        seen = spot;
                     }
                     Err(_) => std::thread::sleep(AGAIN),
                 }
@@ -268,12 +278,43 @@ impl Drop for RemotePlace {
     }
 }
 
+/// What came of waiting on an ask.
+enum Heard {
+    Answer(Result<HoldSpot, PeerFailure>),
+    /// No answer by its deadline.
+    Late,
+    /// The wait was given up.
+    GivenUp,
+}
+
+/// Wait on `asked` until it is answered, its deadline passes, or
+/// `given_up` says so: a link that died without a word answers nothing.
+fn heard(asked: &mpsc::Receiver<Result<HoldSpot, PeerFailure>>, given_up: impl Fn() -> bool) -> Heard {
+    let deadline = Instant::now() + ANSWER;
+    loop {
+        match asked.recv_timeout(Duration::from_millis(100)) {
+            Ok(answer) => return Heard::Answer(answer),
+            Err(mpsc::RecvTimeoutError::Timeout) if given_up() => return Heard::GivenUp,
+            Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() >= deadline => return Heard::Late,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Heard::Answer(Err(PeerFailure::Unreachable("the ask ended".into())))
+            }
+        }
+    }
+}
+
+/// Why an ask went unanswered past its deadline.
+fn late() -> PeerFailure {
+    PeerFailure::Unreachable(format!("it did not answer within {} s", ANSWER.as_secs()))
+}
+
 /// Why a place on `name` was refused by, or never reached, `machine`.
 fn refused(name: &EndpointName, machine: &str, failure: &PeerFailure) -> String {
     match failure {
-        PeerFailure::Refused(refusal) if refusal.code == Code::UnknownMethod => {
-            format!("Update Ferrite on {machine} to run {name} from here. Nothing ran.")
-        }
+        // What `peers` makes of an unknown method, or of an answer this
+        // Server cannot read: a home from before places.
+        PeerFailure::Unsupported(_) => format!("Update Ferrite on {machine} to run {name} from here. Nothing ran."),
         PeerFailure::Refused(refusal) => refusal.message.clone(),
         failure => unanswered(name, machine, failure),
     }

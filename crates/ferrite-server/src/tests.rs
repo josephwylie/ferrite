@@ -3090,7 +3090,7 @@ fn a_window_on_this_computer_lists_its_parked_threads_off_the_published_rows() {
 /// The far end of `ssh box ferrited bridge`, played by the harness's own
 /// socket: every byte the window sends is kept, and the window closing its
 /// end closes the Server's, as ssh does.
-fn fake_ssh(address: PathBuf, sent: Arc<Mutex<Vec<u8>>>) -> ferrite_core::machine::Dial {
+pub(crate) fn fake_ssh(address: PathBuf, sent: Arc<Mutex<Vec<u8>>>) -> ferrite_core::machine::Dial {
     struct Upload(link::Stream, Arc<Mutex<Vec<u8>>>);
     impl io::Write for Upload {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
