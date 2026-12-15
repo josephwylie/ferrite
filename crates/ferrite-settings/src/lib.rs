@@ -6,6 +6,7 @@
 
 pub mod accounts;
 pub mod connections;
+pub mod endpoint;
 pub mod folder_browser;
 pub mod form_sheet;
 pub mod project_editor;
@@ -21,6 +22,7 @@ mod tests {
         ferrite_ui::face::assert_render_code_draws_only_covered_glyphs(&[
             ("accounts.rs", include_str!("accounts.rs")),
             ("connections.rs", include_str!("connections.rs")),
+            ("endpoint.rs", include_str!("endpoint.rs")),
             ("folder_browser.rs", include_str!("folder_browser.rs")),
             ("form_sheet.rs", include_str!("form_sheet.rs")),
             ("project_editor.rs", include_str!("project_editor.rs")),
