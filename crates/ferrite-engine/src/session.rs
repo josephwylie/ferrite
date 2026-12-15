@@ -131,3 +131,33 @@ impl SessionLifecycle {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// A start shows what it waits on while it starts, and its owner
+    /// giving it up, as Escape does, ends the wait.
+    #[test]
+    fn a_start_shows_its_wait_and_ends_it_when_given_up() {
+        let (ended, end) = std::sync::mpsc::channel();
+        let starting = SessionLifecycle::background(move |starting| {
+            starting.wait(Some(WireWait::Place { ahead: 2 }));
+            while !starting.cancelled().load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let _ = ended.send(());
+            Err(io::Error::other("The wait was cancelled."))
+        })
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while starting.waiting().is_none() {
+            assert!(Instant::now() < deadline, "the wait never showed");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(starting.waiting(), Some(WireWait::Place { ahead: 2 }));
+        drop(starting);
+        end.recv_timeout(Duration::from_secs(30)).expect("the wait ended");
+    }
+}
