@@ -461,6 +461,11 @@ impl Server {
             Method::SubagentHostAnswer(params) => self.api_subagent_host_answer(params),
             Method::SubagentHostStop(params) => self.api_subagent_host_stop(params),
             Method::SubagentHostSend(params) => self.api_subagent_host_send(params),
+            Method::EndpointHold(params) => match self.api_endpoint_hold(caller_id, &id, params) {
+                Some(result) => result,
+                None => return,
+            },
+            Method::EndpointRelease(params) => self.api_endpoint_release(params),
             Method::ToolsList(params) => self.api_tools_list(from, &params),
             Method::ToolsCall(params) => match self.api_tools_call(caller_id, &id, from, params) {
                 Some(result) => result,
@@ -790,6 +795,21 @@ impl Server {
                 )),
             };
             let _ = answer.send((reply, None));
+        });
+        self.api_reads.push((caller, request, answered));
+    }
+
+    /// Answer `request` with what `work` gives, worked out on a thread of
+    /// its own while the pump goes on.
+    pub(super) fn answer_off_pump(
+        &mut self,
+        caller: CallerId,
+        request: String,
+        work: impl FnOnce() -> Result<Value, ApiError> + Send + 'static,
+    ) {
+        let (answer, answered) = ferrite_core::doorbell::channel();
+        std::thread::spawn(move || {
+            let _ = answer.send((work(), None));
         });
         self.api_reads.push((caller, request, answered));
     }

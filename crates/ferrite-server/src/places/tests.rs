@@ -142,7 +142,7 @@ impl World {
     }
 
     fn ask(&self, id: &str) -> Spot {
-        self.places.ask(&gpu(), &holder(id), false)
+        self.places.ask(&gpu(), &holder(id), Asker::Here)
     }
 
     fn step(&self, ms: i64) {
@@ -296,7 +296,7 @@ fn a_place_asked_for_while_the_server_stops_wakes_it_again() {
 fn a_silent_holder_is_let_go() {
     let world = world(hosting(Some(1), false, None), true);
     until("the other computer's holder is seated", || {
-        world.places.ask(&gpu(), &holder("there"), true) == Spot::Held { wanted: false }
+        world.places.ask(&gpu(), &holder("there"), Asker::There { holding: false }) == Spot::Held { wanted: false }
     });
     let (taking, moves) = world.take_off(Arc::new(AtomicBool::new(false)));
     until("the Session here waits", || moves.try_iter().any(|spot| spot == Spot::Waiting { ahead: 0 }));
@@ -307,6 +307,30 @@ fn a_silent_holder_is_let_go() {
     world.step(1);
     world.places.rest();
     assert!(taking.join().unwrap().is_ok());
+}
+
+/// After this Server restarts, a holder on another computer that held a
+/// place gets it back while one is free, and is otherwise told it lost
+/// it. One that gave its place back gets none from an ask still under
+/// way; a wait parked on its spot is answered once the spot moves.
+#[test]
+fn a_holder_from_before_a_restart_gets_its_place_back_only_if_free() {
+    let world = world(hosting(Some(1), false, None), true);
+    let there = |id: &str, holding: bool| world.places.ask(&gpu(), &holder(id), Asker::There { holding });
+    until("the holder from before is seated again", || there("before", true) == Spot::Held { wanted: false });
+    assert_eq!(there("also-before", true), Spot::Lost, "no slot is free for it");
+    assert_eq!(there("new", false), Spot::Waiting { ahead: 0 });
+
+    let places = world.places.clone();
+    let parked = std::thread::spawn(move || {
+        places.hold(&gpu(), &holder("new"), false, Some(&Spot::Waiting { ahead: 0 }), Duration::from_secs(5))
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!parked.is_finished(), "parked while its spot stands");
+    world.places.release(&gpu(), &holder("before"));
+    assert!(matches!(parked.join().unwrap(), Spot::Waiting { ahead: 0 } | Spot::Held { .. }));
+    assert_eq!(there("before", true), Spot::Lost, "given back, it takes none again");
+    until("the next is seated", || there("new", false) == Spot::Held { wanted: false });
 }
 
 /// A real start command runs detached, its output kept where its last

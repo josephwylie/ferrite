@@ -277,3 +277,57 @@ fn an_endpoint_is_changed_only_on_its_home() {
     assert!(none.contains("cold did not answer at"), "{none}");
     assert!(window.endpoints().iter().all(|shared| shared.name.as_str() != "cold"));
 }
+
+/// Places on an Endpoint are held from another computer over its home's
+/// API, as a Session there takes one: the second waits in line while the
+/// first holds the one slot, which is then wanted, and is seated once the
+/// first is given back. The home refuses a name it is not home to, and a
+/// home no machine here is linked to is refused in words.
+#[test]
+fn a_place_is_held_from_another_computer_over_its_homes_api() {
+    use crate::places::{Holders, Spot};
+    use std::sync::atomic::AtomicBool;
+    let home = server("endpoint-place-home", false);
+    let mut window = cockpit(&home);
+    let (address, _heads) = model_server(&Arc::new(Mutex::new(vec!["qwen3-coder"])));
+    let one_slot = Hosting::parse(Some(1), None, None, None).unwrap();
+    let asked = window.connect_endpoint("gpu".into(), address, None, None, Some(one_slot)).unwrap();
+    answered(&mut window, |_| Ok(asked)).unwrap();
+    let home_id = server_id(&window, window.first_machine());
+
+    let settings = scratch("endpoint-place-there");
+    std::fs::write(settings.join("settings.json"), r#"{"machines":[{"name":"pc","target":"me@pc"}]}"#).unwrap();
+    let api = home.api.clone();
+    let dial = move |_: &ferrite_core::machine::Machine| fake_ssh(api.clone(), Arc::default());
+    let peers = Arc::new(crate::peers::Peers::with(settings, Box::new(dial), Box::new(Instant::now)));
+    let holders = Arc::new(Holders::new(peers, &ServerId::new("fedcba9876543210fedcba9876543210")));
+    let gpu = ferrite_core::endpoint::EndpointName::parse("gpu").unwrap();
+
+    let first = holders.take(&home_id, &gpu, &mut |_| {}, &AtomicBool::new(false)).unwrap();
+    assert!(!first.wanted());
+    let (told, moves) = std::sync::mpsc::channel();
+    let second = {
+        let (holders, home_id, gpu) = (Arc::clone(&holders), home_id.clone(), gpu.clone());
+        std::thread::spawn(move || {
+            holders.take(&home_id, &gpu, &mut |spot| drop(told.send(spot.clone())), &AtomicBool::new(false))
+        })
+    };
+    assert_eq!(moves.recv_timeout(PATIENCE).unwrap(), Spot::Waiting { ahead: 0 });
+    pump_until(&mut window, |_| first.wanted());
+    drop(first);
+    let second = second.join().unwrap().unwrap();
+    assert!(!second.wanted());
+
+    let elsewhere = call(&home).answer(
+        "1",
+        "endpoint.hold",
+        serde_json::json!({ "endpoint": "studio", "holder": "h-1" }),
+    );
+    let refused = elsewhere["error"]["message"].as_str().unwrap_or_else(|| panic!("{elsewhere}"));
+    assert!(refused.contains("studio is no self-hosted server") && refused.ends_with("Nothing ran."), "{refused}");
+    let unlinked = holders
+        .take(&ServerId::new("00000000000000000000000000000000"), &gpu, &mut |_| {}, &AtomicBool::new(false))
+        .err()
+        .unwrap();
+    assert_eq!(unlinked, "gpu lives on another computer, which this one is not linked to. Nothing ran.");
+}

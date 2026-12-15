@@ -88,6 +88,8 @@ Ferrite's server-to-server remote subagent transport and stdio MCP bridge (`ferr
 "$F" subagent host_poll rsub-1
 "$F" subagent host_answer rsub-1 perm_1 --answer '{"kind":"allow","input":{}}'
 "$F" subagent host_stop rsub-1
+"$F" endpoint hold gpu pc-holder-1
+"$F" endpoint release gpu pc-holder-1
 "$F" tools list
 "$F" tools call spawn_subagent --arguments '{"task":"Check tests"}'
 ```

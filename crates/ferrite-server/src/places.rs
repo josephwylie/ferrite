@@ -16,13 +16,16 @@ use std::path::PathBuf;
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ferrite_core::account::AccountId;
 use ferrite_core::endpoint::{Address, Command, EndpointName, Hosting};
 use ferrite_core::protocol::Withheld;
 
 use crate::accounts::Accounts;
+
+mod remote;
+pub(crate) use remote::{Holders, RemotePlace};
 
 /// How long a start command has for its server to answer.
 const WAKE_MINUTES: i64 = 10;
@@ -79,7 +82,20 @@ pub(crate) enum Spot {
     /// Holding a place on a server that answers; `wanted` while another
     /// waits for one.
     Held { wanted: bool },
+    /// A holder on another computer that held a place no longer does: this
+    /// Server restarted and gave it to another, or it was given back.
+    Lost,
     Refused(String),
+}
+
+/// Who asks for a place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Asker {
+    /// A Session on this computer.
+    Here,
+    /// A holder on another computer, kept only while it keeps asking;
+    /// `holding` once it was told it holds a place.
+    There { holding: bool },
 }
 
 /// One who asks for a place: a Session here, or a holder on another
@@ -120,6 +136,9 @@ struct Line {
     refused: BTreeMap<HolderId, String>,
     /// When each holder on another computer last asked.
     heard: BTreeMap<HolderId, i64>,
+    /// Holders on another computer that gave back their place, and when:
+    /// an ask of theirs still under way never takes another.
+    released: BTreeMap<HolderId, i64>,
     /// A thread asks whether the server answers, and wakes it if not.
     waking: bool,
     stopping: bool,
@@ -138,7 +157,7 @@ enum Seat {
 impl Line {
     /// Seat whom the line has room for, oldest first.
     fn seat(&mut self, slots: Option<NonZeroU32>) {
-        while !self.waiting.is_empty() && slots.is_none_or(|slots| self.held.len() < slots.get() as usize) {
+        while !self.waiting.is_empty() && self.room(slots) {
             let next = self.waiting.pop_front().expect("one waits");
             self.held.insert(next, Seat::Unchecked);
             self.idle_since = None;
@@ -171,6 +190,10 @@ impl Line {
 
     fn idle(&self) -> bool {
         self.held.is_empty() && self.waiting.is_empty()
+    }
+
+    fn room(&self, slots: Option<NonZeroU32>) -> bool {
+        slots.is_none_or(|slots| self.held.len() < slots.get() as usize)
     }
 
     fn unchecked(&self) -> bool {
@@ -238,7 +261,7 @@ impl Places {
         let holder = HolderId(format!("here-{}", self.0.holders.fetch_add(1, Ordering::Relaxed)));
         let mut last = None;
         loop {
-            let spot = self.ask(name, &holder, false);
+            let spot = self.ask(name, &holder, Asker::Here);
             match spot {
                 Spot::Held { .. } => {
                     return Ok(Place {
@@ -248,6 +271,7 @@ impl Places {
                     })
                 }
                 Spot::Refused(why) => return Err(why),
+                Spot::Lost => return Err(format!("The place on {name} was given back. Nothing ran.")),
                 _ if last.as_ref() != Some(&spot) => told(&spot),
                 _ => {}
             }
@@ -261,10 +285,26 @@ impl Places {
         }
     }
 
+    /// Where `holder`, on another computer, stands for a place on `name`,
+    /// as `ask` says: answered once that is not `seen`, or `wait` passed.
+    pub(crate) fn hold(&self, name: &EndpointName, holder: &HolderId, holding: bool, seen: Option<&Spot>, wait: Duration) -> Spot {
+        let deadline = Instant::now() + wait;
+        loop {
+            let spot = self.ask(name, holder, Asker::There { holding });
+            let left = deadline.saturating_duration_since(Instant::now());
+            if Some(&spot) != seen || matches!(spot, Spot::Lost | Spot::Refused(_)) || left.is_zero() {
+                return spot;
+            }
+            let lines = self.lines();
+            drop(self.0.moved.wait_timeout(lines, left.min(Duration::from_millis(100))));
+        }
+    }
+
     /// Where `holder` stands for a place on `name`, joining its line when
-    /// it is in none. `heard`: a holder on another computer, kept only
-    /// while it keeps asking.
-    pub(crate) fn ask(&self, name: &EndpointName, holder: &HolderId, heard: bool) -> Spot {
+    /// it is in none. A holder on another computer that held a place and
+    /// is not known here gets one back when one is free, and is otherwise
+    /// told it lost it.
+    pub(crate) fn ask(&self, name: &EndpointName, holder: &HolderId, asker: Asker) -> Spot {
         let hosting = match self.0.host.hosting(name) {
             Ok(hosting) => hosting,
             Err(why) => {
@@ -278,10 +318,17 @@ impl Places {
         if let Some(why) = line.refused.remove(holder) {
             return Spot::Refused(why);
         }
-        if heard {
+        if line.released.contains_key(holder) {
+            return Spot::Lost;
+        }
+        let known = line.spot(holder).is_some();
+        if let Asker::There { holding } = asker {
+            if holding && !known && !(line.room(hosting.slots) && line.waiting.is_empty()) {
+                return Spot::Lost;
+            }
             line.heard.insert(holder.clone(), now_ms);
         }
-        if line.spot(holder).is_none() {
+        if !known {
             line.waiting.push_back(holder.clone());
         }
         line.seat(hosting.slots);
@@ -291,12 +338,23 @@ impl Places {
 
     /// Give back `holder`'s place on `name`, or its spot in line.
     pub(crate) fn give_back(&self, name: &EndpointName, holder: &HolderId) {
+        self.leave(name, holder, false);
+    }
+
+    /// Give back the place, or spot, of `holder` on another computer, which
+    /// asks for none again.
+    pub(crate) fn release(&self, name: &EndpointName, holder: &HolderId) {
+        self.leave(name, holder, true);
+    }
+
+    fn leave(&self, name: &EndpointName, holder: &HolderId, released: bool) {
         let hosting = self.0.host.hosting(name).unwrap_or_default();
         let now_ms = self.now();
         let mut lines = self.lines();
-        let Some(line) = lines.get_mut(&name.account_id()) else {
-            return;
-        };
+        let line = lines.entry(name.account_id()).or_default();
+        if released {
+            line.released.insert(holder.clone(), now_ms);
+        }
         line.refused.remove(holder);
         line.leave(holder, now_ms, stops(&hosting));
         line.seat(hosting.slots);
@@ -318,6 +376,7 @@ impl Places {
         let now_ms = self.now();
         let mut lines = self.lines();
         for (id, line) in lines.iter_mut() {
+            line.released.retain(|_, released_ms| now_ms - *released_ms < SILENT_MS);
             if line.heard.is_empty() && line.idle_since.is_none() {
                 continue;
             }
