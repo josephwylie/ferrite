@@ -112,6 +112,7 @@ mod tests {
                 sign_ins: Provider::ALL.map(|provider| (provider, SignIn::SignedIn)).to_vec(),
                 failure: None,
             }],
+            endpoints: Vec::new(),
         }
     }
 

@@ -217,6 +217,7 @@ fn many() -> AccountsInputs {
     AccountsInputs {
         set,
         machines: vec![here, studio_mac, vps, bench],
+        endpoints: Vec::new(),
     }
 }
 
@@ -240,6 +241,7 @@ fn one() -> AccountsInputs {
     AccountsInputs {
         set,
         machines: vec![here],
+        endpoints: Vec::new(),
     }
 }
 
@@ -352,5 +354,6 @@ fn three() -> AccountsInputs {
     AccountsInputs {
         set,
         machines: vec![here],
+        endpoints: Vec::new(),
     }
 }

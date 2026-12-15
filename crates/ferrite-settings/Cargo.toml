@@ -10,6 +10,8 @@ doctest = false
 
 [dependencies]
 ferrite-core = { path = "../ferrite-core" }
+# How each self-hosted server stands on each Machine, as the window reads it.
+ferrite-client = { path = "../ferrite-client" }
 # The theme, components, fields and sheets, and the Source a view reads
 # through.
 ferrite-ui = { path = "../ferrite-ui" }

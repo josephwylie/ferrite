@@ -1,14 +1,16 @@
-//! Settings › Accounts (ADR 0055): each provider's accounts in a list, under
-//! its badge and its `+`, beside the selected account: who it is, Make
-//! active or that it is, its `⋯`, its usage and where each Machine stands
-//! with it.
+//! Settings › Accounts (ADR 0055, 0056): each provider's accounts in a
+//! list, then the servers the operator hosts, each group under its mark and
+//! its `+`, beside the one selected: its mark, its name and its `⋯`, then
+//! an account's Make active and usage or a server's address and models,
+//! and where each Machine stands with it.
 
 use super::*;
 use ferrite_ui::form;
 use ferrite_ui::frame::settings::{
-    AccountDetail, AccountGroup, AccountMachine, AccountMenu, AccountRow, AccountsPage, Tone,
+    AccountDetail, AccountGroup, AccountMachine, AccountMenu, AccountRow, AccountsPage, DetailBody, RowEnd, Tone,
     UsageWindow,
 };
+use ferrite_ui::provider::Origin;
 
 /// The page: the list, at the nav's narrowest (an email and its tick), a
 /// hairline, then the detail.
@@ -28,7 +30,7 @@ pub(super) fn page(page: AccountsPage, cx: &App) -> Div {
         .px(px(S2))
         .border_r(px(HAIRLINE_W))
         .border_color(LINE)
-        .children(groups.into_iter().map(|group| provider_group(group, cx)));
+        .children(groups.into_iter().map(|group| self::group(group, cx)));
     div()
         .flex()
         .flex_1()
@@ -38,55 +40,87 @@ pub(super) fn page(page: AccountsPage, cx: &App) -> Div {
         .children(detail.map(|detail| self::detail(detail, cx)))
 }
 
-/// A provider's group: its badge, its name and its `+`, then its rows.
-fn provider_group(group: AccountGroup, cx: &App) -> Div {
-    let AccountGroup { provider, add, rows } = group;
-    let title = ferrite_ui::provider::title(provider);
-    // Its name in an id: `claude`.
-    let slug = title.to_ascii_lowercase();
+/// A group: its mark, its name and its `+`, then its rows.
+fn group(group: AccountGroup, cx: &App) -> Div {
+    let AccountGroup { origin, add, rows } = group;
+    let slug = origin.word();
     let add_id = format!("account-add-{slug}");
+    let add_label = match origin {
+        Origin::Provider(_) => format!("Add a {} account", origin.title()),
+        Origin::SelfHosted => "Add a self-hosted server".to_string(),
+    };
     let head = div()
         .flex()
         .items_center()
         .gap(px(S4))
         .h(px(CTL))
         .pl(px(S4))
-        .child(ferrite_ui::provider::badge(provider))
-        .child(sub_line(title).flex_1())
+        .child(origin.badge())
+        .child(sub_line(origin.title()).flex_1())
         .child(
-            components::icon_button(
-                add_id.clone(),
-                icons::PLUS,
-                components::IconSize::Compact,
-                format!("Add a {title} account"),
-                cx,
-            )
-            .debug_selector(move || add_id.clone())
-            .on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                add(window, cx);
-            }),
+            components::icon_button(add_id.clone(), icons::PLUS, components::IconSize::Compact, add_label, cx)
+                .debug_selector(move || add_id.clone())
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    add(window, cx);
+                }),
         );
     div()
         .flex()
         .flex_col()
         .child(head)
-        .children(rows.into_iter().enumerate().map(|(at, row)| account_row(&slug, at, row, cx)))
+        .children(rows.into_iter().enumerate().map(|(at, row)| account_row(slug, at, row, cx)))
 }
 
-/// An account in the list: its name, then its weekly use once tight, or its
-/// tick while it is active.
+/// A row: its name, then an account's weekly use once tight and its tick
+/// while it is active, or a server's count of models.
 fn account_row(slug: &str, at: usize, row: AccountRow, cx: &App) -> Button {
     let AccountRow {
         name,
-        active,
-        tight,
+        end,
         selected,
         select,
     } = row;
     let id = format!("account-row-{slug}-{at}");
-    let tick = format!("account-active-{slug}-{at}");
-    let warn = format!("account-tight-{slug}-{at}");
+    let end: Vec<AnyElement> = match end {
+        RowEnd::Account { active, tight } => {
+            let tick = format!("account-active-{slug}-{at}");
+            let warn = format!("account-tight-{slug}-{at}");
+            let tight = tight.map(|tight| {
+                components::tabular(
+                    div()
+                        .debug_selector(move || warn.clone())
+                        .flex_shrink_0()
+                        .text_color(rgb(WARN))
+                        .child(tight),
+                )
+                .into_any_element()
+            });
+            let active = active.then(|| {
+                div()
+                    .debug_selector(move || tick.clone())
+                    .flex_shrink_0()
+                    .child(icons::icon(icons::CHECK, ICON, TEXT_2))
+                    .into_any_element()
+            });
+            tight.into_iter().chain(active).collect()
+        }
+        RowEnd::Models { count, refreshing } => {
+            let models = format!("account-models-{slug}-{at}");
+            let count = match refreshing {
+                true => components::shimmer(count, TEXT_3),
+                false => count.into_any_element(),
+            };
+            vec![components::tabular(
+                div()
+                    .debug_selector(move || models.clone())
+                    .flex_shrink_0()
+                    .text_color(rgb(TEXT_3))
+                    .child(count),
+            )
+            .into_any_element()]
+        }
+    };
     let content = div()
         .flex()
         .flex_1()
@@ -94,21 +128,7 @@ fn account_row(slug: &str, at: usize, row: AccountRow, cx: &App) -> Button {
         .items_center()
         .gap(px(S4))
         .child(div().flex_1().min_w_0().truncate().child(name.clone()))
-        .children(tight.map(|tight| {
-            components::tabular(
-                div()
-                    .debug_selector(move || warn.clone())
-                    .flex_shrink_0()
-                    .text_color(rgb(WARN))
-                    .child(tight),
-            )
-        }))
-        .children(active.then(|| {
-            div()
-                .debug_selector(move || tick.clone())
-                .flex_shrink_0()
-                .child(icons::icon(icons::CHECK, ICON, TEXT_2))
-        }));
+        .children(end);
     components::row_button(SharedString::from(id.clone()), content, selected, cx)
         .debug_selector(move || id.clone())
         .accessibility_label(name)
@@ -118,36 +138,15 @@ fn account_row(slug: &str, at: usize, row: AccountRow, cx: &App) -> Button {
         })
 }
 
-/// The selected account.
+/// The one selected: its head, then what it is, then its Machines.
 fn detail(detail: AccountDetail, cx: &App) -> gpui::Stateful<Div> {
     let AccountDetail {
-        provider,
+        origin,
         name,
-        plan,
-        make_active,
         menu,
-        read,
-        windows,
+        body,
         machines,
     } = detail;
-    let activation = match make_active {
-        Some(make_active) => form::primary_button("account-make-active", "Make active", false, cx)
-            .debug_selector(|| "account-make-active".into())
-            .on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                make_active(window, cx);
-            })
-            .into_any_element(),
-        None => div()
-            .debug_selector(|| "account-is-active".into())
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(S2))
-            .child(icons::icon(icons::CHECK, ICON, OK))
-            .child(sub_line("Active").text_color(rgb(TEXT_2)))
-            .into_any_element(),
-    };
     let menu = match menu {
         AccountMenu::None => None,
         AccountMenu::Actions(actions) => Some(
@@ -174,12 +173,27 @@ fn detail(detail: AccountDetail, cx: &App) -> gpui::Stateful<Div> {
                 .into_any_element(),
         ),
     };
+    let (plan, activation, parts) = match body {
+        DetailBody::Account {
+            plan,
+            make_active,
+            read,
+            windows,
+        } => (plan, Some(activation(make_active, cx)), usage(read, windows)),
+        DetailBody::Endpoint {
+            address,
+            context,
+            models,
+            refreshing,
+            refused,
+        } => (None, None, served(address, context, models, refreshing, refused)),
+    };
     let head = div()
         .flex()
         .items_center()
         .gap(px(S4))
         .min_h(px(CTL))
-        .child(ferrite_ui::provider::badge(provider))
+        .child(origin.badge())
         .child(
             components::text_ui()
                 .debug_selector(|| "account-name".into())
@@ -190,34 +204,13 @@ fn detail(detail: AccountDetail, cx: &App) -> gpui::Stateful<Div> {
         )
         .children(plan.map(|plan| sub_line(plan).flex_shrink_0().debug_selector(|| "account-plan".into())))
         .child(div().flex_1())
-        .child(buttons().child(activation).children(menu));
-    let usage_head = div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .child(heading("Usage"))
-        .child(sub_line(read).debug_selector(|| "account-usage-read".into()));
-    let usage = (!windows.is_empty()).then(|| {
-        div()
-            .flex()
-            .gap(px(S6))
-            .px(px(S5))
-            .py(px(S4))
-            .rounded(px(R_CARD))
-            .shadow(components::inset_ring(LINE))
-            .children(windows.into_iter().map(usage_window))
-    });
-    let machine_rows = div()
-        .flex()
-        .flex_col()
-        .rounded(px(R_CARD))
-        .shadow(components::inset_ring(LINE))
-        .children(
-            machines
-                .into_iter()
-                .enumerate()
-                .map(|(at, machine)| machine_row(at, machine, cx)),
-        );
+        .child(buttons().children(activation).children(menu));
+    let machine_rows = card().children(
+        machines
+            .into_iter()
+            .enumerate()
+            .map(|(at, machine)| machine_row(at, machine, cx)),
+    );
     div()
         .id("account-detail")
         .debug_selector(|| "account-detail".into())
@@ -230,10 +223,123 @@ fn detail(detail: AccountDetail, cx: &App) -> gpui::Stateful<Div> {
         .p(px(S7))
         .gap(px(S4))
         .child(head)
-        .child(usage_head.mt(px(S4)))
-        .children(usage)
+        .children(parts)
         .child(heading("Machines").mt(px(S4)))
         .child(machine_rows)
+}
+
+/// An account's Make active, or that it is.
+fn activation(make_active: Option<ferrite_ui::frame::settings::WindowAct>, cx: &App) -> AnyElement {
+    match make_active {
+        Some(make_active) => form::primary_button("account-make-active", "Make active", false, cx)
+            .debug_selector(|| "account-make-active".into())
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                make_active(window, cx);
+            })
+            .into_any_element(),
+        None => div()
+            .debug_selector(|| "account-is-active".into())
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(S2))
+            .child(icons::icon(icons::CHECK, ICON, OK))
+            .child(sub_line("Active").text_color(rgb(TEXT_2)))
+            .into_any_element(),
+    }
+}
+
+/// An account's usage: when it was read, then its windows' meters.
+fn usage(read: SharedString, windows: Vec<UsageWindow>) -> Vec<AnyElement> {
+    let head = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .mt(px(S4))
+        .child(heading("Usage"))
+        .child(sub_line(read).debug_selector(|| "account-usage-read".into()));
+    let meters = (!windows.is_empty()).then(|| {
+        div()
+            .flex()
+            .gap(px(S6))
+            .px(px(S5))
+            .py(px(S4))
+            .rounded(px(R_CARD))
+            .shadow(components::inset_ring(LINE))
+            .children(windows.into_iter().map(usage_window))
+            .into_any_element()
+    });
+    std::iter::once(head.into_any_element()).chain(meters).collect()
+}
+
+/// A server's facts (its address, its context window when given), then
+/// the models it serves, working while it is asked again, and why the
+/// last ask failed.
+fn served(
+    address: SharedString,
+    context: Option<SharedString>,
+    models: Vec<SharedString>,
+    refreshing: bool,
+    refused: Option<SharedString>,
+) -> Vec<AnyElement> {
+    let facts = [("Address", Some(address)), ("Context window", context)]
+        .into_iter()
+        .filter_map(|(title, value)| Some((title, value?)))
+        .enumerate()
+        .map(|(at, (title, value))| {
+            let selector = format!("endpoint-{}", title.split(' ').next().unwrap_or(title).to_ascii_lowercase());
+            line(at)
+                .child(components::text_ui().flex_shrink_0().child(title))
+                .child(div().flex_1())
+                .child(sub_line(value).debug_selector(move || selector.clone()).min_w_0().truncate())
+        });
+    let models = models.into_iter().enumerate().map(|(at, model)| {
+        let face = match refreshing {
+            true => components::shimmer(model, TEXT),
+            false => model.into_any_element(),
+        };
+        line(at)
+            .debug_selector(move || format!("endpoint-model-{at}"))
+            .child(components::text_ui().min_w_0().truncate().child(face))
+    });
+    [
+        card().children(facts).into_any_element(),
+        heading("Models").mt(px(S4)).into_any_element(),
+        card()
+            .debug_selector(move || if refreshing { "endpoint-models-refreshing" } else { "endpoint-models" }.into())
+            .children(models)
+            .into_any_element(),
+    ]
+    .into_iter()
+    .chain(refused.map(|said| {
+        form::error_line(said)
+            .debug_selector(|| "endpoint-refused".into())
+            .into_any_element()
+    }))
+    .collect()
+}
+
+/// A card of lines, the detail's frame for its facts, models and Machines.
+fn card() -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .rounded(px(R_CARD))
+        .shadow(components::inset_ring(LINE))
+}
+
+/// A line of a card: `CTL` at least, a hairline over every line but the
+/// first.
+fn line(at: usize) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(S5))
+        .min_h(px(CTL))
+        .px(px(S5))
+        .py(px(S3))
+        .when(at > 0, |row| row.border_t(px(HAIRLINE_W)).border_color(LINE))
 }
 
 /// A usage window: its name and the share used, its meter, when it resets.
@@ -270,13 +376,14 @@ fn usage_window(window: UsageWindow) -> Div {
 }
 
 /// A Machine's line: its mark, its name, where the account stands there,
-/// then Sign in where its CLI is signed out. A hairline over every line but
-/// the first.
+/// why under the pointer when it is known, then Sign in where its CLI is
+/// signed out.
 fn machine_row(at: usize, machine: AccountMachine, cx: &App) -> Div {
     let AccountMachine {
         name,
         tone,
         status,
+        why,
         sign_in,
     } = machine;
     let (hue, ink) = match tone {
@@ -286,24 +393,26 @@ fn machine_row(at: usize, machine: AccountMachine, cx: &App) -> Div {
         Tone::Quiet => (TEXT_3, TEXT_3),
     };
     let sign_in_id = format!("account-sign-in-{at}");
-    div()
+    let status = sub_line(status)
+        .debug_selector(move || format!("account-machine-status-{at}"))
+        .min_w_0()
+        .truncate()
+        .text_color(rgb(ink));
+    let status = match why {
+        Some(why) => div()
+            .id(SharedString::from(format!("account-machine-why-{at}")))
+            .debug_selector(move || format!("account-machine-why-{at}"))
+            .min_w_0()
+            .tooltip(ferrite_ui::menu::tooltip(why))
+            .child(status)
+            .into_any_element(),
+        None => status.into_any_element(),
+    };
+    line(at)
         .debug_selector(move || format!("account-machine-{at}"))
-        .flex()
-        .items_center()
-        .gap(px(S5))
-        .min_h(px(CTL))
-        .px(px(S5))
-        .py(px(S3))
-        .when(at > 0, |row| row.border_t(px(HAIRLINE_W)).border_color(LINE))
         .child(status_mark::dot(hue))
         .child(components::text_ui().flex_1().min_w_0().truncate().child(name))
-        .child(
-            sub_line(status)
-                .debug_selector(move || format!("account-machine-status-{at}"))
-                .min_w_0()
-                .truncate()
-                .text_color(rgb(ink)),
-        )
+        .child(status)
         .children(sign_in.map(|sign_in| {
             components::ghost_button(SharedString::from(sign_in_id.clone()), "Sign in", cx)
                 .debug_selector(move || sign_in_id.clone())

@@ -2592,6 +2592,7 @@ dependencies = [
 name = "ferrite-settings"
 version = "0.4.0"
 dependencies = [
+ "ferrite-client",
  "ferrite-core",
  "ferrite-frame",
  "ferrite-pane",

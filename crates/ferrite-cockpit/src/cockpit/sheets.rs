@@ -11,6 +11,7 @@ use ferrite_factory::new_task::NewTaskView;
 use super::placement_view::PlacementView;
 use ferrite_settings::project_editor::ProjectEditorView;
 use ferrite_settings::sheet::SettingsView;
+use ferrite_settings::endpoint::EndpointView;
 use ferrite_settings::sign_in::SignInView;
 use super::*;
 use ferrite_ui::motion;
@@ -31,6 +32,8 @@ pub(crate) enum Sheet {
     Placement(Entity<PlacementView>),
     /// A Machine's CLI signed in from here (ADR 0051).
     SignIn(Entity<SignInView>),
+    /// A self-hosted server added (ADR 0056).
+    Endpoint(Entity<EndpointView>),
 }
 
 impl Sheet {
@@ -43,6 +46,7 @@ impl Sheet {
             Sheet::Direct(view) => view.read(cx).focus(cx),
             Sheet::Placement(view) => view.read(cx).focus(cx),
             Sheet::SignIn(view) => view.read(cx).focus(cx),
+            Sheet::Endpoint(view) => view.read(cx).focus(cx),
         }
     }
 
@@ -51,6 +55,7 @@ impl Sheet {
     pub(super) fn holds_focus(&self, window: &Window, cx: &App) -> bool {
         match self {
             Sheet::Placement(view) => view.read(cx).holds_focus(window, cx),
+            Sheet::Endpoint(view) => view.read(cx).holds_focus(window, cx),
             sheet => sheet.focus(cx).contains_focused(window, cx),
         }
     }
@@ -66,6 +71,7 @@ impl Sheet {
             Sheet::Direct(_) => "direct-card-in",
             Sheet::Placement(_) => "placement-card-in",
             Sheet::SignIn(_) => "sign-in-card-in",
+            Sheet::Endpoint(_) => "endpoint-card-in",
         }
     }
 
@@ -78,6 +84,7 @@ impl Sheet {
             Sheet::Direct(view) => view.update(cx, |view, cx| view.card(window, cx)),
             Sheet::Placement(view) => view.update(cx, |view, cx| view.card(window, cx)),
             Sheet::SignIn(view) => view.update(cx, |view, cx| view.card(window, cx)),
+            Sheet::Endpoint(view) => view.update(cx, |view, cx| view.card(window, cx)),
         }
     }
 }
@@ -153,6 +160,13 @@ impl Sheets {
     pub(super) fn sign_in(&self) -> Option<&Entity<SignInView>> {
         match self.up() {
             Some(Sheet::SignIn(view)) => Some(view),
+            _ => None,
+        }
+    }
+
+    pub(super) fn endpoint(&self) -> Option<&Entity<EndpointView>> {
+        match self.up() {
+            Some(Sheet::Endpoint(view)) => Some(view),
             _ => None,
         }
     }
@@ -302,6 +316,7 @@ impl CockpitView {
             Sheet::NewTask(sheet) => self.new_task_gone(&sheet, cx),
             Sheet::Direct(sheet) => self.direct_gone(&sheet, cx),
             Sheet::SignIn(sheet) => sheet.update(cx, |sheet, cx| sheet.gone(cx)),
+            Sheet::Endpoint(sheet) => sheet.update(cx, |sheet, cx| sheet.gone(cx)),
             // A copy outlives its card: the window keeps it (`Copies`).
             Sheet::Placement(_) | Sheet::ProjectEditor(_) | Sheet::BackgroundDialog(_) => {}
         }
@@ -312,7 +327,7 @@ impl CockpitView {
     /// the Server or another window counts as much as one made here.
     pub(super) fn close_sheet_with_nothing_to_draw(&mut self, cx: &mut Context<Self>) {
         let gone = match self.sheets.read(cx).up() {
-            None | Some(Sheet::Settings(_) | Sheet::SignIn(_)) => false,
+            None | Some(Sheet::Settings(_) | Sheet::SignIn(_) | Sheet::Endpoint(_)) => false,
             Some(Sheet::ProjectEditor(card)) => card
                 .read(cx)
                 .target
