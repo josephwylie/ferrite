@@ -59,6 +59,7 @@ use serde::{Deserialize, Serialize};
 
 use ferrite_core::delegate::DelegateId;
 use ferrite_core::drive;
+use ferrite_core::endpoint::GivenBack;
 use ferrite_core::protocol::{WireAnswer, WireSound};
 use ferrite_core::provider::Provider;
 use ferrite_core::runtime_mode::RuntimeMode;
@@ -1225,6 +1226,11 @@ pub struct EndpointParams {
 pub struct EndpointReleaseParams {
     pub endpoint: String,
     pub holder: String,
+    /// Why it is given back: a park that leaves the server unused rests it
+    /// at once (ADR 0058). Left out, as a Server from before it sends it,
+    /// the server waits its idle minutes.
+    #[serde(default, skip_serializing_if = "GivenBack::is_ended")]
+    pub why: GivenBack,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

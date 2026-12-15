@@ -362,6 +362,28 @@ pub enum Resting {
     Unknown,
 }
 
+/// Why a place on a server is given back (ADR 0058). A park leaves the
+/// server unused at once, so its home rests it then; any other way waits
+/// its idle minutes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GivenBack {
+    /// Its Thread was parked.
+    Parked,
+    /// Its Session ended any other way: it settled, it ended on its own,
+    /// or its wait was given up. A reason a later build names reads so.
+    #[default]
+    #[serde(other)]
+    Ended,
+}
+
+impl GivenBack {
+    /// Whether it is `Ended`, which the wire leaves out.
+    pub fn is_ended(&self) -> bool {
+        *self == GivenBack::Ended
+    }
+}
+
 /// How an Endpoint's server is rested once unused, and woken.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Power {
@@ -705,6 +727,15 @@ mod tests {
         assert_eq!(due, Resting::Due { at_ms: 1_796_000_600_000 });
         let later: Resting = serde_json::from_str(r#"{"state":"draining","left":2}"#).unwrap();
         assert_eq!(later, Resting::Unknown);
+    }
+
+    /// A place given back says why by name; a reason a later build names
+    /// reads as ended, so the server waits its idle minutes.
+    #[test]
+    fn a_reason_this_build_does_not_know_is_ended() {
+        assert_eq!(serde_json::to_string(&GivenBack::Parked).unwrap(), r#""parked""#);
+        assert_eq!(serde_json::from_str::<GivenBack>(r#""parked""#).unwrap(), GivenBack::Parked);
+        assert_eq!(serde_json::from_str::<GivenBack>(r#""switched""#).unwrap(), GivenBack::Ended);
     }
 
     #[test]

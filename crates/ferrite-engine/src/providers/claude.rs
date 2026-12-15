@@ -36,6 +36,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use ferrite_core::activity::AgentKey;
+use ferrite_core::endpoint::GivenBack;
 use ferrite_core::provider::Provider;
 use ferrite_core::{ControlKind, DecisionAnswer, PermissionModeChoice, SessionControl, SessionEvent};
 
@@ -756,6 +757,16 @@ impl ClaudeSession {
     /// Whether another wants its place, or it lost it (`Session::wanted`).
     pub fn wanted(&self) -> bool {
         self.place.as_ref().is_some_and(|place| place.wanted())
+    }
+
+    /// End it, then give back its place as `why` says (`Session::end`):
+    /// its CLI reaches the server no more by then.
+    pub fn end(mut self, why: GivenBack) {
+        let place = self.place.take();
+        drop(self);
+        if let Some(place) = place {
+            place.give_back(why);
+        }
     }
 
     /// Whether `freeze` would hand this Session over now

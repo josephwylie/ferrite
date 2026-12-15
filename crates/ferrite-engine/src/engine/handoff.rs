@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use super::*;
 use crate::providers::handoff::{Held, ProcessHandoff, SessionHandoff, Transferred};
 use ferrite_core::activity::ActivityRuntime;
+use ferrite_core::endpoint::GivenBack;
 
 /// What a restart that is pending refuses with (`hold_for_restart`).
 pub(super) const RESTARTING: &str = "Ferrite is restarting; try again in a moment";
@@ -460,7 +461,7 @@ impl Engine {
         };
         thread.replacement = None;
         self.drain_frozen(id, &mut Taken::default());
-        self.stop_all_managed_subagents(id);
+        self.stop_all_managed_subagents(id, GivenBack::Ended);
         self.published.entry(id).or_default().digest_owed = true;
         let thread = self.threads.get_mut(&id).expect("an open Thread");
         if thread.session.is_some() {

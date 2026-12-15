@@ -18,7 +18,7 @@ use crate::providers::{
     ResumeRefused, Session,
 };
 use ferrite_core::account::Account;
-use ferrite_core::endpoint::{Address, EndpointName, Served};
+use ferrite_core::endpoint::{Address, EndpointName, GivenBack, Served};
 use crate::session::{SessionLifecycle, Starting};
 use ferrite_core::runtime_mode::RuntimeMode;
 use ferrite_core::settings::SessionDefaults;
@@ -47,7 +47,7 @@ pub trait Places: Send + Sync {
 }
 
 /// A place a Session holds on its self-hosted server for as long as it
-/// runs, given back when dropped.
+/// runs, given back when dropped as `GivenBack::Ended`.
 pub trait Place: Send {
     /// Where its CLI reaches the server: its own address, or a listener
     /// here carrying each connection to its home.
@@ -58,6 +58,10 @@ pub trait Place: Send {
     /// names in place of the listener here.
     fn through(&self) -> Option<&str> {
         None
+    }
+    /// Give it back now, as `why` says.
+    fn give_back(self: Box<Self>, why: GivenBack) {
+        let _ = why;
     }
 }
 

@@ -6,10 +6,11 @@
 //! beside one still running. Once the last place is given back and no place
 //! is taken for the server's idle minutes, it is rested: its stop command
 //! runs, or Ferrite has it unload its models (ADR 0058), which it loads
-//! again at its next request. Ferrite runs these commands and never owns
-//! the server they start. Places, the line and what is known of the
-//! server's power live in memory alone, timed by a monotonic clock; where
-//! the server stands toward its rest is told windows (`standing`).
+//! again at its next request. A park that gives back the last place rests
+//! it at once. Ferrite runs these commands and never owns the server they
+//! start. Places, the line and what is known of the server's power live in
+//! memory alone, timed by a monotonic clock; where the server stands toward
+//! its rest is told windows (`standing`).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::{File, OpenOptions};
@@ -21,7 +22,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use ferrite_core::endpoint::{Address, Command, EndpointName, Hosting};
+use ferrite_core::endpoint::{Address, Command, EndpointName, GivenBack, Hosting};
 use ferrite_core::protocol::Withheld;
 use ferrite_core::spawn::NoConsoleWindow as _;
 
@@ -159,6 +160,9 @@ struct Line {
     /// Its start command while it runs, from a wake that ended or not, and
     /// the command it is: never a second of it beside it.
     start: Option<(Command, Box<dyn Started>)>,
+    /// A park left it unused while a wake ran: it is rested as the wake
+    /// settles, unless a place was taken since.
+    parked: bool,
 }
 
 /// What is known of a server's power.
@@ -222,6 +226,7 @@ impl Line {
         while !self.waiting.is_empty() && self.room(slots) {
             let next = self.waiting.pop_front().expect("one waits");
             self.held.insert(next, Seat::Unchecked);
+            self.parked = false;
             if let Power::Up { idle_since } = &mut self.power {
                 *idle_since = None;
             }
@@ -243,15 +248,17 @@ impl Line {
     }
 
     /// Let `holder` go; the last place given back on a server that answers
-    /// and `stops` starts its idle time.
-    fn leave(&mut self, holder: &HolderId, now: Instant, stops: bool) {
+    /// and `stops` starts its idle time. Whether it held a place.
+    fn leave(&mut self, holder: &HolderId, now: Instant, stops: bool) -> bool {
         self.waiting.retain(|waiting| waiting != holder);
         self.heard.remove(holder);
-        if self.held.remove(holder).is_some() && self.idle() && stops {
+        let held = self.held.remove(holder).is_some();
+        if held && self.idle() && stops {
             if let Power::Up { idle_since } = &mut self.power {
                 *idle_since = Some(now);
             }
         }
+        held
     }
 
     fn idle(&self) -> bool {
@@ -360,6 +367,7 @@ impl Places {
                         places: self.clone(),
                         name: name.clone(),
                         holder,
+                        why: GivenBack::Ended,
                     })
                 }
                 Spot::Refused(why) => return Err(why),
@@ -369,7 +377,7 @@ impl Places {
             }
             last = Some(spot);
             if cancelled.load(Ordering::Relaxed) {
-                self.give_back(name, &holder);
+                self.give_back(name, &holder, GivenBack::Ended);
                 return Err(format!("The wait for {name} was cancelled. Nothing ran."));
             }
             let lines = self.lines();
@@ -401,7 +409,7 @@ impl Places {
         let hosting = match self.0.host.hosting(name) {
             Ok(hosting) => hosting,
             Err(why) => {
-                self.give_back(name, holder);
+                self.give_back(name, holder, GivenBack::Ended);
                 return Spot::Refused(format!("{why} Nothing ran."));
             }
         };
@@ -429,18 +437,24 @@ impl Places {
         line.spot(holder).expect("in line")
     }
 
-    /// Give back `holder`'s place on `name`, or its spot in line.
-    pub(crate) fn give_back(&self, name: &EndpointName, holder: &HolderId) {
-        self.leave(name, holder, false);
+    /// Give back `holder`'s place on `name`, or its spot in line, as `why`
+    /// says.
+    pub(crate) fn give_back(&self, name: &EndpointName, holder: &HolderId, why: GivenBack) {
+        self.leave(name, holder, false, why);
     }
 
     /// Give back the place, or spot, of `holder` on another computer, which
-    /// asks for none again.
-    pub(crate) fn release(&self, name: &EndpointName, holder: String) {
-        self.leave(name, &HolderId::There(holder), true);
+    /// asks for none again, as `why` says.
+    pub(crate) fn release(&self, name: &EndpointName, holder: String, why: GivenBack) {
+        self.leave(name, &HolderId::There(holder), true, why);
     }
 
-    fn leave(&self, name: &EndpointName, holder: &HolderId, released: bool) {
+    /// Let `holder` go. A park that gives back a place and leaves a server
+    /// that answers unused, nobody holding or waiting, rests it now if its
+    /// hosting rests it, or once the wake under way settles; any other way
+    /// starts its idle minutes. A holder that no longer holds one, let go
+    /// already, rests nothing.
+    fn leave(&self, name: &EndpointName, holder: &HolderId, released: bool, why: GivenBack) {
         let hosting = self.0.host.hosting(name).unwrap_or_default();
         let now = self.now();
         let mut lines = self.lines();
@@ -449,9 +463,17 @@ impl Places {
             line.released.insert(holder.clone(), now);
         }
         line.refused.remove(holder);
-        line.leave(holder, now, rests(&hosting));
+        let held = line.leave(holder, now, rests(&hosting));
         line.seat(hosting.slots);
         self.wake_if_due(name, line);
+        match Rest::of(&hosting) {
+            Some((_, rest)) if why == GivenBack::Parked && held && line.idle() => match line.power {
+                Power::Up { idle_since: Some(_) } => self.begin_rest(name, line, rest, now),
+                Power::Waking => line.parked = true,
+                _ => {}
+            },
+            _ => {}
+        }
         self.0.moved.notify_all();
     }
 
@@ -513,10 +535,7 @@ impl Places {
             };
             let due = since + minutes(idle_minutes);
             if line.idle() && now >= due {
-                let (places, rested) = (self.clone(), name.clone());
-                if spawn("ferrite-endpoint-stop", move || places.stop(&rested, &rest)) {
-                    line.power = Power::Stopping { due };
-                }
+                self.begin_rest(&name, line, rest, due);
             }
         }
         self.trim(now);
@@ -627,6 +646,13 @@ impl Places {
                     },
                     false => Power::Unknown,
                 };
+                let parked = std::mem::take(&mut line.parked);
+                match Rest::of(&hosting) {
+                    Some((_, rest)) if parked && matches!(line.power, Power::Up { idle_since: Some(_) }) => {
+                        self.begin_rest(name, line, rest, now)
+                    }
+                    _ => {}
+                }
                 return;
             }
             drop(lines);
@@ -724,6 +750,15 @@ impl Places {
         self.0.moved.notify_all();
     }
 
+    /// Start a thread that rests `name` as `rest` says, its rest told due
+    /// at `due` while it runs.
+    fn begin_rest(&self, name: &EndpointName, line: &mut Line, rest: Rest, due: Instant) {
+        let (places, rested) = (self.clone(), name.clone());
+        if spawn("ferrite-endpoint-stop", move || places.stop(&rested, &rest)) {
+            line.power = Power::Stopping { due };
+        }
+    }
+
     /// Rest `name` as `rest` says. Nothing else is known of it after, so
     /// it is rested again only once a place has been taken on it since.
     fn stop(&self, name: &EndpointName, rest: &Rest) {
@@ -811,6 +846,8 @@ pub(crate) struct Place {
     places: Places,
     name: EndpointName,
     holder: HolderId,
+    /// Why it is given back once dropped.
+    why: GivenBack,
 }
 
 impl Place {
@@ -818,11 +855,16 @@ impl Place {
     pub(crate) fn wanted(&self) -> bool {
         self.places.wanted(&self.name, &self.holder)
     }
+
+    /// Give it back now, as `why` says.
+    pub(crate) fn give_back(mut self, why: GivenBack) {
+        self.why = why;
+    }
 }
 
 impl Drop for Place {
     fn drop(&mut self) {
-        self.places.give_back(&self.name, &self.holder);
+        self.places.give_back(&self.name, &self.holder, self.why);
     }
 }
 

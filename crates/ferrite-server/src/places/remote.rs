@@ -3,7 +3,7 @@
 //! holder and asks `endpoint.hold` for it, each answer given once where it
 //! stands moves or the wait ends, as `subagent.host_poll` is; it asks
 //! again for as long as the Session lives, and `endpoint.release` gives
-//! the place back. The home answers both from its places.
+//! the place back, saying why. The home answers both from its places.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use ferrite_core::endpoint::EndpointName;
+use ferrite_core::endpoint::{EndpointName, GivenBack};
 use ferrite_core::machine::Machine;
 use ferrite_core::server::ServerId;
 use ferrite_engine::api::schema::{EndpointHoldParams, EndpointParams, EndpointReleaseParams, HoldSpot};
@@ -51,7 +51,7 @@ impl Server {
     /// home to.
     pub(crate) fn api_endpoint_release(&mut self, params: EndpointReleaseParams) -> Result<Value, ApiError> {
         let name = EndpointName::parse(&params.endpoint).map_err(|why| ApiError::new(Code::InvalidRequest, why))?;
-        self.places.release(&name, params.holder);
+        self.places.release(&name, params.holder, params.why);
         Ok(json!({ "ok": true }))
     }
 
@@ -132,7 +132,7 @@ impl Holders {
             let answer = match heard(&ask.off(false, seen.clone()), || cancelled.load(Ordering::Relaxed), &self.peers) {
                 Heard::Answer(answer) => answer,
                 Heard::GivenUp => {
-                    ask.release();
+                    ask.release(GivenBack::Ended);
                     return Err(format!("The wait for {name} was cancelled. Nothing ran."));
                 }
                 Heard::Late => Err(late()),
@@ -147,7 +147,7 @@ impl Holders {
                     seen = Some(waiting);
                 }
                 Err(failure) => {
-                    ask.release();
+                    ask.release(GivenBack::Ended);
                     return Err(refused(name, &machine.name, &failure));
                 }
             }
@@ -186,14 +186,15 @@ impl Ask {
         answered
     }
 
-    /// Give the place back, off this thread: the home lets go of a holder
-    /// that stops asking anyway.
-    fn release(&self) {
+    /// Give the place back as `why` says, off this thread: the home lets
+    /// go of a holder that stops asking anyway.
+    fn release(&self, why: GivenBack) {
         let ask = self.clone();
         spawn("ferrite-endpoint-release", move || {
             let method = Method::EndpointRelease(EndpointReleaseParams {
                 endpoint: ask.name.as_str().to_owned(),
                 holder: ask.holder.clone(),
+                why,
             });
             if let Err(failure) = ask.peers.call(&ask.home, method) {
                 ferrite_core::log!("server: a place on {} was not given back: {:?}", ask.name, failure.failure);
@@ -209,6 +210,8 @@ pub(crate) struct RemotePlace {
     ask: Ask,
     /// How this computer reaches the home.
     machine: Machine,
+    /// Why it is given back once dropped.
+    why: GivenBack,
 }
 
 #[derive(Default)]
@@ -264,7 +267,12 @@ impl RemotePlace {
                 }
             }
         });
-        Self { kept, ask, machine }
+        Self {
+            kept,
+            ask,
+            machine,
+            why: GivenBack::Ended,
+        }
     }
 
     pub(crate) fn machine(&self) -> &Machine {
@@ -276,12 +284,17 @@ impl RemotePlace {
     pub(crate) fn wanted(&self) -> bool {
         self.kept.wanted.load(Ordering::Relaxed) || self.kept.lost.load(Ordering::Relaxed)
     }
+
+    /// Give it back now, as `why` says.
+    pub(crate) fn give_back(mut self, why: GivenBack) {
+        self.why = why;
+    }
 }
 
 impl Drop for RemotePlace {
     fn drop(&mut self) {
         self.kept.dropped.store(true, Ordering::Relaxed);
-        self.ask.release();
+        self.ask.release(self.why);
     }
 }
 

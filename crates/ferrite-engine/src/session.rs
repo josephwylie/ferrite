@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use ferrite_core::digest::HELD_AT_REST;
+use ferrite_core::endpoint::GivenBack;
 use ferrite_core::protocol::WireWait;
 
 use crate::providers::Session;
@@ -146,6 +147,16 @@ impl SessionLifecycle {
         self.place_wanted() || since.is_some_and(|since| now.saturating_duration_since(since) >= HELD_AT_REST)
     }
 
+    /// End it: a ready Session's place is given back as `why` says, one its
+    /// start answered with since it was last polled too, and a start still
+    /// under way is cancelled as a drop cancels it.
+    pub fn end(mut self, why: GivenBack) {
+        let _ = self.poll();
+        if let State::Ready(session) = self.state {
+            session.end(why);
+        }
+    }
+
     pub fn session_mut(&mut self) -> Option<&mut (dyn Session + 'static)> {
         match &mut self.state {
             State::Ready(session) => Some(session.as_mut()),
@@ -181,5 +192,48 @@ mod tests {
         assert_eq!(starting.waiting(), Some(WireWait::Place { ahead: 2 }));
         drop(starting);
         end.recv_timeout(Duration::from_secs(30)).expect("the wait ended");
+    }
+
+    /// A Session holding a place, noting why it was ended.
+    struct Placed {
+        events: std::sync::mpsc::Receiver<ferrite_core::SessionEvent>,
+        ended: Arc<Mutex<Option<GivenBack>>>,
+    }
+
+    impl Session for Placed {
+        fn events(&self) -> &std::sync::mpsc::Receiver<ferrite_core::SessionEvent> {
+            &self.events
+        }
+        fn send(&mut self, _: &str) -> io::Result<()> {
+            Ok(())
+        }
+        fn interrupt(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+        fn respond_to_decision(&mut self, _: &str, _: ferrite_core::DecisionAnswer) -> io::Result<()> {
+            Ok(())
+        }
+        fn end(self: Box<Self>, why: GivenBack) {
+            *self.ended.lock().unwrap() = Some(why);
+        }
+    }
+
+    /// A start that answered with its Session before its owner polled
+    /// again ends that Session as its owner says, not as a drop would.
+    #[test]
+    fn a_start_answered_but_unpolled_ends_its_session_as_told() {
+        let ended = Arc::new(Mutex::new(None));
+        let (answer, answered) = std::sync::mpsc::channel();
+        let session = Placed {
+            events: std::sync::mpsc::channel().1,
+            ended: Arc::clone(&ended),
+        };
+        answer.send(Ok(Box::new(session) as Box<dyn Session + Send>)).unwrap();
+        let starting = SessionLifecycle {
+            state: State::Starting(answered),
+            starting: None,
+        };
+        starting.end(GivenBack::Parked);
+        assert_eq!(*ended.lock().unwrap(), Some(GivenBack::Parked));
     }
 }

@@ -105,7 +105,9 @@ One of an Endpoint's slots, held by a Session for its whole life. A
 Session takes one at the Endpoint's Home before its CLI starts: it waits
 in line while every slot is held, then while the server is started if
 it does not answer, and gives the place back when it ends. A settled
-Session whose place another wants ends at once (ADR 0057).
+Session whose place another wants ends at once (ADR 0057). A place given
+back by a park that leaves its server unused rests the server at once;
+given back any other way, the server waits its idle minutes (ADR 0058).
 _Avoid_: slot (what a server has; a place is a Session's hold on one),
 lease, lock.
 

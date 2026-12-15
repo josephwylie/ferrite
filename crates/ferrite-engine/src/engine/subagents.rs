@@ -17,6 +17,7 @@ use ferrite_core::activity::{
     TranscriptCoverage,
 };
 use ferrite_core::checkout;
+use ferrite_core::endpoint::GivenBack;
 use ferrite_core::pane_update::PaneUpdate;
 use ferrite_core::provider::Provider;
 use ferrite_core::runtime_mode::RuntimeMode;
@@ -488,7 +489,7 @@ impl Engine {
         if !thread.managed_subagents.contains_key(id) {
             return None;
         }
-        let info = stop_one_managed(thread, parent, id);
+        let info = stop_one_managed(thread, parent, id, GivenBack::Ended);
         self.threads.mark_changed(parent);
         self.published.entry(parent).or_default().digest_owed = true;
         Some(info)
@@ -510,13 +511,15 @@ impl Engine {
         let Some(id) = found else {
             return false;
         };
-        stop_one_managed(thread, parent, &id);
+        stop_one_managed(thread, parent, &id, GivenBack::Ended);
         self.threads.mark_changed(parent);
         self.published.entry(parent).or_default().digest_owed = true;
         true
     }
 
-    pub(super) fn stop_all_managed_subagents(&mut self, parent: ThreadId) {
+    /// Stop each of `parent`'s managed Subagents still at work or holding
+    /// its Session, each place they hold given back as `why` says.
+    pub(super) fn stop_all_managed_subagents(&mut self, parent: ThreadId, why: GivenBack) {
         let Some(thread) = self.threads.get_mut(&parent) else {
             return;
         };
@@ -527,7 +530,7 @@ impl Engine {
             .map(|(id, _)| id.clone())
             .collect();
         for id in to_stop {
-            stop_one_managed(thread, parent, &id);
+            stop_one_managed(thread, parent, &id, why);
         }
     }
 
@@ -1160,7 +1163,7 @@ fn fail_managed(
     }
 }
 
-fn stop_one_managed(thread: &mut Thread, parent: ThreadId, sub_id: &str) -> ManagedSubagentInfo {
+fn stop_one_managed(thread: &mut Thread, parent: ThreadId, sub_id: &str, why: GivenBack) -> ManagedSubagentInfo {
     let now = ferrite_core::clock::instant();
     let (key, was_active, elapsed_ms) = {
         let managed = thread.managed_subagents.get_mut(sub_id).expect("checked");
@@ -1174,7 +1177,9 @@ fn stop_one_managed(thread: &mut Thread, parent: ThreadId, sub_id: &str) -> Mana
                 let _ = session.interrupt();
             }
         }
-        managed.session = None;
+        if let Some(lifecycle) = managed.session.take() {
+            lifecycle.end(why);
+        }
         managed.pending_prompts.clear();
         managed.decisions.clear();
         if was_active {

@@ -224,7 +224,7 @@ fn a_full_server_seats_its_line_oldest_first() {
     drop(first);
     until("the second is seated", || world.ask(2) == Spot::Held { wanted: true });
     assert_eq!(world.ask(3), Spot::Waiting { ahead: 0 });
-    world.places.give_back(&gpu(), &HolderId::Here(1002));
+    world.places.give_back(&gpu(), &HolderId::Here(1002), GivenBack::Ended);
     until("the third is seated", || world.ask(3) == Spot::Held { wanted: false });
 }
 
@@ -449,6 +449,109 @@ fn a_place_asked_for_while_the_server_stops_wakes_it_again() {
     assert_eq!(world.stub.starts.load(Ordering::SeqCst), 1, "woken again");
 }
 
+/// A park that gives back the last place rests its server at once, by an
+/// unload or by its stop command, and is told due now while it runs, then
+/// rested; it is not rested again while nobody uses it. A server nothing
+/// rests is rested by no park.
+#[test]
+fn a_park_of_the_last_place_rests_the_server_at_once() {
+    for hosting in [Hosting::unloading(None, Some(10)).unwrap(), hosting(None, true, Some(10))] {
+        let world = world(hosting, true);
+        let rests = || world.stub.unloads.load(Ordering::SeqCst) + world.stub.stops.load(Ordering::SeqCst);
+        let told = || world.places.standing().get(&gpu()).copied();
+        let place = world.take().unwrap();
+        let (release, released) = mpsc::channel();
+        *world.stub.held_stop.lock().unwrap() = Some(released);
+        place.give_back(GivenBack::Parked);
+        until("it is rested at once", || rests() == 1);
+        assert_eq!(told(), Some(Standing::Due(world.places.now())), "due now while it is rested");
+        release.send(()).unwrap();
+        until("it is rested", || told() == Some(Standing::Rested));
+        world.step(60 * MINUTE);
+        world.places.rest();
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(rests(), 1, "rested once while nobody uses it");
+    }
+
+    let unrested = world(hosting(None, true, None), true);
+    unrested.take().unwrap().give_back(GivenBack::Parked);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(unrested.stub.stops.load(Ordering::SeqCst) + unrested.stub.unloads.load(Ordering::SeqCst), 0);
+}
+
+/// A park while another holds a place on the server, or waits for one,
+/// rests nothing: the one waiting is seated. A place given back any other
+/// way, the last one too, waits its idle minutes.
+#[test]
+fn a_park_while_the_server_is_used_rests_nothing() {
+    let world = world(Hosting::unloading(Some(1), Some(10)).unwrap(), true);
+    let unloads = || world.stub.unloads.load(Ordering::SeqCst);
+    let first = world.take().unwrap();
+    let (waiting, _) = world.take_off(Arc::new(AtomicBool::new(false)));
+    until("the second waits", || first.wanted());
+    first.give_back(GivenBack::Parked);
+    let second = waiting.join().unwrap().unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(unloads(), 0, "parked while another waits");
+
+    *world.stub.hosting.lock().unwrap() = Hosting::unloading(Some(2), Some(10)).unwrap();
+    let third = world.take().unwrap();
+    second.give_back(GivenBack::Parked);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(unloads(), 0, "parked while another holds a place");
+
+    drop(third);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(unloads(), 0, "the last place, given back as a Session settles");
+    world.step(10 * MINUTE);
+    world.places.rest();
+    until("rested after its idle minutes", || unloads() == 1);
+}
+
+/// A park that leaves the server unused while a wake for a wait since
+/// given up still runs rests it once that wake settles, not after its
+/// idle minutes.
+#[test]
+fn a_park_during_a_wake_rests_the_server_once_the_wake_settles() {
+    let world = world(Hosting::unloading(Some(2), Some(10)).unwrap(), true);
+    let unloads = || world.stub.unloads.load(Ordering::SeqCst);
+    let first = world.take().unwrap();
+    let (release, released) = mpsc::channel();
+    // The first take asked once; the second's wake asks a second time.
+    *world.stub.held_ask.lock().unwrap() = Some((2, released));
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let (second, _) = world.take_off(Arc::clone(&cancelled));
+    until("the second's wake asks", || world.stub.asks.load(Ordering::SeqCst) == 2);
+    cancelled.store(true, Ordering::SeqCst);
+    assert!(second.join().unwrap().err().unwrap().contains("cancelled"));
+
+    first.give_back(GivenBack::Parked);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(unloads(), 0, "nothing rests it while its wake runs");
+    release.send(()).unwrap();
+    until("rested once the wake settles", || unloads() == 1);
+}
+
+/// A park by a holder on another computer whose place was let go already,
+/// silent too long, rests nothing: the server another used since waits its
+/// idle minutes.
+#[test]
+fn a_park_by_a_holder_let_go_already_rests_nothing() {
+    let world = world(Hosting::unloading(Some(1), Some(10)).unwrap(), true);
+    let unloads = || world.stub.unloads.load(Ordering::SeqCst);
+    until("the other computer's holder is seated", || world.there("there", false) == Spot::Held { wanted: false });
+    world.step(SILENT);
+    world.places.rest();
+    drop(world.take().unwrap());
+
+    world.places.release(&gpu(), "there".into(), GivenBack::Parked);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(unloads(), 0, "it held no place when parked");
+    world.step(10 * MINUTE);
+    world.places.rest();
+    until("rested after its idle minutes", || unloads() == 1);
+}
+
 /// A holder on another computer that stops asking is let go, and the
 /// place it held goes to the next in line.
 #[test]
@@ -484,7 +587,7 @@ fn a_holder_from_before_a_restart_gets_its_place_back_only_if_free() {
     });
     std::thread::sleep(Duration::from_millis(50));
     assert!(!parked.is_finished(), "parked while its spot stands");
-    world.places.release(&gpu(), "before".into());
+    world.places.release(&gpu(), "before".into(), GivenBack::Ended);
     assert!(matches!(parked.join().unwrap(), Spot::Waiting { ahead: 0 } | Spot::Held { .. }));
     assert_eq!(there("before", true), Spot::Lost, "given back, it takes none again");
     until("the next is seated", || there("new", false) == Spot::Held { wanted: false });
@@ -655,8 +758,8 @@ const HOME: &str = "0123456789abcdef0123456789abcdef";
 
 /// The holders a Server names, reaching through `api` the home's API of
 /// `home_api`, their waits on the system clock.
-fn home(name: &str, places: Arc<Mutex<Places>>, asks: Arc<AtomicUsize>, older: bool) -> Holders {
-    let (dir, api) = home_api(name, places, asks, older);
+fn home(name: &str, places: Arc<Mutex<Places>>, asks: Arc<AtomicUsize>, built: Built) -> Holders {
+    let (dir, api) = home_api(name, places, asks, built);
     let dial = move |_: &ferrite_core::machine::Machine| crate::tests::fake_ssh(api.clone(), Arc::default());
     holders(dir, Box::new(dial), Box::new(Instant::now))
 }
@@ -669,12 +772,21 @@ fn holders(dir: std::path::PathBuf, dial: crate::peers::DialMachine, clock: Box<
     Holders::new(peers, &ferrite_core::server::ServerId::new("fedcba9876543210fedcba9876543210"))
 }
 
+/// Which Server a fake home answers as.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Built {
+    /// From before places: it knows neither method.
+    BeforePlaces,
+    /// From before a place given back said why: it reads no reason.
+    BeforeReasons,
+    Now,
+}
+
 /// A home's API, answering `endpoint.hold` and `endpoint.release` from
-/// whatever `places` holds now, as its Server does, but waiting at most
-/// 200 ms on a spot that stands; each hold asked is counted in `asks`. An
-/// `older` home is a Server from before places, which knows neither. Its
-/// scratch directory, and where the API listens.
-fn home_api(name: &str, places: Arc<Mutex<Places>>, asks: Arc<AtomicUsize>, older: bool) -> (std::path::PathBuf, std::path::PathBuf) {
+/// whatever `places` holds now, as its Server does when `built` so, but
+/// waiting at most 200 ms on a spot that stands; each hold asked is
+/// counted in `asks`. Its scratch directory, and where the API listens.
+fn home_api(name: &str, places: Arc<Mutex<Places>>, asks: Arc<AtomicUsize>, built: Built) -> (std::path::PathBuf, std::path::PathBuf) {
     use ferrite_core::link;
     use ferrite_engine::api::schema::{EndpointHoldParams, EndpointReleaseParams};
     let dir = crate::tests::scratch(name);
@@ -692,7 +804,7 @@ fn home_api(name: &str, places: Arc<Mutex<Places>>, asks: Arc<AtomicUsize>, olde
                     let places = places.lock().unwrap().clone();
                     let result = match request["method"].as_str() {
                         Some("identity.get") => Ok(serde_json::json!({ "server_id": HOME, "endpoints": true })),
-                        Some("endpoint.hold") if !older => {
+                        Some("endpoint.hold") if built != Built::BeforePlaces => {
                             asks.fetch_add(1, Ordering::SeqCst);
                             let params: EndpointHoldParams = serde_json::from_value(params).unwrap();
                             let seen = params.seen.map(remote::spot);
@@ -701,9 +813,10 @@ fn home_api(name: &str, places: Arc<Mutex<Places>>, asks: Arc<AtomicUsize>, olde
                                 spot => Ok(serde_json::json!({ "spot": remote::wire(&spot) })),
                             }
                         }
-                        Some("endpoint.release") if !older => {
+                        Some("endpoint.release") if built != Built::BeforePlaces => {
                             let params: EndpointReleaseParams = serde_json::from_value(params).unwrap();
-                            places.release(&gpu(), params.holder);
+                            let why = if built == Built::Now { params.why } else { GivenBack::Ended };
+                            places.release(&gpu(), params.holder, why);
                             Ok(serde_json::json!({ "ok": true }))
                         }
                         _ => Err(("unknown_method", "no such method".to_owned())),
@@ -730,7 +843,7 @@ fn home_id() -> ferrite_core::server::ServerId {
 #[test]
 fn a_home_from_before_places_says_to_update_it() {
     let world = world(hosting(None, false, None), true);
-    let holders = home("places-older-home", Arc::new(Mutex::new(world.places.clone())), Arc::default(), true);
+    let holders = home("places-older-home", Arc::new(Mutex::new(world.places.clone())), Arc::default(), Built::BeforePlaces);
     let refused = holders.take(&home_id(), &gpu(), &mut |_| {}, &AtomicBool::new(false)).err().unwrap();
     assert_eq!(refused, "Update Ferrite on pc to run gpu from here. Nothing ran.");
 }
@@ -745,7 +858,7 @@ fn a_kept_place_waits_on_its_home_across_a_restart() {
     let before = world(hosting(Some(1), true, None), true);
     let places = Arc::new(Mutex::new(before.places.clone()));
     let asks = Arc::new(AtomicUsize::new(0));
-    let holders = home("places-keeper", Arc::clone(&places), Arc::clone(&asks), false);
+    let holders = home("places-keeper", Arc::clone(&places), Arc::clone(&asks), Built::Now);
     let held = holders.take(&home_id(), &gpu(), &mut |_| {}, &AtomicBool::new(false)).unwrap();
     assert!(!held.wanted());
 
@@ -764,6 +877,36 @@ fn a_kept_place_waits_on_its_home_across_a_restart() {
     *places.lock().unwrap() = taken.places.clone();
     until("the place given to another is wanted", || held.wanted());
     drop(other);
+}
+
+/// A park on another computer reaches the home with its reason: the home
+/// rests the server it leaves unused at once. A place given back any other
+/// way, or parked through a home from before reasons, waits its idle
+/// minutes.
+#[test]
+fn a_park_from_another_computer_rests_its_server_at_once() {
+    for (built, given) in [
+        (Built::Now, GivenBack::Parked),
+        (Built::Now, GivenBack::Ended),
+        (Built::BeforeReasons, GivenBack::Parked),
+    ] {
+        let world = world(Hosting::unloading(None, Some(10)).unwrap(), true);
+        let unloads = || world.stub.unloads.load(Ordering::SeqCst);
+        let name = format!("places-park-{}-{given:?}", built == Built::Now);
+        let holders = home(&name, Arc::new(Mutex::new(world.places.clone())), Arc::default(), built);
+        let held = holders.take(&home_id(), &gpu(), &mut |_| {}, &AtomicBool::new(false)).unwrap();
+        held.give_back(given);
+        if (built, given) == (Built::Now, GivenBack::Parked) {
+            until("rested at once", || unloads() == 1);
+            continue;
+        }
+        until("given back", || world.line(Line::idle));
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(unloads(), 0, "built now: {}, {given:?}", built == Built::Now);
+        world.step(10 * MINUTE);
+        world.places.rest();
+        until("rested after its idle minutes", || unloads() == 1);
+    }
 }
 
 /// A server refused as busy is still up, though the Session that kept it
@@ -849,7 +992,7 @@ struct Switched {
 
 impl Switched {
     fn new(name: &str, places: &Places) -> Self {
-        let (dir, api) = home_api(name, Arc::new(Mutex::new(places.clone())), Arc::default(), false);
+        let (dir, api) = home_api(name, Arc::new(Mutex::new(places.clone())), Arc::default(), Built::Now);
         let (way, dials, silent) = (Arc::new(Mutex::new(Way::Open)), Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(Vec::new())));
         let (going, dialled, kept) = (Arc::clone(&way), Arc::clone(&dials), Arc::clone(&silent));
         let dial = move |_: &ferrite_core::machine::Machine| -> ferrite_core::machine::Dial {

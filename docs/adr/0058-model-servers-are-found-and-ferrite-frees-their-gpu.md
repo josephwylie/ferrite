@@ -121,6 +121,38 @@ nothing has no `resting`, held or not; one changed, or removed and added
 again, since it was rested is no longer told rested. A state a later
 build names reads as unknown.
 
+### When a Thread is parked
+
+The operator parks a Thread to be done with it for now, and expects its
+model out of GPU memory then, not after the idle minutes. A place given
+back says why (`endpoint::GivenBack`): parked, or ended any other way.
+`Engine::park` ends the Thread's Sessions with `Session::end(Parked)`,
+each of its managed Subagents' too: on a one-slot server a Subagent may
+hold the only place while Main gave its own back between turns. A Claude
+Session ends its CLI, then gives its place back with that reason.
+Under the line's lock the home rests the server at once when the reason
+is a park, the park gave back a place the holder still held, nobody holds
+or waits for a place on it, it answered, and its hosting rests it. A
+holder on another computer let go already, after a restart of the home or
+silent too long, held none: its park rests nothing, as another may have
+used the server since. A park that leaves the server unused while a wake
+runs for another place, given up since, is remembered on the line: the
+server is rested as that wake settles up and unused, unless a place was
+taken meanwhile. It rests through the same path the idle minutes take:
+told due now while the unload or stop command runs, then rested; rested
+once while nobody uses it; a place asked for meanwhile waits and wakes
+it again. Windows are told it as any rest, so the card goes from `In
+use` to `Freeing the GPU…` (`Stopping…`) and `GPU freed` (`Stopped`)
+with no new state. A Session that settled, ended on its own, gave up its
+wait or went silent gives its place back as before, and the server
+waits its idle minutes. No setting turns this off.
+
+From another computer the reason travels in `endpoint.release` as
+`why: "parked"`, left out for any other reason. A home from before it
+ignores the field and a holder from before it sends none, so either way
+the server waits its idle minutes. A reason a later build names reads
+as ended.
+
 ### In Settings
 
 A server whose home can unload it has "Free the GPU when idle" on its
