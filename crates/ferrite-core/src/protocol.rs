@@ -1282,6 +1282,11 @@ pub enum AccountsStep {
     Whose {
         address: String,
     },
+    /// Find the model servers listening on that computer (ADR 0058),
+    /// asking each port it listens on at loopback, with no key, what it
+    /// serves. Replied `servers_found`. A Server before it answers `unsupported`,
+    /// which a window counts as none found.
+    Find,
     /// Hold the model server the operator hosts at `address` as the
     /// Endpoint `name` (ADR 0056), its name made lowercase words joined by
     /// hyphens, once it answers what it serves, with this Server as its
@@ -2318,6 +2323,12 @@ pub enum Done {
     /// An `accounts` whose: whose the address is, as that computer tells.
     Whose {
         whose: crate::endpoint::Whose,
+    },
+    /// An `accounts` find: the model servers listening on that computer,
+    /// by port.
+    ServersFound {
+        #[serde(default)]
+        servers: Vec<crate::endpoint::Found>,
     },
     /// An `accounts` take: the account's token, withheld from any log.
     AccountToken {

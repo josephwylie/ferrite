@@ -2039,6 +2039,48 @@ fn samples() -> Vec<(&'static str, Sample)> {
             }),
         ),
         (
+            "command_accounts_find",
+            command(297, Op::Accounts { step: AccountsStep::Find }),
+        ),
+        (
+            "reply_servers_found",
+            Sample::Server(ServerMessage::Reply {
+                id: 297,
+                ok: Some(Done::ServersFound {
+                    servers: vec![
+                        crate::endpoint::Found {
+                            address: crate::endpoint::Address::parse("http://127.0.0.1:8095").unwrap(),
+                            kind: Some(crate::endpoint::Kind::PolyStrata),
+                            models: vec![],
+                            context: Some(131_072),
+                            slots: None,
+                            keyed: true,
+                            unloads: true,
+                        },
+                        crate::endpoint::Found {
+                            address: crate::endpoint::Address::parse("http://127.0.0.1:11434").unwrap(),
+                            kind: Some(crate::endpoint::Kind::Ollama),
+                            models: vec!["qwen4:latest".into()],
+                            context: None,
+                            slots: None,
+                            keyed: false,
+                            unloads: true,
+                        },
+                        crate::endpoint::Found {
+                            address: crate::endpoint::Address::parse("http://[::1]:9000").unwrap(),
+                            kind: None,
+                            models: vec!["coder".into()],
+                            context: Some(32_768),
+                            slots: std::num::NonZeroU32::new(2),
+                            keyed: false,
+                            unloads: false,
+                        },
+                    ],
+                }),
+                error: None,
+            }),
+        ),
+        (
             "reply_held_accounts_endpoints",
             Sample::Server(ServerMessage::Reply {
                 id: 250,

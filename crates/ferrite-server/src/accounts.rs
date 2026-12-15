@@ -1122,6 +1122,17 @@ impl Server {
                 }
                 Err(refusal) => Err(failed(refusal)),
             },
+            AccountsStep::Find => {
+                // Off the pump: each port is asked, for up to seconds.
+                let answer = self.answer_later(client, request);
+                let finding = std::thread::Builder::new()
+                    .name("ferrite-endpoint".into())
+                    .spawn(move || answer(Ok(Some(Done::ServersFound { servers: ferrite_engine::providers::endpoint::found::find() }))));
+                if let Err(error) = finding {
+                    ferrite_core::log!("server: the model servers here could not be found: {error}");
+                }
+                return;
+            }
             AccountsStep::Connect {
                 name,
                 address,

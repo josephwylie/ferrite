@@ -1,0 +1,1 @@
+{"type":"reply","id":297,"ok":{"kind":"servers_found","servers":[{"address":"http://127.0.0.1:8095","kind":"polystrata","context":131072,"keyed":true,"unloads":true},{"address":"http://127.0.0.1:11434","kind":"ollama","models":["qwen4:latest"],"unloads":true},{"address":"http://[::1]:9000","models":["coder"],"context":32768,"slots":2}]}}
