@@ -14,10 +14,14 @@ gpui::actions!(form_sheet, [Submit, Next, Previous]);
 /// ↵ is `Submit`, ⇥ and ⇧⇥ are `Next` and `Previous`.
 pub const KEY_CONTEXT: &str = "FormSheet";
 
-/// A line the sheet takes words on.
+/// A line the sheet takes words on, one row high however long its words,
+/// so a long command never spills over the label below it.
 pub fn field(cx: &mut App) -> Entity<Composer> {
     let field = cx.new(Composer::new);
-    field.update(cx, |field, cx| field.set_role(Role::Field(Some(KEY_CONTEXT)), cx));
+    field.update(cx, |field, cx| {
+        field.set_role(Role::Field(Some(KEY_CONTEXT)), cx);
+        field.set_visible_row_limit(1, cx);
+    });
     field
 }
 
