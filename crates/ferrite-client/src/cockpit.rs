@@ -37,7 +37,7 @@ use ferrite_core::{
     Decision, DecisionAnswer, MachineId, MachineKey, ModelInfo, ProjectKey, SavedThread, ThreadId,
     ThreadKey,
 };
-pub use account_sync::{EndpointThere, SharedEndpoint};
+pub use account_sync::{EndpointHome, EndpointThere, SharedEndpoint};
 pub use ask::Ask;
 use held::{Drawn, Executed, HeldMachine, Link};
 #[cfg(any(test, feature = "test-support"))]

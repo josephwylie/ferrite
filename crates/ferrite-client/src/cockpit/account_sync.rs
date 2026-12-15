@@ -81,12 +81,18 @@ enum Want {
 pub struct SharedEndpoint {
     pub name: EndpointName,
     pub endpoint: Endpoint,
-    /// The machine it was added on, which alone starts, stops and shares
-    /// out its server: `None` while that machine is not connected.
-    pub home: Option<MachineId>,
-    /// How its home hosts it, as its home last said.
-    pub hosting: Option<Hosting>,
+    /// Its home, while the window reaches it and has heard how it hosts
+    /// it: only then is it asked again or changed.
+    pub home: Option<EndpointHome>,
     pub machines: Vec<(MachineId, EndpointThere)>,
+}
+
+/// The machine an Endpoint was added on, which alone starts, stops and
+/// shares out its server, and how it hosts it, as it last said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndpointHome {
+    pub machine: MachineId,
+    pub hosting: Hosting,
 }
 
 /// How an Endpoint stands on one machine.
@@ -300,9 +306,11 @@ impl Cockpit {
                         (*machine, there)
                     })
                     .collect();
-                let home = self.machine_of_server(&endpoint.home);
+                let home = self.machine_of_server(&endpoint.home).and_then(|machine| {
+                    let hosting = self.shared(machine).hosting(&id)?.clone();
+                    Some(EndpointHome { machine, hosting })
+                });
                 SharedEndpoint {
-                    hosting: home.and_then(|home| self.shared(home).hosting(&id).cloned()),
                     home,
                     name,
                     endpoint: endpoint.clone(),

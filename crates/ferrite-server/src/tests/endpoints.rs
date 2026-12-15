@@ -11,7 +11,7 @@ use std::time::Instant;
 use super::accounts::{hold, holding, on, sends_nothing_more, settle};
 use super::environment::answered;
 use super::*;
-use ferrite_client::cockpit::{Cockpit, EndpointThere, ServerState};
+use ferrite_client::cockpit::{Cockpit, EndpointHome, EndpointThere, ServerState};
 use ferrite_core::MachineId;
 use ferrite_core::account::AccountId;
 use ferrite_core::endpoint::Hosting;
@@ -241,7 +241,7 @@ fn an_endpoint_is_changed_only_on_its_home() {
             .is_some_and(|shared| shared.machines.contains(&(other, EndpointThere::Held)))
     });
     let shared = window.endpoints().remove(0);
-    assert_eq!((shared.home, shared.hosting), (Some(this), Some(hosting())));
+    assert_eq!(shared.home, Some(EndpointHome { machine: this, hosting: hosting() }));
     let Done::HeldAccounts { endpoints, .. } = on(&mut window, other, AccountsStep::List).unwrap() else {
         panic!("a list answers with the accounts");
     };
@@ -323,7 +323,7 @@ fn an_endpoint_homed_on_another_machine_is_changed_there() {
         panic!("a connect answers with the Endpoint");
     };
     assert_eq!(endpoint.endpoint.home, server_id(&window, other));
-    pump_until(&mut window, |window| window.endpoints().first().is_some_and(|shared| shared.home == Some(other)));
+    pump_until(&mut window, |window| window.endpoints().first().is_some_and(|shared| shared.home.as_ref().is_some_and(|home| home.machine == other)));
 
     let one_slot = Hosting::parse(Some(1), None, None, None).unwrap();
     let changed = answered(&mut window, |window| window.edit_endpoint(gpu(), address.clone(), None, Some(2048), one_slot.clone()));

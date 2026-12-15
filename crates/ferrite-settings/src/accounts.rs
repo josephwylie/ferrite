@@ -148,11 +148,16 @@ struct Served {
     id: AccountId,
     name: SharedString,
     endpoint: ferrite_core::endpoint::Endpoint,
-    /// The Machine it was added on, by name, while the window reaches it:
-    /// only there is it asked again or changed.
-    home: Option<SharedString>,
-    hosting: Option<ferrite_core::endpoint::Hosting>,
+    /// Its home while the window reaches it (`SharedEndpoint::home`): only
+    /// there is it asked again or changed.
+    home: Option<Home>,
     machines: Vec<Standing>,
+}
+
+/// The Machine a server was added on, by name, and how it hosts it.
+struct Home {
+    name: SharedString,
+    hosting: ferrite_core::endpoint::Hosting,
 }
 
 /// A server's Refresh models, from its ask until the next.
@@ -512,12 +517,13 @@ fn machine(standing: Standing, cx: &Context<AccountsView>) -> settings::AccountM
 /// answers, the computer it was added on, its context window, and how
 /// that computer hosts it.
 fn facts(server: &Served) -> Vec<Fact> {
-    let hosting = server.hosting.as_ref();
+    let hosting = server.home.as_ref().map(|home| &home.hosting);
     let power = hosting.and_then(|hosting| hosting.power.as_ref());
     let fact = |title, value: Option<SharedString>, command| value.map(|value| Fact { title, value, command });
+    let computer = server.home.as_ref().map_or_else(|| NOT_CONNECTED.into(), |home| home.name.clone());
     [
         fact("Address", Some(server.endpoint.address.to_string().into()), false),
-        fact("Computer", Some(server.home.clone().unwrap_or_else(|| NOT_CONNECTED.into())), false),
+        fact("Computer", Some(computer), false),
         fact("Context window", server.endpoint.context.map(tokens), false),
         fact("Slots", hosting.and_then(|hosting| hosting.slots).map(|slots| slots.to_string().into()), false),
         fact("Starts with", power.map(|power| power.start.to_string().into()), true),
@@ -668,11 +674,13 @@ fn servers(inputs: &AccountsInputs) -> Vec<Served> {
             id: shared.name.account_id(),
             name: shared.name.to_string().into(),
             endpoint: shared.endpoint.clone(),
-            home: shared
-                .home
-                .and_then(|home| inputs.machines.iter().find(|machine| machine.key == home))
-                .map(|home| home.name.clone()),
-            hosting: shared.hosting.clone(),
+            home: shared.home.as_ref().and_then(|home| {
+                let machine = inputs.machines.iter().find(|machine| machine.key == home.machine)?;
+                Some(Home {
+                    name: machine.name.clone(),
+                    hosting: home.hosting.clone(),
+                })
+            }),
             machines: inputs
                 .machines
                 .iter()
@@ -880,6 +888,7 @@ fn cli_standing(machine: &MachineFacts, provider: Provider, name: Option<&str>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferrite_client::cockpit::EndpointHome;
     use ferrite_core::account::{Held, Record, Token};
     use ferrite_ui::testing::{click, mount, record, shows, Heard};
     use gpui::prelude::*;
@@ -1013,8 +1022,10 @@ mod tests {
                 made_ms,
                 home: ferrite_core::server::ServerId::new("0123456789abcdef0123456789abcdef"),
             },
-            home: machines.first().map(|(machine, _)| *machine),
-            hosting: None,
+            home: machines.first().map(|(machine, _)| EndpointHome {
+                machine: *machine,
+                hosting: ferrite_core::endpoint::Hosting::default(),
+            }),
             machines,
         }
     }
@@ -1320,8 +1331,10 @@ mod tests {
         let mut inputs = with_servers();
         let away = inputs.machines[1].key;
         let studio = &mut inputs.endpoints[0];
-        studio.home = Some(away);
-        studio.hosting = Some(ferrite_core::endpoint::Hosting::parse(Some(2), Some("qwen4 start --port 8080"), Some("qwen4 stop"), Some(10)).unwrap());
+        studio.home = Some(EndpointHome {
+            machine: away,
+            hosting: ferrite_core::endpoint::Hosting::parse(Some(2), Some("qwen4 start --port 8080"), Some("qwen4 stop"), Some(10)).unwrap(),
+        });
         let (host, kept, cx) = open(inputs, cx);
         let heard = heard(&host, cx);
 
@@ -1350,7 +1363,6 @@ mod tests {
 
         keep(&kept, cx, |inputs| {
             inputs.endpoints[0].home = None;
-            inputs.endpoints[0].hosting = None;
         });
         assert_eq!(text(cx, "endpoint-computer"), "Not connected");
         click(cx, "account-menu");

@@ -216,13 +216,14 @@ impl CockpitView {
     }
 
     /// Put up the sheet that changes the self-hosted server `id`, filled in
-    /// as its home keeps it: only while the window reaches its home.
+    /// as its home keeps it: only while the window reaches its home, as
+    /// the page that offered Edit read it.
     fn edit_endpoint_sheet(&mut self, id: AccountId, cx: &mut Context<Self>) {
-        let shared = self.cockpit.read(cx).endpoints().into_iter().find(|shared| shared.name.account_id() == id);
+        let shared = self.accounts_inputs(cx).endpoints.into_iter().find(|shared| shared.name.account_id() == id);
         let Some(shared) = shared else {
             return;
         };
-        let Some(hosting) = shared.hosting.filter(|_| shared.home.is_some()) else {
+        let Some(home) = shared.home else {
             self.nav_notice.problem(format!("Accounts: the computer {} was added on is not connected", shared.name));
             cx.notify();
             return;
@@ -231,7 +232,7 @@ impl CockpitView {
             name: shared.name.to_string(),
             address: shared.endpoint.address.to_string(),
             context: shared.endpoint.context,
-            hosting,
+            hosting: home.hosting,
         };
         self.endpoint_sheet(Purpose::Edit(kept), cx);
     }

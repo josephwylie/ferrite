@@ -17,7 +17,7 @@
 //! (`accounts_shown`), as no scene runs Servers that hold accounts. Seeded
 //! like the rest: nothing of the operator's.
 
-use ferrite_client::cockpit::{EndpointThere, SharedEndpoint};
+use ferrite_client::cockpit::{EndpointHome, EndpointThere, SharedEndpoint};
 use ferrite_core::account::{Account, AccountId, AccountLabel, AccountSet, Held, Record, Token};
 use ferrite_core::endpoint::{Address, Endpoint, EndpointName};
 use ferrite_core::protocol::{WireHeldAccount, WireHeldStatus, WireRateLimits, WireRateWindow};
@@ -425,9 +425,13 @@ fn served(server: &str, address: &str, made_days_ago: i64, models: &[&str]) -> S
             home: ferrite_core::server::ServerId::new("0123456789abcdef0123456789abcdef"),
         },
         home: None,
-        hosting: None,
         machines: Vec::new(),
     }
+}
+
+/// A server's home: `machine`, hosting it as `hosting` says.
+fn at_home(machine: MachineId, hosting: ferrite_core::endpoint::Hosting) -> EndpointHome {
+    EndpointHome { machine, hosting }
 }
 
 /// `many()` and two servers: `gpu`, older, with a context window and four
@@ -445,7 +449,7 @@ fn with_servers() -> AccountsInputs {
         &["qwen3-coder-30b", "Qwen/Qwen3-235B-A22B-Instruct", "llama-4-scout-17b", "gpt-oss-120b"],
     );
     gpu.endpoint.context = Some(131_072);
-    gpu.home = Some(keys[0]);
+    gpu.home = Some(at_home(keys[0], ferrite_core::endpoint::Hosting::default()));
     gpu.machines = vec![
         (keys[0], EndpointThere::Held),
         (keys[1], EndpointThere::Held),
@@ -457,7 +461,7 @@ fn with_servers() -> AccountsInputs {
         (keys[1], EndpointThere::Older),
         (keys[2], EndpointThere::Held),
     ];
-    studio.home = Some(keys[2]);
+    studio.home = Some(at_home(keys[2], ferrite_core::endpoint::Hosting::default()));
     inputs.endpoints = vec![studio, gpu];
     inputs
 }
@@ -485,8 +489,7 @@ fn with_hosted_server() -> AccountsInputs {
         .find(|server| server.name.as_str() == SHOWN_SERVER)
         .expect("gpu");
     gpu.endpoint.address = Address::parse("http://127.0.0.1:8080").expect("an address");
-    gpu.home = Some(studio_mac);
-    gpu.hosting = Some(gpu_hosting());
+    gpu.home = Some(at_home(studio_mac, gpu_hosting()));
     inputs
 }
 
