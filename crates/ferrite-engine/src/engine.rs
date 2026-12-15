@@ -1293,8 +1293,10 @@ impl Thread {
     /// place on its self-hosted server another wants (ADR 0057). A place
     /// wanted is given back between turns though the Subagents the Engine
     /// runs for it work on: one may wait in line for that very place, and
-    /// each wakes it when it ends, as any rested Thread is woken. Starts
-    /// the count on the first call at rest.
+    /// each wakes it when it ends, as any rested Thread is woken. One a
+    /// wake still waits for keeps its place until the wake is its turn: a
+    /// Session started for that wake is not ended before it. Starts the
+    /// count on the first call at rest.
     fn outlived_use(&mut self, now: Instant, stale: bool) -> bool {
         let Some(session) = &self.session else {
             self.settled_at = None;
@@ -1303,10 +1305,10 @@ impl Thread {
         if self.at_work() {
             self.settled_at = None;
             let between_turns = !self.scheduled_work && self.awaiting.prompts.is_empty() && self.settled_but_for_subagents();
-            return between_turns && session.place_wanted();
+            return between_turns && !self.wake_waiting && session.place_wanted();
         }
         let since = *self.settled_at.get_or_insert(now);
-        stale || session.rested(Some(since), now)
+        stale || (!self.wake_waiting && session.rested(Some(since), now))
     }
 
     /// Whether the model and effort can change now: not mid-turn, not

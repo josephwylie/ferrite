@@ -498,6 +498,15 @@ fn a_thread_waiting_on_its_subagent_gives_back_a_wanted_place() {
     };
     assert_eq!(world.engine.send_wake(world.thread, &wake), WakeTaken::NotYet, "its Session starts");
     assert_eq!(world.started().last().unwrap().1.as_deref(), Some("conversation-1"), "on its conversation");
+
+    world.wanted.store(true, Ordering::SeqCst);
+    for _ in 0..3 {
+        world.engine.pump();
+    }
+    assert!(
+        world.engine.threads[&world.thread].session.is_some(),
+        "started for a wake, it keeps its wanted place until the wake is its turn"
+    );
 }
 
 /// A finished Subagent holding a place on its self-hosted server rests
