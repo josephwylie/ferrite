@@ -3,7 +3,8 @@
 //! with a choice of account, its Account section (ADR 0055), whose rows
 //! pin it or let it follow. A draft's pin is its Thread's from the first
 //! send. Its keys are its own: ↑ ↓ walk the rows and wrap, ⏎ presses the
-//! cursor's.
+//! cursor's. A Thread on a self-hosted model draws on no subscription: it
+//! has no window and nothing to pin.
 
 use ferrite_core::account::Account;
 use ferrite_core::roster::PaneIdentity;
@@ -33,6 +34,16 @@ impl UsageCard {
 /// `pin`, while it is one of the accounts in `runnable`.
 pub(super) fn runnable_pin<'a>(runnable: &[Runnable], pin: Option<&'a Account>) -> Option<&'a Account> {
     pin.filter(|pin| runnable.iter().any(|each| &each.account == *pin))
+}
+
+/// What a Thread on a self-hosted model reads: `Self-hosted` for a plan,
+/// no window and no choice of account, so it draws as a held account with
+/// no reading does: no ring at all, rather than an empty one.
+pub(super) fn self_hosted() -> PlanUsage {
+    PlanUsage {
+        plan: Some("Self-hosted".into()),
+        ..PlanUsage::default()
+    }
 }
 
 /// What a Thread's ring and card read, with `runnable` the accounts it

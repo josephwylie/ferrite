@@ -18,8 +18,9 @@ pub fn model_label(model: &str) -> SharedString {
 /// The model chip's face (T3's model trigger, Claude's `Opus 5.5 Medium`):
 /// what serves the Thread and how hard it thinks.
 pub struct ModelChip {
-    /// Whose model it is: its badge leads (`provider::badge`).
-    pub provider: ferrite_core::provider::Provider,
+    /// Where its model comes from: its Provider's badge leads, or the
+    /// server glyph for a self-hosted one (`Origin::badge`).
+    pub origin: ferrite_ui::provider::Origin,
     pub model: SharedString,
     /// The effort in force; `None` for a model that takes none.
     pub effort: Option<SharedString>,
@@ -30,11 +31,11 @@ pub struct ModelChip {
 }
 
 /// The model picker's words, the prototype's model `.pick`: the
-/// provider's badge, the model in the picker's ink, cut first in a narrow
+/// origin's mark, the model in the picker's ink, cut first in a narrow
 /// Pane, then the effort in `TEXT_3`, never cut.
 pub fn model_effort_chip(chip: ModelChip) -> Div {
     let ModelChip {
-        provider,
+        origin,
         model,
         effort,
         loading,
@@ -50,9 +51,7 @@ pub fn model_effort_chip(chip: ModelChip) -> Div {
         .min_w_0()
         .items_center()
         .gap(px(theme::S3))
-        .child(
-            ferrite_ui::provider::badge(provider).debug_selector(|| "model-chip-mark".into()),
-        )
+        .child(origin.badge().debug_selector(|| "model-chip-mark".into()))
         .child(div().min_w_0().truncate().child(model))
         .children(effort.map(|effort| {
             div()

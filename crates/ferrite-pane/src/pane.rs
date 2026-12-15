@@ -1663,7 +1663,7 @@ mod tests {
                     div()
                         .debug_selector(move || selector.into())
                         .child(model_effort_chip(ModelChip {
-                            provider: Provider::Claude,
+                            origin: ferrite_ui::provider::Origin::Provider(Provider::Claude),
                             model: "Sonnet 4.5".into(),
                             effort: None,
                             loading,

@@ -365,7 +365,7 @@ fn draft_model_chip(
         .flatten();
     let picker_up = door.up();
     let face = pane::model_effort_chip(pane::ModelChip {
-        provider,
+        origin: ferrite_ui::provider::Origin::of(provider, chosen),
         model: model_label,
         effort: effort.map(|effort| pane::sentence_case(&effort).into()),
         loading: false,
@@ -408,7 +408,7 @@ fn model_chip(
     let key = thread.thread().get() as usize;
     let picker_up = door.up();
     let face = pane::model_effort_chip(pane::ModelChip {
-        provider,
+        origin: ferrite_ui::provider::Origin::of(provider, open.model()),
         model: label,
         effort: effort.map(|effort| pane::sentence_case(&effort).into()),
         loading: open.starting(),

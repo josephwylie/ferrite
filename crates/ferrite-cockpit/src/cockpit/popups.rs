@@ -9,6 +9,7 @@ use super::mode_menu::ModeMenu;
 use super::model_picker::{ModelPicker, Target};
 use super::*;
 use ferrite_ui::motion::{self, FloatMotion, Opens};
+use ferrite_ui::provider::Origin;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -742,6 +743,9 @@ impl CockpitView {
             PaneIdentity::Draft(_) => {
                 let draft = &self.panes[self.index_of(pane)?].read(cx).draft()?.binding;
                 let (machine, provider) = (draft.project().machine(), draft.provider().provider);
+                if Origin::of(provider, draft.provider().model.as_deref()) == Origin::SelfHosted {
+                    return Some(usage_card::self_hosted());
+                }
                 let runnable = self.draft_runnable(draft, cx);
                 let pin = usage_card::runnable_pin(&runnable, draft.pin());
                 return Some(usage_card::thread_usage(runnable, pin, || {
@@ -755,6 +759,9 @@ impl CockpitView {
         };
         let open = cockpit.thread(thread)?;
         let (machine, provider) = (thread.machine(), open.provider());
+        if Origin::of(provider, open.model()) == Origin::SelfHosted {
+            return Some(usage_card::self_hosted());
+        }
         let now = ferrite_core::clock::system_time();
         let runnable = ferrite_settings::accounts::runnable(&self.accounts_inputs(cx), provider, machine, now);
         Some(usage_card::thread_usage(runnable, open.pin(), || pane::PlanUsage {
