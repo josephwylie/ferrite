@@ -5,12 +5,17 @@
 //! Thread pinned to its second of three accounts, the same Thread
 //! following the active one, a Codex Thread, which has no choice, and a
 //! new chat's draft pinned before its first send.
+//! Then the self-hosted servers: the page with two, `gpu` shown, the sheet
+//! its + puts up refusing a context window that is no number, and the model
+//! picker on its Self-hosted tab, listing both servers' models.
 //! The window is real; what the page reads is a fixture handed to its
 //! `Source`, and the card's accounts a fixture in place of the machines'
 //! (`accounts_shown`), as no scene runs Servers that hold accounts. Seeded
 //! like the rest: nothing of the operator's.
 
+use ferrite_client::cockpit::{EndpointThere, SharedEndpoint};
 use ferrite_core::account::{Account, AccountId, AccountLabel, AccountSet, Held, Record, Token};
+use ferrite_core::endpoint::{Address, Endpoint, EndpointName};
 use ferrite_core::protocol::{WireHeldAccount, WireHeldStatus, WireRateLimits, WireRateWindow};
 use ferrite_core::provider::Provider;
 use ferrite_core::MachineId;
@@ -29,6 +34,9 @@ pub(super) const STATES: &[&str] = &[
     "usage-following",
     "usage-codex",
     "usage-draft",
+    "settings-accounts-servers",
+    "accounts-server-refused",
+    "picker-self-hosted",
 ];
 
 pub(super) fn handles(state: &str) -> bool {
@@ -38,18 +46,27 @@ pub(super) fn handles(state: &str) -> bool {
 /// The account the many-accounts page shows.
 const SHOWN: &str = "studio@work.example";
 
+/// The server the servers' page shows.
+const SHOWN_SERVER: &str = "gpu";
+
 pub(super) fn build(state: &str) -> (Scene, Setup) {
     if state == "usage-draft" {
         return draft_usage();
+    }
+    if state == "picker-self-hosted" {
+        return served_picker();
     }
     if state.starts_with("usage-") {
         return usage(state);
     }
     let inputs = match state {
         "settings-accounts-one" => one(),
+        "settings-accounts-servers" => with_servers(),
         _ => many(),
     };
     let naming = state == "accounts-name-step";
+    let server = (state == "settings-accounts-servers").then(|| name(SHOWN_SERVER).account_id());
+    let refused = state == "accounts-server-refused";
     let setup: Setup = Box::new(move |view, window, cx| {
         view.toggle_settings(cx);
         let Some(settings) = view.settings_sheet(cx) else {
@@ -59,6 +76,10 @@ pub(super) fn build(state: &str) -> (Scene, Setup) {
         let page = settings.read(cx).accounts().clone();
         let source = Source::of(&cx.entity(), move |_, _: &(), _| Some(inputs.clone()));
         page.update(cx, |page, cx| page.read_from(source, cx));
+        if let Some(server) = server {
+            page.update(cx, |page, cx| page.select_endpoint(server, cx));
+            return;
+        }
         // The shown account selected, once the page reads the fixture.
         window.defer(cx, move |window, cx| {
             let drawn = page.update(cx, |page, cx| page.page(cx));
@@ -74,6 +95,14 @@ pub(super) fn build(state: &str) -> (Scene, Setup) {
         });
         if naming {
             view.account_sheet(None, cx);
+        }
+        if refused {
+            view.endpoint_sheet(cx);
+            if let Some(sheet) = view.sheets.read(cx).endpoint().cloned() {
+                sheet.update(cx, |sheet, cx| {
+                    sheet.type_and_add(["gpu", "http://100.64.0.7:8080", "", "128k"], cx)
+                });
+            }
         }
     });
     (Scene::new("settings-accounts"), setup)
@@ -356,4 +385,81 @@ fn three() -> AccountsInputs {
         machines: vec![here],
         endpoints: Vec::new(),
     }
+}
+
+fn name(name: &str) -> EndpointName {
+    EndpointName::parse(name).expect("a server's name")
+}
+
+/// A server added `made_days_ago`, serving `models` at `address`.
+fn served(server: &str, address: &str, made_days_ago: i64, models: &[&str]) -> SharedEndpoint {
+    SharedEndpoint {
+        name: name(server),
+        endpoint: Endpoint {
+            address: Address::parse(address).expect("an address"),
+            models: models.iter().map(|model| model.to_string()).collect(),
+            context: None,
+            made_ms: (now_s() as i64 - made_days_ago * 86_400) * 1000,
+        },
+        machines: Vec::new(),
+    }
+}
+
+/// `many()` and two servers: `gpu`, older, with a context window and four
+/// models, held here and on mac-studio but not there yet on vps-syd, whose
+/// Server could not take it; `studio`, one model, on a mac-studio whose
+/// Ferrite is from before servers.
+fn with_servers() -> AccountsInputs {
+    let mut inputs = many();
+    let keys: Vec<MachineId> = inputs.machines.iter().map(|machine| machine.key).collect();
+    inputs.machines[2].failure = Some("vps-syd's Server did not answer".into());
+    let mut gpu = served(
+        "gpu",
+        "http://100.64.0.7:8080",
+        40,
+        &["qwen3-coder-30b", "Qwen/Qwen3-235B-A22B-Instruct", "llama-4-scout-17b", "gpt-oss-120b"],
+    );
+    gpu.endpoint.context = Some(131_072);
+    gpu.machines = vec![
+        (keys[0], EndpointThere::Held),
+        (keys[1], EndpointThere::Held),
+        (keys[2], EndpointThere::Lacking),
+    ];
+    let mut studio = served("studio", "http://192.168.1.40:1234", 3, &["deepseek-v4-lite"]);
+    studio.machines = vec![
+        (keys[0], EndpointThere::Held),
+        (keys[1], EndpointThere::Older),
+        (keys[2], EndpointThere::Held),
+    ];
+    inputs.endpoints = vec![studio, gpu];
+    inputs
+}
+
+/// The model picker on its Self-hosted tab: a Claude Thread whose Session
+/// announced Claude's models and the models of `gpu` and `studio`.
+fn served_picker() -> (Scene, Setup) {
+    let mut scene = Scene::new("picker-self-hosted");
+    let shop = scene.project("shop");
+    let (thread, feed) = scene.open(Provider::Claude, &shop, "Checkout keeps the cart on a failed card");
+    let mut models = crate::demo::world::claude_menu();
+    for server in [
+        served("gpu", "http://100.64.0.7:8080", 40, &["qwen3-coder-30b", "Qwen/Qwen3-235B-A22B-Instruct", "llama-4-scout-17b"]),
+        served("studio", "http://192.168.1.40:1234", 3, &["deepseek-v4-lite", "gemma-4-27b"]),
+    ] {
+        models.extend(ferrite_core::endpoint::rows(&server.name, &server.endpoint.models));
+    }
+    feed.boot(Provider::Claude, 40_000)
+        .ev(ferrite_core::SessionEvent::Models { models })
+        .text("The cart now survives a declined card, and a test covers it.")
+        .end(0.04);
+    scene.core.pump();
+    let setup: Setup = Box::new(move |view, _, cx| {
+        view.open_provider_picker(thread, cx);
+        if let Some(picker) = view.model_picker().map(|picker| picker.view.clone()) {
+            picker.update(cx, |picker, cx| {
+                picker.show_tab(super::super::model_picker::Tab::Origin(ferrite_ui::provider::Origin::SelfHosted), cx)
+            });
+        }
+    });
+    (scene, setup)
 }

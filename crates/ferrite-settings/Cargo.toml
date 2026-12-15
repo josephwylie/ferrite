@@ -8,6 +8,11 @@ description = "Ferrite's Settings views and the Project card, each reading the w
 [lib]
 doctest = false
 
+[features]
+# The hooks the app's reference captures drive: a sheet filled in as a
+# person would have typed it.
+visual-reference = []
+
 [dependencies]
 ferrite-core = { path = "../ferrite-core" }
 # How each self-hosted server stands on each Machine, as the window reads it.

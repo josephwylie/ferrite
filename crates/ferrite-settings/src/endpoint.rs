@@ -142,6 +142,16 @@ impl EndpointView {
         cx.notify();
     }
 
+    /// The lines as a person would have typed them, in order (name,
+    /// address, key, context window), then Add pressed.
+    #[cfg(feature = "visual-reference")]
+    pub fn type_and_add(&mut self, typed: [&str; 4], cx: &mut Context<Self>) {
+        for (line, text) in self.lines.all().into_iter().zip(typed) {
+            line.update(cx, |line, cx| line.set(text.to_string(), cx));
+        }
+        self.add(cx);
+    }
+
     /// Take the Server's answer, once it lands.
     pub fn poll(&mut self, cx: &mut Context<Self>) {
         let Some(asking) = &self.asking else {
