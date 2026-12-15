@@ -1962,6 +1962,27 @@ fn samples() -> Vec<(&'static str, Sample)> {
             }),
         ),
         (
+            "command_accounts_whose",
+            command(
+                295,
+                Op::Accounts {
+                    step: AccountsStep::Whose {
+                        address: "http://100.64.0.7:8080".into(),
+                    },
+                },
+            ),
+        ),
+        (
+            "reply_whose",
+            Sample::Server(ServerMessage::Reply {
+                id: 295,
+                ok: Some(Done::Whose {
+                    whose: crate::endpoint::Whose::Here,
+                }),
+                error: None,
+            }),
+        ),
+        (
             "reply_held_accounts_endpoints",
             Sample::Server(ServerMessage::Reply {
                 id: 250,

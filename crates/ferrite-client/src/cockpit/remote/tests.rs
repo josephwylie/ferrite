@@ -4,6 +4,7 @@ use super::*;
 use std::sync::mpsc;
 
 use ferrite_engine::connection::{Connection, Heard};
+use ferrite_core::endpoint::Whose;
 use ferrite_core::protocol::{SharedRoster, When, WireChoice};
 use ferrite_core::provider::Provider;
 use ferrite_core::ThreadKey;
@@ -1542,20 +1543,57 @@ fn refused(op: &Op, code: ErrorCode, message: &str) -> Option<Result<Done, WireE
     })
 }
 
+type Answers = fn(&Op) -> Option<Result<Done, WireError>>;
+
 /// A Server that did not reach `gpu`.
 fn unreached(op: &Op) -> Option<Result<Done, WireError>> {
     refused(op, ErrorCode::Unreached, "gpu did not answer at http://127.0.0.1:8080: connection refused.")
 }
 
+/// A Server that reached `gpu` and keeps it.
+fn keeps(op: &Op) -> Option<Result<Done, WireError>> {
+    connected(op).then(|| {
+        Ok(Done::Endpoint {
+            endpoint: protocol::WireHeldEndpoint {
+                id: ferrite_core::account::AccountId::new("gpu"),
+                endpoint: protocol::WireEndpoint {
+                    address: "http://127.0.0.1:8080".into(),
+                    models: vec!["qwen4".into()],
+                    context: None,
+                    home: ferrite_core::server::ServerId::new("s-1"),
+                },
+                made_ms: 1,
+                changed_ms: 1,
+                hosting: None,
+            },
+        })
+    })
+}
+
+/// A Server that says whose an address is as `whose`, and answers a
+/// connect as `connect` does.
+fn telling(op: &Op, whose: Whose, connect: Answers) -> Option<Result<Done, WireError>> {
+    match op {
+        Op::Accounts {
+            step: protocol::AccountsStep::Whose { .. },
+        } => Some(Ok(Done::Whose { whose })),
+        _ => connect(op),
+    }
+}
+
+fn elsewhere_unreached(op: &Op) -> Option<Result<Done, WireError>> {
+    telling(op, Whose::Elsewhere, unreached)
+}
+
+fn elsewhere_keeps(op: &Op) -> Option<Result<Done, WireError>> {
+    telling(op, Whose::Elsewhere, keeps)
+}
+
 /// What a window that adds `gpu`, hosted as `hosting` says, on two
 /// machines comes to, the first answering as `here` does and the next as
-/// `there`: its answer, and how many times each was asked.
-fn walk(
-    name: &str,
-    hosting: Option<ferrite_core::endpoint::Hosting>,
-    here: fn(&Op) -> Option<Result<Done, WireError>>,
-    there: fn(&Op) -> Option<Result<Done, WireError>>,
-) -> (io::Result<Done>, (usize, usize)) {
+/// `there`: its answer, and how many times each was asked to keep it, the
+/// key with it.
+fn walk(name: &str, hosting: Option<ferrite_core::endpoint::Hosting>, here: Answers, there: Answers) -> (io::Result<Done>, (usize, usize)) {
     let here_store = scratch(&format!("{name}-here"));
     let there_store = scratch(&format!("{name}-there"));
     let asked_here = server_answering(&here_store, 0, here);
@@ -1601,36 +1639,59 @@ fn walk(
     (kept, counted)
 }
 
-/// A self-hosted server this computer's Server did not reach is asked of
-/// the next machine that keeps Endpoints, which keeps it and is its home:
-/// the operator is answered with that one's Endpoint, never this
-/// computer's refusal.
+/// A self-hosted server at an address no machine calls its own, which
+/// this computer's Server did not reach, is asked of the next machine
+/// that keeps Endpoints, which keeps it and is its home: the operator is
+/// answered with that one's Endpoint, never this computer's refusal.
 #[test]
-fn an_endpoint_this_computer_does_not_reach_is_kept_by_the_next_machine() {
-    fn keeps(op: &Op) -> Option<Result<Done, WireError>> {
-        connected(op).then(|| {
-            Ok(Done::Endpoint {
-                endpoint: protocol::WireHeldEndpoint {
-                    id: ferrite_core::account::AccountId::new("gpu"),
-                    endpoint: protocol::WireEndpoint {
-                        address: "http://127.0.0.1:8080".into(),
-                        models: vec!["qwen4".into()],
-                        context: None,
-                        home: ferrite_core::server::ServerId::new("s-1"),
-                    },
-                    made_ms: 1,
-                    changed_ms: 1,
-                    hosting: None,
-                },
-            })
-        })
-    }
-    let (kept, asked) = walk("endpoint-walk", None, unreached, keeps);
+fn an_endpoint_at_no_machines_address_is_kept_by_the_first_that_reaches_it() {
+    let (kept, asked) = walk("endpoint-walk", None, elsewhere_unreached, elsewhere_keeps);
     let Ok(Done::Endpoint { endpoint }) = kept else {
         panic!("the next machine keeps it: {kept:?}");
     };
     assert_eq!(endpoint.id.as_str(), "gpu");
     assert_eq!(asked, (1, 1), "each asked once, this computer first");
+}
+
+/// A server at another machine's own address is kept there, its home,
+/// though this computer reaches it too: this computer is never asked to
+/// keep it, nor given its key.
+#[test]
+fn an_endpoint_at_another_machines_own_address_is_kept_there() {
+    fn mine_keeps(op: &Op) -> Option<Result<Done, WireError>> {
+        telling(op, Whose::Here, keeps)
+    }
+    let (kept, asked) = walk("endpoint-walk-theirs", None, elsewhere_keeps, mine_keeps);
+    assert!(matches!(kept, Ok(Done::Endpoint { .. })), "{kept:?}");
+    assert_eq!(asked, (0, 1), "only the machine whose address it is was asked");
+}
+
+/// A loopback address is every computer's own, so this computer, asked
+/// first, keeps one it reaches, as it always has.
+#[test]
+fn an_endpoint_at_loopback_is_kept_by_the_first_that_reaches_it() {
+    fn everywhere_keeps(op: &Op) -> Option<Result<Done, WireError>> {
+        telling(op, Whose::Everywhere, keeps)
+    }
+    let (kept, asked) = walk("endpoint-walk-loopback", None, everywhere_keeps, everywhere_keeps);
+    assert!(matches!(kept, Ok(Done::Endpoint { .. })), "{kept:?}");
+    assert_eq!(asked, (1, 0), "this computer keeps it");
+}
+
+/// A server at a machine's own address that does not answer there is
+/// refused in that machine's words, which name it; no other machine is
+/// asked to keep it, though one would reach something there.
+#[test]
+fn an_endpoint_whose_own_machine_does_not_reach_it_is_kept_nowhere() {
+    fn mine_unreached(op: &Op) -> Option<Result<Done, WireError>> {
+        const SAID: &str = "gpu did not answer at http://100.118.49.43:8080: connection refused. That address is box's own, so gpu is added on box alone.";
+        telling(op, Whose::Here, |op| refused(op, ErrorCode::Unreached, SAID))
+    }
+    let (kept, asked) = walk("endpoint-walk-theirs-off", None, elsewhere_keeps, mine_unreached);
+    let refusal = kept.unwrap_err();
+    assert_eq!(refusal.kind(), io::ErrorKind::HostUnreachable);
+    assert!(refusal.to_string().ends_with("added on box alone."), "{refusal}");
+    assert_eq!(asked, (0, 1), "nothing is kept on this computer");
 }
 
 /// A refusal from the server this computer reached, a wrong key, ends
@@ -1639,10 +1700,10 @@ fn an_endpoint_this_computer_does_not_reach_is_kept_by_the_next_machine() {
 #[test]
 fn a_server_that_refuses_is_asked_of_no_other_machine() {
     fn wrong_key(op: &Op) -> Option<Result<Done, WireError>> {
-        refused(op, ErrorCode::Failed, "gpu at http://127.0.0.1:8080 refused the key (401).")
+        telling(op, Whose::Elsewhere, |op| refused(op, ErrorCode::Failed, "gpu at http://127.0.0.1:8080 refused the key (401)."))
     }
     fn never(op: &Op) -> Option<Result<Done, WireError>> {
-        refused(op, ErrorCode::Failed, "the next machine was asked")
+        telling(op, Whose::Elsewhere, |op| refused(op, ErrorCode::Failed, "the next machine was asked"))
     }
     let (kept, asked) = walk("endpoint-walk-refused", None, wrong_key, never);
     let refusal = kept.unwrap_err().to_string();
@@ -1652,11 +1713,23 @@ fn a_server_that_refuses_is_asked_of_no_other_machine() {
 
 /// A server no machine reached is refused in the first one's words; one
 /// given a start command also hears that it must be running to be
-/// added, since Ferrite starts it only once it is.
+/// added, since Ferrite starts it only once it is. A Server from before
+/// `whose` claims no address, and is asked in turn.
 #[test]
 fn a_server_no_machine_reached_says_a_start_command_waits_for_its_add() {
     let started = ferrite_core::endpoint::Hosting::parse(None, Some("qwen4 start"), None, None).unwrap();
-    let (kept, asked) = walk("endpoint-walk-off", Some(started), unreached, unreached);
+    fn older_unreached(op: &Op) -> Option<Result<Done, WireError>> {
+        match op {
+            Op::Accounts {
+                step: protocol::AccountsStep::Whose { .. },
+            } => Some(Err(WireError {
+                code: ErrorCode::Unsupported,
+                message: "this server does not know that accounts step".into(),
+            })),
+            _ => unreached(op),
+        }
+    }
+    let (kept, asked) = walk("endpoint-walk-off", Some(started), elsewhere_unreached, older_unreached);
     let refusal = kept.unwrap_err();
     assert_eq!(refusal.kind(), io::ErrorKind::HostUnreachable);
     assert_eq!(
@@ -1665,6 +1738,6 @@ fn a_server_no_machine_reached_says_a_start_command_waits_for_its_add() {
     );
     assert_eq!(asked, (1, 1), "each asked once");
 
-    let (kept, _) = walk("endpoint-walk-off-plain", None, unreached, unreached);
+    let (kept, _) = walk("endpoint-walk-off-plain", None, elsewhere_unreached, elsewhere_unreached);
     assert_eq!(kept.unwrap_err().to_string(), "gpu did not answer at http://127.0.0.1:8080: connection refused.", "no start command, nothing more");
 }

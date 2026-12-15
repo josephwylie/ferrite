@@ -3,8 +3,9 @@
 //! it serves and keeps its key as it keeps a token, and the window carries
 //! it to every machine whose Server keeps Endpoints, never to one before
 //! them. A stand-in model server on this computer answers in its place.
-//! The machine that first reaches it is its home (ADR 0057): it alone
-//! keeps how it is hosted, asks it again, and takes a change of it.
+//! Its home (ADR 0057) is the machine whose own address it is, else the
+//! first that reaches it: it alone keeps how it is hosted, asks it again,
+//! and takes a change of it.
 
 use std::time::Instant;
 
@@ -98,7 +99,7 @@ fn an_endpoint_is_held_as_what_it_serves_and_asked_again_on_refresh() {
     assert_eq!(held.endpoint.address.to_string(), address, "its address without /v1");
     assert_eq!(held.endpoint.models, ["qwen3-coder"]);
     assert_eq!(held.endpoint.context, Some(65536));
-    assert_eq!(held.endpoint.home, server_id(&window, this), "its home is the Server that reached it");
+    assert_eq!(held.endpoint.home, server_id(&window, this), "loopback is every computer's: its home is the Server that reached it");
     assert_eq!(held.hosting, Some(WireHosting::from(&hosting())));
     let head = heads.recv_timeout(PATIENCE).unwrap().to_ascii_lowercase();
     assert!(head.contains(&format!("authorization: bearer {KEY}")), "{head}");
@@ -300,6 +301,41 @@ fn an_endpoint_is_changed_only_on_its_home() {
     .to_string();
     assert!(none.contains("cold did not answer at"), "{none}");
     assert!(window.endpoints().iter().all(|shared| shared.name.as_str() != "cold"));
+}
+
+/// A Server tells whose an address is from this computer's own addresses,
+/// asking nothing there; and refuses to add a server at one of them that
+/// does not answer in words that name this computer, whose server it is.
+#[test]
+fn a_server_tells_its_own_addresses_and_names_itself_when_one_is_silent() {
+    use ferrite_core::endpoint::Whose;
+    let harness = server("endpoint-whose", false);
+    let mut window = cockpit(&harness);
+    let this = window.first_machine();
+    // The address a datagram to TEST-NET-1 would leave from: connecting a
+    // UDP socket sends nothing.
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+    socket.connect("192.0.2.1:9").expect("a route off this computer");
+    let own = socket.local_addr().unwrap().ip();
+    let silent = std::net::TcpListener::bind((own, 0)).unwrap().local_addr().unwrap();
+    let whose = |window: &mut Cockpit, address: String| on(window, this, AccountsStep::Whose { address });
+    for (address, said) in [
+        (format!("http://{silent}"), Whose::Here),
+        ("http://127.0.0.1:8080".into(), Whose::Everywhere),
+        ("http://192.0.2.1:8080".into(), Whose::Elsewhere),
+    ] {
+        assert_eq!(whose(&mut window, address.clone()).unwrap(), Done::Whose { whose: said }, "{address}");
+    }
+
+    let refused = answered(&mut window, |window| window.connect_endpoint("gpu".into(), format!("http://{silent}"), None, None, None))
+        .unwrap_err();
+    let machine = crate::delegates::this_computer();
+    assert_eq!(refused.kind(), io::ErrorKind::HostUnreachable);
+    assert!(
+        refused.to_string().ends_with(&format!("That address is {machine}'s own, so gpu is added on {machine} alone.")),
+        "{refused}"
+    );
+    assert!(window.endpoints().is_empty(), "nothing was kept");
 }
 
 /// A change, a refresh and a removal of an Endpoint homed on another

@@ -22,8 +22,9 @@ Nothing ever falls back to another account.
 ### Home
 
 An Endpoint has a **home**: the computer whose Server added it, the one
-that proved it could reach the address (`Endpoint::home`, a `ServerId`
-stamped when it is connected, never typed). The home is part of the
+its server runs on wherever Ferrite can tell (`Endpoint::home`, a
+`ServerId` stamped when it is connected, never typed). The home is part
+of the
 record and of `Record::rank`, so the account set still merges
 commutatively, associatively and idempotently, which its property tests
 check with homes among the states.
@@ -39,19 +40,37 @@ file, listed by its `held_accounts`, and never in a `put`, never merged,
 never sent to another Server.
 
 A window's `accounts connect` carries the hosting, and only adds: a
-name already held is refused. The window asks this computer first, then
-each connected machine that keeps Endpoints in the nav's order; it moves
-on only when one says it did not reach the address (`unreached`): no
-connection made, whether refused, unrouted or out of time. A server that
-took the connection and then failed, or was slow, refuses, and any
-refusal ends the walk in words, so its key goes nowhere else. The first that reaches it
-keeps it and is its home (`Cockpit::connect_endpoint`). The operator
-never picks a computer. A change is its own step, `accounts edit`, sent
-to the home (`Cockpit::edit_endpoint`): it replaces the record and its
-hosting whole, asked again as a new one is, and a blank key keeps the
-key. One the change gives a start command may be off: unreached, it
-keeps the models it listed, which a Session's start checks anyway. An
-add has no such leave, since answering is how its home is found. It is
+name already held is refused. The window first asks each connected
+machine that keeps Endpoints whose the address is (`accounts whose`),
+which needs neither the key nor the server: its Server answers from the
+computer's own addresses alone (`Address::whose`). The host, or each
+address its name resolves to there, is that computer's when a socket
+binds to it, which only a computer's own address takes; loopback and
+the unspecified address are every computer's. The machine whose own
+address it is, the first in the nav's order should two say so, is asked
+to keep it, and only it: if its server does not answer there, it
+refuses in words that name it, and nothing is kept elsewhere. Only when
+no machine calls the address its own, a loopback address or a third
+computer's, does the window walk: this computer first, then each
+connected machine in the nav's order; it moves on only when one says it
+did not reach the address (`unreached`): no connection made, whether
+refused, unrouted or out of time. A server that took the connection
+and then failed, or was slow, refuses, and any refusal ends the walk in
+words, so its key goes nowhere else. The one that reaches it keeps it
+and is its home (`Cockpit::connect_endpoint`). A Server from before
+`whose` answers `unsupported` and claims no address. The operator never
+picks a computer, and the key goes only to the computers asked to keep
+it.
+
+A change is its own step, `accounts edit`, sent to the home
+(`Cockpit::edit_endpoint`): it replaces the record and its hosting
+whole, asked again as a new one is, and a blank key keeps the key. It
+keeps the home, whatever address it gives: an Endpoint whose home is
+not the computer its server runs on, as one added before `whose` could
+be, is set right by removing it and adding it again. One the change
+gives a start command may be off: unreached, it keeps the models it
+listed, which a Session's start checks anyway. An add has no such
+leave: what it serves is read as it is kept. It is
 stamped later than the record it replaces, whatever the
 home's clock says, and so is a removal. `refresh` and `remove` go to the home too. Another
 Server refuses a change of an Endpoint homed elsewhere in words, and a
@@ -222,3 +241,9 @@ small GPU is silent for minutes before its first token.
   writes to it through the handle it inherited: the test cuts one this
   process appends to.
 - That no console window opens for a start or stop command.
+- That a socket binds only to a computer's own address on macOS and
+  Linux. On Windows, 2026-12-15, a UDP socket bound to the computer's
+  own Tailscale and LAN addresses, loopback and the unspecified
+  address, and was refused (10049) for a neighbour's Tailscale address,
+  a public one, broadcast, multicast and documentation IPv6. A Linux
+  computer set to `ip_nonlocal_bind` would call every address its own.

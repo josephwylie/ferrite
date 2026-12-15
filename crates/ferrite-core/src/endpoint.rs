@@ -114,6 +114,31 @@ impl Address {
         }
     }
 
+    /// Whose address it is, as this computer tells from its own addresses
+    /// alone, never asking what listens there: its host, or each address
+    /// its name resolves to here, is one this computer can bind.
+    pub fn whose(&self) -> Whose {
+        use std::net::{IpAddr, ToSocketAddrs, UdpSocket};
+        let ips: Vec<IpAddr> = match url::Url::parse(&self.0).ok().and_then(|url| url.host().map(|host| host.to_owned())) {
+            Some(url::Host::Ipv4(ip)) => vec![ip.into()],
+            Some(url::Host::Ipv6(ip)) => vec![ip.into()],
+            Some(url::Host::Domain(name)) => (name.as_str(), 0)
+                .to_socket_addrs()
+                .map(|resolved| resolved.map(|address| address.ip()).collect())
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let everyones = |ip: &IpAddr| ip.is_loopback() || ip.is_unspecified();
+        // A socket binds only to an address of this computer's own.
+        if ips.iter().any(|ip| !everyones(ip) && UdpSocket::bind((*ip, 0)).is_ok()) {
+            Whose::Here
+        } else if !ips.is_empty() && ips.iter().all(everyones) {
+            Whose::Everywhere
+        } else {
+            Whose::Elsewhere
+        }
+    }
+
     /// The same scheme on this computer's `127.0.0.1:port`: where a
     /// connection carried to its home is listened for on another computer.
     pub fn carried_at(&self, port: u16) -> Address {
@@ -149,6 +174,22 @@ impl std::fmt::Display for Address {
     }
 }
 
+/// Whose an address is, as one computer tells it (`Address::whose`): what
+/// decides an Endpoint's home (ADR 0057).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Whose {
+    /// One of this computer's own network addresses, or a name for one: a
+    /// server there runs on this computer.
+    Here,
+    /// Loopback, or the unspecified address: every computer's own, so the
+    /// server is on whichever computer reaches it.
+    Everywhere,
+    /// None of this computer's, or a name it does not resolve.
+    #[serde(other)]
+    Elsewhere,
+}
+
 /// What an Endpoint's record says beyond its name. Its key is kept beside
 /// it, by its name, on each computer that holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -161,8 +202,8 @@ pub struct Endpoint {
     pub context: Option<u32>,
     /// When it was added, in milliseconds since the epoch.
     pub made_ms: i64,
-    /// The computer whose Server added it, which proved it could reach
-    /// the address: wake, rest and slots are decided there alone.
+    /// The computer whose own address it is, else the first that reached
+    /// it (ADR 0057): wake, rest and slots are decided there alone.
     pub home: ServerId,
 }
 
@@ -375,6 +416,31 @@ mod tests {
         assert_eq!(Address::parse("http://127.0.0.1:8080").unwrap().target(), "127.0.0.1:8080");
         assert_eq!(Address::parse("https://localhost").unwrap().target(), "localhost:443");
         assert_eq!(Address::parse("http://[::1]:8080").unwrap().target(), "[::1]:8080");
+    }
+
+    /// An address is this computer's when it is one of its own network
+    /// addresses, every computer's when it is loopback or unspecified,
+    /// and otherwise another's.
+    #[test]
+    fn an_address_says_whose_it_is() {
+        let at = |host: &str| Address::parse(&format!("http://{host}:8080")).unwrap().whose();
+        for everyones in ["127.0.0.1", "127.4.5.6", "localhost", "[::1]", "0.0.0.0"] {
+            assert_eq!(at(everyones), Whose::Everywhere, "{everyones}");
+        }
+        // TEST-NET-1 and documentation IPv6 are never a computer's own.
+        for elsewhere in ["192.0.2.1", "[2001:db8::1]"] {
+            assert_eq!(at(elsewhere), Whose::Elsewhere, "{elsewhere}");
+        }
+        assert_eq!(at(&this_computers_address().to_string()), Whose::Here);
+    }
+
+    /// One of this computer's own network addresses: the one a datagram
+    /// to TEST-NET-1 would leave from. Connecting a UDP socket sends
+    /// nothing.
+    fn this_computers_address() -> std::net::IpAddr {
+        let socket = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        socket.connect("192.0.2.1:9").expect("a route off this computer");
+        socket.local_addr().unwrap().ip()
     }
 
     /// Hosting takes no stop without a start, no idle time without a stop,

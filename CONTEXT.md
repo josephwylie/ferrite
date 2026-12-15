@@ -90,8 +90,9 @@ _Avoid_: provider (its Provider is Claude); local model (the server may
 be on another computer); base URL (that is its address).
 
 **Home**
-The computer whose Server added an Endpoint, the one that proved it could
-reach the address. Its places are taken there, and only there is the
+The computer whose Server added an Endpoint: the one whose own address
+it is, else, for loopback or a third computer's address, the first that
+reaches it. Its places are taken there, and only there is the
 server started, stopped and counted against its slots. A Session on
 another computer holds its place from there, and when the address is the
 Home's loopback, the Home carries the Session's connections to it

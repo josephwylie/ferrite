@@ -12,15 +12,15 @@
 //!
 //! The operator's changes are to the whole set, each made on this
 //! computer's Server, from which the merge carries it; but an Endpoint is
-//! added on the first machine that reaches it, its home, and only there
-//! asked again or changed (ADR 0057).
+//! added on its home, the machine whose own address it is, else the first
+//! that reaches it, and only there asked again or changed (ADR 0057).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 
 use ferrite_core::account::{Account, AccountId, AccountSet, Held, Record};
-use ferrite_core::endpoint::{Endpoint, EndpointName, Hosting};
+use ferrite_core::endpoint::{Endpoint, EndpointName, Hosting, Whose};
 use ferrite_core::protocol::{AccountsStep, Done, WireEndpoint, WireHosting, Withheld};
 use ferrite_core::server::ServerId;
 use ferrite_core::provider::Provider;
@@ -30,7 +30,7 @@ use super::{Cockpit, MachineId, ServerState};
 type Answer = Receiver<io::Result<Done>>;
 
 /// What an add no computer reached says after why, when a start command
-/// was given: an add finds the server's home by where it answers.
+/// was given: an add asks the server what it serves before it is kept.
 pub(crate) const UNREACHED_WITH_START: &str = "It must be running to be added: Ferrite starts it from then on.";
 
 /// The steps under way, and what each machine was last asked.
@@ -44,16 +44,33 @@ pub(super) struct AccountSync {
     connecting: Option<Connecting>,
 }
 
-/// An Endpoint being added: each machine that keeps Endpoints is asked in
-/// turn, this computer first, until one reaches it and keeps it.
+/// An Endpoint being added (ADR 0057). Each machine that keeps Endpoints
+/// is asked whose its address is, which needs no key; then the one whose
+/// own address it is is asked to keep it, and only it, else each in turn,
+/// this computer first, until one reaches it.
 struct Connecting {
     step: AccountsStep,
-    left: VecDeque<MachineId>,
-    asking: Answer,
-    /// Why the first machine asked refused it: what the operator is shown
-    /// when none keeps it.
-    refused: Option<io::Error>,
     reply: Sender<io::Result<Done>>,
+    stage: Stage,
+}
+
+enum Stage {
+    /// Each machine in the walk's order, and whose it says the address is.
+    Finding(Vec<(MachineId, Told)>),
+    Keeping {
+        asking: Answer,
+        left: VecDeque<MachineId>,
+        /// Why the first machine asked did not reach it: what the operator
+        /// is shown when none keeps it.
+        refused: Option<io::Error>,
+    },
+}
+
+enum Told {
+    Asking(Answer),
+    /// A Server before `whose`, or one that did not answer, cannot claim
+    /// the address: `Elsewhere`.
+    Whose(Whose),
 }
 
 /// A machine is not asked the same again while its copy has not moved:
@@ -91,8 +108,8 @@ pub struct SharedEndpoint {
     pub machines: Vec<(MachineId, EndpointThere)>,
 }
 
-/// The machine an Endpoint was added on, which alone starts, stops and
-/// shares out its server, and how it hosts it, as it last said.
+/// The machine an Endpoint was added on, its home, which alone starts,
+/// stops and shares out its server, and how it hosts it, as it last said.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EndpointHome {
     pub machine: MachineId,
@@ -178,12 +195,14 @@ impl Cockpit {
 
     /// Add a self-hosted model server to the set, called `name`, at
     /// `address`, with `key` (none: it takes no key), the context window
-    /// its models run with, and how its home hosts it. This computer's
-    /// Server asks it what it serves first, then each other connected
-    /// machine's that keeps Endpoints in turn: the first it answers keeps
-    /// it and is its home. Refused, in this computer's words, when none
-    /// reaches it, and when the name is held already. The answer is
-    /// `Done::Endpoint`; `endpoints` says where its home is.
+    /// its models run with, and how its home hosts it. Its home is the
+    /// connected machine that keeps Endpoints whose own address it is,
+    /// which alone is asked what it serves and keeps it; when none says
+    /// so (loopback is every computer's), this computer's Server asks it
+    /// first, then each other's in turn, and the first it answers keeps
+    /// it. Refused, in the words of the first asked, when none reaches it,
+    /// and when the name is held already. The answer is `Done::Endpoint`;
+    /// `endpoints` says where its home is.
     pub fn connect_endpoint(
         &mut self,
         name: String,
@@ -198,13 +217,25 @@ impl Cockpit {
                 "{slug} is held already: give the server another name, or remove {slug} first."
             )));
         }
-        let mut left: VecDeque<MachineId> = self
+        let mut keepers: Vec<MachineId> = self
             .machines()
             .filter(|machine| matches!(self.server(*machine), Some(ServerState::Attached { .. })))
             .filter(|machine| self.machines.get(machine).is_some_and(|held| held.link.holds_endpoints()))
             .collect();
         let here = self.this_computer();
-        left.make_contiguous().sort_by_key(|machine| Some(*machine) != here);
+        keepers.sort_by_key(|machine| Some(*machine) != here);
+        if keepers.is_empty() {
+            return Err(io::Error::other("No machine this window is connected to keeps self-hosted servers."));
+        }
+        let finding = keepers
+            .into_iter()
+            .map(|machine| {
+                let told = self
+                    .account_step(machine, AccountsStep::Whose { address: address.clone() })
+                    .map_or(Told::Whose(Whose::Elsewhere), Told::Asking);
+                (machine, told)
+            })
+            .collect();
         let step = AccountsStep::Connect {
             name,
             address,
@@ -213,16 +244,10 @@ impl Cockpit {
             hosting: hosting.as_ref().map(WireHosting::from),
         };
         let (reply, answer) = mpsc::channel();
-        let first = left
-            .pop_front()
-            .ok_or_else(|| io::Error::other("No machine this window is connected to keeps self-hosted servers."))?;
-        let asking = self.account_step(first, step.clone())?;
         self.account_sync.connecting = Some(Connecting {
             step,
-            left,
-            asking,
-            refused: None,
             reply,
+            stage: Stage::Finding(finding),
         });
         Ok(answer)
     }
@@ -392,50 +417,82 @@ impl Cockpit {
         }
     }
 
-    /// Hear the machine asked to keep the Endpoint being added: kept, it
-    /// is the answer; not reached from there, the next machine is asked,
-    /// and when none is left, the first such refusal is the answer, which
-    /// says, for one given a start command, that it is started only once
-    /// added. Any other refusal, from the server or of its name, is the
-    /// answer: no other machine is asked to keep what this one was refused.
+    /// Carry the Endpoint being added a step. Once every machine has said
+    /// whose its address is, the first whose own it is is asked to keep
+    /// it, alone; else every machine is, in turn. Kept, it is the answer;
+    /// not reached from there, the next machine is asked, and when none is
+    /// left, the first such refusal is the answer, which says, for one
+    /// given a start command, that it is started only once added. Any
+    /// other refusal, from the server or of its name, is the answer: no
+    /// other machine is asked to keep what this one was refused.
     fn connect_next(&mut self) {
-        let Some(mut connecting) = self.account_sync.connecting.take() else {
+        let Some(Connecting { step, reply, stage }) = self.account_sync.connecting.take() else {
             return;
         };
-        let refused = match connecting.asking.try_recv() {
-            Err(TryRecvError::Empty) => {
-                self.account_sync.connecting = Some(connecting);
-                return;
+        match stage {
+            Stage::Finding(mut told) => {
+                for (_, told) in &mut told {
+                    let Told::Asking(answer) = told else { continue };
+                    *told = match answer.try_recv() {
+                        Err(TryRecvError::Empty) => continue,
+                        Ok(Ok(Done::Whose { whose })) => Told::Whose(whose),
+                        Ok(_) | Err(TryRecvError::Disconnected) => Told::Whose(Whose::Elsewhere),
+                    };
+                }
+                if told.iter().any(|(_, told)| matches!(told, Told::Asking(_))) {
+                    let stage = Stage::Finding(told);
+                    self.account_sync.connecting = Some(Connecting { step, reply, stage });
+                    return;
+                }
+                let left = match told.iter().find(|(_, told)| matches!(told, Told::Whose(Whose::Here))) {
+                    Some((home, _)) => VecDeque::from([*home]),
+                    None => told.iter().map(|(machine, _)| *machine).collect(),
+                };
+                self.keep_next(step, reply, left, None);
             }
-            Ok(Ok(kept)) => {
-                let _ = connecting.reply.send(Ok(kept));
-                return;
+            Stage::Keeping { asking, left, refused } => {
+                let unreached = match asking.try_recv() {
+                    Err(TryRecvError::Empty) => {
+                        let stage = Stage::Keeping { asking, left, refused };
+                        self.account_sync.connecting = Some(Connecting { step, reply, stage });
+                        return;
+                    }
+                    Ok(Ok(kept)) => {
+                        let _ = reply.send(Ok(kept));
+                        return;
+                    }
+                    Ok(Err(refusal)) if refusal.kind() != io::ErrorKind::HostUnreachable => {
+                        let _ = reply.send(Err(refusal));
+                        return;
+                    }
+                    Ok(Err(unreached)) => unreached,
+                    Err(TryRecvError::Disconnected) => io::Error::other("The machine did not answer"),
+                };
+                self.keep_next(step, reply, left, Some(refused.unwrap_or(unreached)));
             }
-            Ok(Err(refused)) if refused.kind() != io::ErrorKind::HostUnreachable => {
-                let _ = connecting.reply.send(Err(refused));
-                return;
-            }
-            Ok(Err(refused)) => refused,
-            Err(TryRecvError::Disconnected) => io::Error::other("The machine did not answer"),
-        };
-        connecting.refused.get_or_insert(refused);
-        while let Some(next) = connecting.left.pop_front() {
-            if let Ok(asking) = self.account_step(next, connecting.step.clone()) {
-                connecting.asking = asking;
-                self.account_sync.connecting = Some(connecting);
+        }
+    }
+
+    /// Ask the next machine `left` to keep the Endpoint being added, or,
+    /// when none is left, answer with why the first did not reach it.
+    fn keep_next(&mut self, step: AccountsStep, reply: Sender<io::Result<Done>>, mut left: VecDeque<MachineId>, refused: Option<io::Error>) {
+        while let Some(next) = left.pop_front() {
+            if let Ok(asking) = self.account_step(next, step.clone()) {
+                let stage = Stage::Keeping { asking, left, refused };
+                self.account_sync.connecting = Some(Connecting { step, reply, stage });
                 return;
             }
         }
-        let refused = connecting.refused.expect("refused");
+        let refused = refused.unwrap_or_else(|| io::Error::other("No machine this window is connected to could be asked."));
         let started = matches!(
-            &connecting.step,
+            &step,
             AccountsStep::Connect { hosting: Some(hosting), .. } if hosting.start.is_some()
         );
-        let refused = match started {
+        let refused = match started && refused.kind() == io::ErrorKind::HostUnreachable {
             true => io::Error::new(refused.kind(), format!("{refused} {UNREACHED_WITH_START}")),
             false => refused,
         };
-        let _ = connecting.reply.send(Err(refused));
+        let _ = reply.send(Err(refused));
     }
 
     /// The copy of each connected machine whose Server shares one.

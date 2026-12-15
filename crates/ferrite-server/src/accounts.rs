@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ferrite_core::account::{Account, AccountId, AccountLabel, AccountSet, ActiveAccounts, Held, Record, Token, TOKEN_LIFETIME_MS};
-use ferrite_core::endpoint::{Address, Endpoint, EndpointName, Hosting};
+use ferrite_core::endpoint::{Address, Endpoint, EndpointName, Hosting, Whose};
 use ferrite_core::machine::remote::{random_secret, write_private};
 use ferrite_core::protocol::{
     AccountsStep, Done, ErrorCode, ServerMessage, WireError, WireHeldAccount, WireHeldEndpoint, WireHeldStatus,
@@ -735,6 +735,14 @@ impl Asking {
             // A server its home starts may be off while it is changed: its
             // list stands until a Session wakes it.
             (Err(Unanswered::NotReached(_)), Asking::Edit { hosting, .. }) if hosting.power.is_some() => endpoint.models.clone(),
+            // No other computer is asked to add one at this computer's own
+            // address: say so.
+            (Err(Unanswered::NotReached(why)), Asking::New { .. }) if endpoint.address.whose() == Whose::Here => {
+                let machine = &held.machine;
+                return Err(Unanswered::NotReached(format!(
+                    "{why} That address is {machine}'s own, so {name} is added on {machine} alone."
+                )));
+            }
             (asked, _) => asked?,
         };
         let replaced = match &self {
@@ -1021,6 +1029,20 @@ impl Server {
                 let changed = self.engine.read_missing_usage(held.chain(cli));
                 Ok(Some(Done::Changed { changed }))
             }
+            AccountsStep::Whose { address } => match Address::parse(address) {
+                Ok(address) => {
+                    // Off the pump: a name may take a while to resolve.
+                    let answer = self.answer_later(client, request);
+                    let told = std::thread::Builder::new()
+                        .name("ferrite-endpoint".into())
+                        .spawn(move || answer(Ok(Some(Done::Whose { whose: address.whose() }))));
+                    if let Err(error) = told {
+                        ferrite_core::log!("server: whose an address is could not be told: {error}");
+                    }
+                    return;
+                }
+                Err(refusal) => Err(failed(refusal)),
+            },
             AccountsStep::Connect {
                 name,
                 address,
