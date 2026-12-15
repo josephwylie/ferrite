@@ -243,8 +243,10 @@ fn run_on(command: &mut std::process::Command, backing: &Backing, model: Option<
             }
             command.env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
             // A model served at home may think for minutes before it says
-            // anything: the CLI waits an hour, unless the Server says.
-            if std::env::var_os("API_TIMEOUT_MS").is_none() {
+            // anything: the CLI waits an hour, unless the Server or its
+            // Session's own environment says.
+            let said = command.get_envs().any(|(name, value)| name == "API_TIMEOUT_MS" && value.is_some());
+            if !said && std::env::var_os("API_TIMEOUT_MS").is_none() {
                 command.env("API_TIMEOUT_MS", "3600000");
             }
             match context {
@@ -755,13 +757,19 @@ impl ClaudeSession {
     /// (`Session::freezable`). One holding a place never is: the place is
     /// its Server's own, which the next does not hold.
     pub fn freezable(&self) -> io::Result<()> {
-        if self.place.is_some() {
-            return Err(io::Error::new(
+        self.placeless()?;
+        self.shared.carriable()
+    }
+
+    /// Refused while it holds a place, which `freeze` checks too.
+    fn placeless(&self) -> io::Result<()> {
+        match self.place {
+            Some(_) => Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "it holds a place on its self-hosted server for this Server alone",
-            ));
+            )),
+            None => Ok(()),
         }
-        self.shared.carriable()
     }
 
     /// Stop at a line boundary and give the process up, running, with all
@@ -774,6 +782,7 @@ impl ClaudeSession {
                 "this Session was handed over already",
             ));
         }
+        self.placeless()?;
         let (reader, stderr) = readers::stop(
             &mut self.readers,
             &mut self.events,
@@ -1761,6 +1770,35 @@ mod tests {
             ..ClaudeConfig::default()
         };
         assert!(!format!("{config:?}").contains("not-a-real"));
+    }
+
+    /// An Endpoint's CLI waits an hour for its server's first word, unless
+    /// its Session's environment names another wait, which it keeps.
+    #[test]
+    fn an_endpoints_cli_waits_an_hour_unless_told_otherwise() {
+        let endpoint = Backing::Endpoint {
+            name: ferrite_core::endpoint::EndpointName::parse("gpu").unwrap(),
+            address: ferrite_core::endpoint::Address::parse("http://127.0.0.1:8080").unwrap(),
+            key: ferrite_core::protocol::Withheld::new("none"),
+            context: None,
+        };
+        let wait = |config_env: Vec<(String, std::ffi::OsString)>| {
+            let config = ClaudeConfig {
+                backing: endpoint.clone(),
+                env: config_env,
+                ..ClaudeConfig::default()
+            };
+            let command = command("claude", &config);
+            command
+                .get_envs()
+                .find(|(name, _)| *name == "API_TIMEOUT_MS")
+                .and_then(|(_, value)| Some(value?.to_string_lossy().into_owned()))
+        };
+        if std::env::var_os("API_TIMEOUT_MS").is_none() {
+            assert_eq!(wait(Vec::new()).as_deref(), Some("3600000"));
+        }
+        let told = vec![("API_TIMEOUT_MS".to_string(), "60000".into())];
+        assert_eq!(wait(told).as_deref(), Some("60000"));
     }
 
     /// T3 Code's spawn (`ClaudeAdapterV2.ts` at 0fd48228, through the

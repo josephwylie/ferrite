@@ -1586,6 +1586,10 @@ impl Server {
             }
 
             take_events(hosted, now, 256);
+            if !hosted.turn_active && hosted.session.as_ref().is_some_and(SessionLifecycle::place_wanted) {
+                ferrite_core::log!("hosted subagent {id}: session ended, its place wanted");
+                hosted.end();
+            }
 
             let mut waiting = Vec::new();
             let current_waiters = std::mem::take(&mut hosted.waiters);

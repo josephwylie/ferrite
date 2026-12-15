@@ -6,6 +6,7 @@
 //! is a Handover.
 
 use std::fs;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
@@ -23,11 +24,15 @@ type Said = Arc<Mutex<Vec<mpsc::Sender<SessionEvent>>>>;
 /// Each model a live Session was told to change to, in order.
 type Retold = Arc<Mutex<Vec<Option<String>>>>;
 
+/// Whether the place each Session holds is wanted by another.
+type Wanted = Arc<AtomicBool>;
+
 /// A Session that takes every prompt and model change, and says what the
 /// test says.
 struct Told {
     events: Receiver<SessionEvent>,
     retold: Retold,
+    wanted: Wanted,
 }
 
 impl Session for Told {
@@ -49,6 +54,9 @@ impl Session for Told {
         took.send(Ok(())).unwrap();
         Ok(ack)
     }
+    fn wanted(&self) -> bool {
+        self.wanted.load(Ordering::SeqCst)
+    }
 }
 
 /// Starts a `Told` Session for each start, noting what it started on.
@@ -56,6 +64,7 @@ struct Notes {
     started: Started,
     said: Said,
     retold: Retold,
+    wanted: Wanted,
 }
 
 impl Spawner for Notes {
@@ -65,7 +74,8 @@ impl Spawner for Notes {
         let (said, events) = mpsc::channel();
         self.said.lock().unwrap().push(said);
         let retold = self.retold.clone();
-        Ok(Box::new(Told { events, retold }))
+        let wanted = self.wanted.clone();
+        Ok(Box::new(Told { events, retold, wanted }))
     }
 }
 
@@ -76,6 +86,7 @@ struct World {
     started: Started,
     said: Said,
     retold: Retold,
+    wanted: Wanted,
 }
 
 impl World {
@@ -85,11 +96,12 @@ impl World {
         let _ = fs::remove_dir_all(&root);
         let checkout = root.join("checkout");
         fs::create_dir_all(&checkout).unwrap();
-        let (started, said, retold) = (Started::default(), Said::default(), Retold::default());
+        let (started, said, retold, wanted) = (Started::default(), Said::default(), Retold::default(), Wanted::default());
         let notes = Notes {
             started: started.clone(),
             said: said.clone(),
             retold: retold.clone(),
+            wanted: wanted.clone(),
         };
         let mut engine = Engine::try_new(Store::open(&root.join("store")).unwrap(), Box::new(notes)).unwrap();
         let binding = WorkspaceBinding::Main {
@@ -104,6 +116,7 @@ impl World {
             started,
             said,
             retold,
+            wanted,
         }
     }
 
@@ -393,4 +406,47 @@ fn a_parked_threads_model_change_keeps_its_effort() {
         model: Some("@gpu/qwen4".into()),
     };
     assert!(world.engine.set_provider(world.thread, codex).is_err(), "a served model on Codex");
+}
+
+/// A Session whose place on its self-hosted server another wants ends as
+/// soon as it is at rest, a Thread's and a finished managed Subagent's
+/// alike, and neither ends mid-turn.
+#[test]
+fn a_session_whose_place_is_wanted_ends_once_at_rest() {
+    let mut world = World::new("place-wanted");
+    world.turn("first");
+    let (said, events) = mpsc::channel();
+    let subagent = Told {
+        events,
+        retold: Retold::default(),
+        wanted: world.wanted.clone(),
+    };
+    let spec = ManagedSubagentSpec {
+        provider: Provider::Claude,
+        model: None,
+        effort: None,
+        title: None,
+        role: None,
+        task: "look".into(),
+        cwd: None,
+        cap: None,
+        call_id: None,
+        machine: None,
+        notify_on_complete: false,
+    };
+    let sub = world.engine.start_managed_subagent(world.thread, spec, Some(Box::new(subagent))).unwrap().id;
+    world.wanted.store(true, Ordering::SeqCst);
+    world.engine.pump();
+    assert!(world.engine.threads[&world.thread].session.is_some(), "mid-turn, the Thread's runs on");
+    let can_message = |world: &mut World| world.engine.managed_subagent_get(world.thread, &sub, false).unwrap().can_message;
+    assert!(can_message(&mut world), "mid-turn, the Subagent's runs on");
+
+    said.send(SessionEvent::TurnEnded {
+        outcome: TurnOutcome::Completed,
+        cost_usd: None,
+    })
+    .unwrap();
+    world.end_turn();
+    assert!(world.engine.threads[&world.thread].session.is_none(), "the Thread's ends at rest, at once");
+    assert!(!can_message(&mut world), "the finished Subagent's ends");
 }

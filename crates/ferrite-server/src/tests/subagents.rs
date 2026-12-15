@@ -758,3 +758,33 @@ fn local_and_remote_subagent_send_supports_multi_turn_and_async_default() {
         .contains("Remote 2 done."));
     assert_eq!(thread_count(&peer), 0);
 }
+
+/// AC (ADR 0057): a Subagent hosted here for another machine, whose place
+/// on its self-hosted server another wants, ends once its turn has, so a
+/// finished one holds no slot; mid-turn it runs on.
+#[test]
+fn a_hosted_subagent_whose_place_is_wanted_ends_once_its_turn_has() {
+    let host = start("hosted-place-wanted");
+    write_settings(&host.dir, false);
+    let started = call(&host).answer(
+        "1",
+        "subagent.host_start",
+        serde_json::json!({ "task": "look", "cwd": host.dir }),
+    );
+    let id = started["result"]["subagent"].as_str().unwrap_or_else(|| panic!("{started}")).to_string();
+    let provider = host.sessions.recv_timeout(PATIENCE).unwrap();
+    let done = || {
+        let polled = call(&host).answer("2", "subagent.host_poll", serde_json::json!({ "subagent": id, "after_seq": 0, "timeout_ms": 0 }));
+        polled["result"]["done"].as_bool().unwrap_or_else(|| panic!("{polled}"))
+    };
+    host.spawn.wanted.store(true, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!done(), "mid-turn, it runs on");
+    provider
+        .send(SessionEvent::TurnEnded {
+            outcome: TurnOutcome::Completed,
+            cost_usd: None,
+        })
+        .unwrap();
+    until("the finished Subagent's Session ended", done);
+}

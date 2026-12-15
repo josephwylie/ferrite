@@ -124,6 +124,13 @@ impl SessionLifecycle {
         }
     }
 
+    /// Whether the place its Session holds on a self-hosted server is
+    /// wanted by another, or lost (ADR 0057): at rest, every Session holding
+    /// one ends at once, a Thread's and each Subagent's alike.
+    pub fn place_wanted(&self) -> bool {
+        self.session().is_some_and(|session| session.wanted())
+    }
+
     pub fn session_mut(&mut self) -> Option<&mut (dyn Session + 'static)> {
         match &mut self.state {
             State::Ready(session) => Some(session.as_mut()),

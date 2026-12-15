@@ -1289,7 +1289,7 @@ impl Thread {
             return false;
         }
         let since = *self.settled_at.get_or_insert(now);
-        let wanted = self.session.as_ref().and_then(SessionLifecycle::session).is_some_and(|session| session.wanted());
+        let wanted = self.session.as_ref().is_some_and(SessionLifecycle::place_wanted);
         stale || wanted || now.saturating_duration_since(since) >= HELD_AT_REST
     }
 
@@ -1767,7 +1767,8 @@ impl Engine {
         state.follow(&self.active_accounts);
     }
 
-    /// End each Session its Thread has no use for (ADR 0032). Nothing
+    /// End each Session its Thread has no use for (ADR 0032), and each
+    /// finished managed Subagent's whose place is wanted (ADR 0057). Nothing
     /// shows it: the Thread keeps its transcript, status and generation,
     /// and its next use starts a Session on the same conversation.
     fn end_unused_sessions(&mut self) {
@@ -1778,6 +1779,13 @@ impl Engine {
                 thread.state_changed = true;
                 thread.end_session();
                 self.stale_sessions.remove(id);
+            }
+            for (sub_id, managed) in &mut thread.managed_subagents {
+                if managed.status.is_terminal() && managed.session.as_ref().is_some_and(SessionLifecycle::place_wanted) {
+                    ferrite_core::log!("thread {id}: subagent {sub_id}: session ended, its place wanted");
+                    managed.session = None;
+                    thread.state_changed = true;
+                }
             }
         }
         // A stale Session parked, deleted or already ended needs nothing:
