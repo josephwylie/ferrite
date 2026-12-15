@@ -253,7 +253,7 @@ pub fn efforts_for(
     if let Some(row) = row {
         return row.efforts.clone();
     }
-    if model.is_some_and(served) {
+    if model.is_some_and(crate::endpoint::Served::written) {
         return Vec::new();
     }
     let mut union: Vec<String> = Vec::new();
@@ -313,8 +313,8 @@ pub fn label(model: &str, announced: &[ModelInfo]) -> String {
         .find(|row| row.is(model))
         .map(|row| row.display.clone())
         .or_else(|| {
-            let (_, id) = model.strip_prefix('@')?.split_once('/')?;
-            Some(id.to_owned())
+            let served = crate::endpoint::Served::parse(Provider::Claude, model).ok()??;
+            Some(served.model.to_owned())
         })
         .or_else(|| {
             Provider::ALL
@@ -333,7 +333,7 @@ pub fn label(model: &str, announced: &[ModelInfo]) -> String {
 /// `Default`: a default nobody has resolved yet names the model the CLI
 /// runs then (`cli_default_model`). The context tag (`(1M)`) is neither's.
 pub fn footer_name(provider: Provider, model: Option<&str>, announced: &[ModelInfo]) -> String {
-    if let Some(model) = model.filter(|model| served(model)) {
+    if let Some(model) = model.filter(|model| crate::endpoint::Served::written(model)) {
         return label(model, announced);
     }
     let name = match model {
@@ -458,12 +458,6 @@ pub fn detail_without_name(description: &str, name: &str) -> String {
     } else {
         description.trim().to_string()
     }
-}
-
-/// Whether `model` is written as an Endpoint's (`@gpu/qwen`), whose name
-/// no grooming touches.
-fn served(model: &str) -> bool {
-    model.starts_with('@')
 }
 
 fn capitalize(word: &str) -> String {

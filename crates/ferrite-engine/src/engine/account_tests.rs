@@ -247,8 +247,10 @@ fn a_draft_pinned_before_its_first_send_starts_on_its_pin() {
 
 /// A served model runs on its Endpoint. Changing to one, back, or to
 /// another Endpoint is a Handover: a fresh Session that resumes no
-/// conversation. Within one Endpoint the live Session changes model, told
-/// the id its server knows, and nothing restarts.
+/// conversation. Within one Endpoint the Session at rest ends, and the
+/// next turn resumes the same conversation on the new model, so its
+/// server is asked for it and every alias names it. A served model takes
+/// no effort.
 #[test]
 fn crossing_an_endpoint_is_a_handover_and_staying_on_one_is_not() {
     let mut world = World::new("endpoint-crossing");
@@ -266,9 +268,17 @@ fn crossing_an_endpoint_is_a_handover_and_staying_on_one_is_not() {
     });
 
     world.pick("@gpu/coder");
-    assert_eq!(world.started().len(), 2, "the same Session");
-    assert_eq!(*world.retold.lock().unwrap(), [Some("coder".to_string())], "told its bare id");
+    assert_eq!(world.started().len(), 2, "nothing starts until a turn does");
+    assert!(world.retold.lock().unwrap().is_empty(), "no live Session is told");
     assert_eq!(world.engine.threads[&world.thread].model.as_deref(), Some("@gpu/coder"), "kept whole");
+    assert!(world.engine.set_effort(world.thread, Some("high".into())).is_err(), "no effort");
+    world.turn("second");
+    assert_eq!(
+        world.started().last(),
+        Some(&(held("gpu"), Some("conversation-2".into()))),
+        "the conversation resumed on the new model"
+    );
+    world.end_turn();
 
     world.pick("@box/qwen4");
     assert_eq!(world.started().last(), Some(&(held("box"), None)), "another Endpoint, fresh");
@@ -297,10 +307,12 @@ fn a_plain_child_of_a_thread_on_an_endpoint_never_runs_there() {
     assert_eq!(thread.account_for(Provider::Claude, None, &active), held("work"));
     assert_eq!(thread.account_for(Provider::Claude, Some("@box/coder"), &active), held("box"));
     assert_eq!(thread.account_for(Provider::Codex, None, &active), Account::Cli);
+    assert_eq!(world.engine.thread(world.thread).unwrap().plain_account(), None, "a Delegate follows the active account");
     world.engine.pin_account(world.thread, Some(held("home"))).unwrap();
     let thread = &world.engine.threads[&world.thread];
     assert_eq!(thread.next_account(&active), held("gpu"), "the model outranks the pin");
     assert_eq!(thread.account_for(Provider::Claude, Some("sonnet"), &active), held("home"));
+    assert_eq!(world.engine.thread(world.thread).unwrap().plain_account(), Some(&held("home")), "and a Delegate the pin");
 
     world.pick("sonnet");
     let thread = &world.engine.threads[&world.thread];
@@ -332,6 +344,22 @@ fn an_endpoint_thread_is_untitled_and_its_rows_join_claudes_catalog() {
     let refused = world.engine.execute(&pin).unwrap_err();
     assert!(refused.message.contains("gpu is a self-hosted server"), "{}", refused.message);
     assert_eq!(world.engine.threads[&world.thread].pin, None, "an Endpoint is no pin");
+    assert!(world.engine.pin_account(world.thread, Some(held("gpu"))).is_err(), "by any path");
+    let workspace = WorkspaceChoice::Main {
+        checkout: world.checkout.clone(),
+    };
+    let pinned_draft = protocol::Op::Bootstrap {
+        provider: Provider::Claude,
+        model: None,
+        effort: None,
+        permission_mode: None,
+        account: Some(wire("gpu")),
+        workspace: (&workspace).into(),
+        prompt: "first".into(),
+        group: None,
+        new_group_with: None,
+    };
+    assert!(world.engine.bootstrap_command(DraftId::new(1), &pinned_draft).is_err(), "nor a draft's");
 
     world.pick("@gpu/qwen4");
     world.turn("first");
@@ -341,4 +369,28 @@ fn an_endpoint_thread_is_untitled_and_its_rows_join_claudes_catalog() {
         models: vec!["sonnet".into()],
     });
     assert!(world.engine.announced_models(Provider::Claude).is_empty(), "the CLI's menu, not Claude's");
+    let state = world.engine.threads[&world.thread].wire_state(world.thread);
+    assert!(state.models.is_empty(), "nor the Thread's: {:?}", state.models);
+}
+
+/// A parked Thread never spoken to keeps its effort across a model change
+/// on its provider, and takes no model written wrong.
+#[test]
+fn a_parked_threads_model_change_keeps_its_effort() {
+    let mut world = World::new("parked-effort");
+    world.engine.set_effort(world.thread, Some("high".into())).unwrap();
+    world.engine.park(world.thread).unwrap();
+    let choice = |model: &str| ProviderChoice {
+        provider: Provider::Claude,
+        model: Some(model.into()),
+    };
+    world.engine.set_provider(world.thread, choice("sonnet")).unwrap();
+    let meta = world.engine.store.peek(world.thread).unwrap();
+    assert_eq!((meta.model.as_deref(), meta.effort.as_deref()), (Some("sonnet"), Some("high")));
+    assert!(world.engine.set_provider(world.thread, choice("@gpu")).is_err());
+    let codex = ProviderChoice {
+        provider: Provider::Codex,
+        model: Some("@gpu/qwen4".into()),
+    };
+    assert!(world.engine.set_provider(world.thread, codex).is_err(), "a served model on Codex");
 }

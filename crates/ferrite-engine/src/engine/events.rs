@@ -376,6 +376,8 @@ fn follow_move(state: &mut Thread, event: &SessionEvent) -> Option<Move> {
 /// Only Session-level metadata belongs here; execution state lives in Activity.
 fn fold(state: &mut Thread, event: &SessionEvent) {
     match event {
+        // The CLI's own menu, which names Claude's models, not the server's.
+        SessionEvent::Models { .. } if state.on_endpoint() => {}
         SessionEvent::Commands { .. }
         | SessionEvent::Models { .. }
         | SessionEvent::PermissionMode { .. }

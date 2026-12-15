@@ -268,6 +268,8 @@ pub fn run(options: Options) -> i32 {
     server.tools = tools;
     server.accepting = accepting;
     server.apply_settings(&settings);
+    // What it runs on, before any Thread it reopens starts.
+    server.accounts_to_engine();
     server.boot(carried, reopen);
     ferrite_core::log!(
         "server: {} listening, boot {}",

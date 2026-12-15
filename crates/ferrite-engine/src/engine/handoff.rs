@@ -99,6 +99,10 @@ pub struct EngineHandoff<H = Held> {
     /// (`carry_ephemeral`, `take_ephemeral`, `thaw_ephemeral_session`).
     #[serde(default = "Vec::new")]
     ephemeral: Vec<(String, SessionHandoff<H>)>,
+    /// Each provider's active account as it froze, so a Subagent thaws on
+    /// what it ran on before the Server tells the Engine its accounts.
+    #[serde(default)]
+    active_accounts: ActiveAccounts,
 }
 
 /// One open Thread, frozen: what its log does not hold, and its Sessions.
@@ -426,6 +430,7 @@ impl Engine {
                 attention: self.attention_count.clone(),
                 threads,
                 ephemeral: Vec::new(),
+                active_accounts: self.active_accounts.clone(),
             },
             left,
         }
@@ -729,7 +734,9 @@ impl Engine {
             attention,
             threads,
             ephemeral,
+            active_accounts,
         } = handoff;
+        engine.active_accounts = active_accounts;
         // Whoever runs this Engine took its own out (`take_ephemeral`):
         // one left has no one to go to.
         for (_, session) in ephemeral {
@@ -1116,6 +1123,7 @@ impl<H> EngineHandoff<H> {
             attention: self.attention.clone(),
             threads,
             ephemeral,
+            active_accounts: self.active_accounts.clone(),
         })
     }
 
@@ -1197,6 +1205,7 @@ impl EngineHandoff<Transferred> {
             attention,
             threads,
             ephemeral,
+            active_accounts,
         } = self;
         let mut failed = None;
         // A Session that fails has ended its own process.
@@ -1234,6 +1243,7 @@ impl EngineHandoff<Transferred> {
             attention,
             threads,
             ephemeral,
+            active_accounts,
         };
         match failed {
             None => Ok(handoff),

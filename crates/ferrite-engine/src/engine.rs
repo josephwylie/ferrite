@@ -1683,6 +1683,17 @@ impl Engine {
         self.endpoints.iter().map(|(name, _)| name).find(|name| name.account_id() == *id)
     }
 
+    /// Why `pin` is no pin when it names an Endpoint this machine holds: a
+    /// Thread runs on one by picking one of its models.
+    fn refuse_endpoint_pin(&self, pin: Option<&Account>) -> io::Result<()> {
+        match pin.and_then(|pin| self.endpoint_named(pin)) {
+            Some(name) => Err(io::Error::other(format!(
+                "{name} is a self-hosted server: a Thread runs there by picking one of its models, not by a pin."
+            ))),
+            None => Ok(()),
+        }
+    }
+
     /// The Endpoints this machine holds and what each serves, as its
     /// Server keeps them (ADR 0056): Claude's catalog lists their models.
     pub fn set_endpoints(&mut self, endpoints: Vec<(ferrite_core::endpoint::EndpointName, Vec<String>)>) {
@@ -1697,6 +1708,7 @@ impl Engine {
     /// its log, as its model is. A turn running finishes on the account it
     /// started on.
     pub fn pin_account(&mut self, thread: ThreadId, pin: Option<Account>) -> Result<(), LoadError> {
+        self.refuse_endpoint_pin(pin.as_ref()).map_err(LoadError::Io)?;
         let Some(state) = self.threads.get_mut(&thread) else {
             return self.store.set_pin(thread, pin, None);
         };
@@ -1848,6 +1860,7 @@ impl Engine {
             ..
         } = launch;
         let pin = pin.filter(|pin| Some(pin) != served.as_ref());
+        self.refuse_endpoint_pin(pin.as_ref())?;
         let account = runs_on(provider, model.as_deref(), pin.as_ref(), &self.active_accounts);
         let root =
             match &workspace {
@@ -2209,6 +2222,7 @@ impl Engine {
         thread: ThreadId,
         choice: ProviderChoice,
     ) -> Result<(), ProvisionError> {
+        Served::of(choice.provider, choice.model.as_deref()).map_err(|words| ProvisionError::Tune(io::Error::other(words)))?;
         self.parked_listing.reread(thread);
         let Some(state) = self.threads.get(&thread) else {
             // Parked: the lock is whether a prompt was ever sent, which the
@@ -2216,9 +2230,11 @@ impl Engine {
             if self.store.prompted(thread).map_err(ProvisionError::Store)? {
                 return Err(ProvisionError::Locked);
             }
+            let standing = self.store.peek(thread).map_err(ProvisionError::Store)?;
+            let effort = (standing.provider == choice.provider).then_some(standing.effort).flatten();
             return self
                 .store
-                .set_provider(thread, choice.provider, choice.model, None, None)
+                .set_provider(thread, choice.provider, choice.model, effort, None)
                 .map_err(ProvisionError::Store);
         };
         if state.provider == choice.provider && state.model == choice.model {
@@ -4518,6 +4534,23 @@ impl Engine {
             return self.change_provider(thread, ProviderChoice { provider, model });
         }
         let effort = self.tuning(thread)?.1;
+        if model.as_deref().is_some_and(Served::written) {
+            // A Session on a server was started on its model, its aliases
+            // and its place there: one at rest ends, and the next turn
+            // resumes the conversation on the new model, asked of the
+            // server first.
+            if let Some(state) = self.threads.get_mut(&thread) {
+                state.tunable()?;
+                if state.session.is_some() {
+                    if state.at_work() {
+                        return Err(ProvisionError::Busy);
+                    }
+                    ferrite_core::log!("thread {thread}: session ended: its served model changed");
+                    state.end_session();
+                }
+            }
+            return self.retune(thread, model, effort);
+        }
         let Some(state) = self.threads.get_mut(&thread) else {
             return self
                 .store
@@ -4560,6 +4593,11 @@ impl Engine {
         thread: ThreadId,
         effort: Option<String>,
     ) -> Result<(), ProvisionError> {
+        if self.tuning(thread)?.0.as_deref().is_some_and(Served::written) {
+            return Err(ProvisionError::Tune(io::Error::other(
+                "A self-hosted model takes no effort: no server says what one means to it.",
+            )));
+        }
         let Some(state) = self.threads.get_mut(&thread) else {
             let meta = self.store.peek(thread).map_err(ProvisionError::Store)?;
             return self
@@ -5826,6 +5864,18 @@ impl<'a> ThreadView<'a> {
         &self.state.account
     }
 
+    /// What a plain child of this Thread runs on, when it is on its
+    /// provider: the account this Thread runs on, unless that is its served
+    /// model's Endpoint, which never takes a plain model; then its pin, or
+    /// with none its provider's active account (`None`), as a managed
+    /// Subagent's (`Thread::account_for`).
+    pub fn plain_account(&self) -> Option<&'a Account> {
+        match self.state.on_endpoint() {
+            true => self.state.pin.as_ref(),
+            false => Some(&self.state.account),
+        }
+    }
+
     /// The model this Thread chose, in the window or by its launch
     /// arguments (#25) — the ✓ in the provider picker. `None` is the
     /// provider's default.
@@ -6219,6 +6269,16 @@ pub const CARRY_CHARS: usize = 6_000;
 /// pairs that fit the budget, oldest first, each `User:`/`Assistant:`
 /// pair as it was said (an answer that never came is left out). One pair
 /// too long for the whole budget keeps its head and says so.
+/// The model a start's launch arguments name for `provider`, as its
+/// first Session takes it: Claude's `--model`, Codex's `-m` too.
+pub fn launch_model(provider: Provider, args: &[String]) -> Option<String> {
+    let mut launch = launch_args::LaunchArgs {
+        provider,
+        args: args.to_vec(),
+    };
+    launch.take_choice().model
+}
+
 pub fn carry_digest(from: Provider, exchanges: &[(String, String)]) -> String {
     let mut entries: Vec<String> = exchanges
         .iter()

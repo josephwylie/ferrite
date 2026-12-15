@@ -295,13 +295,15 @@ impl AccountSet {
     }
 
     /// Each provider's active account as a Thread runs on it: one that was
-    /// removed reads as `Cli`. One not here yet stays, so a Thread on it
-    /// fails its start by name and never runs on another.
+    /// removed, or an Endpoint, which is never one (ADR 0056), reads as
+    /// `Cli`. One not here yet stays, so a Thread on it fails its start by
+    /// name and never runs on another.
     pub fn in_effect(&self) -> ActiveAccounts {
         let mut active = self.active.clone();
         for each in &mut active.0 {
             if let Account::Held(id) = &each.account {
-                if self.records.get(id).is_some_and(|record| record.held.is_none()) {
+                let record = self.records.get(id);
+                if record.is_some_and(|record| record.held.as_ref().is_none_or(|held| held.endpoint().is_some())) {
                     each.account = Account::Cli;
                 }
             }
@@ -341,7 +343,10 @@ impl AccountSet {
     }
 
     /// Forget each removal older than a token's life at `now_ms`, unless
-    /// an active account names it: whether any was forgotten.
+    /// an active account names it: whether any was forgotten. A marker
+    /// keeps no kind, so an Endpoint's removal goes after a year too: a
+    /// computer offline that long that still holds the Endpoint brings it
+    /// back, and the operator removes it again.
     pub fn prune(&mut self, now_ms: i64) -> bool {
         let named: Vec<AccountId> = self
             .active
@@ -490,7 +495,8 @@ mod tests {
     }
 
     /// An Endpoint is a held account that never expires: no removal of it
-    /// is pruned while it is held, and `endpoints` lists it by name.
+    /// is pruned while it is held, and `endpoints` lists it by name. It is
+    /// never in effect as a provider's active account.
     #[test]
     fn an_endpoint_is_held_beside_the_subscriptions() {
         let mut set = AccountSet::default();
@@ -502,6 +508,8 @@ mod tests {
         assert!(set.token(&AccountId::new("gpu")).is_none());
         assert!(set.token(&AccountId::new("work")).is_some());
         assert_eq!(set.held(&AccountId::new("gpu")).map(Held::provider), Some(Provider::Claude));
+        set.activate(Provider::Claude, Account::Held(AccountId::new("gpu")), 1);
+        assert_eq!(set.in_effect().of(Provider::Claude), Account::Cli, "an Endpoint carried in as active runs nothing");
     }
 
     /// A deterministic stream of numbers, so the laws below run over many

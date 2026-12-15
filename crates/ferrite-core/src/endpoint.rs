@@ -143,13 +143,20 @@ pub struct Served<'a> {
 }
 
 impl<'a> Served<'a> {
+    /// Whether `model` is written as a served one (`@gpu/qwen`): such a
+    /// model is never passed on as a plain one, whatever else it says.
+    pub fn written(model: &str) -> bool {
+        model.starts_with('@')
+    }
+
     /// Which Endpoint serves `model` on `provider`: none for a plain model,
     /// or why a model written as a served one is not. A model that starts
     /// with `@` never runs as a plain one.
     pub fn parse(provider: Provider, model: &'a str) -> Result<Option<Self>, String> {
-        let Some(written) = model.strip_prefix('@') else {
+        if !Self::written(model) {
             return Ok(None);
-        };
+        }
+        let written = &model[1..];
         if provider != Provider::Claude {
             return Err(format!(
                 "{model} is a self-hosted model, which runs on Claude, not on {provider}."
