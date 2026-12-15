@@ -89,10 +89,13 @@ struct Lines {
     start: Entity<Composer>,
     stop: Entity<Composer>,
     idle: Entity<Composer>,
+    /// The idle minutes before Ferrite frees the GPU, drawn under "Free
+    /// the GPU when idle" while it is on: never the stop command's.
+    minutes: Entity<Composer>,
 }
 
 impl Lines {
-    fn all(&self) -> [&Entity<Composer>; 8] {
+    fn all(&self) -> [&Entity<Composer>; 9] {
         [
             &self.name,
             &self.address,
@@ -102,6 +105,7 @@ impl Lines {
             &self.start,
             &self.stop,
             &self.idle,
+            &self.minutes,
         ]
     }
 
@@ -193,6 +197,7 @@ impl EndpointView {
             start: field(cx),
             stop: field(cx),
             idle: field(cx),
+            minutes: field(cx),
         };
         for line in lines.all() {
             cx.observe(line, |_, _, cx| cx.notify()).detach();
@@ -201,7 +206,6 @@ impl EndpointView {
         if let Purpose::Edit(kept) = &purpose {
             let hosting = &kept.hosting;
             let (start, stop) = (hosting.start(), hosting.stop());
-            let idle = stop.map(|stop| stop.idle_minutes).or(hosting.unloads_after());
             let number = |count: Option<u32>| count.map(|count| count.to_string()).unwrap_or_default();
             let line = |command: Option<&ferrite_core::endpoint::Command>| command.map(ToString::to_string).unwrap_or_default();
             let filled = [
@@ -211,7 +215,8 @@ impl EndpointView {
                 (&lines.slots, number(hosting.slots.map(|slots| slots.get()))),
                 (&lines.start, line(start)),
                 (&lines.stop, line(stop.map(|stop| &stop.command))),
-                (&lines.idle, number(idle.map(std::num::NonZeroU32::get))),
+                (&lines.idle, number(stop.map(|stop| stop.idle_minutes.get()))),
+                (&lines.minutes, number(hosting.unloads_after().map(std::num::NonZeroU32::get))),
             ];
             for (line, text) in filled {
                 line.update(cx, |line, cx| line.fill(text, cx));
@@ -276,7 +281,7 @@ impl EndpointView {
         [&lines.name, &lines.address, &lines.key]
             .into_iter()
             .skip(usize::from(editing))
-            .chain(frees.then_some(&lines.idle))
+            .chain(frees.then_some(&lines.minutes))
             .chain(self.unfolded.then(|| lines.folded(frees)).into_iter().flatten())
             .collect()
     }
@@ -318,8 +323,6 @@ impl EndpointView {
         let typed = |line: &Entity<Composer>| form_sheet::typed(line, cx);
         let context = whole(typed(&self.lines.context), NO_CONTEXT)?;
         let slots = whole(typed(&self.lines.slots), NO_SLOTS)?;
-        let frees = self.frees == Some(true);
-        let idle = whole(typed(&self.lines.idle), if frees { NO_FREE_IDLE } else { NO_IDLE })?;
         let connection = |hosting| Connection {
             name: typed(&self.lines.name).unwrap_or_default(),
             address: typed(&self.lines.address).unwrap_or_default(),
@@ -328,9 +331,11 @@ impl EndpointView {
             hosting,
             on: self.on,
         };
-        if frees {
-            return Ok(connection(Hosting::unloading(slots, Some(idle.unwrap_or(IDLE_MINUTES.get())))?));
+        if self.frees == Some(true) {
+            let minutes = whole(typed(&self.lines.minutes), NO_FREE_IDLE)?;
+            return Ok(connection(Hosting::unloading(slots, Some(minutes.unwrap_or(IDLE_MINUTES.get())))?));
         }
+        let idle = whole(typed(&self.lines.idle), NO_IDLE)?;
         let (start, stop) = (typed(&self.lines.start), typed(&self.lines.stop));
         if stop.is_some() && start.is_none() {
             return Err(STOP_WITHOUT_START.into());
@@ -642,7 +647,7 @@ impl EndpointView {
                 .child(ferrite_ui::components::text_ui().flex_1().min_w_0().child(FREES))
                 .child(gpui::div().debug_selector(|| "endpoint-frees".into()).child(toggle))
         });
-        let idle = frees.then(|| self.line("Idle minutes", "10", &lines.idle, "endpoint-idle-focused", window, cx));
+        let idle = frees.then(|| self.line("Idle minutes", "10", &lines.minutes, "endpoint-minutes-focused", window, cx));
         let typed = self.typed.then(|| {
             [
                 matches!(self.purpose, Purpose::Add)
@@ -1040,8 +1045,8 @@ mod tests {
     /// A server its home can unload opens with "Free the GPU when idle" and
     /// its idle minutes, no command line drawn while it is on, and Save
     /// sends the unload, its slots kept. Off, the commands are back under
-    /// Options, the minutes a stop command's; on again, what they hold is
-    /// not sent.
+    /// Options, a stop command after its own minutes; on again, what they
+    /// hold is not sent.
     #[gpui::test]
     fn a_server_that_unloads_saves_its_switch_and_minutes(cx: &mut TestAppContext) {
         let freed = Kept {
@@ -1061,23 +1066,40 @@ mod tests {
             asked
         };
         assert!(shows(cx, "endpoint-frees"));
-        assert_eq!(text_of(&view, cx, |lines| &lines.idle), "15");
+        assert_eq!(text_of(&view, cx, |lines| &lines.minutes), "15");
         let said = says(cx);
         assert!(said.contains("Idle minutes") && !said.contains("Start command"), "{said}");
         assert_eq!(saved(cx), Hosting::unloading(Some(2), Some(15)).ok());
-        type_in(&view, cx, |lines| &lines.idle, "0");
+        type_in(&view, cx, |lines| &lines.minutes, "0");
         click(cx, "endpoint-save");
         assert_eq!(cx.update(|window, _| window.debug_text("endpoint-refused")).unwrap_or_default(), [NO_FREE_IDLE]);
-        type_in(&view, cx, |lines| &lines.idle, "15");
+        type_in(&view, cx, |lines| &lines.minutes, "15");
 
         click(cx, "endpoint-frees");
         let said = says(cx);
         assert!(said.contains("Start command") && said.contains("Stop after idle minutes"), "{said}");
         type_in(&view, cx, |lines| &lines.start, "qwen4 start");
         type_in(&view, cx, |lines| &lines.stop, "qwen4 stop");
-        assert_eq!(saved(cx), Hosting::parse(Some(2), Some("qwen4 start"), Some("qwen4 stop"), Some(15)).ok());
+        assert_eq!(saved(cx), Hosting::parse(Some(2), Some("qwen4 start"), Some("qwen4 stop"), Some(10)).ok());
         click(cx, "endpoint-frees");
         assert_eq!(saved(cx), Hosting::unloading(Some(2), Some(15)).ok(), "the commands are not sent");
+    }
+
+    /// A server added with one press frees its GPU; Edit turns the switch
+    /// off and saves with no command typed: nothing rests it then.
+    #[gpui::test]
+    fn a_server_added_with_one_press_saves_with_its_switch_off(cx: &mut TestAppContext) {
+        let added = Kept {
+            context: None,
+            hosting: Hosting::unloading(None, Some(IDLE_MINUTES.get())).unwrap(),
+            unloads: true,
+            ..gpu()
+        };
+        let (_, server, _, cx) = open(cx, Purpose::Edit(added));
+        click(cx, "endpoint-frees");
+        click(cx, "endpoint-save");
+        assert!(!shows(cx, "endpoint-refused"), "{}", says(cx));
+        assert_eq!(server.borrow().asked.last().map(|asked| asked.hosting.clone()), Some(Hosting::default()));
     }
 
     /// A server with nothing optional set opens folded for a change too.
