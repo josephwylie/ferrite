@@ -128,7 +128,8 @@ impl Options {
 /// over ssh — no window, so none of its libraries. `ferrited server` runs
 /// it; `ferrited restart` restarts it, its agents running on (ADR 0054);
 /// `ferrited bridge` is what the window's ssh runs, and `ferrited
-/// api-bridge` the CLI's (ADR 0027); on Linux, `ferrited service
+/// api-bridge` the CLI's (ADR 0027), `ferrited endpoint-bridge` one
+/// connection to a self-hosted server (ADR 0057); on Linux, `ferrited service
 /// install|uninstall` has systemd keep it running.
 pub fn ferrited(args: &[String]) -> i32 {
     let executable = std::env::current_exe().unwrap_or_else(|_| "ferrited".into());
@@ -142,13 +143,14 @@ pub fn ferrited(args: &[String]) -> i32 {
         Some("remote") => remote::cli(&args[2..], &store_dir(), &executable),
         Some("--remote-terminal") => ferrite_core::machine::remote::terminal_dispatch(args).unwrap_or(2),
         Some("api-bridge") => bridge::api(&store_dir()),
+        Some("endpoint-bridge") => bridge::endpoint(&store_dir(), args.get(2).map(String::as_str)),
         Some("mcp") => ferrite_engine::api::mcp::run(&store_dir()),
         Some("bridge") => bridge::run(&store_dir(), &executable),
         #[cfg(target_os = "linux")]
         Some("service") => ferrite_core::server::agent::service(&executable, args.get(2).map(String::as_str)),
         _ => {
             eprintln!(
-                "usage: ferrited --version | ferrited server | ferrited restart [--when idle|now] | ferrited bridge | ferrited api-bridge{USAGE_SERVICE}"
+                "usage: ferrited --version | ferrited server | ferrited restart [--when idle|now] | ferrited bridge | ferrited api-bridge | ferrited endpoint-bridge NAME{USAGE_SERVICE}"
             );
             2
         }

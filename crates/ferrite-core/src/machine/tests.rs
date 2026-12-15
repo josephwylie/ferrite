@@ -43,6 +43,9 @@ fn the_bridge_never_asks_and_keeps_its_connection_alive() {
         "the same ssh"
     );
     assert!(api.last().unwrap().contains("exec ferrited api-bridge"));
+    let endpoint = bridge_args("me@box", Path::new("/tmp/m/c"), &["ferrited", "endpoint-bridge", "gpu"]);
+    assert_eq!(endpoint[..args.len() - 1], args[..args.len() - 1], "the same ssh");
+    assert!(endpoint.last().unwrap().contains("exec ferrited endpoint-bridge gpu"));
 }
 
 #[test]

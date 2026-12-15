@@ -238,12 +238,12 @@ pub(super) fn bridge(machine: &Machine, settings: &Path) -> Bridge {
     bridge
 }
 
-pub(super) fn dial(machine: &Machine, settings: &Path, path: &'static str) -> super::Dial {
-    let (settings, target) = (settings.to_owned(), machine.target.clone());
+pub(super) fn dial(machine: &Machine, settings: &Path, path: impl Into<String>) -> super::Dial {
+    let (settings, target, path) = (settings.to_owned(), machine.target.clone(), path.into());
     Box::new(move || {
         let profile = profile(&settings, &target)?;
         verify_identity(&profile)?;
-        socket::tunnel(&profile, &secret(&profile)?, path)
+        socket::tunnel(&profile, &secret(&profile)?, &path)
     })
 }
 

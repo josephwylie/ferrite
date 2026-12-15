@@ -263,6 +263,7 @@ fn the_operations_are_the_ones_declared_and_never_renamed() {
             "subagent.host_send",
             "endpoint.hold",
             "endpoint.release",
+            "endpoint.address",
             "tools.list",
             "tools.call",
         ]
@@ -766,6 +767,7 @@ fn samples() -> Vec<Request> {
             endpoint: "gpu".into(),
             holder: "0123456789abcdef0123456789abcdef-1".into(),
         })),
+        request(Method::EndpointAddress(EndpointParams { endpoint: "gpu".into() })),
         request(Method::ToolsList(ToolsListParams {
             thread: Some(thread()),
         })),

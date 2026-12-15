@@ -466,6 +466,7 @@ impl Server {
                 None => return,
             },
             Method::EndpointRelease(params) => self.api_endpoint_release(params),
+            Method::EndpointAddress(params) => self.api_endpoint_address(&params),
             Method::ToolsList(params) => self.api_tools_list(from, &params),
             Method::ToolsCall(params) => match self.api_tools_call(caller_id, &id, from, params) {
                 Some(result) => result,

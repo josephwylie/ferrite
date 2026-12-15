@@ -9,7 +9,7 @@ use ferrite_core::{
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        DefaultBodyLimit, State,
+        DefaultBodyLimit, Path as UrlPath, State,
     },
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
@@ -24,6 +24,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Semaphore;
 
 mod access;
@@ -38,7 +39,18 @@ struct Gateway {
     slots: Arc<Semaphore>,
     /// The program a terminal runs; `None` is the account's login shell.
     shell: Option<PathBuf>,
+    /// Connections carried to self-hosted servers (ADR 0057), counted
+    /// apart from `slots`: a Session's CLI opens several of its own.
+    carried: Arc<Semaphore>,
+    /// How often a carried connection is pinged, so an edge never drops
+    /// one that is silent while its model thinks.
+    ping: Duration,
 }
+
+/// How many connections to self-hosted servers are carried at once.
+const CARRIED: usize = 64;
+/// How often a carried connection is pinged.
+const PING: Duration = Duration::from_secs(20);
 impl Gateway {
     fn active(&self, session: &str) -> bool {
         self.access
@@ -127,10 +139,33 @@ async fn upgrade_api(
     upgraded(gateway, headers, upgrade, Route::Api)
 }
 
+/// One connection of a Session on another computer, carried to the
+/// self-hosted server `name` this machine is home to: raw bytes both ways,
+/// its address resolved by the Server, never named by the caller.
+async fn upgrade_endpoint(
+    State(gateway): State<Gateway>,
+    UrlPath(name): UrlPath<String>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    if let Err(status) = gateway.authorize(&headers) {
+        return status.into_response();
+    }
+    let api = gateway.api_socket.clone();
+    let target = match tokio::task::spawn_blocking(move || crate::bridge::carried_target(&api, &name)).await {
+        Ok(Ok(target)) => target,
+        Ok(Err(refused)) => return (StatusCode::NOT_FOUND, refused.to_string()).into_response(),
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    upgraded(gateway, headers, upgrade, Route::Endpoint(target))
+}
+
 enum Route {
     Link,
     Api,
     Terminal,
+    /// A self-hosted server's host and port.
+    Endpoint(String),
 }
 
 fn upgraded(
@@ -143,7 +178,11 @@ fn upgraded(
         Ok(session) => session,
         Err(status) => return status.into_response(),
     };
-    let permit = match gateway.slots.clone().try_acquire_owned() {
+    let slots = match route {
+        Route::Endpoint(_) => &gateway.carried,
+        _ => &gateway.slots,
+    };
+    let permit = match slots.clone().try_acquire_owned() {
         Ok(permit) => permit,
         Err(_) => return StatusCode::TOO_MANY_REQUESTS.into_response(),
     };
@@ -168,6 +207,7 @@ fn upgraded(
                     let address = gateway.api_socket.clone();
                     carry(socket, gateway, session, address).await;
                 }
+                Route::Endpoint(target) => carry_endpoint(socket, gateway, session, target).await,
             }
         })
         .into_response();
@@ -271,6 +311,55 @@ async fn carry(mut websocket: WebSocket, gateway: Gateway, session: String, addr
     let _ = downstream.await;
 }
 
+/// Carry `websocket` to `target` and back as raw bytes until either side
+/// ends: each write awaited however slow its reader, the connection pinged
+/// while it is silent, and ended once its session is revoked.
+async fn carry_endpoint(websocket: WebSocket, gateway: Gateway, session: String, target: String) {
+    let Ok(stream) = tokio::net::TcpStream::connect(&target).await else {
+        return;
+    };
+    let (mut from_server, mut to_server) = stream.into_split();
+    let (mut to_client, mut from_client) = websocket.split();
+    let upstream = async {
+        while let Some(Ok(message)) = from_client.next().await {
+            match message {
+                Message::Binary(bytes) => {
+                    if to_server.write_all(&bytes).await.is_err() {
+                        break;
+                    }
+                }
+                Message::Ping(_) | Message::Pong(_) => {}
+                _ => break,
+            }
+        }
+        // The Session's side is done sending: the server still answers.
+        let _ = to_server.shutdown().await;
+    };
+    let downstream = async {
+        let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + gateway.ping, gateway.ping);
+        let mut buffer = vec![0; 64 * 1024];
+        loop {
+            tokio::select! {
+                _ = ping.tick() => {
+                    if !gateway.active(&session) || to_client.send(Message::Ping(Vec::new().into())).await.is_err() {
+                        break;
+                    }
+                }
+                read = from_server.read(&mut buffer) => match read {
+                    Ok(count @ 1..) => {
+                        if to_client.send(Message::Binary(buffer[..count].to_vec().into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    _ => break,
+                },
+            }
+        }
+        let _ = to_client.close().await;
+    };
+    tokio::join!(upstream, downstream);
+}
+
 fn admin(gateway: Gateway, listener: link::Listener, public_url: String) -> io::Result<()> {
     std::thread::Builder::new().name("ferrite-access-admin".into()).spawn(move || {
         while let Ok(mut stream) = listener.accept() {
@@ -370,6 +459,8 @@ fn serve(args: &[String], store: &Path, executable: &Path) -> io::Result<()> {
         api_socket: ferrite_core::link::api_address(store),
         slots: Arc::new(Semaphore::new(32)),
         shell: None,
+        carried: Arc::new(Semaphore::new(CARRIED)),
+        ping: PING,
     };
     admin(gateway.clone(), admin_listener, public.host)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -399,6 +490,7 @@ fn app(gateway: Gateway) -> Router {
         .route("/v1/link", get(upgrade_link))
         .route("/v1/api", get(upgrade_api))
         .route("/v1/terminal", get(upgrade_terminal))
+        .route("/v1/endpoint/{name}", get(upgrade_endpoint))
         .layer(DefaultBodyLimit::max(1024))
         .layer(axum::middleware::from_fn(
             move |request: axum::extract::Request, next: axum::middleware::Next| {

@@ -513,6 +513,21 @@ impl Accounts {
         Ok((endpoint.address, key))
     }
 
+    /// Where the Endpoint `name` listens on this computer's loopback, for a
+    /// connection carried to it from another computer: only one this
+    /// machine is home to is carried, and never to a network address,
+    /// which a Session anywhere reaches itself.
+    pub(crate) fn carried(&self, name: &EndpointName) -> Result<Address, String> {
+        let (endpoint, _) = self.copy().hosted(&name.account_id()).ok_or_else(|| self.not_home(name))?;
+        if !endpoint.address.is_loopback() {
+            return Err(format!(
+                "{name} listens at {}, a network address, which Sessions on other computers reach themselves: nothing is carried.",
+                endpoint.address
+            ));
+        }
+        Ok(endpoint.address)
+    }
+
     fn not_home(&self, name: &EndpointName) -> String {
         format!("{name} is no self-hosted server {} is home to.", self.machine)
     }

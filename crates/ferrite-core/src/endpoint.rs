@@ -114,13 +114,19 @@ impl Address {
         }
     }
 
-    /// The same scheme and host at `port`: where a connection carried to
-    /// its home is listened for on another computer.
-    pub fn at_port(&self, port: u16) -> Address {
-        let mut url = url::Url::parse(&self.0).expect("an address is a URL");
-        let _ = url.set_port(Some(port));
+    /// The same scheme on this computer's `127.0.0.1:port`: where a
+    /// connection carried to its home is listened for on another computer.
+    pub fn carried_at(&self, port: u16) -> Address {
+        let scheme = self.0.split_once("://").map_or("http", |(scheme, _)| scheme);
+        Self(format!("{scheme}://127.0.0.1:{port}"))
+    }
+
+    /// Its host and port, as a TCP connection is made to it: the scheme's
+    /// port when it names none.
+    pub fn target(&self) -> String {
+        let url = url::Url::parse(&self.0).expect("an address is a URL");
         let host = url.host_str().unwrap_or_default();
-        Self(format!("{}://{host}:{port}", url.scheme()))
+        format!("{host}:{}", url.port_or_known_default().unwrap_or(80))
     }
 }
 
@@ -363,9 +369,11 @@ mod tests {
         for network in ["http://100.64.0.7:8080", "https://gpu.example.com", "http://[fd00::1]:8080", "http://localhost.example.com"] {
             assert!(!Address::parse(network).unwrap().is_loopback(), "{network}");
         }
-        assert_eq!(Address::parse("http://127.0.0.1:8080").unwrap().at_port(51234).as_str(), "http://127.0.0.1:51234");
-        assert_eq!(Address::parse("https://localhost").unwrap().at_port(443).as_str(), "https://localhost:443");
-        assert_eq!(Address::parse("http://[::1]:8080").unwrap().at_port(9).as_str(), "http://[::1]:9");
+        assert_eq!(Address::parse("http://localhost:8080").unwrap().carried_at(51234).as_str(), "http://127.0.0.1:51234");
+        assert_eq!(Address::parse("https://[::1]:8080").unwrap().carried_at(9).as_str(), "https://127.0.0.1:9");
+        assert_eq!(Address::parse("http://127.0.0.1:8080").unwrap().target(), "127.0.0.1:8080");
+        assert_eq!(Address::parse("https://localhost").unwrap().target(), "localhost:443");
+        assert_eq!(Address::parse("http://[::1]:8080").unwrap().target(), "[::1]:8080");
     }
 
     /// Hosting takes no stop without a start, no idle time without a stop,

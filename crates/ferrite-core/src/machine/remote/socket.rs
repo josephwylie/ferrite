@@ -57,27 +57,40 @@ pub fn runtime() -> io::Result<tokio::runtime::Runtime> {
 
 pub fn tunnel(profile: &Profile, secret: &str, path: &str) -> io::Result<Tunnel> {
     let runtime = runtime()?;
-    let mut socket = runtime.block_on(connect(profile, secret, path))?;
+    let socket = runtime.block_on(connect(profile, secret, path))?;
     let (input, mut incoming) = mpsc::channel::<Vec<u8>>(8);
     let (output, outgoing) = mpsc::channel::<Vec<u8>>(8);
     let worker = std::thread::Builder::new().name("ferrite-link".into()).spawn(move || {
         runtime.block_on(async move {
-            loop {
-                tokio::select! {
-                    _ = output.closed() => break,
-                    data = incoming.recv() => match data {
-                        Some(data) => if socket.send(Message::Binary(data.into())).await.is_err() { break; },
-                        None => break,
-                    },
-                    message = socket.next() => match message {
-                        Some(Ok(Message::Binary(data))) => if output.send(data.to_vec()).await.is_err() { break; },
-                        Some(Ok(Message::Ping(_))) => { let _ = socket.flush().await; },
-                        Some(Ok(Message::Pong(_))) => {},
-                        _ => break,
-                    },
+            // Each way on its own, so a write waiting on a slow reader
+            // never stops what comes the other way.
+            let (mut sink, mut stream) = socket.split();
+            let upload = async {
+                while let Some(data) = incoming.recv().await {
+                    if sink.send(Message::Binary(data.into())).await.is_err() {
+                        break;
+                    }
                 }
+                // The writer is done: the other way runs on to its end.
+                let _ = sink.close().await;
+            };
+            let download = async {
+                loop {
+                    tokio::select! {
+                        _ = output.closed() => break,
+                        message = stream.next() => match message {
+                            Some(Ok(Message::Binary(data))) => if output.send(data.to_vec()).await.is_err() { break; },
+                            Some(Ok(Message::Ping(_) | Message::Pong(_))) => {},
+                            _ => break,
+                        },
+                    }
+                }
+            };
+            tokio::pin!(upload, download);
+            tokio::select! {
+                () = &mut upload => download.await,
+                () = &mut download => {}
             }
-            let _ = socket.close(None).await;
         });
     })?;
     Ok(Tunnel {

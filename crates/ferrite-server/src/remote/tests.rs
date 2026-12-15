@@ -75,6 +75,8 @@ mod network {
                 // Not the operator's login shell: its startup files take
                 // seconds, longer under load than the waits below.
                 shell: Some("/bin/sh".into()),
+                carried: Arc::new(Semaphore::new(CARRIED)),
+                ping: PING,
             };
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             listener.set_nonblocking(true).unwrap();
@@ -771,5 +773,151 @@ mod network {
             .await
             .unwrap();
         });
+    }
+}
+
+/// The route that carries a Session's connection to a self-hosted server
+/// (ADR 0057), against the real gateway on this computer's loopback; the
+/// Server's API is a stand-in that says where `gpu` listens.
+mod endpoint {
+    use super::*;
+    use ferrite_core::machine::remote::{socket, Profile};
+    use std::net::TcpListener;
+    use std::time::Instant;
+
+    /// A server that sends back what it is sent, a little at a time.
+    fn echo() -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut reading = stream.try_clone().unwrap();
+                    let mut writing = stream;
+                    let mut buffer = [0; 4096];
+                    while let Ok(read @ 1..) = reading.read(&mut buffer) {
+                        std::thread::sleep(Duration::from_micros(200));
+                        if writing.write_all(&buffer[..read]).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        address
+    }
+
+    /// The Server's API as far as the route asks it: where `gpu` listens,
+    /// and every other name refused; each name asked is sent on `asked`.
+    fn api(path: PathBuf, gpu: SocketAddr, asked: std::sync::mpsc::Sender<String>) {
+        let listener = link::listen(&path).unwrap();
+        std::thread::spawn(move || {
+            while let Ok(stream) = listener.accept() {
+                let asked = asked.clone();
+                std::thread::spawn(move || {
+                    let mut answering = stream.try_clone().unwrap();
+                    let Ok(Some(request)) = link::Lines::new(stream).next_message::<serde_json::Value>() else {
+                        return;
+                    };
+                    let name = request["params"]["endpoint"].as_str().unwrap_or_default().to_owned();
+                    let _ = asked.send(name.clone());
+                    let answer = match name.as_str() {
+                        "gpu" => serde_json::json!({ "id": "1", "result": { "address": format!("http://{gpu}") } }),
+                        _ => serde_json::json!({ "id": "1", "error": { "code": "failed", "message": format!("{name} is no self-hosted server pc is home to.") } }),
+                    };
+                    let _ = link::send(&mut answering, &answer);
+                });
+            }
+        });
+    }
+
+    struct Carrying {
+        profile: Profile,
+        secret: String,
+        asked: std::sync::mpsc::Receiver<String>,
+    }
+
+    /// The gateway, pinging a carried connection every 50 ms and carrying
+    /// at most `most` at once.
+    fn gateway(name: &str, most: usize) -> Carrying {
+        let store = crate::tests::scratch(name).join("threads");
+        std::fs::create_dir_all(&store).unwrap();
+        let (told, asked) = std::sync::mpsc::channel();
+        let api_socket = ferrite_core::link::api_address(&store);
+        api(api_socket.clone(), echo(), told);
+        let mut access = Access::open(&store).unwrap();
+        let code = access.issue().unwrap();
+        let granted = access.exchange(&code, "test desktop").unwrap();
+        let gateway = Gateway {
+            access: Arc::new(Mutex::new(access)),
+            socket: link::address(&store),
+            api_socket,
+            slots: Arc::new(Semaphore::new(32)),
+            shell: None,
+            carried: Arc::new(Semaphore::new(most)),
+            ping: Duration::from_millis(50),
+        };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+            runtime.block_on(async {
+                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                axum::serve(listener, app(gateway)).await.unwrap();
+            });
+        });
+        Carrying {
+            profile: Profile {
+                origin: format!("http://{address}"),
+                server_id: granted.server_id.clone(),
+                credential: "test-not-persisted".into(),
+                expires: granted.expires,
+            },
+            secret: granted.secret,
+            asked,
+        }
+    }
+
+    impl Carrying {
+        fn carry(&self, name: &str) -> io::Result<ferrite_core::machine::Tunnel> {
+            socket::tunnel(&self.profile, &self.secret, &format!("/v1/endpoint/{name}"))
+        }
+    }
+
+    /// Bytes go both ways, a large body whole past a slow reader, and a
+    /// connection silent for longer than a stalled frame is let be still
+    /// carries; a name the machine is not home to is refused before any
+    /// connection is carried, and carried connections are counted apart.
+    #[test]
+    fn a_connection_is_carried_to_the_server_the_machine_is_home_to() {
+        let carrying = gateway("gateway-endpoint", 2);
+        let mut tunnel = carrying.carry("gpu").unwrap();
+        assert_eq!(carrying.asked.recv_timeout(Duration::from_secs(5)).unwrap(), "gpu");
+
+        let body: Vec<u8> = (0..4u32 << 20).map(|at| at as u8).collect();
+        let mut to = tunnel.to;
+        let sent = body.clone();
+        let writer = std::thread::spawn(move || {
+            to.write_all(&sent).unwrap();
+            to
+        });
+        let mut back = vec![0; body.len()];
+        tunnel.from.read_exact(&mut back).unwrap();
+        let mut to = writer.join().unwrap();
+        assert!(back == body, "the body came back whole");
+
+        let silent = Instant::now();
+        std::thread::sleep(Duration::from_secs(3));
+        to.write_all(b"still here").unwrap();
+        let mut still = [0; 10];
+        tunnel.from.read_exact(&mut still).unwrap();
+        assert_eq!(&still, b"still here", "silent {:?}, and carried", silent.elapsed());
+
+        assert!(carrying.carry("studio").is_err(), "refused, nothing carried");
+        assert_eq!(carrying.asked.recv_timeout(Duration::from_secs(5)).unwrap(), "studio");
+
+        let _second = carrying.carry("gpu").unwrap();
+        assert!(carrying.carry("gpu").is_err(), "two at most");
     }
 }

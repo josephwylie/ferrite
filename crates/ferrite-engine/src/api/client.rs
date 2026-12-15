@@ -140,6 +140,7 @@ fn resendable(method: &Method) -> bool {
             | Method::SubagentHostPoll(_)
             | Method::EndpointHold(_)
             | Method::EndpointRelease(_)
+            | Method::EndpointAddress(_)
             | Method::ToolsList(_)
             | Method::WindowFind(_)
             | Method::WindowText(_)

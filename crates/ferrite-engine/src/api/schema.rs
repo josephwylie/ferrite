@@ -306,6 +306,8 @@ operations! {
         "Ask for a place on a self-hosted server this Server is home to, for a Session on another computer: where the holder stands, answered once it moves or the wait ends.";
     EndpointRelease(EndpointReleaseParams) => "endpoint.release", ["endpoint", "holder"], Operator,
         "Give back a place, or a spot in line, on a self-hosted server this Server is home to.";
+    EndpointAddress(EndpointParams) => "endpoint.address", ["endpoint"], Operator,
+        "Where a self-hosted server this Server is home to listens on this computer's loopback, for a connection carried to it from another computer.";
     ToolsList(ToolsListParams) => "tools.list", [], Anyone,
         "List the Ferrite tools offered to a Thread.";
     ToolsCall(ToolsCallParams) => "tools.call", ["tool"], Operator,
@@ -1211,6 +1213,12 @@ pub enum HoldSpot {
     Held { wanted: bool },
     /// The place it held is gone: its home restarted and gave it away.
     Lost,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EndpointParams {
+    /// The Endpoint's name.
+    pub endpoint: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

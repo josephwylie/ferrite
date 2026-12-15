@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 
 use ferrite_core::endpoint::EndpointName;
 use ferrite_core::server::ServerId;
-use ferrite_engine::api::schema::{EndpointHoldParams, EndpointReleaseParams, HoldSpot};
+use ferrite_engine::api::schema::{EndpointHoldParams, EndpointParams, EndpointReleaseParams, HoldSpot};
 use ferrite_engine::api::{ApiError, CallerId, Code, Method};
 
 use super::{spawn, HolderId, Spot, ASK};
@@ -50,6 +50,15 @@ impl Server {
         let name = EndpointName::parse(&params.endpoint).map_err(|why| ApiError::new(Code::InvalidRequest, why))?;
         self.places.release(&name, &HolderId::new(params.holder));
         Ok(json!({ "ok": true }))
+    }
+
+    /// Where a server this Server is home to listens on this computer's
+    /// loopback, for `ferrited endpoint-bridge` and the gateway's route to
+    /// carry a connection to it.
+    pub(crate) fn api_endpoint_address(&self, params: &EndpointParams) -> Result<Value, ApiError> {
+        let name = EndpointName::parse(&params.endpoint).map_err(|why| ApiError::new(Code::InvalidRequest, why))?;
+        let address = self.held.carried(&name).map_err(|why| ApiError::new(Code::Failed, why))?;
+        Ok(json!({ "address": address.as_str() }))
     }
 }
 
