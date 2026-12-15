@@ -38,14 +38,20 @@ is the home's own: kept beside the record in the home Server's accounts
 file, listed by its `held_accounts`, and never in a `put`, never merged,
 never sent to another Server.
 
-A window's `accounts connect` carries the hosting. The window asks this
-computer first, then each connected machine that keeps Endpoints in the
-nav's order; the first that answers keeps it and is its home
-(`Cockpit::connect_endpoint`). The operator never picks a computer. A
-change is the same step sent to the home (`Cockpit::edit_endpoint`): it
-replaces the record and its hosting, asked again as a new one is, and a
-blank key keeps the key. `refresh` and `remove` go to the home too.
-Another Server refuses a change of an Endpoint homed elsewhere in words.
+A window's `accounts connect` carries the hosting, and only adds: a
+name already held is refused. The window asks this computer first, then
+each connected machine that keeps Endpoints in the nav's order; it moves
+on only when one says it did not reach the address (`unreached`), and
+any other refusal ends the walk in words. The first that reaches it
+keeps it and is its home (`Cockpit::connect_endpoint`). The operator
+never picks a computer. A change is its own step, `accounts edit`, sent
+to the home (`Cockpit::edit_endpoint`): it replaces the record and its
+hosting whole, asked again as a new one is, and a blank key keeps the
+key. It is stamped later than the record it replaces, whatever the
+home's clock says. `refresh` and `remove` go to the home too. Another
+Server refuses a change of an Endpoint homed elsewhere in words, and a
+sync from another Server never changes an Endpoint homed here; a
+removal synced still removes it, hosting and all.
 
 ### Place
 
@@ -54,7 +60,12 @@ its CLI starts (`spawner::Places`, which the Server implements as it
 implements `Credentials`). Taking one waits in line, oldest first, while
 every slot is held; then, holding one, if the server does not answer
 `GET /v1/models` and it has a start command, runs it once for all who
-wait and asks again each second for at most 10 minutes; then the start
+wait and asks again each second for at most 10 minutes. It never runs
+the start beside one still running, nor while a Session on the server
+is up: a busy server that does not answer is asked at most three
+times, then the new place is refused as busy. Every wait, the idle span and
+each long poll read a monotonic clock, so a clock that jumps moves none
+of them. Then the start
 asks, through the address its CLI will use, whether the server serves
 the model (ADR 0056). The Session owns its place for its life and gives
 it back when it ends.
@@ -63,7 +74,9 @@ it back when it ends.
   command runs detached from the Server (outside its Job Object on
   Windows, in a session of its own elsewhere), its output written to
   `<settings>/endpoints/<name>.log`, so a Server restart or update does
-  not end a model mid-turn. Ready means the server answers, not that the
+  not end a model mid-turn. It runs in the home directory with no
+  console window; its log is begun anew at each start and, within a
+  minute of the server answering, cut to its last 64 KiB. Ready means the server answers, not that the
   command ended. A command that ends non-zero first is refused with the
   last line it wrote: "gpu did not start on josephpc: `qwen4 start`
   ended with 1: <its last line>. Nothing ran." One still silent after 10
@@ -71,12 +84,16 @@ it back when it ends.
   start`. Nothing ran." Without power, a server that does not answer is
   refused as ADR 0056 refuses it, naming the computer.
 - **Rest.** When the last place is given back and there is a stop
-  command, a pass of the pump runs it once the idle minutes pass with no
-  place taken, with a deadline of two minutes. A place asked for during
+  command, a pass of the pump runs it, in the home directory as the
+  start runs, once the idle minutes pass with no place taken, with a
+  deadline of two minutes. A server that never came up is never
+  stopped. A place asked for during
   a stop waits for it to end and wakes the server again.
 - **Wanted.** A holder is told when another waits in line. A settled
-  Session whose place is wanted ends at once (`Thread::outlived_use`),
-  where any other rests its span; its next prompt resumes it as any
+  Session whose place is wanted ends at once, where any other rests its
+  span: a Thread's (`Thread::outlived_use`), a finished managed
+  Subagent's, and one hosted for another computer, all by one rule
+  (`SessionLifecycle::place_wanted`); its next prompt resumes it as any
   rested Thread is. A slot is held for whole turns, never for an idle
   span while others wait.
 - **The wait shows where "Starting" shows.** A start's `ThreadState`
@@ -89,11 +106,15 @@ it back when it ends.
 ### From another computer
 
 A Session on another computer holds its place over Peers. Its Server
-names a holder and asks the home `endpoint.hold`, long-polled as
+names a holder, its own id and a secret no other computer can guess,
+and asks the home `endpoint.hold`, long-polled as
 `subagent.host_poll` is: each answer comes once the holder's spot moves
 (waiting with how many are ahead, waking, held and whether wanted, or
-lost), or after 25 s as it stands. While its Session lives it asks
-again; the home lets go of a holder it has not heard from in 60 s.
+lost), or after 25 s as it stands. Each ask has a deadline 10 s past
+that: one unanswered by then counts as not heard. While its Session
+lives it asks again, telling the home the spot it last heard, so the
+home answers only once it moves; the home lets go of a holder it has
+not heard from in 60 s.
 `endpoint.release` gives the place back. After the home's Server
 restarts it holds no places: a holder that asks again gets its place
 back if a slot is free, and is otherwise told it lost it, which ends
@@ -101,7 +122,8 @@ its Session at its next rest. A start whose home is not reached is
 refused in words: "gpu lives on another computer, which this one is not
 linked to. Nothing ran.", "gpu lives on josephpc, which did not answer:
 <why>. Nothing ran.", and, for a Server from before places, "Update
-Ferrite on josephpc to run gpu from here. Nothing ran."
+Ferrite on josephpc to run gpu from here. Nothing ran.", which a home
+that does not know the method earns.
 
 ### Carried
 
@@ -109,7 +131,9 @@ Where the address is the home's loopback and the Session runs on
 another computer, the home **carries** the CLI's connections. The
 Session's place holds a listener on its own computer's `127.0.0.1`, at
 a port the system picks, for its life; the CLI's base URL is the
-address with that port. Each connection is one stream to the home over
+address with that port. It carries at most 16 connections at once and
+waits to accept more; when the place is given back it closes, and every
+connection it carries ends. Each connection is one stream to the home over
 the transport the two Servers already have, raw bytes both ways until
 either side ends (`machine::endpoint_dial`):
 
@@ -120,7 +144,10 @@ either side ends (`machine::endpoint_dial`):
   reader slows the sender and is never closed for it; pings every 20 s
   keep a silent stream under the link's idle drop; carried streams count
   against a limit of 64 of their own, apart from what windows and API
-  calls share.
+  calls share. The caller's end of its request is a Text frame,
+  `end-of-upload`, so a request sent whole is answered after it ends.
+  Each ends within 200 ms of its paired session being revoked, and one
+  whose session goes mid-stream gives its slot back.
 
 The home resolves the name from its own records (`endpoint.address`)
 and carries only to an Endpoint it is home to, at a loopback address. No
@@ -128,7 +155,7 @@ caller names a host or a port. A network address is never carried:
 every computer dials it.
 
 A Session on an Endpoint starts its CLI with `API_TIMEOUT_MS` of one
-hour unless the Server's own environment sets it: a long prompt on a
+hour unless the Server's own environment or the Session's sets it: a long prompt on a
 small GPU is silent for minutes before its first token.
 
 ## Cut
@@ -149,13 +176,13 @@ small GPU is silent for minutes before its first token.
 
 - **A Session on a place is not handed over.** A Server restart ends it
   and its next prompt resumes it: the place is the old Server's, which
-  its successor does not hold. A restart waits while a start is in line.
+  its successor does not hold; its freeze refuses as well, so one
+  hosted for another computer ends at the restart. A restart waits
+  while a start is in line.
 - **The home must be up.** A Session on another computer starts only
   while the home's Server answers. A home that stops answering mid-turn
   ends nothing at once; its place is lost at the home's restart, and its
   Session ends at its next rest.
-- **The start log grows.** The start command's log is written anew each
-  start; only the tail read for a refusal is bounded.
 
 ## What is not proven
 
@@ -167,3 +194,7 @@ small GPU is silent for minutes before its first token.
 - A start command outliving the Server through a Job Object breakaway
   on Windows in production.
 - The gateway route behind the real edge.
+- On Windows, cutting the start log while the detached command still
+  writes to it through the handle it inherited: the test cuts one this
+  process appends to.
+- That no console window opens for a start or stop command.
