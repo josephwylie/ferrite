@@ -1058,6 +1058,49 @@ fn a_served_model_opens_its_tab_and_hands_over_only_off_its_server(cx: &mut Test
     });
 }
 
+/// A Thread on a served model whose server lists none opens the picker on
+/// Claude's tab, lit, never on a tab the rail does not show; and ↵ over a
+/// list with nothing in it picks nothing.
+#[gpui::test]
+fn a_served_model_with_no_rows_opens_on_claude_and_an_empty_list_picks_nothing(cx: &mut TestAppContext) {
+    let (core, fake) = cockpit("picker-served-gone", 1);
+    bind_production_keys(cx);
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    tick(cx);
+    let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
+    announce(&fake, 0, vec![model("sonnet", "Sonnet 5", &["low", "high"]), model("opus", "Opus 5.5", &["low", "high"])]);
+    tick(cx);
+    view.update(cx, |view, cx| {
+        let _ = view.cockpit.update(cx, |cockpit, _| cockpit.set_model(thread, Some("@gpu/qwen4".into())).now());
+    });
+    tick(cx);
+    let model_now = |view: &CockpitView, cx: &gpui::App| {
+        view.cockpit.read(cx).thread(thread).and_then(|open| open.model().map(str::to_string))
+    };
+    view.update(cx, |view, cx| view.open_provider_picker(thread, cx));
+    tick(cx);
+    view.read_with(cx, |view, cx| {
+        assert_eq!(model_now(view, cx).as_deref(), Some("@gpu/qwen4"));
+        let picker = picker(view, cx);
+        assert_eq!(picker.tab, Tab::Origin(Origin::Provider(Provider::Claude)), "a tab the rail shows");
+        assert!(picker.shown.contains(&picker.selected), "the cursor is on a row in view");
+    });
+
+    view.update(cx, |view, cx| {
+        let picker = view.model_picker().unwrap().view.clone();
+        picker.update(cx, |picker, cx| picker.show_tab(Tab::Favourites, cx));
+    });
+    tick(cx);
+    view.read_with(cx, |view, cx| assert!(picker(view, cx).shown.is_empty(), "nothing is starred"));
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    view.read_with(cx, |view, cx| {
+        assert_eq!(model_now(view, cx).as_deref(), Some("@gpu/qwen4"), "nothing was picked");
+        assert!(view.model_picker().is_some(), "the picker stays up");
+    });
+}
+
 /// Claude lists its own `effort` command; Ferrite's row of that name
 /// replaces it, so the menu shows one `/effort` and it opens the
 /// picker. Typed out with a level, `/effort high` is honoured by the

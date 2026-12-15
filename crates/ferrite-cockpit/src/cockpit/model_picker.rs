@@ -367,6 +367,11 @@ impl ModelPickerView {
         self.favourites = favourites;
         self.hold = hold;
         self.rows = rows;
+        // A tab the rail no longer shows, as Self-hosted with no served
+        // row, gives way to Claude's, whose CLI runs a served model.
+        if !rail_tabs(&self.rows).contains(&self.tab) {
+            self.tab = Tab::Origin(Origin::Provider(Provider::Claude));
+        }
         self.selected = previous
             .and_then(|consequence| self.rows.iter().position(|row| row.consequence == consequence))
             .or_else(|| self.rows.iter().position(|row| row.active))
@@ -449,12 +454,16 @@ impl ModelPickerView {
         place + titles.iter().filter(|(over, _)| *over <= place).count()
     }
 
-    /// ↵: pick the cursor's model, or its rung.
+    /// ↵: pick the cursor's model, or its rung. An empty list has no
+    /// cursor, so nothing is picked.
     fn confirm(&mut self, cx: &mut Context<Self>) {
-        cx.emit(ModelPickerEvent::Pick(match self.column {
-            Column::List => Picked::Model(self.selected),
-            Column::Reasoning => Picked::Rung(self.effort_cursor),
-        }));
+        let picked = match self.column {
+            Column::List => self.shown.contains(&self.selected).then_some(Picked::Model(self.selected)),
+            Column::Reasoning => Some(Picked::Rung(self.effort_cursor)),
+        };
+        if let Some(picked) = picked {
+            cx.emit(ModelPickerEvent::Pick(picked));
+        }
     }
 
     /// ←: from the column back to the list; on the list with nothing
