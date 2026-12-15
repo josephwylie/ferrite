@@ -1058,11 +1058,12 @@ fn a_served_model_opens_its_tab_and_hands_over_only_off_its_server(cx: &mut Test
     });
 }
 
-/// A Thread on a served model whose server lists none opens the picker on
-/// Claude's tab, lit, never on a tab the rail does not show; and ↵ over a
+/// The picker open on Self-hosted, its one row the Thread's served model:
+/// once the Thread leaves that server, the tab the rail no longer shows
+/// gives way to Claude's, lit, the cursor on a row in view; and ↵ over a
 /// list with nothing in it picks nothing.
 #[gpui::test]
-fn a_served_model_with_no_rows_opens_on_claude_and_an_empty_list_picks_nothing(cx: &mut TestAppContext) {
+fn a_tab_off_the_rail_gives_way_to_claude_and_an_empty_list_picks_nothing(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("picker-served-gone", 1);
     bind_production_keys(cx);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
@@ -1071,17 +1072,27 @@ fn a_served_model_with_no_rows_opens_on_claude_and_an_empty_list_picks_nothing(c
     let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
     announce(&fake, 0, vec![model("sonnet", "Sonnet 5", &["low", "high"]), model("opus", "Opus 5.5", &["low", "high"])]);
     tick(cx);
-    view.update(cx, |view, cx| {
-        let _ = view.cockpit.update(cx, |cockpit, _| cockpit.set_model(thread, Some("@gpu/qwen4".into())).now());
-    });
-    tick(cx);
+    let set_model = |view: &Entity<CockpitView>, model: &str, cx: &mut gpui::VisualTestContext| {
+        view.update(cx, |view, cx| {
+            let _ = view.cockpit.update(cx, |cockpit, _| cockpit.set_model(thread, Some(model.into())).now());
+        });
+        tick(cx);
+    };
     let model_now = |view: &CockpitView, cx: &gpui::App| {
         view.cockpit.read(cx).thread(thread).and_then(|open| open.model().map(str::to_string))
     };
+    set_model(&view, "@gpu/qwen4", cx);
     view.update(cx, |view, cx| view.open_provider_picker(thread, cx));
     tick(cx);
     view.read_with(cx, |view, cx| {
-        assert_eq!(model_now(view, cx).as_deref(), Some("@gpu/qwen4"));
+        assert_eq!(picker(view, cx).tab, Tab::Origin(Origin::SelfHosted), "it opens where its model is");
+        assert_eq!(listed(view, cx), ["@gpu/qwen4"], "its one row, the model it is on");
+    });
+
+    set_model(&view, "opus", cx);
+    view.update(cx, |view, cx| view.rebuild_model_picker(cx));
+    tick(cx);
+    view.read_with(cx, |view, cx| {
         let picker = picker(view, cx);
         assert_eq!(picker.tab, Tab::Origin(Origin::Provider(Provider::Claude)), "a tab the rail shows");
         assert!(picker.shown.contains(&picker.selected), "the cursor is on a row in view");
@@ -1096,7 +1107,7 @@ fn a_served_model_with_no_rows_opens_on_claude_and_an_empty_list_picks_nothing(c
     cx.simulate_keystrokes("enter");
     tick(cx);
     view.read_with(cx, |view, cx| {
-        assert_eq!(model_now(view, cx).as_deref(), Some("@gpu/qwen4"), "nothing was picked");
+        assert_eq!(model_now(view, cx).as_deref(), Some("opus"), "nothing was picked");
         assert!(view.model_picker().is_some(), "the picker stays up");
     });
 }
