@@ -3188,6 +3188,90 @@ mod tests {
         assert_eq!(height(cx), pitch, "back to one row");
     }
 
+    /// Soft-wrapped text inside nested flex containers triggers Taffy's
+    /// unwrapped (`MaxContent`) probes alongside the definite-width layout.
+    /// Those probes must not retarget the height tween: the box eases smoothly
+    /// to its wrapped row count within `COMPOSER_GROW`, lands on the exact row
+    /// height, and stops requesting animation frames.
+    #[gpui::test]
+    fn wrapped_text_in_flex_layout_lands_and_stops_requesting_frames(cx: &mut TestAppContext) {
+        struct FlexHost {
+            composer: Entity<Composer>,
+        }
+        impl Render for FlexHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .flex()
+                    .flex_col()
+                    .w(px(BOX_W))
+                    .child(
+                        div()
+                            .flex()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .line_height(px(ferrite_ui::theme::COMPOSER_ROW_H))
+                                    .child(self.composer.clone()),
+                            ),
+                    )
+            }
+        }
+        ferrite_ui::motion::testing::drive();
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let composer = cx.new(Composer::new);
+            let focus = composer.read(cx).focus_handle.clone();
+            window.focus(&focus, cx);
+            FlexHost { composer }
+        });
+        cx.simulate_resize(size(px(800.), px(600.)));
+        cx.run_until_parked();
+        let composer = host.read_with(cx, |host, _| host.composer.clone());
+        let (_, pitch) = geometry(&composer, cx);
+        let height = |cx: &mut VisualTestContext| geometry(&composer, cx).0.size.height;
+        assert_eq!(height(cx), pitch, "starts at one row");
+
+        // Single paragraph with no hard newlines that soft-wraps across rows.
+        cx.simulate_input(LONG);
+        let rows = composer.read_with(cx, |composer, _| composer.rows());
+        assert!(rows >= 3, "premise: soft-wrapped into 3+ rows, got {rows}");
+
+        let mut elapsed = 0;
+        let mut saw_midway = false;
+        while elapsed <= ferrite_ui::theme::MOTION_COMPOSER_GROW.ms + 32 {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+            elapsed += 16;
+            let h = height(cx);
+            if h > pitch + px(0.5) && h < pitch * rows - px(0.5) {
+                saw_midway = true;
+            }
+        }
+        assert!(saw_midway, "eased through intermediate heights");
+        assert_eq!(
+            height(cx),
+            pitch * rows,
+            "landed on the exact wrapped row height after {}ms",
+            ferrite_ui::theme::MOTION_COMPOSER_GROW.ms
+        );
+
+        cx.executor().advance_clock(Duration::from_millis(16));
+        let extra = cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        assert_eq!(extra, 0, "no animation frame requested once landed");
+
+        // Another draw after landing leaves the box settled and idle.
+        host.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert_eq!(height(cx), pitch * rows, "height stays steady on redraw");
+        cx.executor().advance_clock(Duration::from_millis(16));
+        let after_redraw = cx.update(|window, cx| window.simulate_next_frame(cx));
+        assert_eq!(after_redraw, 0, "redraw after landing schedules no frame");
+    }
+
     #[gpui::test]
     fn the_box_grows_with_its_text_and_scrolls_past_eight_rows(cx: &mut TestAppContext) {
         let (host, cx) = host(cx);
