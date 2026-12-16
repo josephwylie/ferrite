@@ -1005,20 +1005,35 @@ impl Composer {
         cx.notify();
     }
 
-    /// The box's height in rows now, for text showing `rows`: easing to it
-    /// over `COMPOSER_GROW` when that changes (from wherever a running ease
-    /// has it), at once under reduced motion and on the first layout.
-    fn shown_rows(&mut self, rows: usize, cx: &App) -> f32 {
-        use ferrite_ui::motion::{reduced_motion, Tween, COMPOSER_GROW};
-        let now = cx.background_executor().now();
-        let reduced = reduced_motion(cx);
+    /// The box's height in rows now, pure (never mutating `self.height`):
+    /// `rows` directly under reduced motion or before the first paint,
+    /// otherwise the live tween's current value.
+    fn shown_rows(&self, rows: usize, now: Instant, reduced: bool) -> f32 {
+        if reduced {
+            rows as f32
+        } else {
+            self.height
+                .map_or(rows as f32, |height| height.value(now, false))
+        }
+    }
+
+    /// Update the height tween at the box's definitive painted width
+    /// (`prepaint`): lands on `rows` on first paint or under reduced motion,
+    /// otherwise retargets over `COMPOSER_GROW` from wherever the box stands.
+    fn settle_height(
+        &mut self,
+        rows: usize,
+        now: Instant,
+        reduced: bool,
+    ) -> ferrite_ui::motion::Tween {
+        use ferrite_ui::motion::{Tween, COMPOSER_GROW};
         let rows = rows as f32;
         let height = match self.height {
             Some(height) if height.to == rows => height,
             previous => Tween::retarget(previous, rows, rows, COMPOSER_GROW, now, reduced),
         };
         self.height = Some(height);
-        height.value(now, reduced)
+        height
     }
 
     /// How many visual rows the text last painted as — the box's height in
@@ -1931,7 +1946,7 @@ impl IntoElement for LineElement {
 }
 
 impl Element for LineElement {
-    type RequestLayoutState = ();
+    type RequestLayoutState = Instant;
     type PrepaintState = PrepaintState;
 
     fn id(&self) -> Option<ElementId> {
@@ -1947,7 +1962,7 @@ impl Element for LineElement {
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&gpui::InspectorElementId>,
         window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
@@ -1955,22 +1970,29 @@ impl Element for LineElement {
         // is in, so the element's own is captured now.
         let text_style = window.text_style();
         let line_height = window.line_height();
+        let now = cx.background_executor().now();
+        let reduced = ferrite_ui::motion::reduced_motion(cx);
         let composer = self.composer.clone();
         #[cfg(any(test, feature = "test-support"))]
-        testing::record_face(composer.entity_id(), text_style.font_family.clone(), _cx);
+        testing::record_face(composer.entity_id(), text_style.font_family.clone(), cx);
         let layout_id =
             window.request_measured_layout(style, move |known, available, window, cx| {
                 let width = known.width.or(match available.width {
                     AvailableSpace::Definite(width) => Some(width),
                     _ => None,
                 });
-                let layout =
-                    Layout::shape(composer.read(cx), &text_style, line_height, width, window);
-                let rows = layout.rows().min(composer.read(cx).visible_row_limit);
-                let shown = composer.update(cx, |composer, cx| composer.shown_rows(rows, cx));
+                let composer = composer.read(cx);
+                if !reduced {
+                    if let (Some(width), Some(height)) = (width, composer.height) {
+                        return size(width, line_height * height.value(now, false));
+                    }
+                }
+                let layout = Layout::shape(composer, &text_style, line_height, width, window);
+                let rows = layout.rows().min(composer.visible_row_limit);
+                let shown = composer.shown_rows(rows, now, reduced);
                 size(width.unwrap_or_else(|| layout.width()), line_height * shown)
             });
-        (layout_id, ())
+        (layout_id, now)
     }
 
     fn prepaint(
@@ -1978,7 +2000,7 @@ impl Element for LineElement {
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&gpui::InspectorElementId>,
         bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
+        layout_now: &mut Self::RequestLayoutState,
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
@@ -2049,23 +2071,32 @@ impl Element for LineElement {
         // text (`Layout::position`), never cell arithmetic.
         let scale = window.scale_factor();
         let cell = px((ferrite_ui::theme::CARET_W * scale).ceil() / scale);
-        let composer = self.composer.read(cx);
-        let cursor = composer.line.cursor();
-        let layout = Layout::shape(
-            composer,
-            &text_style,
-            line_height,
-            Some(bounds.size.width),
-            window,
-        );
+        let (cursor, visible_row_limit, prev_scroll, layout) = {
+            let composer = self.composer.read(cx);
+            let layout = Layout::shape(
+                composer,
+                &text_style,
+                line_height,
+                Some(bounds.size.width),
+                window,
+            );
+            (
+                composer.line.cursor(),
+                composer.visible_row_limit,
+                composer.scroll,
+                layout,
+            )
+        };
 
         // Scroll only as far as it takes to show the caret's row, and never
         // past the last row. A box mid-ease holds the rows it eases to,
         // clipped, never scrolled; it asks for its next frame.
         let reduced = ferrite_ui::motion::reduced_motion(cx);
-        let easing = composer
-            .height
-            .filter(|height| height.running(now, reduced));
+        let rows = layout.rows().min(visible_row_limit);
+        let height = self
+            .composer
+            .update(cx, |composer, _| composer.settle_height(rows, *layout_now, reduced));
+        let easing = height.running(*layout_now, reduced).then_some(height);
         let visible = easing
             .map_or_else(
                 || (bounds.size.height / line_height).round() as usize,
@@ -2076,7 +2107,7 @@ impl Element for LineElement {
             ferrite_ui::motion::request_frame(window);
         }
         let caret_row = layout.row_of(cursor);
-        let mut scroll = composer.scroll.min(layout.rows().saturating_sub(visible));
+        let mut scroll = prev_scroll.min(layout.rows().saturating_sub(visible));
         if caret_row < scroll {
             scroll = caret_row;
         } else if caret_row >= scroll + visible {
