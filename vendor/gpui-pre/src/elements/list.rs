@@ -581,7 +581,7 @@ impl ListState {
 
         let start_pixel_offset = cursor.start().height + current_offset.offset_in_item;
         let new_pixel_offset = (start_pixel_offset + distance).max(px(0.));
-        if new_pixel_offset > start_pixel_offset {
+        if new_pixel_offset >= cursor.start().height {
             cursor.seek_forward(&Height(new_pixel_offset), Bias::Right);
         } else {
             cursor.seek(&Height(new_pixel_offset), Bias::Right);
@@ -659,15 +659,11 @@ impl ListState {
     }
 
     /// Scroll the list to the given offset
-    pub fn scroll_to(&self, mut scroll_top: ListOffset) {
+    pub fn scroll_to(&self, scroll_top: ListOffset) {
         let state = &mut *self.0.borrow_mut();
-        let item_count = state.items.summary().count;
-        if scroll_top.item_ix >= item_count {
-            scroll_top.item_ix = item_count;
-            scroll_top.offset_in_item = px(0.);
-        }
+        let scroll_top = state.normalize_scroll_top(scroll_top);
 
-        if scroll_top.item_ix < item_count {
+        if scroll_top.item_ix < state.items.summary().count {
             state.follow_state.stop_following();
         }
 
@@ -860,6 +856,32 @@ impl ListState {
 }
 
 impl StateInner {
+    fn normalize_scroll_top(&self, mut scroll_top: ListOffset) -> ListOffset {
+        let item_count = self.items.summary().count;
+        if scroll_top.item_ix >= item_count {
+            return ListOffset {
+                item_ix: item_count,
+                offset_in_item: px(0.),
+            };
+        }
+
+        if scroll_top.offset_in_item < px(0.) {
+            let mut cursor = self.items.cursor::<Count>(());
+            cursor.seek(&Count(scroll_top.item_ix), Bias::Right);
+            while scroll_top.offset_in_item < px(0.) {
+                cursor.prev();
+                let Some(size) = cursor.item().and_then(ListItem::size) else {
+                    scroll_top.offset_in_item = px(0.);
+                    break;
+                };
+                scroll_top.item_ix = cursor.start().0;
+                scroll_top.offset_in_item += size.height;
+            }
+        }
+
+        scroll_top
+    }
+
     /// Re-anchor a pending scroll adjustment from a remeasure onto a newly set
     /// scroll position, so it clamps to the remeasured item's new height on
     /// the next layout instead of reverting the scroll.
@@ -909,8 +931,13 @@ impl StateInner {
         let mut cursor = items.cursor::<ListItemSummary>(());
         cursor.seek(&Count(scroll_top.item_ix), Bias::Right);
         let start_y = cursor.start().height + scroll_top.offset_in_item;
-        cursor.seek_forward(&Height(start_y + height), Bias::Left);
-        scroll_top.item_ix..cursor.start().count + 1
+        let end_y = (start_y + height).max(px(0.));
+        if end_y >= cursor.start().height {
+            cursor.seek_forward(&Height(end_y), Bias::Left);
+        } else {
+            cursor.seek(&Height(end_y), Bias::Left);
+        }
+        scroll_top.item_ix..(cursor.start().count + 1).max(scroll_top.item_ix)
     }
 
     fn scroll(

@@ -1555,10 +1555,7 @@ impl Render for TranscriptView {
                             // An ease on its way owns the offset; the room
                             // is still sized under it.
                             if !scroll.easing() {
-                                state.scroll_to(gpui::ListOffset {
-                                    item_ix: now.index,
-                                    offset_in_item: px(into),
-                                });
+                                scroll.scroll_to(now.index, px(into));
                             }
                             again = true;
                         }
