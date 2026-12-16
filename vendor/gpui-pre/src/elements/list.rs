@@ -931,13 +931,8 @@ impl StateInner {
         let mut cursor = items.cursor::<ListItemSummary>(());
         cursor.seek(&Count(scroll_top.item_ix), Bias::Right);
         let start_y = cursor.start().height + scroll_top.offset_in_item;
-        let end_y = (start_y + height).max(px(0.));
-        if end_y >= cursor.start().height {
-            cursor.seek_forward(&Height(end_y), Bias::Left);
-        } else {
-            cursor.seek(&Height(end_y), Bias::Left);
-        }
-        scroll_top.item_ix..(cursor.start().count + 1).max(scroll_top.item_ix)
+        cursor.seek_forward(&Height(start_y + height), Bias::Left);
+        scroll_top.item_ix..cursor.start().count + 1
     }
 
     fn scroll(
@@ -1927,33 +1922,22 @@ mod test {
     ) {
         let cx = cx.add_empty_window();
 
-        // 10 items × 20px = 200px total, 60px viewport.
         let state = ListState::new(10, crate::ListAlignment::Top, px(200.)).measure_all();
         let view = cx.update(|_, cx| cx.new(|_| TestListView(state.clone())));
         cx.draw(point(px(0.), px(0.)), size(px(100.), px(60.)), |_, _| {
             view.clone().into_any_element()
         });
 
-        // Request 16px above item 4's top (item 3 is 20px tall -> 4px into item 3).
         state.scroll_to(gpui::ListOffset {
             item_ix: 4,
             offset_in_item: px(-16.),
         });
 
-        // A small positive scroll smaller than 16px must advance instead of
-        // panicking with "cannot seek backward".
         state.scroll_by(px(6.));
         let offset = state.logical_scroll_top();
-        assert!(
-            offset.offset_in_item >= px(0.),
-            "offset_in_item must never be negative, got {:?}",
-            offset.offset_in_item
-        );
         assert_eq!(offset.item_ix, 3);
         assert_eq!(offset.offset_in_item, px(10.));
 
-        // Reset back to -16px above item 4 and verify both item 4's inset and
-        // that item 3's foot paints above it instead of leaving blank space.
         state.scroll_to(gpui::ListOffset {
             item_ix: 4,
             offset_in_item: px(-16.),
@@ -1982,7 +1966,6 @@ mod test {
             "preceding item's foot meets the target item"
         );
 
-        // Negative offset spanning multiple items lands in the right earlier item.
         state.scroll_to(gpui::ListOffset {
             item_ix: 4,
             offset_in_item: px(-30.),
@@ -1991,7 +1974,6 @@ mod test {
         assert_eq!(offset.item_ix, 2);
         assert_eq!(offset.offset_in_item, px(10.));
 
-        // Negative offset past the start of the list clamps to (0, 0).
         state.scroll_to(gpui::ListOffset {
             item_ix: 0,
             offset_in_item: px(-16.),
@@ -2000,7 +1982,6 @@ mod test {
         assert_eq!(offset.item_ix, 0);
         assert_eq!(offset.offset_in_item, px(0.));
 
-        // Unmeasured predecessor clamps to 0 instead of storing a negative offset.
         state.remeasure_items(3..4);
         state.scroll_to(gpui::ListOffset {
             item_ix: 4,

@@ -1005,21 +1005,9 @@ impl Composer {
         cx.notify();
     }
 
-    /// The box's height in rows now, pure (never mutating `self.height`):
-    /// `rows` directly under reduced motion or before the first paint,
-    /// otherwise the live tween's current value.
-    fn shown_rows(&self, rows: usize, now: Instant, reduced: bool) -> f32 {
-        if reduced {
-            rows as f32
-        } else {
-            self.height
-                .map_or(rows as f32, |height| height.value(now, false))
-        }
-    }
-
-    /// Update the height tween at the box's definitive painted width
-    /// (`prepaint`): lands on `rows` on first paint or under reduced motion,
-    /// otherwise retargets over `COMPOSER_GROW` from wherever the box stands.
+    /// Taffy probes `request_layout` at intermediate `MaxContent` widths before
+    /// the final pass, so only `prepaint` updates `self.height` at the box's
+    /// settled width.
     fn settle_height(
         &mut self,
         rows: usize,
@@ -1982,14 +1970,16 @@ impl Element for LineElement {
                     _ => None,
                 });
                 let composer = composer.read(cx);
-                if !reduced {
-                    if let (Some(width), Some(height)) = (width, composer.height) {
-                        return size(width, line_height * height.value(now, false));
-                    }
+                let tween_rows = (!reduced)
+                    .then_some(composer.height)
+                    .flatten()
+                    .map(|height| height.value(now, false));
+                if let (Some(width), Some(shown)) = (width, tween_rows) {
+                    return size(width, line_height * shown);
                 }
                 let layout = Layout::shape(composer, &text_style, line_height, width, window);
-                let rows = layout.rows().min(composer.visible_row_limit);
-                let shown = composer.shown_rows(rows, now, reduced);
+                let shown = tween_rows
+                    .unwrap_or_else(|| layout.rows().min(composer.visible_row_limit) as f32);
                 size(width.unwrap_or_else(|| layout.width()), line_height * shown)
             });
         (layout_id, now)
@@ -3219,11 +3209,8 @@ mod tests {
         assert_eq!(height(cx), pitch, "back to one row");
     }
 
-    /// Soft-wrapped text inside nested flex containers triggers Taffy's
-    /// unwrapped (`MaxContent`) probes alongside the definite-width layout.
-    /// Those probes must not retarget the height tween: the box eases smoothly
-    /// to its wrapped row count within `COMPOSER_GROW`, lands on the exact row
-    /// height, and stops requesting animation frames.
+    /// Nested flex containers exercise Taffy's unwrapped (`MaxContent`) probes
+    /// alongside the definite-width pass, which `Host` does not trigger.
     #[gpui::test]
     fn wrapped_text_in_flex_layout_lands_and_stops_requesting_frames(cx: &mut TestAppContext) {
         struct FlexHost {
@@ -3264,7 +3251,6 @@ mod tests {
         let height = |cx: &mut VisualTestContext| geometry(&composer, cx).0.size.height;
         assert_eq!(height(cx), pitch, "starts at one row");
 
-        // Single paragraph with no hard newlines that soft-wraps across rows.
         cx.simulate_input(LONG);
         let rows = composer.read_with(cx, |composer, _| composer.rows());
         assert!(rows >= 3, "premise: soft-wrapped into 3+ rows, got {rows}");
@@ -3294,7 +3280,6 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(extra, 0, "no animation frame requested once landed");
 
-        // Another draw after landing leaves the box settled and idle.
         host.update(cx, |_, cx| cx.notify());
         cx.run_until_parked();
         assert_eq!(height(cx), pitch * rows, "height stays steady on redraw");

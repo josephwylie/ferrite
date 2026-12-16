@@ -696,31 +696,20 @@ fn effort_opens_the_picker_on_its_reasoning_column(cx: &mut TestAppContext) {
     assert_eq!(column(&view, cx).0, Column::List, "the chip opens on the list");
 }
 
-/// Pasting a long single-paragraph draft that soft-wraps across multiple visual
-/// rows eases the Cockpit Composer to its full wrapped height within
-/// `MOTION_COMPOSER_GROW`, then stops requesting frames and holds steady across
-/// subsequent redraws instead of oscillating or retargeting every frame.
 #[gpui::test]
 fn wrapped_composer_draft_lands_and_stops_animating(cx: &mut TestAppContext) {
     bind_production_keys(cx);
     let (view, _fake, cx) = super::send_scroll::answered_with(
         "composer-wrapped-ease",
-        true,
+        false,
         "Done.".into(),
         cx,
     );
     cx.simulate_keystrokes("cmd-a backspace");
+    cx.executor().advance_clock(Duration::from_secs(2));
+    ferrite_ui::motion::testing::drive();
     view.update(cx, |_, cx| cx.notify());
     cx.run_until_parked();
-
-    // Drain any startup/arrival animation so the idle cockpit settles at rest.
-    for _ in 0..60 {
-        cx.executor().advance_clock(Duration::from_millis(16));
-        if cx.update(|window, cx| window.simulate_next_frame(cx)) == 0 {
-            break;
-        }
-        cx.run_until_parked();
-    }
     assert_eq!(
         cx.update(|window, cx| window.simulate_next_frame(cx)),
         0,
@@ -781,7 +770,6 @@ fn wrapped_composer_draft_lands_and_stops_animating(cx: &mut TestAppContext) {
         "composer must stop requesting animation frames once landed"
     );
 
-    // Subsequent redraws must keep the exact landed height with zero frames requested.
     for step in 0..6 {
         view.update(cx, |_, cx| cx.notify());
         cx.run_until_parked();
