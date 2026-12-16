@@ -948,3 +948,90 @@ fn expanding_work_at_the_followed_tail_keeps_the_clicked_heading(cx: &mut TestAp
     );
     assert!(!scroll.is_following_tail(), "the reader's press stopped following");
 }
+
+/// Sending a follow-up prompt flush under a completed answer eases the prompt
+/// to `S6` below the viewport top without storing a negative `offset_in_item`,
+/// so subsequent width reflows and easing to the tail advance cleanly instead
+/// of panicking in `ListState::scroll_by`.
+#[gpui::test]
+fn a_followup_send_survives_reflow_and_scroll_to_end_after_landing(cx: &mut TestAppContext) {
+    bind_production_keys(cx);
+    let (view, fake, cx) = answered_with("send-reflow-after-land", true, tall_answer(), cx);
+    let scroll = scroll(&view, cx);
+    send(cx);
+    // Mid-ease, the answer streams prose slightly taller than the viewport so
+    // the prompt lands directly at `(prompt_ix, -S6)` with content below the
+    // fold (no runway short-circuit).
+    at(16, cx);
+    let stream = fake.streams.borrow().len() - 1;
+    let prose = (0..16)
+        .map(|n| format!("Short line {n}.\n\n"))
+        .collect::<String>()
+        + "One wrapping sentence near the bottom that grows by a single line when the viewport narrows.";
+    fake.streams.borrow()[stream]
+        .send(SessionEvent::TextDelta { text: prose })
+        .unwrap();
+    cx.run_until_parked();
+    for _ in 0..(MOTION_SCROLL_MAX_MS / 16 + 4) {
+        at(16, cx);
+    }
+    assert!(!scroll.easing(), "the premise: the send ease landed");
+
+    // Easing downward via Scroll to end (small positive `scroll_by` steps)
+    // must advance cleanly instead of panicking with "cannot seek backward".
+    at(SCROLL_END_SHOW_DELAY_MS + 10, cx);
+    let pill = cx
+        .debug_bounds("scroll-to-end")
+        .expect("Scroll to end shows when prose extends past the viewport");
+    cx.simulate_click(pill.center(), gpui::Modifiers::none());
+    for _ in 0..(MOTION_SCROLL_MAX_MS / 16 + 4) {
+        at(16, cx);
+    }
+    assert!(scroll.is_following_tail(), "landed cleanly at the tail");
+    assert!(
+        scroll.list_state().logical_scroll_top().offset_in_item >= px(0.),
+        "logical_scroll_top stays non-negative at the tail"
+    );
+
+    // Finish this turn, send another follow-up prompt, and verify landing never
+    // stores a negative offset and survives width reflows.
+    fake.streams.borrow()[stream]
+        .send(SessionEvent::TurnEnded {
+            outcome: ferrite_core::TurnOutcome::Completed,
+            cost_usd: None,
+        })
+        .unwrap();
+    tick(cx);
+    cx.simulate_input("third");
+    send(cx);
+    at(16, cx);
+    let stream = fake.streams.borrow().len() - 1;
+    let prose = (0..16)
+        .map(|n| format!("Third turn line {n}.\n\n"))
+        .collect::<String>()
+        + "Another wrapping sentence that crosses the viewport and reflows gently across widths.";
+    fake.streams.borrow()[stream]
+        .send(SessionEvent::TextDelta { text: prose })
+        .unwrap();
+    cx.run_until_parked();
+    for _ in 0..(MOTION_SCROLL_MAX_MS / 16 + 4) {
+        at(16, cx);
+    }
+    assert!(!scroll.easing(), "second follow-up ease landed");
+    let landed = scroll.list_state().logical_scroll_top();
+    assert!(
+        landed.offset_in_item >= px(0.),
+        "landing a follow-up prompt must keep offset_in_item non-negative: {landed:?}"
+    );
+    for width in [960., 880., 760., 920., 1000.] {
+        cx.simulate_resize(gpui::size(px(width), px(700.)));
+        for _ in 0..4 {
+            at(16, cx);
+        }
+        let top = scroll.list_state().logical_scroll_top();
+        assert!(
+            top.offset_in_item >= px(0.),
+            "offset_in_item stays non-negative after resize to {width}: {top:?}"
+        );
+    }
+}

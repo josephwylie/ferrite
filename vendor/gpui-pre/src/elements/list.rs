@@ -1895,6 +1895,98 @@ mod test {
     }
 
     #[gpui::test]
+    fn test_scroll_to_negative_offset_normalizes_and_allows_small_scroll_by(
+        cx: &mut TestAppContext,
+    ) {
+        let cx = cx.add_empty_window();
+
+        // 10 items × 20px = 200px total, 60px viewport.
+        let state = ListState::new(10, crate::ListAlignment::Top, px(200.)).measure_all();
+        let view = cx.update(|_, cx| cx.new(|_| TestListView(state.clone())));
+        cx.draw(point(px(0.), px(0.)), size(px(100.), px(60.)), |_, _| {
+            view.clone().into_any_element()
+        });
+
+        // Request 16px above item 4's top (item 3 is 20px tall -> 4px into item 3).
+        state.scroll_to(gpui::ListOffset {
+            item_ix: 4,
+            offset_in_item: px(-16.),
+        });
+
+        // A small positive scroll smaller than 16px must advance instead of
+        // panicking with "cannot seek backward".
+        state.scroll_by(px(6.));
+        let offset = state.logical_scroll_top();
+        assert!(
+            offset.offset_in_item >= px(0.),
+            "offset_in_item must never be negative, got {:?}",
+            offset.offset_in_item
+        );
+        assert_eq!(offset.item_ix, 3);
+        assert_eq!(offset.offset_in_item, px(10.));
+
+        // Reset back to -16px above item 4 and verify both item 4's inset and
+        // that item 3's foot paints above it instead of leaving blank space.
+        state.scroll_to(gpui::ListOffset {
+            item_ix: 4,
+            offset_in_item: px(-16.),
+        });
+        let offset = state.logical_scroll_top();
+        assert_eq!(offset.item_ix, 3);
+        assert_eq!(offset.offset_in_item, px(4.));
+
+        cx.draw(point(px(0.), px(0.)), size(px(100.), px(60.)), |_, _| {
+            view.clone().into_any_element()
+        });
+        assert_eq!(
+            state
+                .bounds_for_item(4)
+                .expect("target item is visible")
+                .top(),
+            px(16.),
+            "target item sits 16px below viewport top"
+        );
+        assert_eq!(
+            state
+                .bounds_for_item(3)
+                .expect("preceding item paints above target")
+                .bottom(),
+            px(16.),
+            "preceding item's foot meets the target item"
+        );
+
+        // Negative offset spanning multiple items lands in the right earlier item.
+        state.scroll_to(gpui::ListOffset {
+            item_ix: 4,
+            offset_in_item: px(-30.),
+        });
+        let offset = state.logical_scroll_top();
+        assert_eq!(offset.item_ix, 2);
+        assert_eq!(offset.offset_in_item, px(10.));
+
+        // Negative offset past the start of the list clamps to (0, 0).
+        state.scroll_to(gpui::ListOffset {
+            item_ix: 0,
+            offset_in_item: px(-16.),
+        });
+        let offset = state.logical_scroll_top();
+        assert_eq!(offset.item_ix, 0);
+        assert_eq!(offset.offset_in_item, px(0.));
+
+        // Unmeasured predecessor clamps to 0 instead of storing a negative offset.
+        state.remeasure_items(3..4);
+        state.scroll_to(gpui::ListOffset {
+            item_ix: 4,
+            offset_in_item: px(-16.),
+        });
+        let offset = state.logical_scroll_top();
+        assert_eq!(offset.item_ix, 4);
+        assert_eq!(offset.offset_in_item, px(0.));
+        state.scroll_by(px(6.));
+        assert_eq!(state.logical_scroll_top().offset_in_item, px(6.));
+    }
+
+    #[gpui::test]
     fn test_child_scroll_handler_can_stop_list_scroll(cx: &mut TestAppContext) {
         let cx = cx.add_empty_window();
 
