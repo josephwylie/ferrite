@@ -1005,20 +1005,23 @@ impl Composer {
         cx.notify();
     }
 
-    /// The box's height in rows now, for text showing `rows`: easing to it
-    /// over `COMPOSER_GROW` when that changes (from wherever a running ease
-    /// has it), at once under reduced motion and on the first layout.
-    fn shown_rows(&mut self, rows: usize, cx: &App) -> f32 {
-        use ferrite_ui::motion::{reduced_motion, Tween, COMPOSER_GROW};
-        let now = cx.background_executor().now();
-        let reduced = reduced_motion(cx);
+    /// Taffy probes `request_layout` at intermediate `MaxContent` widths before
+    /// the final pass, so only `prepaint` updates `self.height` at the box's
+    /// settled width.
+    fn settle_height(
+        &mut self,
+        rows: usize,
+        now: Instant,
+        reduced: bool,
+    ) -> ferrite_ui::motion::Tween {
+        use ferrite_ui::motion::{Tween, COMPOSER_GROW};
         let rows = rows as f32;
         let height = match self.height {
             Some(height) if height.to == rows => height,
             previous => Tween::retarget(previous, rows, rows, COMPOSER_GROW, now, reduced),
         };
         self.height = Some(height);
-        height.value(now, reduced)
+        height
     }
 
     /// How many visual rows the text last painted as — the box's height in
@@ -1931,7 +1934,7 @@ impl IntoElement for LineElement {
 }
 
 impl Element for LineElement {
-    type RequestLayoutState = ();
+    type RequestLayoutState = Instant;
     type PrepaintState = PrepaintState;
 
     fn id(&self) -> Option<ElementId> {
@@ -1947,7 +1950,7 @@ impl Element for LineElement {
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&gpui::InspectorElementId>,
         window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
@@ -1955,22 +1958,31 @@ impl Element for LineElement {
         // is in, so the element's own is captured now.
         let text_style = window.text_style();
         let line_height = window.line_height();
+        let now = cx.background_executor().now();
+        let reduced = ferrite_ui::motion::reduced_motion(cx);
         let composer = self.composer.clone();
         #[cfg(any(test, feature = "test-support"))]
-        testing::record_face(composer.entity_id(), text_style.font_family.clone(), _cx);
+        testing::record_face(composer.entity_id(), text_style.font_family.clone(), cx);
         let layout_id =
             window.request_measured_layout(style, move |known, available, window, cx| {
                 let width = known.width.or(match available.width {
                     AvailableSpace::Definite(width) => Some(width),
                     _ => None,
                 });
-                let layout =
-                    Layout::shape(composer.read(cx), &text_style, line_height, width, window);
-                let rows = layout.rows().min(composer.read(cx).visible_row_limit);
-                let shown = composer.update(cx, |composer, cx| composer.shown_rows(rows, cx));
+                let composer = composer.read(cx);
+                let tween_rows = (!reduced)
+                    .then_some(composer.height)
+                    .flatten()
+                    .map(|height| height.value(now, false));
+                if let (Some(width), Some(shown)) = (width, tween_rows) {
+                    return size(width, line_height * shown);
+                }
+                let layout = Layout::shape(composer, &text_style, line_height, width, window);
+                let shown = tween_rows
+                    .unwrap_or_else(|| layout.rows().min(composer.visible_row_limit) as f32);
                 size(width.unwrap_or_else(|| layout.width()), line_height * shown)
             });
-        (layout_id, ())
+        (layout_id, now)
     }
 
     fn prepaint(
@@ -1978,7 +1990,7 @@ impl Element for LineElement {
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&gpui::InspectorElementId>,
         bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
+        layout_now: &mut Self::RequestLayoutState,
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
@@ -2049,23 +2061,32 @@ impl Element for LineElement {
         // text (`Layout::position`), never cell arithmetic.
         let scale = window.scale_factor();
         let cell = px((ferrite_ui::theme::CARET_W * scale).ceil() / scale);
-        let composer = self.composer.read(cx);
-        let cursor = composer.line.cursor();
-        let layout = Layout::shape(
-            composer,
-            &text_style,
-            line_height,
-            Some(bounds.size.width),
-            window,
-        );
+        let (cursor, visible_row_limit, prev_scroll, layout) = {
+            let composer = self.composer.read(cx);
+            let layout = Layout::shape(
+                composer,
+                &text_style,
+                line_height,
+                Some(bounds.size.width),
+                window,
+            );
+            (
+                composer.line.cursor(),
+                composer.visible_row_limit,
+                composer.scroll,
+                layout,
+            )
+        };
 
         // Scroll only as far as it takes to show the caret's row, and never
         // past the last row. A box mid-ease holds the rows it eases to,
         // clipped, never scrolled; it asks for its next frame.
         let reduced = ferrite_ui::motion::reduced_motion(cx);
-        let easing = composer
-            .height
-            .filter(|height| height.running(now, reduced));
+        let rows = layout.rows().min(visible_row_limit);
+        let height = self
+            .composer
+            .update(cx, |composer, _| composer.settle_height(rows, *layout_now, reduced));
+        let easing = height.running(*layout_now, reduced).then_some(height);
         let visible = easing
             .map_or_else(
                 || (bounds.size.height / line_height).round() as usize,
@@ -2076,7 +2097,7 @@ impl Element for LineElement {
             ferrite_ui::motion::request_frame(window);
         }
         let caret_row = layout.row_of(cursor);
-        let mut scroll = composer.scroll.min(layout.rows().saturating_sub(visible));
+        let mut scroll = prev_scroll.min(layout.rows().saturating_sub(visible));
         if caret_row < scroll {
             scroll = caret_row;
         } else if caret_row >= scroll + visible {
@@ -3186,6 +3207,85 @@ mod tests {
         );
         at(half * 2, cx);
         assert_eq!(height(cx), pitch, "back to one row");
+    }
+
+    /// Nested flex containers exercise Taffy's unwrapped (`MaxContent`) probes
+    /// alongside the definite-width pass, which `Host` does not trigger.
+    #[gpui::test]
+    fn wrapped_text_in_flex_layout_lands_and_stops_requesting_frames(cx: &mut TestAppContext) {
+        struct FlexHost {
+            composer: Entity<Composer>,
+        }
+        impl Render for FlexHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .flex()
+                    .flex_col()
+                    .w(px(BOX_W))
+                    .child(
+                        div()
+                            .flex()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .line_height(px(ferrite_ui::theme::COMPOSER_ROW_H))
+                                    .child(self.composer.clone()),
+                            ),
+                    )
+            }
+        }
+        ferrite_ui::motion::testing::drive();
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let composer = cx.new(Composer::new);
+            let focus = composer.read(cx).focus_handle.clone();
+            window.focus(&focus, cx);
+            FlexHost { composer }
+        });
+        cx.simulate_resize(size(px(800.), px(600.)));
+        cx.run_until_parked();
+        let composer = host.read_with(cx, |host, _| host.composer.clone());
+        let (_, pitch) = geometry(&composer, cx);
+        let height = |cx: &mut VisualTestContext| geometry(&composer, cx).0.size.height;
+        assert_eq!(height(cx), pitch, "starts at one row");
+
+        cx.simulate_input(LONG);
+        let rows = composer.read_with(cx, |composer, _| composer.rows());
+        assert!(rows >= 3, "premise: soft-wrapped into 3+ rows, got {rows}");
+
+        let mut elapsed = 0;
+        let mut saw_midway = false;
+        while elapsed <= ferrite_ui::theme::MOTION_COMPOSER_GROW.ms + 32 {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+            elapsed += 16;
+            let h = height(cx);
+            if h > pitch + px(0.5) && h < pitch * rows - px(0.5) {
+                saw_midway = true;
+            }
+        }
+        assert!(saw_midway, "eased through intermediate heights");
+        assert_eq!(
+            height(cx),
+            pitch * rows,
+            "landed on the exact wrapped row height after {}ms",
+            ferrite_ui::theme::MOTION_COMPOSER_GROW.ms
+        );
+
+        cx.executor().advance_clock(Duration::from_millis(16));
+        let extra = cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        assert_eq!(extra, 0, "no animation frame requested once landed");
+
+        host.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert_eq!(height(cx), pitch * rows, "height stays steady on redraw");
+        cx.executor().advance_clock(Duration::from_millis(16));
+        let after_redraw = cx.update(|window, cx| window.simulate_next_frame(cx));
+        assert_eq!(after_redraw, 0, "redraw after landing schedules no frame");
     }
 
     #[gpui::test]

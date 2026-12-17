@@ -695,3 +695,99 @@ fn effort_opens_the_picker_on_its_reasoning_column(cx: &mut TestAppContext) {
     tick(cx);
     assert_eq!(column(&view, cx).0, Column::List, "the chip opens on the list");
 }
+
+#[gpui::test]
+fn wrapped_composer_draft_lands_and_stops_animating(cx: &mut TestAppContext) {
+    bind_production_keys(cx);
+    let (view, _fake, cx) = super::send_scroll::answered_with(
+        "composer-wrapped-ease",
+        false,
+        "Done.".into(),
+        cx,
+    );
+    cx.simulate_keystrokes("cmd-a backspace");
+    cx.executor().advance_clock(Duration::from_secs(2));
+    ferrite_ui::motion::testing::drive();
+    view.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "premise: idle completed thread requests no animation frames"
+    );
+
+    let pitch = px(ferrite_ui::theme::COMPOSER_ROW_H);
+    let baseline = cx
+        .debug_bounds("composer-row")
+        .expect("composer row")
+        .size
+        .height;
+
+    let draft = "This is a single long paragraph with no hard line breaks that soft wraps across several visual rows in the composer box so the box grows smoothly to fit the text and then stops moving without jiggling or requesting frames forever. ".repeat(2);
+    cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(draft)));
+    cx.dispatch_action(Paste);
+    cx.run_until_parked();
+
+    let mut elapsed = 0;
+    let mut saw_midway = false;
+    while elapsed <= ferrite_ui::theme::MOTION_COMPOSER_GROW.ms + 32 {
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        elapsed += 16;
+        let h = cx
+            .debug_bounds("composer-row")
+            .expect("composer row")
+            .size
+            .height;
+        let grown = (h - baseline) / pitch;
+        if grown > 0.1 && (grown - grown.round()).abs() > 0.05 {
+            saw_midway = true;
+        }
+    }
+    assert!(saw_midway, "composer eased through intermediate heights");
+
+    let landed = cx
+        .debug_bounds("composer-row")
+        .expect("composer row")
+        .size
+        .height;
+    let grown_rows = (landed - baseline) / pitch;
+    assert!(
+        grown_rows >= 3.0 - 0.01,
+        "premise: single-paragraph draft wrapped to 4+ rows, grew by {grown_rows:.4} rows ({baseline:?} -> {landed:?})"
+    );
+    assert!(
+        (landed - (baseline + pitch * grown_rows.round())).abs() <= px(0.01),
+        "composer landed on an exact wrapped row height rather than mid-tween: grew by {grown_rows:.6} rows ({baseline:?} -> {landed:?})"
+    );
+
+    cx.executor().advance_clock(Duration::from_millis(16));
+    let extra_frames = cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    assert_eq!(
+        extra_frames, 0,
+        "composer must stop requesting animation frames once landed"
+    );
+
+    for step in 0..6 {
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        let height = cx
+            .debug_bounds("composer-row")
+            .expect("composer row")
+            .size
+            .height;
+        assert!(
+            (height - landed).abs() <= px(0.01),
+            "composer height jiggled on redraw {step}: {landed:?} -> {height:?}"
+        );
+        cx.executor().advance_clock(Duration::from_millis(16));
+        let frames = cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        assert_eq!(
+            frames, 0,
+            "redraw {step} unexpectedly restarted composer height animation"
+        );
+    }
+}

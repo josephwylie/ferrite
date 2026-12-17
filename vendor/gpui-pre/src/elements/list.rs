@@ -581,7 +581,7 @@ impl ListState {
 
         let start_pixel_offset = cursor.start().height + current_offset.offset_in_item;
         let new_pixel_offset = (start_pixel_offset + distance).max(px(0.));
-        if new_pixel_offset > start_pixel_offset {
+        if new_pixel_offset >= cursor.start().height {
             cursor.seek_forward(&Height(new_pixel_offset), Bias::Right);
         } else {
             cursor.seek(&Height(new_pixel_offset), Bias::Right);
@@ -659,15 +659,11 @@ impl ListState {
     }
 
     /// Scroll the list to the given offset
-    pub fn scroll_to(&self, mut scroll_top: ListOffset) {
+    pub fn scroll_to(&self, scroll_top: ListOffset) {
         let state = &mut *self.0.borrow_mut();
-        let item_count = state.items.summary().count;
-        if scroll_top.item_ix >= item_count {
-            scroll_top.item_ix = item_count;
-            scroll_top.offset_in_item = px(0.);
-        }
+        let scroll_top = state.normalize_scroll_top(scroll_top);
 
-        if scroll_top.item_ix < item_count {
+        if scroll_top.item_ix < state.items.summary().count {
             state.follow_state.stop_following();
         }
 
@@ -860,6 +856,32 @@ impl ListState {
 }
 
 impl StateInner {
+    fn normalize_scroll_top(&self, mut scroll_top: ListOffset) -> ListOffset {
+        let item_count = self.items.summary().count;
+        if scroll_top.item_ix >= item_count {
+            return ListOffset {
+                item_ix: item_count,
+                offset_in_item: px(0.),
+            };
+        }
+
+        if scroll_top.offset_in_item < px(0.) {
+            let mut cursor = self.items.cursor::<Count>(());
+            cursor.seek(&Count(scroll_top.item_ix), Bias::Right);
+            while scroll_top.offset_in_item < px(0.) {
+                cursor.prev();
+                let Some(size) = cursor.item().and_then(ListItem::size) else {
+                    scroll_top.offset_in_item = px(0.);
+                    break;
+                };
+                scroll_top.item_ix = cursor.start().0;
+                scroll_top.offset_in_item += size.height;
+            }
+        }
+
+        scroll_top
+    }
+
     /// Re-anchor a pending scroll adjustment from a remeasure onto a newly set
     /// scroll position, so it clamps to the remeasured item's new height on
     /// the next layout instead of reverting the scroll.
@@ -1892,6 +1914,84 @@ mod test {
         let offset = state.logical_scroll_top();
         assert_eq!(offset.item_ix, 0);
         assert_eq!(offset.offset_in_item, px(0.));
+    }
+
+    #[gpui::test]
+    fn test_scroll_to_negative_offset_normalizes_and_allows_small_scroll_by(
+        cx: &mut TestAppContext,
+    ) {
+        let cx = cx.add_empty_window();
+
+        let state = ListState::new(10, crate::ListAlignment::Top, px(200.)).measure_all();
+        let view = cx.update(|_, cx| cx.new(|_| TestListView(state.clone())));
+        cx.draw(point(px(0.), px(0.)), size(px(100.), px(60.)), |_, _| {
+            view.clone().into_any_element()
+        });
+
+        state.scroll_to(gpui::ListOffset {
+            item_ix: 4,
+            offset_in_item: px(-16.),
+        });
+
+        state.scroll_by(px(6.));
+        let offset = state.logical_scroll_top();
+        assert_eq!(offset.item_ix, 3);
+        assert_eq!(offset.offset_in_item, px(10.));
+
+        state.scroll_to(gpui::ListOffset {
+            item_ix: 4,
+            offset_in_item: px(-16.),
+        });
+        let offset = state.logical_scroll_top();
+        assert_eq!(offset.item_ix, 3);
+        assert_eq!(offset.offset_in_item, px(4.));
+
+        cx.draw(point(px(0.), px(0.)), size(px(100.), px(60.)), |_, _| {
+            view.clone().into_any_element()
+        });
+        assert_eq!(
+            state
+                .bounds_for_item(4)
+                .expect("target item is visible")
+                .top(),
+            px(16.),
+            "target item sits 16px below viewport top"
+        );
+        assert_eq!(
+            state
+                .bounds_for_item(3)
+                .expect("preceding item paints above target")
+                .bottom(),
+            px(16.),
+            "preceding item's foot meets the target item"
+        );
+
+        state.scroll_to(gpui::ListOffset {
+            item_ix: 4,
+            offset_in_item: px(-30.),
+        });
+        let offset = state.logical_scroll_top();
+        assert_eq!(offset.item_ix, 2);
+        assert_eq!(offset.offset_in_item, px(10.));
+
+        state.scroll_to(gpui::ListOffset {
+            item_ix: 0,
+            offset_in_item: px(-16.),
+        });
+        let offset = state.logical_scroll_top();
+        assert_eq!(offset.item_ix, 0);
+        assert_eq!(offset.offset_in_item, px(0.));
+
+        state.remeasure_items(3..4);
+        state.scroll_to(gpui::ListOffset {
+            item_ix: 4,
+            offset_in_item: px(-16.),
+        });
+        let offset = state.logical_scroll_top();
+        assert_eq!(offset.item_ix, 4);
+        assert_eq!(offset.offset_in_item, px(0.));
+        state.scroll_by(px(6.));
+        assert_eq!(state.logical_scroll_top().offset_in_item, px(6.));
     }
 
     #[gpui::test]
