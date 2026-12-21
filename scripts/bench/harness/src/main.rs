@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use scenarios::Transcript;
+use scenarios::{Before, Transcript};
 
 #[derive(Default)]
 pub struct Sample {
@@ -90,12 +90,17 @@ const METRICS: &[Metric] = &[
             Case {
                 name: "4mb",
                 what: "4 MB log, warm: another client had the Server revive it just before",
-                run: || scenarios::switch(4_000_000),
+                run: || scenarios::switch(fixture::history(4_000_000), Before::Revived),
             },
             Case {
                 name: "50kb",
                 what: "50 KB log, warm",
-                run: || scenarios::switch(50_000),
+                run: || scenarios::switch(fixture::history(50_000), Before::Revived),
+            },
+            Case {
+                name: "child180mb",
+                what: "180 MB log, 90% Subagent content, no replay base; cold: parked until the click",
+                run: || scenarios::switch(fixture::delegating_history(), Before::Parked),
             },
         ],
     },
@@ -106,12 +111,12 @@ const METRICS: &[Metric] = &[
             Case {
                 name: "n20",
                 what: "20 open Threads, 2 MB logs each",
-                run: || scenarios::server_start(20),
+                run: || scenarios::server_start(fixture::open_threads(20)),
             },
             Case {
                 name: "n1",
                 what: "1 open Thread, 2 MB log",
-                run: || scenarios::server_start(1),
+                run: || scenarios::server_start(fixture::open_threads(1)),
             },
         ],
     },
@@ -248,6 +253,11 @@ fn usage() -> ! {
 fn main() {
     isolate();
     let args: Vec<String> = std::env::args().collect();
+    if let [_, mode, store] = args.as_slice() {
+        if mode == "serve" {
+            return window::ServerProcess::run(Path::new(store));
+        }
+    }
     let Some(metric) = args
         .get(1)
         .and_then(|name| METRICS.iter().find(|metric| metric.name == name))
