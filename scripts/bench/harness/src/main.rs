@@ -118,6 +118,11 @@ const METRICS: &[Metric] = &[
                 what: "1 open Thread, 2 MB log",
                 run: || scenarios::server_start(fixture::open_threads(1)),
             },
+            Case {
+                name: "big1",
+                what: "1 open Thread, `switch child180mb`'s log",
+                run: || scenarios::server_start(fixture::open_delegating_history()),
+            },
         ],
     },
     Metric {

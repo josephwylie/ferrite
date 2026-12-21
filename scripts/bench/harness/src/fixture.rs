@@ -709,3 +709,14 @@ pub fn delegating_history() -> PathBuf {
         assert!(marks > 0 && bases == 0 && (0.85..0.95).contains(&share), "the log has another shape");
     })
 }
+
+/// `delegating_history`, its Thread open.
+pub fn open_delegating_history() -> PathBuf {
+    kept("delegating-180mb-open", |dir| {
+        copy_dir(&delegating_history(), dir);
+        let store = Store::open(&dir.join("threads")).expect("open the fixture's Store");
+        for (thread, ..) in Built::load(dir).threads {
+            store.mark_open(thread).expect("mark the Thread open");
+        }
+    })
+}
