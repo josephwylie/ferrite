@@ -15,29 +15,8 @@ fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1_000.0
 }
 
-pub fn run(metric: &str, case: &str) -> Sample {
-    match (metric, case) {
-        ("stream-delta", "heavy") => stream(Transcript::Heavy, 0),
-        ("stream-delta", "easy") => stream(Transcript::Easy, 0),
-        ("nav-parked", "parked500") => stream(Transcript::Easy, 500),
-        ("nav-parked", "parked0") => stream(Transcript::Easy, 0),
-        ("switch", "4mb") => switch(4_000_000),
-        ("switch", "50kb") => switch(50_000),
-        ("server-start", "n20") => server_start(20),
-        ("server-start", "n1") => server_start(1),
-        _ => panic!("no case {case} for {metric}"),
-    }
-}
-
-pub fn alternate<'a>(metric: &str, cases: &[&'a str], runs: usize) -> Vec<(&'a str, Sample)> {
-    match metric {
-        "stamp" => stamp(cases, runs),
-        _ => panic!("{metric} runs in its own processes"),
-    }
-}
-
 #[derive(Clone, Copy, PartialEq)]
-enum Transcript {
+pub enum Transcript {
     Heavy,
     Easy,
 }
@@ -50,7 +29,7 @@ const AGENT_PACE: Duration = Duration::from_millis(25);
 
 const LONG_STEP_MS: f64 = 4.0;
 
-fn stream(transcript: Transcript, parked: usize) -> Sample {
+pub fn stream(transcript: Transcript, parked: usize) -> Sample {
     let dir = fixture::scratch("stream");
     let store = dir.join("threads");
     if parked > 0 {
@@ -237,7 +216,7 @@ fn wait_for(window: &mut Window, words: &str, patience: Duration) -> bool {
     false
 }
 
-fn switch(bytes: u64) -> Sample {
+pub fn switch(bytes: u64) -> Sample {
     let kept = fixture::kept(&format!("history-{bytes}"), |dir| {
         fixture::build_store(
             dir,
@@ -317,7 +296,7 @@ fn switch(bytes: u64) -> Sample {
     sample
 }
 
-fn server_start(threads: usize) -> Sample {
+pub fn server_start(threads: usize) -> Sample {
     let kept = fixture::kept(&format!("open-{threads}"), |dir| {
         let plans: Vec<Planned> = (0..threads)
             .map(|_| Planned {
@@ -502,46 +481,32 @@ fn repo(files: usize) -> PathBuf {
     })
 }
 
-fn stamp<'a>(cases: &[&'a str], runs: usize) -> Vec<(&'a str, Sample)> {
-    let repos: Vec<(&str, PathBuf, usize)> = cases
-        .iter()
-        .map(|case| {
-            let files = if *case == "files100k" { 100_000 } else { 10 };
-            (*case, repo(files), files)
-        })
-        .collect();
-    let mut out = Vec::new();
-    for (_, dir, _) in &repos {
-        ferrite_core::git_read::checkout_stamp(dir, &[]);
+pub fn stamp(files: usize) -> Sample {
+    let dir = repo(files);
+    ferrite_core::git_read::checkout_stamp(&dir, &[]);
+    let mut sample = Sample::default();
+    let started = Instant::now();
+    let stamp = ferrite_core::git_read::checkout_stamp(&dir, &[]);
+    sample.set("stamp_ms", ms(started.elapsed()));
+    let started = Instant::now();
+    let status = Command::new("git")
+        .args(["status", "--porcelain"])
+        .current_dir(&dir)
+        .stdout(Stdio::null())
+        .status();
+    sample.set("git_status_ms_for_scale", ms(started.elapsed()));
+    if stamp.is_none() || !status.is_ok_and(|status| status.success()) {
+        sample.errors += 1;
     }
-    for _ in 0..runs {
-        for (case, dir, files) in &repos {
-            let mut sample = Sample::default();
-            let started = Instant::now();
-            let stamp = ferrite_core::git_read::checkout_stamp(dir, &[]);
-            sample.set("stamp_ms", ms(started.elapsed()));
-            let started = Instant::now();
-            let status = Command::new("git")
-                .args(["status", "--porcelain"])
-                .current_dir(dir)
-                .stdout(Stdio::null())
-                .status();
-            sample.set("git_status_ms_for_scale", ms(started.elapsed()));
-            if stamp.is_none() || !status.is_ok_and(|status| status.success()) {
-                sample.errors += 1;
-            }
-            let file = dir.join("src/m0000/f000.rs");
-            let then = std::fs::metadata(&file).and_then(|meta| meta.modified()).unwrap();
-            let handle = std::fs::File::options().write(true).open(&file).unwrap();
-            handle.set_modified(then - Duration::from_secs(3_600)).unwrap();
-            if ferrite_core::git_read::checkout_stamp(dir, &[]) == stamp {
-                eprintln!("bench: the stamp did not move with a file");
-                sample.errors += 1;
-            }
-            handle.set_modified(then).unwrap();
-            sample.work = format!("{files} tracked files walked per stamp");
-            out.push((*case, sample));
-        }
+    let file = dir.join("src/m0000/f000.rs");
+    let then = std::fs::metadata(&file).and_then(|meta| meta.modified()).unwrap();
+    let handle = std::fs::File::options().write(true).open(&file).unwrap();
+    handle.set_modified(then - Duration::from_secs(3_600)).unwrap();
+    if ferrite_core::git_read::checkout_stamp(&dir, &[]) == stamp {
+        eprintln!("bench: the stamp did not move with a file");
+        sample.errors += 1;
     }
-    out
+    handle.set_modified(then).unwrap();
+    sample.work = format!("{files} tracked files walked per stamp");
+    sample
 }

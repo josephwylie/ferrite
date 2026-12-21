@@ -1,7 +1,7 @@
 # Perf baseline: `ferrite-bench`
 
-One command per metric. Each command runs the production code on a heavy case
-and an easy case, alternating them (A, B, A, B, ...). It prints, per case, the
+One command per metric. Each command runs the production code on heavy and
+easy cases, alternating them (A, B, A, B, ...). It prints, per case, the
 median and range of the runs, the error count, and the work done. Report
 numbers only from a `--release` build, the profile the Windows installer
 ships.
@@ -18,18 +18,29 @@ target/release/ferrite-bench.exe nav-parked     # suspect 4
 target/release/ferrite-bench.exe stamp          # suspect 5
 ```
 
+Run it with no arguments for the metrics and their cases (`METRICS` in
+`harness/src/main.rs`).
+
 Flags:
 - `--runs N` sets the runs per case (default 5).
-- `--case <case>` runs one case once and prints its `BENCH {json}` line. `stamp` has no `--case`.
+- `--case <case>` runs one case once and prints its `BENCH {json}` line.
+- `--case <case> --base <path to another ferrite-bench>` compares two builds.
+  It runs the case in the other build, then in this one, `--runs` times over,
+  so both meet the same machine noise.
 
-Every run except `stamp`'s starts in a fresh process with a fresh Store.
+Every run starts in a fresh process with a fresh Store.
+
+To compare a change with its base, build both packages in the base's
+checkout too and pass that `ferrite-bench`. `server-start` starts the
+`ferrited` beside each `ferrite-bench`, so copy an executable elsewhere only
+together with its `ferrited`.
 
 ## Metrics
 
-| Metric | Cases, heavy then easy | What it times |
+| Metric | Cases | What it times |
 |---|---|---|
 | `stream-delta` | `heavy`: 200 Blocks (100 Reads, 100 long answer paragraphs, each with about 24 inline code spans, about 9 of them checkout paths). `easy`: one short answer. | 120 words streamed one at a time into the focused Pane, about 25 ms apart. Per delta: the window step that drew it (`carried_step_ms`), all window steps from the send until it was drawn, and the wall time from the agent's send to the frame (`send_to_drawn_wall_ms`). Also the window thread's busy share while streaming. |
-| `switch` | `4mb` and `50kb` of log | From a click on the Thread's nav row to the first frame that draws its last answer (`click_to_drawn_ms`), and the window's busy time in between. The Thread was revived by another client, so this window has never watched it. |
+| `switch` | `4mb` and `50kb` of log | From a click on the Thread's nav row to the first frame that draws its last answer (`click_to_drawn_ms`), and the window's busy time in between. These cases are warm: another client had the Server revive the Thread seconds before, and the Server holds a revived Thread for 60 s. The click finds it in memory, so they time the history's trip to the window and the window's work, not the log's read. |
 | `server-start` | `n20` and `n1` open Threads, about 2 MB logs each | From spawning `ferrited server` to the window welcome and to the first API answer (`thread.list`). Then the same start in this process, timed in parts: Store opened, Engine made, each Thread revived. |
 | `nav-parked` | `parked500` and `parked0` parked Threads | The `stream-delta` measurement on the easy transcript. Work done once at window start is timed apart, as `settle_ms`. |
 | `stamp` | `files100k` and `files10` tracked files | One `git_read::checkout_stamp` on a warm cache. `git status` is timed alongside it for scale. |

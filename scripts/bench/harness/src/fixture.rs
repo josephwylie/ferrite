@@ -27,8 +27,8 @@ pub fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// Only once process `pid` has exited: Windows will not delete a file a live
-/// process holds open.
+/// Removes the folders of process `pid`. Windows will not delete a file a live
+/// process holds open, so call it again once `pid` has exited.
 pub fn forget(pid: u32) {
     let _ = std::fs::remove_dir_all(root().join("default-store").join(pid.to_string()));
     let prefix = format!("{pid}-");
