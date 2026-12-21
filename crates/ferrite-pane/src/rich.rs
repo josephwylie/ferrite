@@ -1847,6 +1847,47 @@ mod file_link_tests {
         );
     }
 
+    /// The table track's size and the room it has, in a column `width` wide.
+    fn table_track(
+        cx: &mut TestAppContext,
+        source: &str,
+        width: f32,
+    ) -> (gpui::Size<gpui::Pixels>, gpui::Pixels) {
+        let (_view, cx) = fixture(cx, source);
+        cx.simulate_resize(gpui::size(px(width), px(900.)));
+        cx.run_until_parked();
+        let track = cx
+            .debug_bounds("markdown-table-track")
+            .expect("the table's track");
+        let viewport = cx
+            .debug_bounds("horizontal-scroll-viewport")
+            .expect("the table's viewport");
+        (track.size, viewport.size.width)
+    }
+
+    /// Prose in any column wraps inside the pane: nothing is left past its
+    /// edge to scroll to.
+    #[gpui::test]
+    fn a_table_of_sentences_wraps_inside_the_pane(cx: &mut TestAppContext) {
+        let sentence = "Moves the conversation, unpushed commits and uncommitted files over";
+        for source in [
+            format!("| What | Why |\n|---|---|\n| **{sentence}** (#1) | {sentence}. {sentence}. `git worktree add` |"),
+            format!("| # | What | Why | Cost |\n|---|---|---|---|\n| 1 | {sentence} | {sentence} | {sentence} |"),
+        ] {
+            for width in [420., 640., 1000.] {
+                let (track, room) = table_track(cx, &source, width);
+                assert!(
+                    track.width <= room + px(1.),
+                    "{track:?} in {room:?} at {width}: {source}"
+                );
+                assert!(
+                    f32::from(track.height) > theme::BAR_LG + theme::BAR + 2.0,
+                    "the sentences wrap: {track:?} at {width}"
+                );
+            }
+        }
+    }
+
     #[gpui::test]
     fn fenced_code_copy_preserves_source_and_confirms_without_copying_chrome(
         cx: &mut TestAppContext,
