@@ -984,13 +984,15 @@ impl Paragraph {
         text
     }
 
-    /// Ferrite: each line's width as `Inline` lays it out, its ends
-    /// trimmed: every run in its own face over `base` — bold in the
+    /// Ferrite: the width of each piece of the text that ends at a char
+    /// `ends_piece` takes (its lines, or its words) as `Inline` lays it
+    /// out, its ends trimmed: every run in its own face over `base` — bold in the
     /// style's strong, inline code in `inline_code_font` with its wash's
     /// `pad` either side — summed run by run through `width` (text and its
-    /// one `TextRun`). Blank lines are left out.
-    pub(super) fn line_widths(
+    /// one `TextRun`). Blank pieces are left out.
+    pub(super) fn piece_widths(
         &self,
+        ends_piece: fn(char) -> bool,
         base: &gpui::TextStyle,
         style: &TextViewStyle,
         mut width: impl FnMut(&str, gpui::TextRun) -> f32,
@@ -1012,10 +1014,10 @@ impl Paragraph {
         let pad = style.inline_code_wash().map_or(0., |wash| f32::from(wash.pad));
         let mut widths = Vec::new();
         let mut start = 0;
-        for line in text.split('\n') {
-            let trimmed = line.trim();
-            let at = start + (trimmed.as_ptr() as usize - line.as_ptr() as usize);
-            start += line.len() + 1;
+        for piece in text.split_inclusive(ends_piece) {
+            let trimmed = piece.trim();
+            let at = start + (trimmed.as_ptr() as usize - piece.as_ptr() as usize);
+            start += piece.len();
             if trimmed.is_empty() {
                 continue;
             }
@@ -2471,6 +2473,11 @@ impl BlockNode {
     /// - Narrower than the floors: the table keeps the floor widths and
     ///   scrolls horizontally, so no content ever becomes unreachable.
     ///
+    /// Ferrite: with `style.trailing_column_w` the floor is a column's
+    /// longest word, so a table of sentences wraps inside its frame. The
+    /// columns share the room past their floors equally, each up to its
+    /// content's width, and what is left stands after the first.
+    ///
     /// `white_space: nowrap` on `style.table_cell` composes like in CSS: the
     /// refinement keeps cell text on a single line, and the floors are raised
     /// to the full content widths so the single-line columns never shrink —
@@ -2495,6 +2502,7 @@ impl BlockNode {
         const CELL_WRAP_MAX_PX: f32 = 480.0;
         const CELL_BORDER_PX: f32 = 1.0; // border_r_1 drawn by every column but the last
         const TABLE_BORDER_PX: f32 = 2.0; // the track's border_1, left + right
+        const COLUMN_GROW: f32 = 1000.0; // over the slack's 1: columns fill first
 
         // Measure the widest text per column (max-content width). Never
         // capped: a cap would clip overflowing text *and* leave it outside
@@ -2503,7 +2511,7 @@ impl BlockNode {
         // Ferrite: measured in the face the cells draw in — the
         // `table_cell` refinement's, and the head's over it for the first
         // row (a bolder head is wider), each run in its own face
-        // (`Paragraph::line_widths`: inline code in the code family with
+        // (`Paragraph::piece_widths`: inline code in the code family with
         // its wash's room) — and with the cell's own horizontal padding
         // where the refinement sets it in pixels, so a column given its
         // content's width never wraps its widest line.
@@ -2519,7 +2527,13 @@ impl BlockNode {
         };
         let cell_pad = side(cell_refinement.padding.left, CELL_PAD_PX / 2.)
             + side(cell_refinement.padding.right, CELL_PAD_PX / 2.);
-        let mut col_w = vec![CELL_MIN_PX; col_count];
+        let trailing_w = node_cx.style.trailing_column_w().map(f32::from);
+        // With a trailing width, the last column has no room after it.
+        let ends_flush = |ix: usize| trailing_w.is_some() && ix > 0 && ix + 1 == col_count;
+        let mut col_w: Vec<f32> = (0..col_count)
+            .map(|ix| trailing_w.filter(|_| ix > 0).unwrap_or(CELL_MIN_PX))
+            .collect();
+        let mut col_word_w = vec![0.0_f32; col_count];
         for (row_ix, row) in table.children.iter().enumerate() {
             let text_style = if row_ix == 0 { &head_style } else { &body_style };
             let font_size = text_style.font_size.to_pixels(rem);
@@ -2527,14 +2541,18 @@ impl BlockNode {
                 let Some(slot) = col_w.get_mut(ix) else {
                     continue;
                 };
-                let w = cell
-                    .children
-                    .line_widths(text_style, &node_cx.style, |text, run| {
-                        let line = window.text_system().layout_line(text, font_size, &[run], None);
-                        f32::from(line.width)
-                    })
-                    .into_iter()
-                    .fold(0.0_f32, |w, line| w.max(line.ceil()));
+                let widest = |ends_piece: fn(char) -> bool| {
+                    cell.children
+                        .piece_widths(ends_piece, text_style, &node_cx.style, |text, run| {
+                            let line =
+                                window
+                                    .text_system()
+                                    .layout_line(text, font_size, &[run], None);
+                            f32::from(line.width)
+                        })
+                        .into_iter()
+                        .fold(0.0_f32, |w, piece| w.max(piece.ceil()))
+                };
                 // Border-box widths, so the padding and border the cell draws
                 // must leave the measured text its full width.
                 let border = if ix + 1 < col_count {
@@ -2542,7 +2560,12 @@ impl BlockNode {
                 } else {
                     0.
                 };
-                *slot = slot.max(w + cell_pad + border);
+                let pad = if ends_flush(ix) { 0. } else { cell_pad };
+                *slot = slot.max(widest(|c| c == '\n') + pad + border);
+                if trailing_w.is_some() {
+                    let word = widest(char::is_whitespace) + pad + border;
+                    col_word_w[ix] = col_word_w[ix].max(word);
+                }
             }
         }
         let style = &node_cx.style;
@@ -2552,6 +2575,12 @@ impl BlockNode {
         let nowrap = style.table_cell().text.white_space == Some(WhiteSpace::Nowrap);
         let col_min_w: Vec<f32> = if nowrap {
             col_w.clone()
+        } else if trailing_w.is_some() {
+            // A longer word than this breaks.
+            col_word_w
+                .iter()
+                .map(|word| word.clamp(CELL_MIN_PX, CELL_WRAP_MIN_PX))
+                .collect()
         } else {
             col_w
                 .iter()
@@ -2591,30 +2620,28 @@ impl BlockNode {
                 let is_last_col = ix == row.children.len() - 1;
                 let width = col_w.get(ix).copied().unwrap_or(CELL_MIN_PX);
                 let min_width = col_min_w.get(ix).copied().unwrap_or(CELL_MIN_PX);
-                // Ferrite: with a trailing width, the first column takes the
-                // slack and the rest stand at that width or their content's.
-                let trailing = style.trailing_column_w().filter(|_| ix > 0).map(f32::from);
-                let (width, grow, min_width) = match (style.trailing_column_w(), trailing) {
-                    (Some(_), Some(least)) => {
-                        let fixed = (width - cell_pad).max(least);
-                        (fixed, 0., fixed)
-                    }
-                    (Some(_), None) => (width, 1., min_width),
-                    (None, _) => (width, width, min_width),
-                };
                 cells.push(
                     div()
                         .id(("cell", ix))
-                        // Measured max-content width is the flex-basis;
-                        // `flex_grow` (proportional to it) distributes extra
-                        // space so a narrow table still fills the frame, while
-                        // shrinking is clamped at `min_w` — the flex engine
-                        // squeezes columns (their text wraps) down to the
-                        // floors before the track starts to scroll.
-                        .flex_basis(px(width))
-                        .flex_grow(grow)
-                        .flex_shrink(1.)
                         .min_w(px(min_width))
+                        .map(|this| match trailing_w {
+                            Some(_) => this
+                                .flex_basis(px(min_width))
+                                .flex_grow(COLUMN_GROW)
+                                .flex_shrink_0()
+                                .max_w(px(width)),
+                            // Measured max-content width is the flex-basis;
+                            // `flex_grow` (proportional to it) distributes
+                            // extra space so a narrow table still fills the
+                            // frame, while shrinking is clamped at `min_w` —
+                            // the flex engine squeezes columns (their text
+                            // wraps) down to the floors before the track
+                            // starts to scroll.
+                            None => this
+                                .flex_basis(px(width))
+                                .flex_grow(width)
+                                .flex_shrink(1.),
+                        })
                         .overflow_hidden()
                         .when(align == ColumnumnAlign::Center, |this| this.text_center())
                         .when(align == ColumnumnAlign::Right, |this| this.text_right())
@@ -2625,9 +2652,13 @@ impl BlockNode {
                         })
                         .refine_style(&style.table_cell())
                         .when(row_ix == 0, |this| this.refine_style(&style.table_head()))
-                        .when(trailing.is_some(), |this| this.px_0())
+                        .when(ends_flush(ix), |this| this.pr_0())
                         .child(cell.children.render(node_cx, window, cx)),
                 );
+                // Grows once the columns have all they need.
+                if trailing_w.is_some() && ix == 0 {
+                    cells.push(div().id("slack").flex_basis(px(0.)).flex_grow(1.));
+                }
             }
             rows.push(
                 div()

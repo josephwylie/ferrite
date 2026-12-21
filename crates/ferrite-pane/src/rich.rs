@@ -970,10 +970,11 @@ pub fn style_at(rem_size: gpui::Pixels, base: gpui::Pixels) -> TextViewStyle {
         })
         .with_inline_code_font(Some(theme::FONT_CODE.into()))
         .with_inline_code_wash(Some(inline_code_wash()))
-        // A table's rules run the full column (Claude's); its first column
-        // takes the slack and every other stands `TABLE_COLUMN_W` wide, or
-        // its content's width — inline code at its own face — past that,
-        // with no room after it (the prototype's `.tbl`); every one
+        // A table's rules run the full column (Claude's); every column after
+        // its first stands `TABLE_COLUMN_W` wide or its content's width —
+        // inline code at its own face — past that, the slack before them
+        // and no room after the last (the prototype's `.tbl`). Where the
+        // contents are wider than the pane, their text wraps; every one
         // left-aligned as Claude's are — numbers too, unless the table's
         // own `---:` asks otherwise; its rules, the head's and the rows',
         // are the one `LINE`.
