@@ -21,7 +21,11 @@ pub enum Transcript {
     Heavy,
     /// One short answer before the streamed one.
     Easy,
+    /// `LONG_ANSWER` bytes of prose already in the streamed answer.
+    LongAnswer,
 }
+
+const LONG_ANSWER: usize = 40_000;
 
 const DELTAS: usize = 120;
 
@@ -91,6 +95,19 @@ pub fn stream(transcript: Transcript, parked: usize) -> Sample {
                 text: "Looking at the reconcile path now.\n\n".into(),
             },
         )),
+        Transcript::LongAnswer => {
+            let mut prose = String::new();
+            for paragraph in 0.. {
+                if prose.len() >= LONG_ANSWER {
+                    break;
+                }
+                prose.push_str(&fixture::answer_paragraph(paragraph));
+                prose.push_str("\n\n");
+            }
+            for text in fixture::deltas(&prose, 400) {
+                events.push(fixture::main_content(STREAMED_ID, ExecutionEvent::TextDelta { text }));
+            }
+        }
     }
     events.push(fixture::main_content(
         STREAMED_ID,
@@ -174,6 +191,7 @@ pub fn stream(transcript: Transcript, parked: usize) -> Sample {
         match transcript {
             Transcript::Heavy => "200 Blocks",
             Transcript::Easy => "2 Blocks",
+            Transcript::LongAnswer => "one answer of over 40 KB",
         },
     );
     sample

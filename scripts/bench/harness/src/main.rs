@@ -81,6 +81,11 @@ const METRICS: &[Metric] = &[
                 what: "after one short answer",
                 run: || scenarios::stream(Transcript::Easy, 0),
             },
+            Case {
+                name: "long-answer",
+                what: "into one answer that already holds 40 KB of Markdown prose",
+                run: || scenarios::stream(Transcript::LongAnswer, 0),
+            },
         ],
     },
     Metric {
