@@ -96,12 +96,13 @@ impl Scripted {
 
 impl Spawner for Scripted {
     fn spawn(&mut self, request: SpawnRequest) -> io::Result<Box<dyn Session>> {
+        let thread = request.thread.expect("the bench starts a Session only for a Thread");
         let (tx, rx) = ferrite_core::doorbell::channel();
         let _ = tx.send(SessionEvent::Init {
-            session_id: format!("bench-session-{}", request.thread),
+            session_id: format!("bench-session-{thread}"),
             model: "claude-bench".into(),
         });
-        self.feeds.lock().unwrap().insert(request.thread, tx.clone());
+        self.feeds.lock().unwrap().insert(thread, tx.clone());
         Ok(Box::new(Fed {
             rx,
             tx,

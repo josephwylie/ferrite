@@ -453,7 +453,7 @@ fn window_welcome(
 
 fn api_first_answer(store: &Path, started: Instant) -> Option<(Duration, usize)> {
     use std::io::{BufRead, Write};
-    let address = ferrite_engine::api::address(store);
+    let address = ferrite_core::link::api_address(store);
     let request = serde_json::json!({ "id": "bench", "method": "thread.list", "params": {} });
     while started.elapsed() < Duration::from_secs(120) {
         let Ok(stream) = ferrite_core::link::connect(&address) else {
