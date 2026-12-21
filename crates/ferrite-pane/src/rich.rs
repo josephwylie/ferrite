@@ -1889,6 +1889,46 @@ mod file_link_tests {
         }
     }
 
+    /// A file link in a cell is drawn whole beside prose that can wrap, and
+    /// inside its cell where there is no room for that.
+    #[gpui::test]
+    fn a_file_link_in_a_table_is_not_cut(cx: &mut TestAppContext) {
+        let path = "crates/ferrite-pane/src/rich.rs";
+        let (_view, cx) = fixture(cx, &format!("See [{path}]({path})"));
+        cx.simulate_resize(gpui::size(px(1000.), px(900.)));
+        cx.run_until_parked();
+        let whole = card(cx, path).size.width;
+
+        let prose = "What changed in the file, in a sentence that needs to wrap";
+        for (cell, source) in [
+            (
+                "markdown-table-cell-1-0",
+                format!("| File | What |\n|---|---|\n| [{path}]({path}) | {prose} |"),
+            ),
+            (
+                "markdown-table-cell-1-1",
+                format!("| What | File |\n|---|---|\n| {prose} | [{path}]({path}) |"),
+            ),
+            (
+                "markdown-table-cell-1-1",
+                format!("| What | File | Why |\n|---|---|---|\n| {prose} | [{path}]({path}) | {prose} |"),
+            ),
+        ] {
+            let (_view, cx) = fixture(cx, &source);
+            for (width, fits) in [(1000., true), (600., true), (280., false)] {
+                cx.simulate_resize(gpui::size(px(width), px(900.)));
+                cx.run_until_parked();
+                let chip = card(cx, path);
+                let cell = cx.debug_bounds(cell).expect("the file's cell");
+                assert!(
+                    chip.right() <= cell.right(),
+                    "{chip:?} in {cell:?} at {width}: {source}"
+                );
+                assert_eq!(chip.size.width == whole, fits, "{chip:?} at {width}: {source}");
+            }
+        }
+    }
+
     #[gpui::test]
     fn fenced_code_copy_preserves_source_and_confirms_without_copying_chrome(
         cx: &mut TestAppContext,

@@ -1019,6 +1019,7 @@ pub fn inline_file(
         .debug_selector(move || selector.clone())
         .relative()
         .w(link_w)
+        .max_w_full()
         .h(size.height)
         .child(link)
         .child(button);

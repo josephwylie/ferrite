@@ -984,22 +984,61 @@ impl Paragraph {
         text
     }
 
+    /// Ferrite: the links `link_renderer` draws as elements of its own, each
+    /// with that element's width.
+    pub(super) fn link_elements(
+        &self,
+        node_cx: &NodeContext,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<(Range<usize>, f32)> {
+        let Some(renderer) = &node_cx.link_renderer else {
+            return Vec::new();
+        };
+        let mut links = Vec::new();
+        let mut offset = 0;
+        for node in &self.children {
+            for (range, mark) in &node.marks {
+                if let Some(link) = &mark.link {
+                    let link = link
+                        .identifier
+                        .as_ref()
+                        .and_then(|identifier| node_cx.link_refs.get(identifier))
+                        .unwrap_or(link);
+                    links.push((offset + range.start..offset + range.end, link.clone()));
+                }
+            }
+            offset += node.text.len();
+        }
+        let text = self.text();
+        super::inline_flow::linked_runs(&links)
+            .into_iter()
+            .filter_map(|(range, link)| {
+                let label = text.get(range.clone())?.to_owned().into();
+                let (size, _) = renderer(&link.url, &label, window, cx)?;
+                Some((range, f32::from(size.width)))
+            })
+            .collect()
+    }
+
     /// Ferrite: the width of each piece of the text that ends at a char
     /// `ends_piece` takes (its lines, or its words) as `Inline` lays it
     /// out, its ends trimmed: every run in its own face over `base` — bold in the
     /// style's strong, inline code in `inline_code_font` with its wash's
     /// `pad` either side — summed run by run through `width` (text and its
-    /// one `TextRun`). Blank pieces are left out.
+    /// one `TextRun`). Each of `elements` (`link_elements`) is whole, at its
+    /// own width. Blank pieces are left out.
     pub(super) fn piece_widths(
         &self,
         ends_piece: fn(char) -> bool,
+        elements: &[(Range<usize>, f32)],
         base: &gpui::TextStyle,
         style: &TextViewStyle,
         mut width: impl FnMut(&str, gpui::TextRun) -> f32,
     ) -> Vec<f32> {
-        // Each byte's face: (bold, code).
+        // Each byte's face: (bold, code, the element it is in).
         let text = self.text();
-        let mut faces = vec![(false, false); text.len()];
+        let mut faces = vec![(false, false, None); text.len()];
         let mut offset = 0;
         for node in &self.children {
             for (range, mark) in &node.marks {
@@ -1011,13 +1050,22 @@ impl Paragraph {
             }
             offset += node.text.len();
         }
+        for (ix, (range, _)) in elements.iter().enumerate() {
+            faces[range.clone()].fill((false, false, Some(ix)));
+        }
+        let ends = text
+            .char_indices()
+            .filter(|(at, c)| ends_piece(*c) && faces[*at].2.is_none())
+            .map(|(at, c)| at + c.len_utf8())
+            .chain([text.len()]);
         let pad = style.inline_code_wash().map_or(0., |wash| f32::from(wash.pad));
         let mut widths = Vec::new();
         let mut start = 0;
-        for piece in text.split_inclusive(ends_piece) {
+        for end in ends {
+            let piece = &text[start..end];
             let trimmed = piece.trim();
             let at = start + (trimmed.as_ptr() as usize - piece.as_ptr() as usize);
-            start += piece.len();
+            start = end;
             if trimmed.is_empty() {
                 continue;
             }
@@ -1027,7 +1075,12 @@ impl Paragraph {
                 if ix < trimmed.len() && faces[at + ix] == faces[at + run_start] {
                     continue;
                 }
-                let (bold, code) = faces[at + run_start];
+                let (bold, code, element) = faces[at + run_start];
+                if let Some(element) = element {
+                    sum += elements[element].1;
+                    run_start = ix;
+                    continue;
+                }
                 let mut face = base.clone();
                 if bold {
                     face = face.highlight(style.strong());
@@ -2473,10 +2526,11 @@ impl BlockNode {
     /// - Narrower than the floors: the table keeps the floor widths and
     ///   scrolls horizontally, so no content ever becomes unreachable.
     ///
-    /// Ferrite: with `style.trailing_column_w` the floor is a column's
+    /// Ferrite: with `style.trailing_column_w` a column starts at its
     /// longest word, so a table of sentences wraps inside its frame. The
-    /// columns share the room past their floors equally, each up to its
-    /// content's width, and what is left stands after the first.
+    /// columns share the room past that equally, each up to its content's
+    /// width, and what is left stands after the first. Without the room for
+    /// every longest word, the long ones break before the track scrolls.
     ///
     /// `white_space: nowrap` on `style.table_cell` composes like in CSS: the
     /// refinement keeps cell text on a single line, and the floors are raised
@@ -2502,6 +2556,7 @@ impl BlockNode {
         const CELL_WRAP_MAX_PX: f32 = 480.0;
         const CELL_BORDER_PX: f32 = 1.0; // border_r_1 drawn by every column but the last
         const TABLE_BORDER_PX: f32 = 2.0; // the track's border_1, left + right
+        const WORD_WHOLE_MAX_PX: f32 = 320.0; // a longer word breaks sooner
         const COLUMN_GROW: f32 = 1000.0; // over the slack's 1: columns fill first
 
         // Measure the widest text per column (max-content width). Never
@@ -2541,15 +2596,14 @@ impl BlockNode {
                 let Some(slot) = col_w.get_mut(ix) else {
                     continue;
                 };
+                let elements = cell.children.link_elements(node_cx, window, cx);
+                let shape = |text: &str, run| {
+                    let text_system = window.text_system();
+                    f32::from(text_system.layout_line(text, font_size, &[run], None).width)
+                };
                 let widest = |ends_piece: fn(char) -> bool| {
                     cell.children
-                        .piece_widths(ends_piece, text_style, &node_cx.style, |text, run| {
-                            let line =
-                                window
-                                    .text_system()
-                                    .layout_line(text, font_size, &[run], None);
-                            f32::from(line.width)
-                        })
+                        .piece_widths(ends_piece, &elements, text_style, &node_cx.style, shape)
                         .into_iter()
                         .fold(0.0_f32, |w, piece| w.max(piece.ceil()))
                 };
@@ -2576,7 +2630,6 @@ impl BlockNode {
         let col_min_w: Vec<f32> = if nowrap {
             col_w.clone()
         } else if trailing_w.is_some() {
-            // A longer word than this breaks.
             col_word_w
                 .iter()
                 .map(|word| word.clamp(CELL_MIN_PX, CELL_WRAP_MIN_PX))
@@ -2614,21 +2667,25 @@ impl BlockNode {
         let row_count = table.children.len();
         let mut rows = Vec::with_capacity(row_count);
         for (row_ix, row) in table.children.iter().enumerate() {
-            let mut cells = Vec::with_capacity(row.children.len());
-            for (ix, cell) in row.children.iter().enumerate() {
+            let mut cells = Vec::with_capacity(col_count);
+            // Ferrite: a row short of cells (one still streaming in) keeps
+            // the columns of the others.
+            for ix in 0..col_count {
+                let cell = row.children.get(ix);
                 let align = table.display_align(ix, style.numeric_columns_right());
-                let is_last_col = ix == row.children.len() - 1;
-                let width = col_w.get(ix).copied().unwrap_or(CELL_MIN_PX);
-                let min_width = col_min_w.get(ix).copied().unwrap_or(CELL_MIN_PX);
+                let is_last_col = ix + 1 == col_count;
+                let width = col_w[ix];
+                let min_width = col_min_w[ix];
                 cells.push(
                     div()
                         .id(("cell", ix))
+                        .debug_selector(|| format!("markdown-table-cell-{row_ix}-{ix}"))
                         .min_w(px(min_width))
                         .map(|this| match trailing_w {
                             Some(_) => this
-                                .flex_basis(px(min_width))
+                                .flex_basis(px(col_word_w[ix].min(WORD_WHOLE_MAX_PX)))
                                 .flex_grow(COLUMN_GROW)
-                                .flex_shrink_0()
+                                .flex_shrink(1.)
                                 .max_w(px(width)),
                             // Measured max-content width is the flex-basis;
                             // `flex_grow` (proportional to it) distributes
@@ -2653,7 +2710,7 @@ impl BlockNode {
                         .refine_style(&style.table_cell())
                         .when(row_ix == 0, |this| this.refine_style(&style.table_head()))
                         .when(ends_flush(ix), |this| this.pr_0())
-                        .child(cell.children.render(node_cx, window, cx)),
+                        .children(cell.map(|cell| cell.children.render(node_cx, window, cx))),
                 );
                 // Grows once the columns have all they need.
                 if trailing_w.is_some() && ix == 0 {
