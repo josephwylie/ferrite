@@ -94,7 +94,15 @@ What each Surface puts there and shows under it:
   page has the keyboard, a browser's keys go to the page. With no page it
   lists recent ones and local servers. Find, zoom and DevTools are its.
 - **Terminal** has find, split and new in its row, and its tab carries
-  the shell's own title. Closing a shell that runs something asks first.
+  the shell's own title. A tab splits right or down to four shells at
+  most, and the one last pressed gives the title. The wheel, in a program
+  that fills the screen, is that program's; with Shift it is the
+  scrollback's. On Windows, Ctrl with a letter is the shell's, so the
+  Terminal's own keys take Shift (`Ctrl+Shift+F` finds), but for Copy
+  with a selection, Paste and the Terminal toggle. Closing a shell that
+  runs something asks first, and leaving Ferrite asks for this machine's
+  shells. What a shell on another machine runs is not known here, so
+  closing one that has been typed in always asks.
 - **Pull request** acts through `gh` itself, not through the agent, with
   the merge method chosen and the forge's own error shown.
 - **Side chat** has the Pane's Composer, shows what the agent asks, and
