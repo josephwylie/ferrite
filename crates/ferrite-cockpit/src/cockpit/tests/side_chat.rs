@@ -1354,6 +1354,80 @@ fn a_parked_thread_comes_back_on_its_side_chats_card(cx: &mut TestAppContext) {
     lands_on_the_card(&view, owner, "from parked", cx);
 }
 
+/// A parked Thread's row says that its side chat waits, on a folded shelf
+/// too, and says nothing once it is answered.
+#[gpui::test]
+fn a_parked_threads_row_says_its_side_chat_waits(cx: &mut TestAppContext) {
+    let (view, fake, cx) = answered_among("side-chat-parked-mark", 2, cx);
+    asked_back(&view, &fake, super::decision_box::bash("ask", "ls"), cx);
+    let owner = owner(&view, cx);
+    view.update(cx, |view, cx| view.close_pane(PaneIdentity::Thread(owner), cx));
+    settles(cx);
+    let row = format!("nav-thread-{}", owner.thread().get());
+    assert!(debug_bounds(cx, row.clone()).is_some(), "its row shows on the folded shelf");
+    let status = |cx: &mut gpui::VisualTestContext| view.read_with(cx, |view, cx| view.thread_row(owner, cx).status);
+    assert!(matches!(status(cx), ferrite_pane::status::ThreadState::Waiting(_)), "{:?}", status(cx));
+
+    press_row(owner, cx);
+    cx.simulate_keystrokes("1");
+    settles(cx);
+    view.update(cx, |view, cx| view.close_pane(PaneIdentity::Thread(owner), cx));
+    settles(cx);
+    assert_eq!(status(cx), ferrite_pane::status::ThreadState::Parked);
+    assert!(debug_bounds(cx, row).is_none(), "folded away again");
+}
+
+/// A side chat's toast names the Thread it belongs to.
+#[gpui::test]
+fn a_side_chats_toast_names_its_thread(cx: &mut TestAppContext) {
+    use ferrite_nav::notifications::{Alert, RowTarget};
+    let (view, fake, cx) = answered("side-chat-toast", cx);
+    let owner = owner(&view, cx);
+    let renamed = view.update(cx, |view, cx| view.cockpit.update(cx, |cockpit, _| cockpit.rename_thread(owner, "Alpha")));
+    renamed.now().unwrap();
+    let (fork, _) = asked_back(&view, &fake, super::decision_box::bash("ask", "ls"), cx);
+    let title = view.read_with(cx, |view, cx| {
+        let handle = view.cockpit.read(cx).thread(fork).unwrap().pending_decisions()[0].handle.clone();
+        let id = ferrite_core::notifications::DecisionNoticeId { thread: fork.thread(), handle };
+        let alert = Alert { target: RowTarget::Decision(id), thread: fork };
+        view.alert_row(&alert, ferrite_core::clock::system_time(), cx).expect("the request's row").title
+    });
+    assert_eq!(title, "Alpha");
+}
+
+/// A new side chat is in its Thread's permission mode before its first
+/// turn, says so in its Composer, and shift-tab changes it.
+#[gpui::test]
+fn a_new_side_chat_starts_in_its_threads_mode_and_changes_it(cx: &mut TestAppContext) {
+    let choice = |value: &str| ferrite_core::PermissionModeChoice { value: value.into(), label: value.into() };
+    let (view, fake, cx) = answered("side-chat-mode", cx);
+    *fake.modes.borrow_mut() = Some(["default", "acceptEdits", "plan"].map(choice).to_vec());
+    let owner = owner(&view, cx);
+    let main = fake.streams.borrow()[0].clone();
+    main.send(SessionEvent::PermissionMode { mode: "plan".into() }).unwrap();
+    main.send(SessionEvent::TextDelta { text: "beta\n\n".into() }).unwrap();
+    tick(cx);
+
+    open_chat(&view, cx);
+    let fork = view.read_with(cx, |view, cx| shown_fork(view, owner, cx)).unwrap();
+    let mode = |cx: &mut gpui::VisualTestContext| {
+        view.read_with(cx, |view, cx| view.cockpit.read(cx).thread(fork).unwrap().permission_mode().map(str::to_owned))
+    };
+    assert_eq!(mode(cx).as_deref(), Some("plan"));
+    let chip = bounds(cx, format!("composer-mode-{}", fork.thread().get()));
+    assert!(cx.debug_bounds("side-chat").unwrap().contains(&chip.center()), "{chip:?}");
+    let spawned = fake.spawned_modes.borrow().len();
+
+    cx.simulate_keystrokes("shift-tab");
+    tick(cx);
+    assert_eq!(fake.spawned_modes.borrow()[spawned..], [Some("plan".into())], "its agent starts in the Thread's mode");
+    let asked = fake.controls.borrow().clone();
+    assert!(
+        matches!(&asked[..], [ferrite_core::SessionControl::SetPermissionMode { mode }] if mode == "default"),
+        "{asked:?}"
+    );
+}
+
 /// The card's menu of answers stays in the window at the Panel's default
 /// width and at its least.
 #[gpui::test]
