@@ -26,6 +26,8 @@ Changed from upstream:
   public and kept outside tests too, for `git_read::git_spawns_on_this_thread`.
 - `highlight.rs`: adds `Highlighter::plain`, a highlighter with no syntax
   theme — Ferrite colours code with its own lexer.
+- `diff.rs`: `collapse_context` is public: Ferrite folds a diff again once
+  its whitespace-only changes are left out.
 - `export.rs`: keeps the comment formatting (`format_comment`, `format_all`)
   and its tests; the export destinations (`ExportTarget`, the clipboard, the
   herdr agent) and `send_failure` are gone. Ferrite's destination is the

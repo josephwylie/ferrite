@@ -148,12 +148,12 @@ fn a_comment_on_the_uncommitted_work_rides_the_next_prompt(cx: &mut TestAppConte
     );
     cx.simulate_keystrokes("down down shift-down c");
     tick(cx);
-    assert!(cx.debug_bounds("review-comment-field").is_some());
+    assert!(cx.debug_bounds("diff-comment-field").is_some());
     cx.simulate_input("keep it 1");
     cx.simulate_keystrokes("enter");
     tick(cx);
     assert!(
-        cx.debug_bounds("review-comment").is_some(),
+        cx.debug_bounds("diff-comment").is_some(),
         "the comment hangs under its lines"
     );
     assert_eq!(
@@ -199,15 +199,15 @@ fn the_mouse_picks_comments_and_switches_scope(cx: &mut TestAppContext) {
     cx.simulate_resize(gpui::size(px(1440.), px(900.)));
     tick(cx);
     open_review(&view, Scope::Uncommitted, cx);
-    let line = cx.debug_bounds("review-line-1").expect("drawn");
+    let line = cx.debug_bounds("diff-row-0-0").expect("drawn");
     cx.simulate_click(line.center(), gpui::Modifiers::none());
     tick(cx);
     let comment = cx
-        .debug_bounds("review-add-comment")
+        .debug_bounds("diff-add-comment")
         .expect("beside the pick");
     cx.simulate_click(comment.center(), gpui::Modifiers::none());
     tick(cx);
-    assert!(cx.debug_bounds("review-comment-field").is_some());
+    assert!(cx.debug_bounds("diff-comment-field").is_some());
     cx.simulate_input("why?");
     cx.simulate_keystrokes("enter");
     tick(cx);
@@ -305,8 +305,8 @@ fn shift_click_ranges_and_the_chip_drops_the_comments(cx: &mut TestAppContext) {
         cx.debug_bounds("panel").is_none(),
         "the panel gives way to the Review's column"
     );
-    let first = cx.debug_bounds("review-line-1").expect("drawn");
-    let last = cx.debug_bounds("review-line-3").expect("drawn");
+    let first = cx.debug_bounds("diff-row-0-0").expect("drawn");
+    let last = cx.debug_bounds("diff-row-0-2").expect("drawn");
     cx.simulate_click(first.center(), gpui::Modifiers::none());
     cx.simulate_click(last.center(), gpui::Modifiers::shift());
     tick(cx);
@@ -327,7 +327,7 @@ fn shift_click_ranges_and_the_chip_drops_the_comments(cx: &mut TestAppContext) {
         view.read_with(cx, |view, cx| view.panes[0].read(cx).composer.read(cx).is_empty()),
         "the × drops them all"
     );
-    assert!(cx.debug_bounds("review-comment").is_none());
+    assert!(cx.debug_bounds("diff-comment").is_none());
 }
 
 /// A right-click in the diff opens the context menu on the pick — kept
@@ -344,9 +344,9 @@ fn the_right_click_menu_comments_opens_and_copies(cx: &mut TestAppContext) {
     open_review(&view, Scope::Uncommitted, cx);
     let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
     let none = gpui::Modifiers::none();
-    let first = cx.debug_bounds("review-line-1").expect("drawn").center();
-    let second = cx.debug_bounds("review-line-2").expect("drawn").center();
-    let added = cx.debug_bounds("review-line-3").expect("drawn").center();
+    let first = cx.debug_bounds("diff-row-0-0").expect("drawn").center();
+    let second = cx.debug_bounds("diff-row-0-1").expect("drawn").center();
+    let added = cx.debug_bounds("diff-row-0-2").expect("drawn").center();
     let right_click = |at, cx: &mut gpui::VisualTestContext| {
         cx.simulate_mouse_down(at, gpui::MouseButton::Right, none);
         tick(cx);
@@ -389,7 +389,7 @@ fn the_right_click_menu_comments_opens_and_copies(cx: &mut TestAppContext) {
         view.press_menu_row(comment, window, cx)
     });
     tick(cx);
-    assert!(cx.debug_bounds("review-comment-field").is_some());
+    assert!(cx.debug_bounds("diff-comment-field").is_some());
     cx.simulate_input("why 2?");
     cx.simulate_keystrokes("enter");
     tick(cx);
@@ -487,14 +487,14 @@ fn the_last_turn_reads_what_changed_since_the_prompt(cx: &mut TestAppContext) {
         .read_with(cx, |view, _| view.panes[0].review.review())
         .expect("a review is open");
     until(cx, |cx| {
-        review.read_with(cx, |review, _| {
-            review.place(1).map(|(path, _)| path.to_string())
+        review.read_with(cx, |review, cx| {
+            review.place(1, cx).map(|(path, _)| path.to_string())
         }) == Some("notes.md".into())
     });
-    review.read_with(cx, |review, _| {
-        assert_eq!(review.place(0), None, "the file's row");
-        assert_eq!(review.place(1), Some(("notes.md", 1)));
-        assert_eq!(review.place(2), None, "only the turn's own change");
+    review.read_with(cx, |review, cx| {
+        assert_eq!(review.place(0, cx), None, "the file's row");
+        assert_eq!(review.place(1, cx), Some(("notes.md", 1)));
+        assert_eq!(review.place(2, cx), None, "only the turn's own change");
     });
 }
 

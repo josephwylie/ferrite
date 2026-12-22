@@ -1086,7 +1086,7 @@ impl CockpitView {
             }
             (MenuTarget::Review { thread, line }, MenuVerb::OpenAtLine) => {
                 let place = self.review_of(thread).and_then(|review| {
-                    let (path, number) = review.read(cx).place(line)?;
+                    let (path, number) = review.read(cx).place(line, cx)?;
                     Some((self.thread_path(thread, cx)?.join(path), number))
                 });
                 if let (Some((path, number)), Some(index)) = (place, self.pane_for(thread)) {
@@ -1097,7 +1097,7 @@ impl CockpitView {
             (MenuTarget::Review { thread, .. }, MenuVerb::CopySelection) => {
                 if let Some(text) = self
                     .review_of(thread)
-                    .and_then(|review| review.read(cx).picked_text())
+                    .and_then(|review| review.read(cx).picked_text(cx))
                 {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }

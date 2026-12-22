@@ -23,6 +23,7 @@ use gpui::{AppContext, Focusable};
 use super::{Feed, Scene, Setup, conversation};
 use crate::cockpit::panel::Opener;
 use crate::cockpit::surfaces::SurfaceId;
+use ferrite_pane::diff::DiffFile;
 use ferrite_review::ReviewView;
 
 /// Every state this module draws, at the app size.
@@ -176,7 +177,7 @@ fn review(staged: Staged) -> (Scene, Setup) {
         view.panes[index].review.show(review.clone());
         window.focus(&review.focus_handle(cx), cx);
         review.update(cx, |review, cx| {
-            review.show(ReviewScope::Uncommitted, changed_files(), cx)
+            review.show(ReviewScope::Uncommitted, built(changed_files()), cx)
         });
         match staged {
             Staged::Uncommitted => {
@@ -214,7 +215,7 @@ fn review(staged: Staged) -> (Scene, Setup) {
                 review.stage_comment("Keep this to open Threads?", window, cx);
             }),
             Staged::Notices => review.update(cx, |review, cx| {
-                review.show(ReviewScope::Uncommitted, notice_files(), cx)
+                review.show(ReviewScope::Uncommitted, built(notice_files()), cx)
             }),
             Staged::Error => review.update(cx, |review, cx| {
                 review.fail("not a git repository".into(), cx)
@@ -223,6 +224,10 @@ fn review(staged: Staged) -> (Scene, Setup) {
         cx.notify();
     });
     (scene, setup)
+}
+
+fn built(files: Vec<FileSides>) -> Vec<DiffFile> {
+    files.into_iter().map(|sides| DiffFile::of(sides, false)).collect()
 }
 
 /// The fix the conversation made, as the uncommitted scope reads it.
