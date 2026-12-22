@@ -124,22 +124,18 @@ impl DraftFiles {
         self.inspect_all();
     }
 
-    /// Hold `paths` too, ahead of those held when `prepend`.
+    /// Hold `paths` too, placed behind `ahead` as `composer::merge` says.
     pub(crate) fn merge(
         &mut self,
         mut paths: Vec<PathBuf>,
         local: Vec<PathBuf>,
         uploaded: Vec<(PathBuf, PathBuf)>,
-        prepend: bool,
+        ahead: Option<&[PathBuf]>,
     ) {
         paths.retain(|path| !self.contains(path));
         self.local
             .extend(local.into_iter().filter(|path| paths.contains(path)));
-        if prepend {
-            self.paths.splice(0..0, paths);
-        } else {
-            self.paths.extend(paths);
-        }
+        crate::composer::merge(&mut self.paths, paths, ahead);
         self.copies_there(uploaded);
         self.inspect_all();
     }

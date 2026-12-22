@@ -65,10 +65,7 @@ fn a_send_and_a_queueing_do_not_wait_and_are_answered() {
     let admission = core.wait_for(sent).expect("the Server answers a send");
     let queued = core.wait_for(queued).expect("the Server answers a queueing");
     assert_eq!(admission, ferrite_core::prompt_queue::Admission::Delivered);
-    assert!(
-        matches!(queued, ferrite_core::prompt_queue::Admission::Refused(_)),
-        "an idle Thread queues nothing: {queued:?}"
-    );
+    assert_eq!(queued, ferrite_core::prompt_queue::Admission::Delivered);
 }
 
 /// ↵ twice in the Composer over a Server: neither waits, and the second
@@ -82,6 +79,9 @@ fn the_composers_sends_go_in_order_and_none_waits(cx: &mut gpui::TestAppContext)
         waits::take().into_iter().filter(|wait| ["send", "queue"].contains(&wait.op.as_str())).collect()
     };
     let on_the_way = |cx: &mut gpui::VisualTestContext| view.read_with(cx, |view, _| view.sends.on_the_way(thread));
+    // The Server cannot save what it queues here, so it refuses the second.
+    let store = std::env::temp_dir().join(format!("ferrite-view-{}-send-outbox/box", std::process::id()));
+    std::fs::create_dir_all(store.join(thread.thread().to_string()).join("queue.json")).unwrap();
     waits::start();
     for words in ["one", "two"] {
         cx.simulate_input(words);
@@ -97,8 +97,6 @@ fn the_composers_sends_go_in_order_and_none_waits(cx: &mut gpui::TestAppContext)
     let second = asked();
     assert_eq!(second.len(), 1, "then the second goes: {second:?}");
     assert_eq!((second[0].op.as_str(), second[0].waited), ("queue", false), "{second:?}");
-    // The fixture Server's Thread has no agent to queue behind, so it
-    // refuses: the refusal arrives after the press, and the draft is back.
     let left = view.read_with(cx, |view, cx| view.panes[0].read(cx).composer.read(cx).text().to_string());
     assert_eq!(left, "two", "a draft the Server refused later is back in the Composer");
 }
@@ -124,8 +122,7 @@ fn a_prompt_sent_again_does_not_wait_and_hears_where_it_went(cx: &mut gpui::Test
     assert_eq!(*heard.borrow(), None, "nothing is heard before the Server answers");
 
     until(cx, |_| heard.borrow().is_some());
-    // The fixture Server's Thread has no agent to queue behind.
-    assert_eq!(*heard.borrow(), Some(Err("The agent's queue did not take it.".into())));
+    assert_eq!(*heard.borrow(), Some(Ok(Handoff::Queued)));
     assert_eq!(view.read_with(cx, |view, _| view.sends.on_the_way(thread)), 0);
 }
 
