@@ -378,35 +378,34 @@ fn clamping_bubble(name: &'static str, words: AnyElement, clamp: Option<&PromptC
     let clamped = clamp.is_some_and(|clamp| !clamp.open);
     prompt_bubble()
         .debug_selector(move || name.into())
-        .when(clamped, |bubble| bubble.relative())
         .child(
             div()
                 .min_w_0()
+                .child(words)
                 .when(clamped, |words| {
                     words
                         .debug_selector(move || format!("{name}-clamped"))
+                        .relative()
                         .max_h(px(theme::PROMPT_CLAMP_H))
                         .overflow_hidden()
-                })
-                .child(words),
+                        .child(
+                            div()
+                                .debug_selector(move || format!("{name}-fade"))
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .bottom_0()
+                                .child(ferrite_ui::components::fade(
+                                    // The bubble as it shows, for `HOVER` is
+                                    // a tint and covers no words.
+                                    gpui::Hsla::from(rgb(theme::GROUND)).blend(theme::HOVER.hsla()),
+                                    true,
+                                    theme::PROMPT_CLAMP_FADE,
+                                    &[(0., 1.), (1., 0.)],
+                                )),
+                        )
+                }),
         )
-        .when(clamped, |bubble| {
-            bubble.child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom(px(theme::S5))
-                    .child(ferrite_ui::components::fade(
-                        // The bubble as it shows, for `HOVER` is a tint and
-                        // covers no words.
-                        gpui::Hsla::from(rgb(theme::GROUND)).blend(theme::HOVER.hsla()),
-                        true,
-                        theme::PROMPT_CLAMP_FADE,
-                        &[(0., 1.), (1., 0.)],
-                    )),
-            )
-        })
         .into_any_element()
 }
 
