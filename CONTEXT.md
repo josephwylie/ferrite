@@ -237,8 +237,8 @@ Thread's header remains the durable truth about that Thread.
 
 **Sheet**
 A dialog that covers the whole window over a dimmed veil: Settings, the
-Project card, Background work, New task, a Task's Rework or Direct
-this task, and drawing on a draft's image. One is up at a time.
+Project card, New task, a Task's Rework or Direct this task, and
+drawing on a draft's image. One is up at a time.
 _Avoid_: modal.
 
 **Popup**

@@ -393,6 +393,7 @@ impl CockpitView {
                         description: Some(names.into_any_element()),
                     },
                     vec![action],
+                    None,
                 )
                 .into_any_element()
             }),

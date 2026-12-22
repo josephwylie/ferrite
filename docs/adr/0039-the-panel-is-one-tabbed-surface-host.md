@@ -106,8 +106,8 @@ A row names a file, never its full path, as everywhere in Ferrite
 ## A Subagent opens in the Pane
 
 A Subagent has one view, its full chat in the Pane. Every way to a
-Subagent (its step row, the `Background work` dialog's `Open subagent`,
-its row on the Background Surface, the details card's Lineage rows)
+Subagent (its step row, its branch under the background-work line, its
+row on the Background Surface, the details card's Lineage rows)
 switches the Pane's Subject. There is no agent Surface: a `panel.json`
 that names a tab of a kind this build does not have drops that tab and
 keeps every other.
