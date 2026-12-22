@@ -102,6 +102,12 @@ fn kept(op: &Op) -> bool {
     matches!(op, Op::Send { .. } | Op::Queue { .. } | Op::Answer { .. })
 }
 
+/// Whether the reply to `op` carries the operator's own words, which leave
+/// the Server with it: given up as late, they would be lost.
+fn hands_back(op: &Op) -> bool {
+    matches!(op, Op::TakeRecovered { .. } | Op::Unqueue { .. })
+}
+
 /// Whether a Server takes `op` a second time as the first: an answer
 /// always (its Decision's handle answers once; a second reads already
 /// answered, which the window takes as no news), a prompt by its id where
@@ -269,6 +275,8 @@ struct Attachment {
     starts_pinned: bool,
     /// The Server keeps Endpoints in its set (`Capability::Endpoints`).
     holds_endpoints: bool,
+    /// It welcomed this connection with `Capability::GivesBack`.
+    gives_back: bool,
 }
 
 pub(crate) struct Remote {
@@ -902,6 +910,7 @@ impl Remote {
             prompt_ids: capabilities.contains(&Capability::PromptIds),
             starts_pinned: capabilities.contains(&Capability::BootstrapAccount),
             holds_endpoints: capabilities.contains(&Capability::Endpoints),
+            gives_back: capabilities.contains(&Capability::GivesBack),
         });
         self.backoff = RETRY_FIRST;
         self.attention = None;
@@ -1383,6 +1392,15 @@ impl Link for Remote {
             .is_some_and(|attachment| attachment.holds_endpoints)
     }
 
+    /// Whether the Server attached now gives back what no agent read
+    /// (`Capability::GivesBack`); true while detached, for the next one to
+    /// say.
+    fn gives_back(&self) -> bool {
+        self.attachment
+            .as_ref()
+            .is_none_or(|attachment| attachment.gives_back)
+    }
+
     /// One act: sent, and its reply waited for. What the Server said
     /// before the reply waits in the inbox for the next `poll`.
     fn execute(&mut self, op: Op) -> Result<Option<Done>, WireError> {
@@ -1433,7 +1451,8 @@ impl Link for Remote {
 
     /// An ask whose answer is all of the Server's reply, a refusal's code
     /// included (ADR 0041): sent now, and answered as it comes or, without
-    /// a reply in `REPLY_WAIT`, that the Server did not answer in time. It
+    /// a reply in `REPLY_WAIT`, that the Server did not answer in time,
+    /// unless the reply `hands_back` the operator's words. It
     /// never waits: a send that cannot go is answered at once.
     /// A prompt, a queued prompt or a Decision's answer made while the
     /// Server is away for a restart is held instead, looking sent, and goes
@@ -1457,13 +1476,14 @@ impl Link for Remote {
                 return;
             }
         }
+        let by = (!hands_back(&op)).then(|| ferrite_core::clock::instant() + REPLY_WAIT);
         match self.send_command(op) {
             Ok(id) => {
                 self.answers.insert(
                     id,
                     Waiting {
                         answer,
-                        by: Some(ferrite_core::clock::instant() + REPLY_WAIT),
+                        by,
                         act: None,
                     },
                 );

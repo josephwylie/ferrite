@@ -2440,6 +2440,7 @@ dependencies = [
  "dunce",
  "ferrite-core",
  "ferrite-reviewr",
+ "indexmap",
  "libc",
  "memchr",
  "portable-pty",

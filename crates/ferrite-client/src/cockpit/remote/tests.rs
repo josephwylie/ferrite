@@ -571,6 +571,7 @@ fn whether_the_server_names_fork_owners_is_learned_on_every_attach() {
     assert!(!remote.names_fork_owners(), "an older Server does not say it");
     assert!(!remote.starts_pinned(), "nor that it starts a draft on its pin");
     assert!(!remote.holds_endpoints(), "nor that it keeps self-hosted servers");
+    assert!(!remote.gives_back(), "nor that it gives back what no agent read");
 
     let _ = remote.execute(Op::Interrupt {
         thread: ThreadId::new(1),
@@ -578,10 +579,12 @@ fn whether_the_server_names_fork_owners_is_learned_on_every_attach() {
     assert!(taken.recv_timeout(Duration::from_secs(5)).is_ok());
     poll_until(&mut remote, |remote| remote.attachment.is_none());
     assert!(!remote.names_fork_owners(), "nor does a window with no Server");
+    assert!(remote.gives_back(), "with none, the next one may have the prompt");
     poll_until(&mut remote, |remote| remote.attachment.is_some());
     assert!(remote.names_fork_owners(), "the newer Server says it");
     assert!(remote.starts_pinned());
     assert!(remote.holds_endpoints());
+    assert!(remote.gives_back());
     let _ = std::fs::remove_dir_all(&store);
 }
 
@@ -1529,6 +1532,32 @@ fn a_prompt_in_flight_across_a_plain_disconnect_is_not_held() {
     assert_eq!(error.code, ErrorCode::Unconfirmed, "{error:?}");
     assert_eq!(error.message, "the Ferrite server went away; this may not have arrived");
     let _ = std::fs::remove_dir_all(&store);
+}
+
+/// Words given back leave the Server with its reply, so a reply that is
+/// late is still waited for: past `REPLY_WAIT`, giving it up would lose them.
+#[test]
+fn words_given_back_by_a_slow_server_still_arrive() {
+    let slow: Answers = |op| {
+        std::thread::sleep(Duration::from_millis(200));
+        Some(Ok(match op {
+            Op::TakeRecovered { .. } => Done::Recovered { text: "do it again".into(), prepend: false },
+            _ => Done::Text { text: "do it again".into() },
+        }))
+    };
+    let store = scratch("slow-give-back");
+    let _taken = server_answering(&store, usize::MAX, slow);
+    let mut remote = remote(&store);
+    let clock = ferrite_core::clock::ThreadFixture::install(ferrite_core::clock::now());
+    let thread = ThreadId::new(4);
+    for op in [Op::TakeRecovered { thread }, Op::Unqueue { thread }] {
+        let (answer, answered) = answered();
+        remote.ask_act(op, answer);
+        clock.advance(REPLY_WAIT * 2);
+        let words = answer_of(&mut remote, &answered).expect("its words, however late");
+        assert!(matches!(words, Some(Done::Recovered { text, .. } | Done::Text { text }) if text == "do it again"));
+    }
+    let _ = std::fs::remove_dir_all(store);
 }
 
 fn connected(op: &Op) -> bool {

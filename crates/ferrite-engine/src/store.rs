@@ -2,7 +2,7 @@
 //!
 //! Files live under a directory the caller passes — one subdirectory per
 //! Thread, one JSONL log inside, in `ferrite_core::thread_log`'s schema. Writers
-//! buffer in memory and flush on boundary marks (turn end, close) or a
+//! buffer in memory and flush on boundary marks (a prompt, turn end, close) or a
 //! timeout — a durable write per delta is impossible by interface shape.
 
 use std::collections::BTreeMap;

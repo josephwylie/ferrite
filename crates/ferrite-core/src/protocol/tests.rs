@@ -2251,6 +2251,24 @@ fn samples() -> Vec<(&'static str, Sample)> {
             }),
         ),
         (
+            "welcome_gives_back",
+            Sample::Server(ServerMessage::Welcome {
+                generation: 1,
+                server: ServerInfo {
+                    version: "0.9.0".into(),
+                    executable: "/Applications/Ferrite.app/Contents/MacOS/ferrite".into(),
+                },
+                boot_id: "b-1".into(),
+                capabilities: vec![Capability::Endpoints, Capability::GivesBack],
+                error: None,
+                uptime_ms: Some(61_000),
+                server_id: Some(ServerId::new("0123456789abcdef0123456789abcdef")),
+                now_ms: Some(1_790_000_000_000),
+                instance: Some("4f2c-18b0a6e1d2c3f400".into()),
+                instance_uptime_ms: Some(4_000),
+            }),
+        ),
+        (
             "command_accounts_put_changed",
             command(
                 260,

@@ -138,6 +138,10 @@ pub enum Capability {
     /// A Server without it would keep an Endpoint as a Claude subscription,
     /// so no window puts one there.
     Endpoints,
+    /// This Server gives back each prompt it took that no agent read, a
+    /// parked Thread's too (`ThreadState::recovered`). A Server without it
+    /// loses a parked Thread's, so the window gives back its own copy.
+    GivesBack,
     #[serde(other)]
     Unknown,
 }
@@ -3280,6 +3284,7 @@ pub fn welcome(
             Capability::PromptIds,
             Capability::BootstrapAccount,
             Capability::Endpoints,
+            Capability::GivesBack,
         ],
         error: (generation != GENERATION).then(|| WireError {
             code: ErrorCode::UnsupportedGeneration,

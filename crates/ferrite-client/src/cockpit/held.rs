@@ -441,6 +441,10 @@ pub(super) trait Link {
     /// it would keep it as a subscription.
     fn holds_endpoints(&self) -> bool;
 
+    /// Whether its Engine gives back the prompts of a parked Thread that no
+    /// agent read (`Capability::GivesBack`).
+    fn gives_back(&self) -> bool;
+
     /// Whether an act is carried out by the time it returns, so what it
     /// changed is the window's to take in at once (`Cockpit::settle`). A
     /// Server's arrives as its messages do.
