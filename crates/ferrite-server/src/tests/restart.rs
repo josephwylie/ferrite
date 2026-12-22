@@ -140,7 +140,7 @@ fn a_restart_hands_a_turn_over_and_the_window_resumes_as_if_never_gone() {
     provider.send(text("BEFORE-RESTART ")).unwrap();
     provider.send(decision()).unwrap();
     let handle = pending_handle(&mut window, thread, None);
-    let queued = window.command(3, Op::Queue { thread, text: "QUEUED-PROMPT".into(), prompt_id: None });
+    let queued = window.command(3, Op::Queue { thread, text: "QUEUED-PROMPT".into(), prompt_id: None, follow_up: Default::default() });
     assert!(matches!(queued, ServerMessage::Reply { error: None, .. }), "{queued:?}");
     let client_id = harness.queued.lock().unwrap()[0].clone();
     window.until(heard(thread, "BEFORE-RESTART"));
@@ -223,6 +223,7 @@ fn what_a_window_sends_again_across_a_restart_is_taken_once() {
         thread,
         text: "ONCE-QUEUED".into(),
         prompt_id: Some("6a1b3c5d-7e9f-4012-8345-6789abcdef01".into()),
+        follow_up: Default::default(),
     };
     let sent = window.command(2, send.clone());
     assert!(matches!(sent, ServerMessage::Reply { error: None, .. }), "{sent:?}");

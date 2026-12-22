@@ -32,7 +32,7 @@ use ferrite_core::checkout::{self, WorkspaceBinding, WorkspaceChoice};
 use ferrite_core::pane_update::{event_changes_content, PaneUpdate};
 use ferrite_core::project::ProjectId;
 use ferrite_core::prompt_history::{HistoryDirection, PromptHistory};
-use ferrite_core::prompt_queue::{Admission, Delivery, QueueItem};
+use ferrite_core::prompt_queue::{Admission, Delivery, FollowUp, QueueItem};
 use ferrite_core::protocol::{self, Outgoing, ServerMessage, SharedRoster};
 use ferrite_core::provider::{Provider, ProviderChoice};
 use crate::providers::{ResumeFailure, Session, SettingAck};
@@ -976,20 +976,8 @@ impl Thread {
             working: self.busy(),
             tuning: self.tuning.is_some(),
             native_queue_pending: self.native_queue.pending(),
-            queued: self
-                .awaiting
-                .prompts
-                .iter()
-                .rev()
-                .map(|held| held.text.clone())
-                .chain(
-                    self.native_queue
-                        .items
-                        .iter()
-                        .rev()
-                        .map(|item| item.text.clone()),
-                )
-                .collect(),
+            steers: Some(self.steers()),
+            queued: self.held_back().map(str::to_string).collect(),
             queue: self.queue_listing(),
             suggestion: self.suggestion.clone(),
             commands: announced.commands().iter().map(Into::into).collect(),
@@ -1057,26 +1045,39 @@ impl Thread {
         self.activity.view().main().busy()
     }
 
-    /// The queue as the strip shows it: where the provider's own queue
-    /// folds into the running turn (`Session::queue_folds`), what waits in
-    /// it while a turn runs is `Folding` — it joins that turn at its next
-    /// tool round.
+    /// The queue as the window shows it (`Queue::listing`).
     fn queue_listing(&self) -> Vec<QueueItem> {
-        let folding = (self.busy() || self.activity.view().main_operator_turn())
-            && self
-                .session
-                .as_ref()
-                .and_then(SessionLifecycle::session)
-                .is_some_and(|session| session.queue_folds());
-        let mut listing = self.native_queue.listing(&self.awaiting.prompts);
-        if folding {
-            for item in &mut listing {
-                if item.delivery == Delivery::Queued {
-                    item.delivery = Delivery::Folding;
-                }
-            }
+        let folds = self
+            .session
+            .as_ref()
+            .and_then(SessionLifecycle::session)
+            .is_some_and(|session| session.queue_folds());
+        self.native_queue.listing(&self.awaiting.prompts, folds)
+    }
+
+    /// The text of every prompt held back, the last to go first.
+    fn held_back(&self) -> impl Iterator<Item = &str> {
+        let ferrites = self.native_queue.after_turn().iter().rev().chain(self.awaiting.prompts.iter().rev());
+        ferrites
+            .map(|held| held.text.as_str())
+            .chain(self.native_queue.items.iter().rev().map(|item| item.text.as_str()))
+    }
+
+    /// Whether what is sent while its turn runs can join that turn.
+    fn steers(&self) -> bool {
+        self.session
+            .as_ref()
+            .and_then(SessionLifecycle::session)
+            .map_or_else(|| crate::providers::steers(self.provider), |session| session.steers())
+    }
+
+    /// The prompt that waited longest for the turn to end joins what the
+    /// Session is handed next, once nothing runs or waits before it.
+    fn end_waiting_turn(&mut self) {
+        if self.turn_ahead() || !self.awaiting.prompts.is_empty() || self.ready_session().is_none() {
+            return;
         }
-        listing
+        self.awaiting.prompts.extend(self.native_queue.turn_over());
     }
 
     /// Whether a window shows the Session starting: a replacement, or a
@@ -1151,7 +1152,8 @@ impl Thread {
     /// as a turn or into its queue. A restart hands over each of these
     /// (ADR 0054), so a successor answers as the Server it replaces.
     fn took(&self, id: &str) -> Option<Admission> {
-        if self.awaiting.prompts.iter().any(|held| held.id == id) {
+        let mut held = self.awaiting.prompts.iter().chain(self.native_queue.after_turn());
+        if held.any(|held| held.id == id) {
             return Some(Admission::Held);
         }
         (self.native_queue.took(id) || self.activity.view().sent_prompt(id))
@@ -1174,7 +1176,7 @@ impl Thread {
     /// Whether a prompt sent now would wait behind a turn: one runs, or
     /// the provider still holds or takes queued prompts.
     fn turn_ahead(&self) -> bool {
-        self.busy() || self.activity.view().main_operator_turn() || self.native_queue.pending()
+        self.busy() || self.activity.view().main_operator_turn() || self.native_queue.at_provider()
     }
 
     /// Tell its Activity what the Server holds of it: its PR watches and
@@ -3540,6 +3542,7 @@ impl Engine {
         if self.bootstraps.contains_key(&thread)
             || self.decision_pending(thread)
             || state.turn_ahead()
+            || state.native_queue.pending()
             || !state.awaiting.prompts.is_empty()
             || state.replacement.is_some()
         {
@@ -3771,11 +3774,11 @@ impl Engine {
                 }
                 changed.push(id);
             }
-            if self
-                .threads
-                .get(&id)
-                .is_none_or(|state| state.awaiting.is_empty())
-            {
+            let Some(state) = self.threads.get_mut(&id) else {
+                continue;
+            };
+            state.end_waiting_turn();
+            if state.awaiting.is_empty() {
                 continue;
             }
             if self.serve_awaiting(id) {
@@ -4035,7 +4038,7 @@ impl Engine {
     /// Submit immediately; the provider owns admission and execution.
     /// False leaves the caller's draft intact; no local fallback is installed.
     pub fn queue(&mut self, thread: ThreadId, text: String) -> bool {
-        self.queue_as(thread, text, None)
+        self.queue_as(thread, text, None, FollowUp::Steer)
     }
 
     /// Whether `thread` took a prompt the window sent under `id` already
@@ -4046,8 +4049,10 @@ impl Engine {
             .is_some_and(|state| state.took(id).is_some())
     }
 
-    /// `queue`, under the window's id for the prompt, as `send_as`.
-    pub fn queue_as(&mut self, thread: ThreadId, text: String, id: Option<&str>) -> bool {
+    /// `queue`, under the window's id for the prompt, as `send_as`. A
+    /// `FollowUp::Queue` prompt waits here for the running turn to end,
+    /// whatever the provider does with its own queue.
+    pub fn queue_as(&mut self, thread: ThreadId, text: String, id: Option<&str>, follow_up: FollowUp) -> bool {
         let id = id.filter(|id| ferrite_core::prompt_queue::is_prompt_id(id));
         if id.is_some_and(|id| self.took_prompt(thread, id)) {
             return true;
@@ -4078,12 +4083,20 @@ impl Engine {
             .as_mut()
             .and_then(SessionLifecycle::session_mut)
             .is_some();
+        let id = id.map_or_else(|| client_id(state.generation), str::to_string);
+        if follow_up == FollowUp::Queue && (state.turn_ahead() || !state.awaiting.prompts.is_empty()) {
+            state.invalidate_suggestion();
+            let waits = state.native_queue.wait(queue::Held { id, text });
+            if let Err(error) = &waits {
+                state.apply(Input::Notice(format!("the message could not be queued: {error}")));
+            }
+            return waits.is_ok();
+        }
         if !ready || !state.awaiting.prompts.is_empty() {
-            state.hold(text, id);
+            state.awaiting.prompts.push_back(queue::Held { id, text });
             state.invalidate_suggestion();
             return true;
         }
-        let id = id.map_or_else(|| client_id(state.generation), str::to_string);
         match self.enqueue(thread, &id, &text) {
             Enqueued::Taken => true,
             Enqueued::NotYet(error) => {
@@ -4211,7 +4224,8 @@ impl Engine {
     /// Empty-Composer Enter requests cancellation; retrieval arrives via the pump.
     pub fn unqueue(&mut self, thread: ThreadId) -> Option<String> {
         if let Some(state) = self.threads.get_mut(&thread) {
-            if let Some(held) = state.awaiting.prompts.pop_back() {
+            let held = state.native_queue.take_waiting(None);
+            if let Some(held) = held.or_else(|| state.awaiting.prompts.pop_back()) {
                 return Some(held.text);
             }
         }
@@ -4237,7 +4251,8 @@ impl Engine {
     }
 
     /// Send the queued prompt `target` names next, ahead of the rest.
-    /// Ferrite still holding it, it moves to the front of what it holds.
+    /// Ferrite still holding it, it moves to the front of what it holds,
+    /// past the running turn's end if it waited for that.
     /// In the provider's queue: with no turn running, or with one running
     /// on a provider that steers (`Session::steers`), it is taken back and
     /// handed over again at once — joining the running turn without
@@ -4248,24 +4263,24 @@ impl Engine {
             return;
         };
         let delivery = state
-            .native_queue
-            .listing(&state.awaiting.prompts)
+            .queue_listing()
             .into_iter()
             .find(|item| item.id == target)
             .map(|item| item.delivery);
         let running = state.busy() || state.activity.view().main_operator_turn();
-        let steers = state
-            .session
-            .as_ref()
-            .and_then(SessionLifecycle::session)
-            .is_some_and(|session| session.steers());
+        let steers = state.steers();
+        let waits = state.native_queue.after_turn().iter().any(|held| held.id == target);
         match delivery {
             Some(Delivery::Holding) => self.cancel_queue(thread, Some(target), queue::Then::Resend),
-            // On Claude this is a prompt folding into the running turn
-            // (`queue_listing`): handed over again, it still joins that
-            // turn — never an interrupt.
+            // Folding into the running turn, handed over again, it still
+            // joins that turn: never an interrupt.
+            Some(Delivery::Folding) => self.cancel_queue(thread, Some(target), queue::Then::Resend),
             Some(Delivery::Queued) if !running || steers => {
                 self.cancel_queue(thread, Some(target), queue::Then::Resend);
+            }
+            Some(Delivery::Queued) if waits => {
+                self.cancel_queue(thread, Some(target), queue::Then::Resend);
+                self.interrupt(thread);
             }
             Some(Delivery::Queued | Delivery::Steering) if running => self.interrupt(thread),
             _ => {}
@@ -4277,9 +4292,10 @@ impl Engine {
             return;
         };
         state.prompt_history.reset();
-        // Input still waiting for the Session never reached the provider
-        // and can be taken back locally.
-        let held = match target {
+        // Input still waiting for the turn's end or the Session never
+        // reached the provider and can be taken back locally.
+        let held = state.native_queue.take_waiting(target);
+        let held = held.or_else(|| match target {
             Some(target) => state
                 .awaiting
                 .prompts
@@ -4287,7 +4303,7 @@ impl Engine {
                 .position(|held| held.id == target)
                 .and_then(|at| state.awaiting.prompts.remove(at)),
             None => state.awaiting.prompts.pop_back(),
-        };
+        });
         if let Some(held) = held {
             match then {
                 queue::Then::Drop => {}
@@ -5726,13 +5742,16 @@ impl Engine {
     }
 
     /// Whether a prompt waits on `thread`'s Session: one written while it
-    /// starts or before it can queue, or a new Thread's first prompt.
+    /// starts or before it can queue, one for after the running turn, or a
+    /// new Thread's first prompt.
     pub fn holds_prompt(&self, thread: ThreadId) -> bool {
         self.bootstraps.contains_key(&thread)
             || self
                 .threads
                 .get(&thread)
-                .is_some_and(|state| !state.awaiting.prompts.is_empty())
+                .is_some_and(|state| {
+                    !state.awaiting.prompts.is_empty() || !state.native_queue.after_turn().is_empty()
+                })
     }
 
     /// Whether `thread` is a Draft's first send still starting: its Pane is
@@ -5981,17 +6000,7 @@ impl<'a> ThreadView<'a> {
     /// The prompt held back while the turn runs — the latest, which is
     /// the one `⌫ unqueue` and Up act on.
     pub fn queued(&self) -> Option<&'a str> {
-        self.state
-            .awaiting
-            .prompts
-            .back()
-            .map(|held| held.text.as_str())
-            .or(self
-                .state
-                .native_queue
-                .items
-                .last()
-                .map(|item| item.text.as_str()))
+        self.state.held_back().next()
     }
 
     /// Every prompt not yet picked up, newest first, with where each
@@ -6003,21 +6012,7 @@ impl<'a> ThreadView<'a> {
     /// Every prompt held back, newest first: the latest sits on top of the
     /// pile and what was said before it reads underneath.
     pub fn queued_all(&self) -> Vec<&'a str> {
-        self.state
-            .awaiting
-            .prompts
-            .iter()
-            .rev()
-            .map(|held| held.text.as_str())
-            .chain(
-                self.state
-                    .native_queue
-                    .items
-                    .iter()
-                    .rev()
-                    .map(|item| item.text.as_str()),
-            )
-            .collect()
+        self.state.held_back().collect()
     }
 
     /// A replacement is pending, or a start that shows: its choices and
@@ -6052,7 +6047,7 @@ impl<'a> ThreadView<'a> {
     }
 
     pub fn needs_queue(&self) -> bool {
-        self.starting() || self.state.turn_ahead()
+        self.starting() || self.state.turn_ahead() || self.state.native_queue.pending()
     }
 
     /// Whether the provider holds a queued prompt, or is still taking one.
