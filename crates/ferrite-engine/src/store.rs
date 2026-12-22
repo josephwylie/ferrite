@@ -852,16 +852,12 @@ impl Store {
 
     /// A writer appending to `file`, the open log of Thread `id`, which ends
     /// as `tail` says.
-    fn writer_on(&self, id: ThreadId, file: File, tail: Tail) -> ThreadWriter {
-        let state = std::sync::Arc::new(std::sync::Mutex::new(self.state_on(id, file, tail)));
-        self.shared.worker().follow(&state);
-        ThreadWriter { state }
-    }
-
-    fn state_on(&self, id: ThreadId, file: File, tail: Tail) -> WriterState {
-        WriterState {
+    fn writer_on(&self, id: ThreadId, file: File, tail: Tail) -> io::Result<ThreadWriter> {
+        let path = self.log_path(id);
+        let state = WriterState {
             file,
-            path: self.log_path(id),
+            synced_through: std::sync::Arc::new(OpenOptions::new().write(true).open(&path)?),
+            path,
             buffer: Vec::new(),
             flush_interval: self.flush_interval,
             buffered_since: None,
@@ -885,7 +881,10 @@ impl Store {
             park_marked: false,
             unmark: None,
             shared: self.shared.clone(),
-        }
+        };
+        let state = std::sync::Arc::new(std::sync::Mutex::new(state));
+        self.shared.worker().follow(&state);
+        Ok(ThreadWriter { state })
     }
 
     /// Wait until a parked Thread's log is as its park left it: the open
@@ -1144,7 +1143,7 @@ impl Store {
             tracker: Some(Tracker::new(self.base_cost())),
             base: None,
         };
-        Ok((id, self.writer_on(id, file, tail)))
+        Ok((id, self.writer_on(id, file, tail)?))
     }
 
     /// A new Thread holding `source`'s conversation since its last reset
@@ -1993,7 +1992,7 @@ impl Store {
                 tracker,
                 base,
             },
-        ))
+        )?)
     }
 
     /// Upgrade an older log to the current schema before anything is
@@ -2047,7 +2046,7 @@ impl Store {
                 tracker: Some(tracker),
                 base,
             },
-        ))
+        )?)
     }
 
     /// Remove temp files a crash left beside one Thread's log. Only this
@@ -3145,6 +3144,10 @@ pub struct ThreadWriter {
 /// One Thread's open log and everything buffered for it.
 struct WriterState {
     file: File,
+    /// The same log, opened a second time for the worker's syncs. On
+    /// Windows a write waits for a running sync through its own handle or
+    /// a clone of it, and not for one through another handle.
+    synced_through: std::sync::Arc<File>,
     buffer: Vec<Record>,
     flush_interval: std::time::Duration,
     /// When the oldest unflushed record was buffered; `None` while empty.
