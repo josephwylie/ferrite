@@ -446,6 +446,57 @@ fn a_steer_outlives_the_prompt_of_the_turn_it_joined() {
     assert_eq!(prompts(&activity), [("!".into(), true)]);
 }
 
+/// History content starts no turn, in a rebuild either: the prompt after it
+/// is no steer, and drops the next steps offered before it.
+#[test]
+fn a_rebuild_starts_no_turn_with_history_content() {
+    let key = AgentKey::new(Provider::Claude, "root", "a");
+    let say = |id: &str, event| ActivityEvent::Content {
+        key: key.clone(),
+        id: Some(id.into()),
+        event,
+    };
+    let text = |text: &str| text.to_owned();
+    let mut activity = Activity::default();
+    activity.apply(ActivityInput::Connect { generation: 1 });
+    for event in [
+        ActivityEvent::HistoryContent {
+            key: key.clone(),
+            id: Some("past".into()),
+            event: ExecutionEvent::Text { text: text("before") },
+        },
+        say(
+            "steps",
+            ExecutionEvent::ToolStarted {
+                id: "steps".into(),
+                name: "mcp__ferrite__next_steps".into(),
+                input: serde_json::json!({"next": ["Commit"]}),
+            },
+        ),
+        say("brief", ExecutionEvent::Prompt { text: text("go") }),
+        say("words", ExecutionEvent::TextDelta { text: text("a") }),
+        // Rebuilds.
+        say("words", ExecutionEvent::TextSnapshot { text: text("b") }),
+        say(
+            "end",
+            ExecutionEvent::TurnEnded {
+                outcome: TurnOutcome::Completed,
+                cost_usd: None,
+            },
+        ),
+    ] {
+        let update = activity.apply(ActivityInput::Observe {
+            generation: 1,
+            event: event.clone(),
+            at: Instant::now(),
+        });
+        assert!(!update.rejected, "{event:?}");
+    }
+    let subject = activity.view().subject(&Subject::Subagent(key)).unwrap();
+    let mut blocks = subject.transcript().blocks().iter();
+    assert!(!blocks.any(|block| matches!(block.body, Body::NextSteps(_))));
+}
+
 /// Two names of one Subagent join, and the prompt that began its turn falls
 /// away. The steer sent under one name is there once, and still a steer.
 #[test]

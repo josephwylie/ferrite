@@ -398,6 +398,8 @@ struct Record {
     sequence: u64,
     /// This prompt joined a turn that had one.
     steer: bool,
+    /// Said by history content (`SubjectState::past`).
+    past: bool,
     stream: Option<(String, bool)>, // item identity, thinking versus answer
     content_id: Option<String>,
     input: Input,
@@ -460,6 +462,9 @@ struct SubjectState {
     busy: bool,
     coverage: TranscriptCoverage,
     last_outcome: Option<TurnOutcome>,
+    /// What is said now happened before all this, and leaves how the Subject
+    /// stands as it is (`ActivityEvent::HistoryContent`).
+    past: bool,
     timings_revision: u64,
     /// History-rebuild generation. It is intentionally distinct from the
     /// transcript and timing presentation revisions.
@@ -491,6 +496,7 @@ impl SubjectState {
             busy: false,
             coverage: TranscriptCoverage::Unavailable,
             last_outcome: None,
+            past: false,
             timings_revision: 0,
             revision: 0,
             retained: true,
@@ -728,6 +734,7 @@ impl SubjectState {
         let merged = at
             .and_then(|at| self.records.get_mut(at))
             .filter(|last| last.stream == stream && last.content_id == content_id)
+            .filter(|last| last.past == self.past)
             .is_some_and(|last| {
                 if append_delta(&mut last.input, &input) {
                     last.bytes += bytes;
@@ -742,6 +749,7 @@ impl SubjectState {
             self.records.push_back(Record {
                 sequence,
                 steer,
+                past: self.past,
                 stream,
                 content_id,
                 input,
@@ -955,6 +963,7 @@ impl SubjectState {
         self.records.push_back(Record {
             sequence,
             steer: false,
+            past: false,
             stream: None,
             content_id: None,
             input,
@@ -983,6 +992,7 @@ impl SubjectState {
         for at in 0..self.records.len() {
             let serial = at as u64;
             let record = &mut self.records[at];
+            let stood = record.past.then(|| self.transcript.runtime());
             let newest = self.transcript.blocks().last().map(|block| block.id);
             let update = match &record.spares {
                 Some(spares) => self.transcript.apply_sparing(record.input.clone(), spares),
@@ -1004,6 +1014,9 @@ impl SubjectState {
                 &update,
                 newest,
             );
+            if let Some(stood) = stood {
+                self.transcript.restore_runtime(stood);
+            }
             adopt_orphans(&mut self.records, at);
             if rewound {
                 self.forget_authors(&update);
@@ -1078,6 +1091,7 @@ impl SubjectState {
                         kept.push_back(Record {
                             sequence: old_sequence,
                             steer: false,
+                            past: self.past,
                             stream: stream.clone(),
                             content_id: id.clone(),
                             input: input.clone(),
@@ -1771,7 +1785,9 @@ impl Activity {
             ActivityEvent::HistoryContent { key, id, event } => {
                 let key = self.resolve(key);
                 self.ensure_agent(key.clone());
-                let old = RuntimeState::capture(&self.agents[&key].state);
+                let state = &mut self.agents.get_mut(&key).expect("ensured child").state;
+                let old = RuntimeState::capture(state);
+                state.past = true;
                 update = self.execution(
                     Subject::Subagent(key.clone()),
                     id.clone(),
@@ -1780,7 +1796,9 @@ impl Activity {
                     false,
                     false,
                 );
-                old.restore(&mut self.agents.get_mut(&key).expect("ensured child").state);
+                let state = &mut self.agents.get_mut(&key).expect("ensured child").state;
+                state.past = false;
+                old.restore(state);
             }
             ActivityEvent::Coverage { key, coverage } => {
                 let key = self.resolve(key);
