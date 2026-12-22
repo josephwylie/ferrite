@@ -310,26 +310,47 @@ fn spent(model: &str, output: u64, ago: u64) -> Spent {
     }
 }
 
+/// Each computer answers what it is given; one named again is the same one.
+fn tell(
+    cx: &mut VisualTestContext,
+    view: &gpui::Entity<UsageView>,
+    said: Vec<(&'static str, Result<UsageHistory, &'static str>)>,
+) {
+    view.update(cx, |view, cx| {
+        let known = |name: &str| {
+            let count = view.counts.iter().find(|count| count.name == name);
+            count.map_or_else(MachineId::mint, |count| count.machine)
+        };
+        let machines: Vec<_> = said
+            .iter()
+            .map(|(name, _)| (known(name), (*name).into()))
+            .collect();
+        let mut said = said.into_iter();
+        view.ask(machines, |_| {
+            let (answer, asked) = std::sync::mpsc::channel();
+            let (_, said) = said.next().expect("an answer for each");
+            answer.send(said.map_err(std::io::Error::other)).unwrap();
+            Ask::of(asked)
+        });
+        view.poll(cx);
+    });
+    cx.run_until_parked();
+}
+
 /// The page with `spent` counted and `unread` files left, on Cost.
 fn counted(
     spent: Vec<Spent>,
     unread: usize,
     cx: &mut TestAppContext,
 ) -> (gpui::Entity<UsageView>, &mut VisualTestContext) {
+    let count = UsageHistory {
+        spent,
+        unread,
+        ..UsageHistory::default()
+    };
     let (view, cx) = open(Vec::new(), cx);
-    let (answer, asked) = std::sync::mpsc::channel();
-    answer
-        .send(Ok(UsageHistory {
-            spent,
-            unread,
-            reading: false,
-        }))
-        .unwrap();
-    view.update(cx, |view, cx| {
-        view.listen(Ask::of(asked));
-        view.poll(cx);
-        view.show(Shown::Cost, cx);
-    });
+    tell(cx, &view, vec![("this computer", Ok(count))]);
+    view.update(cx, |view, cx| view.show(Shown::Cost, cx));
     cx.run_until_parked();
     (view, cx)
 }
@@ -372,16 +393,11 @@ fn a_page_asks_again_as_the_count_says(cx: &mut TestAppContext) {
     let (view, cx) = counted(vec![spent("claude-opus-5-6", 1_000_000, 60)], 0, cx);
     let heard = record(cx, &view, |event: &UsageEvent| event.clone());
     let mut asks_after = |reading, wait| {
-        let (answer, asked) = std::sync::mpsc::channel();
         let count = UsageHistory {
             reading,
             ..UsageHistory::default()
         };
-        answer.send(Ok(count)).unwrap();
-        view.update(cx, |view, cx| {
-            view.listen(Ask::of(asked));
-            view.poll(cx);
-        });
+        tell(cx, &view, vec![("this computer", Ok(count))]);
         cx.executor().advance_clock(wait - Duration::from_millis(1));
         cx.run_until_parked();
         assert_eq!(heard.take(), []);
@@ -407,6 +423,50 @@ fn limits_asks_for_no_more_than_the_first_count(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_millis(1));
     cx.run_until_parked();
     assert_eq!(heard.take(), [UsageEvent::Count]);
+}
+
+/// Every linked computer's spending is in the total, one that two Servers
+/// count once, and one that gave no answer is named.
+#[gpui::test]
+fn every_computer_is_in_the_total_once(cx: &mut TestAppContext) {
+    let count = |origin| UsageHistory {
+        spent: vec![spent("claude-opus-5-6", 1_000_000, 60)],
+        origin,
+        ..UsageHistory::default()
+    };
+    let (view, cx) = counted(Vec::new(), 0, cx);
+    tell(
+        cx,
+        &view,
+        vec![
+            ("this computer", Ok(count(1))),
+            ("again", Ok(count(1))),
+            ("box", Ok(count(2))),
+            ("mini", Err("no route to host")),
+        ],
+    );
+    assert_eq!(text(cx, "usage-total"), "$40.00");
+    assert_eq!(text(cx, "usage-missing"), "Without mini");
+    tell(
+        cx,
+        &view,
+        vec![
+            ("this computer", Ok(count(1))),
+            ("box", Err("no route to host")),
+        ],
+    );
+    assert_eq!(
+        text(cx, "usage-total"),
+        "$40.00",
+        "what it last said stands"
+    );
+    assert!(!shows(cx, "usage-missing"));
+    tell(cx, &view, vec![("this computer", Ok(count(1)))]);
+    assert_eq!(
+        text(cx, "usage-total"),
+        "$20.00",
+        "one unlinked is left out"
+    );
 }
 
 /// A page with nothing without a price says nothing of it.

@@ -174,16 +174,33 @@ impl History {
 
     fn read(&self) {
         let counted = self.lock().counted;
-        let read = scan(&self.roots, &self.ledger, SystemTime::now(), counted, |count| self.lock().count = count);
+        let origin = origin(&self.roots);
+        let read = scan(&self.roots, &self.ledger, SystemTime::now(), counted, |count| {
+            self.lock().count = UsageHistory { origin, ..count };
+        });
         let counted = read.unwrap_or_else(|error| {
             ferrite_core::log!("usage history: {error}");
             None
         });
         let mut state = self.lock();
         state.counted = counted;
+        // Told here too: a scan that found no file changed tells nothing.
+        state.count.origin = origin;
         state.count.unread = 0;
         state.reading = false;
     }
+}
+
+/// A key of the folders under `roots`: when each was made, which another
+/// Server that counts them reads too, whatever path it has them at. 0 where
+/// there is none.
+fn origin(roots: &[(Provider, PathBuf)]) -> u64 {
+    let made = |root: &PathBuf| Some(millis(std::fs::metadata(root).ok()?.created().ok()?).to_le_bytes());
+    let made: Vec<_> = roots.iter().filter_map(|(_, root)| made(root)).collect();
+    if made.is_empty() {
+        return 0;
+    }
+    key(&made.iter().map(|made| made.as_slice()).collect::<Vec<_>>())
 }
 
 /// Bring the ledger up to date with the files under `roots` and count what

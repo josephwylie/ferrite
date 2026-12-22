@@ -3,7 +3,7 @@
 Usage is a page in the board's place with three things to show. Limits lists every account
 of every provider with each of its usage windows: the share used, a mark where even
 spending would stand, and when the window resets. Cost and Tokens count what Claude and
-Codex spent on this computer, from their own history files.
+Codex spent on this computer and every linked one, from their own history files.
 
 ## Sub-features
 
@@ -45,6 +45,9 @@ Preconditions:
   list stand there as "No known price". `usage-range-24h`
   to `-90d` change how far back; `usage-by-model`, `-day` (`-hour` for 24h) and `-type` the table;
   a click on `usage-model-<id>` opens `usage-model-detail`.
+- **Linked computers.** With a second machine linked (`machines.md`), Cost and Tokens count
+  both. One that gives no count is named by the total, `usage-missing`, "Without box", with
+  why under the pointer.
 - **Narrow.** `fv resize 760 700`: the windows stand under the account's name.
 
 ## Gotchas

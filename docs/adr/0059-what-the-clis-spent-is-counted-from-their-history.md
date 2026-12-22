@@ -45,12 +45,20 @@ A fork's file begins with its parent's lines, all written within a second
 of each other, and those are passed over. Where Codex names each response
 (`token_usage_record`), those are counted and the totals are not.
 
+**Every computer once.** The window asks each linked computer and adds what
+they say. A count carries its `origin`, a key of when its folders were
+made, so two Servers of one computer are counted once. What a computer
+last said stands when it cannot be reached; one that never answered is
+named beside the total.
+
 **A cost is an estimate.** Prices are the vendors' own API pages', in one
 table with the date they were read. A model that is not on them has no
 cost: it shows its tokens. A subscription charges none of this.
 
 ## Consequences
 
+- A history copied to another computer is counted on both: a count says
+  nothing of single requests.
 - A session a CLI has deleted before Ferrite first counted is not in it.
 - Grok's and Gemini's CLIs keep no such count, so neither is on the page.
 - A price that changes is changed for the past too.

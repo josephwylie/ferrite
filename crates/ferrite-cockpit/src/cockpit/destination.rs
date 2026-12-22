@@ -119,19 +119,19 @@ impl CockpitView {
         cx.notify();
     }
 
-    /// Ask this computer's Server what its CLIs spent, for `view`.
+    /// Ask every computer's Server what its CLIs spent, for `view`, this
+    /// one's first.
     fn count_usage(&mut self, view: &Entity<UsageView>, cx: &mut Context<Self>) {
-        let asked = self.cockpit.update(cx, |cockpit, _| {
-            let here = cockpit.this_computer()?;
-            Some(cockpit.usage_history(here))
+        let machines = self.accounts_inputs(cx).machines;
+        let machines = machines.into_iter().map(|machine| (machine.key, machine.name)).collect();
+        let cockpit = self.cockpit.clone();
+        view.update(cx, |view, cx| {
+            view.ask(machines, |machine| cockpit.update(cx, |cockpit, _| cockpit.usage_history(machine)));
         });
-        if let Some(asked) = asked {
-            view.update(cx, |view, _| view.listen(asked));
-            self.poll_usage(cx);
-        }
+        self.poll_usage(cx);
     }
 
-    /// Hand the page the count it asked for, once it came.
+    /// Hand the page the counts it asked for, as they come.
     pub(super) fn poll_usage(&self, cx: &mut Context<Self>) {
         if let Some(Destination { shows: Shows::Usage(view, _), .. }) = &self.destination {
             view.clone().update(cx, |view, cx| view.poll(cx));
