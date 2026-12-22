@@ -314,6 +314,9 @@ impl CockpitView {
         cx: &mut Context<Self>,
     ) {
         self.focus_pane(index, cx);
+        if self.act_on_landing(thread, id, act, cx) {
+            return;
+        }
         self.cockpit.update(cx, |cockpit, _| match act {
             QueuedAct::SendNow => cockpit.send_queued_now(thread, id),
             QueuedAct::Edit => cockpit.edit_queued_item(thread, id),

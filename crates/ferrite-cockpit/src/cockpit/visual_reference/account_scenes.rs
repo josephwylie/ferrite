@@ -587,7 +587,7 @@ fn draft_waiting_for_a_place() -> (Scene, Setup) {
         composer.update(cx, |composer, cx| {
             composer.set("A declined card empties the cart. Keep the cart.".into(), cx)
         });
-        view.bootstrap_draft(cx);
+        view.bootstrap_draft(view.focused(cx), cx);
     });
     (scene, setup)
 }

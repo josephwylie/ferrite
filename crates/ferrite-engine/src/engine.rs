@@ -4105,8 +4105,9 @@ impl Engine {
         }
     }
 
-    /// Submit immediately; the provider owns admission and execution.
-    /// False leaves the caller's draft intact; no local fallback is installed.
+    /// Submit immediately; the provider owns admission and execution. One it
+    /// cannot take yet waits in `Awaiting::prompts`. False leaves the
+    /// caller's draft intact.
     pub fn queue(&mut self, thread: ThreadId, text: String) -> bool {
         self.queue_as(thread, text, None, FollowUp::Steer)
     }
@@ -4162,20 +4163,17 @@ impl Engine {
             }
             return waits.is_ok();
         }
-        if !ready || !state.awaiting.prompts.is_empty() {
-            state.awaiting.prompts.push_back(queue::Held { id, text });
-            state.invalidate_suggestion();
-            return true;
-        }
-        match self.enqueue(thread, &id, &text) {
-            Enqueued::Taken => true,
-            Enqueued::NotYet(error) => {
-                let state = self.threads.get_mut(&thread).expect("checked");
-                state.apply(Input::Notice(format!("native queue failed: {error}")));
-                false
+        if ready && state.awaiting.prompts.is_empty() {
+            match self.enqueue(thread, &id, &text) {
+                Enqueued::Taken => return true,
+                Enqueued::Failed => return false,
+                Enqueued::NotYet => {}
             }
-            Enqueued::Failed => false,
         }
+        let state = self.threads.get_mut(&thread).expect("checked");
+        state.hold(text, Some(&id));
+        state.invalidate_suggestion();
+        true
     }
 
     /// Hand `text` to the provider's queue under client id `id`.
@@ -4208,7 +4206,7 @@ impl Engine {
                 io::ErrorKind::Unsupported | io::ErrorKind::NotConnected
             ) {
                 state.native_queue.refused(id);
-                return Enqueued::NotYet(error);
+                return Enqueued::NotYet;
             }
             // A partial pipe write might have reached the provider. Keep its
             // correlation metadata and never turn uncertainty into a resend.
@@ -4282,7 +4280,7 @@ impl Engine {
                     state.native_queue.recovered.push((held.text, false));
                     released = true;
                 }
-                Enqueued::NotYet(_) => {
+                Enqueued::NotYet => {
                     let state = self.threads.get_mut(&thread).expect("checked");
                     state.awaiting.prompts.push_front(held);
                     return released;
@@ -6233,8 +6231,9 @@ fn client_id(generation: u64) -> String {
 enum Enqueued {
     /// The provider took it, or may have: never resent.
     Taken,
-    /// It cannot queue yet; nothing was sent.
-    NotYet(io::Error),
+    /// It cannot queue yet; nothing was sent. The prompt is held until it
+    /// can (`Awaiting::prompts`).
+    NotYet,
     /// Ferrite could not record it, and said so; nothing was sent.
     Failed,
 }

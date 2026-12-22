@@ -268,7 +268,7 @@ fn a_steering_prompt_offers_no_edit_or_remove(cx: &mut TestAppContext) {
 }
 
 /// A Thread mid-turn whose agent folds in what it is sent, as Claude does.
-fn steerable<'a>(
+pub(super) fn steerable<'a>(
     name: &str,
     cx: &'a mut TestAppContext,
 ) -> (Entity<CockpitView>, Fake, ThreadKey, &'a mut gpui::VisualTestContext) {

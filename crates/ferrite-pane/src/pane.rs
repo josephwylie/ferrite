@@ -238,6 +238,8 @@ pub struct DraftBinding {
     /// A failed bootstrap's words, shown where the band is. The Pane stays
     /// draft and the prompt stays in the Composer.
     pub error: Option<SharedString>,
+    /// The words of a first send that waits for its files to upload.
+    pub landing: Option<String>,
 }
 
 /// The band's chips, in tab order: the model (its effort a submenu
@@ -1507,13 +1509,17 @@ mod tests {
     use ferrite_core::docview::Instruments;
     use ferrite_core::prompt_queue::FollowUp;
     use ferrite_core::provider::Provider;
-    /// A multi-line queued prompt reads as one line in its one-line row.
+    /// A multi-line queued prompt reads as one line in its one-line row,
+    /// its files by name.
     #[test]
     fn a_queued_prompt_previews_on_one_line() {
+        use ferrite_core::prompt_files::compose;
+        let files = ["shot.png", "note.txt"].map(|name| std::env::temp_dir().join(name));
         assert_eq!(
-            queued_preview("try again...\n@\"/tmp/shot.png\"\r\n\n  thanks "),
-            "try again... @\"/tmp/shot.png\" thanks"
+            queued_preview(&compose("try again...\r\n\n  thanks", &files)),
+            "try again... thanks \u{b7} shot.png, note.txt"
         );
+        assert_eq!(queued_preview(&compose("", &files[..1])), "shot.png");
     }
     /// The placeholder carries one key hint at most (ADR 0014): a
     /// prediction's accept key, the one thing about it the line cannot

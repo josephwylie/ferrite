@@ -15,6 +15,11 @@
 //! the Thread is doing once the one before it is settled. A prompt sent
 //! again (`send_again`) goes the same way, with no draft to settle: what
 //! follows it hears where it went.
+//!
+//! A draft can go while its files upload. It stands in the chat meanwhile
+//! (`Sends::landing`), asked of nobody, and what is sent after it waits
+//! behind it. Once its files land it is asked, once; an upload that fails
+//! hands it back to the Composer with that file to retry.
 
 mod command_enter;
 
@@ -28,9 +33,15 @@ use ferrite_core::replies::Reply;
 use super::model_picker::Tuning;
 use super::returns::queued_to_take_back;
 use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 /// How much of a prompt names it in a notice.
 const NAMED_CHARS: usize = 48;
+
+/// What the chat calls a draft that waits for files to land, apart from the
+/// ids of the Thread's queue.
+const LANDING: &str = "landing-";
 
 /// Every Thread's prompts from ↵ until the Thread takes them: those on
 /// their way, oldest first (the first is asked of the Server, the rest
@@ -40,6 +51,8 @@ const NAMED_CHARS: usize = 48;
 #[derive(Default)]
 pub(crate) struct Sends {
     on_the_way: HashMap<ThreadKey, VecDeque<Outgoing>>,
+    /// Names the next draft shown while its files land.
+    next_landing: u64,
     held: HashMap<ThreadKey, Vec<Held>>,
 }
 
@@ -59,6 +72,19 @@ struct Outgoing {
     /// What it does if the Thread's turn runs when it is asked.
     follow_up: FollowUp,
     from: Origin,
+    /// Its id in the chat, when it waits there for files to land: its own,
+    /// or those of a draft ahead of it.
+    shown: Option<Rc<str>>,
+    /// The Server was asked to take it: it is no longer the window's to
+    /// give back.
+    asked: bool,
+}
+
+impl Outgoing {
+    /// Its files are still on their way: it can be asked of nobody yet.
+    fn landing(&self) -> bool {
+        matches!(&self.from, Origin::Composer { draft, .. } if draft.landing())
+    }
 }
 
 /// Where a prompt on its way came from, and so what its answer settles.
@@ -75,24 +101,120 @@ type Replayed = Box<dyn FnOnce(&mut CockpitView, Result<Handoff, String>, &mut C
 impl Sends {
     /// `outgoing` joins `thread`'s prompts on their way. Whether it is the
     /// first, to be asked of the Server now.
-    fn send(&mut self, thread: ThreadKey, outgoing: Outgoing) -> bool {
+    fn send(&mut self, thread: ThreadKey, mut outgoing: Outgoing) -> bool {
         let waiting = self.on_the_way.entry(thread).or_default();
+        if outgoing.landing() || waiting.iter().any(Outgoing::landing) {
+            self.next_landing += 1;
+            outgoing.shown = Some(format!("{LANDING}{}", self.next_landing).into());
+        }
         waiting.push_back(outgoing);
         waiting.len() == 1
     }
 
-    /// `thread`'s oldest prompt on its way, to ask. With none
-    /// left, the Thread has none on its way.
+    /// `thread`'s oldest prompt on its way, to ask, unless its files are
+    /// still landing. With none left, the Thread has none on its way.
     fn next(&mut self, thread: ThreadKey) -> Option<(String, FollowUp)> {
-        let next = self
-            .on_the_way
-            .get(&thread)
-            .and_then(|waiting| waiting.front())
-            .map(|next| (next.text.clone(), next.follow_up));
-        if next.is_none() {
+        let Some(next) = self.on_the_way.get_mut(&thread).and_then(VecDeque::front_mut) else {
             self.on_the_way.remove(&thread);
+            return None;
+        };
+        next.asked = !next.landing();
+        next.asked.then(|| (next.text.clone(), next.follow_up))
+    }
+
+    /// `thread`'s drafts that wait for files to land, as its chat shows
+    /// them. The first can no longer be taken back once it is asked.
+    pub(super) fn landing(&self, thread: ThreadKey) -> Vec<ferrite_pane::transcript::Unread> {
+        let Some(waiting) = self.on_the_way.get(&thread) else {
+            return Vec::new();
+        };
+        waiting
+            .iter()
+            .enumerate()
+            .filter_map(|(at, outgoing)| {
+                let text = match &outgoing.from {
+                    Origin::Composer { draft, .. } => draft.shown(),
+                    Origin::Replay(_) => outgoing.text.clone(),
+                };
+                Some(ferrite_pane::transcript::Unread {
+                    id: outgoing.shown.clone()?,
+                    text: text.trim().into(),
+                    steer: false,
+                    takes_back: self.can_take_back(thread, at),
+                    sends_now: false,
+                    uploading: outgoing.landing(),
+                })
+            })
+            .collect()
+    }
+
+    /// Whether `thread`'s prompt `at` is a draft not asked of the Server.
+    fn can_take_back(&self, thread: ThreadKey, at: usize) -> bool {
+        self.on_the_way.get(&thread).and_then(|waiting| waiting.get(at)).is_some_and(|outgoing| {
+            matches!(outgoing.from, Origin::Composer { .. }) && !outgoing.asked
+        })
+    }
+
+    /// Take back `thread`'s draft `at`.
+    fn take_landing(&mut self, thread: ThreadKey, at: usize) -> Option<SentDraft> {
+        if !self.can_take_back(thread, at) {
+            return None;
         }
-        next
+        match self.on_the_way.get_mut(&thread)?.remove(at)?.from {
+            Origin::Composer { draft, .. } => Some(draft),
+            Origin::Replay(_) => None,
+        }
+    }
+
+    /// Where the draft is whose file `path` upload `attempt` carries.
+    fn uploading(&self, path: &Path, attempt: u64) -> Option<(ThreadKey, usize)> {
+        self.on_the_way.iter().find_map(|(&thread, waiting)| {
+            let at = waiting.iter().position(|outgoing| {
+                matches!(&outgoing.from, Origin::Composer { draft, .. } if draft.uploading_file(path, attempt))
+            })?;
+            Some((thread, at))
+        })
+    }
+
+    /// The upload of a file of `thread`'s draft `at` ended. Whether the
+    /// draft can still go.
+    fn finish_upload(
+        &mut self,
+        (thread, at): (ThreadKey, usize),
+        path: &Path,
+        attempt: u64,
+        result: Result<PathBuf, String>,
+    ) -> bool {
+        let Some(outgoing) = self.on_the_way.get_mut(&thread).and_then(|waiting| waiting.get_mut(at)) else {
+            return false;
+        };
+        let Origin::Composer { draft, .. } = &mut outgoing.from else {
+            return false;
+        };
+        let goes = draft.finish_upload(path, attempt, result);
+        outgoing.text = draft.prompt().trim().to_string();
+        goes
+    }
+
+    /// Every draft no Server has answered for, and every one that came back
+    /// with no Pane to show it: each Thread's oldest first.
+    pub(super) fn unsettled(&self) -> impl Iterator<Item = (ThreadKey, &SentDraft)> {
+        let back = self.held.iter().flat_map(|(&thread, held)| {
+            held.iter().filter(|held| held.lost).map(move |held| (thread, &held.draft))
+        });
+        back.chain(self.on_the_way.iter().flat_map(|(&thread, waiting)| {
+            waiting.iter().filter_map(move |outgoing| match &outgoing.from {
+                Origin::Composer { draft, .. } => Some((thread, draft)),
+                Origin::Replay(_) => None,
+            })
+        }))
+    }
+
+    /// The window let go of `gone`: what it had for their Threads is their
+    /// drafts' again (`Drafts::draft_unsettled`).
+    pub(super) fn let_go(&mut self, gone: &[ferrite_core::MachineId]) {
+        self.on_the_way.retain(|thread, _| !gone.contains(&thread.machine()));
+        self.held.retain(|thread, _| !gone.contains(&thread.machine()));
     }
 
     /// `thread`'s oldest prompt on its way, answered.
@@ -196,8 +318,91 @@ impl CockpitView {
         cited: Vec<Reply>,
         cx: &mut Context<Self>,
     ) {
+        let landing = draft.landing();
         let from = Origin::Composer { draft, cited };
-        self.send_in_turn(thread, Outgoing { text, follow_up, from }, cx);
+        self.send_in_turn(thread, Outgoing { text, follow_up, from, shown: None, asked: false }, cx);
+        if landing {
+            self.keep_draft(PaneIdentity::Thread(thread), cx);
+            self.save_drafts(cx);
+        }
+        if let Some(index) = self.pane_sending(thread, cx).filter(|_| landing) {
+            self.scroll_transcript_to_bottom(index, cx);
+        }
+    }
+
+    /// Upload `attempt` of `path` ended for a draft already sent: ask for
+    /// the draft once all its files are in, or hand it back to retry the
+    /// one that failed.
+    pub(super) fn sent_upload_ended(
+        &mut self,
+        path: &Path,
+        attempt: u64,
+        result: Result<PathBuf, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((thread, at)) = self.sends.uploading(path, attempt) else {
+            return;
+        };
+        if !self.sends.finish_upload((thread, at), path, attempt, result) {
+            self.return_landing(thread, at, cx);
+        } else if at == 0 {
+            self.ask_next_send(thread, cx);
+        }
+        cx.notify();
+    }
+
+    /// Whether a sent draft still waits on upload `attempt` of `path`.
+    pub(super) fn sent_upload_wanted(&self, path: &Path, attempt: u64) -> bool {
+        self.sends.uploading(path, attempt).is_some()
+    }
+
+    /// `thread`'s draft `at`, not asked of its Server yet, back into the
+    /// Composer; the next one goes.
+    fn return_landing(&mut self, thread: ThreadKey, at: usize, cx: &mut Context<Self>) {
+        if let Some(draft) = self.sends.take_landing(thread, at) {
+            self.return_send(thread, draft, cx);
+            self.follow_landing(thread, at, cx);
+        }
+    }
+
+    /// `thread`'s draft `at` is off its way: with the first gone, ask for
+    /// the one behind it.
+    fn follow_landing(&mut self, thread: ThreadKey, at: usize, cx: &mut Context<Self>) {
+        if at == 0 {
+            self.ask_next_send(thread, cx);
+        }
+    }
+
+    /// `act` on the draft `id` when it is one that waits for files to land.
+    /// Whether `id` named one.
+    pub(super) fn act_on_landing(
+        &mut self,
+        thread: ThreadKey,
+        id: &str,
+        act: ferrite_pane::cell::QueuedAct,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use ferrite_pane::cell::QueuedAct;
+        if !id.starts_with(LANDING) {
+            return false;
+        }
+        let at = self
+            .sends
+            .on_the_way
+            .get(&thread)
+            .and_then(|waiting| waiting.iter().position(|outgoing| outgoing.shown.as_deref() == Some(id)));
+        match (act, at) {
+            (QueuedAct::Edit, Some(at)) => self.return_landing(thread, at, cx),
+            (QueuedAct::Remove, Some(at)) => {
+                if self.sends.take_landing(thread, at).is_some() {
+                    self.save_drafts(cx);
+                    self.follow_landing(thread, at, cx);
+                }
+            }
+            _ => {}
+        }
+        cx.notify();
+        true
     }
 
     /// Send `prompt` to Pane `index`'s Thread again, queued behind a
@@ -228,6 +433,8 @@ impl CockpitView {
             text: prompt,
             follow_up: self.prefs.settings.follow_up,
             from: Origin::Replay(Box::new(then)),
+            shown: None,
+            asked: false,
         };
         self.send_in_turn(thread, outgoing, cx);
     }
@@ -282,6 +489,10 @@ impl CockpitView {
                 let handoff = self.replayed(thread, answered, cx);
                 then(self, handoff, cx);
             }
+        }
+        // A copy on disk of what the Server has now would come back as unsent.
+        if self.keep_unsettled(cx) {
+            self.save_drafts(cx);
         }
         self.ask_next_send(thread, cx);
     }
@@ -373,7 +584,7 @@ impl CockpitView {
     /// newer typing: now while a Pane shows the Thread, else when one does.
     fn return_send(&mut self, thread: ThreadKey, draft: SentDraft, cx: &mut Context<Self>) {
         match self.pane_sending(thread, cx) {
-            Some(index) => self.put_back_send(index, draft, true, cx),
+            Some(index) => self.put_back_send(index, draft, cx),
             None => self.sends.hold(thread, Held {
                 draft,
                 listed: false,
@@ -432,18 +643,16 @@ impl CockpitView {
         }
     }
 
-    /// `draft` back into Pane `index`'s Composer, ahead of newer typing when
-    /// `prepend`.
+    /// `draft` back into Pane `index`'s Composer, ahead of newer typing.
     pub(super) fn put_back_send(
         &mut self,
         index: usize,
         draft: SentDraft,
-        prepend: bool,
         cx: &mut Context<Self>,
     ) {
         self.panes[index]
             .composer(cx)
-            .update(cx, |composer, cx| composer.restore(draft, prepend, cx));
+            .update(cx, |composer, cx| composer.restore(draft, cx));
         cx.notify();
     }
 
@@ -574,7 +783,7 @@ impl CockpitView {
             match band_focus {
                 Some(chip) => self.open_band_menu(chip, cx),
                 None if self.typed_import(window, cx) => {}
-                None => self.bootstrap_draft(cx),
+                None => self.bootstrap_draft(self.focused(cx), cx),
             }
             return;
         }

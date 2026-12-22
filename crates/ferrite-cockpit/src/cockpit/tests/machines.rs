@@ -2196,6 +2196,43 @@ fn a_restart_restores_each_machines_pins_drafts_and_panes(cx: &mut TestAppContex
     assert_eq!(draft_of(&view, theirs, cx), "there", "box's draft is box's");
 }
 
+/// A machine let go of while a message for it waits on its file: the
+/// message is its Thread's draft, for when the window holds it again.
+#[gpui::test]
+fn a_message_waiting_on_its_file_outlives_its_machine(cx: &mut TestAppContext) {
+    let (mut core, _fake, machines, _agents) = two_machines("landing-let-go", 1);
+    let on_box = machines.held(1).unwrap();
+    let theirs = open_on(&mut core, on_box);
+    let dir = scratch("machines-landing-prefs");
+    let mut prefs = Preferences::ephemeral();
+    prefs.dir = dir.clone();
+    let (view, cx) = window_of(cx, core, machines, prefs);
+    until(cx, |cx| view.read_with(cx, |view, _| view.pane_for(theirs).is_some()));
+    draft_in(&view, theirs, "look at this", cx);
+    let local = dir.join("notes.txt");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(&local, "on this computer").unwrap();
+    view.update_in(cx, |view, window, cx| {
+        let index = view.pane_for(theirs).unwrap();
+        let composer = view.panes[index].read(cx).composer.clone();
+        composer.update(cx, |composer, cx| {
+            composer.add_local_files(std::slice::from_ref(&local), cx);
+            composer.pending_uploads(cx);
+        });
+        view.focus_pane(index, cx);
+        view.submit_as(ferrite_core::prompt_queue::FollowUp::Steer, window, cx);
+        assert_eq!(view.sends.on_the_way(theirs), 1);
+        view.prefs.settings.machines.clear();
+        view.machines_changed(cx);
+        assert_eq!(view.sends.on_the_way(theirs), 0);
+        view.save_drafts(cx);
+    });
+    let drafts = ferrite_core::drafts::Drafts::load(&dir);
+    let kept = drafts.thread(&SavedThread { machine: on_box_key(), thread: theirs.thread() }).unwrap();
+    assert_eq!(kept.text, "look at this");
+    assert_eq!(kept.local, [local]);
+}
+
 /// A machine's parked Threads are its Server's to list: its logs stay on
 /// it. They show in the nav's Parked section, called what the machine's
 /// log calls them, and a click revives one there.
@@ -2612,7 +2649,7 @@ fn a_draft_on_a_machine_starts_a_thread_in_a_directory_typed_there(cx: &mut Test
     view.update(cx, |view, cx| {
         view.close_popup(cx);
         composer.update(cx, |composer, cx| composer.set("hello box".into(), cx));
-        view.bootstrap_draft(cx);
+        view.bootstrap_draft(view.focused(cx), cx);
     });
     until(cx, |cx| {
         view.read_with(cx, |view, cx| view.cockpit.read(cx).threads().len() == 1)

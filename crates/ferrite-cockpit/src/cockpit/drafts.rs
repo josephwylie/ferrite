@@ -351,6 +351,27 @@ impl CockpitView {
         }
     }
 
+    /// What was sent and no Server has taken, as the store holds it now.
+    /// Whether that changed anything.
+    pub(super) fn keep_unsettled(&mut self, cx: &gpui::App) -> bool {
+        let mut sent = std::collections::BTreeMap::<_, DraftContent>::new();
+        for (thread, draft) in self.sends.unsettled() {
+            if let Some(thread) = self.cockpit.read(cx).saved(thread) {
+                let earlier = sent.remove(&thread).unwrap_or_default();
+                sent.insert(thread, earlier.ahead_of(draft.content().clone()));
+            }
+        }
+        self.unsent.drafts.keep_unsettled(sent)
+    }
+
+    /// The window let go of `gone`: what was sent to their Threads and not
+    /// taken is their drafts again.
+    pub(super) fn draft_unsettled(&mut self, gone: &[ferrite_core::MachineId], cx: &gpui::App) {
+        self.sends.let_go(gone);
+        let cockpit = self.cockpit.read(cx);
+        self.unsent.drafts.draft_unsettled(|machine| cockpit.machine_saved_as(machine).is_some());
+    }
+
     /// Write the drafts now (the wait over, or the window quitting), the new
     /// Panes' choices as they stand.
     pub(super) fn save_drafts(&mut self, cx: &gpui::App) {
@@ -364,6 +385,7 @@ impl CockpitView {
         {
             self.snapshot_draft(identity, cx);
         }
+        self.keep_unsettled(cx);
         if let Err(error) = self.unsent.drafts.save(&self.prefs.dir) {
             ferrite_core::log!("drafts were not saved: {error}");
         }
@@ -470,11 +492,11 @@ impl CockpitView {
         // A second press with a draft already up must not stack another:
         // focus the standing draft and re-aim it at the caller's target.
         // A draft mid-bootstrap is on its way out and does not count.
-        if let Some(index) = self.panes.iter().position(|pane| {
-            pane.identity
-                .draft()
-                .is_some_and(|draft| !self.cockpit.read(cx).draft_starting(draft))
-        }) {
+        if let Some(index) = self
+            .panes
+            .iter()
+            .position(|pane| pane.identity.draft().is_some_and(|draft| self.draft_start(draft, cx).is_none()))
+        {
             // The standing draft is re-aimed at the Project as well: the
             // chip must not sit there naming the Project of an earlier
             // press while the operator is in another.
@@ -525,6 +547,7 @@ impl CockpitView {
             binding,
             band_focus: None,
             error: None,
+            landing: None,
         };
         let machine = binding.binding.project().machine();
         let draft = self.cockpit.update(cx, |cockpit, _| cockpit.open_draft());
@@ -545,6 +568,10 @@ impl CockpitView {
     /// a Thread's start says it (`Start::of`): its Thread's wait, once its
     /// machine named that Thread.
     pub(super) fn draft_start(&self, id: DraftId, cx: &gpui::App) -> Option<pane::Start> {
+        let pane = self.panes.iter().find(|pane| pane.identity.draft() == Some(id))?;
+        if pane.read(cx).draft().is_some_and(|draft| draft.landing.is_some()) {
+            return Some(pane::Start::Uploading);
+        }
         let cockpit = self.cockpit.read(cx);
         cockpit.draft_starting(id).then(|| {
             let open = cockpit.draft_thread(id).and_then(|thread| cockpit.thread(thread));
@@ -561,6 +588,7 @@ impl CockpitView {
         else {
             return true;
         };
+        self.update_focused_draft(cx, |draft| draft.landing = None);
         match self.cockpit.update(cx, |cockpit, _| cockpit.cancel_draft_start(id)) {
             Ok(_) => true,
             Err(error) => {
@@ -576,8 +604,10 @@ impl CockpitView {
     /// the Thread. On any failure nothing is half-born: no Thread, the Pane
     /// stays draft, the error shows where the band is, and the prompt stays
     /// in the Composer.
-    pub(super) fn bootstrap_draft(&mut self, cx: &mut Context<Self>) {
-        let Some(pane) = self.panes.get(self.focused(cx)) else {
+    /// Its files still on their way to the machine, it waits for them in the
+    /// Pane and goes by itself (`send_landed_draft`).
+    pub(super) fn bootstrap_draft(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(pane) = self.panes.get(index) else {
             return;
         };
         let (Some(draft), Some(id)) = (pane.read(cx).draft(), pane.identity.draft()) else {
@@ -586,7 +616,14 @@ impl CockpitView {
         let binding = draft.binding.clone();
         let composer = pane.read(cx).composer.clone();
         // A draft waiting on its copy runs where the copy goes, once it is in.
-        if self.waited_on(self.focused(cx), cx).is_some() || !self.admit_files(self.focused(cx), cx) {
+        if self.waited_on(index, cx).is_some() || !self.admit_files(index, cx) {
+            return;
+        }
+        let landing = composer.read(cx).has_landing_file().then(|| composer.read(cx).text().to_string());
+        let waits = landing.is_some();
+        self.panes[index].update_draft(cx, |draft| draft.landing = landing);
+        if waits {
+            cx.notify();
             return;
         }
         let text = composer.read(cx).prompt().trim().to_string();
@@ -622,6 +659,29 @@ impl CockpitView {
                 .map_err(|e| e.to_string())
         });
         self.finish_draft_start(id, &text, opened, cx);
+        cx.notify();
+    }
+
+    /// An upload of `composer`'s ended: a first send that waited for its
+    /// files goes once all are in, unless one failed or the operator has
+    /// written on.
+    pub(super) fn send_landed_draft(&mut self, composer: &gpui::WeakEntity<Composer>, cx: &mut Context<Self>) {
+        let Some(index) = self.panes.iter().position(|pane| pane.read(cx).composer.downgrade() == *composer) else {
+            return;
+        };
+        let pane = self.panes[index].read(cx);
+        let Some(sent) = pane.draft().and_then(|draft| draft.landing.clone()) else {
+            return;
+        };
+        let line = pane.composer.read(cx);
+        let stands = line.text() == sent && !line.has_blocked_attachment();
+        if stands && line.has_landing_file() {
+            return;
+        }
+        self.panes[index].update_draft(cx, |draft| draft.landing = None);
+        if stands {
+            self.bootstrap_draft(index, cx);
+        }
         cx.notify();
     }
 

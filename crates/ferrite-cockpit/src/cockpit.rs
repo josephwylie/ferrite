@@ -1062,7 +1062,7 @@ impl CockpitView {
         for index in 0..self.panes.len() {
             if let Some(thread) = self.panes[index].thread() {
                 for draft in self.sends.take_lost(thread) {
-                    self.put_back_send(index, draft, true, cx);
+                    self.put_back_send(index, draft, cx);
                 }
             }
         }

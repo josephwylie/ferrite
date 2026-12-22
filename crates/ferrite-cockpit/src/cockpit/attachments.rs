@@ -43,7 +43,8 @@ impl CockpitView {
     /// fails stops the send and says why in the tray. The files of this
     /// computer that pass are replaced by retained copies, so what is sent is
     /// what is kept; a file inside the pane's workspace, however it was
-    /// attached, is sent as its own path.
+    /// attached, is sent as its own path. Files on their way to the agent's
+    /// machine do not stop it, but ones nothing carries there do.
     pub(super) fn admit_files(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
         let Some(pane) = self.panes.get(index) else {
             return false;
@@ -52,7 +53,7 @@ impl CockpitView {
         if let Some(machine) = self.pane_machine(index, cx) {
             self.upload_attachments(&composer, machine, cx);
         }
-        if composer.update(cx, |composer, cx| composer.has_blocked_file(cx)) {
+        if composer.update(cx, |composer, cx| composer.has_blocked_file(cx) || composer.has_unstarted_upload()) {
             return false;
         }
         let root = self.pane_root(index, cx);
@@ -112,8 +113,13 @@ impl CockpitView {
                 loop {
                     let active = this
                         .update(cx, |view, cx| {
-                            view.same_bridge(machine, &bridge, cx)
-                                && composer
+                            if !view.same_bridge(machine, &bridge, cx) {
+                                let lost = "The connection closed before the upload finished.";
+                                view.sent_upload_ended(&path, attempt, Err(lost.into()), cx);
+                                return false;
+                            }
+                            view.sent_upload_wanted(&path, attempt)
+                                || composer
                                     .update(cx, |composer, _| {
                                         composer.uploading_file(&path, attempt)
                                     })
@@ -165,6 +171,10 @@ impl CockpitView {
                                     return;
                                 }
                                 let remote = result.as_ref().ok().cloned();
+                                if view.sent_upload_wanted(&path, attempt) {
+                                    view.sent_upload_ended(&path, attempt, result, cx);
+                                    return;
+                                }
                                 let accepted = composer
                                     .update(cx, |composer, cx| {
                                         composer.finish_upload(&path, attempt, result, cx)
@@ -180,6 +190,7 @@ impl CockpitView {
                                             pane.read(cx).preview.request_attachment(&remote);
                                         }
                                     }
+                                    view.send_landed_draft(&composer, cx);
                                     cx.notify();
                                 }
                             });

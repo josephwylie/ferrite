@@ -67,6 +67,7 @@ pub(super) fn unread(
             takes_back: pane::queued_takes_back(item),
             // Codex's, by stopping its turn; the others are due next already.
             sends_now: running && item.delivery == Delivery::Steering,
+            uploading: false,
         })
         .collect()
 }
@@ -620,7 +621,7 @@ impl CockpitView {
             // A subagent's tab draws no Composer to quote into.
             let quotes = pane.read(cx).is_main();
             let unread = match quotes {
-                true => transcript_glue::unread(&open),
+                true => transcript_glue::unread(&open).into_iter().chain(self.sends.landing(thread)).collect(),
                 false => Vec::new(),
             };
             let queued = open.waiting_turns().count();
@@ -919,7 +920,9 @@ impl CockpitView {
             .thread(thread)
             .into_iter()
             .flat_map(|open| open.queue())
-            .map(|item| pane::DisclosureId::Unread(item.id.as_str().into()))
+            .map(|item| item.id.as_str().into())
+            .chain(self.sends.landing(thread).into_iter().map(|landing| landing.id))
+            .map(pane::DisclosureId::Unread)
             .collect();
         let mut read = Vec::new();
         if let Some(transcript) = self

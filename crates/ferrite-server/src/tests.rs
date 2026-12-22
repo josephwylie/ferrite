@@ -2945,6 +2945,38 @@ fn prompts_wait_for_a_provider_that_cannot_queue_yet() {
     assert_eq!(prompts(&engine, thread), vec!["first", "second"]);
 }
 
+/// The same for an agent that was up before anything was sent: a prompt
+/// sent right behind the first, before the agent said it can queue, waits
+/// for it, and so does what is sent after that.
+#[test]
+fn prompts_sent_right_behind_the_first_wait_for_a_new_agent_to_queue() {
+    for provider in [Provider::Claude, Provider::Codex] {
+        let dir = scratch(&format!("new-cannot-queue-{provider:?}"));
+        let (spawn, agents) = Spawn::new(None);
+        let told = spawn.told.clone();
+        let can_queue = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let spawn = Spawn {
+            can_queue: Some(can_queue.clone()),
+            ..spawn
+        };
+        let mut engine = engine(&dir.join("threads"), Box::new(spawn));
+        let checkout = ferrite_core::checkout::WorkspaceChoice::Main { checkout: dir.clone() };
+        let thread = engine.open(provider, checkout).unwrap();
+        let agent = agents.recv().unwrap();
+        let _ = engine.send(thread, "first".into());
+        assert!(engine.queue(thread, "second".into()), "{provider:?}: held, not refused");
+        assert!(engine.queue(thread, "third".into()));
+        engine.pump();
+        assert_eq!(told.lock().unwrap().heard, ["first"]);
+        assert_eq!(engine.thread(thread).unwrap().queued_all(), ["third", "second"]);
+
+        can_queue.store(true, std::sync::atomic::Ordering::SeqCst);
+        engine.pump();
+        assert_eq!(told.lock().unwrap().heard, ["first", "second", "third"], "{provider:?}: once, in order");
+        drop(agent);
+    }
+}
+
 /// Reopening a parked Thread shows it again; its agent starts only when
 /// the Thread is used (ADR 0032).
 #[test]

@@ -1,7 +1,7 @@
 //! Whether a file in a draft can be sent as it looks, and what keeps the
 //! bytes that were sent. A draft's files are paths, so each is inspected
-//! where it came from (`inspect`). A send waits for every upload and stops
-//! when a file has failed. `retain` copies a file into the app's own store, named by its
+//! where it came from (`inspect`). A message can go while its files upload:
+//! its turn starts once they land. One that has failed stops it. `retain` copies a file into the app's own store, named by its
 //! content, so history, retry and a restored draft keep the bytes that went
 //! out even after the source changes.
 
@@ -72,8 +72,13 @@ pub enum Failure {
 }
 
 impl Readiness {
-    pub fn blocks(&self) -> bool {
-        matches!(self, Self::Pending | Self::Uploading { .. } | Self::Failed(_))
+    pub fn failed(&self) -> bool {
+        matches!(self, Self::Failed(_))
+    }
+
+    /// On its way to the agent's machine: a turn that reads it waits.
+    pub fn landing(&self) -> bool {
+        matches!(self, Self::Pending | Self::Uploading { .. })
     }
 
     /// One short phrase, for a tile that has no room for more.
@@ -95,8 +100,8 @@ impl Readiness {
     pub fn explanation(&self) -> Option<String> {
         Some(match self {
             Self::Ready => return None,
-            Self::Pending => "This file is waiting to upload. Send becomes available when every upload finishes.".into(),
-            Self::Uploading { sent, total } => format!("Uploading {} of {}. Wait for it to finish or remove the file.", size(*sent), size(*total)),
+            Self::Pending => "Waiting to upload.".into(),
+            Self::Uploading { sent, total } => format!("Uploading {} of {}.", size(*sent), size(*total)),
             Self::Failed(Failure::Upload(why)) => format!("The upload failed: {why}. Retry or remove the file."),
             Self::Reference(Fallback::TooLarge(bytes)) => format!(
                 "{} is over the {} an agent takes inline: it is sent as a path.",
@@ -256,7 +261,7 @@ mod tests {
             Readiness::Reference(Fallback::TooLarge(NATIVE_LIMIT + 1))
         );
         assert_eq!(local(&heic), Readiness::Reference(Fallback::NotNative));
-        assert!(!local(&heic).blocks());
+        assert!(!local(&heic).failed());
     }
 
     #[test]
