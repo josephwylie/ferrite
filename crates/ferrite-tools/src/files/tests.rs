@@ -383,7 +383,7 @@ fn the_tree_asks_the_window_to_open_a_file_and_for_a_rows_menu(cx: &mut TestAppC
         Other,
     }
     let heard = record(cx, &view, |event: &FilesEvent| match event {
-        FilesEvent::Open { thread, path, keep } => Asked::Open(*thread, path.clone(), *keep),
+        FilesEvent::Open { thread, path, keep, .. } => Asked::Open(*thread, path.clone(), *keep),
         FilesEvent::Menu { thread, at } => Asked::Menu(*thread, *at),
         FilesEvent::Attach { thread, path, remote } => Asked::Attach(*thread, path.clone(), *remote),
         _ => Asked::Other,
@@ -489,6 +489,63 @@ fn go_to_file_shows_the_filter_and_its_enter_opens_the_first_match(cx: &mut Test
     view.update(cx, |view, cx| view.set_filter_for_test(thread(), "", cx));
     tick(cx);
     assert!(!shows(cx, "files-filter"));
+}
+
+/// `?` and words ask the window what is inside the files. Its answer lists
+/// a row for each match, which asks for its file at that line; an answer to
+/// words since changed is dropped, and the last one stands until the next.
+#[gpui::test]
+fn a_question_mark_asks_for_a_search_and_lists_its_matches(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("search", 1200., cx);
+    #[derive(Debug, PartialEq)]
+    enum Asked {
+        Search(String),
+        Open(PathBuf, Option<u32>),
+        Other,
+    }
+    let heard = record(cx, &view, |event: &FilesEvent| match event {
+        FilesEvent::Search { query, .. } => Asked::Search(query.clone()),
+        FilesEvent::Open { path, line, .. } => Asked::Open(path.clone(), *line),
+        _ => Asked::Other,
+    });
+    let filter = |text: &str, cx: &mut VisualTestContext| {
+        view.update(cx, |view, cx| view.set_filter_for_test(thread(), text, cx));
+        tick(cx);
+    };
+    let answer = |query: &str, lines: &[u64], cx: &mut VisualTestContext| {
+        let hit = |line: &u64| ferrite_reviewr::search::CodeHit {
+            path: "src/lib.rs".into(),
+            line: *line,
+            text: "    let needle = 1;".into(),
+            spans: Vec::new(),
+        };
+        let results = SearchResults { code: lines.iter().map(hit).collect(), ..Default::default() };
+        view.update(cx, |view, cx| view.land_search(thread(), query, Ok(results), cx));
+        tick(cx);
+    };
+    let rows = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.row_names(thread()).len());
+
+    filter("?", cx);
+    assert!(heard.take().is_empty(), "nothing to search for yet");
+    assert_eq!(rows(cx), 0);
+    filter("? need", cx);
+    filter("? needle", cx);
+    assert_eq!(heard.take(), [Asked::Search("need".into()), Asked::Search("needle".into())]);
+    answer("need", &[1], cx);
+    assert_eq!(rows(cx), 0, "the filter has moved on");
+    assert!(shows(cx, "files-tree-note"), "still searching");
+    answer("needle", &[4, 9], cx);
+    assert_eq!(rows(cx), 2);
+    click(cx, "files-row-1");
+    assert_eq!(heard.take(), [Asked::Open(root.join("src/lib.rs"), Some(9))]);
+
+    filter("?needles", cx);
+    assert_eq!(rows(cx), 2, "the last matches stand until the next answer");
+    answer("needles", &[], cx);
+    assert_eq!(rows(cx), 0);
+    assert!(shows(cx, "files-tree-note"), "nothing matched, and it says so");
+    filter("lib", cx);
+    assert_eq!(view.read_with(cx, |view, _| view.row_names(thread())), ["lib.rs"], "file names again");
 }
 
 /// A right-click in the tree off its rows asks for the Files menu where

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use ferrite_core::spawn::NoConsoleWindow;
+use ferrite_reviewr::search::SearchResults;
 
 /// Never listed: git's own store.
 const HIDDEN: &[&str] = &[".git"];
@@ -42,6 +43,14 @@ pub(crate) struct Row {
     pub depth: usize,
     pub expanded: bool,
     pub status: Option<Status>,
+    /// The line a search inside the files matched.
+    pub hit: Option<Hit>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Hit {
+    pub line: u32,
+    pub text: String,
 }
 
 /// The rows to draw, and what they leave out.
@@ -58,7 +67,15 @@ pub(crate) struct FileTree {
     listed: RefCell<HashMap<PathBuf, Vec<Entry>>>,
     status: HashMap<PathBuf, Status>,
     filter: String,
+    /// The filter asks what is inside the files (`?` and words).
+    search: Option<Search>,
     remote: Option<RemoteSnapshot>,
+}
+
+struct Search {
+    query: String,
+    /// The newest answer: an earlier query's until this one's lands.
+    answer: Option<Result<SearchResults, String>>,
 }
 
 struct RemoteSnapshot {
@@ -74,6 +91,7 @@ impl FileTree {
             listed: RefCell::default(),
             status: HashMap::new(),
             filter: String::new(),
+            search: None,
             remote: None,
         }
     }
@@ -91,7 +109,7 @@ impl FileTree {
         let mut directories: Vec<_> = self.open.iter().cloned().collect();
         directories.sort();
         directories.insert(0, self.root.clone());
-        (directories, !self.filter.trim().is_empty())
+        (directories, self.search.is_none() && !self.filter.trim().is_empty())
     }
 
     pub(crate) fn set_remote(
@@ -158,8 +176,22 @@ impl FileTree {
         self.status = status.into_iter().map(|(path, status)| (self.root.join(path), status)).collect();
     }
 
-    pub(crate) fn set_filter(&mut self, filter: String) {
+    /// Filter the rows by `filter`. The words to search the files for, when
+    /// it newly asks for some: their answer comes back to `land_search`.
+    pub(crate) fn set_filter(&mut self, filter: String) -> Option<String> {
         self.filter = filter;
+        let before = self.search.take();
+        let query = self.filter.trim().strip_prefix('?')?.trim().to_string();
+        let asked = !query.is_empty() && before.as_ref().is_none_or(|before| before.query != query);
+        let answer = before.and_then(|before| before.answer).filter(|_| !query.is_empty());
+        self.search = Some(Search { query: query.clone(), answer });
+        asked.then_some(query)
+    }
+
+    pub(crate) fn land_search(&mut self, query: &str, answer: Result<SearchResults, String>) {
+        if let Some(search) = self.search.as_mut().filter(|search| search.query == query) {
+            search.answer = Some(answer);
+        }
     }
 
     pub(crate) fn toggle(&mut self, dir: &Path) {
@@ -190,6 +222,9 @@ impl FileTree {
     /// Past `ROW_LIMIT` rows, or `SEARCH_LIMIT` files searched, the note
     /// says what is left out.
     pub(crate) fn rows(&self) -> Listing {
+        if let Some(search) = &self.search {
+            return self.found(search);
+        }
         let mut notes: Vec<String> = self
             .remote
             .as_ref()
@@ -220,6 +255,39 @@ impl FileTree {
         Listing { rows, note: (!notes.is_empty()).then(|| notes.join(" ")) }
     }
 
+    fn found(&self, search: &Search) -> Listing {
+        let (rows, note) = match &search.answer {
+            None => (Vec::new(), (!search.query.is_empty()).then(|| "Searching…".to_string())),
+            Some(Err(error)) => (Vec::new(), Some(error.clone())),
+            Some(Ok(results)) => {
+                let rows: Vec<Row> = results.code.iter().map(|hit| {
+                    let path = self.root.join(&hit.path);
+                    Row {
+                        status: self.status_of(&path),
+                        entry: Entry {
+                            name: path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
+                            path,
+                            dir: false,
+                        },
+                        depth: 0,
+                        expanded: false,
+                        hit: Some(Hit {
+                            line: u32::try_from(hit.line).unwrap_or(u32::MAX),
+                            text: hit.text.trim().to_string(),
+                        }),
+                    }
+                }).collect();
+                let note = if rows.is_empty() {
+                    Some("No matches".to_string())
+                } else {
+                    results.code_more.then(|| format!("Showing the first {} matches.", rows.len()))
+                };
+                (rows, note)
+            }
+        };
+        Listing { rows, note }
+    }
+
     fn push_children(&self, dir: &Path, depth: usize, rows: &mut Vec<Row>) {
         for entry in self.children(dir) {
             let expanded = entry.dir && self.open.contains(&entry.path);
@@ -230,6 +298,7 @@ impl FileTree {
                 depth,
                 expanded,
                 status,
+                hit: None,
             });
             if expanded {
                 self.push_children(&path, depth + 1, rows);
@@ -269,6 +338,7 @@ impl FileTree {
                         entry,
                         depth: 0,
                         expanded: false,
+                        hit: None,
                     })
                     .collect(),
                 true,
@@ -308,6 +378,7 @@ impl FileTree {
                 entry,
                 depth: 0,
                 expanded: false,
+                hit: None,
             })
             .collect();
         (rows, searched_all)

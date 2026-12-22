@@ -5,7 +5,8 @@
 //!   a press, git's colour on each name; a right-click on a row offers
 //!   `Attach as context`, `Copy ›` and `Show in Finder`, one off the rows
 //!   the Files menu. Go to file (⌘P) shows the tree's filter over it until
-//!   a file opens; `?` searches in files.
+//!   a file opens; `?` and words search inside the files, a row for each
+//!   match, which opens at its line.
 //! - **Editor** (`editor`): a text file edits, with Auto save. Prose (a
 //!   `.md` or `.txt`) opens as the reader reads it — the reading face,
 //!   Markdown rendered — and `Show source` swaps in the editor; a line to
@@ -43,6 +44,7 @@ use ferrite_core::file_operations::Reply as FileReply;
 use ferrite_core::ThreadKey;
 use ferrite_pane::composer::{Composer, Role};
 use ferrite_pane::preview::{open_original, reading_markup, settle_markdown_found, PreviewFind};
+use ferrite_reviewr::search::SearchResults;
 use ferrite_ui::components::{icon_button, IconSize, Tip as _};
 use ferrite_ui::file_row::{file_row, FileRowState};
 use ferrite_ui::icons::{self, icon};
@@ -350,8 +352,11 @@ pub struct FilesInputs {
 /// What Files asks of the window.
 pub enum FilesEvent {
     /// A press in the tree, the filter's ⏎: an image opens in the Pane's
-    /// lightbox, any other file in a tab.
-    Open { thread: ThreadKey, path: PathBuf, keep: bool },
+    /// lightbox, any other file in a tab, at `line` (1-based).
+    Open { thread: ThreadKey, path: PathBuf, line: Option<u32>, keep: bool },
+    /// The filter asks what is inside the checkout's files: the window
+    /// answers with `land_search`.
+    Search { thread: ThreadKey, query: String },
     /// `Show changes`: the file's diff, in Changes.
     ShowChanges { thread: ThreadKey, path: String },
     /// `Attach as context`: the file in the Thread's Composer, or on a
@@ -417,8 +422,9 @@ impl FilesView {
             move |view, field, _: &ferrite_pane::composer::Edited, cx| {
                 let text = field.read(cx).text().to_string();
                 if let Some(files) = view.files_of(thread) {
-                    files.tree.set_filter(text);
-                    if files.remote.is_some() {
+                    if let Some(query) = files.tree.set_filter(text) {
+                        cx.emit(FilesEvent::Search { thread, query });
+                    } else if files.remote.is_some() {
                         view.refresh(thread, cx);
                     }
                     cx.notify();
@@ -885,11 +891,27 @@ impl FilesView {
     }
 
     fn open_first_match(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
-        let first = self.files_of(thread).and_then(|files| {
-            files.tree.rows().rows.into_iter().find(|row| !row.entry.dir).map(|row| row.entry.path)
-        });
-        if let Some(path) = first {
-            cx.emit(FilesEvent::Open { thread, path, keep: false });
+        let first = self
+            .files_of(thread)
+            .and_then(|files| files.tree.rows().rows.into_iter().find(|row| !row.entry.dir));
+        if let Some(row) = first {
+            let line = row.hit.map(|hit| hit.line);
+            cx.emit(FilesEvent::Open { thread, path: row.entry.path, line, keep: false });
+        }
+    }
+
+    /// The window's answer to `FilesEvent::Search`: shown while the filter
+    /// still asks for `query`.
+    pub fn land_search(
+        &mut self,
+        thread: ThreadKey,
+        query: &str,
+        answer: Result<SearchResults, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(files) = self.files_of(thread) {
+            files.tree.land_search(query, answer);
+            cx.notify();
         }
     }
 
@@ -1576,13 +1598,23 @@ impl FilesView {
         let id = SharedString::from(format!("files-row-{at}"));
         let dir = row.entry.dir;
         let (press, menu_path) = (path.clone(), path);
+        let line = row.hit.as_ref().map(|hit| hit.line);
+        let name = match line {
+            Some(line) => format!("{}:{line}", row.entry.name),
+            None => row.entry.name,
+        };
         let name = div()
             .min_w_0()
             .truncate()
             .text_color(rgb(ink))
-            .child(SharedString::from(row.entry.name))
+            .child(SharedString::from(name))
             .into_any_element();
-        file_row(id.clone(), state, [name], cx)
+        let matched = row.hit.map(|hit| SharedString::from(hit.text));
+        let parts = std::iter::once(name).chain(matched.clone().map(|text| {
+            div().flex_1().min_w_0().truncate().text_color(rgb(TEXT_3)).child(text).into_any_element()
+        }));
+        file_row(id.clone(), state, parts, cx)
+            .when_some(matched, |row, text| row.tip(text))
             .debug_selector(move || id.to_string())
             .flex_shrink_0()
             .pl(px(S5 + S1 + row.depth as f32 * S5))
@@ -1599,7 +1631,7 @@ impl FilesView {
                 } else {
                     // A second press keeps the tab (`ClickEvent::click_count`).
                     let keep = event.click_count() >= 2;
-                    cx.emit(FilesEvent::Open { thread, path: press.clone(), keep });
+                    cx.emit(FilesEvent::Open { thread, path: press.clone(), line, keep });
                 }
             }))
             .on_mouse_down(
