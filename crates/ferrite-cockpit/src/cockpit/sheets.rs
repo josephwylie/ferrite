@@ -5,7 +5,6 @@
 //! drawn. What a sheet changes in the window, and every close, is the
 //! Cockpit's (`show_sheet`, `hide_sheet`).
 
-use super::background_dialog_view::BackgroundDialogView;
 use ferrite_factory::direct::DirectView;
 use ferrite_factory::new_task::NewTaskView;
 use super::placement_view::PlacementView;
@@ -24,7 +23,6 @@ use std::time::Instant;
 pub(crate) enum Sheet {
     Settings(Entity<SettingsView>),
     ProjectEditor(Entity<ProjectEditorView>),
-    BackgroundDialog(Entity<BackgroundDialogView>),
     NewTask(Entity<NewTaskView>),
     /// A Task's Rework or Direct this task sheet.
     Direct(Entity<DirectView>),
@@ -41,7 +39,6 @@ impl Sheet {
         match self {
             Sheet::Settings(view) => view.read(cx).focus_handle(cx),
             Sheet::ProjectEditor(view) => view.read(cx).focus.clone(),
-            Sheet::BackgroundDialog(view) => view.read(cx).focus.clone(),
             Sheet::NewTask(view) => view.read(cx).focus(cx),
             Sheet::Direct(view) => view.read(cx).focus(cx),
             Sheet::Placement(view) => view.read(cx).focus(cx),
@@ -66,7 +63,6 @@ impl Sheet {
         match self {
             Sheet::Settings(_) => "settings-card-in",
             Sheet::ProjectEditor(_) => "project-editor-card-in",
-            Sheet::BackgroundDialog(_) => "background-dialog-in",
             Sheet::NewTask(_) => "new-task-card-in",
             Sheet::Direct(_) => "direct-card-in",
             Sheet::Placement(_) => "placement-card-in",
@@ -79,7 +75,6 @@ impl Sheet {
         match self {
             Sheet::Settings(view) => view.update(cx, |view, cx| view.card(window, cx)),
             Sheet::ProjectEditor(view) => view.update(cx, |view, cx| view.card(window, cx)),
-            Sheet::BackgroundDialog(view) => view.update(cx, |view, cx| view.card(window, cx)),
             Sheet::NewTask(view) => view.update(cx, |view, cx| view.card(window, cx)),
             Sheet::Direct(view) => view.update(cx, |view, cx| view.card(window, cx)),
             Sheet::Placement(view) => view.update(cx, |view, cx| view.card(window, cx)),
@@ -125,13 +120,6 @@ impl Sheets {
     pub(super) fn project_editor(&self) -> Option<&Entity<ProjectEditorView>> {
         match self.up() {
             Some(Sheet::ProjectEditor(view)) => Some(view),
-            _ => None,
-        }
-    }
-
-    pub(super) fn background_dialog(&self) -> Option<&Entity<BackgroundDialogView>> {
-        match self.up() {
-            Some(Sheet::BackgroundDialog(view)) => Some(view),
             _ => None,
         }
     }
@@ -332,7 +320,7 @@ impl CockpitView {
             Sheet::SignIn(sheet) => sheet.update(cx, |sheet, cx| sheet.gone(cx)),
             Sheet::Endpoint(sheet) => sheet.update(cx, |sheet, cx| sheet.gone(cx)),
             // A copy outlives its card: the window keeps it (`Copies`).
-            Sheet::Placement(_) | Sheet::ProjectEditor(_) | Sheet::BackgroundDialog(_) => {}
+            Sheet::Placement(_) | Sheet::ProjectEditor(_) => {}
         }
     }
 
@@ -346,9 +334,6 @@ impl CockpitView {
                 .read(cx)
                 .target
                 .is_some_and(|project| self.cockpit.read(cx).project(project).is_none()),
-            Some(Sheet::BackgroundDialog(dialog)) => {
-                self.cockpit.read(cx).thread(dialog.read(cx).thread).is_none()
-            }
             Some(Sheet::NewTask(sheet)) => {
                 self.factory_project() != Some(sheet.read(cx).project())
             }

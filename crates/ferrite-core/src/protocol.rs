@@ -17,7 +17,7 @@
 //! vocabulary. Fixtures for every message are in `protocol/fixtures/gen1`
 //! and are append-only.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -2996,6 +2996,14 @@ pub enum Live {
         subject: WireSubject,
         timings: BTreeMap<String, u64>,
     },
+    /// For how long the turn that runs now has run, and its open calls by
+    /// call id, in milliseconds: what the log a watch replayed leaves open.
+    Running {
+        subject: WireSubject,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<u64>,
+        calls: BTreeMap<String, u64>,
+    },
     Retain {
         subject: WireSubject,
     },
@@ -3384,10 +3392,12 @@ pub fn outgoing(input: &ActivityInput, duration: Option<Duration>) -> Outgoing {
         }),
         ActivityInput::RestoreTimings { subject, timings } => live(Live::RestoreTimings {
             subject: subject.into(),
-            timings: timings
-                .iter()
-                .map(|(id, total)| (id.clone(), total.as_millis() as u64))
-                .collect(),
+            timings: millis(timings),
+        }),
+        ActivityInput::Running { subject, turn, calls, .. } => live(Live::Running {
+            subject: subject.into(),
+            turn: turn.map(|turn| turn.as_millis() as u64),
+            calls: millis(calls),
         }),
         ActivityInput::Retain(subject) => live(Live::Retain {
             subject: subject.into(),
@@ -3397,6 +3407,14 @@ pub fn outgoing(input: &ActivityInput, duration: Option<Duration>) -> Outgoing {
         }),
         ActivityInput::DrainHighlights => Outgoing::Local,
     }
+}
+
+fn millis(calls: &HashMap<String, Duration>) -> BTreeMap<String, u64> {
+    calls.iter().map(|(id, time)| (id.clone(), time.as_millis() as u64)).collect()
+}
+
+fn durations(calls: &BTreeMap<String, u64>) -> HashMap<String, Duration> {
+    calls.iter().map(|(id, ms)| (id.clone(), Duration::from_millis(*ms))).collect()
 }
 
 fn main_outgoing(input: &Input, duration: Option<Duration>) -> Outgoing {
@@ -3636,10 +3654,13 @@ pub fn incoming(
                 }),
                 Live::RestoreTimings { subject, timings } => ActivityInput::RestoreTimings {
                     subject: subject.try_into().ok()?,
-                    timings: timings
-                        .iter()
-                        .map(|(id, ms)| (id.clone(), Duration::from_millis(*ms)))
-                        .collect(),
+                    timings: durations(timings),
+                },
+                Live::Running { subject, turn, calls } => ActivityInput::Running {
+                    subject: subject.try_into().ok()?,
+                    turn: turn.map(Duration::from_millis),
+                    calls: durations(calls),
+                    at,
                 },
                 Live::Retain { subject } => ActivityInput::Retain(subject.try_into().ok()?),
                 Live::Evict { subject } => ActivityInput::Evict(subject.try_into().ok()?),

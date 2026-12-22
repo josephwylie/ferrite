@@ -308,8 +308,6 @@ pub struct ToolBlock {
 pub struct Background {
     /// The provider's id for the work, which a stop names.
     pub task: String,
-    /// When the launch was acknowledged: the live row's clock counts from it.
-    pub launched: std::time::Instant,
 }
 
 /// A running test suite's count, folded from its streamed output. `total`
@@ -2530,10 +2528,7 @@ impl Transcript {
                     else {
                         return Update::default();
                     };
-                    tool.background.get_or_insert_with(|| Background {
-                        task,
-                        launched: crate::clock::instant(),
-                    });
+                    tool.background.get_or_insert(Background { task });
                     return Update {
                         dirty: vec![*block],
                         ..Update::default()
@@ -2970,6 +2965,29 @@ impl Transcript {
                 _ => None,
             })
             .collect()
+    }
+
+    /// A replay retires every call its log leaves open (`retire_tools`):
+    /// `call` runs on where the log is written. None for one that has settled.
+    pub(crate) fn resume_tool(&mut self, call: &str) -> Option<BlockId> {
+        let (id, tool) = self.blocks.iter_mut().rev().find_map(|block| match &mut block.body {
+            Body::Tool(tool) if tool.call == call => Some((block.id, tool)),
+            _ => None,
+        })?;
+        if !matches!(tool.state, ToolState::Running | ToolState::Unavailable) {
+            return None;
+        }
+        tool.state = ToolState::Running;
+        self.advance_revision();
+        Some(id)
+    }
+
+    /// The turn that runs began at `since`, before this Transcript heard of it.
+    pub(crate) fn resume_turn(&mut self, since: std::time::Instant) {
+        if self.turn_started.is_some() {
+            self.turn_started = Some(since);
+            self.advance_revision();
+        }
     }
 
     /// Thinking streams like prose but never shares a Block with the answer.

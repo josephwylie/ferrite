@@ -6,7 +6,6 @@
 pub(crate) mod archive;
 mod asks;
 mod attachments;
-mod background_dialog_view;
 mod background_work;
 pub(crate) mod beside;
 mod branch_reads;
@@ -1025,7 +1024,7 @@ impl CockpitView {
         self.settle_side_forks(cx);
         self.fetch_attachment_previews(cx);
         self.tools.note_work(&frame);
-        self.prune_background_stops(cx);
+        self.prune_background_work(cx);
         self.close_sheet_with_nothing_to_draw(cx);
         self.pump_browsers(cx);
         if let Some(card) = self.project_card(cx) {

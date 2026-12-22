@@ -407,7 +407,14 @@ pub fn display_name(model: &str) -> String {
         name.push(if family == "GPT" { '-' } else { ' ' });
         name.push_str(&parts.version.join("."));
     }
-    for word in parts.words {
+    for (at, word) in parts.words.into_iter().enumerate() {
+        // `4o` stands where GPT's version does.
+        let version = at == 0 && family == "GPT" && word.starts_with(|c: char| c.is_ascii_digit());
+        if version && parts.version.is_empty() {
+            name.push('-');
+            name.push_str(word);
+            continue;
+        }
         name.push(' ');
         name.push_str(&capitalize(word));
     }
@@ -630,6 +637,8 @@ mod tests {
             ("gpt-5.4-mini", "GPT-5.4 Mini"),
             ("gpt-5.3-codex", "GPT-5.3 Codex"),
             ("codex-gpt-5.4-mini", "GPT-5.4 Mini"),
+            ("gpt-4o", "GPT-4o"),
+            ("gpt-4o-mini", "GPT-4o Mini"),
             ("o3", "O3"),
             ("", ""),
         ] {

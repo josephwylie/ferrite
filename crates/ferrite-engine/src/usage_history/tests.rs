@@ -306,10 +306,10 @@ fn codex_requests_named_one_by_one_are_counted_by_name() {
     assert_eq!(fast, 1100);
 }
 
-/// A page that asks a minute after its last ask is told that the files are
+/// A page that asks some seconds after its last ask is told that the files are
 /// being looked at, and as it asks again what they came to.
 #[test]
-fn new_work_is_counted_a_minute_after_the_last_ask() {
+fn new_work_is_counted_soon_after_the_last_ask() {
     let clock = ferrite_core::clock::ThreadFixture::install(chrono::Local::now());
     let home = Home::new("minute");
     home.add("claude/project/a.jsonl", &[claude("1", 0, 10)]);
