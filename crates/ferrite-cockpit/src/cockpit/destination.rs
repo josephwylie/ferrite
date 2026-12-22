@@ -137,7 +137,7 @@ impl CockpitView {
         match &self.destination.as_ref()?.shows {
             Shows::Factory(..) => self.factory_focus(window, cx),
             _ if self.rename.is_open() => None,
-            Shows::Prs => Some(self.prs.read(cx).focus().clone()),
+            Shows::Prs => Some(self.prs.read(cx).focus_target(window, cx)),
             Shows::Usage(view, _) => Some(view.read(cx).focus().clone()),
         }
     }
@@ -158,6 +158,36 @@ impl CockpitView {
     /// A destination (the Factory, the PRs, Usage) stands in the board's place.
     pub(super) fn destination_shown(&self) -> bool {
         self.destination.is_some()
+    }
+
+    /// Something stands over the focused Thread, so the keys that act on it
+    /// or walk it do nothing to it. A Factory drawing that Thread as its
+    /// Worker or Coordinator does not cover it.
+    pub(super) fn thread_covered(&self, cx: &gpui::App) -> bool {
+        self.sheet_up(cx)
+            || self.sheet_float_open()
+            || self.destination_shown()
+                && self
+                    .factory_worker_drawn(cx)
+                    .is_none_or(|drawn| self.focused_thread(cx) != Some(drawn))
+    }
+
+    /// ⇥ and ⇧⇥ with the Thread covered: a step round the controls of what
+    /// covers it, never out of it. A float walks its own, and a select's open
+    /// menu has the keyboard whole, as the window's own menus do.
+    pub(super) fn walk_cover(&self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let in_menu = window.context_stack().iter().any(|context| context.contains("PopupMenu"));
+        if self.sheet_float_open() || in_menu {
+            return;
+        }
+        let sheet = self.sheets.read(cx).up().cloned();
+        let inside = |window: &Window, cx: &gpui::App| match &sheet {
+            Some(sheet) => sheet.holds_focus(window, cx),
+            None => self
+                .destination_focus(window, cx)
+                .is_none_or(|focus| focus.contains_focused(window, cx)),
+        };
+        ferrite_ui::stop::walk_within(back, inside, window, cx);
     }
 
     /// What the destination shown puts at the view head's end: the

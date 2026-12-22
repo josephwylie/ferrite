@@ -753,6 +753,10 @@ impl CockpitView {
         {
             return;
         }
+        if self.thread_covered(cx) {
+            self.walk_cover(false, window, cx);
+            return;
+        }
         if let Some(at) = self.composer_menu.read(cx).command_selected() {
             self.composer_menu.update(cx, |menu, cx| menu.pick(at, cx));
             return;
@@ -760,16 +764,15 @@ impl CockpitView {
         if self.accept_suggestion(window, cx) {
             return;
         }
-        if self.sheet_up(cx)
-            || self
-                .focused_thread(cx)
-                .and_then(|thread| self.cockpit.read(cx).thread(thread))
-                .is_some_and(|thread| {
-                    thread
-                        .pending_decisions()
-                        .iter()
-                        .any(|request| asks_in_fields(&request.decision))
-                })
+        if self
+            .focused_thread(cx)
+            .and_then(|thread| self.cockpit.read(cx).thread(thread))
+            .is_some_and(|thread| {
+                thread
+                    .pending_decisions()
+                    .iter()
+                    .any(|request| asks_in_fields(&request.decision))
+            })
         {
             window.focus_next(cx);
             return;

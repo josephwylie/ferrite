@@ -1544,8 +1544,9 @@ impl Render for Composer {
                 self.history_available,
                 self.menu_open,
             ))
-            .track_focus(&self.focus_handle(cx))
-            .tab_stop(true)
+            // A plain field is a stop on its form's walk. The prompt, and a
+            // line whose float has keys of its own, are reached by those.
+            .track_focus(&self.focus_handle(cx).tab_stop(self.role == Role::Field(None)))
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::left))

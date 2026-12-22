@@ -619,7 +619,6 @@ impl CockpitView {
         }
         self.panel.window_w = f32::from(window.viewport_size().width);
         self.tend_tab_pick(window, cx);
-        self.tend_strip(cx);
         let lists_servers = self.panel_thread(cx).filter(|thread| match self.active_surface(*thread) {
             Some(SurfaceId::Overview) => true,
             Some(SurfaceId::Browser) => self.browser_start_shown(*thread, cx),

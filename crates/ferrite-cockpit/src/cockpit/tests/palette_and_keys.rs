@@ -336,12 +336,15 @@ fn the_shortcuts_sheet_filters_as_the_operator_types(cx: &mut TestAppContext) {
 }
 
 /// FL-9: ⇧⇥ steps the Session's permission modes through its own control.
+/// With a page, a sheet or a float over the Thread it leaves them alone,
+/// and ⏎ and ⌘⏎ leave the line there unsent.
 #[gpui::test]
-fn shift_tab_cycles_the_permission_mode(cx: &mut TestAppContext) {
+fn shift_tab_and_enter_act_on_a_thread_nothing_covers(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("mode-cycle", 1);
     *fake.native_controls.borrow_mut() = true;
     bind_production_keys(cx);
-    let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    hold_nav_open(&view, cx);
     cx.simulate_resize(gpui::size(px(1440.), px(900.)));
     tick(cx);
     assert_eq!(resolves("shift-tab", cx), Some("status::CycleMode"));
@@ -353,6 +356,37 @@ fn shift_tab_cycles_the_permission_mode(cx: &mut TestAppContext) {
         .contains(&ferrite_core::SessionControl::SetPermissionMode {
             mode: "native-mode".into()
         }));
+
+    fake.controls.borrow_mut().clear();
+    cx.simulate_input("not yet");
+    let mut reached = Vec::new();
+    for over in ["nav-pull-requests", "nav-usage", "cmd-,", "cmd-k", "cmd-/"] {
+        if over.starts_with("nav") {
+            let button = cx.debug_bounds(over).unwrap();
+            cx.simulate_click(button.center(), gpui::Modifiers::none());
+        } else {
+            cx.simulate_keystrokes(over);
+        }
+        tick(cx);
+        assert!(view.read_with(cx, |view, cx| view.thread_covered(cx)), "{over} covers the Thread");
+        cx.simulate_keystrokes("shift-tab");
+        tick(cx);
+        if !std::mem::take(&mut *fake.controls.borrow_mut()).is_empty() {
+            reached.push(over);
+        }
+        // A pull request's row and the palette's have an ⏎ of their own.
+        if ["nav-usage", "cmd-,"].contains(&over) {
+            // Off the last control, a select whose menu ⏎ would open.
+            cx.simulate_keystrokes("tab cmd-enter enter");
+            tick(cx);
+        }
+        cx.simulate_keystrokes("escape");
+        tick(cx);
+        assert!(!view.read_with(cx, |view, cx| view.thread_covered(cx)), "{over} is gone");
+    }
+    assert!(reached.is_empty(), "⇧⇥ changed the mode under {reached:?}");
+    assert!(fake.sent.borrow().is_empty(), "{:?}", fake.sent.borrow());
+    assert_eq!(composer_text(&view, cx), "not yet");
 }
 
 /// FL-16 / FL-17, ADR 0040: the Inbox is the nav's list, requests

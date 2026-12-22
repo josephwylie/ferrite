@@ -696,6 +696,14 @@ fn settings_open_on_cmd_comma_and_every_change_saves(cx: &mut TestAppContext) {
     let chooser = cx.debug_bounds("settings-provider").unwrap().center();
     cx.simulate_click(chooser, gpui::Modifiers::none());
     cx.run_until_parked();
+    cx.simulate_keystrokes("tab");
+    tick(cx);
+    cx.simulate_keystrokes("escape");
+    tick(cx);
+    assert!(cx.debug_bounds("settings-provider-option-1").is_none(), "⇥ left the menu its keys: Escape closes it");
+    assert!(cx.debug_bounds("settings-card").is_some(), "and not Settings");
+    cx.simulate_click(chooser, gpui::Modifiers::none());
+    cx.run_until_parked();
     let codex = cx.debug_bounds("settings-provider-option-1").unwrap().center();
     cx.simulate_click(codex, gpui::Modifiers::none());
     cx.run_until_parked();
