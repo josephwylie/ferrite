@@ -150,6 +150,7 @@ icons![
     "folder-git-2",
     "pin-off",
     "undo-2",
+    "redo-2",
     "alarm-clock",
     "alarm-clock-off",
     "folder-plus",
@@ -405,6 +406,7 @@ pub const PIN_OFF: &str = "icons/pin-off.svg";
 /// Revive, a snoozed row's wake time and Wake, the head's Add project, New
 /// thread, Project filter and Factory, the foot's Usage.
 pub const UNDO_2: &str = "icons/undo-2.svg";
+pub const REDO_2: &str = "icons/redo-2.svg";
 pub const ALARM_CLOCK: &str = "icons/alarm-clock.svg";
 pub const ALARM_CLOCK_OFF: &str = "icons/alarm-clock-off.svg";
 pub const FOLDER_PLUS: &str = "icons/folder-plus.svg";
@@ -682,7 +684,7 @@ mod tests {
     ];
 
     /// The UI refresh's line icons (SPEC §3.7), all in the family.
-    const REFRESH_ICONS: [&str; 42] = [
+    const REFRESH_ICONS: [&str; 43] = [
         PANEL_RIGHT,
         SEARCH,
         ARCHIVE,
@@ -717,6 +719,7 @@ mod tests {
         CODE,
         PIN,
         UNDO_2,
+        REDO_2,
         ALARM_CLOCK,
         ALARM_CLOCK_OFF,
         EYE_OFF,

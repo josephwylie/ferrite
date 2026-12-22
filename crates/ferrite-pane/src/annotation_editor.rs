@@ -1,41 +1,17 @@
 //! Feedback on retained evidence. This surface never owns a live BrowserView.
 //! The local display cache is separate from the immutable Server receipt.
 use crate::composer::{Composer, Edited, Role};
+use crate::drawing_board::{self, Board, Cancel, Picture};
 use ferrite_core::browser_annotations::{
-    Annotation, Drawing, Ink, LiveScreenshot, Point as EvidencePoint, Rect, Selection, Viewport,
+    Annotation, Drawing, LiveScreenshot, Rect, Selection, Viewport,
 };
 use ferrite_ui::{components, icons, theme};
 use gpui::{
     canvas, div, point, prelude::*, px, rgb, size, AnyElement, App, AvailableSpace, Bounds,
-    Context, Entity, EventEmitter, MouseButton, Pixels, Window,
+    Context, Entity, EventEmitter, Pixels, Window,
 };
-use std::{cell::Cell, path::PathBuf, rc::Rc};
+use std::{path::PathBuf, rc::Rc};
 
-gpui::actions!(annotation_editor, [Cancel]);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tool {
-    Pen,
-    Line,
-    Arrow,
-    Rectangle,
-    Ellipse,
-    Step,
-    Text,
-}
-impl Tool {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Pen => "Pen",
-            Self::Line => "Line",
-            Self::Arrow => "Arrow",
-            Self::Rectangle => "Rectangle",
-            Self::Ellipse => "Ellipse",
-            Self::Step => "Steps",
-            Self::Text => "Text",
-        }
-    }
-}
 pub enum EditorEvent {
     Added {
         comment: String,
@@ -45,16 +21,9 @@ pub enum EditorEvent {
 }
 pub struct AnnotationEditor {
     retained: Annotation,
-    local_image: PathBuf,
     comment: Entity<Composer>,
-    label: Entity<Composer>,
-    tool: Tool,
-    ink: Ink,
-    drawings: Vec<Drawing>,
-    redo: Vec<Vec<Drawing>>,
-    undo: Vec<Vec<Drawing>>,
-    gesture: Option<Vec<EvidencePoint>>,
-    picture: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// The capture and the marks on it, or why it cannot be shown.
+    board: Result<Entity<Board>, &'static str>,
     options_expanded: bool,
 }
 impl EventEmitter<EditorEvent> for AnnotationEditor {}
@@ -67,158 +36,28 @@ impl AnnotationEditor {
     pub fn new(retained: Annotation, local_image: PathBuf, cx: &mut Context<Self>) -> Self {
         let comment = cx.new(|cx| {
             let mut field = Composer::new(cx);
-            field.set_role(Role::Field(Some("AnnotationEditor")), cx);
+            field.set_role(Role::Field(Some(drawing_board::KEY_CONTEXT)), cx);
             field.set_visible_row_limit(4, cx);
             field.set(retained.comment().into(), cx);
             field
         });
         cx.subscribe(&comment, |_, _, _: &Edited, cx| cx.notify())
             .detach();
-        let label = cx.new(|cx| {
-            let mut field = Composer::new(cx);
-            field.set_role(Role::Field(Some("AnnotationEditor")), cx);
-            field
+        let keyboard = gpui::Focusable::focus_handle(comment.read(cx), cx);
+        let board = picture(&retained, local_image).map(|picture| {
+            let board =
+                cx.new(|_| Board::new(picture, retained.drawings().to_vec(), theme::ACCENT, keyboard));
+            cx.observe(&board, |_, _, cx| cx.notify()).detach();
+            board
         });
         Self {
-            drawings: retained.drawings().to_vec(),
             retained,
-            local_image,
             comment,
-            label,
-            tool: Tool::Pen,
-            ink: Ink {
-                color: format!("#{:06x}", theme::ACCENT),
-                width: 3.,
-            },
-            redo: vec![],
-            undo: vec![],
-            gesture: None,
-            picture: Rc::default(),
+            board,
             options_expanded: false,
         }
     }
-    pub fn select_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
-        self.gesture = None;
-        self.tool = tool;
-        if tool == Tool::Text {
-            self.options_expanded = true;
-        }
-        cx.notify();
-    }
-    pub fn drawings(&self) -> &[Drawing] {
-        &self.drawings
-    }
-    pub fn picture_bounds(&self) -> Option<Bounds<Pixels>> {
-        self.picture.get()
-    }
-    pub fn undo(&mut self, cx: &mut Context<Self>) {
-        self.gesture = None;
-        if let Some(previous) = self.undo.pop() {
-            self.redo
-                .push(std::mem::replace(&mut self.drawings, previous));
-        }
-        cx.notify();
-    }
-    pub fn redo(&mut self, cx: &mut Context<Self>) {
-        self.gesture = None;
-        if let Some(next) = self.redo.pop() {
-            self.undo.push(std::mem::replace(&mut self.drawings, next));
-        }
-        cx.notify();
-    }
-    fn checkpoint(&mut self) {
-        self.undo.push(self.drawings.clone());
-        self.redo.clear();
-    }
-    fn location(&self, at: gpui::Point<Pixels>) -> Option<EvidencePoint> {
-        let bounds = self.picture.get()?;
-        if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
-            return None;
-        }
-        let viewport = &display_viewport(&self.retained);
-        Some(EvidencePoint {
-            x: (f32::from(at.x - bounds.origin.x) / f32::from(bounds.size.width)) as f64
-                * viewport.width_css,
-            y: (f32::from(at.y - bounds.origin.y) / f32::from(bounds.size.height)) as f64
-                * viewport.height_css,
-        })
-        .map(|p| EvidencePoint {
-            x: p.x.clamp(0., viewport.width_css),
-            y: p.y.clamp(0., viewport.height_css),
-        })
-    }
-    fn operation(&self, points: &[EvidencePoint], cx: &App) -> Option<Drawing> {
-        let from = points.first()?.clone();
-        let to = points.last()?.clone();
-        let ink = self.ink.clone();
-        let bounds = Rect {
-            x: from.x.min(to.x),
-            y: from.y.min(to.y),
-            width: (from.x - to.x).abs(),
-            height: (from.y - to.y).abs(),
-        };
-        Some(match self.tool {
-            Tool::Pen => Drawing::Pen {
-                points: points.to_vec(),
-                ink,
-            },
-            Tool::Line => Drawing::Line { from, to, ink },
-            Tool::Arrow => Drawing::Arrow { from, to, ink },
-            Tool::Rectangle => Drawing::Rectangle { bounds, ink },
-            Tool::Ellipse => Drawing::Ellipse { bounds, ink },
-            Tool::Step => Drawing::Step {
-                at: from,
-                number: self
-                    .drawings
-                    .iter()
-                    .filter_map(|d| {
-                        if let Drawing::Step { number, .. } = d {
-                            Some(*number)
-                        } else {
-                            None
-                        }
-                    })
-                    .max()
-                    .unwrap_or(0)
-                    + 1,
-                ink,
-            },
-            Tool::Text => {
-                let text = self.label.read(cx).text().trim().to_owned();
-                if text.is_empty() {
-                    return None;
-                }
-                Drawing::Text {
-                    at: from,
-                    text,
-                    ink,
-                }
-            }
-        })
-    }
-    fn finish(&mut self, at: gpui::Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(mut points) = self.gesture.take() else {
-            return;
-        };
-        if let Some(last) = self.location(at) {
-            points.push(last);
-        }
-        if let Some(drawing) = self.operation(&points, cx) {
-            self.checkpoint();
-            self.drawings.push(drawing);
-        }
-        cx.notify();
-    }
 }
-fn control(
-    id: impl Into<gpui::ElementId>,
-    label: impl IntoElement,
-    selected: bool,
-    cx: &App,
-) -> gpui::component::button::Button {
-    ferrite_ui::controls::tab(id, label, selected, cx)
-}
-
 fn action(
     id: &'static str,
     label: &'static str,
@@ -238,73 +77,32 @@ fn control_group() -> gpui::Div {
         .bg(rgb(theme::FLOAT))
 }
 
-fn field() -> gpui::Div {
-    div()
-        .min_w_0()
-        .min_h(px(theme::CTL))
-        .px(px(theme::S4))
-        .py(px(theme::S2))
-        .rounded(px(theme::R_CTL))
-        .bg(theme::HOVER)
-}
-
-fn feedback_bounds(selection: &Selection, drawings: &[Drawing]) -> Option<Rect> {
-    let mut bounds: Option<Bounds<f64>> = None;
-    let mut include = |x, y| {
-        let next = Bounds {
-            origin: point(x, y),
-            size: size(0., 0.),
-        };
-        bounds = Some(bounds.map_or(next, |current| current.union(&next)));
-    };
-    match selection {
+/// The part of the page the feedback is about.
+fn selected(annotation: &Annotation) -> Option<Rect> {
+    match &annotation.capture().selection {
         Selection::Region {
             x,
             y,
             width,
             height,
-        } => {
-            include(*x, *y);
-            include(x + width, y + height);
-        }
-        Selection::Element { context } => {
-            let r = &context.bounds_css;
-            include(r.x, r.y);
-            include(r.x + r.width, r.y + r.height);
-        }
-        Selection::Live { feedback } => {
-            if let LiveScreenshot::Captured { crop } = &feedback.screenshot {
-                include(0., 0.);
-                include(crop.width, crop.height);
-            }
-        }
-        Selection::Unknown => {}
+        } => Some(Rect {
+            x: *x,
+            y: *y,
+            width: *width,
+            height: *height,
+        }),
+        Selection::Element { context } => Some(context.bounds_css.clone()),
+        Selection::Live { feedback } => match &feedback.screenshot {
+            LiveScreenshot::Captured { crop } => Some(Rect {
+                x: 0.,
+                y: 0.,
+                width: crop.width,
+                height: crop.height,
+            }),
+            LiveScreenshot::Unavailable { .. } => None,
+        },
+        Selection::Unknown => None,
     }
-    for drawing in drawings {
-        match drawing {
-            Drawing::Pen { points, .. } => {
-                for p in points {
-                    include(p.x, p.y);
-                }
-            }
-            Drawing::Line { from, to, .. } | Drawing::Arrow { from, to, .. } => {
-                include(from.x, from.y);
-                include(to.x, to.y);
-            }
-            Drawing::Rectangle { bounds, .. } | Drawing::Ellipse { bounds, .. } => {
-                include(bounds.x, bounds.y);
-                include(bounds.x + bounds.width, bounds.y + bounds.height);
-            }
-            Drawing::Text { at, .. } | Drawing::Step { at, .. } => include(at.x, at.y),
-            Drawing::Unknown => {}
-        }
-    }
-    bounds.map(|bounds| Rect {
-        x: bounds.origin.x,
-        y: bounds.origin.y,
-        width: bounds.size.width,
-        height: bounds.size.height,
-    })
 }
 
 fn editor_position(
@@ -352,174 +150,34 @@ fn editor_position(
 
 impl Render for AnnotationEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut tools = control_group().occlude();
-        for tool in [
-            Tool::Pen,
-            Tool::Line,
-            Tool::Arrow,
-            Tool::Rectangle,
-            Tool::Ellipse,
-            Tool::Step,
-            Tool::Text,
-        ] {
-            tools = tools.child(
-                control(
-                    gpui::SharedString::from(format!("annotation-tool-{}", tool.label())),
-                    tool.label(),
-                    self.tool == tool,
-                    cx,
+        let board = self.board.as_ref().ok().cloned();
+        let (tools, inks, history) = match &board {
+            Some(board) => board.update(cx, |board, cx| {
+                (
+                    control_group().child(board.tools(cx)),
+                    board.inks(cx),
+                    board.history(cx),
                 )
-                .debug_selector(move || format!("annotation-tool-{}", tool.label()).into())
-                .on_click(cx.listener(move |this, _, _, cx| this.select_tool(tool, cx))),
-            );
-        }
-        let mut inks = control_group();
-        for (name, color) in [
-            ("Red", theme::DANGER),
-            ("Blue", theme::ANSI_BLUE),
-            ("Green", theme::OK),
-            ("White", theme::ACCENT),
-        ] {
-            inks = inks.child(
-                control(
-                    gpui::SharedString::from(format!("annotation-ink-{name}")),
-                    div().text_color(rgb(color)).child(name),
-                    self.ink.color == format!("#{color:06x}"),
-                    cx,
-                )
-                .debug_selector(move || format!("annotation-ink-{name}").into())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.ink.color = format!("#{color:06x}");
-                    cx.notify();
-                })),
-            );
-        }
-        for width in [1, 3, 6] {
-            inks = inks.child(
-                control(
-                    gpui::SharedString::from(format!("annotation-width-{width}")),
-                    format!("{width} px"),
-                    self.ink.width == width as f64,
-                    cx,
-                )
-                .debug_selector(move || format!("annotation-width-{width}").into())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.ink.width = width as f64;
-                    cx.notify();
-                })),
-            );
-        }
-        let mut drawings = self.drawings.clone();
-        if let Some(operation) = self
-            .gesture
-            .as_ref()
-            .and_then(|points| self.operation(points, cx))
-        {
-            drawings.push(operation);
-        }
-        let target = feedback_bounds(&self.retained.capture().selection, &drawings);
-        let viewport = display_viewport(&self.retained);
-        let editor = self.gesture.as_ref().map(|_| cx.entity().downgrade());
-        let stage = stage(
-            &self.retained,
-            self.local_image.clone(),
-            drawings,
-            self.picture.clone(),
-        )
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                if this
-                    .picture
-                    .get()
-                    .is_some_and(|bounds| bounds.contains(&event.position))
-                {
-                    this.gesture = this.location(event.position).map(|p| vec![p]);
-                    cx.stop_propagation();
-                    cx.notify();
-                }
             }),
-        )
-        .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
-            if this.gesture.is_some() {
-                if let Some(p) = this.location(event.position) {
-                    this.gesture.as_mut().unwrap().push(p);
-                }
-                cx.stop_propagation();
-                cx.notify();
-            }
-        }))
-        .on_mouse_up(
-            MouseButton::Left,
-            cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
-                this.finish(event.position, cx);
-                cx.stop_propagation();
-            }),
-        );
-        let stage = stage.child(
-            canvas(
-                |_, _, _| {},
-                move |_, _, window, _| {
-                    if let Some(editor) = editor {
-                        let moved = editor.clone();
-                        window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, _, cx| {
-                            if phase == gpui::DispatchPhase::Capture
-                                && event.pressed_button == Some(MouseButton::Left)
-                            {
-                                moved
-                                    .update(cx, |this, cx| {
-                                        if let Some(p) = this.location(event.position) {
-                                            if let Some(points) = this.gesture.as_mut() {
-                                                points.push(p);
-                                            }
-                                        }
-                                        cx.notify();
-                                    })
-                                    .ok();
-                            }
-                        });
-                        window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, _, cx| {
-                            if phase == gpui::DispatchPhase::Capture
-                                && event.button == MouseButton::Left
-                            {
-                                editor
-                                    .update(cx, |this, cx| this.finish(event.position, cx))
-                                    .ok();
-                            }
-                        });
-                    }
-                },
-            )
-            .absolute()
-            .inset_0(),
-        );
-        let history = div()
-            .flex()
-            .flex_wrap()
-            .gap(px(theme::S3))
-            .child(
-                action("annotation-undo", "Undo", cx)
-                    .on_click(cx.listener(|this, _, _, cx| this.undo(cx))),
-            )
-            .child(
-                action("annotation-redo", "Redo", cx)
-                    .on_click(cx.listener(|this, _, _, cx| this.redo(cx))),
-            )
-            .child(
-                action("annotation-clear", "Clear drawings", cx)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if !this.drawings.is_empty() {
-                            this.checkpoint();
-                            this.drawings.clear();
-                        }
-                        cx.notify();
-                    })),
-            )
+            None => (div(), div(), div()),
+        };
+        let clear = board.clone().map(|board| {
+            action("annotation-clear", "Clear drawings", cx).on_click(move |_, _, cx| {
+                board.update(cx, |board, cx| board.clear(cx));
+            })
+        });
+        let history = history
+            .children(clear)
             .child(
                 action("annotation-cancel", "Cancel", cx)
                     .debug_selector(|| "annotation-cancel".into())
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Cancelled))),
             );
+        let about = board.clone().map(|board| (board, selected(&self.retained)));
+        let stage = match board {
+            Some(board) => board.into_any_element(),
+            None => notice(self.board.as_ref().err().copied()),
+        };
         let focused = gpui::Focusable::focus_handle(self.comment.read(cx), cx).is_focused(window);
         let comment = div()
             .relative()
@@ -592,9 +250,13 @@ impl Render for AnnotationEditor {
                         )
                         .debug_selector(|| "annotation-add".into())
                         .on_click(cx.listener(|this, _, _, cx| {
+                            let drawings = match &this.board {
+                                Ok(board) => board.update(cx, |board, cx| board.finished(cx)),
+                                Err(_) => this.retained.drawings().to_vec(),
+                            };
                             cx.emit(EditorEvent::Added {
                                 comment: this.comment.read(cx).text().to_owned(),
-                                drawings: this.drawings.clone(),
+                                drawings,
                             });
                         })),
                     ),
@@ -608,31 +270,10 @@ impl Render for AnnotationEditor {
                         .p(px(8.))
                         .border_t_1()
                         .border_color(theme::LINE)
-                        .child(
-                            inks.border_0()
-                                .rounded_none()
-                                .p_0()
-                                .bg(gpui::Hsla::transparent_black()),
-                        )
-                        .when(self.tool == Tool::Text, |options| {
-                            options
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .line_height(px(16.))
-                                        .text_color(rgb(theme::TEXT_2))
-                                        .child("Text label"),
-                                )
-                                .child(
-                                    field()
-                                        .debug_selector(|| "annotation-label".into())
-                                        .child(self.label.clone()),
-                                )
-                        })
+                        .child(inks)
                         .child(history),
                 )
             });
-        let picture = self.picture.clone();
         let chrome = canvas(
             move |bounds, window, cx| {
                 let available_width = (bounds.size.width - px(16.)).max(px(1.));
@@ -659,29 +300,8 @@ impl Render for AnnotationEditor {
                     window,
                     cx,
                 );
-                let target = picture
-                    .get()
-                    .zip(target)
-                    .map(|(picture, target)| {
-                        Bounds::from_corners(
-                            map(
-                                &EvidencePoint {
-                                    x: target.x,
-                                    y: target.y,
-                                },
-                                picture,
-                                &viewport,
-                            ),
-                            map(
-                                &EvidencePoint {
-                                    x: target.x + target.width,
-                                    y: target.y + target.height,
-                                },
-                                picture,
-                                &viewport,
-                            ),
-                        )
-                    })
+                let target = about
+                    .and_then(|(board, selected)| board.read(cx).marked_bounds(selected))
                     .unwrap_or(Bounds {
                         origin: bounds.center(),
                         size: size(px(0.), px(0.)),
@@ -703,7 +323,7 @@ impl Render for AnnotationEditor {
             .size_full()
             .min_w_0()
             .overflow_hidden()
-            .key_context("AnnotationEditor")
+            .key_context(drawing_board::KEY_CONTEXT)
             .on_action(cx.listener(|_, _: &Cancel, _, cx| {
                 cx.emit(EditorEvent::Cancelled);
                 cx.stop_propagation();
@@ -778,241 +398,41 @@ pub fn annotation_context(annotation: &Annotation) -> AnyElement {
 
 /// Review the recorded selection and operations without consulting a live page.
 pub fn annotation_stage(annotation: &Annotation, local_image: PathBuf) -> AnyElement {
-    stage(
-        annotation,
-        local_image,
-        annotation.drawings().to_vec(),
-        Rc::default(),
-    )
-    .into_any_element()
+    match picture(annotation, local_image) {
+        Ok(picture) => {
+            drawing_board::stage(picture, annotation.drawings().to_vec(), Rc::default())
+                .into_any_element()
+        }
+        Err(why) => notice(Some(why)),
+    }
 }
-fn stage(
-    annotation: &Annotation,
-    local_image: PathBuf,
-    drawings: Vec<Drawing>,
-    picture: Rc<Cell<Option<Bounds<Pixels>>>>,
-) -> gpui::Div {
+
+fn notice(why: Option<&'static str>) -> AnyElement {
+    div().flex_1().children(why).into_any_element()
+}
+
+/// The retained capture as a board shows it, or why it cannot be shown.
+fn picture(annotation: &Annotation, local_image: PathBuf) -> Result<Picture, &'static str> {
     let viewport = display_viewport(annotation);
-    if !viewport.width_css.is_finite()
-        || !viewport.height_css.is_finite()
-        || viewport.width_css <= 0.
-        || viewport.height_css <= 0.
-    {
-        picture.set(None);
-        return div()
-            .flex_1()
-            .child("Capture geometry is unavailable. Capture the page again.");
+    let shown = |length: f64| length.is_finite() && length > 0.;
+    if !shown(viewport.width_css) || !shown(viewport.height_css) {
+        return Err("Capture geometry is unavailable. Capture the page again.");
     }
     if !local_image.is_file() {
-        picture.set(None);
-        return div()
-            .flex_1()
-            .child("The retained image is unavailable. Reopen the annotation to try again.");
+        return Err("The retained image is unavailable. Reopen the annotation to try again.");
     }
-    let painted_selection = !matches!(annotation.capture().selection, Selection::Live { .. });
-    let preview_drawings = drawings.clone();
-    let selection = match &annotation.capture().selection {
-        Selection::Region {
-            x,
-            y,
-            width,
-            height,
-        } => Rect {
-            x: *x,
-            y: *y,
-            width: *width,
-            height: *height,
-        },
-        Selection::Element { context } => context.bounds_css.clone(),
-        Selection::Live { .. } => Rect {
-            x: 0.,
-            y: 0.,
-            width: viewport.width_css,
-            height: viewport.height_css,
-        },
-        Selection::Unknown => {
-            picture.set(None);
-            return div()
-                .flex_1()
-                .child("This selection requires a newer Ferrite version.");
-        }
-    };
-    div()
-        .debug_selector(|| "annotation-stage".into())
-        .relative()
-        .flex_1()
-        .min_h(px(theme::LH_LG * 4.))
-        .w_full()
-        .overflow_hidden()
-        .child(
-            canvas(
-                move |slot, window, cx| {
-                    let scale = (f32::from(slot.size.width) / viewport.width_css as f32)
-                        .min(f32::from(slot.size.height) / viewport.height_css as f32);
-                    let extent = size(
-                        px(viewport.width_css as f32 * scale),
-                        px(viewport.height_css as f32 * scale),
-                    );
-                    let bounds = Bounds {
-                        origin: slot.center() - point(extent.width / 2., extent.height / 2.),
-                        size: extent,
-                    };
-                    picture.set(Some(bounds));
-                    let mut image = gpui::img(local_image)
-                        .object_fit(gpui::ObjectFit::Fill)
-                        .size_full()
-                        .into_any_element();
-                    image.prepaint_as_root(
-                        bounds.origin,
-                        extent.map(AvailableSpace::Definite),
-                        window,
-                        cx,
-                    );
-                    let mut labels = vec![];
-                    for drawing in &preview_drawings {
-                        let (at, text, ink) = match drawing {
-                            Drawing::Text { at, text, ink } => (at, text.clone(), ink),
-                            Drawing::Step { at, number, ink } => (at, number.to_string(), ink),
-                            _ => continue,
-                        };
-                        let mut label = div()
-                            .text_color(rgb(color(ink)))
-                            .text_size(px(16. * scale))
-                            .child(text)
-                            .into_any_element();
-                        label.prepaint_as_root(
-                            map(at, bounds, &viewport),
-                            size(AvailableSpace::MinContent, AvailableSpace::MinContent),
-                            window,
-                            cx,
-                        );
-                        labels.push(label);
-                    }
-                    (image, labels, bounds, viewport)
-                },
-                move |_, (mut image, labels, bounds, viewport), window, cx| {
-                    image.paint(window, cx);
-                    window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
-                        if painted_selection {
-                            let selected = Bounds::from_corners(
-                                map(
-                                    &EvidencePoint {
-                                        x: selection.x,
-                                        y: selection.y,
-                                    },
-                                    bounds,
-                                    &viewport,
-                                ),
-                                map(
-                                    &EvidencePoint {
-                                        x: selection.x + selection.width,
-                                        y: selection.y + selection.height,
-                                    },
-                                    bounds,
-                                    &viewport,
-                                ),
-                            );
-                            let fill: gpui::Hsla = rgb(theme::ACCENT).into();
-                            window.paint_quad(gpui::fill(selected, fill.opacity(0.1)));
-                            paint(
-                                &Drawing::Rectangle {
-                                    bounds: selection.clone(),
-                                    ink: Ink {
-                                        color: format!("#{:06x}", theme::ACCENT),
-                                        width: 2.,
-                                    },
-                                },
-                                bounds,
-                                &viewport,
-                                window,
-                            );
-                        }
-                        for drawing in &drawings {
-                            paint(drawing, bounds, &viewport, window);
-                        }
-                        for mut label in labels {
-                            label.paint(window, cx);
-                        }
-                    });
-                },
-            )
-            .size_full(),
-        )
-}
-fn color(ink: &Ink) -> u32 {
-    u32::from_str_radix(ink.color.trim_start_matches('#'), 16).unwrap_or(theme::DANGER)
-}
-fn map(p: &EvidencePoint, bounds: Bounds<Pixels>, viewport: &Viewport) -> gpui::Point<Pixels> {
-    bounds.origin
-        + point(
-            bounds.size.width * (p.x / viewport.width_css) as f32,
-            bounds.size.height * (p.y / viewport.height_css) as f32,
-        )
-}
-fn paint(drawing: &Drawing, bounds: Bounds<Pixels>, viewport: &Viewport, window: &mut Window) {
-    let (points, ink): (Vec<EvidencePoint>, &Ink) = match drawing {
-        Drawing::Pen { points, ink } => (points.clone(), ink),
-        Drawing::Line { from, to, ink } | Drawing::Arrow { from, to, ink } => {
-            let mut points = vec![from.clone(), to.clone()];
-            if matches!(drawing, Drawing::Arrow { .. }) {
-                let angle = (to.y - from.y).atan2(to.x - from.x);
-                let length = 10. + ink.width * 2.;
-                for turn in [-0.5, 0.5] {
-                    points.push(EvidencePoint {
-                        x: to.x - length * (angle + turn).cos(),
-                        y: to.y - length * (angle + turn).sin(),
-                    });
-                    points.push(to.clone());
-                }
-            }
-            (points, ink)
-        }
-        Drawing::Rectangle { bounds: r, ink } => (
-            vec![
-                EvidencePoint { x: r.x, y: r.y },
-                EvidencePoint {
-                    x: r.x + r.width,
-                    y: r.y,
-                },
-                EvidencePoint {
-                    x: r.x + r.width,
-                    y: r.y + r.height,
-                },
-                EvidencePoint {
-                    x: r.x,
-                    y: r.y + r.height,
-                },
-                EvidencePoint { x: r.x, y: r.y },
-            ],
-            ink,
-        ),
-        Drawing::Ellipse { bounds: r, ink } => (
-            (0..=64)
-                .map(|i| {
-                    let a = i as f64 / 64. * std::f64::consts::TAU;
-                    EvidencePoint {
-                        x: r.x + r.width / 2. + r.width / 2. * a.cos(),
-                        y: r.y + r.height / 2. + r.height / 2. * a.sin(),
-                    }
-                })
-                .collect(),
-            ink,
-        ),
-        Drawing::Text { .. } | Drawing::Step { .. } | Drawing::Unknown => return,
-    };
-    let mut path =
-        gpui::PathBuilder::stroke(bounds.size.width * (ink.width / viewport.width_css) as f32);
-    for (index, p) in points.iter().enumerate() {
-        if index == 0 {
-            path.move_to(map(p, bounds, viewport));
-        } else {
-            path.line_to(map(p, bounds, viewport));
-        }
+    if matches!(annotation.capture().selection, Selection::Unknown) {
+        return Err("This selection requires a newer Ferrite version.");
     }
-    if let Ok(path) = path.build() {
-        let color: gpui::Hsla = rgb(color(ink)).into();
-        window.paint_path(path, color);
-    }
+    let live = matches!(annotation.capture().selection, Selection::Live { .. });
+    Ok(Picture {
+        file: local_image,
+        width: viewport.width_css,
+        height: viewport.height_css,
+        unit: 1.,
+        highlight: selected(annotation).filter(|_| !live),
+    })
 }
+
 #[cfg(test)]
 mod tests;

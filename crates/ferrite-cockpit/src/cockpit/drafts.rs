@@ -607,6 +607,7 @@ impl CockpitView {
         pane.read(cx).preview.set_remote_files(self.elsewhere(machine, cx));
         self.aim_attachments(&pane.composer(cx), machine, cx);
         cx.subscribe(&pane.composer(cx), Self::composer_edited).detach();
+        cx.subscribe(&pane.composer(cx), Self::draw_on_image).detach();
         cx.subscribe(&pane.composer(cx), Self::composer_opens_source).detach();
             cx.subscribe(&pane.composer(cx), Self::composer_comment_opened).detach();
         self.panes.push(pane);

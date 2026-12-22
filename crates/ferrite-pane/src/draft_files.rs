@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ferrite_core::attachment::{self, Destination, Failure, Readiness, Source};
+use ferrite_core::draft_content::MarkedImage;
 
 /// Names one try at one upload, whichever draft holds its file by the time
 /// it ends.
@@ -16,6 +17,8 @@ pub(crate) struct DraftFiles {
     readiness: HashMap<PathBuf, Readiness>,
     destination: Destination,
     uploads: HashMap<PathBuf, UploadState>,
+    /// The `paths` that are images drawn on.
+    marked: Vec<MarkedImage>,
     /// Where retained copies live.
     store: PathBuf,
 }
@@ -36,6 +39,7 @@ impl DraftFiles {
             readiness: HashMap::new(),
             destination: Destination::Local,
             uploads: HashMap::new(),
+            marked: Vec::new(),
             store: std::env::temp_dir().join("ferrite-attachments"),
         }
     }
@@ -118,6 +122,7 @@ impl DraftFiles {
         uploaded: Vec<(PathBuf, PathBuf)>,
     ) {
         self.uploads.clear();
+        self.marked.clear();
         self.paths = paths;
         self.local = local;
         self.copies_there(uploaded);
@@ -151,6 +156,45 @@ impl DraftFiles {
                 self.uploads.insert(source, UploadState::Ready(copy));
             }
         }
+    }
+
+    /// The images drawn on that the draft still holds.
+    pub(crate) fn marked(&self) -> impl Iterator<Item = &MarkedImage> {
+        self.marked.iter().filter(|marked| self.contains(&marked.file))
+    }
+
+    pub(crate) fn keep_marked(&mut self, marked: Vec<MarkedImage>) {
+        self.marked.extend(marked);
+    }
+
+    /// Hold `marked`'s file in the place of `path`; without one, the image
+    /// `path` was before it was drawn on. False when the draft no longer
+    /// holds `path`.
+    pub(crate) fn mark(&mut self, path: &Path, marked: Option<MarkedImage>) -> bool {
+        let Some(at) = self.paths.iter().position(|kept| kept == path) else {
+            return false;
+        };
+        let before = self.marked.iter().position(|kept| kept.file == path);
+        let before = before.map(|kept| self.marked.remove(kept));
+        let (to, source) = match (&marked, before) {
+            (Some(marked), _) => (marked.file.clone(), Source::Local),
+            (None, Some(before)) if before.local => (before.original, Source::Local),
+            (None, Some(before)) => (before.original, Source::Workspace),
+            (None, None) => return true,
+        };
+        self.marked.extend(marked);
+        if to == path {
+            return true;
+        }
+        self.remove(path);
+        if !self.contains(&to) {
+            self.paths.insert(at, to.clone());
+            if source == Source::Local {
+                self.local.push(to.clone());
+            }
+            self.inspect(&to);
+        }
+        true
     }
 
     fn source(&self, path: &Path) -> Source {
@@ -513,5 +557,31 @@ mod tests {
         assert!(files.pending_uploads().is_empty());
         assert!(files.retain(None));
         assert_eq!(files.wire_paths(), [path]);
+    }
+
+    /// An image drawn on is sent with its marks, in its own place, from
+    /// this computer; unmarked, the image it was is sent again.
+    #[test]
+    fn a_marked_image_goes_in_the_place_of_its_original() {
+        let (first, marked, last) = (here("a.png"), here("a-marked.png"), here("b.png"));
+        let mut files = remote();
+        files.add(&first, Source::Workspace);
+        files.add(&last, Source::Local);
+        let drawn = MarkedImage {
+            file: marked.clone(),
+            original: first.clone(),
+            local: false,
+            under: first.clone(),
+            drawings: Vec::new(),
+        };
+        assert!(files.mark(&first, Some(drawn)));
+        assert_eq!(files.paths(), [marked.clone(), last.clone()]);
+        let uploads: Vec<_> = files.pending_uploads().into_iter().map(|(path, _)| path).collect();
+        assert_eq!(uploads, [marked.clone(), last.clone()]);
+        assert!(files.mark(&marked, None));
+        assert_eq!(files.paths(), [first.clone(), last]);
+        assert_eq!(files.marked().count(), 0);
+        assert_eq!(files.wire_paths(), [first], "the machine has it already");
+        assert!(!files.mark(&marked, None), "it is no longer on the draft");
     }
 }

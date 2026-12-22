@@ -1644,12 +1644,17 @@ pub fn chip() -> Div {
 /// A chip's remove, the prototype's `.chip .ib`: a `CTL_XS` square at
 /// `R_CTL`, the `CLOSE` mark at `ICON_SM` in `TEXT_3`, a tab stop.
 pub fn chip_remove(id: impl Into<ElementId>) -> Button {
+    chip_button(id, icons::CLOSE)
+}
+
+/// A button in a chip, as `chip_remove` with another mark.
+pub fn chip_button(id: impl Into<ElementId>, glyph: &'static str) -> Button {
     button(id)
         .tab_stop(true)
         .p_0()
         .flex_shrink_0()
         .size(px(theme::CTL_XS))
-        .child(icons::icon(icons::CLOSE, theme::ICON_SM, theme::TEXT_3))
+        .child(icons::icon(glyph, theme::ICON_SM, theme::TEXT_3))
 }
 
 /// A reading of how much is used, the prototype's `.meter`: a bar `S2`

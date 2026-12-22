@@ -1,9 +1,10 @@
 use super::*;
 use ferrite_core::{
     browser::{Document, TabId},
-    browser_annotations::{self, Capture, Selection, Viewport},
+    browser_annotations::{self, Capture, Ink, Point as EvidencePoint, Selection, Viewport},
 };
-use gpui::{Modifiers, TestAppContext};
+use gpui::{Modifiers, MouseButton, TestAppContext};
+use std::cell::Cell;
 
 fn evidence(name: &str) -> (PathBuf, Annotation, Vec<u8>) {
     let root = std::env::temp_dir().join(format!("ferrite-editor-{name}-{}", std::process::id()));
@@ -53,7 +54,8 @@ fn annotation_editor_pointer_feedback_preserves_capture(cx: &mut TestAppContext)
         AnnotationEditor::new(retained.clone(), retained.original().unwrap().into(), cx)
     });
     cx.simulate_resize(size(px(600.), px(700.)));
-    let picture = editor.read_with(cx, |editor, _| editor.picture_bounds().unwrap());
+    let board = editor.read_with(cx, |editor, _| editor.board.clone().unwrap());
+    let picture = board.read_with(cx, |board, _| board.picture_bounds().unwrap());
     assert_eq!(
         picture.size,
         size(px(600.), px(300.)),
@@ -71,15 +73,15 @@ fn annotation_editor_pointer_feedback_preserves_capture(cx: &mut TestAppContext)
         .expect("Rectangle tool");
     assert_eq!(rectangle.size.height, px(ferrite_ui::theme::CTL), "a drawing tool is a tab");
     cx.simulate_click(rectangle.center(), Modifiers::none());
-    let bounds = editor.read_with(cx, |editor, _| editor.picture_bounds().unwrap());
+    let bounds = board.read_with(cx, |board, _| board.picture_bounds().unwrap());
     let from = bounds.origin + point(bounds.size.width * 0.25, bounds.size.height * 0.25);
     let to = bounds.origin + point(bounds.size.width * 0.75, bounds.size.height * 0.75);
     cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
-    editor.read_with(cx, |editor, _| {
+    board.read_with(cx, |board, _| {
         assert_eq!(
-            editor.drawings(),
+            board.drawings(),
             &[Drawing::Rectangle {
                 bounds: Rect {
                     x: 200.,
@@ -94,10 +96,10 @@ fn annotation_editor_pointer_feedback_preserves_capture(cx: &mut TestAppContext)
             }]
         );
     });
-    editor.update(cx, |editor, cx| {
-        editor.undo(cx);
-        assert!(editor.drawings().is_empty());
-        editor.redo(cx);
+    board.update(cx, |board, cx| {
+        board.undo(cx);
+        assert!(board.drawings().is_empty());
+        board.redo(cx);
     });
     // Every drawing tool reaches the same public feedback collection through
     // its real toolbar and pointer handlers; no native BrowserView is involved.
@@ -118,14 +120,14 @@ fn annotation_editor_pointer_feedback_preserves_capture(cx: &mut TestAppContext)
     ] {
         let tool = cx.debug_bounds(selector).unwrap();
         cx.simulate_click(tool.center(), Modifiers::none());
-        let bounds = editor.read_with(cx, |editor, _| editor.picture_bounds().unwrap());
+        let bounds = board.read_with(cx, |board, _| board.picture_bounds().unwrap());
         let from = bounds.origin + point(bounds.size.width * 0.25, bounds.size.height * 0.25);
         let to = bounds.origin + point(bounds.size.width * 0.75, bounds.size.height * 0.75);
         cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
-        editor.read_with(cx, |editor, _| {
-            let ink = match (name, editor.drawings().last().unwrap()) {
+        board.read_with(cx, |board, _| {
+            let ink = match (name, board.drawings().last().unwrap()) {
                 ("Pen", Drawing::Pen { points, ink }) => {
                     assert!(points.len() >= 2);
                     assert_eq!(points.first(), Some(&EvidencePoint { x: 200., y: 100. }));
@@ -166,11 +168,11 @@ fn annotation_editor_pointer_feedback_preserves_capture(cx: &mut TestAppContext)
             );
         });
     }
-    let bounds = editor.read_with(cx, |editor, _| editor.picture_bounds().unwrap());
+    let bounds = board.read_with(cx, |board, _| board.picture_bounds().unwrap());
     cx.simulate_click(bounds.center(), Modifiers::none());
-    editor.read_with(cx, |editor, _| {
+    board.read_with(cx, |board, _| {
         assert!(matches!(
-            editor.drawings().last(),
+            board.drawings().last(),
             Some(Drawing::Step { number: 2, .. })
         ))
     });
@@ -188,11 +190,10 @@ fn annotation_editor_pointer_feedback_preserves_capture(cx: &mut TestAppContext)
     });
     let text = cx.debug_bounds("annotation-tool-Text").unwrap();
     cx.simulate_click(text.center(), Modifiers::none());
-    let label = cx.debug_bounds("annotation-label").unwrap();
-    cx.simulate_click(label.center(), Modifiers::none());
-    cx.simulate_input("Move this label");
-    let bounds = editor.read_with(cx, |editor, _| editor.picture_bounds().unwrap());
+    let bounds = board.read_with(cx, |board, _| board.picture_bounds().unwrap());
     cx.simulate_click(bounds.center(), Modifiers::none());
+    assert!(cx.debug_bounds("annotation-label").is_some(), "a label is typed in place");
+    cx.simulate_input("Move this label");
     let comment = cx.debug_bounds("annotation-comment").unwrap();
     cx.simulate_click(comment.center(), Modifiers::none());
     cx.simulate_input("Make this clearer");
