@@ -425,9 +425,9 @@ impl FilesView {
         };
         let at = files.active.unwrap_or_default();
         files.tab_scroll.reveal(at);
+        let tab = &mut files.tabs[at];
+        tab.line = line;
         if let Some(line) = line {
-            let tab = &mut files.tabs[at];
-            tab.pending_line = Some(line);
             tab.show_source();
             if let Some(editor) = tab.shown_editor() {
                 editor.update(cx, |editor, cx| editor.go_to_line(line as usize, cx));
@@ -458,7 +458,7 @@ impl FilesView {
                     let Some(files) = view.files_ref(thread).filter(|files| files.remote.as_ref().is_some_and(|current| current.same_workspace(&remote))) else { return; };
                     let Some(at) = files.tabs.iter().position(|tab| tab.load == load && tab.path == opened) else { return; };
                     let settings = files.settings;
-                    let line = files.tabs[at].pending_line;
+                    let line = files.tabs[at].line;
                     let (body, reading) = match result {
                         Ok(FileReply::Text { text, .. }) => {
                             let editor = Self::editor_for(&opened, text, settings, thread, cx);
@@ -485,7 +485,7 @@ impl FilesView {
                 body: TabBody::Unshown(Unshown::Loading),
                 reading: Reading::Plain,
                 load,
-                pending_line: None,
+                line: None,
             };
         }
         let (body, reading) = match std::fs::read(&path) {
@@ -505,7 +505,7 @@ impl FilesView {
             body,
             reading,
             load,
-            pending_line: None,
+            line: None,
         }
     }
 

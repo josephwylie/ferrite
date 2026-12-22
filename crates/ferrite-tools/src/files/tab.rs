@@ -101,7 +101,9 @@ pub(super) struct Tab {
     pub(super) body: TabBody,
     pub(super) reading: Reading,
     pub(super) load: u64,
-    pub(super) pending_line: Option<u32>,
+    /// The line it was last opened at, which picks its row among a search's
+    /// matches; a file still on its way goes to it once it lands.
+    pub(super) line: Option<u32>,
 }
 
 impl Tab {

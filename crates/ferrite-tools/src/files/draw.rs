@@ -2,7 +2,7 @@
 //! file.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use ferrite_core::ThreadKey;
 use ferrite_pane::preview::open_original;
@@ -477,7 +477,7 @@ impl FilesView {
                     }),
             );
         let listing = files.tree.rows();
-        let active = files.active_path().map(Path::to_path_buf);
+        let shown = files.active.map(|at| &files.tabs[at]);
         let body = div()
             .id("files-tree-scroll")
             .debug_selector(|| "files-tree".into())
@@ -490,7 +490,13 @@ impl FilesView {
                     .rows
                     .into_iter()
                     .enumerate()
-                    .map(|(at, row)| self.tree_row(thread, at, row, active.as_deref(), cx)),
+                    .map(|(at, row)| {
+                        // Among a search's matches, the one the file was opened at.
+                        let picked = shown.is_some_and(|tab| {
+                            tab.path == row.entry.path && row.hit.as_ref().is_none_or(|hit| tab.line == Some(hit.line))
+                        });
+                        self.tree_row(thread, at, row, picked, cx)
+                    }),
             )
             .children(listing.note.map(|note| {
                 div()
@@ -534,16 +540,12 @@ impl FilesView {
         thread: ThreadKey,
         at: usize,
         row: TreeRow,
-        active: Option<&Path>,
+        picked: bool,
         cx: &mut Context<Self>,
     ) -> Button {
         use theme::*;
         let path = row.entry.path.clone();
-        let state = if active == Some(path.as_path()) {
-            FileRowState::Picked
-        } else {
-            FileRowState::Rest
-        };
+        let state = if picked { FileRowState::Picked } else { FileRowState::Rest };
         // A changed file's name is inked as git sees it.
         let ink = match row.status {
             Some(Status::Added) => OK,
