@@ -1073,6 +1073,8 @@ impl CockpitView {
         }
         self.take_handed_back_prompts(cx);
         let models_changed = self.cockpit.update(cx, |cockpit, _| cockpit.take_models_changed());
+        // A reading comes from a read with no Thread, so with no frame.
+        let accounts_changed = self.cockpit.update(cx, |cockpit, _| cockpit.take_accounts_changed());
         let tuning_availability_changed = self.model_picker().is_some_and(|open| {
             open.pane().and_then(PaneIdentity::thread).is_some_and(|thread| {
                 self.cockpit
@@ -1158,6 +1160,7 @@ impl CockpitView {
             && !swept_frame
             && !startup_changed
             && !models_changed
+            && !accounts_changed
             && !commands_changed
             && !server_moved
             && !asked
@@ -1241,6 +1244,7 @@ impl CockpitView {
             && !panes_changed
             && !startup_changed
             && !models_changed
+            && !accounts_changed
             && !commands_changed
             && shared.is_some_and(|shared| shared == self.shared_chrome(cx));
         for thread in restarted {
@@ -1288,10 +1292,9 @@ impl CockpitView {
     }
 
     /// What a stream can change that more than its own Pane and nav row
-    /// draw: the account's usage windows (every Pane's meter), the Threads
-    /// waiting on the operator (the Inbox's needs-you rows), the unread
-    /// notices and attention (the Inbox, each
-    /// Pane's head).
+    /// draw: the Threads waiting on the operator (the Inbox's needs-you
+    /// rows), the unread notices and attention (the Inbox, each Pane's
+    /// head).
     fn shared_chrome(&self, cx: &gpui::App) -> String {
         let cockpit = self.cockpit.read(cx);
         let attention: Vec<ThreadKey> = cockpit
@@ -1303,15 +1306,8 @@ impl CockpitView {
             .every_notifications()
             .map(|notifications| notifications.unread())
             .collect();
-        format!(
-            "{} {:?} {:?} {:?}",
-            cockpit.usage_fingerprint(),
-            cockpit.needs_you(),
-            unread,
-            attention,
-        )
+        format!("{:?} {unread:?} {attention:?}", cockpit.needs_you())
     }
-
 
     fn pane_for(&self, thread: ThreadKey) -> Option<usize> {
         self.panes
