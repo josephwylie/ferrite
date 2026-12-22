@@ -723,6 +723,16 @@ impl DiffView {
         self.pick(to, extend, cx);
     }
 
+    /// The keyboard comes in from outside: it is on the pick, or the first
+    /// line.
+    pub fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        if self.selection.is_none() {
+            self.step(true, false, cx);
+        }
+        cx.notify();
+    }
+
     /// The picked rows; none while a file's row is picked.
     fn picked(&self) -> Option<Vec<Row>> {
         let selection = self.selection?;

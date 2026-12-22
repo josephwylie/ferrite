@@ -610,6 +610,13 @@ impl ChangesView {
         self.diffs.get(&diff).is_some_and(|changes| changes.view.read(cx).held_focus(window, cx).is_some())
     }
 
+    /// The keyboard goes into `diff`'s lines, where it shows some.
+    pub fn enter(&self, diff: Diff, window: &mut Window, cx: &mut Context<Self>) {
+        if self.files(diff).is_some_and(|files| !files.is_empty()) {
+            self.diffs[&diff].view.update(cx, |view, cx| view.enter(window, cx));
+        }
+    }
+
     /// The file at `path` unfolded and brought into view.
     pub fn reveal(&mut self, diff: Diff, path: &str, cx: &mut Context<Self>) {
         if let Some(changes) = self.diffs.get(&diff) {

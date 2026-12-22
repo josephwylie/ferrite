@@ -153,6 +153,7 @@ pub(crate) fn label(action: &str, context: Option<&str>) -> Option<Entry> {
         "cockpit::FocusPreviousArea" => Row(Board, "Previous area"),
         "cockpit::PanelControlPrevious"
         | "cockpit::PanelControlNext"
+        | "cockpit::PanelControlInto"
         | "cockpit::PanelControlFirst"
         | "cockpit::PanelControlLast"
         | "cockpit::PanelControlClose"
