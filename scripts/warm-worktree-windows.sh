@@ -4,11 +4,17 @@
 # worktree the main checkout's build, so its next `cargo` run compiles only
 # what its branch changes. Runs in Git for Windows' bash.
 #
-# What it does, and why, is as in scripts/warm-worktree.sh. Two things
-# differ. Windows has no APFS clone, so robocopy copies `target/debug`: every
-# byte on NTFS (about a minute, and the build's full size on disk), a clone on
-# a ReFS Dev Drive. And file times are stamped in one Python process, since a
-# `cmp` and a `touch` for each file take minutes here.
+# What it does, and why, is as in scripts/warm-worktree.sh. Three things
+# differ. Windows has no APFS clone, so robocopy copies the build: every byte
+# on NTFS (about a minute, and the build's full size on disk), a clone on a
+# ReFS Dev Drive. File times are stamped in one Python process, since a `cmp`
+# and a `touch` for each file take minutes here. And `target/release` comes
+# along with `target/debug` when the main checkout has one, since
+# scripts/bench builds release and a cold one is several GB a worktree.
+#
+# A worktree is only as warm as the main checkout: run scripts/warm-main.sh
+# there first (on macOS scripts/install-app.sh does), and build there what a
+# release worktree needs.
 #
 # Nothing reclaims a worktree's build on Windows yet
 # (scripts/reclaim-worktree-builds.py needs fcntl and lsof): remove a
@@ -51,11 +57,16 @@ build_dir() {
   (cd "$1" && cargo metadata --no-deps --format-version 1 2>/dev/null) |
     sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p' | sed 's|\\\\|/|g'
 }
-FROM="$(build_dir "$MAIN")/debug"
-TO="$(build_dir "$HERE")/debug"
+FROM="$(build_dir "$MAIN")"
+TO="$(build_dir "$HERE")"
 [ "$FROM" != "$TO" ] || exit 0
-[ -d "$FROM" ] || exit 0
-[ ! -e "$TO" ] || exit 0
+profiles=()
+for profile in debug release; do
+  if [ -d "$FROM/$profile" ] && [ ! -e "$TO/$profile" ]; then
+    profiles+=("$profile")
+  fi
+done
+[ ${#profiles[@]} -gt 0 ] || exit 0
 
 cd "$HERE"
 python3 - "$MAIN" <<'STAMP'
@@ -81,10 +92,12 @@ STAMP
 
 # Copied beside its place and moved in, so a copy cut short is never taken
 # for a build directory. robocopy's exit codes below 8 are successes.
-mkdir -p "$(dirname "$TO")"
-rm -rf "$TO.warming"
-MSYS_NO_PATHCONV=1 robocopy "$(cygpath -w "$FROM")" "$(cygpath -w "$TO.warming")" \
-  /E /COPY:DAT /DCOPY:T /MT:32 /NFL /NDL /NJH /NJS /NP >/dev/null || [ $? -lt 8 ]
-mv "$TO.warming" "$TO"
-touch "$TO/.warmed"
-echo "warm-worktree: build directory copied from $MAIN" >&2
+mkdir -p "$TO"
+for profile in "${profiles[@]}"; do
+  rm -rf "$TO/$profile.warming"
+  MSYS_NO_PATHCONV=1 robocopy "$(cygpath -w "$FROM/$profile")" "$(cygpath -w "$TO/$profile.warming")" \
+    /E /COPY:DAT /DCOPY:T /MT:32 /NFL /NDL /NJH /NJS /NP >/dev/null || [ $? -lt 8 ]
+  mv "$TO/$profile.warming" "$TO/$profile"
+  touch "$TO/$profile/.warmed"
+done
+echo "warm-worktree: ${profiles[*]} copied from $MAIN" >&2
