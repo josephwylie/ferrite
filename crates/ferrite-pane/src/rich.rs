@@ -1559,13 +1559,13 @@ mod file_link_tests {
         (view, cx)
     }
 
+    /// The card of the link to `name`, written with `/` as an agent does: the
+    /// link resolves to a path in the platform's separators.
     fn card(cx: &mut VisualTestContext, name: &str) -> gpui::Bounds<gpui::Pixels> {
+        let mut path = std::env::temp_dir();
+        path.extend(name.split('/'));
         cx.debug_bounds(Box::leak(
-            format!(
-                "file-attachment-{}",
-                std::env::temp_dir().join(name).display()
-            )
-            .into_boxed_str(),
+            format!("file-attachment-{}", path.display()).into_boxed_str(),
         ))
         .unwrap()
     }
