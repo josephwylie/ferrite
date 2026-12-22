@@ -24,7 +24,7 @@ Preconditions:
 
 - Launch with `FERRITE_HEADLESS_PAGES=<absolute file>` in the environment. The headless
   window has no Chromium: with this it has stand-in pages, which load at once, draw a
-  plain colour and find every text three times. What each page is given is a line in the
+  few coloured blocks and find every text three times. What each page is given is a line in the
   file. Without it the Browser says it is unavailable.
 - Baseline run; one haiku Thread started with `--focus`. No prompt is needed.
 
