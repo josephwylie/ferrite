@@ -263,7 +263,13 @@ fn counted(
 ) -> (gpui::Entity<UsageView>, &mut VisualTestContext) {
     let (view, cx) = open(Vec::new(), cx);
     let (answer, asked) = std::sync::mpsc::channel();
-    answer.send(Ok(UsageHistory { spent, unread })).unwrap();
+    answer
+        .send(Ok(UsageHistory {
+            spent,
+            unread,
+            reading: false,
+        }))
+        .unwrap();
     view.update(cx, |view, cx| {
         view.listen(Ask::of(asked));
         view.poll(cx);
@@ -291,6 +297,7 @@ fn a_model_without_a_price_shows_its_tokens_and_no_cost(cx: &mut TestAppContext)
         "{stats}"
     );
     assert!(!shows(cx, "usage-reading"));
+    assert!(stats.contains("No known price 700k"), "{stats}");
     let opus = text(cx, "usage-model-claude-opus-5-6");
     assert!(
         opus.contains("Opus 5.6") && opus.contains("100%") && opus.contains("1.5M $30.00"),
@@ -301,6 +308,67 @@ fn a_model_without_a_price_shows_its_tokens_and_no_cost(cx: &mut TestAppContext)
         unlisted.contains("\u{2013} 700k \u{2013}") && !unlisted.contains('$'),
         "{unlisted}"
     );
+}
+
+/// A count that is told while its files are looked at is asked for again at
+/// once, and one that is whole a minute later.
+#[gpui::test]
+fn a_page_asks_again_as_the_count_says(cx: &mut TestAppContext) {
+    let (view, cx) = counted(vec![spent("claude-opus-5-6", 1_000_000, 60)], 0, cx);
+    let heard = record(cx, &view, |event: &UsageEvent| *event);
+    let mut asks_after = |reading, wait| {
+        let (answer, asked) = std::sync::mpsc::channel();
+        let count = UsageHistory {
+            reading,
+            ..UsageHistory::default()
+        };
+        answer.send(Ok(count)).unwrap();
+        view.update(cx, |view, cx| {
+            view.listen(Ask::of(asked));
+            view.poll(cx);
+        });
+        cx.executor().advance_clock(wait - Duration::from_millis(1));
+        cx.run_until_parked();
+        assert_eq!(heard.take(), []);
+        cx.executor().advance_clock(Duration::from_millis(1));
+        cx.run_until_parked();
+        assert_eq!(heard.take(), [UsageEvent::Count]);
+    };
+    asks_after(true, ASK_WHILE_READING_EVERY);
+    asks_after(false, REDRAW_EVERY);
+}
+
+/// A page with nothing without a price says nothing of it.
+#[gpui::test]
+fn a_page_priced_whole_does_not_speak_of_prices(cx: &mut TestAppContext) {
+    let (_view, cx) = counted(vec![spent("claude-opus-5-6", 1_000_000, 60)], 0, cx);
+    assert!(!text(cx, "usage-stats").contains("No known price"));
+}
+
+/// A model's name is cut to its line, which holds the tail of a `p`.
+#[gpui::test]
+fn a_models_name_keeps_its_tails(cx: &mut TestAppContext) {
+    let (_view, cx) = counted(vec![spent("claude-opus-5-6", 1_000_000, 60)], 0, cx);
+    let name = bounds(cx, "usage-model-claude-opus-5-6-name");
+    assert_eq!(name.size.height, px(LH_SM));
+}
+
+/// The amounts beside the bars stay in the page's column, however large.
+#[gpui::test]
+fn a_large_amount_beside_the_bars_stays_in_the_column(cx: &mut TestAppContext) {
+    for output in [
+        4_000_000_000,
+        40_000_000_000,
+        60_000_000_000,
+        4_000_000_000_000,
+    ] {
+        let (_view, cx) = counted(vec![spent("claude-opus-5-6", output, 60)], 0, cx);
+        let chart = bounds(cx, "usage-chart");
+        for line in 0..3 {
+            let amount = bounds(cx, &format!("usage-axis-{line}"));
+            assert!(amount.left() >= chart.left(), "{output}: {amount:?}");
+        }
+    }
 }
 
 /// A model that is not the CLI's vendor's wears the self-hosted mark and the

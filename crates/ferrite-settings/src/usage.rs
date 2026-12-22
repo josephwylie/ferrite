@@ -33,7 +33,7 @@ actions!(usage, [Back, ShowCost, ShowTokens, ShowLimits]);
 /// The key context the page holds focus under.
 const KEY_CONTEXT: &str = "Usage";
 /// How often the page is drawn anew, for the reset times and the pace
-/// marks, and the count asked for again.
+/// marks, and how long after a count it is asked for again.
 const REDRAW_EVERY: Duration = Duration::from_secs(60);
 /// How often it is asked for while files are still being read.
 const ASK_WHILE_READING_EVERY: Duration = Duration::from_secs(2);
@@ -69,6 +69,7 @@ pub struct UsageView {
     focus: FocusHandle,
     scroll: ScrollHandle,
     _redraw: Task<()>,
+    next_ask: Task<()>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,18 +86,14 @@ impl UsageView {
     pub fn new(inputs: Source<AccountsInputs, ()>, cx: &mut Context<Self>) -> Self {
         let redraw = cx.spawn(async move |view, cx| {
             loop {
-                let Ok(reading) = view.update(cx, |view, cx| {
+                cx.background_executor().timer(REDRAW_EVERY).await;
+                let drawn = view.update(cx, |view, cx| {
                     view.sum();
-                    if view.asked.is_none() {
-                        cx.emit(UsageEvent::Count);
-                    }
                     cx.notify();
-                    view.count.as_ref().is_none_or(|count| count.unread > 0)
-                }) else {
+                });
+                if drawn.is_err() {
                     return;
-                };
-                let wait = if reading { ASK_WHILE_READING_EVERY } else { REDRAW_EVERY };
-                cx.background_executor().timer(wait).await;
+                }
             }
         });
         Self {
@@ -112,7 +109,27 @@ impl UsageView {
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             _redraw: redraw,
+            next_ask: Self::ask_after(Duration::ZERO, cx),
         }
+    }
+
+    /// Ask for the count once `wait` is over, and each minute from then
+    /// until an answer says when to ask next.
+    fn ask_after(mut wait: Duration, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |view, cx| {
+            loop {
+                cx.background_executor().timer(wait).await;
+                let asked = view.update(cx, |view, cx| {
+                    if view.asked.is_none() {
+                        cx.emit(UsageEvent::Count);
+                    }
+                });
+                if asked.is_err() {
+                    return;
+                }
+                wait = REDRAW_EVERY;
+            }
+        })
     }
 
     pub fn focus(&self) -> &FocusHandle {
@@ -130,6 +147,13 @@ impl UsageView {
             return;
         };
         self.asked = None;
+        let reading = matches!(&answer, Ok(count) if count.reading || count.unread > 0);
+        let wait = if reading {
+            ASK_WHILE_READING_EVERY
+        } else {
+            REDRAW_EVERY
+        };
+        self.next_ask = Self::ask_after(wait, cx);
         match answer {
             Ok(count) => {
                 self.count = Some(count);

@@ -14,7 +14,7 @@ use ferrite_ui::controls;
 use ferrite_ui::provider::Origin;
 use ferrite_ui::theme::*;
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Div, SharedString, Stateful, div, px, relative, rgb};
+use gpui::{AnyElement, Context, Div, SharedString, div, px, relative, rgb};
 
 use super::{Shown, UsageView, tab};
 use crate::accounts::percent;
@@ -100,7 +100,6 @@ impl UsageView {
     fn stats(&self, unread: usize) -> Div {
         let all = &self.totals.all;
         let used = &all.tokens;
-        let unpriced = (all.unpriced > 0).then(|| format!("{} tokens have no known price", tokens(all.unpriced)));
         let (name, total, rest) = match self.shown {
             Shown::Tokens => (
                 "Tokens",
@@ -114,11 +113,11 @@ impl UsageView {
             ),
             _ => (
                 "API-price estimate",
-                match unpriced {
-                    Some(fact) => stat_value(cost(all)).tip(fact),
-                    None => stat_value(cost(all)),
-                },
-                vec![("Cache savings", dollars(all.cost.saved)), ("Tokens", tokens(used.total()))],
+                stat_value(cost(all)),
+                [("Cache savings", dollars(all.cost.saved)), ("Tokens", tokens(used.total()))]
+                    .into_iter()
+                    .chain((all.unpriced > 0).then(|| (NO_PRICE, tokens(all.unpriced))))
+                    .collect(),
             ),
         };
         let stat = |name: &'static str, value: AnyElement| {
@@ -198,7 +197,7 @@ impl UsageView {
                         .justify_end()
                         .text_size(px(T_XS))
                         .text_color(rgb(TEXT_3))
-                        .child(self.mark(amount)),
+                        .child(div().debug_selector(move || format!("usage-axis-{line}")).child(self.mark(amount, top))),
                 ))
                 .child(div().flex_1().h(px(HAIRLINE_W)).bg(LINE))
         });
@@ -264,10 +263,12 @@ impl UsageView {
             ))
     }
 
-    /// A grid line's amount, as short as it goes.
-    fn mark(&self, amount: f64) -> String {
+    /// A grid line's amount, as short as it goes where the grid ends at
+    /// `top`: six digits of dollars are too wide written out.
+    fn mark(&self, amount: f64, top: f64) -> String {
         match self.shown {
             Shown::Tokens => compact_count(amount as u64),
+            _ if top >= 1e5 => format!("${}", compact_count(amount as u64)),
             _ if amount.fract() == 0. => format!("${}", grouped(amount as u64)),
             _ => format!("${amount:.2}"),
         }
@@ -313,13 +314,14 @@ impl UsageView {
                 _ => share(self.measure(&model.sum), whole),
             };
             let (origin, called) = face(model);
+            let words = format!("{id}-name");
             let name = div()
                 .flex()
                 .items_center()
                 .gap(px(S4))
                 .min_w_0()
                 .child(origin.badge())
-                .child(div().truncate().child(called));
+                .child(div().truncate().debug_selector(move || words).child(called));
             let press = id.clone();
             let line = cells(name, [share.into(), tokens(model.sum.tokens.total()).into(), priced(&id, &model.sum)]);
             let row = row_button(id, line, open, cx)
@@ -404,8 +406,8 @@ fn parts(sum: &Sum) -> [(&'static str, String, String); 4] {
     ]
 }
 
-fn stat_value(value: String) -> Stateful<Div> {
-    let value = div().id("usage-total").debug_selector(|| "usage-total".into()).line_height(px(CTL_SM)).child(value);
+fn stat_value(value: String) -> Div {
+    let value = div().debug_selector(|| "usage-total".into()).line_height(px(CTL_SM)).child(value);
     tabular(value)
 }
 
@@ -449,6 +451,8 @@ fn cells<const N: usize>(name: Div, numbers: [Cell; N]) -> Div {
         .flex()
         .items_center()
         .text_size(px(T_SM))
+        // What may be cut is cut to its line, which must hold a tail.
+        .line_height(px(LH_SM))
         .child(name.flex_1().min_w_0().truncate())
         .children(numbers.into_iter().map(|cell| {
             let place = div().w(px(NUMBER_W)).min_w_0().flex().justify_end();
