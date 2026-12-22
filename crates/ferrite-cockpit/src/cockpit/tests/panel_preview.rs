@@ -7,7 +7,7 @@
 //! through its first send.
 
 use super::*;
-use crate::cockpit::panel::least_w;
+use ferrite_ui::theme::SIDE_PANEL_DEFAULT_W;
 use ferrite_ui::theme::LH_LG;
 
 /// A source file of `lines` numbered lines, in its own scratch directory.
@@ -75,7 +75,7 @@ fn a_file_at_a_line_opens_at_the_panels_width_and_closes_back_to_the_sections(cx
     let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
     view.update(cx, |view, cx| view.open_panel(thread, cx));
     tick(cx);
-    assert_eq!(panel_w(cx), Some(least_w()));
+    assert_eq!(panel_w(cx), Some(SIDE_PANEL_DEFAULT_W));
     let file = source("preview-line-file", 200);
 
     preview(&view, &file, Some(150), cx);
@@ -85,7 +85,7 @@ fn a_file_at_a_line_opens_at_the_panels_width_and_closes_back_to_the_sections(cx
         "beside the sections'"
     );
     assert!(cx.debug_bounds("panel-preview").is_some(), "and shown");
-    assert_eq!(panel_w(cx), Some(least_w()), "one width for every tab");
+    assert_eq!(panel_w(cx), Some(SIDE_PANEL_DEFAULT_W), "one width for every tab");
     let scrolled = view.read_with(cx, |view, cx| {
         view
             .preview_tab(0, cx)
@@ -111,7 +111,7 @@ fn a_file_at_a_line_opens_at_the_panels_width_and_closes_back_to_the_sections(cx
         cx.debug_bounds("panel-sections").is_some(),
         "back to the sections"
     );
-    assert_eq!(panel_w(cx), Some(least_w()));
+    assert_eq!(panel_w(cx), Some(SIDE_PANEL_DEFAULT_W));
 }
 
 /// `Overview` picked while a preview is open keeps the preview's tab, and
@@ -226,7 +226,7 @@ fn each_thread_keeps_its_own_preview(cx: &mut TestAppContext) {
         tick(cx);
     };
     focus(1, cx);
-    assert_eq!(panel_w(cx), Some(least_w()), "the other Thread's Panel");
+    assert_eq!(panel_w(cx), Some(SIDE_PANEL_DEFAULT_W), "the other Thread's Panel");
     assert!(cx.debug_bounds("panel-tab-Preview").is_none());
     assert!(
         view.read_with(cx, |view, cx| view.panes[0].read(cx).preview.is_open()),

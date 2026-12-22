@@ -16,8 +16,11 @@
 //! again (`send_again`) goes the same way, with no draft to settle: what
 //! follows it hears where it went.
 
+mod command_enter;
+
 use super::*;
-use ferrite_core::prompt_queue::Admission;
+use command_enter::{Does, Stands};
+use ferrite_core::prompt_queue::{Admission, FollowUp};
 use ferrite_core::draft_content::DraftContent;
 use ferrite_core::ThreadKey;
 use ferrite_pane::composer::SentDraft;
@@ -53,6 +56,8 @@ struct Held {
 struct Outgoing {
     /// The prompt as sent: a draft's, trimmed.
     text: String,
+    /// What it does if the Thread's turn runs when it is asked.
+    follow_up: FollowUp,
     from: Origin,
 }
 
@@ -76,26 +81,23 @@ impl Sends {
         waiting.len() == 1
     }
 
-    /// The text of `thread`'s oldest prompt on its way, to ask. With none
+    /// `thread`'s oldest prompt on its way, to ask. With none
     /// left, the Thread has none on its way.
-    fn next(&mut self, thread: ThreadKey) -> Option<String> {
+    fn next(&mut self, thread: ThreadKey) -> Option<(String, FollowUp)> {
         let next = self
             .on_the_way
             .get(&thread)
             .and_then(|waiting| waiting.front())
-            .map(|next| next.text.clone());
+            .map(|next| (next.text.clone(), next.follow_up));
         if next.is_none() {
             self.on_the_way.remove(&thread);
         }
         next
     }
 
-    /// `thread`'s oldest prompt on its way, answered: where it came from.
-    fn answered(&mut self, thread: ThreadKey) -> Option<Origin> {
-        self.on_the_way
-            .get_mut(&thread)
-            .and_then(VecDeque::pop_front)
-            .map(|Outgoing { from, .. }| from)
+    /// `thread`'s oldest prompt on its way, answered.
+    fn answered(&mut self, thread: ThreadKey) -> Option<Outgoing> {
+        self.on_the_way.get_mut(&thread).and_then(VecDeque::pop_front)
     }
 
     /// Keep `held` under `thread`, after the drafts it holds already.
@@ -190,10 +192,12 @@ impl CockpitView {
         thread: ThreadKey,
         draft: SentDraft,
         text: String,
+        follow_up: FollowUp,
         cited: Vec<Reply>,
         cx: &mut Context<Self>,
     ) {
-        self.send_in_turn(thread, text, Origin::Composer { draft, cited }, cx);
+        let from = Origin::Composer { draft, cited };
+        self.send_in_turn(thread, Outgoing { text, follow_up, from }, cx);
     }
 
     /// Send `prompt` to Pane `index`'s Thread again, queued behind a
@@ -220,21 +224,26 @@ impl CockpitView {
         cx: &mut Context<Self>,
     ) {
         self.focus_pane(index, cx);
-        self.send_in_turn(thread, prompt, Origin::Replay(Box::new(then)), cx);
+        let outgoing = Outgoing {
+            text: prompt,
+            follow_up: self.prefs.settings.follow_up,
+            from: Origin::Replay(Box::new(then)),
+        };
+        self.send_in_turn(thread, outgoing, cx);
     }
 
-    /// `text` goes to `thread`: now, or once the prompts sent before it
+    /// `outgoing` goes to `thread`: now, or once the prompts sent before it
     /// are settled.
-    fn send_in_turn(&mut self, thread: ThreadKey, text: String, from: Origin, cx: &mut Context<Self>) {
-        if self.sends.send(thread, Outgoing { text, from }) {
+    fn send_in_turn(&mut self, thread: ThreadKey, outgoing: Outgoing, cx: &mut Context<Self>) {
+        if self.sends.send(thread, outgoing) {
             self.ask_next_send(thread, cx);
         }
     }
 
-    /// Ask the Server to take `thread`'s oldest draft on its way: queued
-    /// behind a running turn, else sent.
+    /// Ask the Server to take `thread`'s oldest draft on its way: steered
+    /// into or queued behind a running turn, else sent.
     fn ask_next_send(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
-        let Some(text) = self.sends.next(thread) else {
+        let Some((text, follow_up)) = self.sends.next(thread) else {
             return;
         };
         if self
@@ -243,7 +252,7 @@ impl CockpitView {
             .thread(thread)
             .is_some_and(|open| open.needs_queue())
         {
-            let queued = self.cockpit.update(cx, |cockpit, _| cockpit.queue(thread, text));
+            let queued = self.cockpit.update(cx, |cockpit, _| cockpit.follow_up(thread, text, follow_up));
             self.when_answered(
                 queued,
                 move |view, queued, cx| view.sent(thread, Answered::Queued(admission(queued)), cx),
@@ -262,11 +271,13 @@ impl CockpitView {
     /// The Server answered for `thread`'s oldest prompt on its way: settle
     /// it, and ask for the next.
     fn sent(&mut self, thread: ThreadKey, answered: Answered, cx: &mut Context<Self>) {
-        let Some(from) = self.sends.answered(thread) else {
+        let Some(Outgoing { from, follow_up, .. }) = self.sends.answered(thread) else {
             return;
         };
         match from {
-            Origin::Composer { draft, cited } => self.sent_draft(thread, draft, cited, answered, cx),
+            Origin::Composer { draft, cited } => {
+                self.sent_draft(thread, draft, cited, follow_up, answered, cx)
+            },
             Origin::Replay(then) => {
                 let handoff = self.replayed(thread, answered, cx);
                 then(self, handoff, cx);
@@ -282,12 +293,21 @@ impl CockpitView {
         thread: ThreadKey,
         draft: SentDraft,
         cited: Vec<Reply>,
+        follow_up: FollowUp,
         answered: Answered,
         cx: &mut Context<Self>,
     ) {
         let admitted = match answered {
             Answered::Queued(Admission::Delivered | Admission::Held) => {
                 self.hold_queued(thread, draft);
+                let in_chat = self
+                    .cockpit
+                    .read(cx)
+                    .thread(thread)
+                    .is_some_and(|open| open.follow_up(follow_up).is_steer());
+                if let Some(index) = self.pane_sending(thread, cx).filter(|_| in_chat) {
+                    self.scroll_transcript_to_bottom(index, cx);
+                }
                 true
             }
             Answered::Queued(admission) => self.settle_send(thread, draft, admission, cx),
@@ -458,8 +478,58 @@ fn named(prompt: &str) -> String {
     }
 }
 
+gpui::actions!(
+    cockpit,
+    [
+        /// ⌘⏎: what it does is the Composer's to say (`command_enter`).
+        CommandEnter
+    ]
+);
+
+impl CockpitView {
+    pub(super) fn command_enter(&mut self, _: &CommandEnter, window: &mut Window, cx: &mut Context<Self>) {
+        let follow_up = self.prefs.settings.follow_up;
+        match self.composer_stands(window, cx).does() {
+            Does::AllowOnce => self.answer_chorded(Answer::Allow, window, cx),
+            Does::SendNextStep => {
+                if let Some(transcript) = self.panes[self.focused(cx)].read(cx).transcript() {
+                    transcript.update(cx, |transcript, cx| transcript.press_first_step(cx));
+                }
+            }
+            Does::SendTheOtherWay => self.submit_as(follow_up.other(), window, cx),
+            Does::Send => self.submit_as(follow_up, window, cx),
+        }
+    }
+
+    /// The request and the step are answered from where they are drawn: the
+    /// keyboard elsewhere in the window reaches neither.
+    fn composer_stands(&self, window: &Window, cx: &gpui::App) -> Stands {
+        let focus = window.context_stack();
+        let within = |name: &str| focus.iter().any(|context| context.contains(name));
+        let running = || {
+            self.focused_thread(cx)
+                .and_then(|thread| self.cockpit.read(cx).thread(thread))
+                .is_some_and(|open| open.needs_queue())
+        };
+        if within("Decision") {
+            Stands::Decision
+        } else if within(ferrite_ui::keymap::NEXT_STEPS) && within("ComposerEmpty") {
+            Stands::NextStep
+        } else if running() {
+            Stands::Running
+        } else {
+            Stands::Resting
+        }
+    }
+}
+
 impl CockpitView {
     pub(super) fn submit(&mut self, _: &Submit, window: &mut Window, cx: &mut Context<Self>) {
+        self.submit_as(self.prefs.settings.follow_up, window, cx);
+    }
+
+    /// ⏎, with what a message does if a turn runs.
+    pub(super) fn submit_as(&mut self, follow_up: FollowUp, window: &mut Window, cx: &mut Context<Self>) {
         if self.panes.get(self.focused(cx)).map(|pane| pane.read(cx).composer.clone()).is_some_and(|line| line.update(cx, |line, cx| line.holds_send(window, cx))) {
             return;
         }
@@ -554,7 +624,7 @@ impl CockpitView {
             return;
         }
         // Typing does not wait for the agent; sending does.
-        self.send_draft(thread, draft, text, cited, cx);
+        self.send_draft(thread, draft, text, follow_up, cited, cx);
         cx.notify();
     }
 

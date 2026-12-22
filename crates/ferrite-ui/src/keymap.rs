@@ -81,7 +81,8 @@ pub const ROOT: &str = "Ferrite";
 /// offers its steps and no Decision waits.
 pub const NEXT_STEPS: &str = "NextSteps";
 
-/// Where the next-steps box's first step takes ⌘⏎: an empty line under it.
+/// Where the operator's own key for the box's first step acts: an empty line
+/// under it.
 pub const NEXT_STEPS_EMPTY: &str = "NextSteps > ComposerEmpty";
 
 /// The Cockpit's own key context: a row bound in it acts anywhere in the
@@ -225,23 +226,17 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
         // as deep as the deepest, so it outranked the kit's menus, popovers
         // and dialogs, whose Enter picks and Escape closes.
         ("enter".into(), "cockpit::Submit", Some(COCKPIT)),
-        // Claude's `⌘↵ to queue for later`: while a turn runs a send waits
-        // behind it, so ⌘⏎ sends too. After ⏎, so the key sheet shows ⏎;
-        // a Decision's own ⌘⏎ (`AllowOnce`, deeper) still wins over it.
-        (with_primary("enter"), "cockpit::Submit", Some(COCKPIT)),
+        // One key, whose act the Composer's state decides
+        // (`cockpit/sends/command_enter.rs`).
+        (with_primary("enter"), "cockpit::CommandEnter", Some(COCKPIT)),
         // Kit buttons synthesize clicks from Enter/Space; do not submit a prompt.
         ("enter".into(), "zed::NoAction", Some("PromptAttachment")),
         ("escape".into(), "cockpit::Interrupt", Some(COCKPIT)),
         // No bare y/n/a under a Decision: its Composer is a live text
         // field, so those are the first letters of "yes", "no", "also". The
         // approval's own keys are the chords below and its buttons.
-        // The approval card's buttons (Claude's): ⌘⏎ allows once, ⇧⌘⏎
-        // always allows — they act with text on the line too.
-        (
-            with_primary("enter"),
-            "cockpit::AllowOnce",
-            Some("Decision"),
-        ),
+        // The approval card's buttons (Claude's), with ⌘⏎ to allow once: ⇧⌘⏎
+        // always allows. They act with text on the line too.
         (
             with_primary("shift-enter"),
             "cockpit::AlwaysAllow",
@@ -249,9 +244,6 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
         ),
         // Deny, the card's other button: ⌘. (stop this).
         (with_primary("."), "cockpit::DenyOnce", Some("Decision")),
-        // A next-steps box's first step, from an empty line: deeper than the
-        // Cockpit's ⌘⏎, which still sends a line that holds text.
-        (with_primary("enter"), "cockpit::SendNextStep", Some(NEXT_STEPS_EMPTY)),
         // A Subagent's tab has no Composer; its cards' own fields still type.
         ("y".into(), "cockpit::Allow", Some(SUBAGENT_DECISION)),
         ("n".into(), "cockpit::Deny", Some(SUBAGENT_DECISION)),
@@ -716,7 +708,9 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
 
 /// Actions with no default key, for the operator to bind (Settings
 /// `keys`): each name and the context its key acts in.
-pub const UNBOUND: [(&str, Option<&str>); 2] = [
+pub const UNBOUND: [(&str, Option<&str>); 4] = [
+    ("cockpit::AllowOnce", Some("Decision")),
+    ("cockpit::SendNextStep", Some(NEXT_STEPS_EMPTY)),
     ("cockpit::RefreshPrStatus", None),
     ("cockpit::OpenPrInBrowser", None),
 ];

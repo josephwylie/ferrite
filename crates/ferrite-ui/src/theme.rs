@@ -292,7 +292,10 @@ pub const DOT: f32 = 7.0;
 // ---------------------------------------------------------------- metrics
 
 pub const SIDEBAR_W: f32 = 240.0;
+/// The least the side panel draws at (the prototype's width), and what it
+/// draws at until the operator drags it (ADR 0039).
 pub const SIDE_PANEL_W: f32 = 320.0;
+pub const SIDE_PANEL_DEFAULT_W: f32 = 540.0;
 /// The transcript column, and its text inside the padding.
 pub const TX_W: f32 = 672.0;
 pub const TX_TEXT_W: f32 = 640.0;
@@ -331,8 +334,6 @@ pub const DETAILS_W: f32 = 300.0;
 pub const METER_TOP: f32 = 7.0;
 pub const FIND_W: f32 = 300.0;
 pub const TOAST_W: f32 = 240.0;
-/// An image the agent read, as a thumbnail.
-pub const THUMB: f32 = 56.0;
 /// A picture a call read, under its row: the prototype's `.thumb.big`. A
 /// sent prompt's images are chips in its tray instead (`Attachments::sent`).
 pub const READ_SHOT: (f32, f32) = (132.0, 84.0);
@@ -771,8 +772,7 @@ pub const TRAFFIC_W: f32 = 3.0 * ICON + 2.0 * S3;
 pub const SURFACE_TAB_MAX_W: f32 = 9.0 * S6;
 pub const SURFACE_TAB_SCROLL_MIN: f32 = 5.0 * CTL_SM;
 pub const SURFACE_TAB_SCROLL_SHARE: f32 = 0.75;
-/// A Surface's own row under the head (the Files editor's tabs and doors,
-/// the Terminal's `⋯`).
+/// A Surface's own row under the head (`surface_head`).
 pub const SURFACE_BAR_H: f32 = BAR + S2;
 
 // ---------------------------------------------------------------- checks
@@ -1177,8 +1177,9 @@ pub const WINDOW_MIN_H: f32 = 26.0 * S6;
 /// 512 wide, one section per task 20px apart.
 pub const BACKGROUND_DIALOG_W: f32 = 32.0 * S6;
 pub const BACKGROUND_DIALOG_MAX_H: f32 = 35.0 * S6;
-/// What follows the title (`label: activity`) reads at 60% of the muted ink.
-pub const BACKGROUND_LINE_DETAIL_OPACITY: f32 = 0.6;
+/// What stands back from the words beside it: a dialog title's activity, a
+/// message in the chat its agent has not read yet.
+pub const QUIET_OPACITY: f32 = 0.6;
 /// The checks card (`open_checks`, a palette command): wide enough for a
 /// matrix job's own name — `test (windows-latest, stable)` — beside its
 /// state word, which is the whole reason the card exists.

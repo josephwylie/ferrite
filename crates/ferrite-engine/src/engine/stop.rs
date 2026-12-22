@@ -65,7 +65,8 @@ impl Thread {
                 let _ = session.cancel_queued(&item.id);
             }
         }
-        let held = self.awaiting.prompts.drain(..).map(|held| held.text);
+        let waited = std::iter::from_fn(|| self.native_queue.turn_over());
+        let held: Vec<String> = self.awaiting.prompts.drain(..).chain(waited).map(|held| held.text).collect();
         let texts = queued.into_iter().map(|item| item.text).chain(held);
         self.native_queue
             .recovered

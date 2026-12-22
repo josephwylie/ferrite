@@ -69,6 +69,7 @@ The operator settled these after approving the prototype.
 - The pinned prompt band and the minimap ticks are removed from the app.
 - Narration, the prose an agent writes before more work in its turn, takes the answer's ink, not the prototype's `.t2`.
 - Where the prototype contradicts an ADR, the prototype wins and the ADR is updated.
+- The side panel is the exception. The operator used the prototype's and overruled it: its tabs, controls and what each tab holds are ADR 0039's. The prototype still sets its colours, sizes and type.
 - Dark only. There is no light theme.
 
 Not drawn. Each is built from the same tokens and controls, as sleek as what is drawn:
