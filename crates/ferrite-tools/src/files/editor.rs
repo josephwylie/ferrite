@@ -596,9 +596,55 @@ impl Editor {
         });
     }
 
-    fn page(&self) -> isize {
-        let viewport = self.list.viewport_bounds().size.height;
-        ((viewport / px(theme::LH_DIFF)) as isize - 1).max(1)
+    /// A page down begins with the last line now whole in view, and one up
+    /// ends with the first: a line wraps onto any number of rows, so the
+    /// lines drawn say how far that is. The caret keeps its place in the
+    /// view, and at either end goes to the first or the last line.
+    fn page(&mut self, down: bool, cx: &mut Context<Self>) {
+        let (caret, top) = (self.cursor_line(), self.list.logical_scroll_top());
+        let (bottom, last) = (self.last_whole_line(), self.starts.len() - 1);
+        let next = if down { bottom } else { self.page_above(top) };
+        let to = if down && bottom == last {
+            last.max(caret + 1)
+        } else if !down && top.item_ix == 0 {
+            return self.step_lines(-(caret.max(1) as isize), false, cx);
+        } else if next == top.item_ix {
+            // One line fills the view.
+            if down { top.item_ix + 1 } else { top.item_ix - 1 }
+        } else {
+            let within = caret.clamp(top.item_ix, bottom) - top.item_ix;
+            self.list.scroll_to(ListOffset { item_ix: next, offset_in_item: px(0.) });
+            (next + within).min(self.last_whole_line())
+        };
+        self.step_lines(to as isize - caret as isize, false, cx);
+    }
+
+    /// The last line laid out whole above the viewport's bottom, at least the
+    /// one it begins with.
+    fn last_whole_line(&self) -> usize {
+        let (top, end) = (self.list.logical_scroll_top().item_ix, self.list.viewport_bounds().bottom());
+        (top + 1..self.starts.len())
+            .take_while(|line| self.list.bounds_for_item(*line).is_some_and(|row| row.bottom() <= end))
+            .last()
+            .unwrap_or(top)
+    }
+
+    /// The line a page up from `top` begins with. A line never laid out is of
+    /// unknown height, and ends it early.
+    fn page_above(&self, top: ListOffset) -> usize {
+        let mut first = top.item_ix;
+        let row = |line| self.list.bounds_for_item(line).map(|row| row.size.height);
+        let mut left = self.list.viewport_bounds().size.height - row(first).unwrap_or_default();
+        while first > 0 {
+            self.list.scroll_to(ListOffset { item_ix: first - 1, offset_in_item: px(0.) });
+            let Some(height) = row(first - 1).filter(|height| *height <= left) else {
+                break;
+            };
+            left -= height;
+            first -= 1;
+        }
+        self.list.scroll_to(top);
+        first
     }
 
     fn line_start(&mut self, select: bool, cx: &mut Context<Self>) {
@@ -968,8 +1014,8 @@ impl Render for Editor {
             keys::SelectEnd => |e, cx| e.line_end(true, cx),
             keys::Up => |e, cx| e.step_lines(-1, false, cx),
             keys::Down => |e, cx| e.step_lines(1, false, cx),
-            PageUp => |e, cx| e.step_lines(-e.page(), false, cx),
-            PageDown => |e, cx| e.step_lines(e.page(), false, cx),
+            PageUp => |e, cx| e.page(false, cx),
+            PageDown => |e, cx| e.page(true, cx),
             Save => |e, cx| e.save(cx),
         );
         root.on_action(

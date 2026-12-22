@@ -916,6 +916,40 @@ fn typing_edits_the_file_and_auto_save_writes_it_after_a_pause(cx: &mut TestAppC
     assert!(!editor.read_with(cx, |editor, _| editor.is_dirty()));
 }
 
+/// PageDown and PageUp pass over nothing where lines wrap, each onto more or
+/// fewer rows, and reach either end.
+#[gpui::test]
+fn a_page_passes_over_no_wrapped_line(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("page-wrapped", 1200., cx);
+    let file = root.join("src/lib.rs");
+    let text: String = (0..200).map(|line| format!("line {line} {}\n", "word ".repeat(line * 37 % 200))).collect();
+    std::fs::write(&file, text).unwrap();
+    open(&view, &file, true, cx);
+    let editor = view.read_with(cx, |view, _| view.shown_editor(thread()).expect("a code file"));
+    type_into("", cx);
+    // The lines whole in view, and the caret's.
+    let shown = |cx: &mut VisualTestContext| {
+        editor.read_with(cx, |editor, _| {
+            let whole = (1..=201).filter(|line| editor.line_in_view_for_test(*line)).collect::<Vec<_>>();
+            (whole[0], *whole.last().unwrap(), editor.caret_line_for_test())
+        })
+    };
+    for (key, end) in [("pagedown", 201), ("pageup", 1)] {
+        let mut at = shown(cx);
+        while at.2 != end {
+            cx.simulate_keystrokes(key);
+            tick(cx);
+            let next = shown(cx);
+            let follows = if end == 1 { next.1 + 1 >= at.0 && next.0 <= at.0 } else { next.0 <= at.1 + 1 && next.1 >= at.1 };
+            assert!(follows, "{key}: {at:?} then {next:?}");
+            assert!((next.0..=next.1).contains(&next.2), "{key}: the caret is in view: {next:?}");
+            assert_ne!(at, next, "{key}: it moves on");
+            at = next;
+        }
+        assert!(if end == 1 { at.0 == 1 } else { at.1 == 201 }, "{key}: {at:?}");
+    }
+}
+
 #[gpui::test]
 fn typing_replaces_selected_file_text_through_platform_input(cx: &mut TestAppContext) {
     let (_view, _kept, file, _editor, cx) = open_editor("replace-selection", cx);
