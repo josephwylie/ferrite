@@ -56,7 +56,7 @@ use gpui::{
     FocusHandle, ScrollHandle, SharedString, Window,
 };
 
-use crate::pull_request::read::PrFailure;
+use crate::pull_request::read::{over_last_read, PrFailure};
 use crate::pull_request::{PrShown, PrStop, PrTone, PullRequestView};
 use crate::PrTab;
 
@@ -482,11 +482,15 @@ impl PrsView {
                 .text_size(px(T_SM))
                 .text_color(rgb(TEXT_2))
                 .child(status_mark(Some(Mark::Dot(DANGER))))
-                .child(div().flex_1().min_w_0().truncate().child(SharedString::from(format!(
-                    "{}. Showing the last read. {}",
-                    failure.list_headline(),
-                    failure.note
-                ))))
+                .child(
+                    div()
+                        .id("prs-stale-why")
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(over_last_read(failure.list_headline()))
+                        .tooltip(ferrite_ui::menu::tooltip(failure.note.clone())),
+                )
                 .child(self.retry(project, cx))
         });
         let rows: Vec<AnyElement> = list.rows.iter().map(|row| self.row(row, cx)).collect();

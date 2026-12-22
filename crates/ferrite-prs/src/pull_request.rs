@@ -63,7 +63,7 @@ mod words;
 pub use action::PrAction;
 pub use words::Spot;
 use action::{merge_blocked, merges_later, ActionState, PrActions, Retry, Stage};
-use read::{stamp_age, Answer, PrFailure, PrRead, PrReads};
+use read::{over_last_read, stamp_age, Answer, PrFailure, PrRead, PrReads};
 
 pub mod action;
 pub(crate) mod read;
@@ -1374,14 +1374,12 @@ fn pr_failed(
     cx: &gpui::App,
 ) -> AnyElement {
     use ferrite_ui::theme::*;
-    let said = if stale {
-        format!(
-            "{}. Showing the last read. {}",
-            failure.headline(),
-            failure.note
-        )
-    } else {
-        failure.note.clone()
+    let said = div().id("pr-failed-why").flex_1().min_w_0().whitespace_normal();
+    let said = match stale {
+        true => said
+            .child(over_last_read(failure.headline()))
+            .tooltip(ferrite_ui::menu::tooltip(failure.note.clone())),
+        false => said.child(SharedString::from(failure.note.clone())),
     };
     let retry = text_button("pr-retry", ButtonKind::Plain, "Retry", false, cx)
         .debug_selector(|| "pr-retry".into())
@@ -1404,13 +1402,7 @@ fn pr_failed(
         .border_b(px(HAIRLINE_W))
         .border_color(LINE)
         .text_color(rgb(DANGER))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .whitespace_normal()
-                .child(SharedString::from(said)),
-        )
+        .child(said)
         .child(retry)
         .into_any_element()
 }

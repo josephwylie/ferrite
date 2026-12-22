@@ -31,6 +31,12 @@ pub(crate) fn stamp_age(stamp: &str) -> SharedString {
     })
 }
 
+/// What a failed read says over the last good one. Its note says it again in
+/// the CLI's words, so that is for a tooltip.
+pub(crate) fn over_last_read(headline: &str) -> SharedString {
+    format!("{headline}. Showing the last read.").into()
+}
+
 impl PrFailure {
     /// The headline for a failed read of the PR list, not of one PR.
     pub(crate) fn list_headline(&self) -> &'static str {
