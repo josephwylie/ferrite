@@ -2326,6 +2326,7 @@ dependencies = [
  "ferrite-ui",
  "gpui-kit",
  "gpui-pre-reqwest-client",
+ "keyring",
  "libc",
  "winresource",
 ]
