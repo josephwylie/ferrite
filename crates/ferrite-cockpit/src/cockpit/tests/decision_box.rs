@@ -288,6 +288,85 @@ fn the_cursor_moves_and_confirm_answers_its_option(cx: &mut TestAppContext) {
     );
 }
 
+/// Where the card shows the answer ⏎ gives.
+fn chosen(cx: &mut gpui::VisualTestContext) -> gpui::Bounds<gpui::Pixels> {
+    cx.debug_bounds("decision-chosen").expect("the card shows its choice")
+}
+
+/// The card shows the answer ⏎ gives, wherever the arrows take it: a
+/// button, or the row of the menu that alone holds the lasting answer.
+#[gpui::test]
+fn the_arrows_show_the_answer_enter_gives(cx: &mut TestAppContext) {
+    let (view, fake, cx) = waiting("chosen-shown", cx, bash("chosen", "git push origin main"));
+    let id = view.read_with(cx, |view, cx| {
+        let request = view.shown_request(&view.panes[0], cx).unwrap();
+        format!("{}-{}", view.panes[0].thread().unwrap().thread().get(), request.handle.serial)
+    });
+    let allow = bounds(cx, format!("request-allow-{id}"));
+    let deny = bounds(cx, format!("request-deny-{id}"));
+    assert!(allow.contains(&chosen(cx).center()), "Allow once, before any key");
+
+    cx.simulate_keystrokes("up");
+    tick(cx);
+    assert!(deny.contains(&chosen(cx).center()), "Deny");
+    assert!(cx.debug_bounds("decision-allow-menu").is_none());
+
+    cx.simulate_keystrokes("up");
+    tick(cx);
+    let always = bounds(cx, format!("request-always-{id}"));
+    assert!(always.contains(&chosen(cx).center()), "the lasting answer, in the menu that names it");
+
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    assert!(matches!(answered(&fake).as_slice(), [(id, DecisionAnswer::Allow { .. })] if id == "chosen"));
+    view.read_with(cx, |view, cx| assert_eq!(view.decisions.read(cx).rules().len(), 1, "it was shown, and it lasts"));
+}
+
+/// The menu shut, by esc or a press outside, takes the lasting answer with
+/// it: ⏎ then allows once, as the card shows, and keeps no rule.
+#[gpui::test]
+fn a_lasting_answer_out_of_sight_is_never_given(cx: &mut TestAppContext) {
+    let (view, fake, cx) = waiting("chosen-hidden", cx, bash("hidden", "git push origin main"));
+    let card = cx.debug_bounds("question-island").unwrap();
+    let mut shut_by_press = |cx: &mut gpui::VisualTestContext| {
+        cx.simulate_click(card.origin + gpui::point(px(4.), px(4.)), gpui::Modifiers::none())
+    };
+    let shut_by_escape = |cx: &mut gpui::VisualTestContext| cx.simulate_keystrokes("escape");
+    for shut in [&mut shut_by_press as &mut dyn FnMut(&mut gpui::VisualTestContext), &mut { shut_by_escape }] {
+        cx.simulate_keystrokes("down");
+        tick(cx);
+        assert!(cx.debug_bounds("decision-allow-menu").is_some());
+        shut(cx);
+        tick(cx);
+        assert!(cx.debug_bounds("decision-allow-menu").is_none());
+    }
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    assert!(matches!(answered(&fake).as_slice(), [(id, DecisionAnswer::Allow { .. })] if id == "hidden"));
+    view.read_with(cx, |view, cx| assert!(view.decisions.read(cx).rules().is_empty(), "no lasting rule"));
+}
+
+/// Where a plain allow is forbidden, the lasting answer is the first that
+/// can act: ⏎ shows it, and only the next one gives it.
+#[gpui::test]
+fn enter_shows_a_lasting_answer_before_it_gives_it(cx: &mut TestAppContext) {
+    let mut decision = bash("lasting", "git push origin main");
+    decision.policy.interaction_required = true;
+    decision.suggestions = vec![ferrite_core::DecisionChoice {
+        label: "Allow this session".into(),
+        value: serde_json::json!("acceptForSession"),
+        standing: true,
+    }];
+    let (_view, fake, cx) = waiting("chosen-first", cx, decision);
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    assert!(answered(&fake).is_empty(), "nothing is granted unseen");
+    assert!(cx.debug_bounds("decision-allow-menu").unwrap().contains(&chosen(cx).center()));
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    assert_eq!(answered(&fake).len(), 1);
+}
+
 /// D-5: esc denies like option 3.
 #[gpui::test]
 fn dismiss_denies(cx: &mut TestAppContext) {
