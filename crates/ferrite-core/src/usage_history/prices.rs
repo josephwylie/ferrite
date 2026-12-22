@@ -33,7 +33,8 @@ struct Long {
     at_speed: bool,
 }
 
-/// A model whose cache writes are not listed apart: they are input.
+/// A model whose cache writes are not listed apart: they are input. So are
+/// cache reads where the page lists none (the pro models).
 const fn rate(model: &'static str, input: f64, cached: f64, output: f64) -> Rate {
     Rate { model, input, cached, output, written: 1.0, written_long: 1.0, fast: None, ultrafast: None, long: None }
 }
@@ -108,12 +109,19 @@ const OPENAI: &[Rate] = &[
     gpt("gpt-5.6-terra", 2.0, 0.20, 12.0).fast(2.0).long(GPT),
     gpt("gpt-5.6-luna", 0.20, 0.02, 1.20).fast(2.0).long(GPT),
     rate("gpt-5.5", 5.0, 0.50, 30.0).fast(2.5).long(GPT_STANDARD),
+    rate("gpt-5.5-pro", 30.0, 30.0, 180.0).long(GPT_STANDARD),
+    rate("gpt-5.4-pro", 30.0, 30.0, 180.0).long(GPT_STANDARD),
+    rate("gpt-5.2-pro", 21.0, 21.0, 168.0),
     rate("gpt-5.4", 2.50, 0.25, 15.0).fast(2.0).long(GPT_STANDARD),
     rate("gpt-5.4-mini", 0.75, 0.075, 4.50).fast(2.0),
     rate("gpt-5.4-nano", 0.20, 0.02, 1.25),
     rate("gpt-5.3-codex", 1.75, 0.175, 14.0).fast(2.0),
     rate("gpt-5.2", 1.75, 0.175, 14.0).fast(2.0),
     rate("gpt-5.1", 1.25, 0.125, 10.0).fast(2.0),
+    rate("gpt-4.1", 2.0, 0.50, 8.0).fast(1.75),
+    rate("gpt-4.1-mini", 0.40, 0.10, 1.60).fast(1.75),
+    rate("gpt-4o", 2.50, 1.25, 10.0).fast(1.7),
+    rate("gpt-4o-mini", 0.15, 0.075, 0.60).fast(5.0 / 3.0),
 ];
 
 /// A model as a history file names it without its snapshot's date or its
@@ -222,7 +230,9 @@ mod tests {
 
     /// The pages' own rows: Opus 5.6 at $4, $0.20, $5, $8 and $20; GPT-6.3
     /// Astra past 272,000 tokens at $16, $0.80, $20, $40 and $60; GPT-5.5
-    /// fast at $12.50, with no price of its own for a write.
+    /// fast at $12.50, with no price of its own for a write; GPT-5.5 Pro past
+    /// 272,000 at $60 and $270, with none for the cache; GPT-4o fast at
+    /// $4.25, $2.125 and $17.
     #[test]
     fn a_million_tokens_of_each_kind_cost_what_the_page_says() {
         let opus = cost(&kind(Provider::Claude, "claude-opus-5-6"), &EACH).unwrap();
@@ -238,6 +248,16 @@ mod tests {
         let fast = cost(&fast, &EACH).unwrap();
         near(fast.input, 12.5);
         near(fast.written, 25.0);
+        let pro = Kind { long: true, ..kind(Provider::Codex, "gpt-5.5-pro") };
+        let pro = cost(&pro, &EACH).unwrap();
+        for (said, page) in [(pro.input, 60.0), (pro.cached, 60.0), (pro.output, 270.0), (pro.saved, 0.0)] {
+            near(said, page);
+        }
+        let omni = Kind { speed: Speed::Fast, ..kind(Provider::Codex, "gpt-4o") };
+        let omni = cost(&omni, &EACH).unwrap();
+        for (said, page) in [(omni.input, 4.25), (omni.cached, 2.125), (omni.output, 17.0)] {
+            near(said, page);
+        }
     }
 
     #[test]
