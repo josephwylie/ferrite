@@ -1225,6 +1225,38 @@ fn every_cell_of_a_table_reads_in_full(cx: &mut TestAppContext) {
     assert_eq!(row(251, cx), ("1東京都千代田区".into(), one_line));
 }
 
+/// A wheel turned down a table moves its rows and not its columns, and how far
+/// across one table was read is not where the next one starts.
+#[gpui::test]
+fn a_table_scrolls_across_on_its_own(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("csv-across", 1200., cx);
+    let wide: String = (0..90).map(|_| format!("{}\n", ["a wide cell of a table"; 30].join(","))).collect();
+    let left = |cx: &mut VisualTestContext| bounds(cx, "files-table-head").unwrap().left();
+    let wheel = |x: f32, y: f32, cx: &mut VisualTestContext| {
+        let position = bounds(cx, "files-table").unwrap().center();
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(x), px(y))),
+            ..Default::default()
+        });
+        tick(cx);
+    };
+    for name in ["one.csv", "two.csv"] {
+        std::fs::write(root.join(name), &wide).unwrap();
+    }
+    open(&view, &root.join("one.csv"), true, cx);
+    let start = left(cx);
+    wheel(0., -400., cx);
+    assert_eq!(left(cx), start);
+    assert!(!shows(cx, "files-table-row-0"));
+    wheel(-300., 0., cx);
+    assert_eq!(left(cx), start - px(300.));
+    open(&view, &root.join("two.csv"), true, cx);
+    assert_eq!(left(cx), start);
+    open(&view, &root.join("one.csv"), true, cx);
+    assert_eq!(left(cx), start - px(300.));
+}
+
 /// Every page shows, whatever its shape: no image of it is larger than a
 /// graphics card takes (16,384 a side), and each is as sharp as the screen.
 #[cfg(any(windows, target_os = "macos"))]
@@ -1242,6 +1274,30 @@ fn a_page_far_taller_than_wide_shows_sharp(cx: &mut TestAppContext) {
         assert!(down <= 16_384, "{across} by {down}");
         assert_eq!(px(across as f32), width.round());
     }
+}
+
+/// A page is not drawn at each width the Panel's edge is dragged through: its
+/// image stretches, and is drawn once when the width stands.
+#[cfg(any(windows, target_os = "macos"))]
+#[gpui::test]
+fn a_pdf_is_drawn_again_once_its_width_stands(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("pdf-drag", 1200., cx);
+    let file = root.join("page.pdf");
+    std::fs::write(&file, pdf_pages::sample(&[(300, 400)])).unwrap();
+    open(&view, &file, false, cx);
+    rest(cx);
+    let images = |cx: &mut VisualTestContext| view.read_with(cx, |view, cx| view.pdf_images(thread(), cx));
+    let before = images(cx);
+    for width in [1100., 1000., 900.] {
+        cx.simulate_resize(size(px(width), px(900.)));
+        cx.run_until_parked();
+        assert_eq!(images(cx), before, "{width}");
+    }
+    for _ in 0..4 {
+        tick(cx);
+    }
+    let page = bounds(cx, "files-pdf-page-0").unwrap().size.width * cx.update(|window, _| window.scale_factor());
+    assert_eq!(images(cx).iter().map(|(across, _)| px(*across as f32)).collect::<Vec<_>>(), [page.round()]);
 }
 
 /// A PDF turned away from lets its pages' images go.
