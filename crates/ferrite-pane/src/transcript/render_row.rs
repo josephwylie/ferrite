@@ -87,6 +87,7 @@ impl TranscriptView {
             preview: &self.input.body.preview,
             grid: self.grid(),
             skills: &self.input.presentation.skills,
+            names: &pane::LONE_FILE,
         }
     }
 
@@ -483,10 +484,13 @@ impl TranscriptView {
             return pane::render_agent(block, tool, row_cx, pane::AgentRowCx { face, control }, cx);
         }
         let expanded = self.tool_state(&call) == DisclosureState::Expanded;
-        let control = view
+        let mut control = view
             .filter(|_| pane::tools::tool_has_details(tool))
             .map(|view| self.disclosure_control(&call, view.clone()))
             .unwrap_or_default();
+        if let Some(path) = self.whole_path(tool) {
+            control.press = control.press.map(|press| press.tip(path));
+        }
         pane::tools::render_tool(
             block,
             tool,
@@ -499,6 +503,18 @@ impl TranscriptView {
             },
             cx,
         )
+    }
+
+    /// The path a call on a file names, whole, for its row's tip: the row
+    /// itself shows the file's name.
+    fn whole_path(&self, tool: &ferrite_core::transcript::ToolBlock) -> Option<String> {
+        use ferrite_core::attachment_transfer::{has_any_root, join_remote};
+        let (path, more) = pane::tools::named_file(tool)?;
+        let root = self.input.presentation.workspace.as_deref();
+        Some(match root.filter(|_| !has_any_root(std::path::Path::new(path))) {
+            Some(root) => format!("{}{more}", join_remote(root, &[path]).display()),
+            None => format!("{path}{more}"),
+        })
     }
 
     /// The disclosure naming a group row: its first call's (what the live
@@ -565,6 +581,11 @@ impl TranscriptView {
                 cx,
             );
         }
+        let names = pane::FileNames::of(row.blocks());
+        let row_cx = &pane::block::RowCx {
+            names: &names,
+            ..*row_cx
+        };
         let opened = expanded
             && row
                 .blocks()

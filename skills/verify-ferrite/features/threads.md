@@ -9,6 +9,7 @@ history stays) and revives it later in place.
 - `thread-start` starts a Claude Thread in the Project and shows it in the sidebar and Pane.
 - `thread-prompt` sends a prompt; the reply appears in the transcript and attention goes `done`.
 - `thread-read` returns the transcript tail as text.
+- `thread-file-rows` names a call's file (`Read notes.md`); the whole path is its tip.
 - `thread-rename` changes the title in the sidebar and Pane header.
 - `thread-park` removes it from the open list; it shows under `Parked`.
 - `thread-revive` restarts the parked Thread with the same id and its history.
@@ -33,6 +34,7 @@ Preconditions:
 - **Prompt from the keyboard.** With the Thread focused, `fv click --selector composer-block`, `fv type "…"`, `fv key enter`; settle with `fv cli -- agent wait <id>`.
 - **Prompt (scripting).** Run `fv cli -- agent prompt 1 "Reply with exactly the word PINEAPPLE and nothing else. Use no tools." --wait --timeout-ms 90000`. Exit 0, `attention: done`, `provider_session` set.
 - **Read.** Run `fv cli -- agent read 1 --lines 20`. `text` holds the prompt line and `PINEAPPLE`. `fv shot thread-replied`: the bubble and `PINEAPPLE` are visible in the Pane.
+- **File rows.** Outside the repo, write `one/SKILL.md`, `two/SKILL.md` and `three/worker.md`, then prompt an agent that needs no answers (`--args=--permission-mode --args=bypassPermissions`) to `Read` all three by their whole paths. Click the turn's `Worked for …`, then `fv click --selector tool-group-summary`. `fv text tool-group-members` reads `one/SKILL.md`, `two/SKILL.md` and `worker.md`. Click a row beside its name: the opened body starts with the whole path. The tip with the whole path has no recipe, because `fv` cannot hover without a press; the cockpit test covers it.
 - **Rename.** Run `fv cli -- thread rename 1 "Renamed probe"`. Answer `title: "Renamed probe"`; `fv shot thread-renamed` shows the new title in the sidebar and header (Linux: `fv text view-title` reads `Renamed probe`, and `fv text nav-list` lists it under `verify`).
 - **Park.** Run `fv cli -- thread close 1`, then `fv cli -- thread list`. List is `[]`; `fv shot thread-parked`: sidebar `Parked` shows `1` and `No open threads`; the Pane shows `What should we build in verify?`.
 - **Revive.** Run `fv cli -- thread revive 1 --args=--model --args=haiku --ready --timeout-ms 60000`. Same id `1`, `attention: idle` (Windows answered `done`, the state of its last turn). `fv cli -- agent read 1` still holds the PINEAPPLE exchange.
