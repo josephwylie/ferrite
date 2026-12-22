@@ -23,7 +23,7 @@ fn turn_ended() -> SessionEvent {
     }
 }
 
-fn streaming() -> SessionEvent {
+pub(super) fn streaming() -> SessionEvent {
     SessionEvent::TextDelta {
         text: "working".into(),
     }
@@ -197,48 +197,5 @@ fn a_window_that_starts_watching_mid_subagent_sees_the_thread_working(cx: &mut T
         let state = view.nav_state(cx);
         assert!(state.working.is_empty());
         assert_eq!(state.active[0].key.thread(), threads[1].thread(), "done goes to the top");
-    });
-}
-
-/// ⌘⏎ at rest answers the list down: it sends and shows the next open
-/// Thread, passing a snoozed one, and moves nowhere when nothing was sent.
-/// In a new Thread's draft it starts that one behind a fresh draft.
-#[gpui::test]
-fn command_enter_at_rest_sends_and_goes_on(cx: &mut TestAppContext) {
-    let (core, fake) = cockpit("reply-next", 3);
-    bind_production_keys(cx);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
-    tick(cx);
-    let shown = |cx: &mut gpui::VisualTestContext| view.read_with(cx, |view, cx| view.focused_thread(cx));
-    let order = view.read_with(cx, |view, cx| view.thread_order(cx));
-    view.update(cx, |view, cx| {
-        view.focus_thread(order[0], cx);
-        let later = ferrite_core::clock::system_time() + Duration::from_secs(3600);
-        view.snooze_thread(order[1], Some(later), cx);
-    });
-    tick(cx);
-
-    cx.simulate_keystrokes("cmd-enter");
-    tick(cx);
-    assert_eq!(shown(cx), Some(order[0]), "an empty line sends nothing, so it stays");
-    cx.simulate_input("answer");
-    cx.simulate_keystrokes("cmd-enter");
-    tick(cx);
-    assert_eq!(*fake.sent.borrow(), ["answer"]);
-    assert_eq!(shown(cx), Some(order[2]), "past the snoozed one");
-
-    view.update(cx, |view, cx| view.open_draft(DraftTarget::Main, cx));
-    tick(cx);
-    let first = view.read_with(cx, |view, cx| view.panes[view.focused(cx)].identity);
-    cx.simulate_input("a new thing");
-    cx.simulate_keystrokes("cmd-enter");
-    tick(cx);
-    assert_eq!(fake.sent.borrow().last().map(String::as_str), Some("a new thing"));
-    view.read_with(cx, |view, cx| {
-        let pane = &view.panes[view.focused(cx)];
-        assert!(pane.identity.draft().is_some() && pane.identity != first, "a fresh draft");
-        assert!(pane.read(cx).composer.read(cx).is_empty());
-        assert_eq!(view.cockpit.read(cx).threads().len(), 4, "the first one started");
     });
 }

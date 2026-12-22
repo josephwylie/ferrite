@@ -8,6 +8,7 @@ mod checks;
 mod column_motion;
 mod completion_checks;
 mod coordinator;
+mod command_enter;
 mod composer_chips;
 mod browser_annotations;
 mod browser_asks;
