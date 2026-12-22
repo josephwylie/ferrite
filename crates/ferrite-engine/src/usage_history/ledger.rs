@@ -1,7 +1,9 @@
 //! What the history files were found to hold, one line for each read of a
 //! file, added as it is read: a scan that is cut short loses nothing but
-//! the file it was on. The lines that others replaced, and what is too old
-//! to count, go when they are most of it.
+//! the file it was on. A line that cannot be read takes no request with it
+//! while its file is there: the file is read from before it, or whole where
+//! a later line went on from it. The lines that others replaced, and what is
+//! too old to count, go when they are most of it.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, OpenOptions};
@@ -20,8 +22,10 @@ struct Entry {
     /// A key of the file's path, which may name what it is about.
     file: u64,
     place: Place,
-    /// These are more of the file's; else they replace what it had.
-    more: bool,
+    /// Where these go on from, being more of the file's; else they replace
+    /// what it had.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    more: Option<End>,
     requests: Vec<Request>,
 }
 
@@ -108,7 +112,7 @@ impl Ledger {
                 provider: *provider,
                 file,
                 place: place.clone(),
-                more: false,
+                more: None,
                 requests: requests.clone(),
             };
             write(&mut whole, &entry)?;
@@ -149,6 +153,7 @@ impl Ledger {
         UsageHistory {
             spent: spent.into_iter().map(|((at, kind), tokens)| Spent { at, kind, tokens }).collect(),
             unread,
+            reading: false,
         }
     }
 }
@@ -165,8 +170,10 @@ fn put(files: &mut BTreeMap<u64, (Provider, Place, Vec<Request>)>, entry: Entry,
     let again = usize::from(files.contains_key(&entry.file));
     let held = files.entry(entry.file).or_insert_with(|| (entry.provider, Place::default(), Vec::new()));
     let before = held.2.len();
-    held.1 = entry.place;
-    if entry.more {
+    // The line it goes on from is lost: from no place, it is read whole.
+    let whole = entry.more.is_none_or(|end| end == held.1.end);
+    held.1 = if whole { entry.place } else { Place::default() };
+    if entry.more.is_some() {
         held.2.extend(recent);
         again + read - (held.2.len() - before)
     } else {

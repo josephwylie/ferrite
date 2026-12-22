@@ -29,7 +29,8 @@ mod ledger;
 /// How far back the count goes: the page's longest range, and a day for
 /// every computer's own midnight.
 const KEPT: Duration = Duration::from_secs(92 * 24 * 60 * 60);
-/// How long a count serves before the files are looked at again.
+/// How long after the files were last looked at they are looked at again:
+/// no longer than a page waits between two asks.
 const FRESH_FOR: Duration = Duration::from_secs(60);
 /// How often a long read puts what it has so far on the page.
 const TELL_EVERY: Duration = Duration::from_secs(2);
@@ -70,21 +71,28 @@ fn key(parts: &[&[u8]]) -> u64 {
 struct Place {
     size: u64,
     modified_ms: u64,
+    #[serde(flatten)]
+    end: End,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    codex: Option<codex::Session>,
+}
+
+/// Where a read of a file ended.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct End {
     /// The end of the last whole line read.
     read_to: u64,
     /// A key of the bytes before `read_to`.
     guard: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    codex: Option<codex::Session>,
 }
 
 /// What one read of a file found.
 struct Found {
     place: Place,
     requests: Vec<Request>,
-    /// It was read on from its last place, so `requests` are more of the
-    /// file's; else they are all of them.
-    more: bool,
+    /// Where it was read on from: `requests` are more of the file's. None
+    /// where they are all of them.
+    more: Option<End>,
 }
 
 struct HistoryFile {
@@ -120,7 +128,10 @@ pub struct History {
 struct State {
     count: UsageHistory,
     reading: bool,
-    read: Option<Instant>,
+    /// When the last read began.
+    read: Option<SystemTime>,
+    /// The files as `count` has them (`listing`).
+    counted: Option<u64>,
 }
 
 impl History {
@@ -137,12 +148,15 @@ impl History {
     /// starts a read, unless one is under way.
     pub fn count(&self) -> UsageHistory {
         let mut state = self.lock();
-        if !state.reading && state.read.is_none_or(|at| at.elapsed() >= FRESH_FOR) {
+        let now = ferrite_core::clock::system_time();
+        let fresh = |at: SystemTime| now.duration_since(at).is_ok_and(|age| age < FRESH_FOR);
+        if !state.reading && !state.read.is_some_and(fresh) {
             state.reading = true;
             if state.read.is_none() {
                 // Nothing is known yet: not a whole count of nothing.
                 state.count.unread = 1;
             }
+            state.read = Some(now);
             let history = self.clone();
             let started = std::thread::Builder::new().name("usage-history".into()).spawn(move || history.read());
             if let Err(error) = started {
@@ -150,7 +164,7 @@ impl History {
                 state.reading = false;
             }
         }
-        state.count.clone()
+        UsageHistory { reading: state.reading, ..state.count.clone() }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -158,27 +172,41 @@ impl History {
     }
 
     fn read(&self) {
-        let read = scan(&self.roots, &self.ledger, SystemTime::now(), |count| self.lock().count = count);
-        if let Err(error) = &read {
+        let counted = self.lock().counted;
+        let read = scan(&self.roots, &self.ledger, SystemTime::now(), counted, |count| self.lock().count = count);
+        let counted = read.unwrap_or_else(|error| {
             ferrite_core::log!("usage history: {error}");
-        }
+            None
+        });
         let mut state = self.lock();
+        state.counted = counted;
         state.count.unread = 0;
         state.reading = false;
-        state.read = Some(Instant::now());
     }
 }
 
 /// Bring the ledger up to date with the files under `roots` and count what
-/// it holds. `tell` hears the count as it grows, then whole.
-fn scan(roots: &[(Provider, PathBuf)], ledger: &Path, now: SystemTime, mut tell: impl FnMut(UsageHistory)) -> io::Result<()> {
+/// it holds. `tell` hears the count as it grows, then whole. The files are
+/// answered as they were `counted`, for the next scan: where they are still
+/// those, nothing is opened, and nothing told. None where one was not read.
+fn scan(
+    roots: &[(Provider, PathBuf)],
+    ledger: &Path,
+    now: SystemTime,
+    counted: Option<u64>,
+    mut tell: impl FnMut(UsageHistory),
+) -> io::Result<Option<u64>> {
     let since = now.checked_sub(KEPT).unwrap_or(UNIX_EPOCH);
     let since_ms = millis(since);
-    let mut kept = ledger::Ledger::open(ledger, (since_ms / 1000) as i64)?;
     let mut files = Vec::new();
     for (provider, root) in roots {
         list(*provider, root, since_ms, &mut files);
     }
+    let mut listed = Some(listing(&files));
+    if listed == counted {
+        return Ok(listed);
+    }
+    let mut kept = ledger::Ledger::open(ledger, (since_ms / 1000) as i64)?;
     files.retain(|file| {
         kept.place(&file.path).is_none_or(|place| (place.size, place.modified_ms) != (file.size, file.modified_ms))
     });
@@ -191,7 +219,10 @@ fn scan(roots: &[(Provider, PathBuf)], ledger: &Path, now: SystemTime, mut tell:
         match read_file(file, kept.place(&file.path)) {
             Ok(found) => kept.keep(file, found)?,
             // Gone, or held by its CLI: the next read finds out.
-            Err(error) => ferrite_core::log!("usage history: a {} file was not read: {error}", file.provider),
+            Err(error) => {
+                ferrite_core::log!("usage history: a {} file was not read: {error}", file.provider);
+                listed = None;
+            }
         }
         if told.elapsed() >= TELL_EVERY {
             tell(kept.count(left - at - 1));
@@ -202,7 +233,15 @@ fn scan(roots: &[(Provider, PathBuf)], ledger: &Path, now: SystemTime, mut tell:
     if left > 0 {
         tell(kept.count(0));
     }
-    Ok(())
+    Ok(listed)
+}
+
+/// A key of `files` as they stand, in whatever order.
+fn listing(files: &[HistoryFile]) -> u64 {
+    files.iter().fold(0, |sum, file| {
+        let path = file.path.as_os_str().as_encoded_bytes();
+        sum.wrapping_add(key(&[path, &file.size.to_le_bytes(), &file.modified_ms.to_le_bytes()]))
+    })
 }
 
 fn millis(at: SystemTime) -> u64 {
@@ -241,11 +280,11 @@ fn list(provider: Provider, dir: &Path, since_ms: u64, into: &mut Vec<HistoryFil
 fn read_file(file: &HistoryFile, place: Option<&Place>) -> io::Result<Found> {
     let mut source = File::open(&file.path)?;
     let going_on = match place {
-        Some(place) if place.read_to <= file.size && guard(&mut source, place.read_to)? == place.guard => Some(place),
+        Some(Place { end, .. }) if end.read_to <= file.size && guard(&mut source, end.read_to)? == end.guard => place,
         _ => None,
     };
     let mut codex = going_on.and_then(|place| place.codex.clone()).unwrap_or_default();
-    let mut read_to = going_on.map_or(0, |place| place.read_to);
+    let mut read_to = going_on.map_or(0, |place| place.end.read_to);
     source.seek(SeekFrom::Start(read_to))?;
     let mut lines = BufReader::with_capacity(256 * 1024, source);
     let (mut line, mut requests) = (Vec::new(), Vec::<Request>::new());
@@ -278,12 +317,11 @@ fn read_file(file: &HistoryFile, place: Option<&Place>) -> io::Result<Found> {
         place: Place {
             size: file.size,
             modified_ms: file.modified_ms,
-            read_to,
-            guard,
+            end: End { read_to, guard },
             codex: (file.provider == Provider::Codex).then_some(codex),
         },
         requests,
-        more: going_on.is_some(),
+        more: going_on.map(|place| place.end),
     })
 }
 

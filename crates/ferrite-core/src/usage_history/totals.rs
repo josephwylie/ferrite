@@ -167,7 +167,7 @@ mod tests {
     }
 
     fn sum(spent: Vec<Spent>, range: Range) -> Totals {
-        totals([&UsageHistory { spent, unread: 0 }], range, noon())
+        totals([&UsageHistory { spent, ..UsageHistory::default() }], range, noon())
     }
 
     #[test]

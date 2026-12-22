@@ -35,7 +35,7 @@ impl Home {
     /// Every count a scan tells of.
     fn scans(&self) -> Vec<UsageHistory> {
         let mut told = Vec::new();
-        scan(&self.roots(), &self.ledger(), now(), |count| told.push(count)).unwrap();
+        scan(&self.roots(), &self.ledger(), now(), None, |count| told.push(count)).unwrap();
         told
     }
 
@@ -176,6 +176,45 @@ fn what_a_file_held_outlasts_it_and_a_torn_ledger() {
     assert_eq!(home.count(), [opus(2, 20)], "the line after the torn one is whole");
 }
 
+/// A line damaged in the middle of the ledger costs no request: what a later
+/// line went on from is read again.
+#[test]
+fn a_damaged_ledger_line_is_read_again() {
+    let file = "claude/project/a.jsonl";
+    for damaged in 0..4 {
+        let home = Home::new("damaged");
+        for round in 1..=4 {
+            home.add(file, &[claude(&round.to_string(), 0, 10)]);
+            home.count();
+        }
+        let kept = std::fs::read_to_string(home.ledger()).unwrap();
+        let mut lines: Vec<&str> = kept.lines().collect();
+        assert_eq!(lines.len(), 4);
+        lines[damaged] = "noise";
+        std::fs::write(home.ledger(), lines.join("\n") + "\n").unwrap();
+        assert_eq!(home.count(), [opus(4, 40)], "line {damaged}");
+        assert_eq!(home.scans()[0].unread, 0, "whole again");
+    }
+}
+
+/// Files that stand as they were counted are looked at and no more.
+#[test]
+fn at_rest_nothing_is_opened() {
+    let home = Home::new("rest");
+    home.add("claude/project/a.jsonl", &[claude("1", 0, 10)]);
+    let mut told = 0;
+    let mut scan = |counted| scan(&home.roots(), &home.ledger(), now(), counted, |_| told += 1).unwrap();
+    let counted = scan(None);
+    assert!(counted.is_some());
+    std::fs::remove_file(home.ledger()).unwrap();
+    assert_eq!(scan(counted), counted);
+    assert!(!home.ledger().exists());
+    home.add("claude/project/a.jsonl", &[claude("2", 0, 10)]);
+    assert_ne!(scan(counted), counted);
+    assert!(home.ledger().exists());
+    assert_eq!(told, 4, "as each of the two reads began and ended");
+}
+
 /// The lines that later ones replaced go, and nothing with them.
 #[test]
 fn the_ledger_is_written_anew_when_most_of_it_is_dead() {
@@ -265,6 +304,33 @@ fn codex_requests_named_one_by_one_are_counted_by_name() {
     assert_eq!(home.count(), [gpt(2000)]);
     let fast: u64 = home.scans().pop().unwrap().spent.iter().filter(|spent| spent.kind.speed == Speed::Fast).map(|spent| spent.tokens.total()).sum();
     assert_eq!(fast, 1100);
+}
+
+/// A page that asks a minute after its last ask is told that the files are
+/// being looked at, and as it asks again what they came to.
+#[test]
+fn new_work_is_counted_a_minute_after_the_last_ask() {
+    let clock = ferrite_core::clock::ThreadFixture::install(chrono::Local::now());
+    let home = Home::new("minute");
+    home.add("claude/project/a.jsonl", &[claude("1", 0, 10)]);
+    let history = History::new(&home.dir, home.roots());
+    let whole = || {
+        let started = Instant::now();
+        loop {
+            let count = history.count();
+            if !count.reading {
+                return count.spent.iter().map(|spent| spent.tokens.output).sum::<u64>();
+            }
+            assert!(started.elapsed() < Duration::from_secs(20), "never read");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    assert_eq!(whole(), 10);
+    home.add("claude/project/a.jsonl", &[claude("2", 0, 10)]);
+    assert_eq!(whole(), 10, "just looked at");
+    clock.advance(FRESH_FOR);
+    assert!(history.count().reading);
+    assert_eq!(whole(), 20);
 }
 
 /// A page asking while the first read runs gets what there is at once.

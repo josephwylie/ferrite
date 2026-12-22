@@ -107,4 +107,7 @@ pub struct UsageHistory {
     /// The history files still to be read: none once the count is whole.
     #[serde(default)]
     pub unread: usize,
+    /// The files are being looked at now: a later ask may be told more.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub reading: bool,
 }
