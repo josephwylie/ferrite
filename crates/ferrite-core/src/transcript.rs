@@ -2422,6 +2422,20 @@ impl Transcript {
             {
                 Update::default()
             }
+            // Effort stepped a rung at a time says only where it came to.
+            Input::Notice(line)
+                if crate::models::is_effort_notice(&line)
+                    && matches!(self.blocks.last(), Some(Block { body: Body::Notice(last), .. }) if crate::models::is_effort_notice(last)) =>
+            {
+                let clock = self.clock.clone();
+                let last = self.blocks.last_mut().expect("matched above");
+                last.body = Body::Notice(line);
+                last.at = clock;
+                Update {
+                    dirty: vec![last.id],
+                    ..Update::default()
+                }
+            }
             Input::Notice(line) => Update {
                 dirty: vec![self.push(Body::Notice(line))],
                 ..Update::default()
@@ -4957,6 +4971,27 @@ mod tests {
         transcript.apply(Input::Notice("send failed: broken pipe".into()));
         transcript.apply(failed());
         assert_eq!(notices(&transcript), 3, "a notice after another says something new");
+    }
+
+    #[test]
+    fn effort_changes_in_a_row_show_as_the_latest() {
+        let effort = |level| Input::Notice(crate::models::effort_notice(Some(level)));
+        let notices = |transcript: &Transcript| {
+            transcript.blocks().iter().filter_map(|block| match &block.body {
+                Body::Notice(line) => Some(line.clone()),
+                _ => None,
+            }).collect::<Vec<_>>()
+        };
+        let mut transcript = Transcript::default();
+        transcript.apply(effort("medium"));
+        transcript.apply(effort("high"));
+        let last = transcript.apply(effort("xhigh"));
+
+        assert_eq!(notices(&transcript), ["effort changed to Extra high"]);
+        assert_eq!(last.dirty, [transcript.blocks()[0].id], "the line is drawn again");
+        transcript.apply(Input::Notice("model changed to Opus 5.6".into()));
+        transcript.apply(effort("low"));
+        assert_eq!(notices(&transcript).len(), 3, "one after something else is its own line");
     }
 
     #[test]
