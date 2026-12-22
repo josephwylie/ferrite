@@ -723,7 +723,9 @@ said (`state`), which owner it said they are for (`owner`), the live pages
 realized in the engine (`pages`), the tabs the engine refused (`failed`),
 the pages that pause together (`native_peers`), the notice (`error`), the
 Browsers to reveal (`reveal`), the revisions sent for an echo (`sent`) and
-what the pages said since the last frame (`events`). The pump writes
+what the pages said since the last frame (`events`). Each Browser also
+keeps where the keyboard is in it (`keyboard`, `cockpit/browser/keyboard.rs`),
+since only the root sees every page, field and popup. The pump writes
 nearly all of it as it reads the Server and the engine. The rest comes
 from `browser_action`, which a press reaches through the chrome's events
 and which is a Server call that ends in revealing a Surface. A view would

@@ -5,6 +5,8 @@ mod chrome;
 pub(super) use chrome::BrowserChromeView;
 mod controls;
 mod dialog;
+mod keyboard;
+use keyboard::{Keyboard, Rest};
 mod live_annotation;
 use live_annotation::LiveAnnotation;
 pub(super) use dialog::BrowserDialogView;
@@ -13,6 +15,7 @@ pub(super) use controls::Controls;
 mod manual;
 mod recent;
 mod review;
+use review::Review;
 pub(super) use review::BrowserReviewView;
 mod start;
 use start::OpenRecent;
@@ -75,6 +78,7 @@ pub(super) struct Browsers {
 pub(super) type Threads = BTreeMap<ThreadKey, Browser>;
 
 pub(super) struct Browser {
+    keyboard: Keyboard,
     state: State,
     owner: Option<Owner>,
     pages: BTreeMap<TabId, Page>,
@@ -329,6 +333,7 @@ impl CockpitView {
             .threads
             .entry(thread)
             .or_insert_with(|| Browser {
+                keyboard: Keyboard::new(cx),
                 state: State::default(),
                 owner: None,
                 pages: BTreeMap::new(),
@@ -363,16 +368,23 @@ impl CockpitView {
     pub(super) fn open_browser(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
         self.ensure_browser(thread, cx);
         self.attach_browser(thread, Then::SelectActive, cx);
+        self.show_browser(thread, cx);
+    }
+
+    fn show_browser(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
         if let Some(index) = self.pane_for(thread) {
             self.panes[index].read(cx).preview.show_browser();
         }
         self.upsert_surface(thread, super::surfaces::SurfaceId::Browser, cx);
     }
 
-    /// `open_browser`, by the operator's own press.
+    /// `open_browser` by the operator's own press, which the keyboard
+    /// follows.
     pub(super) fn enter_browser(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
         self.open_browser(thread, cx);
-        self.browsers.chrome.update(cx, |chrome, _| chrome.opened(thread));
+        if let Some(browser) = self.browsers.threads.get_mut(&thread) {
+            browser.keyboard.opened = true;
+        }
     }
 
     pub(super) fn browser_action(
@@ -1552,6 +1564,7 @@ impl CockpitView {
         browser.dialog_drawn.set(dialog.is_some());
         let pointer = browser.pointer.clone();
         self.browser_keys(div(), thread, cx)
+            .track_focus(&browser.keyboard.body)
             .debug_selector(|| "browser-preview".into())
             .flex()
             .flex_col()
@@ -1609,7 +1622,15 @@ impl CockpitView {
                                     }))
                             }))
                     }))
-                    .children(dialog),
+                    .children(dialog.map(|dialog| {
+                        div()
+                            .track_focus(&browser.keyboard.over)
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .child(dialog)
+                    })),
             )
             .into_any_element()
     }

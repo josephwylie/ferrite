@@ -30,6 +30,8 @@ gpui::actions!(find, [Open, Next, Previous, Close]);
 /// The bar's key context: its line's, where ⏎, ⇧⏎, ⌘G, ⌘⇧G and esc step
 /// and close instead of sending or interrupting.
 pub(crate) const KEY_CONTEXT: &str = "Find";
+/// Around the bar, its buttons too: esc closes it from there.
+const BAR_CONTEXT: &str = "FindBar";
 
 /// Frames a host waits for the active occurrence to paint (and report
 /// where) before it gives up bringing it into view: a hit in text that is
@@ -308,6 +310,7 @@ impl Find {
             icon_button(id, glyph, IconSize::Bar, label, cx)
                 .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
         };
+        let line = self.field.clone();
         let bar = glass(Glass::Menu)
             .debug_selector(|| "find-bar".into())
             .occlude()
@@ -322,6 +325,11 @@ impl Find {
             .pr(px(S2))
             .text_size(px(T_SM))
             .line_height(px(LH_SM))
+            // Its buttons act from where the keyboard is, so a press brings it.
+            .capture_any_mouse_down(move |_, window, cx| {
+                let focus = line.read(cx).focus_target(window, cx);
+                window.focus(&focus, cx);
+            })
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(icons::icon(icons::SEARCH, ICON_SM, TEXT))
             .child(
@@ -346,6 +354,7 @@ impl Find {
             .child(press("find-next", icons::CHEVRON_DOWN, "Next", Box::new(Next)))
             .child(press("find-close", icons::CLOSE, "Close", Box::new(Close)));
         div()
+            .key_context(BAR_CONTEXT)
             .absolute()
             .top_0()
             .left(px(S4))

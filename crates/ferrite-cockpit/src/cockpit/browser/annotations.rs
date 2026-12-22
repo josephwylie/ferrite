@@ -294,6 +294,7 @@ impl CockpitView {
     ) -> AnyElement {
         if let Some(editor) = self.browsers.review.read(cx).editor(thread) {
             div()
+                .track_focus(&self.browsers.threads[&thread].keyboard.over)
                 .flex_1()
                 .min_h_0()
                 .child(editor)

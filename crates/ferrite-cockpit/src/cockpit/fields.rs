@@ -72,7 +72,10 @@ impl CockpitView {
     /// to take it back: the window asks for one. The notify waits for the
     /// draw to end, since one inside it marks nothing dirty.
     pub(super) fn watch_lost_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        cx.on_focus_lost(window, |_, window, cx| cx.defer_in(window, |_, _, cx| cx.notify()))
-            .detach();
+        cx.on_focus_lost(window, |view, window, cx| {
+            view.keep_keyboard_in_browser(window, cx);
+            cx.defer_in(window, |_, _, cx| cx.notify())
+        })
+        .detach();
     }
 }

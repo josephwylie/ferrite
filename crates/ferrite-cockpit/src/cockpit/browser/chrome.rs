@@ -30,14 +30,8 @@ struct Chrome {
     entry: Entry,
     /// The live page under it, as of the last frame (`stand_over`).
     page: Option<ShownPage>,
-    /// What had the keyboard when it was sent to a page, which may be still
-    /// to come: the page takes it unless it has moved since.
-    entering: Option<gpui::FocusHandle>,
-    /// The tab on screen when it asked for another: not the page to enter.
-    leaving: Option<TabId>,
-    /// The operator opened the Browser: its address takes the keyboard if
-    /// there turns out to be no page.
-    opened: bool,
+    /// The keyboard is elsewhere: the address is there to be read.
+    resting: bool,
     find: Option<Find>,
     /// What the find bar last asked of the page.
     sought: Query,
@@ -73,6 +67,8 @@ pub(in crate::cockpit) enum BrowserChromeEvent {
     Page(ThreadKey, Input),
     /// The `⋯`: the page's menu.
     Menu(ThreadKey),
+    /// The address is done with: the page takes the keyboard.
+    Leave(ThreadKey),
 }
 
 impl EventEmitter<BrowserChromeEvent> for BrowserChromeView {}
@@ -107,9 +103,7 @@ impl BrowserChromeView {
             address_shown: None,
             entry: Entry::Page,
             page: None,
-            entering: None,
-            leaving: None,
-            opened: false,
+            resting: true,
             find: None,
             sought: Query::default(),
         });
@@ -193,8 +187,7 @@ impl BrowserChromeView {
             chrome
                 .address
                 .update(cx, |field, cx| field.set(String::new(), cx));
-            let focus = chrome.address.read(cx).focus_target(window, cx);
-            window.focus(&focus, cx);
+            self.focus_address(thread, window, cx);
             cx.notify();
         }
     }
@@ -205,7 +198,6 @@ impl BrowserChromeView {
         let Some(chrome) = self.threads.get_mut(&thread) else {
             return;
         };
-        chrome.entering = None;
         let focus = chrome.address.read(cx).focus_target(window, cx);
         window.focus(&focus, cx);
         chrome.address.update(cx, |field, cx| {
@@ -213,52 +205,28 @@ impl BrowserChromeView {
         });
     }
 
-    pub(super) fn opened(&mut self, thread: ThreadKey) {
-        if let Some(chrome) = self.threads.get_mut(&thread) {
-            chrome.opened = true;
-        }
-    }
-
-    /// The Server said what the Browser holds, `empty` nothing.
-    pub(super) fn heard(&mut self, thread: ThreadKey, empty: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let opened = self.threads.get_mut(&thread).is_some_and(|chrome| std::mem::take(&mut chrome.opened));
-        if opened && empty {
-            self.focus_address(thread, window, cx);
-        }
-    }
-
     /// The live page this frame draws under the chrome. A find ends with
-    /// the document it was in. Whether the page takes the keyboard now.
+    /// the document it was in.
     pub(super) fn stand_over(
         &mut self,
         thread: ThreadKey,
         page: Option<ShownPage>,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) {
         let Some(chrome) = self.threads.get_mut(&thread) else {
-            return false;
+            return;
         };
-        let in_address = chrome.address.read(cx).focus_target(window, cx).contains_focused(window, cx);
-        if !in_address {
+        chrome.resting = !chrome.address.read(cx).focus_target(window, cx).contains_focused(window, cx);
+        if chrome.resting {
             chrome.address.update(cx, |field, cx| field.rest(cx));
         }
         let before = std::mem::replace(&mut chrome.page, page);
-        let mut enter = false;
         if before.map(|page| page.document) != page.map(|page| page.document) {
-            enter = chrome.find.take().is_some_and(|find| find.holds_focus(window, cx));
+            chrome.find = None;
         } else if let (Some(find), Some(found)) = (&mut chrome.find, page.and_then(|page| page.found)) {
             find.tell(found.count as usize, found.active as usize, cx);
         }
-        if chrome.entering.is_some() {
-            if chrome.entering != window.focused(cx) {
-                chrome.entering = None;
-            } else if page.is_some_and(|page| Some(page.document.0) != chrome.leaving) && chrome.entry == Entry::Page {
-                chrome.entering = None;
-                enter = true;
-            }
-        }
-        enter
     }
 
     pub(super) fn open_find(&mut self, thread: ThreadKey, window: &mut Window, cx: &mut Context<Self>) {
@@ -484,7 +452,11 @@ impl BrowserChromeView {
         });
         let loading = shown.is_some_and(|tab| tab.loading);
         let annotatable = !loading && shown.is_some() && realized;
-        let address_empty = chrome.address.read(cx).text().is_empty();
+        let address = chrome.address.read(cx).text();
+        let address_empty = address.is_empty();
+        // At rest it is one line, as much of it as fits: no character is
+        // wider than its type is high.
+        let unwrapped = chrome.resting.then(|| px(address.len() as f32 * T_SM));
         let annotate_why = if annotatable || annotating {
             None
         } else if loading {
@@ -550,7 +522,14 @@ impl BrowserChromeView {
                     .font_family(FONT_CODE)
                     .text_size(px(T_SM))
                     .text_color(rgb(TEXT_2))
-                    .child(div().flex_1().min_w_0().child(chrome.address.clone()))
+                    .child(
+                        div().flex_1().min_w_0().overflow_hidden().child(
+                            div()
+                                .min_w_full()
+                                .when_some(unwrapped, |line, width| line.w(width))
+                                .child(chrome.address.clone()),
+                        ),
+                    )
                     .when(address_empty, |field| {
                         field.child(
                             div()
@@ -560,12 +539,10 @@ impl BrowserChromeView {
                                 .child("Search or enter address"),
                         )
                     })
-                    .on_action(cx.listener(move |this, _: &Go, window, cx| {
-                        this.go(thread, active_document, window, cx)
-                    }))
-                    .on_action(cx.listener(move |this, _: &CancelAddress, window, cx| {
-                        if !this.cancel_address(thread, cancel_url.as_deref(), cx) && !this.enter_page(thread, window, cx) {
-                            cx.propagate();
+                    .on_action(cx.listener(move |this, _: &Go, _, cx| this.go(thread, active_document, cx)))
+                    .on_action(cx.listener(move |this, _: &CancelAddress, _, cx| {
+                        if !this.cancel_address(thread, cancel_url.as_deref(), cx) {
+                            cx.emit(BrowserChromeEvent::Leave(thread));
                         }
                     })),
             )
@@ -599,12 +576,10 @@ impl BrowserChromeView {
 
     /// Go: the active page navigates to the field's address, or while a
     /// new tab is entered, or with no page, a tab opens on it.
-    fn go(&mut self, thread: ThreadKey, active: Option<Document>, window: &Window, cx: &mut Context<Self>) {
+    fn go(&mut self, thread: ThreadKey, active: Option<Document>, cx: &mut Context<Self>) {
         let Some(chrome) = self.threads.get_mut(&thread) else {
             return;
         };
-        chrome.entering = window.focused(cx);
-        chrome.leaving = None;
         let url = chrome.address.read(cx).text().trim().to_owned();
         cx.emit(BrowserChromeEvent::Act(
             thread,
@@ -613,26 +588,6 @@ impl BrowserChromeView {
                 None => Action::Open { url },
             },
         ));
-    }
-
-    /// The keyboard goes to the page about to open in a tab of its own.
-    fn enter_next_page(&mut self, thread: ThreadKey, window: &Window, cx: &gpui::App) {
-        if let Some(chrome) = self.threads.get_mut(&thread) {
-            chrome.entering = window.focused(cx);
-            chrome.leaving = chrome.page.map(|page| page.document.0);
-        }
-    }
-
-    /// Esc with nothing to undo leaves the address for its page. False
-    /// where none is.
-    fn enter_page(&mut self, thread: ThreadKey, window: &Window, cx: &mut Context<Self>) -> bool {
-        let Some(chrome) = self.threads.get_mut(&thread).filter(|chrome| chrome.page.is_some()) else {
-            return false;
-        };
-        chrome.entering = window.focused(cx);
-        chrome.leaving = None;
-        cx.notify();
-        true
     }
 }
 
@@ -654,7 +609,8 @@ impl CockpitView {
         })
     }
 
-    /// A page picked from a list opens in its own tab, with the keyboard.
+    /// A page picked from a list opens in its own tab, the Browser shown
+    /// with the keyboard.
     pub(in crate::cockpit) fn open_listed_page(
         &mut self,
         thread: ThreadKey,
@@ -663,9 +619,8 @@ impl CockpitView {
         cx: &mut Context<Self>,
     ) {
         self.browser_action(thread, Action::Open { url: url.to_owned() }, cx);
-        self.browsers
-            .chrome
-            .update(cx, |chrome, cx| chrome.enter_next_page(thread, window, cx));
+        self.show_browser(thread, cx);
+        self.focus_browser(thread, window, cx);
     }
 
     /// What a press in the chrome asked: an action on the pages, an
@@ -679,8 +634,12 @@ impl CockpitView {
     ) {
         match event {
             BrowserChromeEvent::Act(thread, action) => {
-                self.browser_action(*thread, action.clone(), cx)
+                self.browser_action(*thread, action.clone(), cx);
+                if !matches!(action, Action::Close { .. }) {
+                    self.focus_browser(*thread, window, cx);
+                }
             }
+            BrowserChromeEvent::Leave(thread) => self.focus_browser(*thread, window, cx),
             BrowserChromeEvent::Annotate { thread, begin: true } => {
                 self.begin_browser_annotation(*thread, window, cx)
             }

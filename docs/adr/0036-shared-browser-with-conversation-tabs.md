@@ -56,6 +56,13 @@ tells.
 - **F6 is the way out**, as from every other Surface. A page can take any
   other key for itself, Escape and Tab first. The address hands the
   keyboard to its page on Enter, and on Escape once it has nothing to undo.
+- **The keyboard stays in the Browser until the operator takes it out.**
+  When what has it goes (a button, the find bar, the page shown for
+  another), it goes on to the page shown, or to the address where there is
+  none, by one rule (`cockpit/browser/keyboard.rs`). While the Server has
+  still to answer what page that is, it waits in the Browser and types
+  nowhere. A page's dialog and an annotation's review take it by
+  themselves and leave it where they found it.
 - **Every one of these is operator input to the agent.** Back, Forward and
   Reload are the Server's actions on the document shown. Find, zoom and
   opening the developer tools are inputs, so the agent pauses for them and

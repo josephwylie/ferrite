@@ -13,7 +13,10 @@ or the find bar has the keyboard, a browser's keys act on the page and never on 
   everything it types and edits with. `f6` leaves the Browser. From the address, the find bar
   and an empty tab, `cmd-enter`, `cmd-b`, `cmd-i` and `cmd-u` do nothing, and `tab` walks the row
   to the page.
-- `browser-find` a bar over the page counts and steps. Escape gives the page the keyboard.
+- `browser-find` a bar over the page counts and steps. Escape, in its line or on its
+  buttons, closes it and gives the page the keyboard.
+- `browser-focus` the keyboard stays in the Browser when what had it goes: on the page, or on
+  the address where there is none. Nothing typed there reaches the Composer.
 - `browser-start` a tab with no page lists recent pages and the Thread's local servers.
 
 ## How to get to it (user POV)
@@ -42,6 +45,12 @@ Preconditions:
 - **Zoom.** `ctrl-=`: `fv text browser-zoom` is `110%`. Click it: gone.
 - **New tab.** `ctrl-t`: `browser-recent-0` is the page last shown. Its × shows under the
   pointer and forgets it. `ctrl-w` closes the new tab, then the page, then the Browser.
+- **Focus.** Type a draft first, then give a page the keyboard. `ctrl-=`, `ctrl-l`, `tab` to
+  `browser-zoom`, `enter`: `fv focus` says `browser-page`. The same after `enter` on
+  `browser-cancel-new-tab` and on a `browser-close-tab-<n>`, and after a click on
+  `browser-tab-<n>`. With no page left it says `browser-address`. `fv text composer-block`
+  still reads the draft.
+- **Long address.** Open one longer than the row, then `f6`: it fills the row in a shot.
 - **Out.** `f6`, then `fv focus`: the page no longer has the keyboard.
 
 ## Gotchas

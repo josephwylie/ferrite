@@ -632,6 +632,7 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
         ("shift-enter".into(), "find::Previous", Some("Find")),
         (with_primary("shift-g"), "find::Previous", Some("Find")),
         ("escape".into(), "find::Close", Some("Find")),
+        ("escape".into(), "find::Close", Some("FindBar")),
         ("escape".into(), "cockpit::CloseDetails", Some("ThreadDetails")),
         // The side chat's line: ⏎ sends the question to its tab.
         ("enter".into(), "side_chat::Ask", Some("SideChat")),

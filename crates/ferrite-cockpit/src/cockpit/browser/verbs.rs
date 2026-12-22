@@ -94,11 +94,10 @@ impl CockpitView {
         .on_action(cx.listener(move |this, _: &find::Previous, window, cx| {
             this.step_browser_find(thread, false, window, cx)
         }))
-        .on_action(cx.listener(move |this, _: &find::Close, window, cx| {
+        .on_action(cx.listener(move |this, _: &find::Close, _, cx| {
             this.browsers
                 .chrome
                 .update(cx, |chrome, cx| chrome.close_find(thread, cx));
-            this.focus_browser_page(thread, window, cx);
         }))
     }
 
@@ -203,14 +202,14 @@ impl CockpitView {
             self.browser_action(thread, action, cx);
         }
         match verb {
-            PageVerb::Back | PageVerb::Forward | PageVerb::Reload => {
-                self.focus_browser_page(thread, window, cx)
+            PageVerb::Back | PageVerb::Forward | PageVerb::Reload | PageVerb::CloseTab => {
+                self.focus_browser(thread, window, cx)
             }
             PageVerb::OpenLink => {}
             PageVerb::CopyLink => copy(context.link, cx),
             PageVerb::CopySelection => copy(context.selection, cx),
             PageVerb::CopyAddress => copy(address, cx),
-            PageVerb::Address | PageVerb::CloseTab => self
+            PageVerb::Address => self
                 .browsers
                 .chrome
                 .update(cx, |chrome, cx| chrome.focus_address(thread, window, cx)),
@@ -236,9 +235,7 @@ impl CockpitView {
     }
 
     /// ⌘W: the page shown, else the new tab being entered, else, with
-    /// nothing left in it, the Browser itself. The address takes the
-    /// keyboard a closed page had, so that the next ⌘W is the Browser's
-    /// too and never the Thread's.
+    /// nothing left in it, the Browser itself.
     fn close_browser_tab(
         &mut self,
         thread: ThreadKey,
@@ -273,13 +270,8 @@ impl CockpitView {
             .context_stack()
             .iter()
             .any(|context| context.contains(BROWSER_BODY));
-        if inside {
-            return;
-        }
-        if self.browser_page(thread, cx).is_some() {
-            self.focus_browser_page(thread, window, cx);
-        } else {
-            self.run_browser_verb(thread, PageVerb::Address, window, cx);
+        if !inside {
+            self.focus_browser(thread, window, cx);
         }
     }
 
@@ -317,20 +309,8 @@ impl CockpitView {
         }
     }
 
-    pub(super) fn focus_browser_page(
-        &mut self,
-        thread: ThreadKey,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(web) = self.browser_page(thread, cx).map(|page| page.web.clone()) {
-            window.focus(&web.focus_handle(cx), cx);
-        }
-    }
-
     /// Once a frame, before `thread`'s Browser draws: its chrome reads the
-    /// page it stands over, and the page takes the keyboard its address
-    /// sent there.
+    /// page it stands over, and the keyboard is kept in it.
     pub(in crate::cockpit) fn tend_browser(
         &mut self,
         thread: ThreadKey,
@@ -350,17 +330,75 @@ impl CockpitView {
                     found: state.found,
                 }
             });
-        if browser.attaching.is_none() {
-            let empty = browser.state.tabs.is_empty();
-            self.browsers
-                .chrome
-                .update(cx, |chrome, cx| chrome.heard(thread, empty, window, cx));
-        }
-        let entered = self.browsers.chrome.update(cx, |chrome, cx| {
+        self.browsers.chrome.update(cx, |chrome, cx| {
             chrome.stand_over(thread, shown, window, cx)
         });
-        if entered {
-            self.focus_browser_page(thread, window, cx);
+        let popup = self.popup_up();
+        let Some(browser) = self.browsers.threads.get_mut(&thread) else {
+            return;
+        };
+        if browser.keyboard.tend(&self.focus, popup, window, cx) {
+            self.focus_browser(thread, window, cx);
+        } else {
+            self.settle_browser_keyboard(thread, window, cx);
+        }
+    }
+
+    /// The keyboard goes to `thread`'s Browser: to its page, once what was
+    /// asked of the pages is answered, or to its address where none is.
+    pub(super) fn focus_browser(
+        &mut self,
+        thread: ThreadKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(browser) = self.browsers.threads.get(&thread) {
+            window.focus(&browser.keyboard.body, cx);
+            self.settle_browser_keyboard(thread, window, cx);
+        }
+    }
+
+    /// On from the Browser's body, if the keyboard is there.
+    fn settle_browser_keyboard(
+        &mut self,
+        thread: ThreadKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(browser) = self.browsers.threads.get(&thread) else {
+            return;
+        };
+        if !browser.keyboard.body.is_focused(window) {
+            return;
+        }
+        let new_tab = self.browsers.chrome.read(cx).new_tab(thread);
+        match browser.rest(new_tab, self.browsers.review.read(cx).of(thread), cx) {
+            Rest::Waits => {}
+            Rest::At(focus) => window.focus(&focus, cx),
+            Rest::Address => self
+                .browsers
+                .chrome
+                .update(cx, |chrome, cx| chrome.focus_address(thread, window, cx)),
+        }
+    }
+
+    /// The frame just drawn has nothing of what had the keyboard: it stays
+    /// in the Browser on screen, if it was in there.
+    pub(in crate::cockpit) fn keep_keyboard_in_browser(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = self.panel_thread(cx).filter(|thread| {
+            self.active_surface(*thread) == Some(super::surfaces::SurfaceId::Browser)
+                && self
+                    .browsers
+                    .threads
+                    .get(thread)
+                    .is_some_and(|browser| browser.keyboard.held())
+        });
+        if let Some(thread) = shown {
+            self.focus_browser(thread, window, cx);
         }
     }
 }
