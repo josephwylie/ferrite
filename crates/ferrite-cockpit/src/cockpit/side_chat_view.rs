@@ -234,13 +234,22 @@ impl CockpitView {
         }
     }
 
-    /// `thread` is a side chat's fork: the operator lands on its own Thread
-    /// with its tab shown, as a fork has no Pane. False for any other.
+    /// `thread` is a side chat's fork, or its side chat waits on the
+    /// operator and it does not itself: the operator lands on the side
+    /// chat's Thread with its tab shown, as a fork has no Pane. False for
+    /// any other.
     pub(super) fn land_on_side_chat(&mut self, thread: ThreadKey, cx: &mut Context<Self>) -> bool {
-        let Some((owner, tab)) = self.panel.side_chat.read(cx).tab_of(thread) else {
+        let asks_itself =
+            self.cockpit.read(cx).thread(thread).is_some_and(|open| !open.pending_decisions().is_empty());
+        let fork = self.waiting_side_chat(thread, cx).filter(|_| !asks_itself).unwrap_or(thread);
+        let Some((owner, tab)) = self.panel.side_chat.read(cx).tab_of(fork) else {
             return false;
         };
-        self.focus_thread(owner, cx);
+        if self.pane_for(owner).is_some() {
+            self.focus_thread(owner, cx);
+        } else {
+            self.revive_thread(owner, cx);
+        }
         self.upsert_surface(owner, SurfaceId::SideChat(tab), cx);
         self.panel.side_chat.update(cx, |chat, _| chat.want_focus());
         true

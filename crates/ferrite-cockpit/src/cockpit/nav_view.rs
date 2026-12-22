@@ -486,9 +486,7 @@ impl CockpitView {
         cx: &mut Context<Self>,
     ) {
         match event.clone() {
-            NavEvent::Open(key) => {
-                self.open_nav_row(key, cx);
-            }
+            NavEvent::Open(key) => self.land_on_thread(key, cx),
             NavEvent::OpenResult(key) => {
                 // A search result that opened ends the search.
                 let opened = |view: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
@@ -496,7 +494,7 @@ impl CockpitView {
                     window.blur(cx);
                 };
                 if self.pane_for(key).is_some() {
-                    self.focus_thread(key, cx);
+                    self.land_on_thread(key, cx);
                     opened(self, window, cx);
                 } else {
                     self.revive_thread_in(
@@ -917,7 +915,7 @@ impl CockpitView {
     /// shown stays put.
     pub(super) fn show_thread(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
         if self.focused_thread(cx) != Some(thread) || self.destination_shown() {
-            self.open_nav_row(thread, cx);
+            self.land_on_thread(thread, cx);
         }
     }
 
@@ -1055,6 +1053,9 @@ impl CockpitView {
         .detach();
     }
 
+    /// The operator goes to `thread`, by its row, a key, the palette or an
+    /// alert: its side chat's card when that is what waits, its Factory
+    /// when that owns it, else its Pane, revived if it is parked.
     pub(super) fn land_on_thread(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
         if self.land_on_side_chat(thread, cx) {
             return;

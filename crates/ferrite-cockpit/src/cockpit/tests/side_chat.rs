@@ -1142,6 +1142,21 @@ fn a_row_opens_the_threads_own_card_first(cx: &mut TestAppContext) {
     assert!(matches!(&answers[..], [(id, _)] if id == "main"), "{answers:?}");
 }
 
+/// A parked Thread still comes back when its side chat waits, on the card.
+#[gpui::test]
+fn a_parked_thread_comes_back_on_its_side_chats_card(cx: &mut TestAppContext) {
+    let (view, fake, cx) = answered_among("side-chat-parked", 2, cx);
+    asked_back(&view, &fake, super::decision_box::bash("ask", "ls"), cx);
+    let owner = owner(&view, cx);
+    view.update(cx, |view, cx| view.close_pane(PaneIdentity::Thread(owner), cx));
+    settles(cx);
+    view.read_with(cx, |view, _| assert!(view.pane_for(owner).is_none(), "it is parked"));
+    view.update(cx, |view, cx| view.land_on_thread(owner, cx));
+    tick(cx);
+    settles(cx);
+    lands_on_the_card(&view, owner, "from parked", cx);
+}
+
 /// The card's menu of answers stays in the window at the Panel's default
 /// width and at its least.
 #[gpui::test]
