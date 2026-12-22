@@ -198,6 +198,8 @@ pub enum DisclosureId {
     /// A long prompt's clamp, opened (`pane::prompt_clamps`), or a wake's
     /// row, opened to its whole text.
     Prompt(BlockId),
+    /// The clamp of a long message not read yet, by its id in the queue.
+    Unread(std::rc::Rc<str>),
 }
 impl From<&str> for DisclosureId {
     fn from(call: &str) -> Self {
@@ -674,7 +676,7 @@ pub(crate) struct PaneCtx<'a> {
     pub focused: bool,
     /// The Main Subject's pending Decision.
     pub decision: Option<&'a Decision>,
-    pub queued: &'a [ferrite_core::prompt_queue::QueueItem],
+    pub queued: Vec<&'a ferrite_core::prompt_queue::QueueItem>,
     pub suggestion: Option<&'a str>,
     /// Native files hover this Pane (`PaneFacts::drop_target`).
     pub drop_target: bool,
@@ -723,7 +725,7 @@ pub fn render_pane(
         transcript,
         focused,
         decision,
-        queued: thread.queue(),
+        queued: thread.waiting_turns().collect(),
         suggestion: thread.suggestion(),
         drop_target,
         attachments,
@@ -798,7 +800,7 @@ fn composer_slot(cx: &mut PaneCtx) -> Option<AnyElement> {
             Some(cx.transcript),
             ComposerStack {
                 decision: cx.decision,
-                queued: cx.queued,
+                queued: std::mem::take(&mut cx.queued),
                 attachments: cx.attachments.take(),
                 menu: cx.menu.take(),
                 draft: false,
@@ -917,7 +919,7 @@ pub fn render_draft(view: &PaneView, state: DraftState<'_>) -> impl IntoElement 
         None,
         ComposerStack {
             decision: None,
-            queued: &[],
+            queued: Vec::new(),
             attachments,
             menu,
             draft: true,
@@ -1495,6 +1497,7 @@ mod tests {
     use super::*;
     use super::output::{diff_rows, hunk_rows, DiffRow};
     use ferrite_core::docview::Instruments;
+    use ferrite_core::prompt_queue::FollowUp;
     use ferrite_core::provider::Provider;
     /// A multi-line queued prompt reads as one line in its one-line row.
     #[test]
@@ -1510,7 +1513,7 @@ mod tests {
     #[test]
     fn the_placeholder_carries_the_one_key_hint() {
         let live = Transcript::default();
-        assert!(!placeholder(false, false, Some(&live), None).accept);
+        assert!(!placeholder(false, false, Some(&live), None, FollowUp::Steer).accept);
         let mut answered = Transcript::default();
         answered.apply(Input::Prompt("fix the decoder".into()));
         answered.apply(Input::Event(SessionEvent::TextDelta {
@@ -1521,11 +1524,11 @@ mod tests {
             cost_usd: None,
         }));
         assert_eq!(
-            placeholder(false, false, Some(&answered), Some("Run the tests")).text(),
+            placeholder(false, false, Some(&answered), Some("Run the tests"), FollowUp::Steer).text(),
             "Run the tests \u{21e5} Tab"
         );
         assert_eq!(
-            placeholder(false, true, None, Some("Run the tests")).text(),
+            placeholder(false, true, None, Some("Run the tests"), FollowUp::Steer).text(),
             "Ask anything. @ files, $ skills, / commands",
             "a draft has no conversation to predict from"
         );
@@ -1847,6 +1850,7 @@ mod tests {
                     note: None,
                     earlier: None,
                     parent: None,
+                    unread: Vec::new(),
                     queued: 0,
                 },
                 crate::transcript::TranscriptBody {
@@ -3227,7 +3231,7 @@ mod tests {
     fn the_placeholder_says_what_the_pane_is_waiting_on() {
         let empty = Transcript::default();
         assert_eq!(
-            placeholder(false, false, Some(&empty), None).text(),
+            placeholder(false, false, Some(&empty), None, FollowUp::Steer).text(),
             "Ask anything. @ files, $ skills, / commands",
             "an empty Thread asks for its first prompt, as a draft does"
         );
@@ -3238,11 +3242,11 @@ mod tests {
             cost_usd: None,
         }));
         assert_eq!(
-            placeholder(false, false, Some(&live), None).text(),
+            placeholder(false, false, Some(&live), None, FollowUp::Steer).text(),
             "Ask anything. @ files, $ skills, / commands"
         );
         assert_eq!(
-            placeholder(true, false, Some(&live), None).text(),
+            placeholder(true, false, Some(&live), None, FollowUp::Steer).text(),
             "Ask anything. @ files, $ skills, / commands"
         );
         let mut running = Transcript::default();
@@ -3251,13 +3255,17 @@ mod tests {
             text: "Looking".into(),
         }));
         assert_eq!(
-            placeholder(false, false, Some(&running), None).text(),
+            placeholder(false, false, Some(&running), None, FollowUp::Steer).text(),
             "\u{21b5} to steer this turn"
         );
         assert_eq!(
-            placeholder(true, false, Some(&running), None).text(),
+            placeholder(true, false, Some(&running), None, FollowUp::Steer).text(),
             "\u{21b5} to steer this turn",
             "a Decision mid-turn leaves the turn to steer"
+        );
+        assert_eq!(
+            placeholder(false, false, Some(&running), None, FollowUp::Queue).text(),
+            "\u{21b5} to queue"
         );
 
         let mut closed = Transcript::default();
@@ -3266,11 +3274,11 @@ mod tests {
             reason: "the CLI exited".into(),
         }));
         assert_eq!(
-            placeholder(false, false, Some(&closed), None).text(),
+            placeholder(false, false, Some(&closed), None, FollowUp::Steer).text(),
             "Ask anything. @ files, $ skills, / commands"
         );
         assert_eq!(
-            placeholder(false, true, None, None).text(),
+            placeholder(false, true, None, None, FollowUp::Steer).text(),
             "Ask anything. @ files, $ skills, / commands"
         );
 
@@ -3286,26 +3294,26 @@ mod tests {
             cost_usd: None,
         }));
         assert_eq!(
-            placeholder(false, false, Some(&answered), Some("Run the tests")).head,
+            placeholder(false, false, Some(&answered), Some("Run the tests"), FollowUp::Steer).head,
             "Run the tests"
         );
         // A Decision and a dead Session both outrank it.
         assert_eq!(
-            placeholder(true, false, Some(&answered), Some("Run the tests")).text(),
+            placeholder(true, false, Some(&answered), Some("Run the tests"), FollowUp::Steer).text(),
             "Ask anything. @ files, $ skills, / commands"
         );
         assert_eq!(
-            placeholder(false, false, Some(&closed), Some("Run the tests")).text(),
+            placeholder(false, false, Some(&closed), Some("Run the tests"), FollowUp::Steer).text(),
             "Ask anything. @ files, $ skills, / commands"
         );
 
         // No line names a message or ends in an ellipsis.
         for ghost in [
-            placeholder(false, false, Some(&live), None),
-            placeholder(true, false, Some(&live), None),
-            placeholder(false, false, Some(&running), None),
-            placeholder(false, false, Some(&closed), None),
-            placeholder(false, true, None, None),
+            placeholder(false, false, Some(&live), None, FollowUp::Steer),
+            placeholder(true, false, Some(&live), None, FollowUp::Steer),
+            placeholder(false, false, Some(&running), None, FollowUp::Steer),
+            placeholder(false, false, Some(&closed), None, FollowUp::Steer),
+            placeholder(false, true, None, None, FollowUp::Steer),
         ] {
             let text = ghost.text();
             assert!(!text.contains("message"), "{text}");

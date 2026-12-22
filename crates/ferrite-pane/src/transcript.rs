@@ -186,6 +186,8 @@ pub struct TranscriptPresentation<'a> {
     /// The running turn's header and live row (`pane::working_tail`): the
     /// header under its prompt, the live row after the last row.
     pub working: Option<WorkingTail>,
+    /// The messages on their way to the agent, oldest first.
+    pub unread: Vec<Unread>,
     /// The row after the last (the pending Decision).
     pub tail: Option<TranscriptTail>,
     /// The call a pending Decision gates: hidden while it waits.
@@ -271,6 +273,20 @@ pub struct Earlier {
     pub copyable: bool,
 }
 
+/// A message in the chat that its agent has not read yet
+/// (`Delivery::in_chat`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unread {
+    /// Its id in the Thread's queue, which its acts name.
+    pub id: Rc<str>,
+    pub text: Rc<str>,
+    /// It joins the running turn, rather than opening one.
+    pub steer: bool,
+    /// It can still be edited or removed.
+    pub takes_back: bool,
+    pub sends_now: bool,
+}
+
 impl TranscriptInput {
     /// What the rows are projected with.
     fn shape(&self) -> RowShape {
@@ -302,6 +318,7 @@ impl TranscriptInput {
                     _ => None,
                 })
                 .collect(),
+            unread: self.presentation.unread.clone(),
             tail: self.presentation.tail.clone(),
             pending_call: self.presentation.pending_call.clone(),
             note: self.presentation.note.clone(),
@@ -344,6 +361,8 @@ pub enum TranscriptEvent {
     /// (`#N`, or its forge address) pressed: that PR's native detail, or
     /// its forge `url` where no Project of this repository reads it.
     OpenPullRequest { number: u64, url: String },
+    /// An act on a message the agent has not read yet, by its id.
+    Unread(String, crate::cell::QueuedAct),
     /// A next step pressed: its words, sent as the next prompt.
     Send(String),
     /// The boundary row's `Copy full history`: the whole conversation to
@@ -474,6 +493,7 @@ impl TranscriptView {
                 focused: false,
                 reading_size: Default::default(),
                 working: None,
+                unread: Vec::new(),
                 tail: None,
                 pending_call: None,
                 workspace: None,
@@ -696,7 +716,7 @@ impl TranscriptView {
                 .rows()
                 .iter()
                 .rev()
-                .find(|row| !matches!(row.kind(), RowKind::Working | RowKind::LiveTail | RowKind::Tail))
+                .find(|row| !row.kind().trails())
                 .map(|row| row.id().clone());
             let previous = self.rows.clone();
             if namespace_changed {
@@ -711,6 +731,10 @@ impl TranscriptView {
                     self.reproject();
                 }
             }
+            let read = match namespace_changed {
+                true => Vec::new(),
+                false => self.note_read(&previous),
+            };
             let send_pending = std::mem::take(&mut self.jump_to_new_prompt);
             // What was moving the old history's viewport has nothing to
             // move in the new one.
@@ -732,7 +756,7 @@ impl TranscriptView {
             {
                 self.streamed_at = Some(cx.background_executor().now());
             }
-            self.note_arrivals(tail, send_pending && !namespace_changed, cx);
+            self.note_arrivals(tail, send_pending && !namespace_changed, &previous, &read, cx);
             let live: HashSet<&str> = self
                 .input
                 .body
@@ -790,7 +814,7 @@ impl TranscriptView {
             .rows()
             .iter()
             .rev()
-            .find(|row| !matches!(row.kind(), RowKind::Working | RowKind::LiveTail | RowKind::Tail))
+            .find(|row| !row.kind().trails())
             .map(|row| &**row)
     }
 
@@ -1012,7 +1036,7 @@ impl TranscriptView {
                     .rows()
                     .iter()
                     .enumerate()
-                    .rfind(|(_, row)| row.kind() == RowKind::Prompt)
+                    .rfind(|(_, row)| matches!(row.kind(), RowKind::Prompt | RowKind::Unread))
                 else {
                     return;
                 };
@@ -1157,6 +1181,7 @@ impl TranscriptView {
         if matches!(
             row.kind(),
             RowKind::Tail
+                | RowKind::Unread
                 | RowKind::Working
                 | RowKind::LiveTail
                 | RowKind::TurnFold

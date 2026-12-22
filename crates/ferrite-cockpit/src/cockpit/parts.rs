@@ -303,6 +303,26 @@ impl CockpitView {
         }
     }
 
+    /// `act` on the message `id` that `thread` has not read yet, from its
+    /// Pane `index`.
+    pub(super) fn act_on_queued(
+        &mut self,
+        index: usize,
+        thread: ThreadKey,
+        id: &str,
+        act: QueuedAct,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_pane(index, cx);
+        self.cockpit.update(cx, |cockpit, _| match act {
+            QueuedAct::SendNow => cockpit.send_queued_now(thread, id),
+            QueuedAct::Edit => cockpit.edit_queued_item(thread, id),
+            QueuedAct::Remove => cockpit.remove_queued_item(thread, id, false),
+        });
+        self.facts.acted(self.cockpit.read(cx), thread);
+        cx.notify();
+    }
+
     /// What Thread Pane `index`'s cell asks for `thread`: what only a
     /// Thread's cell draws.
     fn on_thread_pane_ask(
@@ -321,16 +341,9 @@ impl CockpitView {
             }
             PaneAsk::StartFresh => self.start_fresh_conversation(index, thread, window, cx),
             PaneAsk::Queued { id, act } => {
-                self.focus_pane(index, cx);
+                self.act_on_queued(index, thread, &id, act, cx);
                 let focus = self.panes[index].read(cx).composer.read(cx).focus_handle(cx);
                 window.focus(&focus, cx);
-                self.cockpit.update(cx, |cockpit, _| match act {
-                    QueuedAct::SendNow => cockpit.send_queued_now(thread, &id),
-                    QueuedAct::Edit => cockpit.edit_queued_item(thread, &id),
-                    QueuedAct::Remove => cockpit.remove_queued_item(thread, &id, false),
-                });
-                self.facts.acted(self.cockpit.read(cx), thread);
-                cx.notify();
             }
             PaneAsk::Connector { generation, act } => {
                 match act {
@@ -422,6 +435,7 @@ impl CockpitView {
                 effort_default: provider
                     .and_then(|provider| self.prefs.settings.effort_for(provider))
                     .map(|effort| effort.to_string()),
+                follow_up: self.prefs.settings.follow_up,
             }
         });
         Some(CellInputs {

@@ -293,7 +293,7 @@ fn branch_row(branch: Branch, last: bool, cx: &App) -> Div {
             div()
                 .min_w_0()
                 .truncate()
-                .opacity(theme::BACKGROUND_LINE_DETAIL_OPACITY)
+                .opacity(theme::QUIET_OPACITY)
                 .child(activity)
         }))
         .child(status.ml_auto());
@@ -413,7 +413,7 @@ pub fn now_line(
                         .flex()
                         .min_w_0()
                         .overflow_x_hidden()
-                        .opacity(theme::BACKGROUND_LINE_DETAIL_OPACITY)
+                        .opacity(theme::QUIET_OPACITY)
                         .child(description)
                 })),
         )

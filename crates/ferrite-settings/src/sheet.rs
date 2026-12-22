@@ -10,6 +10,7 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use ferrite_core::prompt_queue::FollowUp;
 use ferrite_core::provider::Provider;
 use ferrite_core::settings::{ReadingSize, ServerDefaults, Settings};
 use ferrite_core::sound::Sound;
@@ -416,6 +417,16 @@ impl SettingsView {
             new_thread_groups.push(provider_group(provider).rows(rows));
         }
         let behaviour = vec![
+            settings::choices(
+                "settings-follow-up",
+                "Message while an agent works",
+                "does the other",
+                [("Steer", FollowUp::Steer), ("Queue", FollowUp::Queue)]
+                    .map(|(label, value)| (label.into(), settings.follow_up == value, value))
+                    .to_vec(),
+                Self::change(cx, |s, v| s.follow_up = v),
+            )
+            .bound_keys("cockpit::CommandEnter"),
             settings::toggle(
                 "settings-confirm-delete",
                 "Confirm before deleting a thread",
@@ -783,6 +794,13 @@ impl SettingsView {
                         defaults.placeholder_suggestions,
                         Self::default_change(cx, |d, v| d.placeholder_suggestions = v),
                     ),
+                    settings::toggle(
+                        "settings-keep-awake",
+                        "Keep awake while agents work",
+                        "Sleeps again a minute after the last one ends",
+                        defaults.keep_awake,
+                        Self::default_change(cx, |d, v| d.keep_awake = v),
+                    ),
                     settings::stepper(
                         "settings-factory-limit",
                         "Tasks working at once",
@@ -1133,6 +1151,8 @@ mod tests {
         let effort = edited(cx, &heard, "settings-claude-effort-option-0", &settings);
         assert_eq!(effort.effort_for(Provider::Claude), None, "the CLI's default");
         assert_eq!(effort.effort_for(Provider::Codex), settings.effort_for(Provider::Codex));
+        reach_setting(cx, "settings-follow-up-1");
+        assert_eq!(edited(cx, &heard, "settings-follow-up-1", &settings).follow_up, FollowUp::Queue);
         reach_setting(cx, "settings-confirm-delete");
         assert_eq!(edited(cx, &heard, "settings-confirm-delete", &settings).confirm_delete, !settings.confirm_delete);
         reach_setting(cx, "settings-nav-collapsed");
@@ -1207,6 +1227,8 @@ mod tests {
             defaults_edited(cx, &heard, "settings-placeholder-suggestions").placeholder_suggestions,
             !before.placeholder_suggestions
         );
+        reach_setting(cx, "settings-keep-awake");
+        assert_eq!(defaults_edited(cx, &heard, "settings-keep-awake").keep_awake, !before.keep_awake);
         reach_setting(cx, "settings-linked-machines");
         assert_eq!(defaults_edited(cx, &heard, "settings-linked-machines").linked_machines, !before.linked_machines);
     }

@@ -48,6 +48,7 @@ use ferrite_ui::list_row::{group_head, group_row};
 use ferrite_ui::menu;
 use ferrite_ui::pointer::{Pointer as _, PointerPressed as _};
 use ferrite_ui::source::Source;
+use ferrite_ui::surface_head::{surface_head, SurfaceHead};
 use ferrite_ui::status_mark::Mark;
 use ferrite_ui::stop::{self, Semantics};
 use gpui::prelude::*;
@@ -741,7 +742,7 @@ impl PullRequestView {
             ))
     }
 
-    /// T3's header grid: the crumbs, then the actions.
+    /// The row under the tabs: the crumbs, then the actions.
     fn pr_header(
         &self,
         target: PrTarget,
@@ -750,7 +751,7 @@ impl PullRequestView {
         more: MenuDoor,
         stops: &HashMap<PrStop, FocusHandle>,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> SurfaceHead {
         use ferrite_ui::theme::*;
         let number = target.number;
         let (reading_tone, reading_url) = reading.unzip();
@@ -771,8 +772,6 @@ impl PullRequestView {
             .min_w_0()
             .items_center()
             .gap(px(S2))
-            .h(px(ROW))
-            .pl(px(S6))
             .children(repo.map(|repo| {
                 div()
                     .min_w_0()
@@ -836,27 +835,7 @@ impl PullRequestView {
         };
         let press_more = cx.listener(move |_, _: &(), _, cx| cx.emit(PrEvent::More(target)));
         let more = more.button(face, "More", move |window, cx| press_more(&(), window, cx));
-        div()
-            .debug_selector(|| "pr-header".into())
-            .bg(ferrite_ui::theme::TRANSPARENT)
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(S4))
-            .border_b(px(HAIRLINE_W))
-            .border_color(LINE)
-            .child(crumbs)
-            .child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap(px(S2))
-                    .h(px(ROW))
-                    .mr(px(S6))
-                    .child(primary)
-                    .child(more),
-            )
+        surface_head("pr-header").lead(crumbs).action(primary).action(more)
     }
 
     /// An open PR's primary action: Merge, which asks once more before it

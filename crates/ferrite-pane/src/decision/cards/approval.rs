@@ -139,7 +139,7 @@ impl Cards {
                     decision::allow_menu_row(
                         id("once"),
                         "Allow once",
-                        decision::decision_chord("cockpit::AllowOnce"),
+                        decision::decision_chord("cockpit::CommandEnter"),
                         None,
                         true,
                         shutting(&self.forms, &handle, answer(decision::ApprovalChoice::Allow)),
