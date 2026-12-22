@@ -109,6 +109,12 @@ pub fn starts_subagent(name: &str) -> bool {
     )
 }
 
+/// Whether a call keeps its caller standing still for a subagent while it
+/// runs in the foreground: the one that started it, or Codex's `wait`.
+pub fn awaits_subagent(name: &str) -> bool {
+    starts_subagent(name) || name == "wait"
+}
+
 /// Whether a call is Ferrite's `delegate_task` (ADR 0047): Claude's MCP
 /// name for it, or Codex's dynamic tool.
 pub fn starts_delegate(name: &str) -> bool {

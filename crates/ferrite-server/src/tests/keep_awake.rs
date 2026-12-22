@@ -7,12 +7,11 @@ use super::*;
 use crate::keep_awake::{Hold, KeepAwake, GRACE, RETRY};
 use ferrite_core::activity::{ActivityEvent, AgentInfo, AgentKey, AgentStatus, Subject};
 use ferrite_core::progress::{ProgressEvent, TaskStatus};
-use ferrite_core::pull_request::{Target, WatchFact};
 
 /// The system as the test plays it: the holds that stand, how many were
 /// ever asked for, and whether it grants them and keeps to them.
 #[derive(Default)]
-struct System {
+pub(super) struct System {
     standing: AtomicUsize,
     most: AtomicUsize,
     asked: AtomicUsize,
@@ -35,7 +34,7 @@ impl Drop for Held {
 }
 
 impl System {
-    fn keeper(self: &Arc<Self>) -> KeepAwake {
+    pub(super) fn keeper(self: &Arc<Self>) -> KeepAwake {
         let system = Arc::clone(self);
         KeepAwake::new(Box::new(move || {
             system.asked.fetch_add(1, Ordering::SeqCst);
@@ -48,7 +47,7 @@ impl System {
         }))
     }
 
-    fn standing(&self) -> usize {
+    pub(super) fn standing(&self) -> usize {
         self.standing.load(Ordering::SeqCst)
     }
 
@@ -56,7 +55,7 @@ impl System {
         self.asked.load(Ordering::SeqCst)
     }
 
-    fn until_standing(&self, count: usize) {
+    pub(super) fn until_standing(&self, count: usize) {
         let deadline = Instant::now() + PATIENCE;
         while self.standing() != count {
             assert!(Instant::now() < deadline, "never {count} holds");
@@ -202,20 +201,62 @@ fn a_subagent_that_outlives_its_turn_is_work_and_a_background_shell_is_not() {
     assert!(engine.thread(thread).unwrap().background_work());
 }
 
+/// A Decision of a Subagent stops Main's turn only while Main waits for that
+/// Subagent: one behind Main asks alone, and the turn is work.
 #[test]
-fn a_pr_watch_is_work_while_checks_run_and_not_while_a_person_is_awaited() {
+fn a_subagents_decision_stops_a_turn_only_in_the_foreground() {
     let (spawner, providers) = spawn();
-    let (mut engine, thread, _agent, _clock) = at_rest("awake-watch", spawner, &providers);
-    let mut watching = WatchFact::default();
-    let target = Target::of_url("https://github.com/acme/app/pull/7").unwrap();
-    let merged = Some(ferrite_core::pull_request::Until::Merged);
-    watching.watch(target, merged, Some(true), 0);
-    engine.set_pr_watch(thread, watching.clone()).unwrap();
-    assert!(engine.agents_at_work());
+    let (mut engine, thread, agent, _clock) = at_rest("awake-asks", spawner, &providers);
+    let child = AgentKey::new(Provider::Claude, "claude-1", "child");
+    let mut info = AgentInfo::new(child.clone());
+    info.parent = Some(Subject::Main);
+    let started = |id: &str, name: &str| SessionEvent::ToolStarted {
+        id: id.into(),
+        name: name.into(),
+        input: serde_json::json!({}),
+    };
+    let SessionEvent::DecisionRequested { decision } = decision() else {
+        unreachable!()
+    };
+    let _ = engine.send(thread, "go".into());
+    agent.send(started("spawn", "Agent")).unwrap();
+    agent
+        .send(SessionEvent::Activity(ActivityEvent::Discovered(info)))
+        .unwrap();
+    agent
+        .send(SessionEvent::Activity(ActivityEvent::Decision {
+            subject: Some(Subject::Subagent(child)),
+            decision,
+        }))
+        .unwrap();
+    pump_engine_until(&mut engine, "Main waits for who asks", |engine| {
+        engine.decision_pending(thread) && !engine.agents_at_work()
+    });
 
-    watching.on[0].cursor.checks_pending = false;
-    engine.set_pr_watch(thread, watching).unwrap();
-    assert!(!engine.agents_at_work(), "a person merges it");
+    agent
+        .send(SessionEvent::ToolCompleted {
+            id: "spawn".into(),
+            is_error: false,
+            output: String::new(),
+            result: ferrite_core::ToolResult::Background {
+                task: "child".into(),
+            },
+        })
+        .unwrap();
+    pump_engine_until(&mut engine, "it goes on alone", Engine::agents_at_work);
+    agent.send(turn_ended()).unwrap();
+    // Claude's Session still waits, for the Subagent, with no turn of Main's.
+    let state = ferrite_core::RunState::RequiresAction;
+    agent.send(SessionEvent::RunState { state }).unwrap();
+    pump_engine_until(&mut engine, "only the Subagent waits", |engine| {
+        !engine.agents_at_work() && engine.thread(thread).unwrap().working()
+    });
+    let _ = engine.send(thread, "meanwhile".into());
+    agent.send(started("shell", "Bash")).unwrap();
+    pump_engine_until(&mut engine, "the next turn runs", |engine| {
+        engine.thread(thread).unwrap().working()
+    });
+    assert!(engine.decision_pending(thread) && engine.agents_at_work());
 }
 
 /// The Server holds the computer awake through a turn, lets go before its
