@@ -164,16 +164,13 @@ impl Cards {
                 );
             }
             if enabled(decision::ApprovalChoice::AllowForThread) {
-                let (label, note) = decision::always_allow_words(&decision::option_two_pattern(
-                    &request.decision,
-                    self.workspace.as_deref(),
-                ));
+                let (label, note) = decision::lasting_words(&request.decision, self.workspace.as_deref());
                 items.push(
                     decision::allow_menu_row(
                         id("always"),
                         label,
                         None,
-                        Some(note),
+                        note,
                         chosen(decision::ApprovalChoice::AllowForThread),
                         shutting(&self.forms, &handle, answer(decision::ApprovalChoice::AllowForThread)),
                     )

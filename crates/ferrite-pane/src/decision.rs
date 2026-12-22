@@ -966,6 +966,17 @@ pub fn allow_menu_row(
     choice::answer(id, &item, cursor, press)
 }
 
+/// The menu's lasting answer, as it acts: the provider's own words for one
+/// that names no pattern (`Use Accept edits for this session` allows more
+/// than this command), else `always_allow_words` of its pattern.
+pub fn lasting_words(decision: &Decision, workspace: Option<&Path>) -> (SharedString, Option<SharedString>) {
+    if let Some((at, None)) = standing_choice(decision) {
+        return (decision.suggestions[at].label.clone().into(), None);
+    }
+    let (label, note) = always_allow_words(&option_two_pattern(decision, workspace));
+    (label, Some(note))
+}
+
 /// The menu's standing answer: `Always allow <pattern>`, a prefix rule
 /// named by its prefix (`git push *` reads `Always allow git push`, as the
 /// prototype's), bare `Always allow` when there is no pattern; and the note
@@ -1362,6 +1373,18 @@ mod tests {
         assert!(always_allow_words("gh issue *")
             .1
             .contains("for the rest of this thread"));
+    }
+
+    /// A lasting answer that changes the session's mode says so, and never
+    /// that it allows this one command.
+    #[test]
+    fn the_lasting_answer_says_what_it_does() {
+        let mut decision = bash("gh issue close 212");
+        assert_eq!(lasting_words(&decision, None).0, "Always allow gh issue");
+        let words = "Use Accept edits for this session";
+        let mode = serde_json::json!({"type": "setMode", "mode": "acceptEdits", "destination": "session"});
+        decision.suggestions = vec![choice(words, mode, true)];
+        assert_eq!(lasting_words(&decision, None), (words.into(), None));
     }
 
     /// A forbidden plain Allow leaves its row unable to act, and the cursor

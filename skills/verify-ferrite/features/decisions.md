@@ -3,7 +3,8 @@
 When an agent wants permission (a tool call, a plan, a question), its Thread turns
 `blocked`, the Pane draws the request as a card ("Allow Claude to run this command?", the
 command in a well, `Deny` and the split button `Allow once` whose `▾` menu holds
-`Always allow <pattern>` and `Allow and switch to Auto`), the nav row gets an amber dot,
+`Always allow <pattern>` (or what the agent offered instead, `Use Accept edits for this
+session`) and `Allow and switch to Auto`), the nav row gets an amber dot,
 and the user answers.
 The agent continues with that answer.
 
@@ -44,7 +45,7 @@ Preconditions:
 - **List.** Run `fv cli -- decision list`. One entry: `thread: 1`, `tool_name: "Bash"`, `input.command: "touch made.txt"`; note `decision.id`.
 - **Allow.** Run `fv cli -- decision answer 1 <decision.id> --answer '{"kind":"allow","input":<the listed input object>}'`, then `fv cli -- agent wait 1 --timeout-ms 60000`. Answer `attention: done`. `ls /tmp/fv-$FV_RUN/repo/made.txt` succeeds; `fv cli -- agent read 1` shows `● Bash (touch made.txt)`. `fv shot decision-answered`: the card is gone.
 - **Allow from the keyboard.** Prompt from the composer: `fv click --selector composer-block`, `fv type "Use the Bash tool to run: touch kb.txt . Do nothing else."`, `fv key enter`. `fv cli -- agent wait 1 --until blocked --timeout-ms 90000` answers `blocked`; `fv find approval-prompt` answers `found`; `fv shot decision-kb-pending` shows the card. Then `fv key cmd-enter` (Linux: `ctrl-enter`; the card's `Allow once ⌘⏎`); `fv cli -- agent wait 1 --timeout-ms 60000` settles `done`, `kb.txt` exists, `fv shot decision-kb-answered` shows the card gone and `Created kb.txt`. `fv key 1` / `3` answer allow / deny the same way; `fv text decision-actions` reads `Deny ⌃ .` and `Allow once ⌃ ⏎` on Linux.
-- **The cursor.** Raise a card, then `fv key down`: `fv find decision-allow-menu` answers `found` and `fv shot` shows `Always allow …` lit. `fv key escape` shuts the menu with `Allow once` lit again; `fv key up` lights `Deny`. `fv key enter` gives the lit answer.
+- **The cursor.** Raise a card, then `fv key down`: `fv find decision-allow-menu` answers `found` and `fv shot` shows its lasting answer lit. `fv key escape` shuts the menu with `Allow once` lit again; `fv key up` lights `Deny`. `fv key enter` gives the lit answer.
 - **Deny.** Repeat Raise with `remove.txt`, then answer `{"kind":"deny","message":"Not now."}`. The file is not created and the transcript shows the refusal.
 
 ## Gotchas
