@@ -27,6 +27,7 @@ use ferrite_core::checkout::{ListedWorktree, RepoListing};
 use ferrite_core::doorbell::Sender;
 use ferrite_core::folder::{DirEntry, Listing};
 use ferrite_core::link;
+use ferrite_core::local_server::LocalServer;
 use ferrite_core::machine::{self, Bridge, Failure};
 use ferrite_core::project::ProjectId;
 use ferrite_core::prompt_files::FileSuggestion;
@@ -1875,6 +1876,14 @@ impl Link for Remote {
     /// A `cancel_delegate`: answered once the Server has cancelled it.
     fn cancel_delegate(&mut self, op: Op) -> io::Result<Receiver<io::Result<()>>> {
         self.ask(op, |done| matches!(done, Done::Changed { .. }).then_some(()))
+    }
+
+    /// A Server from before the ask refuses it.
+    fn local_servers(&mut self, thread: ThreadId) -> io::Result<Receiver<io::Result<Vec<LocalServer>>>> {
+        self.ask(Op::LocalServers { thread }, |done| match done {
+            Done::LocalServers { servers } => Some(servers),
+            _ => None,
+        })
     }
 
     /// What a GitHub start's picker lists (#225).
