@@ -398,10 +398,12 @@ fn clamping_bubble(name: &'static str, words: AnyElement, clamp: Option<&PromptC
                     .right_0()
                     .bottom(px(theme::S5))
                     .child(ferrite_ui::components::fade(
-                        theme::HOVER.into(),
+                        // The bubble as it shows, for `HOVER` is a tint and
+                        // covers no words.
+                        gpui::Hsla::from(rgb(theme::GROUND)).blend(theme::HOVER.hsla()),
                         true,
                         theme::PROMPT_CLAMP_FADE,
-                        &[(0., 0.), (1., 1.)],
+                        &[(0., 1.), (1., 0.)],
                     )),
             )
         })
