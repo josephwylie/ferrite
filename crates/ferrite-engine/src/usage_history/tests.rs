@@ -343,6 +343,32 @@ fn a_count_says_whose_files_it_is_of() {
     assert_eq!(origin(&[(Provider::Claude, home.dir.join("never-made"))]), 0);
 }
 
+/// A folder made while a Server runs changes whose files its count is of,
+/// though no file in them changed.
+#[test]
+fn a_count_says_whose_files_it_is_of_once_a_folder_is_made() {
+    let clock = ferrite_core::clock::ThreadFixture::install(chrono::Local::now());
+    let home = Home::new("folder-made");
+    home.add("claude/project/a.jsonl", &[claude("1", 0, 10)]);
+    let later = home.dir.join("later");
+    let roots = [home.roots(), vec![(Provider::Codex, later.clone())]].concat();
+    let history = History::new(&home.dir, roots.clone());
+    let whole = || {
+        let started = Instant::now();
+        while history.count().reading {
+            assert!(started.elapsed() < Duration::from_secs(20), "never read");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        history.count()
+    };
+    let before = whole().origin;
+    assert_eq!(before, origin(&roots));
+    std::fs::create_dir(&later).unwrap();
+    assert_ne!(before, origin(&roots));
+    clock.advance(FRESH_FOR);
+    assert_eq!(whole().origin, origin(&roots));
+}
+
 /// A page asking while the first read runs gets what there is at once.
 #[test]
 fn a_count_is_answered_before_the_files_are_read() {

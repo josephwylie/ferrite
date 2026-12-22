@@ -184,6 +184,8 @@ impl History {
         });
         let mut state = self.lock();
         state.counted = counted;
+        // Told here too: a scan that found no file changed tells nothing.
+        state.count.origin = origin;
         state.count.unread = 0;
         state.reading = false;
     }
