@@ -1071,13 +1071,14 @@ impl Thread {
             .map_or_else(|| crate::providers::steers(self.provider), |session| session.steers())
     }
 
-    /// The prompt that waited longest for the turn to end joins what the
-    /// Session is handed next, once nothing runs or waits before it.
-    fn end_waiting_turn(&mut self) {
-        if self.turn_ahead() || !self.awaiting.prompts.is_empty() || self.ready_session().is_none() {
-            return;
-        }
-        self.awaiting.prompts.extend(self.native_queue.turn_over());
+    /// Whether a prompt that waited for the turn to end can go now: nothing
+    /// runs or waits before it, and the Session can take it.
+    fn waited_turn_over(&self) -> bool {
+        !self.native_queue.after_turn().is_empty()
+            && !self.turn_ahead()
+            && self.awaiting.prompts.is_empty()
+            && self.replacement.is_none()
+            && self.session.as_ref().is_some_and(|session| session.session().is_some())
     }
 
     /// Whether a window shows the Session starting: a replacement, or a
@@ -3774,11 +3775,14 @@ impl Engine {
                 }
                 changed.push(id);
             }
-            let Some(state) = self.threads.get_mut(&id) else {
-                continue;
-            };
-            state.end_waiting_turn();
-            if state.awaiting.is_empty() {
+            if let Some(state) = self.threads.get_mut_if(&id, Thread::waited_turn_over) {
+                state.awaiting.prompts.extend(state.native_queue.turn_over());
+            }
+            if self
+                .threads
+                .get(&id)
+                .is_none_or(|state| state.awaiting.is_empty())
+            {
                 continue;
             }
             if self.serve_awaiting(id) {
