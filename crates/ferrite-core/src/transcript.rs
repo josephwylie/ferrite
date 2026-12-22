@@ -936,8 +936,10 @@ pub enum Input {
     Retired,
     /// Another name of the Subject brought its records in among these. What
     /// one name still ran when the other's turn ended runs no more from
-    /// here. Never recorded: the log holds the alias.
-    Joined,
+    /// here, and the Subject stands as the name heard from last did. `None`
+    /// once a third name joins: this says nothing of how that one stood.
+    /// Never recorded: the log holds the alias.
+    Joined { status: Option<Status> },
     /// A highlighter's answer, arriving whenever it is ready.
     Highlighted {
         block: BlockId,
@@ -2533,10 +2535,13 @@ impl Transcript {
                     ..Update::default()
                 }
             }
-            Input::Joined => Update {
-                dirty: self.end_cut(),
-                ..Update::default()
-            },
+            Input::Joined { status } => {
+                self.status = status.unwrap_or(self.status);
+                Update {
+                    dirty: self.end_cut(),
+                    ..Update::default()
+                }
+            }
             Input::Revived => {
                 self.mcp_servers.clear();
                 self.mcp_authorizations.clear();

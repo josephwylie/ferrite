@@ -613,7 +613,7 @@ impl LogRecord {
             | Input::Answered { .. }
             | Input::Revived
             | Input::Retired
-            | Input::Joined
+            | Input::Joined { .. }
             | Input::Highlighted { .. } => return None,
         }))
     }

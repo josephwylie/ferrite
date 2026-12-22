@@ -497,6 +497,97 @@ fn a_rebuild_starts_no_turn_with_history_content() {
     assert!(!blocks.any(|block| matches!(block.body, Body::NextSteps(_))));
 }
 
+/// A Subagent is gone in the middle of a turn, and another name joins it. The
+/// next prompt begins a turn, in a rebuild as it did live.
+#[test]
+fn a_rebuild_leaves_joined_names_as_the_join_did() {
+    let [a, b] = ["a", "b"].map(|id| AgentKey::new(Provider::Claude, "root", id));
+    let say = |key: &AgentKey, id: &str, event| ActivityEvent::Content {
+        key: key.clone(),
+        id: Some(id.into()),
+        event,
+    };
+    let text = |text: &str| text.to_owned();
+    let mut activity = Activity::default();
+    activity.apply(ActivityInput::Connect { generation: 1 });
+    let mut rows = |event: ActivityEvent| -> Vec<_> {
+        let update = activity.apply(ActivityInput::Observe {
+            generation: 1,
+            event: event.clone(),
+            at: Instant::now(),
+        });
+        assert!(!update.rejected, "{event:?}");
+        let subject = activity.view().subject(&Subject::Subagent(a.clone())).unwrap();
+        let blocks = subject.transcript().blocks().iter();
+        blocks.map(|block| (block.body.clone(), block.steer)).collect()
+    };
+    rows(say(&a, "of a", ExecutionEvent::TextDelta { text: text("a") }));
+    rows(say(&b, "of b", ExecutionEvent::TextDelta { text: text("b") }));
+    rows(ActivityEvent::Status {
+        key: a.clone(),
+        state: AgentStatus::NotFound,
+    });
+    let steps = ExecutionEvent::ToolStarted {
+        id: "steps".into(),
+        name: "mcp__ferrite__next_steps".into(),
+        input: serde_json::json!({"next": ["Commit"]}),
+    };
+    rows(say(&a, "steps", steps));
+    rows(ActivityEvent::Alias {
+        from: b.clone(),
+        to: a.clone(),
+    });
+    rows(say(&a, "go", ExecutionEvent::Prompt { text: text("go") }));
+    let ended = ExecutionEvent::TurnEnded {
+        outcome: TurnOutcome::Completed,
+        cost_usd: None,
+    };
+    rows(say(&a, "end", ended));
+    let mut live = rows(say(&a, "words", ExecutionEvent::TextDelta { text: text("c") }));
+    let mut rebuilt = rows(say(&a, "words", ExecutionEvent::TextSnapshot { text: text("d") }));
+    // The words themselves are what the snapshot says anew.
+    live.pop();
+    rebuilt.pop();
+    assert_eq!(rebuilt, live);
+    assert!(live.contains(&(Body::Prompt(text("go")), false)));
+}
+
+/// Two names join before either says a thing. It changes nothing of how what
+/// they say later reads beside a third name's.
+#[test]
+fn a_join_of_silent_names_says_nothing_of_a_third() {
+    let [a, b, c] = ["a", "b", "c"].map(|id| AgentKey::new(Provider::Claude, "root", id));
+    let prompt = |key: &AgentKey, text: &str| ActivityEvent::Content {
+        key: key.clone(),
+        id: Some(text.into()),
+        event: ExecutionEvent::Prompt { text: text.into() },
+    };
+    let alias = |from: &AgentKey, to: &AgentKey| ActivityEvent::Alias {
+        from: from.clone(),
+        to: to.clone(),
+    };
+    let steers = |silent: Vec<ActivityEvent>| -> Vec<_> {
+        let mut activity = Activity::default();
+        activity.apply(ActivityInput::Connect { generation: 1 });
+        let said = [prompt(&a, "one")]
+            .into_iter()
+            .chain(silent)
+            .chain([prompt(&b, "two"), alias(&b, &a)]);
+        for event in said {
+            activity.apply(ActivityInput::Observe {
+                generation: 1,
+                event,
+                at: Instant::now(),
+            });
+        }
+        let subject = activity.view().subject(&Subject::Subagent(a.clone())).unwrap();
+        let blocks = subject.transcript().blocks().iter();
+        blocks.map(|block| block.steer).collect()
+    };
+    let joined = vec![introduced(&b), introduced(&c), alias(&c, &b)];
+    assert_eq!(steers(joined), steers(vec![introduced(&b)]));
+}
+
 /// Two names of one Subagent join, and the prompt that began its turn falls
 /// away. The steer sent under one name is there once, and still a steer.
 #[test]

@@ -417,11 +417,12 @@ struct Record {
 impl Record {
     /// Another name of the Subject joins, which started `calls`.
     fn spare(&mut self, calls: &BTreeSet<String>) {
-        if matches!(
-            self.input,
-            Input::Retired | Input::Event(SessionEvent::TurnEnded { .. })
-        ) {
-            self.spares.get_or_insert_default().extend(calls.iter().cloned());
+        match &mut self.input {
+            Input::Retired | Input::Event(SessionEvent::TurnEnded { .. }) => {
+                self.spares.get_or_insert_default().extend(calls.iter().cloned());
+            }
+            Input::Joined { status } => *status = None,
+            _ => {}
         }
     }
 }
@@ -2397,6 +2398,7 @@ impl Activity {
                 } else {
                     (&target.state, &source.state)
                 };
+                let status = Some(newer.transcript.status());
                 let mut runtime = RuntimeState::capture(newer);
                 runtime.transcript.join(older.transcript.runtime());
                 let calls = target.state.transcript.calls();
@@ -2442,7 +2444,8 @@ impl Activity {
                 records.sort_by_key(|record| record.sequence);
                 target.state.records = records.into();
                 target.state.bytes = target.state.records.iter().map(|record| record.bytes).sum();
-                target.state.record(Input::Joined, self.sequence, None);
+                let joined = Input::Joined { status };
+                target.state.record(joined, self.sequence, None);
                 target.state.trim(self.limits);
                 let blocks = target.state.rebuild(self.limits);
                 for (id, timing) in source.state.timings {
