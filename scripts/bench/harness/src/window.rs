@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use ferrite_client::cockpit::{Attach, Cockpit, Endpoint, ServerState};
@@ -44,6 +45,47 @@ pub fn serve(store: &Path) -> Feeds {
     let _dial = ferrite_server::fixture_machine(store.to_path_buf(), Box::new(Scripted::fed(feeds.clone())))
         .expect("start the Server");
     feeds
+}
+
+/// The Server `serve` starts, alone in a process of its own, so its memory is
+/// its own too. It ends when this is dropped or this process ends.
+pub struct ServerProcess(Child);
+
+impl ServerProcess {
+    pub fn start(store: &Path) -> Self {
+        let child = Command::new(std::env::current_exe().expect("the bench's own path"))
+            .arg("serve")
+            .arg(store)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("start the Server's process");
+        Self(child)
+    }
+
+    /// The process body: serve `store` until the process that started it goes.
+    pub fn run(store: &Path) {
+        let _feeds = serve(store);
+        let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+    }
+
+    /// `counter` is a property of PowerShell's `Get-Process`; elsewhere than
+    /// on Windows this is NaN.
+    pub fn working_set_mb(&self, counter: &str) -> f64 {
+        let bytes = Command::new("powershell")
+            .args(["-NoProfile", "-Command", &format!("(Get-Process -Id {}).{counter}", self.0.id())])
+            .output()
+            .ok()
+            .and_then(|output| String::from_utf8(output.stdout).ok()?.trim().parse::<f64>().ok());
+        bytes.map_or(f64::NAN, |bytes| bytes / 1e6)
+    }
+}
+
+impl Drop for ServerProcess {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 pub fn attach(store: &Path) -> Cockpit {
