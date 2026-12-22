@@ -83,8 +83,14 @@ fn reader(file: &Path) -> io::Result<image::ImageReader<io::BufReader<std::fs::F
 }
 
 /// The bytes of the image at `file` with `drawings` in its pixels, and
-/// their extension: a JPEG stays one, anything else is a PNG.
-pub fn flatten(file: &Path, drawings: &[Drawing]) -> io::Result<(Vec<u8>, &'static str)> {
+/// their extension: a JPEG stays one, anything else is a PNG. A label's line
+/// is as wide as `width` says of it at a text size: the renderer here falls
+/// back to other faces than the window for what Inter lacks.
+pub fn flatten(
+    file: &Path,
+    drawings: &[Drawing],
+    width: impl Fn(&str, f64) -> f64,
+) -> io::Result<(Vec<u8>, &'static str)> {
     let reader = reader(file)?;
     let jpeg = reader.format() == Some(ImageFormat::Jpeg);
     let mut decoder = reader.into_decoder().map_err(io::Error::other)?;
@@ -97,7 +103,7 @@ pub fn flatten(file: &Path, drawings: &[Drawing]) -> io::Result<(Vec<u8>, &'stat
         let (width, height) = (image.width() * larger, image.height() * larger);
         image = imageops::resize(&image, width, height, imageops::FilterType::Nearest);
     }
-    ink(&mut image, drawings)?;
+    ink(&mut image, drawings, width)?;
     let mut bytes = Cursor::new(Vec::new());
     if jpeg {
         let image = DynamicImage::ImageRgba8(image).into_rgb8();
@@ -115,8 +121,8 @@ pub fn flatten(file: &Path, drawings: &[Drawing]) -> io::Result<(Vec<u8>, &'stat
     Ok((bytes.into_inner(), "png"))
 }
 
-fn ink(image: &mut RgbaImage, drawings: &[Drawing]) -> io::Result<()> {
-    let marks = marks(drawings, unit(image.width(), image.height()));
+fn ink(image: &mut RgbaImage, drawings: &[Drawing], width: impl Fn(&str, f64) -> f64) -> io::Result<()> {
+    let marks = marks(drawings, unit(image.width(), image.height()), width);
     for top in (0..image.height()).step_by(TILE as usize) {
         for left in (0..image.width()).step_by(TILE as usize) {
             let width = TILE.min(image.width() - left);
@@ -142,7 +148,7 @@ fn ink(image: &mut RgbaImage, drawings: &[Drawing]) -> io::Result<()> {
 }
 
 /// `drawings` as SVG, in the picture's own space.
-fn marks(drawings: &[Drawing], unit: f64) -> String {
+fn marks(drawings: &[Drawing], unit: f64, width: impl Fn(&str, f64) -> f64) -> String {
     let mut svg = String::new();
     for drawing in drawings {
         if let Some((points, ink)) = outline(drawing, unit) {
@@ -163,10 +169,11 @@ fn marks(drawings: &[Drawing], unit: f64) -> String {
             for (line, words) in words.lines().enumerate() {
                 let _ = write!(
                     svg,
-                    r##"<text x="{:.2}" y="{:.2}" font-family="{}" font-weight="500" font-size="{size:.2}" fill="#{:06x}">{}</text>"##,
+                    r##"<text x="{:.2}" y="{:.2}" font-family="{}" font-weight="500" font-size="{size:.2}" textLength="{:.2}" fill="#{:06x}">{}</text>"##,
                     at.x,
                     at.y + (BASELINE + line as f64 * LABEL_LINE) * size,
                     theme::FONT_UI,
+                    width(words, size),
                     color(&ink),
                     escaped(words),
                 );

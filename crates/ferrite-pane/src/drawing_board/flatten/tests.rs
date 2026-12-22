@@ -25,7 +25,11 @@ fn red(width: f64) -> Ink {
 }
 
 fn marked(file: &Path, drawings: &[Drawing]) -> (RgbaImage, &'static str) {
-    let (bytes, extension) = flatten(file, drawings).unwrap();
+    marked_at(file, drawings, |words, size| words.len() as f64 * size * 0.6)
+}
+
+fn marked_at(file: &Path, drawings: &[Drawing], width: impl Fn(&str, f64) -> f64) -> (RgbaImage, &'static str) {
+    let (bytes, extension) = flatten(file, drawings, width).unwrap();
     (image::load_from_memory(&bytes).unwrap().into_rgba8(), extension)
 }
 
@@ -88,6 +92,23 @@ fn a_label_is_in_the_pixels() {
     assert!(inked
         .iter()
         .all(|(x, y)| (400..500).contains(x) && (300..320).contains(y)));
+}
+
+/// However wide this renderer's own faces are, a line ends where it did on
+/// the sheet.
+#[test]
+fn a_label_is_as_wide_as_it_was_on_the_sheet() {
+    let file = image("wide.png", 1200, 800);
+    let label = Drawing::Text {
+        at: Point { x: 400., y: 300. },
+        text: "wwwwwwww".into(),
+        ink: red(3.),
+    };
+    for width in [70., 200.] {
+        let (sent, _) = marked_at(&file, &[label.clone()], |_, _| width);
+        let end = sent.enumerate_pixels().filter(|(_, _, pixel)| is_red(pixel)).map(|(x, ..)| x).max().unwrap();
+        assert!((f64::from(end) - 400. - width).abs() < 5., "{end} for {width}");
+    }
 }
 
 #[test]

@@ -136,7 +136,8 @@ impl ImageDrawingView {
         self.failed = None;
         let store = self.composer.read(cx).file_store().to_path_buf();
         let was = self.was.clone();
-        let drawn = cx.background_spawn(async move { mark(was, drawings, &store) });
+        let text = cx.text_system().clone();
+        let drawn = cx.background_spawn(async move { mark(was, drawings, &store, &text) });
         self.saving = Some(cx.spawn(async move |sheet, cx| {
             let marked = drawn.await;
             let _ = sheet.update(cx, |sheet, cx| {
@@ -243,8 +244,10 @@ fn mark(
     was: Was,
     drawings: Vec<ferrite_core::browser_annotations::Drawing>,
     store: &Path,
+    text: &std::sync::Arc<gpui::TextSystem>,
 ) -> std::io::Result<MarkedImage> {
-    let (bytes, extension) = flatten::flatten(&was.under, &drawings)?;
+    let width = |line: &str, size| drawing_board::label::width(line, size, text);
+    let (bytes, extension) = flatten::flatten(&was.under, &drawings, width)?;
     let name = ferrite_core::attachment_transfer::file_name_any(&was.original).unwrap_or("image");
     let name = Path::new(name).with_extension(extension);
     let file = ferrite_core::attachment::retain_bytes(&bytes, name.as_os_str(), store)?;

@@ -16,7 +16,7 @@ use gpui::{
 use std::{cell::Cell, path::PathBuf, rc::Rc};
 
 pub mod flatten;
-mod label;
+pub mod label;
 
 gpui::actions!(drawing_board, [Cancel, Undo, Redo]);
 
