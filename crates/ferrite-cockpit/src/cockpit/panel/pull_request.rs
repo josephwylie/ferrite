@@ -223,6 +223,7 @@ impl CockpitView {
         Some(PrInputs {
             shown,
             reading,
+            merge: self.doors().door(MenuTarget::PrMerge(shown.target)),
             more: self.doors().door(MenuTarget::PrMore(shown.target)),
             stops: self.panel.focus.handles(|control| match control {
                 PanelControl::PrNumber => Some(PrStop::Number),
@@ -278,9 +279,16 @@ impl CockpitView {
             }
             PrEvent::EnsureCode(target) => self.ensure_diff(ferrite_tools::changes::Diff::PullRequest(target), cx),
             PrEvent::Run(target, action) => self.run_pr_action(target, action, cx),
+            PrEvent::Written(target) => self.pr_written(target, cx),
+            PrEvent::Merge(target) => self.toggle_door(pr_merge_door(target), cx),
             PrEvent::More(target) => self.toggle_door(pr_more_door(target), cx),
         }
     }
+}
+
+/// The PR header's Merge menu, hung from its right edge.
+pub(super) fn pr_merge_door(target: PrTarget) -> Door {
+    Door::new(MenuTarget::PrMerge(target), Edge::Right)
 }
 
 /// The PR header's `⋯` menu, hung from its right edge.

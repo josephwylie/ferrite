@@ -1365,6 +1365,16 @@ impl Server {
                 });
                 return;
             }
+            Op::WritePullRequest { path, number, write } => {
+                let (path, number, write, forge) =
+                    (path.clone(), *number, write.clone(), self.forge.clone());
+                self.read_off_pump(id, request, move || {
+                    write.run(&path, &forge, number)
+                        .map(|()| Some(Done::Changed { changed: true }))
+                        .map_err(failed)
+                });
+                return;
+            }
             Op::ListPullRequests { path, filter } => {
                 let (path, filter, forge) = (path.clone(), *filter, self.forge.clone());
                 self.read_off_pump(id, request, move || {

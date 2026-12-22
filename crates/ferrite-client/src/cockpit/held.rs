@@ -21,6 +21,7 @@ use ferrite_core::protocol::{
     WirePrFilter,
 };
 use ferrite_core::provider::Provider;
+use ferrite_core::pull_request::PrWrite;
 use ferrite_core::roster::{BootstrapResult, Bootstrapped, DraftId, Roster};
 use ferrite_core::{MachineId, MachineKey, ProjectKey, ThreadId, ThreadKey};
 use ferrite_reviewr::ferrite::{Bases, FileSides, Read};
@@ -559,6 +560,13 @@ pub(super) trait Link {
         path: &Path,
         number: Option<u64>,
     ) -> io::Result<Receiver<io::Result<ReviewPullRequest>>>;
+
+    fn write_pull_request(
+        &mut self,
+        path: &Path,
+        number: u64,
+        write: PrWrite,
+    ) -> io::Result<Receiver<io::Result<()>>>;
 
     fn list_pull_requests(
         &mut self,

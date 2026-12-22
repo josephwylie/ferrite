@@ -159,6 +159,7 @@ pub fn pr_snapshot() -> ferrite_reviewr::forge::PrSnapshot {
         head_oid: String::new(),
         base_ref: "main".into(),
         merge: Merge::Clean,
+        merging: Default::default(),
         sync: Sync::InSync,
         checks: Vec::new(),
         comments: Vec::new(),

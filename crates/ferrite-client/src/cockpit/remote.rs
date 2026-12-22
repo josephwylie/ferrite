@@ -35,7 +35,7 @@ use ferrite_core::protocol::{
     ServerMessage, Snapshot, WireError, WirePng,
 };
 use ferrite_core::protocol::{ReviewPullRequest, ReviewPullRequests, WirePrFilter, WirePrList};
-use ferrite_core::pull_request::{parse_pr_json, PullRequest};
+use ferrite_core::pull_request::{parse_pr_json, PrWrite, PullRequest};
 use ferrite_core::roster::{BootstrapResult, Bootstrapped, DraftId};
 use ferrite_core::server::ServerId;
 use ferrite_core::visual::{RenderRequest, Renderer};
@@ -1785,6 +1785,20 @@ impl Link for Remote {
             }),
             _ => None,
         })
+    }
+
+    fn write_pull_request(
+        &mut self,
+        path: &Path,
+        number: u64,
+        write: PrWrite,
+    ) -> io::Result<Receiver<io::Result<()>>> {
+        let op = Op::WritePullRequest {
+            path: path.to_path_buf(),
+            number,
+            write,
+        };
+        self.ask(op, |done| matches!(done, Done::Changed { .. }).then_some(()))
     }
 
     fn list_pull_requests(

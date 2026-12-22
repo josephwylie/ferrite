@@ -13,6 +13,7 @@ use serde_json::json;
 use super::*;
 use crate::activity::{ActivityInput, AgentKey, ExecutionEvent};
 use crate::prompt_queue::{Delivery, QueueItem};
+use crate::pull_request::{MergeMethod, Merging, PrWrite};
 use crate::server::ServerId;
 
 fn fixtures(kind: &str) -> PathBuf {
@@ -2462,6 +2463,32 @@ fn samples() -> Vec<(&'static str, Sample)> {
             ),
         ),
         (
+            "command_write_pull_request_merge",
+            command(
+                47,
+                Op::WritePullRequest {
+                    path: "/home/me/src/ferrite".into(),
+                    number: 118,
+                    write: PrWrite::Merge {
+                        method: MergeMethod::Squash,
+                        auto: true,
+                        head: "9f3c1e07".into(),
+                    },
+                },
+            ),
+        ),
+        (
+            "command_write_pull_request_close",
+            command(
+                47,
+                Op::WritePullRequest {
+                    path: "/home/me/src/ferrite".into(),
+                    number: 118,
+                    write: PrWrite::Close,
+                },
+            ),
+        ),
+        (
             "command_list_files",
             command(
                 48,
@@ -2933,9 +2960,11 @@ fn samples() -> Vec<(&'static str, Sample)> {
                         deletions: None,
                         state: WirePrState::Open,
                         draft: false,
+                        head_oid: None,
                         head: "vendor/reviewr".into(),
                         base: "main".into(),
                         merge: WireMerge::Clean,
+                        merging: Default::default(),
                         sync: WireSync::Unpushed { commits: 2 },
                         checks: vec![WireCheck {
                             name: "macOS (Metal)".into(),
@@ -2963,6 +2992,48 @@ fn samples() -> Vec<(&'static str, Sample)> {
                                 created_at: "2026-10-15T10:00:00Z".into(),
                             }],
                         }],
+                        truncated: false,
+                        checks_truncated: false,
+                        comments_truncated: false,
+                    }),
+                    note: None,
+                    unread: None,
+                }),
+                error: None,
+            }),
+        ),
+        (
+            "reply_review_pull_request_merging",
+            Sample::Server(ServerMessage::Reply {
+                id: 46,
+                ok: Some(Done::ReviewPullRequest {
+                    noun: "PR".into(),
+                    pr: Some(WirePr {
+                        number: 118,
+                        title: "Merge from the Panel".into(),
+                        url: "https://github.com/o/r/pull/118".into(),
+                        body: String::new(),
+                        author: None,
+                        author_avatar_url: None,
+                        updated_at: None,
+                        changed_files: None,
+                        additions: None,
+                        deletions: None,
+                        state: WirePrState::Open,
+                        draft: false,
+                        head_oid: Some("9f3c1e07".into()),
+                        head: "feat/merge".into(),
+                        base: "main".into(),
+                        merge: WireMerge::Blocked,
+                        merging: Merging {
+                            methods: vec![MergeMethod::Squash, MergeMethod::Rebase],
+                            auto_allowed: true,
+                            auto: Some(MergeMethod::Squash),
+                            queued: false,
+                        },
+                        sync: WireSync::InSync,
+                        checks: Vec::new(),
+                        comments: Vec::new(),
                         truncated: false,
                         checks_truncated: false,
                         comments_truncated: false,

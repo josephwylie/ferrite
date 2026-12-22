@@ -26,6 +26,7 @@ use ferrite_core::protocol::{
     ServerMessage, WirePrFilter,
 };
 use ferrite_core::provider::Provider;
+use ferrite_core::pull_request::PrWrite;
 use ferrite_core::roster::DraftId;
 use ferrite_engine::store::Store;
 use ferrite_core::transcript::Input;
@@ -65,6 +66,7 @@ pub(super) struct InProcess {
     /// (`fixture_hold_pr_reads`), and the reads waiting.
     forge_held: HashSet<PathBuf>,
     held_reads: Vec<HeldRead>,
+    held_writes: Vec<HeldWrite>,
     /// What its disk says is free (`fixture_free_disk`), in place of the
     /// volume.
     free_disk: Option<u64>,
@@ -92,6 +94,7 @@ impl InProcess {
             forge_lists: HashMap::new(),
             forge_held: HashSet::new(),
             held_reads: Vec::new(),
+            held_writes: Vec::new(),
             free_disk: None,
             session_roots: Vec::new(),
             browser_accepts: false,
@@ -477,6 +480,21 @@ impl Link for InProcess {
         }))
     }
 
+    fn write_pull_request(
+        &mut self,
+        path: &Path,
+        number: u64,
+        write: PrWrite,
+    ) -> io::Result<Receiver<io::Result<()>>> {
+        if self.has_forge_fixture(path) {
+            let (answer, answered) = ferrite_core::doorbell::channel();
+            self.held_writes.push(HeldWrite { number, write, answer });
+            return Ok(answered);
+        }
+        let (path, forge) = (path.to_path_buf(), self.forge.clone());
+        Ok(read_here(move || write.run(&path, &forge, number)))
+    }
+
     fn list_pull_requests(
         &mut self,
         path: &Path,
@@ -636,6 +654,21 @@ impl HeldRead {
 
     pub fn fail(self, why: &str) {
         let _ = self.answer.send(Err(io::Error::other(why.to_string())));
+    }
+}
+
+/// A change to a pull request a fixture world's forge was asked for: the
+/// window waits on it until a test answers.
+pub struct HeldWrite {
+    pub number: u64,
+    pub write: PrWrite,
+    answer: ferrite_core::doorbell::Sender<io::Result<()>>,
+}
+
+impl HeldWrite {
+    /// Done, or refused in the forge's words.
+    pub fn answer(self, done: Result<(), &str>) {
+        let _ = self.answer.send(done.map_err(|why| io::Error::other(why.to_string())));
     }
 }
 
@@ -917,6 +950,12 @@ impl Cockpit {
     /// The whole-PR reads held since the last call, oldest first.
     pub fn take_held_reads(&mut self) -> Vec<HeldRead> {
         std::mem::take(&mut self.fixture().held_reads)
+    }
+
+    /// The changes to pull requests asked for since the last call, oldest
+    /// first.
+    pub fn take_held_writes(&mut self) -> Vec<HeldWrite> {
+        std::mem::take(&mut self.fixture().held_writes)
     }
 
     /// Whether a fixture world's forge answers for the checkout at `path`:

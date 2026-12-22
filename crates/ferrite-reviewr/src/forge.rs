@@ -182,6 +182,7 @@ pub struct PrSnapshot {
     pub head_oid: String,
     pub base_ref: String,
     pub merge: Merge,
+    pub merging: Merging,
     pub sync: Sync,
     pub checks: Vec<Check>,
     pub comments: Vec<Comment>,
@@ -687,6 +688,8 @@ pub fn fetch_numbered(repo: &Path, config: &crate::config::PluginConfig, number:
 
 mod code;
 pub use code::diff_numbered;
+mod write;
+pub use write::{MergeMethod, Merging, write};
 
 /// The newest of the repository's pull requests that `filter` admits, as many as one read holds.
 pub fn list(
@@ -852,7 +855,9 @@ fn read_pr(
     let pr_head = node["headRefOid"].as_str().unwrap_or_default();
     let sync = local_sync(repo, input.local.head_oid.as_deref(), pr_head)
         .map_err(|error| GhError::LocalGit(error.0))?;
-    Ok(Some(PrView::Pr(Box::new(build_snapshot(node, sync)))))
+    let mut snapshot = build_snapshot(node, sync);
+    snapshot.merging = Merging::of_github(&detail["data"]["repository"]);
+    Ok(Some(PrView::Pr(Box::new(snapshot))))
 }
 
 /// The branch's PR by head lookup; a fork clone asks both, and upstream's pick wins.
@@ -1131,8 +1136,9 @@ fn pr_detail(target: &FetchTarget<'_>, number: u64) -> Result<Value, GhError> {
 fn build_detail_query(number: u64) -> String {
     format!(
         "query($o:String!,$n:String!){{repository(owner:$o,name:$n){{\
+         squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed autoMergeAllowed viewerDefaultMergeMethod \
          pullRequest(number:{number}){{\
-         number title url body isDraft state mergeable mergeStateStatus baseRefName headRefName \
+         autoMergeRequest{{mergeMethod}} isInMergeQueue number title url body isDraft state mergeable mergeStateStatus baseRefName headRefName \
          headRefOid isCrossRepository author{{login avatarUrl}} updatedAt changedFiles additions deletions \
          commits(last:1){{nodes{{commit{{statusCheckRollup{{contexts(first:100){{pageInfo{{hasNextPage}} nodes{{__typename \
          ... on CheckRun{{name status conclusion detailsUrl}} ... on StatusContext{{context state targetUrl}}}}}}}}}}}}}} \
@@ -1268,6 +1274,7 @@ fn build_snapshot(node: &Value, sync: Sync) -> PrSnapshot {
         head_oid: node["headRefOid"].as_str().unwrap_or_default().to_string(),
         base_ref: node["baseRefName"].as_str().unwrap_or_default().to_string(),
         merge: derive_merge(node["mergeable"].as_str(), node["mergeStateStatus"].as_str()),
+        merging: Merging::default(),
         sync,
         checks: normalize_checks(rollup),
         comments: merge_comments(
@@ -1760,6 +1767,7 @@ mod tests {
             head_oid: String::new(),
             base_ref: String::new(),
             merge: Merge::Clean,
+            merging: Merging::default(),
             sync: Sync::InSync,
             checks: statuses
                 .iter()

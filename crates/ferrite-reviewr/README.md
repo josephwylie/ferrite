@@ -42,6 +42,8 @@ Ferrite's own:
   `BasePicker::filtered` and `App::base_picker_pick` with its probe), the comment anchor (upstream's
   `app::anchor`), the prompt text, the per-checkout search workers and the
   pull request read with its notes (upstream's `ui::pr_empty_msg`).
+- `forge/write.rs`: what `gh` changes of a pull request, and how its
+  repository lets it be merged.
 - `config.rs`, `theme.rs`, `wake.rs`, `watch.rs`: stand-ins for upstream
   modules of the same names that were dropped, holding only what the kept
   modules call (the forge host set, now built from Ferrite's

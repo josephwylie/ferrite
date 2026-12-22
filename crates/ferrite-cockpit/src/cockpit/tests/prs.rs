@@ -82,9 +82,11 @@ fn full_pr() -> WirePr {
         deletions: None,
         state: WirePrState::Open,
         draft: false,
+        head_oid: None,
         head: "feature/7".into(),
         base: "main".into(),
         merge: ferrite_core::protocol::WireMerge::Clean,
+        merging: Default::default(),
         sync: ferrite_core::protocol::WireSync::Unknown,
         checks: vec![WireCheck {
             name: "fmt".into(),

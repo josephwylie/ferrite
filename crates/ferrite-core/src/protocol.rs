@@ -621,6 +621,14 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         number: Option<u64>,
     },
+    /// `write` done once by `gh` to pull request `number` of the
+    /// repository the checkout at `path` belongs to. Replied `changed`,
+    /// or refused in `gh`'s words.
+    WritePullRequest {
+        path: PathBuf,
+        number: u64,
+        write: crate::pull_request::PrWrite,
+    },
     /// The pull requests of the repository the checkout at `path` belongs
     /// to, the newest first, as `filter` admits them. Replied
     /// `review_pull_requests`.
@@ -764,6 +772,7 @@ impl Op {
             | Op::SearchRepo { .. }
             | Op::ReadFile { .. }
             | Op::ReviewPullRequest { .. }
+            | Op::WritePullRequest { .. }
             | Op::ListPullRequests { .. }
             | Op::ListFiles { .. }
             | Op::ListBases { .. }

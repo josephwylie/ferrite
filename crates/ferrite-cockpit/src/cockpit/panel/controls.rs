@@ -573,6 +573,15 @@ impl CockpitView {
                 let number = self.pull_request.read(cx).number_bounds();
                 return self.open_menu_under(number, MenuTarget::PrLink(thread), cx);
             }
+            PanelControl::PrPrimary => {
+                let Some(target) = self.shown_pr(cx) else {
+                    return;
+                };
+                if self.pull_request.read(cx).offers_merge(target) {
+                    self.toggle_door(super::pull_request::pr_merge_door(target), cx);
+                }
+                return;
+            }
             PanelControl::PrMore => {
                 let Some(number) = self.pr_snapshot(thread, cx).map(|pr| pr.number) else {
                     return;

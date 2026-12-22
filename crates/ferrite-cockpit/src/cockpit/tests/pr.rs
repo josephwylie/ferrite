@@ -168,6 +168,7 @@ pub(super) fn snapshot(
     state: ferrite_core::protocol::WirePrState,
 ) -> ferrite_core::protocol::WirePr {
     use ferrite_core::protocol::*;
+    use ferrite_core::pull_request::MergeMethod;
     WirePr {
         number: 48,
         title: "Nav rows keep their height".into(),
@@ -181,9 +182,14 @@ pub(super) fn snapshot(
         deletions: None,
         state,
         draft: false,
+        head_oid: Some("abc".into()),
         head: "fix/nav".into(),
         base: "main".into(),
         merge: WireMerge::Clean,
+        merging: ferrite_core::pull_request::Merging {
+            methods: vec![MergeMethod::Rebase, MergeMethod::Squash],
+            ..Default::default()
+        },
         sync: WireSync::InSync,
         checks: vec![WireCheck {
             name: "fmt".into(),
@@ -350,46 +356,7 @@ fn an_open_pr_surface_follows_a_merge(cx: &mut TestAppContext) {
         .map(|(item, _)| item.label.to_string())
         .collect()
     });
-    assert!(!rows.contains(&"Merge now".to_string()), "{rows:?}");
-}
-
-/// Merge arms on its first press; leaving its Surface (another tab, the
-/// Panel hidden) disarms it, so one press later does not merge.
-#[gpui::test]
-fn an_armed_merge_does_not_outlive_its_surface(cx: &mut TestAppContext) {
-    use crate::cockpit::surfaces::SurfaceId;
-    use ferrite_core::protocol::WirePrState;
-    let (view, thread, fake, cx) = with_pr("pr-armed", WirePrState::Open, cx);
-    let back = |view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext| {
-        view.update(cx, |view, cx| {
-            view.activate_surface(thread, &SurfaceId::PullRequest(48), cx)
-        });
-        tick(cx);
-    };
-    view.update(cx, |view, cx| view.open_pr_surface(thread, cx));
-    tick(cx);
-    let before = fake.sent.borrow().len();
-
-    click("pr-primary", cx);
-    view.update(cx, |view, cx| {
-        view.upsert_surface(thread, SurfaceId::Overview, cx)
-    });
-    tick(cx);
-    back(&view, cx);
-    click("pr-primary", cx);
-    assert_eq!(fake.sent.borrow().len(), before, "another tab disarmed it");
-
-    view.update(cx, |view, cx| view.toggle_panel_now(cx));
-    tick(cx);
-    view.update(cx, |view, cx| view.toggle_panel_now(cx));
-    tick(cx);
-    back(&view, cx);
-    click("pr-primary", cx);
-    assert_eq!(
-        fake.sent.borrow().len(),
-        before,
-        "hiding the Panel disarmed it"
-    );
+    assert!(!rows.iter().any(|row| row.starts_with("Close")), "{rows:?}");
 }
 
 /// A restored PR tab keeps its identity when the checkout has another PR.
