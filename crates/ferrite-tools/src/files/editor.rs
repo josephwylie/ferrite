@@ -511,8 +511,20 @@ impl Editor {
         range.start + within
     }
 
+    /// A line in view stays where it is, and one taller than the view while
+    /// any of it shows: its top is no nearer the caret.
     fn reveal_caret(&self) {
-        self.reveal_line(self.cursor_line());
+        let (line, view) = (self.cursor_line(), self.list.viewport_bounds());
+        let shown = self.list.bounds_for_item(line).is_some_and(|row| {
+            if row.size.height > view.size.height {
+                row.top() < view.bottom() && row.bottom() > view.top()
+            } else {
+                row.top() >= view.top() && row.bottom() <= view.bottom()
+            }
+        });
+        if !shown {
+            self.reveal_line(line);
+        }
     }
 
     /// Bring `line` into view. A line the list has not laid out has no
@@ -544,25 +556,47 @@ impl Editor {
 
     /// An edit: the text changes, and is saved after a pause.
     fn edit(&mut self, cx: &mut Context<Self>, act: impl FnOnce(&mut Line)) {
-        let was = self.starts.len();
+        let (was, from) = (self.starts.len(), self.line_of(self.text.selection().start));
         act(&mut self.text);
         self.goal_column = None;
         self.reindex();
-        if self.starts.len() != was {
-            self.list.reset(self.starts.len());
-        } else {
-            let line = self.cursor_line();
-            self.list.splice(line..line + 1, 1);
-        }
+        self.relist(was, from);
         self.revision += 1;
         self.closing = false;
         if self.save == SaveState::Saved {
             self.save = SaveState::Idle;
         }
         self.schedule_save(cx);
-        self.reveal_caret();
         cx.emit(Event::Edited);
         cx.notify();
+    }
+
+    /// The list after an edit that began on line `from` of `was`, with the
+    /// caret in view: only the lines it changed are laid out anew, so the
+    /// view stays where it is.
+    fn relist(&self, was: usize, from: usize) {
+        let (line, now) = (self.cursor_line(), self.starts.len());
+        if now == was {
+            self.reveal_caret();
+            return self.list.remeasure_items(line..line + 1);
+        }
+        let first = from.min(line);
+        // What follows the caret is what followed the edit.
+        match was.checked_sub(now - 1 - line).filter(|end| *end >= first) {
+            Some(end) => self.list.splice(first..end, line + 1 - first),
+            None => self.list.reset(now),
+        }
+        // The new lines have no height yet: they are under the one before
+        // them, a row each at least.
+        let (top, view) = (self.list.logical_scroll_top(), self.list.viewport_bounds());
+        let above = match first.checked_sub(1) {
+            Some(above) if first > top.item_ix => self.list.bounds_for_item(above).map(|row| row.bottom()),
+            _ => (first == top.item_ix).then_some(view.top()),
+        };
+        let bottom = above.map(|above| above + px(theme::LH_DIFF) * (line + 1 - first) as f32);
+        if !bottom.is_some_and(|bottom| bottom > view.top() && bottom <= view.bottom()) {
+            self.reveal_line(line);
+        }
     }
 
     fn schedule_save(&mut self, cx: &mut Context<Self>) {
@@ -597,26 +631,45 @@ impl Editor {
     }
 
     /// A page down begins with the last line now whole in view, and one up
-    /// ends with the first: a line wraps onto any number of rows, so the
+    /// ends with the first row: a line wraps onto any number of rows, so the
     /// lines drawn say how far that is. The caret keeps its place in the
     /// view, and at either end goes to the first or the last line.
     fn page(&mut self, down: bool, cx: &mut Context<Self>) {
-        let (caret, top) = (self.cursor_line(), self.list.logical_scroll_top());
+        let (caret, top, view) = (self.cursor_line(), self.list.logical_scroll_top(), self.list.viewport_bounds());
         let (bottom, last) = (self.last_whole_line(), self.starts.len() - 1);
-        let next = if down { bottom } else { self.page_above(top) };
-        let to = if down && bottom == last {
-            last.max(caret + 1)
-        } else if !down && top.item_ix == 0 {
+        let end = self.list.bounds_for_item(last).is_some_and(|row| row.bottom() <= view.bottom());
+        if down && end {
+            return self.step_lines(last.max(caret + 1) as isize - caret as isize, false, cx);
+        }
+        if !down && top.item_ix == 0 && top.offset_in_item == px(0.) {
             return self.step_lines(-(caret.max(1) as isize), false, cx);
-        } else if next == top.item_ix {
-            // One line fills the view.
-            if down { top.item_ix + 1 } else { top.item_ix - 1 }
+        }
+        let within = caret.clamp(top.item_ix, bottom) - top.item_ix;
+        let to = if down { self.page_below(top, bottom) } else { self.page_above(top) };
+        self.list.scroll_to(to);
+        let first = to.item_ix + usize::from(to.offset_in_item > px(0.));
+        let whole = self.list.bounds_for_item(first).is_some_and(|row| row.bottom() <= view.bottom());
+        let current = self.column_of(self.text.cursor());
+        let column = *self.goal_column.get_or_insert(current);
+        let at = if whole {
+            self.offset_at_column((first + within).min(self.last_whole_line()), column)
         } else {
-            let within = caret.clamp(top.item_ix, bottom) - top.item_ix;
-            self.list.scroll_to(ListOffset { item_ix: next, offset_in_item: px(0.) });
-            (next + within).min(self.last_whole_line())
+            self.offset_in_part_shown(to)
         };
-        self.step_lines(to as isize - caret as isize, false, cx);
+        // The view is where the page put it: nothing to reveal.
+        self.text.place_caret(at);
+        cx.notify();
+    }
+
+    /// Text in the middle of what the view shows of the line it begins in,
+    /// one it does not show whole. Near enough: a row holds about as much as
+    /// the next.
+    fn offset_in_part_shown(&self, top: ListOffset) -> usize {
+        let height = self.list.bounds_for_item(top.item_ix).map_or(px(0.), |row| row.size.height);
+        let shown = (height - top.offset_in_item).min(self.list.viewport_bounds().size.height);
+        let part = (top.offset_in_item + shown / 2.) / height;
+        let columns = self.column_of(self.line_range(top.item_ix).end);
+        self.offset_at_column(top.item_ix, (columns as f32 * part) as usize)
     }
 
     /// The last line laid out whole above the viewport's bottom, at least the
@@ -629,22 +682,42 @@ impl Editor {
             .unwrap_or(top)
     }
 
-    /// The line a page up from `top` begins with. A line never laid out is of
-    /// unknown height, and ends it early.
-    fn page_above(&self, top: ListOffset) -> usize {
+    /// Where a page down from `top` begins, `bottom` the last line whole in
+    /// view: a row short of a view on in a line that goes on below it.
+    fn page_below(&self, top: ListOffset, bottom: usize) -> ListOffset {
+        let view = self.list.viewport_bounds();
+        let goes_on = self.list.bounds_for_item(top.item_ix).is_some_and(|row| row.bottom() > view.bottom());
+        if goes_on {
+            let on = view.size.height - px(theme::LH_DIFF);
+            return ListOffset { item_ix: top.item_ix, offset_in_item: top.offset_in_item + on };
+        }
+        ListOffset { item_ix: bottom.max(top.item_ix + 1), offset_in_item: px(0.) }
+    }
+
+    /// Where a page up from `top` begins: at a line's own top, but in a line
+    /// taller than the view. A line never laid out is of unknown height, and
+    /// ends it early.
+    fn page_above(&self, top: ListOffset) -> ListOffset {
+        let view = self.list.viewport_bounds().size.height;
+        let mut left = view - px(theme::LH_DIFF);
+        if top.offset_in_item >= left {
+            return ListOffset { item_ix: top.item_ix, offset_in_item: top.offset_in_item - left };
+        }
+        left -= top.offset_in_item;
         let mut first = top.item_ix;
-        let row = |line| self.list.bounds_for_item(line).map(|row| row.size.height);
-        let mut left = self.list.viewport_bounds().size.height - row(first).unwrap_or_default();
         while first > 0 {
             self.list.scroll_to(ListOffset { item_ix: first - 1, offset_in_item: px(0.) });
-            let Some(height) = row(first - 1).filter(|height| *height <= left) else {
-                break;
-            };
-            left -= height;
+            match self.list.bounds_for_item(first - 1).map(|row| row.size.height) {
+                Some(height) if height <= left => left -= height,
+                Some(height) if height > view => {
+                    return ListOffset { item_ix: first - 1, offset_in_item: height - left };
+                }
+                _ => break,
+            }
             first -= 1;
         }
-        self.list.scroll_to(top);
-        first
+        let moved = first < top.item_ix || top.offset_in_item > px(0.);
+        ListOffset { item_ix: if moved { first } else { first - 1 }, offset_in_item: px(0.) }
     }
 
     fn line_start(&mut self, select: bool, cx: &mut Context<Self>) {
@@ -1330,6 +1403,20 @@ impl Editor {
         self.list.bounds_for_item(line - 1).is_some_and(|bounds| {
             bounds.top() >= viewport.top() && bounds.bottom() <= viewport.bottom()
         })
+    }
+
+    /// What the viewport shows of line `line` (1-based), in points from its
+    /// top, and its height.
+    pub fn part_in_view_for_test(&self, line: usize) -> Option<(Range<f32>, f32)> {
+        let (view, row) = (self.list.viewport_bounds(), self.list.bounds_for_item(line - 1)?);
+        let (from, to) = (row.top().max(view.top()) - row.top(), row.bottom().min(view.bottom()) - row.top());
+        (from < to).then(|| (f32::from(from)..f32::from(to), f32::from(row.size.height)))
+    }
+
+    /// Whether the caret has been drawn in the viewport since last asked.
+    pub fn caret_drawn_in_view_for_test(&self) -> bool {
+        let view = self.list.viewport_bounds();
+        self.caret_bounds.take().is_some_and(|caret| caret.top() >= view.top() && caret.bottom() <= view.bottom())
     }
 
     /// The first line (1-based) the viewport shows.

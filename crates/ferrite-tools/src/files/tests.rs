@@ -950,6 +950,83 @@ fn a_page_passes_over_no_wrapped_line(cx: &mut TestAppContext) {
     }
 }
 
+/// Nor over any part of a line taller than the view, with the caret in what
+/// shows, where typing leaves the view.
+#[gpui::test]
+fn a_page_shows_every_part_of_a_line_taller_than_the_view(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("page-tall", 1200., cx);
+    let file = root.join("src/lib.rs");
+    let text: String = (0..30).map(|line| format!("line {line} {}\n", "word ".repeat(if line % 7 == 3 { 9000 } else { line }))).collect();
+    std::fs::write(&file, text).unwrap();
+    open(&view, &file, true, cx);
+    let editor = view.read_with(cx, |view, _| view.shown_editor(thread()).expect("a code file"));
+    type_into("", cx);
+    for (key, end) in [("pagedown", 31), ("pageup", 1)] {
+        // How far into each line it has been seen, from the end it came from.
+        let mut seen = std::collections::HashMap::<usize, f32>::new();
+        for _ in 0..200 {
+            editor.read_with(cx, |editor, _| {
+                for line in 1..=31 {
+                    let Some((part, height)) = editor.part_in_view_for_test(line) else { continue };
+                    let (from, to) = if end == 1 { (height - part.end, height - part.start) } else { (part.start, part.end) };
+                    let so_far = seen.entry(line).or_default();
+                    assert!(from <= *so_far + 1., "{key}: line {line} from {so_far} to {from} never showed");
+                    *so_far = so_far.max(to);
+                }
+            });
+            if editor.read_with(cx, |editor, _| editor.caret_line_for_test()) == end {
+                break;
+            }
+            editor.read_with(cx, |editor, _| editor.caret_drawn_in_view_for_test());
+            cx.simulate_keystrokes(key);
+            tick(cx);
+            assert!(editor.read_with(cx, |editor, _| editor.caret_drawn_in_view_for_test()), "{key}: the caret is in view");
+        }
+        assert_eq!(seen.len(), 31, "{key}: every line showed");
+    }
+    // Into the first tall line, where a letter typed moves nothing.
+    for _ in 0..3 {
+        cx.simulate_keystrokes("pagedown");
+        tick(cx);
+    }
+    let shown = |cx: &mut VisualTestContext| editor.read_with(cx, |editor, _| editor.part_in_view_for_test(4).unwrap().0);
+    let before = shown(cx);
+    assert!(before.start > 0.);
+    type_into("x", cx);
+    assert_eq!(shown(cx), before);
+    assert!(editor.read_with(cx, |editor, _| editor.caret_drawn_in_view_for_test()));
+}
+
+/// What is typed in the middle of the view leaves the view where it is.
+#[gpui::test]
+fn typing_moves_the_view_only_when_the_caret_leaves_it(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("typing-view", 1200., cx);
+    let file = root.join("src/lib.rs");
+    std::fs::write(&file, "a line\n".repeat(300)).unwrap();
+    open(&view, &file, true, cx);
+    let editor = view.read_with(cx, |view, _| view.shown_editor(thread()).expect("a code file"));
+    type_into("", cx);
+    for _ in 0..3 {
+        cx.simulate_keystrokes("pagedown");
+        tick(cx);
+    }
+    let top = |cx: &mut VisualTestContext| editor.read_with(cx, |editor, _| editor.top_line_for_test());
+    let before = top(cx);
+    for key in ["x", "enter", "enter", "backspace", "x"] {
+        cx.simulate_keystrokes(key);
+        tick(cx);
+        assert_eq!(top(cx), before, "{key} moved the view");
+    }
+    for _ in 0..60 {
+        cx.simulate_keystrokes("enter");
+        tick(cx);
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.line_in_view_for_test(editor.caret_line_for_test()), "the caret is in view");
+        });
+    }
+    assert!(top(cx) > before);
+}
+
 #[gpui::test]
 fn typing_replaces_selected_file_text_through_platform_input(cx: &mut TestAppContext) {
     let (_view, _kept, file, _editor, cx) = open_editor("replace-selection", cx);
