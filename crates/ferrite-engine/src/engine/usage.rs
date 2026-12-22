@@ -13,6 +13,7 @@
 //! nothing found is not tried again until it restarts.
 
 use std::collections::HashMap;
+use std::time::SystemTime;
 
 use super::*;
 use crate::providers::UsageRead;
@@ -28,8 +29,9 @@ const READ_FOR: Duration = Duration::from_secs(90);
 #[derive(Default)]
 pub(super) struct UsageReads {
     running: Vec<Reading>,
-    /// When a read was last started for each account, in this Engine's life.
-    tried: HashMap<(Provider, Account), Instant>,
+    /// When a read was last started for each account, in this Engine's life:
+    /// wall time, which runs on while the machine sleeps.
+    tried: HashMap<(Provider, Account), SystemTime>,
 }
 
 /// One account's read, under way.
@@ -112,11 +114,13 @@ impl Engine {
         &mut self,
         accounts: impl IntoIterator<Item = (Provider, Account)>,
     ) -> bool {
+        let now = ferrite_core::clock::system_time();
+        let fresh = |at: &SystemTime| now.duration_since(*at).is_ok_and(|age| age < FRESH_FOR);
         let mut started = false;
         for (provider, account) in accounts {
             let known = !self.limit_cache.get(provider, &account).is_empty();
             let tried = self.usage_reads.tried.get(&(provider, account.clone()));
-            if tried.is_none_or(|at| known && at.elapsed() >= FRESH_FOR) {
+            if tried.is_none_or(|at| known && !fresh(at)) {
                 started |= self.start_usage_read(provider, account, !known);
             }
         }
@@ -127,7 +131,7 @@ impl Engine {
     fn start_usage_read(&mut self, provider: Provider, account: Account, turn: bool) -> bool {
         self.usage_reads
             .tried
-            .insert((provider, account.clone()), Instant::now());
+            .insert((provider, account.clone()), ferrite_core::clock::system_time());
         let mut reads = self.usage_reads.running.iter();
         let running = reads.any(|read| read.provider == provider && read.account == account);
         if self.restarting || running {

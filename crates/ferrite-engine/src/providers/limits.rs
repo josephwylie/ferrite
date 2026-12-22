@@ -22,7 +22,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
@@ -293,7 +293,7 @@ fn served(kept: &RateLimitWindow, now: u64) -> bool {
 }
 
 fn now() -> u64 {
-    SystemTime::now()
+    ferrite_core::clock::system_time()
         .duration_since(UNIX_EPOCH)
         .map(|since| since.as_secs())
         .unwrap_or_default()
