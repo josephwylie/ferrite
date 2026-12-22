@@ -2256,11 +2256,11 @@ mod tests {
 
     /// A failed background command hands back its code once, whether the
     /// CLI's summary says it or the last line of its output, and what it
-    /// printed.
+    /// printed. A last line that names another code is the command's own.
     #[test]
     fn a_failed_background_command_hands_back_its_code_and_output() {
         let file = std::env::temp_dir().join(format!("ferrite-exit-{}.output", std::process::id()));
-        let handed_back = |printed: &str, summary: &str| {
+        let handed_back = |printed: &str, status: &str, summary: &str| {
             std::fs::write(&file, printed).unwrap();
             let mut decoder = Decoder::default();
             [
@@ -2272,14 +2272,14 @@ mod tests {
                     "content":"Command running in background with ID: b1."}]},
                     "tool_use_result":{"backgroundTaskId":"b1"}}),
                 json!({"type":"system","subtype":"task_notification","session_id":"s1","uuid":"t1",
-                    "task_id":"b1","tool_use_id":"call","status":"failed",
+                    "task_id":"b1","tool_use_id":"call","status":status,
                     "output_file":file.to_str().unwrap(),"summary":summary}),
             ]
             .iter()
             .flat_map(|frame| decoder.decode(&frame.to_string()))
             .filter_map(|event| match event {
                 SessionEvent::Activity(ActivityEvent::MainContent {
-                    event: ExecutionEvent::ToolCompleted { output, is_error: true, result, .. },
+                    event: ExecutionEvent::ToolCompleted { output, result, .. },
                     ..
                 }) => Some((output, result)),
                 _ => None,
@@ -2292,11 +2292,15 @@ mod tests {
             ("oops\n", summary, "Exit code 3\noops\n"),
             ("\n[exited with code 3]\n", summary, "Exit code 3\n"),
             ("oops\n[exited with code 3]\n", "Background command \"x\" failed", "Exit code 3\noops"),
+            ("[exited with code 4]\n", summary, "Exit code 3\n[exited with code 4]\n"),
         ] {
-            let (said, result) = handed_back(printed, summary);
+            let (said, result) = handed_back(printed, "failed", summary);
             assert_eq!(said, output);
             assert!(matches!(result, ferrite_core::ToolResult::Command { exit_code: Some(3), .. }));
         }
+        let done = |printed| handed_back(printed, "completed", "Background command \"x\" completed").0;
+        assert_eq!(done("fine\n[exited with code 0]\n"), "fine");
+        assert_eq!(done("fine\n[exited with code 4]\n"), "fine\n[exited with code 4]\n");
         let _ = std::fs::remove_file(file);
     }
 

@@ -2,7 +2,11 @@ use super::*;
 use ferrite_core::progress::{BackgroundTask, ProgressEvent, TaskStatus};
 
 fn running(fake: &Fake, tasks: &[(&str, &str)]) {
-    fake.streams.borrow()[0]
+    running_in(fake, 0, tasks);
+}
+
+fn running_in(fake: &Fake, thread: usize, tasks: &[(&str, &str)]) {
+    fake.streams.borrow()[thread]
         .send(SessionEvent::Progress {
             event: ProgressEvent::BackgroundSnapshot {
                 tasks: tasks
@@ -94,7 +98,11 @@ fn details_lists_the_work_under_the_line_until_hide(cx: &mut TestAppContext) {
 /// Launch `command` into the background as `call`, the provider's task
 /// `task:<call>`.
 fn launch_command(fake: &Fake, call: &str, command: &str, title: &str) {
-    let send = |event: SessionEvent| fake.streams.borrow()[0].send(event).unwrap();
+    launch_command_in(fake, 0, call, command, title);
+}
+
+fn launch_command_in(fake: &Fake, thread: usize, call: &str, command: &str, title: &str) {
+    let send = |event: SessionEvent| fake.streams.borrow()[thread].send(event).unwrap();
     send(SessionEvent::ToolStarted {
         id: call.into(),
         name: "Bash".into(),
@@ -346,6 +354,26 @@ fn a_finished_tasks_stop_is_forgotten(cx: &mut TestAppContext) {
     assert!(debug_bounds(cx, "background-stop-says-Stop".into()).is_some(), "the line is plain Stop again");
 }
 
+/// Main's `Agent` call `call`, in the background or awaited, and the agent
+/// it started.
+fn launch_agent(fake: &Fake, call: &str, background: bool) -> ferrite_core::activity::AgentKey {
+    let send = |event: SessionEvent| fake.streams.borrow()[0].send(event).unwrap();
+    send(SessionEvent::ToolStarted {
+        id: call.into(),
+        name: "Agent".into(),
+        input: serde_json::json!({"description": call, "prompt": "Read the docs"}),
+    });
+    if background {
+        send(SessionEvent::ToolCompleted {
+            id: call.into(),
+            output: "Async agent launched.".into(),
+            is_error: false,
+            result: ferrite_core::ToolResult::Background { task: format!("agent:{call}") },
+        });
+    }
+    working_agent(fake, call, call)
+}
+
 fn working_agent(fake: &Fake, native: &str, name: &str) -> ferrite_core::activity::AgentKey {
     use ferrite_core::activity::{ActivityEvent, AgentInfo, AgentKey, AgentStatus, Subject, TranscriptCoverage};
     let key = AgentKey::new(Provider::Claude, "ui-fixture", native);
@@ -501,22 +529,8 @@ fn opening_a_background_agent_shows_its_full_chat(cx: &mut TestAppContext) {
 fn an_agent_is_in_the_tab_while_main_is_busy(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("background-inventory-busy", 1);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    let send = |event: SessionEvent| fake.streams.borrow()[0].send(event).unwrap();
-    for id in ["toolu_bg", "toolu_fg"] {
-        send(SessionEvent::ToolStarted {
-            id: id.into(),
-            name: "Agent".into(),
-            input: serde_json::json!({"description": id, "prompt": "Read the docs"}),
-        });
-    }
-    send(SessionEvent::ToolCompleted {
-        id: "toolu_bg".into(),
-        output: "Async agent launched.".into(),
-        is_error: false,
-        result: ferrite_core::ToolResult::Background { task: "agent:bg".into() },
-    });
-    working_agent(&fake, "toolu_bg", "In the background");
-    working_agent(&fake, "toolu_fg", "Waited on");
+    launch_agent(&fake, "toolu_bg", true);
+    launch_agent(&fake, "toolu_fg", false);
     tick(cx);
     assert!(view.read_with(cx, |view, cx| {
         view.cockpit.read(cx).thread(view.panes[0].thread().unwrap()).unwrap().busy()
@@ -636,4 +650,135 @@ fn a_finished_command_says_once_how_it_ended(cx: &mut TestAppContext) {
         opened("background-finished-1", "Failed"),
         ["$ echo oops; exit 3", "oops", "[exited with code 3]"]
     );
+}
+
+/// An open list is the operator's: it stands through Main's turns, every
+/// piece of work that still runs keeps its row, and it goes with the last.
+#[gpui::test]
+fn an_open_list_keeps_its_rows_through_mains_turns(cx: &mut TestAppContext) {
+    use ferrite_core::activity::{ActivityEvent, AgentStatus};
+    let (core, fake) = cockpit("background-tree-turns", 1);
+    let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    let ended = |key: &ferrite_core::activity::AgentKey| {
+        let event = ActivityEvent::Status { key: key.clone(), state: AgentStatus::Idle };
+        fake.streams.borrow()[0].send(SessionEvent::Activity(event)).unwrap();
+    };
+    let handed_back = |call: &str| {
+        fake.streams.borrow()[0]
+            .send(SessionEvent::ToolCompleted {
+                id: call.into(),
+                output: "Read.".into(),
+                is_error: false,
+                result: ferrite_core::ToolResult::Opaque,
+            })
+            .unwrap();
+    };
+    let first = launch_agent(&fake, "toolu_first", true);
+    // Awaited, and still working after the turn that waited on it.
+    let outlived = launch_agent(&fake, "toolu_outlived", false);
+    let last = launch_agent(&fake, "toolu_last", true);
+    end_turn(&fake);
+    tick(cx);
+    press_details(cx);
+    let rows = |cx: &mut gpui::VisualTestContext| {
+        ["toolu_first", "toolu_outlived", "toolu_last"]
+            .map(|call| debug_bounds(cx, format!("background-tree-{call}")).is_some())
+    };
+    assert_eq!(rows(cx), [true; 3]);
+
+    fake.streams.borrow()[0].send(SessionEvent::TextDelta { text: "Working on it".into() }).unwrap();
+    tick(cx);
+    assert_eq!(rows(cx), [true; 3], "Main's turn takes no row");
+    assert_eq!(drawn(cx, "background-work-title"), "Running 3 subagents");
+
+    ended(&first);
+    handed_back("toolu_first");
+    tick(cx);
+    assert_eq!(rows(cx), [false, true, true], "only the ended one goes");
+    end_turn(&fake);
+    tick(cx);
+    assert_eq!(rows(cx), [false, true, true]);
+    assert_eq!(drawn(cx, "background-details"), "Hide");
+
+    ended(&outlived);
+    ended(&last);
+    handed_back("toolu_last");
+    tick(cx);
+    assert!(debug_bounds(cx, "background-work-line".into()).is_none());
+}
+
+/// Subagents stand in the order of their calls, as commands do, in the
+/// list and in the tab alike.
+#[gpui::test]
+fn work_stands_in_call_order_subagents_first(cx: &mut TestAppContext) {
+    let (core, fake) = cockpit("background-order", 1);
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    launch_command(&fake, "run", "npm run dev", "Start the server");
+    launch_agent(&fake, "toolu_z", true);
+    launch_agent(&fake, "toolu_a", true);
+    end_turn(&fake);
+    tick(cx);
+    open_background_tab(&view, cx);
+    press_details(cx);
+    let tops = ["toolu_z", "toolu_a", "run"].map(|call| bounds(cx, format!("background-tree-{call}")).top());
+    assert!(tops[0] < tops[1] && tops[1] < tops[2], "{tops:?}");
+    for (row, title) in ["toolu_z", "toolu_a", "Start the server"].into_iter().enumerate() {
+        let row = drawn(cx, &format!("background-running-{row}"));
+        assert!(row.contains(title), "{row}");
+    }
+}
+
+/// `Details` pressed while calls still arrive opens the list, though the
+/// line has moved from under the pointer before the button is let go.
+#[gpui::test]
+fn details_opens_the_list_while_calls_still_arrive(cx: &mut TestAppContext) {
+    let (core, fake) = cockpit("background-details-burst", 1);
+    let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    launch_command(&fake, "call-1", "sleep 41", "Job 1");
+    launch_command(&fake, "call-2", "sleep 42", "Job 2");
+    tick(cx);
+    let details = bounds(cx, "background-details".into());
+    cx.simulate_mouse_down(details.center(), gpui::MouseButton::Left, gpui::Modifiers::none());
+    for job in 3..=12 {
+        launch_command(&fake, &format!("call-{job}"), "sleep 50", &format!("Job {job}"));
+    }
+    tick(cx);
+    assert!(!bounds(cx, "background-details".into()).contains(&details.center()), "the line moved");
+    cx.simulate_mouse_up(details.center(), gpui::MouseButton::Left, gpui::Modifiers::none());
+    tick(cx);
+    assert_eq!(drawn(cx, "background-details"), "Hide");
+    assert!(debug_bounds(cx, "background-tree".into()).is_some());
+}
+
+/// A window that starts watching a Thread whose background command already
+/// runs (it restarted, or was on another Thread) reads it as running since
+/// its launch, not as cut off.
+#[gpui::test]
+fn a_window_that_comes_later_reads_a_running_command_as_running(cx: &mut TestAppContext) {
+    let held = hold_wall_clock();
+    let (core, fake) = cockpit("background-late-window", 2);
+    let thread = core.threads()[1];
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    tick(cx);
+    launch_command_in(&fake, 1, "call", "sleep 600", "Long bg");
+    running_in(&fake, 1, &[("task:call", "Long bg")]);
+    fake.streams.borrow()[1]
+        .send(SessionEvent::TurnEnded {
+            outcome: ferrite_core::TurnOutcome::Completed,
+            cost_usd: None,
+        })
+        .unwrap();
+    tick(cx);
+    held.advance(Duration::from_secs(75));
+    view.update(cx, |view, cx| view.show_thread(thread, cx));
+    tick(cx);
+    tick(cx);
+    assert_eq!(drawn(cx, "background-line-clock"), "1m 15s");
+    press_details(cx);
+    let branch = drawn(cx, "background-tree-call");
+    assert!(branch.contains("No output yet") && branch.contains("1m 15s"), "{branch}");
+    open_background_tab(&view, cx);
+    let row = drawn(cx, "background-running-0");
+    assert!(row.contains("Long bg") && row.contains("1m 15s"), "{row}");
+    assert!(debug_bounds(cx, "background-finished-0".into()).is_none(), "it has not finished");
 }
