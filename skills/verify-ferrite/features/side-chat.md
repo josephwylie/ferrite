@@ -26,7 +26,8 @@ turn has nothing to fork.
 
 - **Open.** Show the Panel (`fv key cmd-alt-b`), `fv click --selector panel-plus`, `fv key s`. `fv find side-chat-composer` answers; `fv focus` names `SideChat`.
 - **Decision.** `fv type "Use the Bash tool to run: touch side.txt . Do nothing else."`, `fv key enter`, then wait until `fv cli -- thread get 2` says `blocked` (the fork is Thread `2` in a fresh run). `fv find decision-head` lies inside `fv find side-chat`. `fv shot side-chat-approval`. `fv key 1`: the card goes and `repo/side.txt` exists.
-- **Hidden.** Ask for another tool, then hide the Panel (`fv key cmd-alt-b`). `fv shot side-chat-hidden`: the Thread's nav row has the amber dot. `fv key cmd-d`, or a press on the row, brings the Panel back on the side chat with its card.
+- **Hidden.** Ask for another tool, then hide the Panel (`fv key cmd-alt-b`). `fv shot side-chat-hidden`: the Thread's nav row has the amber dot. `fv key cmd-d`, or a press on the row, brings the Panel back on the side chat with its card. So does the row from another tab, and from another Thread.
+- **Menu.** On a waiting card, `fv click --selector request-more-2-<serial>`: `fv find decision-allow-menu` ends inside the window, at the Panel's default width and dragged to its least.
 - **Escape.** Have the Thread run `sleep 45 && touch main.txt` (`fv cli -- agent prompt 1 "…"`) and the side chat `sleep 60 && touch side-late.txt`, and allow both (`fv cli -- decision answer`). With the keyboard in the side chat, `fv key escape`: `thread get 2` says `interrupted` and `thread get 1` still `working`. `main.txt` comes, `side-late.txt` never does.
 
 ## Gotchas
