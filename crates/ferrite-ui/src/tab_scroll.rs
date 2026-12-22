@@ -2,10 +2,10 @@
 //! row and the Files tool's file tabs share it. The wheel's vertical turn
 //! scrolls the row, a chevron at each end with more to show eases it by
 //! `tab_scroll_step` (it jumps under reduced motion), and `reveal` brings a
-//! tab into view. Both rest with a whole tab at the row's start; `tail`
-//! after the last tab gives the row's end room to. Once the row overflows both chevron slots stay in the
-//! layout, the end with nothing more dimmed and inert, so the viewport
-//! never changes width as a chevron comes and goes.
+//! tab into view. Both rest with a whole tab at the row's start; the tail
+//! `settle` answers gives the row's end room to. Once the row overflows both
+//! chevron slots stay in the layout, the end with nothing more dimmed and
+//! inert, so the viewport never changes width as a chevron comes and goes.
 
 use std::cell::Cell;
 use std::ops::Deref;
@@ -65,7 +65,7 @@ pub struct TabScroll {
     tween: Cell<Option<Tween>>,
     /// Whether the chevron slots are in the layout, settled once a frame.
     slotted: Cell<bool>,
-    /// How wide `tail` is drawn, settled once a frame.
+    /// How wide the row's tail is drawn, settled once a frame.
     tail: Cell<f32>,
     /// The tab `reveal` asked for, until a frame draws the row where it
     /// was aimed. An aim lands in the next frame's layout, but a row can
@@ -121,7 +121,13 @@ impl TabScroll {
     /// wider than the row would be without the slots, which the viewport,
     /// the most it scrolls and the slots' own width recover whichever state
     /// the last frame drew.
-    pub fn settle(&self, cx: &gpui::App) {
+    ///
+    /// Answers the row's tail, the room after its last tab that lets it rest
+    /// on a whole tab at its end too. It must be the row's last child: the
+    /// next frame takes its width off what the row scrolls, so a row without
+    /// it never settles.
+    #[must_use = "the tail is the row's last child"]
+    pub fn settle(&self, cx: &gpui::App) -> Option<gpui::Div> {
         let slots = if self.slotted.get() { 2. * CHEVRON.side() } else { 0. };
         let most = self.most() - self.tail.get();
         let slotted = most > slots + 0.5;
@@ -144,15 +150,16 @@ impl TabScroll {
             }
             None => {}
         }
-        let Some(tween) = self.tween.get() else {
-            return;
-        };
-        let now = cx.background_executor().now();
-        let reduced = motion::reduced_motion(cx);
-        self.set(tween.value(now, reduced));
-        if !tween.running(now, reduced) {
-            self.tween.set(None);
+        if let Some(tween) = self.tween.get() {
+            let now = cx.background_executor().now();
+            let reduced = motion::reduced_motion(cx);
+            self.set(tween.value(now, reduced));
+            if !tween.running(now, reduced) {
+                self.tween.set(None);
+            }
         }
+        // The row's gap stands before it.
+        (tail > 0.5).then(|| gpui::div().flex_shrink_0().ml(px(-S1)).w(px(tail)))
     }
 
     /// Where the tabs start, as the last frame laid them out.
@@ -168,14 +175,6 @@ impl TabScroll {
     /// The first tab's start at or past `at`.
     fn start_from(&self, at: f32) -> Option<f32> {
         self.starts().find(|start| *start >= at - 0.5)
-    }
-
-    /// The room after the last tab that lets the row rest on a whole tab
-    /// at its end too: the row's last child.
-    pub fn tail(&self) -> Option<gpui::Div> {
-        let tail = self.tail.get();
-        // The row's gap stands before it.
-        (tail > 0.5).then(|| gpui::div().flex_shrink_0().ml(px(-S1)).w(px(tail)))
     }
 
     /// Whether the row is mid-ease or owes a reveal the frame that checks

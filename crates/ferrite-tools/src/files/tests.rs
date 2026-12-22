@@ -22,16 +22,11 @@ struct Kept {
     changes: Entity<ChangesView>,
 }
 
-/// The Panel's column, which Files fills under the Panel's head. Once a
-/// frame it asks for the next while a tabs row is mid-ease or owes the
-/// frame that checks its aim, as the Cockpit's root does.
+/// The Panel's column, which Files fills under the Panel's head.
 struct Column(Entity<FilesView>);
 
 impl Render for Column {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.0.read(cx).tabs_scrolling(cx) {
-            window.request_animation_frame();
-        }
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div().size_full().flex().flex_col().child(self.0.clone())
     }
 }
