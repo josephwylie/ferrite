@@ -6,11 +6,14 @@
 use std::time::Duration;
 
 use ferrite_ui::testing::{click, mount, record, shows};
+use gpui::prelude::*;
 use gpui::{
-    size, Bounds, DummyKeyboardMapper, KeyBinding, KeyBindingContextPredicate, Modifiers,
+    div, px, size, Bounds, DummyKeyboardMapper, KeyBinding, KeyBindingContextPredicate, Modifiers,
     TestAppContext, VisualTestContext,
 };
 
+use super::save::SaveState;
+use super::tree::Status;
 use super::*;
 use crate::changes::Diff;
 
