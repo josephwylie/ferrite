@@ -725,9 +725,18 @@ fn enter_opens_the_row_the_keyboard_is_on(cx: &mut TestAppContext) {
     assert!(shows(cx, "prs-rows"), "back on the list");
 
     cx.simulate_keystrokes("tab");
-    cx.simulate_keystrokes("tab");
     activate("enter", cx);
-    assert_eq!(shown_pr(&world, cx), Some(3), "the second by ⇥, though 7 was opened last");
+    assert_eq!(shown_pr(&world, cx), Some(3), "⇥ goes on from the row left, to the second");
+    cx.simulate_keystrokes("escape");
+    tick(cx);
+    cx.simulate_keystrokes("shift-tab");
+    activate("enter", cx);
+    assert_eq!(shown_pr(&world, cx), Some(7), "and ⇧⇥ back to the first");
+    cx.simulate_keystrokes("escape");
+    tick(cx);
+    cx.simulate_keystrokes("down");
+    activate("enter", cx);
+    assert_eq!(shown_pr(&world, cx), Some(3));
     cx.simulate_keystrokes("escape");
     tick(cx);
 

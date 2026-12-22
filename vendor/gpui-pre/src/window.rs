@@ -3964,6 +3964,19 @@ impl Window {
         self.rendered_frame.hitboxes.iter().map(|hitbox| hitbox.id)
     }
 
+    /// Ferrite's patch: focus has moved since the last frame, from or to an
+    /// element that frame drew in `range`. `Window::focus` redraws every view,
+    /// but not for a move made while drawing.
+    pub(crate) fn focus_moved_through(&self, range: &Range<PrepaintStateIndex>) -> bool {
+        let last = &self.rendered_frame;
+        let nodes = range.start.dispatch_tree_index..range.end.dispatch_tree_index;
+        self.focus != last.focus
+            && [self.focus, last.focus].into_iter().flatten().any(|focus| {
+                let node = last.dispatch_tree.focusable_node_id(focus);
+                node.is_some_and(|node| nodes.contains(&node.index()))
+            })
+    }
+
     pub(crate) fn reuse_paint(&mut self, range: Range<PaintIndex>) {
         // Ferrite's patch: as `reuse_prepaint`, for the paint ranges.
         let to = self.paint_index();

@@ -1381,18 +1381,17 @@ impl Render for CockpitView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         ferrite_ui::motion::hover_frame_start(cx);
         self.measure_review_column(window);
-        if let Some((_, editor)) = self.rename.shown() {
-            let line = editor.read(cx).focus_handle(cx);
-            if !line.is_focused(window) {
-                window.focus(&line, cx);
-            }
-        }
         // Seen is on screen while the window has focus, and the window
         // coming back reads what it shows, which every part then draws.
         self.hear_window(window, cx);
         self.tend_history(cx);
         self.tend_popup_focus(window, cx);
         self.tend_covered_focus(window, cx);
+        // A rename no cover ended has the keyboard.
+        if let Some((_, editor)) = self.rename.shown() {
+            let line = editor.read(cx).focus_handle(cx);
+            window.focus(&line, cx);
+        }
         let root = self.render_cockpit(window, cx);
         // The motion tail: the cockpit is the window's root view, so this
         // runs once per frame, after every hover blend has been read. A
@@ -1802,6 +1801,7 @@ impl CockpitView {
         {
             window.focus(&wanted, cx);
         }
+        self.note_keyboard(window, cx);
 
         let frame = || div().flex_1().min_w_0().min_h_0();
         let visible = self.visible_indices(cx);

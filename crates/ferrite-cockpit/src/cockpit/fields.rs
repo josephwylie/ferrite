@@ -2,6 +2,7 @@
 //! keyboard from a field the operator is typing in. A new field needs no
 //! word in the pump; being a Composer is enough.
 
+use super::popups::Back;
 use super::*;
 
 /// What the rule remembers from the frame before. Private to this module,
@@ -12,16 +13,22 @@ pub(super) struct FieldWatch {
     seen: Option<FocusHandle>,
     /// What the pump wanted the keyboard on then.
     handed: Option<FocusHandle>,
-    /// What held the keyboard on the board, for when it is back.
-    under: Option<Under>,
+    /// The layers that had the keyboard, from the board up to the last
+    /// frame's topmost.
+    held: Vec<Held>,
 }
 
-/// The keyboard as the board last had it, with nothing over it.
-struct Under {
-    pane: Option<PaneIdentity>,
-    focus: FocusHandle,
-    /// What has held it since a destination or a float stands over the board.
-    cover: Option<FocusHandle>,
+/// The board, or what stands over it.
+#[derive(Clone, Copy, PartialEq)]
+enum Layer {
+    Board(Option<PaneIdentity>),
+    Cover(gpui::EntityId),
+}
+
+/// The keyboard as a layer had it while it was the topmost.
+struct Held {
+    layer: Layer,
+    keyboard: Back,
 }
 
 impl CockpitView {
@@ -76,31 +83,71 @@ impl CockpitView {
         index == self.board_pane(cx) || index == self.focused(cx)
     }
 
-    /// The keyboard goes back where it was as what stood over the Thread
-    /// closes: a sheet, a destination, a float. Tended once a frame, before
+    /// The window's layers from the board up: the destination in its place,
+    /// the sheet over that, the float over both.
+    fn layers(&self, cx: &gpui::App) -> Vec<Layer> {
+        let pane = self.panes.get(self.focused(cx)).map(|pane| pane.identity);
+        let destination = self.destination.as_ref().map(|destination| match &destination.shows {
+            destination::Shows::Factory(_, view) => view.entity_id(),
+            destination::Shows::Prs => self.prs.entity_id(),
+            destination::Shows::Usage(view, _) => view.entity_id(),
+        });
+        let sheet = self.sheets.read(cx).up().map(sheets::Sheet::id);
+        let palette = self.floats.palette.as_ref().map(Entity::entity_id);
+        let float = palette.or(self.floats.shortcuts.as_ref().map(Entity::entity_id));
+        let covers = [destination, sheet, float].into_iter().flatten().map(Layer::Cover);
+        std::iter::once(Layer::Board(pane)).chain(covers).collect()
+    }
+
+    /// What comes over the Thread ends a line being edited in the sidebar,
+    /// and as it closes the keyboard goes back where the layer now topmost
+    /// had it, however many covers came between. Tended once a frame, before
     /// the focus rule.
     pub(super) fn tend_covered_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.tend_sheet_focus(window, cx);
-        if self.sheet_up(cx) {
+        let layers = self.layers(cx);
+        let top = layers[layers.len() - 1];
+        let now = self.keyboard(window, cx);
+        // The list's cursor walks without a frame of the window's, and is
+        // gone once the list has let go of the keyboard.
+        let cursor = self.nav_view.read(cx).cursor.clone();
+        let held = &mut self.field_watch.held;
+        if let Some(Held { keyboard: Back::Nav(at), .. }) = held.last_mut() {
+            *at = cursor.or(at.take());
+        }
+        if let Some(last) = held.last().filter(|last| last.layer != top) {
+            // A command run from the palette may have moved the keyboard on.
+            let moved_on = last.keyboard != now;
+            held.retain(|held| layers.contains(&held.layer));
+            // What it goes back to may not have been in the last frame:
+            // `field_holds_keyboard` leaves it be for the one that draws it.
+            if let Some(held) = held.last().filter(|held| held.layer == top && !moved_on) {
+                let back = held.keyboard.clone();
+                self.give_back(back, window, cx);
+            }
+        }
+        let opened = matches!(top, Layer::Cover(_))
+            && self.field_watch.held.iter().all(|held| held.layer != top);
+        if opened {
+            self.finish_rename(false, cx);
+            self.nav_view.update(cx, |nav, cx| nav.finish_snooze(false, cx));
+        }
+    }
+
+    /// Keep where the topmost layer has the keyboard, once the focus rule
+    /// has placed it. A popup and a line edited in the sidebar have it only
+    /// until they close, so it stays as they found it.
+    pub(super) fn note_keyboard(&mut self, window: &Window, cx: &gpui::App) {
+        let editing = self.rename.is_open() || self.nav_view.read(cx).snooze_line().is_some();
+        if self.popup_up() || editing {
             return;
         }
-        let focused = window.focused(cx);
-        if self.destination_shown() || self.sheet_float_open() {
-            if let Some(under) = &mut self.field_watch.under {
-                under.cover = focused;
-            }
+        let Some(layer) = self.layers(cx).pop() else {
             return;
-        }
-        let pane = self.panes.get(self.focused(cx)).map(|pane| pane.identity);
-        // A command run from the palette, or a Thread opened there, may have
-        // moved the keyboard on. What it goes back to was not in the last
-        // frame: `field_holds_keyboard` leaves it be for the one that draws it.
-        if let Some(under) = self.field_watch.under.take() {
-            if under.cover.is_some() && under.cover == focused && under.pane == pane {
-                window.focus(&under.focus, cx);
-            }
-        }
-        self.field_watch.under = window.focused(cx).map(|focus| Under { pane, focus, cover: None });
+        };
+        let keyboard = self.keyboard(window, cx);
+        let held = &mut self.field_watch.held;
+        held.retain(|held| held.layer != layer);
+        held.push(Held { layer, keyboard });
     }
 
     /// Whether a text field holds the keyboard the pump must leave alone:

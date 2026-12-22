@@ -859,4 +859,28 @@ fn what_opens_over_the_shell_takes_its_keyboard_and_gives_it_back(cx: &mut TestA
         assert!(!covered(cx), "{over}: Escape closes it");
         assert!(held(cx), "{over}: the shell has the keyboard back");
     }
+    // One gives way to the next, from the palette's list, or stands under
+    // or over it, by its key.
+    for (first, next, closes) in [
+        ("cmd-k", "cmd-,", 2),
+        ("cmd-k", "cmd-shift-u", 2),
+        ("cmd-k", "S e t t i n g s enter", 1),
+        ("cmd-k", "N e w space p r o j e c t enter", 1),
+        ("cmd-,", "cmd-k", 2),
+        ("cmd-shift-u", "cmd-k", 2),
+        ("cmd-shift-u", "cmd-,", 2),
+    ] {
+        cx.simulate_keystrokes(first);
+        tick(cx);
+        cx.simulate_keystrokes(next);
+        tick(cx);
+        for _ in 0..closes {
+            assert!(covered(cx) && !held(cx), "{first}, {next}: the shell is covered");
+            cx.simulate_keystrokes("escape");
+            tick(cx);
+            tick(cx);
+        }
+        assert!(!covered(cx), "{first}, {next}: closed");
+        assert!(held(cx), "{first}, {next}: the shell has the keyboard back");
+    }
 }
