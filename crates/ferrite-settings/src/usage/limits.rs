@@ -111,7 +111,8 @@ fn section(
 
 /// An account: its name, which says under the pointer when it was read,
 /// its plan, and a line for each window; the lines go under the name where
-/// the page is narrow.
+/// the page is narrow. Windows read before the sign-in expired stay, with
+/// the way to sign in under the name.
 fn account(
     id: String,
     usage: &AccountUsage,
@@ -130,17 +131,14 @@ fn account(
         Some(read) => name.tip(read),
         None => name,
     };
+    let mut sign_in = usage.expired.then(|| sign_in(&id, usage.key.clone(), cx));
     let windows: Vec<AnyElement> = if usage.limits.is_empty() {
-        let word = if usage.reading {
-            Some("Reading\u{2026}")
-        } else if usage.expired {
-            None
-        } else {
-            Some("Not reported")
-        };
-        vec![match word {
-            Some(word) => div().text_color(rgb(TEXT_3)).child(word).into_any_element(),
-            None => sign_in(&id, usage.key.clone(), cx).into_any_element(),
+        let word =
+            |word: &'static str| div().text_color(rgb(TEXT_3)).child(word).into_any_element();
+        vec![match sign_in.take() {
+            _ if usage.reading => word("Reading\u{2026}"),
+            Some(sign_in) => sign_in.into_any_element(),
+            None => word("Not reported"),
         }]
     } else {
         usage
@@ -162,15 +160,16 @@ fn account(
                 .w(px(ACCOUNT_W))
                 .flex_shrink_0()
                 .flex()
-                .items_start()
-                .gap(px(S4))
-                .child(name)
-                .children(
-                    usage
-                        .plan
-                        .clone()
-                        .map(|plan| div().flex_shrink_0().text_color(rgb(TEXT_3)).child(plan)),
-                ),
+                .flex_col()
+                .child(
+                    div().flex().items_start().gap(px(S4)).child(name).children(
+                        usage
+                            .plan
+                            .clone()
+                            .map(|plan| div().flex_shrink_0().text_color(rgb(TEXT_3)).child(plan)),
+                    ),
+                )
+                .children(sign_in),
         )
         .child(
             div()

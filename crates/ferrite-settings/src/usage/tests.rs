@@ -195,6 +195,37 @@ fn an_expired_sign_in_says_to_sign_in_again(cx: &mut TestAppContext) {
     assert_eq!(heard.take(), [sign_in.clone(), sign_in]);
 }
 
+/// What an account had left before its sign-in expired stays, every line
+/// where it was, with the way to sign in under its name; a reading by
+/// another computer whose sign-in works needs none.
+#[gpui::test]
+fn an_expired_sign_in_with_old_readings_says_so_too(cx: &mut TestAppContext) {
+    let limits = || RateLimits::from([read(LimitWindow::weekly(), 0.41, 3 * DAY, 60)]);
+    let mut here = machine("here", limits());
+    let (_view, cx) = open(vec![here.clone()], cx);
+    let line = bounds(cx, "usage-claude-0-weekly");
+    here.sign_ins[0].1 = SignIn::Expired;
+    let (_view, cx) = open(vec![here.clone()], cx);
+    assert_eq!(text(cx, "usage-claude-0-sign-in"), "Sign in again");
+    assert_eq!(bounds(cx, "usage-claude-0-weekly"), line);
+    let under = |cx: &mut VisualTestContext| {
+        let (name, sign_in) = (
+            bounds(cx, "usage-claude-0"),
+            bounds(cx, "usage-claude-0-sign-in"),
+        );
+        assert_eq!(sign_in.left(), name.left());
+        assert!(sign_in.top() > name.top() + px(LH_LG));
+        sign_in
+    };
+    under(cx);
+    cx.simulate_resize(size(px(520.), px(700.)));
+    cx.run_until_parked();
+    assert!(under(cx).bottom() <= bounds(cx, "usage-claude-0-weekly").top());
+
+    let (_view, cx) = open(vec![here, machine("box", limits())], cx);
+    assert!(!shows(cx, "usage-claude-0-sign-in"));
+}
+
 /// The mark says its share under the pointer, and the reset time its
 /// date and what is left.
 #[gpui::test]
