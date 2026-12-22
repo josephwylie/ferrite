@@ -21,7 +21,7 @@ use gpui::{
     div, px,
 };
 
-use crate::accounts::{AccountsInputs, usages};
+use crate::accounts::{AccountsInputs, Key, usages};
 
 mod limits;
 mod spend;
@@ -72,12 +72,14 @@ pub struct UsageView {
     next_ask: Task<()>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UsageEvent {
     /// Esc: the board comes back.
     Leave,
     /// The count as it stands now is wanted (`listen`).
     Count,
+    /// Show the account in Settings, where it is signed in again.
+    SignIn(Key),
 }
 
 impl EventEmitter<UsageEvent> for UsageView {}
@@ -106,7 +108,8 @@ impl UsageView {
             count: None,
             failure: None,
             totals: Totals::default(),
-            focus: cx.focus_handle(),
+            // A stop itself, so Tab goes on from it to the page's own.
+            focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
             _redraw: redraw,
             next_ask: Self::ask_after(Duration::ZERO, cx),
@@ -231,7 +234,7 @@ impl Render for UsageView {
             Shown::Limits => {
                 let now = ferrite_core::clock::system_time();
                 let accounts = self.inputs.read(&(), cx).map(|inputs| usages(&inputs, now));
-                limits::limits(&accounts.unwrap_or_default(), window, now)
+                limits::limits(&accounts.unwrap_or_default(), window, now, cx)
             }
             Shown::Cost | Shown::Tokens => self.spend(cx),
         };

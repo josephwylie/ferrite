@@ -171,6 +171,61 @@ fn a_window_name_is_cut_only_when_the_meter_is_at_its_least(cx: &mut TestAppCont
     assert!(text(cx, "tooltip").contains(group));
 }
 
+/// An account with no reading since its sign-in expired says what to do,
+/// and a press or the keyboard asks for where.
+#[gpui::test]
+fn an_expired_sign_in_says_to_sign_in_again(cx: &mut TestAppContext) {
+    let mut here = machine("here", RateLimits::default());
+    here.sign_ins[1].1 = SignIn::Expired;
+    let (view, cx) = open(vec![here], cx);
+    assert!(text(cx, "usage-claude-0").contains("Not reported"));
+    assert_eq!(text(cx, "usage-codex-0-sign-in"), "Sign in again");
+    let heard = record(cx, &view, |event: &UsageEvent| event.clone());
+    click(cx, "usage-codex-0-sign-in");
+    cx.update(|window, cx| {
+        window.focus(&view.read(cx).focus().clone(), cx);
+        window.focus_next(cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    let sign_in = UsageEvent::SignIn(Key::Cli(Provider::Codex, None));
+    assert_eq!(heard.take(), [sign_in.clone(), sign_in]);
+}
+
+/// What an account had left before its sign-in expired stays, every line
+/// where it was, with the way to sign in under its name; a reading by
+/// another computer whose sign-in works needs none.
+#[gpui::test]
+fn an_expired_sign_in_with_old_readings_says_so_too(cx: &mut TestAppContext) {
+    let limits = || RateLimits::from([read(LimitWindow::weekly(), 0.41, 3 * DAY, 60)]);
+    let mut here = machine("here", limits());
+    let (_view, cx) = open(vec![here.clone()], cx);
+    let line = bounds(cx, "usage-claude-0-weekly");
+    here.sign_ins[0].1 = SignIn::Expired;
+    let (_view, cx) = open(vec![here.clone()], cx);
+    assert_eq!(text(cx, "usage-claude-0-sign-in"), "Sign in again");
+    assert_eq!(bounds(cx, "usage-claude-0-weekly"), line);
+    let under = |cx: &mut VisualTestContext| {
+        let (name, sign_in) = (
+            bounds(cx, "usage-claude-0"),
+            bounds(cx, "usage-claude-0-sign-in"),
+        );
+        assert_eq!(sign_in.left(), name.left());
+        assert!(sign_in.top() > name.top() + px(LH_LG));
+        sign_in
+    };
+    under(cx);
+    cx.simulate_resize(size(px(520.), px(700.)));
+    cx.run_until_parked();
+    assert!(under(cx).bottom() <= bounds(cx, "usage-claude-0-weekly").top());
+
+    let (_view, cx) = open(vec![here, machine("box", limits())], cx);
+    assert!(!shows(cx, "usage-claude-0-sign-in"));
+}
+
 /// The mark says its share under the pointer, and the reset time its
 /// date and what is left.
 #[gpui::test]
@@ -226,7 +281,7 @@ fn a_narrow_page_puts_the_windows_under_the_name(cx: &mut TestAppContext) {
 #[gpui::test]
 fn back_asks_for_the_board(cx: &mut TestAppContext) {
     let (view, cx) = open(Vec::new(), cx);
-    let heard = record(cx, &view, |event: &UsageEvent| *event);
+    let heard = record(cx, &view, |event: &UsageEvent| event.clone());
     let focus = view.read_with(cx, |view, _| view.focus().clone());
     cx.update(|window, cx| window.focus(&focus, cx));
     cx.dispatch_action(Back);
@@ -315,7 +370,7 @@ fn a_model_without_a_price_shows_its_tokens_and_no_cost(cx: &mut TestAppContext)
 #[gpui::test]
 fn a_page_asks_again_as_the_count_says(cx: &mut TestAppContext) {
     let (view, cx) = counted(vec![spent("claude-opus-5-6", 1_000_000, 60)], 0, cx);
-    let heard = record(cx, &view, |event: &UsageEvent| *event);
+    let heard = record(cx, &view, |event: &UsageEvent| event.clone());
     let mut asks_after = |reading, wait| {
         let (answer, asked) = std::sync::mpsc::channel();
         let count = UsageHistory {
@@ -344,7 +399,7 @@ fn a_page_asks_again_as_the_count_says(cx: &mut TestAppContext) {
 fn limits_asks_for_no_more_than_the_first_count(cx: &mut TestAppContext) {
     let (view, cx) = counted(vec![spent("claude-opus-5-6", 1_000_000, 60)], 0, cx);
     view.update(cx, |view, cx| view.show(Shown::Limits, cx));
-    let heard = record(cx, &view, |event: &UsageEvent| *event);
+    let heard = record(cx, &view, |event: &UsageEvent| event.clone());
     cx.executor().advance_clock(3 * REDRAW_EVERY);
     cx.run_until_parked();
     assert_eq!(heard.take(), []);

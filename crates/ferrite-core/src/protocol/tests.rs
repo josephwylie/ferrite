@@ -3576,6 +3576,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                             label: crate::account::AccountLabel::default(),
                             limits: crate::RateLimits::from([crate::RateLimitWindow { saved_at: Some(1_760_000_000), ..crate::RateLimitWindow::new(crate::LimitWindow::five_hour(), 0.5, Some(1_760_003_600)) }]),
                             reading: false,
+                            sign_in_expired: false,
                         },
                         WireAccountState {
                             account: held_account(),
@@ -3585,6 +3586,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                             },
                             limits: crate::RateLimits::from([crate::RateLimitWindow { saved_at: Some(1_760_000_100), ..crate::RateLimitWindow::new(crate::LimitWindow::weekly(), 0.9, None) }]),
                             reading: false,
+                            sign_in_expired: false,
                         },
                     ],
                 }],
@@ -3604,6 +3606,26 @@ fn samples() -> Vec<(&'static str, Sample)> {
                         label: crate::account::AccountLabel::default(),
                         limits: crate::RateLimits::default(),
                         reading: true,
+                        sign_in_expired: false,
+                    }],
+                }],
+            }),
+        ),
+        (
+            "providers_account_expired",
+            Sample::Server(ServerMessage::Providers {
+                revision: 21,
+                providers: vec![ProviderState {
+                    provider: Provider::Codex,
+                    live_sessions: 0,
+                    models: vec![],
+                    limits: Some(crate::RateLimits::default()),
+                    accounts: vec![WireAccountState {
+                        account: WireAccount::Cli,
+                        label: crate::account::AccountLabel::default(),
+                        limits: crate::RateLimits::default(),
+                        reading: false,
+                        sign_in_expired: true,
                     }],
                 }],
             }),

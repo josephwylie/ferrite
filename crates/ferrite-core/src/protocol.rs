@@ -2560,6 +2560,10 @@ pub struct WireAccountState {
     /// Server before it sends none.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reading: bool,
+    /// Its last read was refused: its sign-in expired or was revoked. A
+    /// Server before it sends none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sign_in_expired: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

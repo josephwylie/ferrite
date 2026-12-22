@@ -4,6 +4,7 @@
 use super::*;
 use ferrite_factory::board::FactoryView;
 use ferrite_settings::usage::{UsageEvent, UsageView};
+use ferrite_ui::frame::settings::PageKey;
 use ferrite_ui::source::Source;
 
 /// A destination over the board, and the Pane focused when it opened:
@@ -87,6 +88,12 @@ impl CockpitView {
         cx.subscribe(&view, |root, view, event, cx| match event {
             UsageEvent::Leave => root.leave_usage(cx),
             UsageEvent::Count => root.count_usage(&view, cx),
+            UsageEvent::SignIn(account) => {
+                let settings = root.show_settings(cx);
+                settings.update(cx, |settings, cx| settings.show(PageKey::Accounts, cx));
+                let accounts = settings.read(cx).accounts().clone();
+                accounts.update(cx, |accounts, cx| accounts.select(account.clone(), cx));
+            }
         })
         .detach();
         let over = self.destination.take().map(Box::new);

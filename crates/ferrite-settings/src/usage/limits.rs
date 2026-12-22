@@ -8,12 +8,14 @@ use std::time::{Duration, SystemTime};
 
 use ferrite_core::RateLimitWindow;
 use ferrite_core::provider::Provider;
-use ferrite_ui::components::{Tip as _, paced_meter, tabular};
+use ferrite_ui::components::{Tip as _, ghost_button, paced_meter, tabular};
 use ferrite_ui::theme::*;
+use gpui::component::button::Button;
 use gpui::prelude::*;
-use gpui::{AnyElement, Div, Pixels, SharedString, TextStyle, Window, div, px, rgb};
+use gpui::{AnyElement, Context, Div, Pixels, SharedString, TextStyle, Window, div, px, rgb};
 
-use crate::accounts::{AccountUsage, percent, read_ago, tight};
+use super::{UsageEvent, UsageView};
+use crate::accounts::{AccountUsage, Key, percent, read_ago, tight};
 
 /// An account's name takes the sidebar's width and its windows the
 /// transcript's, down to a docked Thread's; under that they stand below it.
@@ -27,12 +29,17 @@ const SHARE_W: f32 = AGE_W + S4;
 const RESET_W: f32 = MODEL_PICKER_RAIL_W;
 
 /// Each provider's accounts, a provider with none left out.
-pub(super) fn limits(accounts: &[AccountUsage], window: &Window, now: SystemTime) -> Div {
+pub(super) fn limits(
+    accounts: &[AccountUsage],
+    window: &Window,
+    now: SystemTime,
+    cx: &Context<UsageView>,
+) -> Div {
     let names_w = names_width(accounts, window);
     div().flex().flex_col().gap(px(S6)).children(
         Provider::ALL
             .into_iter()
-            .filter_map(|provider| section(provider, accounts, names_w, now)),
+            .filter_map(|provider| section(provider, accounts, names_w, now, cx)),
     )
 }
 
@@ -63,6 +70,7 @@ fn section(
     accounts: &[AccountUsage],
     names_w: Pixels,
     now: SystemTime,
+    cx: &Context<UsageView>,
 ) -> Option<Div> {
     let accounts: Vec<_> = accounts
         .iter()
@@ -96,15 +104,22 @@ fn section(
             accounts
                 .into_iter()
                 .enumerate()
-                .map(|(at, usage)| account(format!("usage-{word}-{at}"), usage, names_w, now)),
+                .map(|(at, usage)| account(format!("usage-{word}-{at}"), usage, names_w, now, cx)),
         ),
     )
 }
 
 /// An account: its name, which says under the pointer when it was read,
 /// its plan, and a line for each window; the lines go under the name where
-/// the page is narrow.
-fn account(id: String, usage: &AccountUsage, names_w: Pixels, now: SystemTime) -> Div {
+/// the page is narrow. Windows read before the sign-in expired stay, with
+/// the way to sign in under the name.
+fn account(
+    id: String,
+    usage: &AccountUsage,
+    names_w: Pixels,
+    now: SystemTime,
+    cx: &Context<UsageView>,
+) -> Div {
     let selector = id.clone();
     let name = div()
         .id(SharedString::from(format!("{id}-name")))
@@ -116,13 +131,15 @@ fn account(id: String, usage: &AccountUsage, names_w: Pixels, now: SystemTime) -
         Some(read) => name.tip(read),
         None => name,
     };
+    let mut sign_in = usage.expired.then(|| sign_in(&id, usage.key.clone(), cx));
     let windows: Vec<AnyElement> = if usage.limits.is_empty() {
-        let word = if usage.reading {
-            "Reading\u{2026}"
-        } else {
-            "Not reported"
-        };
-        vec![div().text_color(rgb(TEXT_3)).child(word).into_any_element()]
+        let word =
+            |word: &'static str| div().text_color(rgb(TEXT_3)).child(word).into_any_element();
+        vec![match sign_in.take() {
+            _ if usage.reading => word("Reading\u{2026}"),
+            Some(sign_in) => sign_in.into_any_element(),
+            None => word("Not reported"),
+        }]
     } else {
         usage
             .limits
@@ -143,15 +160,16 @@ fn account(id: String, usage: &AccountUsage, names_w: Pixels, now: SystemTime) -
                 .w(px(ACCOUNT_W))
                 .flex_shrink_0()
                 .flex()
-                .items_start()
-                .gap(px(S4))
-                .child(name)
-                .children(
-                    usage
-                        .plan
-                        .clone()
-                        .map(|plan| div().flex_shrink_0().text_color(rgb(TEXT_3)).child(plan)),
-                ),
+                .flex_col()
+                .child(
+                    div().flex().items_start().gap(px(S4)).child(name).children(
+                        usage
+                            .plan
+                            .clone()
+                            .map(|plan| div().flex_shrink_0().text_color(rgb(TEXT_3)).child(plan)),
+                    ),
+                )
+                .children(sign_in),
         )
         .child(
             div()
@@ -161,6 +179,19 @@ fn account(id: String, usage: &AccountUsage, names_w: Pixels, now: SystemTime) -
                 .flex_col()
                 .children(windows),
         )
+}
+
+/// Opens the account in Settings, where its sign-in is; as high as a line.
+fn sign_in(account: &str, key: Key, cx: &Context<UsageView>) -> Button {
+    let id = format!("{account}-sign-in");
+    ghost_button(SharedString::from(id.clone()), "Sign in again", cx)
+        .debug_selector(move || id.clone())
+        .h(px(LH_LG))
+        .self_start()
+        .on_click(cx.listener(move |_, _, _, cx| {
+            cx.stop_propagation();
+            cx.emit(UsageEvent::SignIn(key.clone()));
+        }))
 }
 
 /// A window's line. Its reset time says under the pointer the date and how
