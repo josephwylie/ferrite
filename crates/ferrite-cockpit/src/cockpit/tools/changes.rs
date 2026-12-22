@@ -130,8 +130,9 @@ impl CockpitView {
                         "No published diff fixture for this pull request",
                     ))
                 } else {
+                    let url = self.pr_url(target, cx);
                     self.cockpit.update(cx, |cockpit, _| {
-                        cockpit.review_pull_request_diff(diff.machine(), origin.root(), target.number)
+                        cockpit.review_pull_request_diff(diff.machine(), origin.root(), target.number, url.as_deref())
                     })
                 };
                 self.tools.changes.update(cx, |changes, cx| {

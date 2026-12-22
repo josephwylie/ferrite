@@ -542,6 +542,25 @@ fn a_prs_code_view_reads_the_published_diff(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("diff-reviewed-0").is_some());
 }
 
+/// A fork's clone may hold two PRs of one number: Code asks for the branch's
+/// by its address.
+#[gpui::test]
+fn a_forks_code_is_read_at_its_own_address(cx: &mut TestAppContext) {
+    let url = "https://github.com/me/r/pull/48";
+    let (view, thread, _fake, cx) = with_pr("pr-code-fork", ferrite_core::protocol::WirePrState::Open, cx);
+    let branch = ferrite_core::pull_request::PullRequest { url: Some(url.into()), ..pr_with_checks() };
+    view.update(cx, |view, cx| {
+        let path = view.thread_path(thread, cx).unwrap();
+        view.cockpit.update(cx, |cockpit, _| cockpit.fixture_forge_diff(path, 48, Vec::new()));
+        view.pr_landed(thread, Some(branch), cx);
+        view.open_pr_surface(thread, cx);
+    });
+    tick(cx);
+    click("pr-tab-Code", cx);
+    let asked = view.update(cx, |view, cx| view.cockpit.update(cx, |cockpit, _| cockpit.take_forge_diffs_asked()));
+    assert_eq!(asked.last(), Some(&Some(url.to_string())));
+}
+
 /// A push from anywhere moves the PR's head: the Code in view is read
 /// again, with no press, and so is one that could not be read.
 #[gpui::test]

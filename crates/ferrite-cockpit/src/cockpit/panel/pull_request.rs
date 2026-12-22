@@ -88,6 +88,18 @@ impl CockpitView {
             .update(cx, |reader, cx| reader.wait(target, request, answer, cx));
     }
 
+    /// `target`'s own address: as its Thread's branch has it, else as it was
+    /// last read. A fork's clone has two repositories with a #48.
+    pub(in crate::cockpit) fn pr_url(&self, target: PrTarget, cx: &gpui::App) -> Option<String> {
+        let branch = match target.source {
+            PrSource::Thread(thread) => self.facts.pr(thread).filter(|pr| pr.number == target.number),
+            PrSource::Project(_) => None,
+        };
+        branch
+            .and_then(|pr| pr.url.clone())
+            .or_else(|| Some(self.pull_request.read(cx).snapshot(target)?.url.clone()))
+    }
+
     /// Whether an answer for `target` is still wanted: a Thread's tab
     /// closed meanwhile wants none.
     fn pr_tab_open(&self, target: PrTarget) -> bool {

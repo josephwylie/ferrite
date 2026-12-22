@@ -1720,13 +1720,16 @@ impl Cockpit {
         self.held_mut(machine)?.link.read_review_file(path, file)
     }
 
+    /// The published diff of pull request `number`, the one at `url` where
+    /// that is known.
     pub fn review_pull_request_diff(
         &mut self,
         machine: MachineId,
         path: &Path,
         number: u64,
+        url: Option<&str>,
     ) -> io::Result<Receiver<io::Result<Vec<ferrite_reviewr::ferrite::FileSides>>>> {
-        self.held_mut(machine)?.link.review_pull_request_diff(path, number)
+        self.held_mut(machine)?.link.review_pull_request_diff(path, number, url)
     }
 
     /// The pull request of the branch checked out at `path`, whole, read by

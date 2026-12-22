@@ -1334,10 +1334,10 @@ impl Server {
                 });
                 return;
             }
-            Op::ReviewPullRequestDiff { path, number } => {
-                let (path, number, forge) = (path.clone(), *number, self.forge.clone());
+            Op::ReviewPullRequestDiff { path, number, url } => {
+                let (path, number, url, forge) = (path.clone(), *number, url.clone(), self.forge.clone());
                 self.read_off_pump(id, request, move || {
-                    ferrite_reviewr::forge::diff_numbered(&path, &forge, number)
+                    ferrite_reviewr::forge::diff_numbered(&path, &forge, number, url.as_deref())
                         .map(|files| Some(Done::Review {
                             files: files.into_iter().map(Into::into).collect(),
                         }))

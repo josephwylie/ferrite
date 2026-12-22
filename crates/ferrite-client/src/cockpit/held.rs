@@ -556,6 +556,7 @@ pub(super) trait Link {
         &mut self,
         path: &Path,
         number: u64,
+        url: Option<&str>,
     ) -> io::Result<Receiver<io::Result<Vec<FileSides>>>>;
 
     fn review_pull_request(

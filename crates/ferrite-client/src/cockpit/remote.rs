@@ -1760,11 +1760,13 @@ impl Link for Remote {
         &mut self,
         path: &Path,
         number: u64,
+        url: Option<&str>,
     ) -> io::Result<Receiver<io::Result<Vec<FileSides>>>> {
         self.ask(
             Op::ReviewPullRequestDiff {
                 path: path.to_path_buf(),
                 number,
+                url: url.map(Into::into),
             },
             |done| match done {
                 Done::Review { files } => Some(files.into_iter().map(Into::into).collect()),

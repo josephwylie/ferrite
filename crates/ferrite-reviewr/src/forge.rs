@@ -659,6 +659,32 @@ fn github_repository(
     }
 }
 
+/// The repository and number in a GitHub pull request's own address,
+/// `https://HOST/OWNER/NAME/pull/NUMBER`; `None` for anything else.
+fn addressed(url: &str) -> Option<(crate::git::RepoTarget, u64)> {
+    let parts: Vec<&str> = url.strip_prefix("https://")?.split('/').collect();
+    let [host, owner, name, "pull", number] = parts[..] else { return None };
+    if !number.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let forge = crate::git::Forge::GitHub;
+    Some((crate::git::RepoTarget::with_path(forge, host, &[owner, name])?, number.parse().ok()?))
+}
+
+/// The repository of pull request `number`: the one its address `url` names, else the one `repo`
+/// is a checkout of. A fork's clone has two with a #48.
+fn numbered_repository(
+    repo: &Path,
+    config: &crate::config::PluginConfig,
+    number: u64,
+    url: Option<&str>,
+) -> Result<crate::git::RepoTarget, PrView> {
+    match url.and_then(addressed) {
+        Some((target, of)) if of == number => Ok(target),
+        _ => github_repository(repo, config),
+    }
+}
+
 /// Pull request `number` of the repository `repo` is a checkout of, whole: the checkout's branch
 /// plays no part, so it reads the same from any checkout.
 #[must_use]
