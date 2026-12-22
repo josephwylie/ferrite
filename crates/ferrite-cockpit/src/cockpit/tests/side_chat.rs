@@ -1059,6 +1059,63 @@ fn the_decision_keys_in_a_side_chat_answer_its_own_request(cx: &mut TestAppConte
     );
 }
 
+/// The arrows walk an approval in the side chat, Tab opens its note and
+/// Enter sends the answer they stand on: the keys of a Pane's card.
+#[gpui::test]
+fn the_arrows_tab_and_enter_answer_a_side_chat_approval(cx: &mut TestAppContext) {
+    let (view, fake, cx) = answered("side-chat-approval-arrows", cx);
+    asked_back(&view, &fake, super::decision_box::bash("side", "git push"), cx);
+    cx.simulate_keystrokes("tab");
+    tick(cx);
+    let chat = cx.debug_bounds("side-chat").unwrap();
+    let note = cx.debug_bounds("decision-note").expect("Tab opens the note");
+    assert!(chat.contains(&note.center()), "in the side chat: {note:?}");
+    cx.simulate_keystrokes("escape");
+    tick(cx);
+    assert!(cx.debug_bounds("decision-note").is_none());
+    assert!(fake.answered.borrow().is_empty(), "nothing is answered yet");
+    cx.simulate_keystrokes("up enter");
+    tick(cx);
+    let answers = fake.answered.borrow().clone();
+    assert!(
+        matches!(&answers[..], [(id, DecisionAnswer::Deny { .. })] if id == "side"),
+        "up from the first answer is the last, Deny: {answers:?}"
+    );
+}
+
+/// Escape in a question's own answer stops the side chat's agent, and what
+/// is typed next is on the side chat's line, never the Thread's.
+#[gpui::test]
+fn escape_in_a_side_chat_questions_own_answer_stays_in_the_side_chat(cx: &mut TestAppContext) {
+    let (view, fake, cx) = answered("side-chat-own-answer", cx);
+    let SessionEvent::DecisionRequested { decision } = question("ask") else {
+        panic!("a question is a request");
+    };
+    let (fork, serial) = asked_back(&view, &fake, decision, cx);
+    let field = bounds(cx, format!("request-other-{}-{serial}-0", fork.thread().get()));
+    cx.simulate_click(field.center(), gpui::Modifiers::none());
+    cx.simulate_input("green");
+    let stopped = *fake.interrupts.borrow();
+    cx.simulate_keystrokes("escape");
+    tick(cx);
+    assert_eq!(*fake.interrupts.borrow(), stopped + 1, "the side chat's agent stops");
+    fake.streams.borrow()[1]
+        .send(SessionEvent::TurnEnded {
+            outcome: ferrite_core::TurnOutcome::Interrupted,
+            cost_usd: None,
+        })
+        .unwrap();
+    tick(cx);
+    tick(cx);
+    assert!(cx.debug_bounds("question-island").is_none(), "the question goes with its turn");
+    cx.simulate_input("typed after");
+    let owner = owner(&view, cx);
+    view.read_with(cx, |view, cx| {
+        assert_eq!(draft(view, owner, cx).as_deref(), Some("typed after"));
+        assert!(view.panes[0].read(cx).composer.read(cx).is_empty(), "the Thread's line has none of it");
+    });
+}
+
 /// A window made again on the same Threads has the side chats the last one
 /// had: the same tabs, on the same forks, which show their own words alone
 /// and are listed nowhere as Threads. One whose tab was closed comes back
