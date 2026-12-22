@@ -3203,6 +3203,17 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 },
             ),
         ),
+        ("command_local_servers", command(46, Op::LocalServers { thread })),
+        (
+            "reply_local_servers",
+            Sample::Server(ServerMessage::Reply {
+                id: 46,
+                ok: Some(Done::LocalServers {
+                    servers: vec![crate::local_server::LocalServer { port: 5173, process: "node".into() }],
+                }),
+                error: None,
+            }),
+        ),
         (
             "reply_pr_watch",
             Sample::Server(ServerMessage::Reply {

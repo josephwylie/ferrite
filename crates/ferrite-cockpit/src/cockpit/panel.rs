@@ -36,6 +36,7 @@ pub(crate) mod preview;
 pub(in crate::cockpit) mod pr_action;
 pub(in crate::cockpit) mod pull_request;
 mod sections;
+mod servers;
 mod strip;
 pub(in crate::cockpit) mod controls;
 
@@ -340,7 +341,6 @@ impl CockpitView {
                 self.ensure_files(thread, cx);
             }
             SurfaceId::Changes => self.ensure_diff(ferrite_tools::changes::Diff::Changes(thread), cx),
-            SurfaceId::Overview => self.refresh_context(thread, cx),
             SurfaceId::PullRequest(number) => {
                 self.read_pr_snapshot(ferrite_core::pull_request::PrTarget::thread(thread, *number), true, cx)
             }
@@ -362,13 +362,10 @@ impl CockpitView {
         self.apply_surface(thread, SurfaceAction::Reveal { id, seen })
     }
 
-    /// A tab pressed: its Surface shows, Files and the Overview read afresh
-    /// as when they open.
+    /// A tab pressed: its Surface shows, Files read afresh as when it opens.
     pub(super) fn activate_surface(&mut self, thread: ThreadKey, id: &SurfaceId, cx: &mut Context<Self>) {
-        match id {
-            SurfaceId::Files => self.tools.files.update(cx, |files, cx| files.refresh(thread, cx)),
-            SurfaceId::Overview => self.refresh_context(thread, cx),
-            _ => {}
+        if *id == SurfaceId::Files {
+            self.tools.files.update(cx, |files, cx| files.refresh(thread, cx));
         }
         self.apply_surface(thread, SurfaceAction::Activate(id.clone()));
         cx.notify();
@@ -593,6 +590,12 @@ impl CockpitView {
         self.panel.window_w = f32::from(window.viewport_size().width);
         self.tend_tab_pick(window, cx);
         self.tend_strip(cx);
+        let overview = self
+            .panel_thread(cx)
+            .filter(|thread| self.active_surface(*thread) == Some(SurfaceId::Overview));
+        self.panel
+            .overview
+            .update(cx, |view, cx| view.read_servers(overview, &self.cockpit, cx));
         if let Some(thread) = self.panel_thread(cx) {
             let active = self.active_surface(thread);
             match active {
@@ -652,9 +655,6 @@ impl CockpitView {
                 let reviewing = self.pane_for(thread).is_some_and(|index| self.panes[index].review.is_open());
                 let shown = reviewing || !self.panel_open(thread);
                 self.apply_surface(thread, SurfaceAction::SetOpen(shown));
-                if shown {
-                    self.refresh_context(thread, cx);
-                }
                 shown
             }
             None => {
@@ -674,22 +674,6 @@ impl CockpitView {
     /// (the Connectors menu, a scene).
     pub(crate) fn open_panel(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
         self.upsert_surface(thread, SurfaceId::Overview, cx);
-    }
-
-    /// Ask `thread`'s Session to report its context afresh, when it can.
-    pub(super) fn refresh_context(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
-        let Some(open) = self.cockpit.read(cx).thread(thread) else {
-            return;
-        };
-        if open.supports_control(ferrite_core::ControlKind::RefreshContext) {
-            let generation = open.generation();
-            self.run_session_control(
-                thread,
-                generation,
-                ferrite_core::SessionControl::RefreshContext,
-                cx,
-            );
-        }
     }
 
     /// A press on the column's left edge: the drag that follows sets the

@@ -209,7 +209,8 @@ fn stop_names(reader: &Entity<PullRequestView>, shown: PrShown, cx: &mut VisualT
     })
 }
 
-/// The PR's identity and its facts stand over every view.
+/// The PR's identity and its facts stand over every view, the crumbs and
+/// the title from one left edge.
 #[gpui::test]
 fn the_header_and_identity_stay_on_every_view(cx: &mut TestAppContext) {
     let (host, reader, cx) = open(PrTab::Summary, cx);
@@ -226,6 +227,10 @@ fn the_header_and_identity_stay_on_every_view(cx: &mut TestAppContext) {
         for selector in ["pr-title", "pr-author", "pr-updated", "pr-files", "pr-additions", "pr-deletions"] {
             assert!(shows(cx, selector), "{selector} missing on {tab:?}");
         }
+        let left = |cx: &mut VisualTestContext, part: &'static str| {
+            cx.update(|window, _| window.debug_bounds(part)).unwrap().left()
+        };
+        assert_eq!(left(cx, "pr-crumbs"), left(cx, "pr-title"), "on {tab:?}");
     }
 }
 

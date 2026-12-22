@@ -14,6 +14,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use super::{mirror, parked, remote, shared, Ask, Asked, Said, Unread};
 use ferrite_core::clock::ServerClock;
+use ferrite_core::local_server::LocalServer;
 use ferrite_core::machine::Bridge;
 use ferrite_core::pane_update::PaneUpdate;
 use ferrite_core::protocol::{
@@ -591,6 +592,9 @@ pub(super) trait Link {
 
     /// A `cancel_delegate`: answered once it is cancelled.
     fn cancel_delegate(&mut self, op: Op) -> io::Result<Receiver<io::Result<()>>>;
+
+    /// The servers `thread`'s agent has listening on its machine.
+    fn local_servers(&mut self, thread: ThreadId) -> io::Result<Receiver<io::Result<Vec<LocalServer>>>>;
 
     /// What a GitHub start's picker lists (#225).
     fn github_names(&mut self, ask: GitHubAsk) -> io::Result<Receiver<io::Result<Vec<String>>>>;

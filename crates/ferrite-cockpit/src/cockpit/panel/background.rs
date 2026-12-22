@@ -2,9 +2,9 @@
 //! calls a Thread launched into the background (`ToolBlock::background`,
 //! HD64), read off its transcript's rows, the one source of truth.
 //!
-//! - **The Overview's group**, last: each piece of work still running, its
-//!   title over what it runs and its clock from the launch. A row opens
-//!   the Surface.
+//! - **The Overview's group**: each piece of work still running, its title
+//!   over what it runs and its clock from the launch, its stop at its end.
+//!   A row opens the Surface.
 //! - **The Surface**: a tab of the Thread's Panel (ADR 0039),
 //!   `Background`. `Running N`, a row per piece of work, its stop under
 //!   the pointer, a command's opening on its output in mono (`$ command`,
@@ -21,7 +21,7 @@ use super::*;
 use ferrite_ui::group::{group, group_row, groups};
 use ferrite_ui::status_mark::Mark;
 use ferrite_ui::theme::*;
-use crate::cockpit::background_work::{BackgroundEvent, BackgroundInputs, BackgroundView, StopTarget, Work};
+use crate::cockpit::background_work::{BackgroundEvent, BackgroundInputs, BackgroundView, StopControl, StopTarget, Work};
 use crate::cockpit::surfaces::SurfaceId;
 use ferrite_core::ThreadKey;
 use ferrite_pane::pane::WorkKind;
@@ -50,10 +50,18 @@ impl BackgroundView {
         let count = Some(inputs.running.len().to_string());
         Some(group("panel-background", "Background tasks", count).children(
             inputs.running.iter().enumerate().map(|(index, work)| {
-                running_row(SharedString::from(format!("panel-background-{index}")), inputs, work, cx)
+                let id = SharedString::from(format!("panel-background-{index}"));
+                let stop = stop_square(inputs, work, cx);
+                let row = self
+                    .running_row(id, inputs, work, cx)
+                    // Its words end before the stop laid over its end.
+                    .when(stop.is_some(), |row| row.pr(px(S4 + CTL_XS + S4)))
                     .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                         cx.emit(BackgroundEvent::Open(thread));
-                    }))
+                    }));
+                div().relative().child(row).children(stop.map(|stop| {
+                    div().absolute().top_0().bottom_0().right(px(S4)).flex().items_center().child(stop)
+                }))
             }),
         ))
     }
@@ -73,7 +81,7 @@ impl BackgroundView {
                     let call = work.call.clone();
                     let agent = work.task.kind == WorkKind::Subagent;
                     let open = call.as_ref().is_some_and(|call| !agent && self.is_turned(thread, call));
-                    let row = running_row(id.clone(), inputs, work, cx).on_click(cx.listener(
+                    let row = self.running_row(id.clone(), inputs, work, cx).on_click(cx.listener(
                         move |view, _: &ClickEvent, _, cx| match (&call, agent) {
                             (Some(call), true) => cx.emit(BackgroundEvent::OpenAgent { thread, call: call.clone() }),
                             (Some(call), false) => view.turn(thread, call.clone(), cx),
@@ -114,16 +122,35 @@ impl BackgroundView {
         }
         list
     }
+
+    /// A running piece of work's row: the working ring, its title, and
+    /// under it what it runs and how long it has (`npm run dev · 14m`), or
+    /// where its stop stands once one is sent.
+    fn running_row(
+        &self,
+        id: SharedString,
+        inputs: &BackgroundInputs,
+        work: &Work,
+        cx: &mut Context<Self>,
+    ) -> gpui::component::button::Button {
+        let stop = self.stop_control(inputs, std::slice::from_ref(work));
+        let sub = match stop {
+            Some(StopControl { refused: Some(why), .. }) => div()
+                .debug_selector(|| "background-row-refused".into())
+                .truncate()
+                .text_color(rgb(DANGER))
+                .child(SharedString::from(format!("Couldn\u{2019}t stop: {why}"))),
+            Some(StopControl { stopping: true, .. }) => {
+                div().debug_selector(|| "background-row-stopping".into()).child("Stopping...")
+            }
+            _ => running_sub(inputs, work),
+        };
+        group_row(id, Some(Mark::Working), work_title(work), sub, cx)
+    }
 }
 
-/// A running piece of work's row: the working ring, its title, and under
-/// it what it runs and how long it has (`npm run dev · 14m`).
-fn running_row(
-    id: SharedString,
-    inputs: &BackgroundInputs,
-    work: &Work,
-    cx: &mut Context<BackgroundView>,
-) -> gpui::component::button::Button {
+/// What a piece of work runs and how long it has.
+fn running_sub(inputs: &BackgroundInputs, work: &Work) -> Div {
     let title = work_title(work);
     let what = work
         .call
@@ -132,7 +159,7 @@ fn running_row(
         .map(|call| SharedString::from(call.summary.clone()))
         .filter(|what| !what.is_empty() && *what != title);
     let between = what.is_some();
-    let sub = div()
+    div()
         .flex()
         .min_w_0()
         .children(what.map(|what| div().min_w_0().truncate().child(what)))
@@ -142,8 +169,7 @@ fn running_row(
                 .flex_shrink_0()
                 .when(between, |clock| clock.child(" \u{b7} "))
                 .child(ferrite_pane::pane::background_clock(launched).text_color(rgb(TEXT_3)))
-        }));
-    group_row(id, Some(Mark::Working), title, sub, cx)
+        }))
 }
 
 /// A row with what it holds: its stop laid over its end under the pointer,
