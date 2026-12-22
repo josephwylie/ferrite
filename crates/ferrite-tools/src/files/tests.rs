@@ -244,6 +244,28 @@ fn each_file_tab_is_drawn_as_the_stop_it_declares(cx: &mut TestAppContext) {
     assert!(cx.update(|window, _| handles[&a].is_focused(window)), "the keyboard stays on it");
 }
 
+/// Closing a tab beside the shown one leaves the shown file as it is, on
+/// either side of it; closing the shown one shows the file that takes its
+/// place, the last one's left neighbour.
+#[gpui::test]
+fn closing_a_tab_shows_another_file_only_when_it_was_the_shown_one(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("close-beside", 1200., cx);
+    let [a, b, c, d] = ["a.rs", "b.rs", "c.rs", "d.rs"].map(|name| root.join(name));
+    for file in [&a, &b, &c, &d] {
+        std::fs::write(file, "x\n").unwrap();
+        open(&view, file, true, cx);
+    }
+    let shown = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.active_path(thread()));
+    click(cx, "files-tab-2");
+    assert_eq!(shown(cx), Some(c.clone()));
+    click(cx, "files-tab-close-0");
+    assert_eq!(shown(cx), Some(c.clone()), "a tab left of it closed");
+    click(cx, "files-tab-close-2");
+    assert_eq!(shown(cx), Some(c), "a tab right of it closed");
+    click(cx, "files-tab-close-1");
+    assert_eq!(shown(cx), Some(b), "the shown one closed");
+}
+
 /// Whether `selector` sits fully inside the Files tabs row.
 fn inside_the_row(selector: &'static str, cx: &mut VisualTestContext) -> Option<bool> {
     let strip = bounds(cx, "files-tabs")?;
