@@ -1244,18 +1244,34 @@ impl Thread {
     }
 
     /// Whether a Decision stops Main: its own, or a Subagent's that Main
-    /// waits for. One behind Main asks alone beside a turn of Main's; with
-    /// no turn, Main reads as busy only because its Session waits on it.
+    /// waits for, and no other call of Main's runs meanwhile. One behind
+    /// Main asks alone beside a turn of Main's; with no turn, Main reads as
+    /// busy only because its Session waits on it.
     fn main_stopped(&self) -> bool {
+        use ferrite_core::transcript::{tools::awaits_subagent, Body, ToolState};
         let view = self.activity.view();
-        let awaits_subagent = || {
-            view.main().transcript().blocks().iter().any(|block| match &block.body {
-                ferrite_core::transcript::Body::Tool(tool) => {
-                    tool.state == ferrite_core::transcript::ToolState::Running
-                        && !tool.in_background()
-                        && ferrite_core::transcript::tools::awaits_subagent(&tool.name)
-                }
-                _ => false,
+        let transcript = view.main().transcript();
+        let calls = || {
+            transcript.blocks().iter().filter_map(|block| match &block.body {
+                Body::Tool(tool) if tool.state == ToolState::Running && !tool.in_background() => Some(tool),
+                _ => None,
+            })
+        };
+        let awaits_subagent_now = || calls().any(|tool| awaits_subagent(&tool.name));
+        // Claude keeps a call back behind one that asks, and it reads as
+        // running all the same: only its progress says it runs. An MCP
+        // server's question names no call, so it may be any.
+        let asks = |call: &str| {
+            view.decisions().iter().any(|pending| {
+                let asking = &pending.decision.tool_use_id;
+                pending.decision.blocks_execution() && (asking.is_empty() || asking == call)
+            })
+        };
+        let runs_a_call = || {
+            calls().any(|tool| {
+                transcript.progress().tool(&tool.call).is_some()
+                    && !awaits_subagent(&tool.name)
+                    && !asks(&tool.call)
             })
         };
         let has_turn = view.main_operator_turn() || view.main().status() == ferrite_core::activity::AgentStatus::Working;
@@ -1263,8 +1279,8 @@ impl Thread {
             pending.decision.blocks_execution()
                 && (!matches!(pending.subject, Some(Subject::Subagent(_)))
                     || !has_turn
-                    || awaits_subagent())
-        })
+                    || awaits_subagent_now())
+        }) && !runs_a_call()
     }
 
     fn has_active_managed_subagents(&self) -> bool {
