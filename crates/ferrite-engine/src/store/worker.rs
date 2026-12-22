@@ -1,6 +1,6 @@
 //! The store's worker (ADR 0009): every sync of every log runs here, on a
-//! cloned handle and outside the writer's lock, so no keystroke ever waits
-//! on a drive. Records are written where they are accepted — into the page
+//! handle of its own and outside the writer's lock, so no keystroke waits
+//! for one (on ReFS a write to the same log still does). Records are written where they are accepted — into the page
 //! cache, which every reader sees at once — and synced here: behind a
 //! barrier as soon as they are written, through the drive's cache at least
 //! every 30 s. The marks that vouch for what precedes them are appended
@@ -200,14 +200,7 @@ fn step(writer: &Mutex<WriterState>) -> bool {
         } else {
             return false;
         };
-        let file = match state.file.try_clone() {
-            Ok(file) => file,
-            Err(error) => {
-                state.failure = Some(error.to_string());
-                return false;
-            }
-        };
-        (file, state.len, level, state.shared.clone())
+        (state.synced_through.clone(), state.len, level, state.shared.clone())
     };
     let synced = shared.sync_in_worker(&file, level);
     let mut state = lock(writer);

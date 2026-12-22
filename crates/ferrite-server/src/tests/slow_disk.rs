@@ -79,8 +79,8 @@ fn a_window_waits_for_the_disk_only_where_the_table_says() {
                 waited.answers,
                 waited.held.as_secs_f64() * 1e3,
             );
-            if waited.syncs != row.syncs || waited.held < delay * row.syncs as u32 {
-                wrong.push(format!("{}: {waited:?}, expected {} syncs", row.action, row.syncs));
+            if waited.syncs != row.syncs || waited.behind != 0 || waited.held < delay * row.syncs as u32 {
+                wrong.push(format!("{}: {waited:?}, expected {} syncs, none behind another", row.action, row.syncs));
             }
         }
     }
@@ -92,6 +92,13 @@ fn a_window_waits_for_the_disk_only_where_the_table_says() {
 #[test]
 fn a_keystroke_is_answered_while_words_stream_and_the_disk_takes_5_s() {
     let waited = measure("disk-typing-words", SLOW, words_behind_a_sync);
+    assert!(waited.worst < Duration::from_secs(1), "{waited:?}");
+}
+
+/// The same while what an agent said is written before its question.
+#[test]
+fn a_keystroke_is_answered_while_an_agent_asks_and_the_disk_takes_5_s() {
+    let waited = measure("disk-typing-asked", SLOW, ask_behind_a_sync);
     assert!(waited.worst < Duration::from_secs(1), "{waited:?}");
 }
 
