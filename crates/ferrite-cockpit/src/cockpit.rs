@@ -1379,7 +1379,7 @@ impl CockpitView {
             cx.subscribe_in(&self.browsers.chrome, window, Self::on_browser_chrome_event),
             cx.subscribe_in(&self.browsers.dialog, window, Self::on_browser_dialog_event),
             cx.subscribe_in(&self.browsers.review, window, Self::on_browser_review_event),
-            cx.subscribe(&self.browsers.start, Self::on_open_recent),
+            cx.subscribe_in(&self.browsers.start, window, Self::on_open_recent),
             cx.subscribe_in(&self.composer_menu, window, Self::on_composer_menu_event),
         ]);
     }

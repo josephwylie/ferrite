@@ -61,6 +61,10 @@ tells.
   opening the developer tools are inputs, so the agent pauses for them and
   must read the page again. What is changed inside the developer tools is
   not seen as input.
+- **The Browser's fields keep the window's keys too.** From its address, its
+  find bar and an empty tab, ⌘⏎, ⌘B, ⌘I and ⌘U do nothing and ⇥ ⇧⇥ walk the
+  Browser's own controls to its page (`keymap::BROWSER_BODY`): the window's
+  would send a draft or change a mode the operator is not looking at.
 - **⌘W ends at the Browser.** It closes the page, then the new tab being
   entered, then the Surface, and never the Thread behind it.
 - **The developer tools are a window of Chromium's own.** They are a web

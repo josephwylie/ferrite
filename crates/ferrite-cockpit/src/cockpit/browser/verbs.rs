@@ -6,7 +6,7 @@ use crate::cockpit::context_menu::MenuVerb;
 use ferrite_pane::find;
 use ferrite_pane::visual::web::Zoom;
 use ferrite_ui::components::bound_chord_in;
-use ferrite_ui::keymap::BROWSER_SURFACE;
+use ferrite_ui::keymap::{BROWSER_BODY, BROWSER_SURFACE};
 use ferrite_ui::menu;
 
 gpui::actions!(
@@ -21,7 +21,9 @@ gpui::actions!(
         ZoomIn,
         ZoomOut,
         ZoomReset,
-        DevTools
+        DevTools,
+        NextControl,
+        PreviousControl
     ]
 );
 
@@ -66,7 +68,7 @@ impl PageVerb {
 impl CockpitView {
     /// `body`, `thread`'s Browser, with the Browser's keys.
     pub(super) fn browser_keys(&self, body: Div, thread: ThreadKey, cx: &mut Context<Self>) -> Div {
-        let body = body.key_context("BrowserSurface");
+        let body = body.key_context(BROWSER_BODY);
         let body = on::<Back>(body, thread, PageVerb::Back, cx);
         let body = on::<Forward>(body, thread, PageVerb::Forward, cx);
         let body = on::<Reload>(body, thread, PageVerb::Reload, cx);
@@ -77,7 +79,13 @@ impl CockpitView {
         let body = on::<ZoomReset>(body, thread, PageVerb::Zoom(Zoom::Reset), cx);
         let body = on::<DevTools>(body, thread, PageVerb::DevTools, cx);
         let body = on::<find::Open>(body, thread, PageVerb::Find, cx);
-        body.on_action(cx.listener(move |this, _: &CloseTab, window, cx| {
+        body.on_action(cx.listener(move |this, _: &NextControl, window, cx| {
+            this.step_browser_control(thread, Window::focus_next, window, cx)
+        }))
+        .on_action(cx.listener(move |this, _: &PreviousControl, window, cx| {
+            this.step_browser_control(thread, Window::focus_prev, window, cx)
+        }))
+        .on_action(cx.listener(move |this, _: &CloseTab, window, cx| {
             this.close_browser_tab(thread, window, cx)
         }))
         .on_action(cx.listener(move |this, _: &find::Next, window, cx| {
@@ -248,6 +256,30 @@ impl CockpitView {
             .update(cx, |chrome, cx| chrome.cancel_new_tab(thread, cx))
         {
             self.run_browser_verb(thread, PageVerb::CloseTab, window, cx);
+        }
+    }
+
+    /// ⇥ and ⇧⇥: to the Browser's next control, or past its last to the
+    /// page. With no page, the address is next; F6 leaves the Browser.
+    fn step_browser_control(
+        &mut self,
+        thread: ThreadKey,
+        step: fn(&mut Window, &mut gpui::App),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        step(window, cx);
+        let inside = window
+            .context_stack()
+            .iter()
+            .any(|context| context.contains(BROWSER_BODY));
+        if inside {
+            return;
+        }
+        if self.browser_page(thread, cx).is_some() {
+            self.focus_browser_page(thread, window, cx);
+        } else {
+            self.run_browser_verb(thread, PageVerb::Address, window, cx);
         }
     }
 

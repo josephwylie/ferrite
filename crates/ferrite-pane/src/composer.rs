@@ -680,8 +680,16 @@ impl Composer {
     /// begins.
     pub fn fill(&mut self, text: String, cx: &mut Context<Self>) {
         self.set(text, cx);
-        self.line.place_caret(0);
-        cx.notify();
+        self.rest(cx);
+    }
+
+    /// Show the value from its start with nothing picked: a field to be
+    /// read, not one the operator is in.
+    pub fn rest(&mut self, cx: &mut Context<Self>) {
+        if self.line.selection() != (0..0) {
+            self.line.place_caret(0);
+            cx.notify();
+        }
     }
 
     /// Replace everything the Composer holds with `content`, as it was

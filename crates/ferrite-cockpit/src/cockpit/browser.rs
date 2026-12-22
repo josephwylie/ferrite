@@ -1486,11 +1486,12 @@ impl CockpitView {
 
     pub(super) fn on_open_recent(
         &mut self,
-        _: Entity<BrowserStartView>,
+        _: &Entity<BrowserStartView>,
         OpenRecent(thread, url): &OpenRecent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.browser_action(*thread, Action::Open { url: url.clone() }, cx);
+        self.open_listed_page(*thread, url, window, cx);
     }
 
     pub(super) fn browser_body(

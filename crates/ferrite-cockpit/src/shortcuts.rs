@@ -244,6 +244,8 @@ pub(crate) fn label(action: &str, context: Option<&str>) -> Option<Entry> {
         | "form_sheet::Submit"
         | "form_sheet::Next"
         | "form_sheet::Previous"
+        | "browser::NextControl"
+        | "browser::PreviousControl"
         | "nav::CloseView"
         | "nav::SelectNext"
         | "nav::SelectPrevious"
@@ -312,7 +314,7 @@ fn browser_label(action: &str) -> Option<Entry> {
         "browser::ZoomOut" => "Zoom out",
         "browser::ZoomReset" => "Reset zoom",
         "browser::DevTools" => "Developer tools",
-        "find::Open" | "find::Next" | "find::Previous" => return Some(Entry::Hidden),
+        "find::Open" | "find::Next" | "find::Previous" | "zed::NoAction" => return Some(Entry::Hidden),
         _ => return None,
     };
     Some(Entry::Row(Place::Browser, label))

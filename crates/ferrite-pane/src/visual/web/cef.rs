@@ -845,7 +845,7 @@ impl CefEngine {
             released: Cell::new(false),
             hide_deferred: Cell::new(false),
             focused: Cell::new(false),
-            finding: RefCell::new(None),
+            finding: Cell::new(None),
             pressed: Cell::new(0),
             pointer: Cell::new((0.0, 0.0)),
             html_pending: Cell::new(false),
@@ -960,8 +960,8 @@ struct ViewInner {
     /// [`HIDE_DEFER_MAX`]), then `pump` hides it.
     hide_deferred: Cell<bool>,
     focused: Cell<bool>,
-    /// The text last looked for and the document it was looked for in.
-    finding: RefCell<Option<(String, u64)>>,
+    /// The document a find is in.
+    finding: Cell<Option<u64>>,
     /// Held mouse buttons, as CEF event flags.
     pressed: Cell<u32>,
     /// Last pointer position, for the leave event.
@@ -1190,15 +1190,18 @@ impl ViewInner {
             host.stop_finding(0);
             return;
         }
+        // Chromium tells a new text from a step by the text alone.
         let document = self.state.navigation.lock().unwrap().document_generation;
-        let finding = Some((text.clone(), document));
-        let next = self.finding.replace(finding.clone()) == finding;
-        host.find(
-            Some(&text.as_str().into()),
-            forward.into(),
-            match_case.into(),
-            next.into(),
-        );
+        if self.finding.replace(Some(document)).is_some_and(|last| last != document) {
+            host.stop_finding(0);
+        }
+        #[cfg(feature = "browser-smoke")]
+        crate::visual::smoke_trace::find(serde_json::json!({
+            "sent": text, "forward": forward, "match_case": match_case,
+        }));
+        // CEF's `findNext` is Chromium's `find_match`: whether to put the
+        // find on a match, not only count them.
+        host.find(Some(&text.as_str().into()), forward.into(), match_case.into(), 1);
     }
 
     fn has_dev_tools(&self) -> bool {

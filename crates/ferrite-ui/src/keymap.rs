@@ -671,24 +671,9 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
         // key handler under them gets the keystroke. Last, so these win
         // every same-depth tie.
         ("enter".into(), NO_ACTION, Some(PANEL_EMPTY)),
-        ("enter".into(), NO_ACTION, Some(BROWSER)),
-        ("tab".into(), NO_ACTION, Some(BROWSER)),
-        ("shift-tab".into(), NO_ACTION, Some(BROWSER)),
-        ("escape".into(), NO_ACTION, Some(BROWSER)),
-        (with_primary("c"), NO_ACTION, Some(BROWSER)),
-        (with_primary("v"), NO_ACTION, Some(BROWSER)),
-        (with_primary("x"), NO_ACTION, Some(BROWSER)),
-        (with_primary("a"), NO_ACTION, Some(BROWSER)),
-        (with_primary("up"), NO_ACTION, Some(BROWSER)),
-        (with_primary("down"), NO_ACTION, Some(BROWSER)),
-        (with_primary("enter"), NO_ACTION, Some(BROWSER)),
-        (with_primary("b"), NO_ACTION, Some(BROWSER)),
-        (with_primary("i"), NO_ACTION, Some(BROWSER)),
-        (with_primary("u"), NO_ACTION, Some(BROWSER)),
-        ("pageup".into(), NO_ACTION, Some(BROWSER)),
-        ("pagedown".into(), NO_ACTION, Some(BROWSER)),
-        ("home".into(), NO_ACTION, Some(BROWSER)),
-        ("end".into(), NO_ACTION, Some(BROWSER)),
+        // The Browser's page reads its own, and what holds the keyboard
+        // around it, a field's own keys aside, has nothing in the rest of
+        // the window: ⌘⏎ sends no draft and ⇧⇥ changes no mode.
         // The Browser's own keys, on its page, its address and its find bar
         // alike. Every other chord the window binds stays the window's: F6
         // leaves the page, ⌘K and ⌘1–⌘9 act as they do anywhere.
@@ -715,6 +700,9 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
             Some(BROWSER_SURFACE),
         ),
         ("f12".into(), "browser::DevTools", Some(BROWSER_SURFACE)),
+        // ⇥ walks the row to the page, which has its own.
+        ("tab".into(), "browser::NextControl", Some(BROWSER_BODY)),
+        ("shift-tab".into(), "browser::PreviousControl", Some(BROWSER_BODY)),
         // A Panel control (a tab, `+`, maximize, a pull request's number or
         // segment) is one stop of a roving row: ←→ ⇱ ⇲ move between stops,
         // ⏎ presses (the button's own key-up click, so ⏎ stands down), ⌫ or
@@ -731,6 +719,19 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
         ("tab".into(), "cockpit::FocusNextArea", Some(PANEL_CONTROL)),
         ("shift-tab".into(), "cockpit::FocusPreviousArea", Some(PANEL_CONTROL)),
     ]);
+    for keys in ["enter", "escape", "pageup", "pagedown", "home", "end"] {
+        table.extend([BROWSER, BROWSER_BODY].map(|context| (keys.into(), NO_ACTION, Some(context))));
+    }
+    for keys in ["c", "v", "x", "a", "up", "down", "enter"] {
+        table.extend([BROWSER, BROWSER_BODY].map(|context| (with_primary(keys), NO_ACTION, Some(context))));
+    }
+    // The window's in every context, a field's too.
+    for keys in ["b", "i", "u"] {
+        table.push((with_primary(keys), NO_ACTION, Some(BROWSER_SURFACE)));
+    }
+    for keys in ["tab", "shift-tab"] {
+        table.push((keys.into(), NO_ACTION, Some(BROWSER)));
+    }
     if platform == Platform::Mac {
         table.extend([
             ("cmd-h".into(), MAC_ONLY[0], None),
@@ -774,6 +775,9 @@ pub const BROWSER: &str = "Browser";
 /// with no context ranks as deep as the deepest and a shallower one here
 /// would lose to it.
 pub const BROWSER_SURFACE: &str = "BrowserSurface || (BrowserSurface > !Popup)";
+/// The Browser's body itself, under every field in it: a row here outranks
+/// the window's own (`COCKPIT`) and gives way to a field's.
+pub const BROWSER_BODY: &str = "BrowserSurface";
 /// A Subagent tab's body while its request pends. It has no Composer, so the
 /// bare answer letters bind there unless one of its cards' fields types.
 pub const SUBAGENT_DECISION: &str = "SubagentDecision && !Input && !Composer";
