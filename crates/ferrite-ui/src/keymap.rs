@@ -631,6 +631,11 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
         ("escape".into(), "cockpit::CloseDetails", Some("ThreadDetails")),
         // The side chat's line: ⏎ sends the question to its tab.
         ("enter".into(), "side_chat::Ask", Some("SideChat")),
+        // Words for a pull request, public once sent: ⏎ is a new line, ⌘⏎
+        // sends them and esc gives a reply up.
+        ("enter".into(), "composer::Newline", Some("PrWords")),
+        (with_primary("enter"), "pr_words::Send", Some("PrWords")),
+        ("escape".into(), "pr_words::Cancel", Some("PrWords")),
     ];
     // The file editor edits as the Composer does: every key of the
     // Composer's own grammar, in its own context, then the keys only a

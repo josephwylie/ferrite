@@ -213,6 +213,8 @@ pub(crate) fn label(action: &str, context: Option<&str>) -> Option<Entry> {
         "reply::Send"
         | "reply::Close"
         | "side_chat::Ask"
+        | "pr_words::Send"
+        | "pr_words::Cancel"
         | "palette::SelectNext"
         | "palette::SelectPrevious"
         | "palette::Confirm"

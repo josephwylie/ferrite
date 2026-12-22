@@ -3,8 +3,8 @@
 //! the PR shows it.
 use super::pr::snapshot;
 use super::*;
-use ferrite_core::pull_request::{MergeMethod, Merging, PrTarget, PrWrite};
-use ferrite_prs::pull_request::PrAction;
+use ferrite_core::pull_request::{MergeMethod, Merging, PrTarget, PrWrite, ReviewThread, Verdict};
+use ferrite_prs::pull_request::{PrAction, Spot};
 use ferrite_client::cockpit::{HeldRead, HeldWrite};
 use ferrite_core::protocol::{ReviewPullRequest, WireMerge, WirePr, WirePrState};
 use ferrite_reviewr::forge::{self, PrSnapshot, PrView};
@@ -38,6 +38,7 @@ fn branch_pr() -> PrView {
         base_ref: "main".into(),
         merge: forge::Merge::Clean,
         merging: Default::default(),
+        viewer_is_author: false,
         sync: forge::Sync::InSync,
         checks: Vec::new(),
         comments: Vec::new(),
@@ -622,4 +623,116 @@ fn a_queued_action_a_turn_picks_up_runs_and_is_checked(cx: &mut TestAppContext) 
         .answer(read_of(snapshot(WirePrState::Open)));
     tick(cx);
     assert!(said(&view, cx).unwrap().contains("Guide written #48"));
+}
+
+/// PR #48 with one open thread the operator may answer.
+fn with_thread(resolved: bool) -> WirePr {
+    let mut pr = snapshot(WirePrState::Open);
+    pr.comments[0].kind = ferrite_core::protocol::WirePrCommentKind::Finding;
+    pr.comments[0].resolved = resolved;
+    pr.comments[0].thread = Some(ReviewThread {
+        id: "PRRT_1".into(),
+        can_reply: true,
+        can_resolve: !resolved,
+        can_unresolve: resolved,
+    });
+    pr
+}
+
+/// A PR's Timeline, where words are written on it.
+fn on_timeline<'a>(
+    name: &str,
+    pr: WirePr,
+    cx: &'a mut TestAppContext,
+) -> (Entity<CockpitView>, PrTarget, &'a mut gpui::VisualTestContext) {
+    let (view, thread, _fake, cx) = on_pr(name, pr, cx);
+    click("pr-tab-Timeline", cx);
+    (view, PrTarget::thread(thread, 48), cx)
+}
+
+/// ⌘⏎ sends a reply under its thread, once; it waits in its field until
+/// the PR read after it shows it. Esc gives one up unsent.
+#[gpui::test]
+fn a_reply_goes_to_its_thread(cx: &mut TestAppContext) {
+    let (view, target, cx) = on_timeline("pr-words-reply", with_thread(false), cx);
+    click("pr-reply-open-0", cx);
+    cx.simulate_input("never mind");
+    cx.simulate_keystrokes("escape");
+    tick(cx);
+    assert!(cx.debug_bounds("pr-reply-card").is_none());
+
+    click("pr-reply-open-0", cx);
+    cx.simulate_input("Fixed.");
+    cx.simulate_keystrokes("cmd-enter cmd-enter");
+    tick(cx);
+    let mut asked = writes(&view, cx);
+    assert_eq!(asked.len(), 1, "once");
+    let reply = asked.remove(0);
+    assert_eq!(reply.write, PrWrite::Reply { thread: "PRRT_1".into(), body: "Fixed.".into() });
+    reply.answer(Ok(()));
+    tick(cx);
+    let spot = Spot::Thread("PRRT_1".into());
+    let field = |cx: &mut gpui::VisualTestContext| {
+        view.read_with(cx, |view, cx| view.pull_request.read(cx).words_field(target, spot.clone()).is_some())
+    };
+    assert!(field(cx), "kept until the PR shows it");
+    answer(&view, with_thread(false), cx);
+    assert!(!field(cx));
+}
+
+/// A thread is resolved, and unresolved, by one press; a refusal stands
+/// under it in `gh`'s words.
+#[gpui::test]
+fn a_thread_is_resolved_and_unresolved(cx: &mut TestAppContext) {
+    let (view, _target, cx) = on_timeline("pr-words-resolve", with_thread(false), cx);
+    click("pr-resolve-0", cx);
+    let resolve = writes(&view, cx).remove(0);
+    assert_eq!(resolve.write, PrWrite::Resolve { thread: "PRRT_1".into() });
+    resolve.answer(Err("gh: Resource not accessible by integration"));
+    tick(cx);
+    answer(&view, with_thread(false), cx);
+    assert!(cx.debug_bounds("pr-words-refused").is_some());
+    click("pr-resolve-0", cx);
+    writes(&view, cx).remove(0).answer(Ok(()));
+    tick(cx);
+    answer(&view, with_thread(true), cx);
+    assert!(cx.debug_bounds("pr-words-refused").is_none());
+    click("pr-resolve-0", cx);
+    assert_eq!(writes(&view, cx).remove(0).write, PrWrite::Unresolve { thread: "PRRT_1".into() });
+}
+
+/// A review needs words, unless it approves. What `gh` refuses keeps its
+/// words. The PR's author is offered no verdict.
+#[gpui::test]
+fn a_review_comments_approves_or_asks_for_changes(cx: &mut TestAppContext) {
+    let (view, target, cx) = on_timeline("pr-words-review", snapshot(WirePrState::Open), cx);
+    click("pr-say-changes", cx);
+    click("pr-say-comment", cx);
+    assert!(writes(&view, cx).is_empty(), "no words yet");
+    let line = cx.debug_bounds("pr-say").unwrap().origin + gpui::point(px(40.), px(18.));
+    cx.simulate_click(line, gpui::Modifiers::none());
+    cx.simulate_input("Rows still jump.");
+    tick(cx);
+    click("pr-say-changes", cx);
+    let asked = writes(&view, cx).remove(0);
+    let body = "Rows still jump.".to_string();
+    assert_eq!(asked.write, PrWrite::Review { verdict: Verdict::RequestChanges, body });
+    asked.answer(Err("GraphQL: Could not resolve to a User"));
+    tick(cx);
+    answer(&view, snapshot(WirePrState::Open), cx);
+    assert!(cx.debug_bounds("pr-words-refused").is_some());
+    let kept = view.read_with(cx, |view, cx| {
+        let field = view.pull_request.read(cx).words_field(target, Spot::Pr).unwrap();
+        field.read(cx).text().to_string()
+    });
+    assert_eq!(kept, "Rows still jump.");
+
+    let own = WirePr { viewer_is_author: true, ..snapshot(WirePrState::Open) };
+    view.update(cx, |view, cx| {
+        view.fixture_pr_snapshot(view.panes[0].thread().unwrap(), own, cx);
+        view.pull_request.update(cx, |_, cx| cx.notify());
+    });
+    tick(cx);
+    assert!(cx.debug_bounds("pr-say-comment").is_some());
+    assert!(cx.debug_bounds("pr-say-approve").is_none());
 }

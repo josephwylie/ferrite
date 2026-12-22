@@ -128,7 +128,8 @@ def take(pr, act, args):
         if act == "comment":
             pr["comments"] = {**pr["comments"], "nodes": pr["comments"]["nodes"] + [{**said, "createdAt": now}]}
         else:
-            state = "APPROVED" if "--approve" in args else "CHANGES_REQUESTED"
+            states = {"--approve": "APPROVED", "--request-changes": "CHANGES_REQUESTED"}
+            state = next((state for flag, state in states.items() if flag in args), "COMMENTED")
             node = {**said, "state": state, "submittedAt": now}
             pr["reviews"] = {**pr["reviews"], "nodes": pr["reviews"]["nodes"] + [node]}
     else:

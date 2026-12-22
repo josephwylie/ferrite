@@ -13,6 +13,9 @@ once, on the Thread's machine, and its own words show when it refuses.
 - `pr-state` a draft's button is Ready for review. `⋯` has Convert to draft, Close (which
   asks twice) and, for a closed PR, Reopen.
 - `pr-refused` a refusal stands under the header in `gh`'s words, and the PR stays as it is.
+- `pr-review` the Timeline opens with a field and Comment, Request changes and Approve; the
+  PR's own author has Comment only.
+- `pr-reply` a review thread takes a reply, and Resolve or Unresolve.
 
 ## How to get to it (user POV)
 
@@ -50,6 +53,12 @@ Steps:
 - **Close.** `⋯`, then Close twice (a double click only arms it). The pill is `Closed`; `⋯` has Reopen.
 - **A fork's clone.** `git remote add upstream https://github.com/acme/rows.git` before the
   Thread starts: the tab shows the fork's PR, not `A stranger's`, and `calls` names its url.
+- **Reply.** Give `reviewThreads` in `<dir>/pr.json` a node with an `id`,
+  `viewerCanReply` and `viewerCanResolve`. Timeline, `pr-reply-open-0`, type, `ctrl-enter`:
+  one `addPullRequestReviewThreadReply` with the words. `pr-resolve-0`: the thread folds
+  as resolved.
+- **Review.** Type in `pr-say`, then `pr-say-changes`: one `pr review <its url>
+  --request-changes` with the words. `pr-say-approve` needs no words.
 
 ## Gotchas
 

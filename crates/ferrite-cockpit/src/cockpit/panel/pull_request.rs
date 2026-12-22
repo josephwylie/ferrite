@@ -281,7 +281,7 @@ impl CockpitView {
         event: &PrEvent,
         cx: &mut Context<Self>,
     ) {
-        match *event {
+        match event.clone() {
             PrEvent::Read(target) => {
                 self.read_pr_snapshot(target, true, cx);
                 // What failed the tab's read failed the branch's too, which
@@ -305,6 +305,7 @@ impl CockpitView {
             }
             PrEvent::EnsureCode(target) => self.ensure_diff(ferrite_tools::changes::Diff::PullRequest(target), cx),
             PrEvent::Run(target, action) => self.run_pr_action(target, action, cx),
+            PrEvent::Send(target, spot, write) => self.send_pr_words(target, spot, write, cx),
             PrEvent::Written(target) => self.pr_written(target, cx),
             PrEvent::Merge(target) => self.toggle_door(pr_merge_door(target), cx),
             PrEvent::More(target) => self.toggle_door(pr_more_door(target), cx),

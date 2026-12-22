@@ -67,6 +67,28 @@ impl Merging {
     }
 }
 
+/// An inline review thread, and what the reader may do to it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ReviewThread {
+    pub id: String,
+    pub can_reply: bool,
+    pub can_resolve: bool,
+    pub can_unresolve: bool,
+}
+
+impl ReviewThread {
+    pub(super) fn of_github(thread: &Value) -> Option<Self> {
+        let may = |what: &str| thread[what].as_bool().unwrap_or(false);
+        Some(Self {
+            id: thread["id"].as_str()?.to_string(),
+            can_reply: may("viewerCanReply"),
+            can_resolve: may("viewerCanResolve"),
+            can_unresolve: may("viewerCanUnresolve"),
+        })
+    }
+}
+
 /// Run one `gh` from the checkout `repo`, whose `args` change the pull request at `url`. A number
 /// alone would not do: a fork's clone has two repositories with a #48. It runs once; a refusal is
 /// what `gh` said, word for word.
