@@ -439,6 +439,12 @@ One Server process, named in its `welcome`. A restart keeps the Boot and
 changes the Instance, so a window can tell a restart from a reconnect.
 _Avoid_: boot (a restart keeps it), Session.
 
+**Awake hold**
+What keeps a Server's computer from idling to sleep while its agents work,
+and for a minute after. Waiting on the operator is not work, and closing
+the lid still sleeps it (ADR 0025).
+_Avoid_: caffeinate, wake lock, Server wake (that starts a turn).
+
 **Hand-off**
 What a restarting Server gives the Instance that replaces it: its frozen
 Engine, each Session's running process, the Subagents it hosts for other

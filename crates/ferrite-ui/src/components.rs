@@ -425,21 +425,6 @@ impl MenuDoor {
     }
 }
 
-/// A Surface's own row of tools under the Panel's head: `SURFACE_BAR_H`
-/// tall, a hairline under it.
-pub fn surface_bar() -> Div {
-    use theme::*;
-    div()
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .gap(px(S2))
-        .h(px(SURFACE_BAR_H))
-        .px(px(S4))
-        .border_b(px(HAIRLINE_W))
-        .border_color(LINE)
-}
-
 /// A row's context menu, as a right click opens one on macOS: `press` runs
 /// as the right button goes down, given where, and the press goes no
 /// further, so a row under it opens no menu of its own.

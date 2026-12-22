@@ -59,8 +59,9 @@ The code is `crates/ferrite-server/src/handoff.rs` for the Server,
    left, starts its successor and transfers every handle into it.
 5. The Server writes one `Handoff` document for the successor.
 6. On Windows, the Server waits for the successor to take the document.
-7. The Server says `restarting`, lets its clients go and flushes the
-   Store.
+7. The Server says `restarting`, lets its clients go, flushes the Store
+   and lets the computer sleep again. Its successor keeps it awake for
+   itself (ADR 0025).
 8. The Server becomes its successor, or exits 0 once its successor runs.
 
 ### The hold and the quiesce

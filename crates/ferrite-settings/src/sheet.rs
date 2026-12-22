@@ -794,6 +794,13 @@ impl SettingsView {
                         defaults.placeholder_suggestions,
                         Self::default_change(cx, |d, v| d.placeholder_suggestions = v),
                     ),
+                    settings::toggle(
+                        "settings-keep-awake",
+                        "Keep awake while agents work",
+                        "Sleeps again a minute after the last one ends",
+                        defaults.keep_awake,
+                        Self::default_change(cx, |d, v| d.keep_awake = v),
+                    ),
                     settings::stepper(
                         "settings-factory-limit",
                         "Tasks working at once",
@@ -1220,6 +1227,8 @@ mod tests {
             defaults_edited(cx, &heard, "settings-placeholder-suggestions").placeholder_suggestions,
             !before.placeholder_suggestions
         );
+        reach_setting(cx, "settings-keep-awake");
+        assert_eq!(defaults_edited(cx, &heard, "settings-keep-awake").keep_awake, !before.keep_awake);
         reach_setting(cx, "settings-linked-machines");
         assert_eq!(defaults_edited(cx, &heard, "settings-linked-machines").linked_machines, !before.linked_machines);
     }

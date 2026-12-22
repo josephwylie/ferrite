@@ -453,7 +453,7 @@ fn a_panel_sliding_shut_gives_the_shell_no_keys(cx: &mut TestAppContext) {
     frame_after(20, cx);
     frame_after(20, cx);
     let width = cx.debug_bounds("panel").expect("still sliding").size.width;
-    assert!(width > px(0.) && width < px(ferrite_ui::theme::SIDE_PANEL_W), "mid-slide: {width:?}");
+    assert!(width > px(0.) && width < px(ferrite_ui::theme::SIDE_PANEL_DEFAULT_W), "mid-slide: {width:?}");
     cx.simulate_keystrokes("e c h o space m i d 2 enter");
     frame_after(400, cx);
     frame_after(20, cx);
