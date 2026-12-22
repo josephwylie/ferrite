@@ -17,9 +17,10 @@ use notify::{RecommendedWatcher, RecursiveMode, Watcher as _};
 
 use super::files::{checkout_dirs, common_dir, head_of};
 
-/// How often a checkout whose files cannot be heard is taken to have moved.
-/// A network or WSL folder sends no dependable events, so only asking git
-/// again finds an edit there.
+/// How long an edit may go unheard before the checkout is taken to have
+/// moved. A network or WSL folder sends no dependable events, and `notify`
+/// on Windows drops a full buffer of them without a word, so after any
+/// event only asking git again finds an edit that was lost beside it.
 const UNHEARD_EVERY: Duration = Duration::from_secs(10);
 
 /// One checkout, looked at now and then by whoever shows its work.
@@ -34,15 +35,16 @@ pub struct CheckoutWatch {
     made: Option<SystemTime>,
     /// The git dir as the last look read it.
     git_dir: Option<u64>,
-    /// The last look answered that the checkout moved.
-    moving: bool,
-    looked: Option<Instant>,
+    /// When the checkout is next taken to have moved, heard or not.
+    recount: Option<Instant>,
 }
 
 impl CheckoutWatch {
     /// Watch the checkout `cwd` is in; `None` outside one.
     pub fn open(cwd: &Path) -> Option<Self> {
-        let cwd = dunce::canonicalize(cwd).ok()?;
+        // As written where it cannot be resolved: some RAM disks' drivers
+        // resolve no path.
+        let cwd = cwd.is_dir().then(|| super::canonical(cwd))?;
         let (root, admin) = checkout_dirs(&cwd)?;
         let root = root.to_path_buf();
         let common = common_dir(&admin);
@@ -53,8 +55,7 @@ impl CheckoutWatch {
             admin,
             common,
             git_dir: None,
-            moving: false,
-            looked: None,
+            recount: None,
         })
     }
 
@@ -62,10 +63,7 @@ impl CheckoutWatch {
     /// first one included. Ask before git reads: a write from then on is
     /// the next look's.
     pub fn moved(&mut self) -> bool {
-        self.moved_at(crate::clock::instant())
-    }
-
-    fn moved_at(&mut self, now: Instant) -> bool {
+        let now = crate::clock::instant();
         let made = made(&self.root);
         let replaced = std::mem::replace(&mut self.made, made) != made;
         if replaced {
@@ -73,23 +71,18 @@ impl CheckoutWatch {
         }
         let git_dir = Some(self.git_dir_stamp());
         let git_moved = std::mem::replace(&mut self.git_dir, git_dir) != git_dir || replaced;
-        let Some(files) = &self.files else {
-            let due = git_moved
-                || self
-                    .looked
-                    .is_none_or(|at| now.saturating_duration_since(at) >= UNHEARD_EVERY);
-            if due {
-                self.looked = Some(now);
-            }
-            return due;
-        };
-        let moved = files.heard.moved.swap(false, Ordering::AcqRel) || git_moved;
+        let (heard, doubted) = self.files.as_ref().map_or((false, true), |files| files.heard.take());
+        let moved = heard || git_moved || self.recount.is_some_and(|at| now >= at);
         if moved {
-            files.heard.learn(&self.root, &self.common);
+            self.recount = None;
+            if let Some(files) = &self.files {
+                files.heard.learn(&self.root, &self.common);
+            }
         }
-        // One more look follows the last move: a burst that overflows the
-        // watcher's buffer loses its last events without a word.
-        std::mem::replace(&mut self.moving, moved) || moved
+        if doubted {
+            self.recount.get_or_insert(now + UNHEARD_EVERY);
+        }
+        moved
     }
 
     /// The times and sizes of what git's answer reads of its own: `HEAD`,
@@ -110,11 +103,13 @@ impl CheckoutWatch {
         ] {
             add(&file, fs::metadata(&file).ok());
         }
-        for dir in ["refs", "reftable"].map(|dir| self.common.join(dir)) {
-            if dir.is_dir() {
-                for entry in WalkBuilder::new(dir).standard_filters(false).build().flatten() {
-                    add(entry.path(), entry.metadata().ok());
-                }
+        // A linked worktree keeps refs of its own, the base picked for it
+        // among them.
+        let linked = (self.admin != self.common).then_some(&self.admin);
+        let git_dirs = linked.into_iter().chain([&self.common]);
+        for dir in git_dirs.flat_map(|dir| [dir.join("refs"), dir.join("reftable")]) {
+            for entry in WalkBuilder::new(dir).standard_filters(false).build().flatten() {
+                add(entry.path(), entry.metadata().ok());
             }
         }
         sum
@@ -145,6 +140,7 @@ impl Files {
         }
         let heard = Arc::new(Heard {
             moved: AtomicBool::new(true),
+            doubted: AtomicBool::new(false),
             uncounted: Mutex::new(Uncounted {
                 ignored: ignored(root, common),
                 tracked: HashSet::new(),
@@ -161,7 +157,10 @@ impl Files {
 }
 
 struct Heard {
+    /// Something git counts moved.
     moved: AtomicBool,
+    /// Something moved, whatever it was: an edit may have been lost beside it.
+    doubted: AtomicBool,
     uncounted: Mutex<Uncounted>,
 }
 
@@ -172,8 +171,52 @@ struct Uncounted {
     tracked: HashSet<PathBuf>,
 }
 
+impl Uncounted {
+    /// Whether git leaves `within` out: the topmost part of it that is
+    /// ignored decides, unless a `.gitignore` on the way there takes
+    /// anything back, which leaves it to git.
+    fn ignores(&self, root: &Path, within: &Path, is_dir: bool) -> bool {
+        let mut parts: Vec<_> = within.ancestors().filter(|part| !part.as_os_str().is_empty()).collect();
+        parts.reverse();
+        let ignored = |part: &&Path| self.ignored.matched(part, *part != within || is_dir).is_ignore();
+        let Some(top) = parts.iter().position(ignored) else {
+            return false;
+        };
+        !parts[..top].iter().any(|dir| {
+            fs::read(root.join(dir).join(".gitignore")).is_ok_and(|rules| rules.contains(&b'!'))
+        })
+    }
+}
+
+/// Whether an event at `path` is a count's own: git's index copy, kept in
+/// `reviewr` under the git dir. Were it doubted, each count would ask for
+/// the next.
+fn a_counts_own(root: &Path, path: &Path) -> bool {
+    let Ok(within) = path.strip_prefix(root) else {
+        return false;
+    };
+    within.as_os_str().is_empty()
+        || within == Path::new(".git")
+        || (within.starts_with(".git") && within.iter().any(|part| part == "reviewr"))
+}
+
 impl Heard {
+    /// Whether anything moved, and whether something may have been lost,
+    /// since this was last asked.
+    fn take(&self) -> (bool, bool) {
+        (
+            self.moved.swap(false, Ordering::AcqRel),
+            self.doubted.swap(false, Ordering::AcqRel),
+        )
+    }
+
     fn hear(&self, root: &Path, event: notify::Result<notify::Event>) {
+        let idle = |event: &notify::Event| {
+            event.kind.is_access() || event.paths.iter().all(|path| a_counts_own(root, path))
+        };
+        if !event.as_ref().is_ok_and(idle) {
+            self.doubted.store(true, Ordering::Release);
+        }
         if self.moved.load(Ordering::Acquire) {
             return;
         }
@@ -195,10 +238,7 @@ impl Heard {
         }
         let uncounted = self.uncounted.lock().unwrap_or_else(PoisonError::into_inner);
         uncounted.tracked.contains(within)
-            || !uncounted
-                .ignored
-                .matched_path_or_any_parents(within, path.is_dir())
-                .is_ignore()
+            || !uncounted.ignores(root, within, path.is_dir())
     }
 
     /// Read the ignore rules, and what git tracks despite them, afresh: the
@@ -393,6 +433,7 @@ mod tests {
     #[test]
     fn what_git_would_count_differently_moves_it() {
         let root = checkout("moves");
+        let _clock = stopped();
         let mut watch = CheckoutWatch::open(&root.join("src")).expect("a checkout");
         assert!(watch.moved(), "the first look");
         rests(&mut watch);
@@ -413,21 +454,33 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    /// Git's own reads, an ignored file and the git dir's scratch leave it.
+    /// Git's own reads and the git dir's scratch leave it, however long it
+    /// is looked at, and an ignored file costs a count every ten seconds.
     #[test]
     fn what_git_does_not_count_leaves_it() {
+        let clock = stopped();
         let root = checkout("leaves");
-        let mut watch = CheckoutWatch::open(&root).expect("a checkout");
-        rests(&mut watch);
-        fs::write(root.join("target").join("out.o"), "built").unwrap();
-        fs::create_dir_all(root.join(".git").join("reviewr")).unwrap();
-        fs::write(root.join(".git").join("reviewr").join("index"), "copy").unwrap();
-        assert!(super::super::branch_diff(&root).is_some());
+        let mut card = Card::on(&root);
+        for _ in 0..3 {
+            clock.advance(UNHEARD_EVERY);
+            rests(&mut card.watch);
+        }
+        assert!(branch_diff(&root).is_some());
         for _ in 0..20 {
-            assert!(!watch.moved());
+            clock.advance(UNHEARD_EVERY);
+            assert!(!card.watch.moved(), "a count asks for no other");
             std::thread::sleep(Duration::from_millis(10));
         }
-        drop(watch);
+
+        let mut counts = 0;
+        for built in 0..30 {
+            fs::write(root.join("target").join(format!("{built}.o")), "built").unwrap();
+            std::thread::sleep(Duration::from_millis(10));
+            counts += u32::from(card.watch.moved());
+            clock.advance(Duration::from_secs(2));
+        }
+        assert!((4..=6).contains(&counts), "{counts} counts in a minute's build");
+        drop(card);
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -435,6 +488,7 @@ mod tests {
     /// is watched in turn.
     #[test]
     fn a_watched_worktree_can_be_removed_and_made_again() {
+        let _clock = stopped();
         let root = checkout("removed");
         let tree = root.with_extension("tree");
         let _ = fs::remove_dir_all(&tree);
@@ -458,16 +512,19 @@ mod tests {
     /// once when the git dir moved.
     #[test]
     fn an_unheard_checkout_moves_on_a_clock() {
+        let clock = stopped();
         let root = checkout("unheard");
         let mut watch = CheckoutWatch::open(&root).expect("a checkout");
         watch.files = None;
-        let now = Instant::now();
-        assert!(watch.moved_at(now), "the first look");
-        assert!(!watch.moved_at(now + UNHEARD_EVERY / 2));
+        assert!(watch.moved(), "the first look");
+        clock.advance(UNHEARD_EVERY / 2);
+        assert!(!watch.moved());
         git(&root, &["switch", "-q", "-c", "next"]).unwrap();
-        assert!(watch.moved_at(now + UNHEARD_EVERY / 2), "the branch");
-        assert!(!watch.moved_at(now + UNHEARD_EVERY));
-        assert!(watch.moved_at(now + UNHEARD_EVERY * 3 / 2));
+        assert!(watch.moved(), "the branch");
+        clock.advance(UNHEARD_EVERY / 2);
+        assert!(!watch.moved());
+        clock.advance(UNHEARD_EVERY / 2);
+        assert!(watch.moved());
         assert!(CheckoutWatch::open(&std::env::temp_dir().join("ferrite-watch-nowhere")).is_none());
         let _ = fs::remove_dir_all(&root);
     }
