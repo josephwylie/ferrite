@@ -55,6 +55,7 @@ mod drive;
 mod factory;
 mod github;
 mod handoff;
+mod keep_awake;
 mod machine_load;
 pub mod peers;
 mod places;
@@ -277,6 +278,7 @@ pub fn run(options: Options) -> i32 {
     server.tools = tools;
     server.accepting = accepting;
     server.loads = machine_load::Loads::new(machine_load::system());
+    server.keep_awake = keep_awake::KeepAwake::new(Box::new(keep_awake::take));
     server.apply_settings(&settings);
     // What it runs on, before any Thread it reopens starts.
     server.accounts_to_engine();
@@ -652,6 +654,8 @@ struct Server {
     subagents: subagents::SubagentRuntime,
     /// This computer's load.
     loads: machine_load::Loads,
+    /// Holds this computer awake while its agents work.
+    keep_awake: keep_awake::KeepAwake,
     /// How long the pump sleeps when nothing wakes it: [`PACE`], or a
     /// test's.
     pace: Pace,
@@ -750,6 +754,8 @@ impl Server {
             settings_dir,
             // Nor does it read the operator's computer.
             loads: machine_load::Loads::new(Box::new(|_| Default::default())),
+            // Nor does it hold the operator's computer awake.
+            keep_awake: keep_awake::KeepAwake::new(Box::new(|| Err(io::Error::other("a test's machine")))),
             pace: PACE,
             #[cfg(test)]
             passes: Arc::default(),
@@ -805,6 +811,8 @@ impl Server {
             self.serve_delegates();
             self.serve_subagents();
             self.serve_wakes();
+            let at_work = self.at_work();
+            self.keep_awake.step(at_work);
             self.warn_expiring();
             self.warn_of_load();
             self.places.rest();
@@ -1595,6 +1603,7 @@ impl Server {
         self.forge = settings.forge_hosts.review_config();
         self.factory_agent = factory::default_agent(settings);
         self.factory.set_limit(settings.factory_tasks_at_once);
+        self.keep_awake.on = settings.keep_awake;
     }
 
     /// A first send that settled answers the command that started it.

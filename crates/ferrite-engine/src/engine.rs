@@ -1230,6 +1230,40 @@ impl Thread {
             && !self.native_queue.pending()
     }
 
+    /// Whether it works with nobody needed: a turn no Decision stops, or a
+    /// Subagent working. A background shell or monitor does not count, being
+    /// as often a dev server as a wait, nor does a Delegate: its own machine
+    /// runs it.
+    fn at_work_unattended(&self) -> bool {
+        let view = self.activity.view();
+        let turn = self.turn_ahead() || (self.starting() && !self.awaiting.prompts.is_empty());
+        (turn && !self.main_stopped()) || view.working_descendants() > 0
+    }
+
+    /// Whether a Decision stops Main: its own, or a Subagent's that Main
+    /// waits for. One behind Main asks alone beside a turn of Main's; with
+    /// no turn, Main reads as busy only because its Session waits on it.
+    fn main_stopped(&self) -> bool {
+        let view = self.activity.view();
+        let awaits_subagent = || {
+            view.main().transcript().blocks().iter().any(|block| match &block.body {
+                ferrite_core::transcript::Body::Tool(tool) => {
+                    tool.state == ferrite_core::transcript::ToolState::Running
+                        && !tool.in_background()
+                        && ferrite_core::transcript::tools::awaits_subagent(&tool.name)
+                }
+                _ => false,
+            })
+        };
+        let has_turn = view.main_operator_turn() || view.main().status() == ferrite_core::activity::AgentStatus::Working;
+        view.decisions().iter().any(|pending| {
+            pending.decision.blocks_execution()
+                && (!matches!(pending.subject, Some(Subject::Subagent(_)))
+                    || !has_turn
+                    || awaits_subagent())
+        })
+    }
+
     fn has_active_managed_subagents(&self) -> bool {
         self.managed_subagents
             .values()
@@ -5027,6 +5061,11 @@ impl Engine {
     /// the Server may stop or restart at without cutting an agent off.
     pub fn idle(&self) -> bool {
         self.bootstraps.is_empty() && self.threads.values().all(Thread::at_rest)
+    }
+
+    /// Whether any agent works with nobody needed.
+    pub fn agents_at_work(&self) -> bool {
+        !self.bootstraps.is_empty() || self.threads.values().any(Thread::at_work_unattended)
     }
 
     /// An open Thread's Attention, as the Server knows it (ADR 0015): a

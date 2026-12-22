@@ -103,6 +103,9 @@ pub struct Settings {
     /// Whether the Server starts at login (ADR 0025): a LaunchAgent on
     /// macOS, the Run key on Windows. Default: true.
     pub start_at_login: bool,
+    /// Whether the Server keeps its computer awake while an agent works
+    /// there. Default: true.
+    pub keep_awake: bool,
     /// Whether agents may show interactive visuals inline (Ferrite's own
     /// `show_visual` tool), and how readily: Off (not offered), When asked,
     /// or Automatic. Applies to Sessions started after it changes; a Codex
@@ -191,6 +194,10 @@ pub struct ServerDefaults {
     /// before it says what it said.
     #[serde(skip_serializing_if = "is_on")]
     pub auto_title: bool,
+    /// Whether the machine stays awake while an agent works there
+    /// (`keep_awake`), written only when off as `auto_title` is.
+    #[serde(skip_serializing_if = "is_on")]
+    pub keep_awake: bool,
     pub factory_tasks_at_once: usize,
     /// Settings › Labs › Linked machines (`Labs::linked_machines`): the
     /// machine's own, as T3 Code scopes Linked environments to its server.
@@ -427,6 +434,7 @@ impl Default for Settings {
             auto_update_clis: true,
             check_for_updates: true,
             start_at_login: true,
+            keep_awake: true,
             visuals: crate::visual::Level::WhenAsked,
             commands: Vec::new(),
             keys: BTreeMap::new(),
@@ -505,6 +513,7 @@ impl Settings {
             codex_sandbox: self.codex_sandbox.clone(),
             placeholder_suggestions: self.placeholder_suggestions,
             auto_title: self.auto_title,
+            keep_awake: self.keep_awake,
             factory_tasks_at_once: self.factory_tasks_at_once,
             linked_machines: self.labs.linked_machines,
         }
@@ -518,6 +527,7 @@ impl Settings {
         self.codex_sandbox = defaults.codex_sandbox;
         self.placeholder_suggestions = defaults.placeholder_suggestions;
         self.auto_title = defaults.auto_title;
+        self.keep_awake = defaults.keep_awake;
         self.factory_tasks_at_once = defaults.factory_tasks_at_once;
         self.labs.linked_machines = defaults.linked_machines;
     }
@@ -780,6 +790,7 @@ mod tests {
             auto_update_clis: false,
             check_for_updates: false,
             start_at_login: false,
+            keep_awake: false,
             visuals: crate::visual::Level::Automatic,
             commands: vec![crate::user_commands::UserCommand {
                 name: "run tests".to_string(),
@@ -920,6 +931,7 @@ mod tests {
         assert!(settings.open_shelves.is_empty(), "every shelf starts folded");
         assert!(settings.confirm_delete);
         assert!(settings.auto_title);
+        assert!(settings.keep_awake);
         assert!(settings.placeholder_suggestions);
         assert_eq!(settings.reading_size, ReadingSize::STANDARD);
         assert!(settings.sounds);

@@ -31,6 +31,7 @@ mod endpoints;
 mod environment;
 mod factory;
 mod file_operations;
+mod keep_awake;
 mod machine_load;
 mod machine_restart;
 mod remote_handover;
