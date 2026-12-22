@@ -285,6 +285,8 @@ pub struct Unread {
     /// It can still be edited or removed.
     pub takes_back: bool,
     pub sends_now: bool,
+    /// Its files are on their way to the agent's machine, and its turn waits.
+    pub uploading: bool,
 }
 
 impl TranscriptInput {

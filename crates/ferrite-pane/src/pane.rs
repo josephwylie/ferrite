@@ -236,6 +236,8 @@ pub struct DraftBinding {
     /// A failed bootstrap's words, shown where the band is. The Pane stays
     /// draft and the prompt stays in the Composer.
     pub error: Option<SharedString>,
+    /// The words of a first send that waits for its files to upload.
+    pub landing: Option<String>,
 }
 
 /// The band's chips, in tab order: the model (its effort a submenu

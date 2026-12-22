@@ -270,7 +270,7 @@ fn a_pasted_screenshot_outlives_the_launch(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_local_file_bound_for_a_machine_waits_for_upload_and_a_workspace_file_does_not(
+fn a_local_file_nothing_uploads_is_not_sent_and_a_workspace_file_is(
     cx: &mut TestAppContext,
 ) {
     let (view, fake, dir, cx) = window_on("attach-remote", cx);
@@ -356,69 +356,144 @@ fn an_image_the_header_reader_does_not_know_is_still_drawn(cx: &mut TestAppConte
     assert!(cx.debug_bounds("attachment-failed").is_none());
 }
 
-fn upload_admission(name: &str, fresh: bool, cx: &mut TestAppContext) {
-    let (view, fake, dir, cx) = window_on(name, cx);
-    if fresh {
-        view.update(cx, |view, cx| {
-            view.open_draft(DraftTarget::Main, cx);
-        });
-        tick(cx);
-    }
+/// A file of this computer on its way to a machine, in the focused
+/// Composer with `WORDS`: its path here, its upload's attempt, and the
+/// Composer.
+fn uploading(
+    view: &Entity<CockpitView>,
+    dir: &std::path::Path,
+    cx: &mut gpui::VisualTestContext,
+) -> (PathBuf, u64, Entity<ferrite_pane::composer::Composer>) {
     let local = dir.join("desktop-only.txt");
     std::fs::write(&local, "on this computer").unwrap();
-    let receipt = PathBuf::from("/server-only/attachments/receipt/desktop-only.txt");
     let composer = view.read_with(cx, |view, cx| view.panes[view.focused(cx)].read(cx).composer.clone());
     let attempt = composer.update(cx, |composer, cx| {
-        composer.aim_files(Destination::Remote, dir, cx);
+        composer.aim_files(Destination::Remote, dir.to_path_buf(), cx);
         composer.set(WORDS.into(), cx);
         composer.add_local_files(std::slice::from_ref(&local), cx);
         let [(_, attempt)] = composer.pending_uploads(cx).try_into().unwrap();
         attempt
     });
     tick(cx);
+    (local, attempt, composer)
+}
+
+fn retry_upload(
+    composer: &Entity<ferrite_pane::composer::Composer>,
+    cx: &mut gpui::VisualTestContext,
+) -> u64 {
+    let retry = cx.debug_bounds("tray-file-0-retry").expect("a failed upload can retry");
+    cx.simulate_click(retry.center(), gpui::Modifiers::none());
+    tick(cx);
+    let [(_, attempt)] = composer.update(cx, |composer, cx| composer.pending_uploads(cx)).try_into().unwrap();
+    let editor = cx.debug_bounds("focused-prompt-editor").unwrap();
+    cx.simulate_click(editor.center(), gpui::Modifiers::none());
+    attempt
+}
+
+/// ⏎ does not wait for an upload: the message is in the chat, its turn
+/// starts once the file is in, and what is sent after it stays behind it. A
+/// failed upload hands it back with the file to retry.
+#[gpui::test]
+fn a_message_goes_to_the_chat_while_its_file_uploads(cx: &mut TestAppContext) {
+    let (view, fake, dir, cx) = window_on("upload-sent", cx);
+    let receipt = PathBuf::from("/server-only/attachments/receipt/desktop-only.txt");
+    let (local, attempt, composer) = uploading(&view, &dir, cx);
+    let ended = |attempt, result, cx: &mut gpui::VisualTestContext| {
+        view.update(cx, |view, cx| view.sent_upload_ended(&local, attempt, result, cx));
+        tick(cx);
+    };
     cx.simulate_keystrokes("enter");
     tick(cx);
-    assert_eq!(sent_with(&fake, WORDS), 0);
-    composer.update(cx, |composer, cx| {
-        assert!(composer.finish_upload(&local, attempt, Err("Disconnected".into()), cx));
-    });
-    tick(cx);
+    assert!(composer.read_with(cx, |composer, _| composer.is_empty()), "it left the Composer");
+    assert!(cx.debug_bounds("transcript-unread").is_some(), "for the chat");
+    cx.simulate_input("then this");
     cx.simulate_keystrokes("enter");
     tick(cx);
-    assert_eq!(sent_with(&fake, WORDS), 0);
+    assert!(fake.sent.borrow().is_empty(), "nothing goes ahead of the file");
+
+    ended(attempt, Err("Disconnected".into()), cx);
+    assert_eq!(*fake.sent.borrow(), ["then this"], "the next one no longer waits");
     composer.read_with(cx, |composer, _| {
         assert_eq!(composer.text(), WORDS);
         assert_eq!(composer.files(), [local.clone()]);
     });
-    let retry = cx.debug_bounds("tray-file-0-retry").expect("a failed upload can retry");
-    cx.simulate_click(retry.center(), gpui::Modifiers::none());
-    tick(cx);
-    composer.update(cx, |composer, cx| {
-        let [(_, next)] = composer.pending_uploads(cx).try_into().unwrap();
-        assert_ne!(next, attempt);
-        assert!(composer.finish_upload(&local, next, Ok(receipt.clone()), cx));
-        let saved = composer.content();
-        assert_eq!(saved.files, [local.clone()], "the draft keeps the file by its path here");
-        assert_eq!(saved.local, [local.clone()]);
-        assert_eq!(saved.uploaded, [(local.clone(), receipt.clone())], "and the machine's copy beside it");
-    });
-    tick(cx);
-    let editor = cx.debug_bounds("focused-prompt-editor").unwrap();
-    cx.simulate_click(editor.center(), gpui::Modifiers::none());
     cx.simulate_keystrokes("enter");
     tick(cx);
-    assert_eq!(sent_with(&fake, WORDS), 1);
+    assert_eq!(sent_with(&fake, WORDS), 0, "a failed file stops it");
+
+    fake.streams.borrow()[0].send(SessionEvent::TurnEnded { outcome: ferrite_core::TurnOutcome::Completed, cost_usd: None }).unwrap();
+    tick(cx);
+    let attempt = retry_upload(&composer, cx);
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    ended(attempt, Ok(receipt.clone()), cx);
+    ended(attempt, Ok(receipt.clone()), cx);
+    assert_eq!(sent_with(&fake, WORDS), 1, "sent once");
     let sent = fake.sent.borrow().iter().find(|text| text.contains(WORDS)).unwrap().clone();
-    assert_eq!(ferrite_core::prompt_files::paths(&sent, None), [receipt]);
-    assert!(!sent.contains(&local.to_string_lossy().to_string()));
+    assert_eq!(ferrite_core::prompt_files::paths(&sent, None), [receipt], "with the machine's copy");
+    assert!(cx.debug_bounds("transcript-unread").is_none());
 }
 
+/// A message still waiting on its file can be taken back, and one there
+/// when the window quits is its Thread's draft at the next launch.
 #[gpui::test]
-fn remote_upload_admission_preserves_an_existing_thread_draft_until_ready(cx: &mut TestAppContext) {
-    upload_admission("upload-existing-admission", false, cx);
+fn a_message_waiting_on_its_file_is_never_lost(cx: &mut TestAppContext) {
+    let (view, fake, dir, cx) = window_on("upload-kept", cx);
+    let (local, attempt, composer) = uploading(&view, &dir, cx);
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    view.update(cx, |view, cx| {
+        let thread = view.panes[0].thread().unwrap();
+        let [waiting] = view.sends.landing(thread).try_into().unwrap();
+        assert!(waiting.uploading && waiting.takes_back);
+        view.act_on_queued(0, thread, &waiting.id, ferrite_pane::cell::QueuedAct::Edit, cx);
+    });
+    tick(cx);
+    composer.read_with(cx, |composer, _| assert_eq!(composer.text(), WORDS));
+    view.update(cx, |view, cx| view.sent_upload_ended(&local, attempt, Ok("/server/late".into()), cx));
+    tick(cx);
+    assert!(fake.sent.borrow().is_empty(), "an upload it no longer waits on sends nothing");
+
+    composer.update(cx, |composer, cx| composer.pending_uploads(cx));
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    cx.simulate_input("newer words");
+    tick(cx);
+    let kept = view.update(cx, |view, cx| {
+        view.keep_landing(cx);
+        view.panes[0].thread().unwrap()
+    });
+    let drafts = ferrite_core::drafts::Drafts::load(&dir);
+    let kept = drafts.thread(&super::drafts::saved_here(kept)).unwrap();
+    assert_eq!(kept.text, format!("{WORDS}\n\nnewer words"));
+    assert_eq!(kept.local, [local]);
 }
 
+/// A new Thread's first message waits for its file in the Pane, and starts
+/// the Thread by itself.
 #[gpui::test]
-fn remote_upload_admission_preserves_a_new_thread_draft_until_ready(cx: &mut TestAppContext) {
-    upload_admission("upload-bootstrap-admission", true, cx);
+fn a_first_message_starts_its_thread_once_its_file_is_in(cx: &mut TestAppContext) {
+    let (view, fake, dir, cx) = window_on("upload-first", cx);
+    view.update(cx, |view, cx| view.open_draft(DraftTarget::Main, cx));
+    tick(cx);
+    let (local, attempt, composer) = uploading(&view, &dir, cx);
+    let ended = |attempt, result, cx: &mut gpui::VisualTestContext| {
+        composer.update(cx, |composer, cx| composer.finish_upload(&local, attempt, result, cx));
+        view.update(cx, |view, cx| view.send_landed_draft(&composer.downgrade(), cx));
+        tick(cx);
+    };
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    assert!(cx.debug_bounds("transcript-starting").is_some(), "it is on its way");
+    ended(attempt, Err("Disconnected".into()), cx);
+    assert_eq!(sent_with(&fake, WORDS), 0);
+    assert!(cx.debug_bounds("transcript-starting").is_none());
+    composer.read_with(cx, |composer, _| assert_eq!(composer.text(), WORDS));
+
+    let attempt = retry_upload(&composer, cx);
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    ended(attempt, Ok("/server-only/desktop-only.txt".into()), cx);
+    assert_eq!(sent_with(&fake, WORDS), 1);
 }

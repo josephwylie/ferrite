@@ -40,6 +40,29 @@ impl DraftContent {
         self == &Self::default()
     }
 
+    /// Both drafts as one, `self`'s parts first and none twice.
+    pub fn ahead_of(mut self, newer: Self) -> Self {
+        fn join<T: PartialEq>(first: &mut Vec<T>, then: Vec<T>) {
+            for part in then {
+                if !first.contains(&part) {
+                    first.push(part);
+                }
+            }
+        }
+        if !self.text.is_empty() && !newer.text.is_empty() {
+            self.text.push_str("\n\n");
+        }
+        self.text.push_str(&newer.text);
+        join(&mut self.files, newer.files);
+        join(&mut self.local, newer.local);
+        join(&mut self.uploaded, newer.uploaded);
+        join(&mut self.replies, newer.replies);
+        join(&mut self.review, newer.review);
+        join(&mut self.annotations, newer.annotations);
+        join(&mut self.chips, newer.chips);
+        self
+    }
+
     /// The parts of a prompt that only exists as text. Review comments sent
     /// as prose stay prose: nothing marks them apart from the words.
     pub fn from_prompt(prompt: String) -> Self {

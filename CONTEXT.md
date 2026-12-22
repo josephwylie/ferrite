@@ -263,6 +263,9 @@ back). Its opposite is a queued message, which waits in the strip over the
 Composer and opens the next turn. Settings picks which one Enter sends;
 Cmd+Enter (Ctrl+Enter) sends the other. Grok takes nothing mid-turn, so
 there both queue.
+A message whose files are still uploading to its Machine stands in the
+chat the same way, `Uploading` under it, and its turn starts once they are
+in; what is sent after it waits behind it.
 
 **Decision**
 A live request that only the operator can answer: tool permission, plan

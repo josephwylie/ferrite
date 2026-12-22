@@ -713,11 +713,10 @@ impl CockpitView {
     pub(crate) fn choose_nav_filter(&mut self, project: Option<ProjectKey>, cx: &mut Context<Self>) {
         self.nav_filter = project;
         if let Some(project) = project {
-            let standing = self.panes.iter().position(|pane| {
-                pane.identity
-                    .draft()
-                    .is_some_and(|draft| !self.cockpit.read(cx).draft_starting(draft))
-            });
+            let standing = self
+                .panes
+                .iter()
+                .position(|pane| pane.identity.draft().is_some_and(|draft| self.draft_start(draft, cx).is_none()));
             if let Some(index) = standing {
                 // The same move the Project chip makes, so the workspace
                 // choice under it cannot outlive the repo it named.

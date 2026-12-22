@@ -166,6 +166,10 @@ pub struct Edited;
 pub struct SentDraft {
     prompt: String,
     content: DraftContent,
+    /// The line with its quotes and review comments, ahead of its files.
+    words: String,
+    /// The files as they stood, their uploads still running.
+    files: crate::draft_files::DraftFiles,
 }
 
 impl SentDraft {
@@ -182,6 +186,31 @@ impl SentDraft {
     /// The draft as its typed parts.
     pub fn content(&self) -> &DraftContent {
         &self.content
+    }
+
+    /// Whether a file is still on its way to the agent's machine, so the
+    /// words cannot name it yet.
+    pub fn landing(&self) -> bool {
+        self.files.landing()
+    }
+
+    /// The words with every file by its path here, for the chat to draw
+    /// while they land.
+    pub fn shown(&self) -> String {
+        browser_annotations::compose(&self.words, self.files.paths(), &self.content.annotations)
+    }
+
+    pub fn uploading_file(&self, path: &Path, attempt: u64) -> bool {
+        self.files.uploading(path, attempt)
+    }
+
+    /// Upload `attempt` of `path` ended. Whether the draft can still go.
+    pub fn finish_upload(&mut self, path: &Path, attempt: u64, result: Result<PathBuf, String>) -> bool {
+        self.files.uploaded(path, attempt, result);
+        self.content.uploaded = self.files.content_paths().2;
+        self.prompt =
+            browser_annotations::compose(&self.words, &self.files.wire_paths(), &self.content.annotations);
+        self.files.blocked().is_none()
     }
 }
 
@@ -411,6 +440,17 @@ impl Composer {
         self.files.inspect_all();
         cx.notify();
         self.files.blocked().is_some()
+    }
+
+    /// Whether a file waits for an upload nothing has started: its machine
+    /// is not reached.
+    pub fn has_unstarted_upload(&self) -> bool {
+        self.files.unstarted()
+    }
+
+    /// Whether a file is still on its way to the agent's machine.
+    pub fn has_landing_file(&self) -> bool {
+        self.files.landing()
     }
 
     /// Non-mutating check for whether any attached file currently blocks a send.
@@ -744,9 +784,10 @@ impl Composer {
         let draft = SentDraft {
             prompt: self.prompt(),
             content: self.content(),
+            words: ferrite_reviewr::ferrite::attach(&self.quoted_line(), &self.review),
+            files: self.files.take(),
         };
         self.line.take();
-        self.files.clear();
         self.replies.clear();
         self.reset_citations();
         self.review.take_all();
@@ -765,6 +806,7 @@ impl Composer {
     /// twice.
     pub fn restore(&mut self, draft: SentDraft, prepend: bool, cx: &mut Context<Self>) {
         self.restore_content(draft.content, prepend, cx);
+        self.files.adopt_failures(draft.files);
     }
 
     /// `restore` for typed parts that never went out as a send: a prompt

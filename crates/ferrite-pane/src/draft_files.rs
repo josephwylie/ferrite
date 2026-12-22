@@ -1,8 +1,14 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use ferrite_core::attachment::{self, Destination, Failure, Readiness, Source};
 
+/// Names one try at one upload, whichever draft holds its file by the time
+/// it ends.
+static NEXT_ATTEMPT: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Debug)]
 pub(crate) struct DraftFiles {
     paths: Vec<PathBuf>,
     /// The `paths` that are files of this computer.
@@ -10,11 +16,11 @@ pub(crate) struct DraftFiles {
     readiness: HashMap<PathBuf, Readiness>,
     destination: Destination,
     uploads: HashMap<PathBuf, UploadState>,
-    next_attempt: u64,
     /// Where retained copies live.
     store: PathBuf,
 }
 
+#[derive(Clone, Debug)]
 enum UploadState {
     Pending,
     Uploading { attempt: u64, sent: u64, total: u64 },
@@ -30,7 +36,6 @@ impl DraftFiles {
             readiness: HashMap::new(),
             destination: Destination::Local,
             uploads: HashMap::new(),
-            next_attempt: 0,
             store: std::env::temp_dir().join("ferrite-attachments"),
         }
     }
@@ -84,11 +89,24 @@ impl DraftFiles {
         self.uploads.remove(path);
     }
 
-    pub(crate) fn clear(&mut self) {
-        self.paths.clear();
-        self.local.clear();
-        self.readiness.clear();
-        self.uploads.clear();
+    /// Hand the files over, their uploads still running, and hold none.
+    pub(crate) fn take(&mut self) -> Self {
+        let mut empty = Self::new();
+        empty.destination = self.destination;
+        empty.store = self.store.clone();
+        std::mem::replace(self, empty)
+    }
+
+    /// Mark the uploads that failed in `files`, now held here, as failed:
+    /// they wait for a retry instead of going again.
+    pub(crate) fn adopt_failures(&mut self, files: Self) {
+        for (path, state) in files.uploads {
+            let ours = matches!(self.uploads.get(&path), Some(UploadState::Pending));
+            if ours && matches!(state, UploadState::Failed(_)) {
+                self.uploads.insert(path.clone(), state);
+                self.inspect(&path);
+            }
+        }
     }
 
     /// Hold exactly `paths`, `local` among them, and `uploaded`'s copies of
@@ -196,8 +214,7 @@ impl DraftFiles {
         let mut pending = Vec::new();
         for path in &self.paths {
             if matches!(self.uploads.get(path), Some(UploadState::Pending)) {
-                self.next_attempt += 1;
-                let attempt = self.next_attempt;
+                let attempt = NEXT_ATTEMPT.fetch_add(1, Ordering::Relaxed);
                 self.uploads.insert(
                     path.clone(),
                     UploadState::Uploading {
@@ -289,8 +306,18 @@ impl DraftFiles {
     pub(crate) fn blocked(&self) -> Option<(&Path, &Readiness)> {
         self.paths.iter().find_map(|path| {
             let readiness = self.readiness.get(path)?;
-            readiness.blocks().then_some((path.as_path(), readiness))
+            readiness.failed().then_some((path.as_path(), readiness))
         })
+    }
+
+    /// Whether a file is still on its way to the agent's machine.
+    pub(crate) fn landing(&self) -> bool {
+        self.readiness.values().any(Readiness::landing)
+    }
+
+    /// Whether a file waits for an upload nothing has started.
+    pub(crate) fn unstarted(&self) -> bool {
+        self.readiness.values().any(|readiness| *readiness == Readiness::Pending)
     }
 
     /// Swap each file of this computer for its retained copy, so what is
@@ -366,14 +393,12 @@ mod tests {
         let source = here("screenshot.png");
         let receipt = PathBuf::from("/server-only/attachments/hash/screenshot.png");
         files.add(&source, Source::Local);
-        assert!(matches!(files.blocked(), Some((_, Readiness::Pending))));
+        assert!(files.unstarted() && files.landing());
         assert!(files.wire_paths().is_empty());
         let [(_, first)] = files.pending_uploads().try_into().unwrap();
         assert!(files.progress(&source, first, 4, 10));
-        assert!(matches!(
-            files.blocked(),
-            Some((_, Readiness::Uploading { sent: 4, total: 10 }))
-        ));
+        assert_eq!(files.readiness().get(&source), Some(&Readiness::Uploading { sent: 4, total: 10 }));
+        assert!(files.landing() && files.blocked().is_none(), "an upload under way stops no send");
         assert!(files.uploaded(&source, first, Err("Connection closed".into())));
         files.inspect_all();
         assert!(matches!(
@@ -478,7 +503,7 @@ mod tests {
         let [(_, second)] = files.pending_uploads().try_into().unwrap();
         files.uploaded(&source, second, Ok("/second-server/file.txt".into()));
         files.aim(Destination::Remote, std::env::temp_dir());
-        assert!(matches!(files.blocked(), Some((_, Readiness::Pending))));
+        assert!(files.unstarted() && files.landing());
         assert!(files.wire_paths().is_empty());
     }
 

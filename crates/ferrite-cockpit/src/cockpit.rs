@@ -659,7 +659,7 @@ impl CockpitView {
         }
         cx.on_release(|view, cx| view.flush_panel_persistence(cx)).detach();
         cx.on_app_quit(|view, cx| {
-            view.save_drafts(cx);
+            view.keep_landing(cx);
             view.tools.files.update(cx, |files, cx| files.flush_for_quit(cx));
             view.flush_panel_persistence(cx);
             view.cockpit.update(cx, |cockpit, _| cockpit.halt_sessions());

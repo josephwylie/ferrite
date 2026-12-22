@@ -2612,7 +2612,7 @@ fn a_draft_on_a_machine_starts_a_thread_in_a_directory_typed_there(cx: &mut Test
     view.update(cx, |view, cx| {
         view.close_popup(cx);
         composer.update(cx, |composer, cx| composer.set("hello box".into(), cx));
-        view.bootstrap_draft(cx);
+        view.bootstrap_draft(view.focused(cx), cx);
     });
     until(cx, |cx| {
         view.read_with(cx, |view, cx| view.cockpit.read(cx).threads().len() == 1)
