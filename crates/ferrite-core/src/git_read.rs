@@ -282,16 +282,17 @@ pub fn canonical(path: &Path) -> PathBuf {
 }
 
 thread_local! {
-    /// How many `git` processes this thread has started.
+    /// How many `git` processes `git` has started on this thread.
     static GIT_SPAWNS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// How many `git` processes the calling thread has started through this
-/// module. A `git` call is milliseconds at best and seconds on a busy repo,
+/// How many `git` processes the calling thread has started, here and in the
+/// review core. A `git` call is milliseconds at best and seconds on a busy repo,
 /// so the UI's own thread must start none: its tests hold it to zero across
 /// a frame and a pump, and every read here belongs off that thread.
 pub fn git_spawns_on_this_thread() -> u64 {
     GIT_SPAWNS.with(std::cell::Cell::get)
+        + ferrite_reviewr::git::GIT_COMMANDS.with(std::cell::Cell::get) as u64
 }
 
 /// Run one git command against `repo`, answering its stdout.

@@ -11,7 +11,6 @@ use crate::model::{ChangeKind, ChangedFile};
 
 /// Every git process reviewr runs, read-only on the real index (**No writes**).
 fn git_command(repo: &Path) -> std::process::Command {
-    #[cfg(test)]
     GIT_COMMANDS.with(|n| n.set(n.get() + 1));
     let mut cmd = crate::proc::command("git");
     cmd.arg("-C")
@@ -24,10 +23,9 @@ fn git_command(repo: &Path) -> std::process::Command {
     cmd
 }
 
-#[cfg(test)]
 thread_local! {
     /// Git processes this thread built, for tests that pin a build's spawn budget.
-    pub(crate) static GIT_COMMANDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static GIT_COMMANDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn git(repo: &Path, args: &[&str]) -> Result<String> {
