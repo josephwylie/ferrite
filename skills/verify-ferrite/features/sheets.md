@@ -1,15 +1,14 @@
 # Sheets
 
-A sheet is a dialog that covers the whole window over a dimmed veil. Ferrite has five:
-Settings, the Project card, Background work, the Factory's New task, and a Task's
-Rework or Direct this task. Only one is up at a time. Escape, the sheet's close button
+A sheet is a dialog that covers the whole window over a dimmed veil. Among them:
+Settings, the Project card, the Factory's New task, and a Task's Rework or Direct this
+task. Only one is up at a time. Escape, the sheet's close button
 and a press on the veil each close it, and opening another replaces it.
 
 ## Sub-features
 
 - `sheet-settings` Settings opens, pages, searches and closes.
 - `sheet-project` the Project card creates, renames and removes a Project.
-- `sheet-background` Background work lists a Thread's background work and stops it.
 - `sheet-new-task` New task keeps what was typed across a close and starts a Task.
 - `sheet-direct` Rework and Direct this task keep their own text and choices per Task.
 - `sheet-one-at-a-time` opening one sheet over another leaves exactly one drawn.
@@ -19,8 +18,6 @@ and a press on the veil each close it, and opening another replaces it.
 
 - Settings: `cmd-,`, the nav's gear, or the empty board's "Open Connections".
 - Project card: the nav's "Add project", or the palette's "New project" / "Edit project".
-- Background work: "Details" on the line under a transcript while that Thread has
-  background work.
 - New task: the Factory board's "New task", or "Run task" on the Workflows surface.
 - Rework / Direct this task: buttons on a Workflow Task's panel in the Factory.
 
@@ -36,9 +33,6 @@ Preconditions:
 - **Project card.** Click the nav's "Add project"; `fv find project-editor-card` is drawn.
   Press the name line before typing. To edit, register a second Project with
   `fv cli -- project open <dir>`, then `cmd-k`, "Edit project".
-- **Background work.** Prompt the Thread: "Use the Bash tool with run_in_background set
-  to true to run `sleep 240`. Then reply STARTED and stop." When the turn ends, click
-  "Details" on the line; `fv find background-dialog` is drawn.
 - **Factory.** Click the nav's Factory button, then its Project item (about (150,75)
   then (171,113) in window points; shoot the menu to confirm). The board shows
   "New task".
@@ -58,8 +52,6 @@ Preconditions:
 - **Settings rows.** A row's label is `settings-label-<row title>` and a fact's value is
   `settings-fact-<row title>` (titles with a space need quotes: `"settings-label-Codex CLI"`).
   About is the last item of the page list, about (376,649).
-- **No work left.** With the Background work dialog open, wait for the work to end:
-  `fv find background-dialog-empty` is drawn.
 - **Closed.** After `escape`, the close button or a veil press, wait ~1 s and `fv find`
   the card: `nothing drawn`.
 - **One at a time.** With one sheet up open another (`cmd-,`, or `cmd-k` "New project"),

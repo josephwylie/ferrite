@@ -26,7 +26,7 @@ test = false
 # Excluded from release builds: it rests on gpui's test support. It builds
 # the Server as the Cockpit's tests do, fixture and all, so the two share one
 # build of it.
-headless = ["demo", "ferrite-cockpit/headless", "ferrite-server/test-support"]
+headless = ["demo", "dep:keyring", "ferrite-cockpit/headless", "ferrite-server/test-support"]
 # The demo (`--demo`, `--load`, `--panes N`, `--demo parity`): scripted
 # Sessions in an Engine in this process, never the operator's Server. That
 # Engine is ferrite-client's fixture (ADR 0049), so release packaging, which
@@ -68,6 +68,9 @@ gpui = { package = "gpui-kit", version = "=0.6.0" }
 # GPUI's default HTTP client refuses every request, so Markdown images with
 # http(s) URLs never load. GPUI Kit already builds this client; Ferrite wires it.
 reqwest_client = { package = "gpui-pre-reqwest-client", version = "=0.3.3" }
+# Where a headless run keeps its credentials (`run_credentials`), with
+# `headless` alone. The systems' own stores are ferrite-core's features.
+keyring = { version = "3.6", optional = true }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = { version = "0.1", default-features = false }
@@ -77,6 +80,7 @@ winresource = { version = "0.1", default-features = false }
 ferrite-cockpit = { path = "../ferrite-cockpit", features = ["demo"] }
 # The test programs' own temporary folder (ferrite-core/src/test_temp.rs).
 ctor = "1"
+keyring = "3.6"
 libc = "0.2"
 # The launch's tests run in gpui's headless harness.
 gpui = { package = "gpui-kit", version = "=0.6.0", features = ["test-support"] }

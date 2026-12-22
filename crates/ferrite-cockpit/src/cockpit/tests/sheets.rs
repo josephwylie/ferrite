@@ -60,49 +60,6 @@ fn closing_settings_drops_the_connection_editor(cx: &mut TestAppContext) {
     });
 }
 
-fn dialog_up(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> bool {
-    view.read_with(cx, |view, cx| view.background_dialog(cx).is_some())
-}
-
-fn open_dialog(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) {
-    view.update(cx, |view, cx| {
-        let thread = view.focused_thread(cx).unwrap();
-        view.open_background_dialog(thread, cx)
-    });
-    tick(cx);
-    assert!(dialog_up(view, cx), "the dialog is up");
-}
-
-/// While the dialog is up the keyboard is its, not the Composer's under the
-/// veil.
-#[gpui::test]
-fn the_background_work_dialog_holds_the_keyboard(cx: &mut TestAppContext) {
-    let (core, _fake) = cockpit("sheets-background-dialog-focus", 1);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    cx.simulate_resize(gpui::size(px(1000.), px(700.)));
-    tick(cx);
-    open_dialog(&view, cx);
-    let held = cx.update(|window, cx| {
-        let dialog = view.read(cx).background_dialog(cx).unwrap();
-        dialog.read(cx).focus.contains_focused(window, cx)
-    });
-    assert!(held);
-}
-
-/// Parking the dialog's Thread closes the dialog: nothing is left to show.
-#[gpui::test]
-fn the_background_work_dialog_closes_with_its_thread(cx: &mut TestAppContext) {
-    let (core, _fake) = cockpit("sheets-background-dialog-park", 2);
-    bind_production_keys(cx);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    cx.simulate_resize(gpui::size(px(1000.), px(700.)));
-    tick(cx);
-    open_dialog(&view, cx);
-    cx.simulate_keystrokes("cmd-w");
-    tick(cx);
-    assert!(!dialog_up(&view, cx));
-}
-
 /// A Project removed from under its card closes the card: nothing is left
 /// to edit.
 #[gpui::test]
@@ -321,21 +278,6 @@ const PROJECT_CARD: Kind = Kind {
     typed: None,
 };
 
-const BACKGROUND_DIALOG: Kind = Kind {
-    name: "the Background work dialog",
-    open: |view, cx| {
-        view.update(cx, |view, cx| {
-            let thread = view.focused_thread(cx).unwrap();
-            view.open_background_dialog(thread, cx)
-        });
-        tick(cx);
-    },
-    card: "background-dialog",
-    closes: &["background-dialog-close"],
-    menu: None,
-    typed: None,
-};
-
 const NEW_TASK: Kind = Kind {
     name: "the New task sheet",
     open: |view, cx| {
@@ -409,7 +351,7 @@ fn every_sheet_window<'a>(
 fn escape_the_close_buttons_and_the_veil_each_close_every_sheet(cx: &mut TestAppContext) {
     let (view, cx) = every_sheet_window(cx, "sheets-close");
     let veil = gpui::point(px(20.), px(780.));
-    for kind in [SETTINGS, PROJECT_CARD, BACKGROUND_DIALOG, NEW_TASK, REWORK, REDIRECT] {
+    for kind in [SETTINGS, PROJECT_CARD, NEW_TASK, REWORK, REDIRECT] {
         let name = kind.name;
         let open = |cx: &mut gpui::VisualTestContext| {
             (kind.open)(&view, cx);
@@ -458,10 +400,6 @@ fn a_sheet_put_up_over_another_replaces_it(cx: &mut TestAppContext) {
     for (under, over) in [
         (SETTINGS, PROJECT_CARD),
         (PROJECT_CARD, SETTINGS),
-        (BACKGROUND_DIALOG, SETTINGS),
-        (SETTINGS, BACKGROUND_DIALOG),
-        (BACKGROUND_DIALOG, PROJECT_CARD),
-        (PROJECT_CARD, BACKGROUND_DIALOG),
         (NEW_TASK, SETTINGS),
         (SETTINGS, NEW_TASK),
         (REWORK, SETTINGS),

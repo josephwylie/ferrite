@@ -1173,12 +1173,10 @@ pub const CAPTION_RESIZE_EDGE: f32 = 4.0;
 pub const WINDOW_MIN_W: f32 = 640.0 + CAPTION_ALLOWANCE;
 pub const WINDOW_MIN_H: f32 = 26.0 * S6;
 
-/// The `Background work` dialog (T3's `BackgroundWorkDetails`): a sheet
-/// 512 wide, one section per task 20px apart.
-pub const BACKGROUND_DIALOG_W: f32 = 32.0 * S6;
-pub const BACKGROUND_DIALOG_MAX_H: f32 = 35.0 * S6;
-/// What stands back from the words beside it: a dialog title's activity, a
-/// message in the chat its agent has not read yet.
+/// A sheet that reports rather than asks (`form::COMPACT_WIDTH`).
+pub const COMPACT_FORM_W: f32 = 32.0 * S6;
+/// What stands back from the words beside it: what follows a line's title,
+/// a message in the chat its agent has not read yet.
 pub const QUIET_OPACITY: f32 = 0.6;
 /// The checks card (`open_checks`, a palette command): wide enough for a
 /// matrix job's own name — `test (windows-latest, stable)` — beside its
