@@ -1572,7 +1572,7 @@ impl CockpitView {
         // regions to leave alone.
         let maximized = window.is_maximized();
         self.leave_destination_if_moved(cx);
-        self.leave_hidden_side_chat(cx);
+        self.tend_side_chat_keys(window, cx);
         self.revive_shown_side_chat(cx);
         let drawn = self.transcripts_drawn(cx);
         self.cockpit.update(cx, |cockpit, _| cockpit.draws_transcripts(drawn));

@@ -104,7 +104,7 @@ that happened to touch it, and nothing in the code said whose a field was.
   fork; with two waiting, neither does. The Panel draws it as
   the body of whichever side chat it shows, and the view reads which
   that is with its inputs, so the root no longer tends it every frame.
-  It emits `SideChatEvent`: a press while it starts, Bring back, Trash.
+  It emits `SideChatEvent`: Bring back, Trash.
   The fork is a Thread of the engine, so asking for it, binding it when
   it lands and retiring it with its chat stay the root's, as does which
   Surface the Panel shows. The fork has a Pane of the root's, after the

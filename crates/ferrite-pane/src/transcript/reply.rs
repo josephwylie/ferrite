@@ -189,7 +189,7 @@ impl TranscriptView {
     }
 
     /// The passage goes to the Thread's side chat.
-    fn ask_aside(&mut self, passage: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask_aside(&mut self, passage: String, _: Option<BlockId>, window: &mut Window, cx: &mut Context<Self>) {
         gpui::base::TextSelection::clear(window, cx);
         self.reply = None;
         cx.emit(TranscriptEvent::AskAside(Reply::new(passage, "")));
@@ -442,31 +442,28 @@ impl TranscriptView {
         )));
         // On the press, not the click: the press clears the selection,
         // and with it this button, before a release could land on it.
-        let press = |passage: String, act: fn(&mut Self, String, Option<BlockId>, &mut Window, &mut Context<Self>)| {
+        type Act = fn(&mut TranscriptView, String, Option<BlockId>, &mut Window, &mut Context<TranscriptView>);
+        let pill = |face: PillFace, id: &'static str, passage: String, act: Act| {
             let weak = weak.clone();
-            move |_: &MouseDownEvent, window: &mut Window, cx: &mut gpui::App| {
-                cx.stop_propagation();
-                let passage = passage.clone();
-                let _ = weak.update(cx, |view, cx| act(view, passage, block, window, cx));
-            }
+            cite_pill(&namespace, face, id).when(!fading, |button| {
+                button.on_mouse_down(
+                    MouseButton::Left,
+                    move |_: &MouseDownEvent, window: &mut Window, cx: &mut gpui::App| {
+                        cx.stop_propagation();
+                        let passage = passage.clone();
+                        let _ = weak.update(cx, |view, cx| act(view, passage, block, window, cx));
+                    },
+                )
+            })
         };
         let cite = match passage {
-            Some(passage) => cite_pill(&namespace, CITE, "selection-reply-quote").when(!fading, |button| {
-                button.on_mouse_down(MouseButton::Left, press(passage, Self::cite_passage))
-            }),
+            Some(passage) => pill(CITE, "selection-reply-quote", passage, Self::cite_passage),
             None => cite_pill(&namespace, (None, TOO_LONG), "selection-reply-quote")
                 .cursor_default()
                 .opacity(0.5)
                 .tooltip(ferrite_ui::menu::tooltip("Selection is too long to cite")),
         };
-        let aside = aside.map(|passage| {
-            cite_pill(&namespace, ASIDE, "selection-reply-aside").when(!fading, |button| {
-                button.on_mouse_down(
-                    MouseButton::Left,
-                    press(passage, |view, passage, _, window, cx| view.ask_aside(passage, window, cx)),
-                )
-            })
-        });
+        let aside = aside.map(|passage| pill(ASIDE, "selection-reply-aside", passage, Self::ask_aside));
         let pills = gpui::div().flex().gap(px(theme::S2)).child(cite).children(aside);
         let row = gpui::div()
             .id(id)

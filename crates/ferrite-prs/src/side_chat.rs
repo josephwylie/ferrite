@@ -41,7 +41,7 @@ use ferrite_pane::composer::Composer;
 use ferrite_ui::source::Source;
 use gpui::prelude::*;
 use gpui::{
-    div, px, rgb, AnyElement, ClickEvent, Context, Div, Entity, EventEmitter, Focusable as _, MouseButton,
+    div, px, rgb, AnyElement, ClickEvent, Context, Div, Entity, EventEmitter, Focusable as _,
     SharedString, Window,
 };
 
@@ -174,9 +174,6 @@ impl Forks {
 
 /// What the side chat asks of the window.
 pub enum SideChatEvent {
-    /// A press on a chat whose fork has no Pane yet: its Composer takes
-    /// the keys.
-    Pressed { owner: ThreadKey },
     /// Bring back: the fork's latest run into the main Thread's next
     /// message.
     BringBack { owner: ThreadKey, fork: Fork },
@@ -482,7 +479,7 @@ impl SideChatView {
         let head = self.head(&inputs, tab, cx);
         let conversation = match inputs.cell {
             Some(cell) => cell.draw(),
-            None => self.starting(inputs.owner, tab, cx),
+            None => self.starting(tab, cx),
         };
         div()
             .debug_selector(|| "side-chat".into())
@@ -540,8 +537,9 @@ impl SideChatView {
     }
 
     /// A chat whose fork has no Pane yet: that it is starting, over its
-    /// Composer, or why the agent would not fork.
-    fn starting(&self, owner: ThreadKey, tab: &Tab, cx: &mut Context<Self>) -> Div {
+    /// Composer, or why the agent would not fork. A press anywhere on it
+    /// focuses the Composer.
+    fn starting(&self, tab: &Tab, cx: &mut Context<Self>) -> Div {
         use ferrite_ui::theme::*;
         let said = tab.refused.clone().unwrap_or("Starting the side chat".into());
         div()
@@ -549,10 +547,6 @@ impl SideChatView {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |_, _, _, cx| cx.emit(SideChatEvent::Pressed { owner })),
-            )
             .child(
                 div()
                     .debug_selector(|| "side-chat-empty".into())
@@ -566,7 +560,7 @@ impl SideChatView {
                     .child(said),
             )
             .when(tab.refused.is_none(), |body| {
-                body.child(
+                body.track_focus(&tab.composer.focus_handle(cx)).child(
                     div()
                         .debug_selector(|| "side-chat-composer".into())
                         .flex_shrink_0()
@@ -576,7 +570,6 @@ impl SideChatView {
                         .bg(rgb(FLOAT))
                         .border_1()
                         .border_color(LINE_2)
-                        .track_focus(&tab.composer.focus_handle(cx))
                         .child(tab.composer.clone()),
                 )
             })

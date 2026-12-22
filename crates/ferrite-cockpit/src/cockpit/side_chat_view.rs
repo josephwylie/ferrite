@@ -297,7 +297,16 @@ impl CockpitView {
     /// A side chat no longer shown gives the keys up for good: shown
     /// again, it waits for the operator to go to it. One whose Thread is
     /// still being revived is not shown yet.
-    pub(super) fn leave_hidden_side_chat(&mut self, cx: &gpui::App) {
+    /// One still starting has no Pane to press: its Composer, focused,
+    /// takes the keys.
+    pub(super) fn tend_side_chat_keys(&mut self, window: &Window, cx: &gpui::App) {
+        if self.side_chat_pane(cx).is_none() {
+            let shown = self.side_chat_shown(cx);
+            let line = shown.and_then(|(owner, tab)| self.panel.side_chat.read(cx).composer(owner, tab));
+            if line.is_some_and(|line| line.focus_handle(cx).contains_focused(window, cx)) {
+                self.panel.side_chat_keys = shown.map(|(owner, _)| owner);
+            }
+        }
         let back = self.panel.side_chat_keys.is_some_and(|owner| self.pane_for(owner).is_some());
         if back && !self.in_side_chat(cx) {
             self.panel.side_chat_keys = None;
@@ -334,10 +343,6 @@ impl CockpitView {
         cx: &mut Context<Self>,
     ) {
         match event {
-            SideChatEvent::Pressed { owner } => {
-                self.panel.side_chat_keys = Some(*owner);
-                cx.notify();
-            }
             SideChatEvent::BringBack { owner, fork } => self.bring_back(*owner, fork, window, cx),
             SideChatEvent::Trash { owner, tab } => self.delete_side_chat(*owner, *tab, cx),
         }

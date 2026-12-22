@@ -40,14 +40,12 @@ impl Render for Host {
 /// What the side chat asked, as the tests compare it.
 #[derive(Debug, PartialEq)]
 enum Asked {
-    Pressed { owner: ThreadKey },
     BringBack { owner: ThreadKey, fork: Fork },
     Trash { owner: ThreadKey, tab: u64 },
 }
 
 fn asked(event: &SideChatEvent) -> Asked {
     match event {
-        SideChatEvent::Pressed { owner } => Asked::Pressed { owner: *owner },
         SideChatEvent::BringBack { owner, fork } => Asked::BringBack {
             owner: *owner,
             fork: fork.clone(),
@@ -97,15 +95,16 @@ fn open(host: &Entity<Host>, chat: &Entity<SideChatView>, why: Option<&str>, cx:
 }
 
 /// Until its fork has a Pane a tab has its Composer to type in, and a press
-/// there asks for the keys.
+/// anywhere on it goes to that.
 #[gpui::test]
 fn a_starting_tab_has_its_composer(cx: &mut TestAppContext) {
     let (host, chat, cx) = window(cx);
-    open(&host, &chat, None, cx);
+    let id = open(&host, &chat, None, cx);
     assert!(shows(cx, "side-chat-empty"));
-    let heard = record(cx, &chat, asked);
-    click(cx, "side-chat-composer");
-    assert_eq!(heard.take(), [Asked::Pressed { owner: owner() }]);
+    click(cx, "side-chat-empty");
+    cx.simulate_input("what is");
+    let line = chat.read_with(cx, |chat, _| chat.composer(owner(), id)).unwrap();
+    assert!(!line.read_with(cx, |line, _| line.is_empty()), "typed on its line");
     assert_eq!(chat.read_with(cx, |chat, _| chat.only_waiting()), Some(owner()), "its fork is awaited");
 }
 
