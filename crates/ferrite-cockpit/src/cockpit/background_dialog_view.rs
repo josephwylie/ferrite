@@ -190,7 +190,7 @@ impl BackgroundDialogView {
                     ),
             )
             .children(command)
-            .children(call.map(|call| output_block(call, false, false)))
+            .children(call.map(|call| output_block(call, false)))
             .children(open_thread)
     }
 }

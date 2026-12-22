@@ -28,7 +28,7 @@ use super::*;
 use ferrite_core::activity::AgentKey;
 use crate::facts::ThreadFacts;
 use ferrite_core::transcript::tools::{policy, ToolKind};
-use ferrite_core::transcript::ToolBlock;
+use ferrite_core::transcript::{ToolBlock, ToolState};
 use ferrite_core::ThreadKey;
 use ferrite_pane::pane::{BackgroundTask, WorkKind};
 use ferrite_pane::transcript::TranscriptTail;
@@ -220,10 +220,45 @@ fn running_work(open: &ferrite_client::cockpit::ThreadView<'_>, facts: Option<&T
 /// ids), and what it ends.
 type Stop = (ThreadKey, u64, StopTarget);
 
+/// How background work that runs no more came to its end.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Ended {
+    Done,
+    /// The provider's reason.
+    Failed(String),
+    Stopped,
+    /// Its Session ended first, so how it would have ended is not known.
+    CutOff,
+}
+
+impl Ended {
+    /// None while it runs.
+    pub(super) fn of(call: &ToolBlock) -> Option<Self> {
+        Some(match &call.state {
+            ToolState::Running => return None,
+            ToolState::Ok => Self::Done,
+            ToolState::Failed(reason) => Self::Failed(reason.clone()),
+            ToolState::Stopped => Self::Stopped,
+            ToolState::Unavailable => Self::CutOff,
+        })
+    }
+
+    /// The last line of a command's output.
+    pub(super) fn line(self) -> SharedString {
+        match self {
+            Self::Done => "[exited with code 0]".into(),
+            Self::Failed(reason) => reason.into(),
+            Self::Stopped => "[stopped]".into(),
+            Self::CutOff => "[cut off when the session ended]".into(),
+        }
+    }
+}
+
 /// A call whose background work has ended.
 pub(super) struct Finished {
     pub(super) call: String,
     pub(super) title: SharedString,
+    pub(super) ended: Ended,
     /// How long it ran, where the activity timed it.
     pub(super) took: Option<String>,
 }
@@ -615,15 +650,16 @@ impl CockpitView {
             })
             .collect();
         let timings = open.activity().main().timings();
-        let ended: Vec<&ToolBlock> = transcript
+        let ended: Vec<(&ToolBlock, Ended)> = transcript
             .background_calls()
-            .filter(|call| !call.in_background())
+            .filter_map(|call| Some((call, Ended::of(call)?)))
             .collect();
         let finished = ended
             .iter()
-            .map(|call| Finished {
+            .map(|(call, ended)| Finished {
                 call: call.call.clone(),
                 title: label(call),
+                ended: ended.clone(),
                 took: timings
                     .get(&call.call)
                     .map(|timing| ferrite_core::progress::settled_duration_label(timing.elapsed())),
@@ -634,7 +670,7 @@ impl CockpitView {
                 .iter()
                 .filter_map(|work| work.call.as_deref())
                 .filter_map(|call| Some((call.to_owned(), transcript.tool(call)?.clone())))
-                .chain(ended.iter().map(|call| (call.call.clone(), (*call).clone())))
+                .chain(ended.iter().map(|(call, _)| (call.call.clone(), (*call).clone())))
                 .collect()
         } else {
             HashMap::new()
