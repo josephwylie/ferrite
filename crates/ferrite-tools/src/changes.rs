@@ -664,6 +664,13 @@ impl ChangesView {
         self.diffs.get(&diff).is_some_and(|changes| changes.revision.is_some())
     }
 
+    /// Whether the last read of `diff` failed.
+    pub fn failed(&self, diff: Diff) -> bool {
+        self.diffs.get(&diff).is_some_and(|changes| {
+            !changes.reading && (changes.refresh_failure.is_some() || matches!(changes.load, Load::Failed(_)))
+        })
+    }
+
     /// Whether the revision of `diff`'s checkout is to be asked for: neither
     /// a read nor another ask is out.
     pub fn wants_look(&self, diff: Diff) -> bool {

@@ -11,6 +11,7 @@ use std::time::Instant;
 
 use ferrite_core::pull_request::PrTarget;
 use ferrite_prs::pull_request::PrAsk;
+use ferrite_tools::changes::Diff;
 
 use super::*;
 use crate::pr::AUTO_EVERY;
@@ -86,11 +87,16 @@ impl CockpitView {
     }
 
     /// The PR whose Code is in view is read again now and then, so its diff
-    /// follows its head (`ensure_diff`).
+    /// follows its head (`ensure_diff`); a diff that could not be read is
+    /// tried again with it.
     fn poll_pr_code(&mut self, now: Instant, cx: &mut Context<Self>) {
         let shown = self.shown_code(cx);
         if let Some(target) = shown.filter(|_| self.pr_reads.code_due(shown, now)) {
             self.read_pr_snapshot(target, PrAsk::Quietly, cx);
+            let diff = Diff::PullRequest(target);
+            if self.tools.changes.read(cx).failed(diff) {
+                self.read_diff(diff, true, cx);
+            }
         }
     }
 

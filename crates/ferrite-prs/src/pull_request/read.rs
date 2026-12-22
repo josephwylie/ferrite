@@ -58,8 +58,9 @@ pub enum PrAsk {
     Once,
     /// The operator asked, or it is known to have moved.
     Again,
-    /// It may have moved: an open PR whose last read stands is read with
-    /// nothing said of it, and a failure leaves that read standing.
+    /// It may have moved, or a failed read may now be answered: an open or
+    /// unread PR is read with nothing said of it, and a failure leaves what
+    /// is shown standing.
     Quietly,
 }
 
@@ -69,9 +70,11 @@ pub(crate) enum Status {
     Reading {
         request: u64,
     },
-    /// As `Reading`, for a `PrAsk::Quietly`.
+    /// As `Reading`, for a `PrAsk::Quietly`: the failure of the read before
+    /// it, still shown.
     Looking {
         request: u64,
+        failed: Option<PrFailure>,
     },
     Settled,
     Failed(PrFailure),
@@ -101,7 +104,7 @@ impl PrRead {
 
     pub(crate) fn failure(&self) -> Option<&PrFailure> {
         match &self.status {
-            Status::Failed(failure) => Some(failure),
+            Status::Failed(failure) | Status::Looking { failed: Some(failure), .. } => Some(failure),
             _ => None,
         }
     }
@@ -133,11 +136,14 @@ impl PrReads {
         match (ask, read) {
             (PrAsk::Once, Some(_)) => return None,
             (PrAsk::Quietly, read) => {
-                let open = |pr: &WirePr| pr.state == WirePrState::Open;
-                let read = read.filter(|read| {
-                    read.status == Status::Settled && read.snapshot.as_ref().is_some_and(open)
-                })?;
-                read.status = Status::Looking { request };
+                let over = |pr: &WirePr| pr.state != WirePrState::Open;
+                let read = read.filter(|read| !read.snapshot.as_ref().is_some_and(over))?;
+                let failed = match &read.status {
+                    Status::Settled => None,
+                    Status::Failed(failure) => Some(failure.clone()),
+                    Status::Reading { .. } | Status::Looking { .. } => return None,
+                };
+                read.status = Status::Looking { request, failed };
                 self.issued = request;
                 return Some(request);
             }
@@ -160,18 +166,19 @@ impl PrReads {
         let Some(read) = self.reads.get_mut(&target) else {
             return false;
         };
-        let quiet = read.status == (Status::Looking { request });
-        if !quiet && read.status != (Status::Reading { request }) {
-            return false;
-        }
-        match answer {
-            Answer::Failed(_) if quiet => read.status = Status::Settled,
-            Answer::Read(pr) => {
+        let shown = match &read.status {
+            Status::Looking { request: out, failed } if *out == request => Some(failed.clone()),
+            Status::Reading { request: out } if *out == request => None,
+            _ => return false,
+        };
+        match (answer, shown) {
+            (Answer::Failed(_), Some(failed)) => read.status = failed.map_or(Status::Settled, Status::Failed),
+            (Answer::Read(pr), _) => {
                 read.snapshot = Some(*pr);
                 read.status = Status::Settled;
             }
-            Answer::Failed(failure) => read.status = Status::Failed(failure),
-            Answer::Gone(failure) => {
+            (Answer::Failed(failure), None) => read.status = Status::Failed(failure),
+            (Answer::Gone(failure), _) => {
                 read.snapshot = None;
                 read.status = Status::Failed(failure);
             }
@@ -240,6 +247,21 @@ mod tests {
             second,
             Answer::Failed(failure(WirePrUnread::Failed))
         ));
+    }
+
+    /// A quiet read gets past a failure once the forge answers, and until
+    /// then leaves it on screen.
+    #[test]
+    fn a_quiet_read_recovers_from_a_failure() {
+        let mut reads = PrReads::default();
+        let first = reads.begin(target(1), PrAsk::Once).unwrap();
+        reads.finish(target(1), first, Answer::Failed(failure(WirePrUnread::Offline)));
+        let shown = |reads: &PrReads| reads.get(target(1)).unwrap().failure().cloned();
+        let quiet = reads.begin(target(1), PrAsk::Quietly).expect("a failed read is tried again");
+        assert_eq!(shown(&reads), Some(failure(WirePrUnread::Offline)));
+        reads.finish(target(1), quiet, Answer::Failed(failure(WirePrUnread::TimedOut)));
+        assert_eq!(shown(&reads), Some(failure(WirePrUnread::Offline)));
+        assert!(reads.begin(target(1), PrAsk::Quietly).is_some());
     }
 
     #[test]

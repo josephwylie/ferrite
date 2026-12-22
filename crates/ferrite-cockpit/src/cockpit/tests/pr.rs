@@ -543,7 +543,7 @@ fn a_prs_code_view_reads_the_published_diff(cx: &mut TestAppContext) {
 }
 
 /// A push from anywhere moves the PR's head: the Code in view is read
-/// again, with no press.
+/// again, with no press, and so is one that could not be read.
 #[gpui::test]
 fn a_prs_code_is_read_again_when_its_head_moves(cx: &mut TestAppContext) {
     use ferrite_core::pull_request::PrTarget;
@@ -583,20 +583,29 @@ fn a_prs_code_is_read_again_when_its_head_moves(cx: &mut TestAppContext) {
             let path = view.thread_path(thread, cx).unwrap();
             view.cockpit.update(cx, |cockpit, _| {
                 cockpit.fixture_forge(path.clone(), PrView::Pr(Box::new(pr)));
-                cockpit.fixture_forge_diff(path, 48, ferrite_core::protocol::sides_of_unified(&diff));
+                if !files.is_empty() {
+                    cockpit.fixture_forge_diff(path, 48, ferrite_core::protocol::sides_of_unified(&diff));
+                }
             });
         });
+    };
+    let failed = |cx: &mut gpui::VisualTestContext| {
+        view.read_with(cx, |view, cx| {
+            view.tools.changes.read(cx).failed(Diff::PullRequest(PrTarget::thread(thread, 48)))
+        })
     };
     let read = |cx: &mut gpui::VisualTestContext| {
         view.read_with(cx, |view, cx| {
             view.tools.changes.read(cx).files_read(Diff::PullRequest(PrTarget::thread(thread, 48)))
         })
     };
-    publish("aaaa", &["a.rs"], cx);
+    publish("aaaa", &[], cx);
     view.update(cx, |view, cx| view.open_pr_surface(thread, cx));
     tick(cx);
     click("pr-tab-Code", cx);
-    until(cx, |cx| read(cx) == Some(1));
+    until(cx, |cx| failed(cx));
+    publish("aaaa", &["a.rs"], cx);
+    until_swept(cx, |cx| read(cx) == Some(1));
 
     publish("bbbb", &["a.rs", "b.rs"], cx);
     until_swept(cx, |cx| read(cx) == Some(2));

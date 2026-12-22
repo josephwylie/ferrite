@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::clock;
@@ -74,11 +74,14 @@ const UNASKED: Duration = Duration::from_secs(30);
 /// many windows show it.
 #[derive(Default)]
 pub struct Watches {
-    held: Mutex<HashMap<PathBuf, Watched>>,
+    held: Mutex<HashMap<PathBuf, Arc<Mutex<Watched>>>>,
 }
 
+/// One checkout, under a lock of its own: opening its watch and looking at
+/// it can be slow, and hold up neither another checkout nor the Server.
 struct Watched {
-    watch: CheckoutWatch,
+    /// `None` until first asked about, and outside a checkout.
+    watch: Option<CheckoutWatch>,
     revision: String,
     asked: Instant,
 }
@@ -88,18 +91,17 @@ impl Watches {
     /// git would answer the same. Taken before git reads, so a write during
     /// the read moves the next one. `None` outside a checkout.
     fn revision(&self, root: &Path) -> Option<String> {
-        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-        if !held.contains_key(root) {
-            let watched = Watched {
-                watch: CheckoutWatch::open(root)?,
-                revision: String::new(),
-                asked: clock::instant(),
-            };
-            held.insert(root.to_path_buf(), watched);
-        }
-        let watched = held.get_mut(root)?;
+        let watched = {
+            let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+            let new = || Watched { watch: None, revision: String::new(), asked: clock::instant() };
+            held.entry(root.to_path_buf()).or_insert_with(|| Arc::new(Mutex::new(new()))).clone()
+        };
+        let mut watched = watched.lock().unwrap_or_else(PoisonError::into_inner);
         watched.asked = clock::instant();
-        if watched.watch.moved() {
+        if watched.watch.is_none() {
+            watched.watch = CheckoutWatch::open(root);
+        }
+        if watched.watch.as_mut()?.moved() {
             // The time names it, so no watch and no Server ever repeats one.
             let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
             watched.revision = now.as_nanos().to_string();
@@ -107,13 +109,17 @@ impl Watches {
         Some(watched.revision.clone())
     }
 
-    /// Let go of each checkout no window has asked about for `UNASKED`.
+    /// Let go of each checkout no window has asked about for `UNASKED`. The
+    /// Server's pump calls this, so it waits for nothing: what is held just
+    /// now is left for the next call.
     pub fn expire(&self) {
         let now = clock::instant();
-        self.held
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .retain(|_, watched| now.saturating_duration_since(watched.asked) < UNASKED);
+        let Ok(mut held) = self.held.try_lock() else {
+            return;
+        };
+        held.retain(|_, watched| {
+            watched.try_lock().map_or(true, |watched| now.saturating_duration_since(watched.asked) < UNASKED)
+        });
     }
 }
 
@@ -308,6 +314,13 @@ mod tests {
         watches.expire();
         assert_eq!(watches.held.lock().unwrap().len(), 1);
         clock.advance(UNASKED);
+        let one = watches.held.lock().unwrap().values().next().cloned().unwrap();
+        let looking = one.lock().unwrap();
+        watches.expire();
+        let all = watches.held.lock().unwrap();
+        watches.expire();
+        assert_eq!(all.len(), 1, "one being looked at is waited for by nobody, and stays");
+        drop((looking, all));
         watches.expire();
         assert!(watches.held.lock().unwrap().is_empty(), "no window shows it");
     }
