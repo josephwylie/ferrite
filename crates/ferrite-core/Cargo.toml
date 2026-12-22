@@ -53,7 +53,7 @@ toml_edit = "0.25"
 # Whether a checkout's work may have moved, heard from the file system
 # with its ignored files left out (`git_read::CheckoutWatch`). Already in
 # the tree via gpui and ferrite-reviewr.
-notify = "7"
+notify.workspace = true
 ignore = "0.4.33"
 
 # Stopping an operator's command ends its process group (`user_commands`).
