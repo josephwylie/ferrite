@@ -3,7 +3,10 @@
 //!
 //! `lead` is what the Surface shows of itself: a scope, an address, a
 //! name. It has the width the actions leave and gives way first, so what
-//! may be cut there is `min_w_0` and truncates. `action` adds a control at
+//! may be cut there is `min_w_0` and truncates. A control there has `S4` of
+//! its own padding before its words, which puts them over what the Surface
+//! draws under the row; bare text has none and starts with an `S4` margin.
+//! `action` adds a control at
 //! the right end, in the order added; an action is never cut or pushed out.
 
 use gpui::prelude::*;
