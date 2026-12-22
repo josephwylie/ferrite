@@ -7,10 +7,11 @@
 //!   (the line's number, the old one for a removed line, and its sign), in
 //!   the syntax colours the transcript's code has, three unchanged lines
 //!   either side of a change and the rest folded (`⋯ N lines`, a press
-//!   opens it). Only the lines in view are laid out, whatever the diff's
-//!   size. How it is set (wrapped, whitespace or test files hidden, Markdown
-//!   rendered) and which files and folds are open is the view's own, and
-//!   outlives a read.
+//!   opens it). Split, the old side stands at the left and the new one at
+//!   the right, a changed line beside what it replaced. Only the lines in
+//!   view are laid out, whatever the diff's size. How it is set (wrapped,
+//!   split, whitespace or test files hidden, Markdown rendered) and which
+//!   files and folds are open is the view's own, and outlives a read.
 //! - **Its lines are picked** by a press, a shift-press or a drag, held in
 //!   one file, or from the keys. With a Composer (`set_composer`) `c`, ⏎ or
 //!   the pick's button opens a comment on them, which waits in the Composer
@@ -110,11 +111,13 @@ impl Line {
     }
 }
 
-/// One item of the list: a line (its index in `lines`), an open file's
-/// notice in place of its rows, or an open Markdown file rendered.
+/// One item of the list: a line (its index in `lines`), a removed line
+/// beside the one added for it (split), an open file's notice in place of
+/// its rows, or an open Markdown file rendered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Child {
     Line(usize),
+    Pair { old: Option<usize>, new: Option<usize> },
     Notice(usize),
     Markdown(usize),
 }
@@ -208,6 +211,7 @@ pub struct DiffView {
     /// Files marked reviewed, each with what its sides said then.
     reviewed: HashMap<String, u64>,
     wrap: bool,
+    split: bool,
     hide_whitespace: bool,
     hide_tests: bool,
     markdown: bool,
@@ -291,6 +295,7 @@ impl DiffView {
             unfolded: HashSet::new(),
             reviewed: HashMap::new(),
             wrap: true,
+            split: false,
             hide_whitespace: false,
             hide_tests: false,
             markdown: false,
@@ -446,11 +451,41 @@ impl DiffView {
     fn lay_out(&mut self) {
         let (mut number, mut longest) = (0, 0);
         let (mut lines, mut children, mut child_of, mut file_lines) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        let mut line = |children: &mut Vec<Child>, it: Line| {
-            child_of.push(children.len());
-            children.push(Child::Line(lines.len()));
+        let split = self.split;
+        // The run of changed lines being laid out split: its first child,
+        // and how many lines it removed and added.
+        let mut run = None;
+        let mut line = |children: &mut Vec<Child>, it: Line, row: Option<&Row>| {
+            let at = lines.len();
+            let mut child = children.len();
+            match row.filter(|_| split) {
+                Some(Row::Deletion { .. }) => {
+                    let (first, removed) = match run {
+                        Some((first, removed, 0)) => (first, removed),
+                        _ => (child, 0),
+                    };
+                    run = Some((first, removed + 1, 0));
+                    children.push(Child::Pair { old: Some(at), new: None });
+                }
+                Some(Row::Insertion { .. }) => {
+                    let (first, removed, added) = run.unwrap_or((child, 0, 0));
+                    run = Some((first, removed, added + 1));
+                    match children.get_mut(first + added).filter(|_| added < removed) {
+                        Some(Child::Pair { new, .. }) => {
+                            *new = Some(at);
+                            child = first + added;
+                        }
+                        _ => children.push(Child::Pair { old: None, new: Some(at) }),
+                    }
+                }
+                _ => {
+                    run = None;
+                    children.push(Child::Line(at));
+                }
+            }
+            child_of.push(child);
             lines.push(it);
-            lines.len() - 1
+            at
         };
         for (index, file) in self.files.iter().enumerate() {
             number = number.max(file.max_number);
@@ -458,7 +493,7 @@ impl DiffView {
                 file_lines.push(None);
                 continue;
             }
-            file_lines.push(Some(line(&mut children, Line::File(index))));
+            file_lines.push(Some(line(&mut children, Line::File(index), None)));
             if !self.is_open(index) {
                 continue;
             }
@@ -477,10 +512,10 @@ impl DiffView {
                     .is_some_and(|anchor| self.unfolded.contains(&(file.path().to_string(), anchor)));
                 if opened {
                     for hidden in 0..it.hidden() {
-                        line(&mut children, Line::Row { file: index, row, hidden: Some(hidden) });
+                        line(&mut children, Line::Row { file: index, row, hidden: Some(hidden) }, None);
                     }
                 } else {
-                    line(&mut children, Line::Row { file: index, row, hidden: None });
+                    line(&mut children, Line::Row { file: index, row, hidden: None }, Some(it));
                 }
             }
         }
@@ -534,6 +569,7 @@ impl DiffView {
         let top = self.scroll.logical_scroll_top();
         let at = match *self.children.get(top.item_ix)? {
             Child::Line(at) => at,
+            Child::Pair { old, new } => old.or(new)?,
             Child::Notice(file) | Child::Markdown(file) => self.file_lines[file]?,
         };
         Some((self.name(at)?, top.offset_in_item))
@@ -630,6 +666,17 @@ impl DiffView {
         self.sideways = 0.0;
         self.scroll.remeasure();
         cx.notify();
+    }
+
+    pub fn splits(&self) -> bool {
+        self.split
+    }
+
+    /// The old side beside the new one, or both in one column.
+    pub fn toggle_split(&mut self, cx: &mut Context<Self>) {
+        self.split = !self.split;
+        self.sideways = 0.0;
+        self.relay(cx);
     }
 
     pub fn hides_whitespace(&self) -> bool {
@@ -796,7 +843,8 @@ impl DiffView {
 
     /// The unwrapped code moved `by` sideways, within its longest line.
     fn scroll_sideways(&mut self, by: f32, cx: &mut Context<Self>) {
-        let room = f32::from(self.scroll.viewport_bounds().size.width) - self.code_left() - S6;
+        let columns = if self.split { 2.0 } else { 1.0 };
+        let room = f32::from(self.scroll.viewport_bounds().size.width) / columns - self.code_left() - S6;
         let most = (self.longest as f32 * self.grid.cell() - room).max(0.0);
         let to = (self.sideways - by).clamp(0.0, most);
         if to != self.sideways {

@@ -239,6 +239,28 @@ fn find_steps_through_the_rows(cx: &mut TestAppContext) {
     assert_eq!(count(cx), Some("2 of 2".into()));
 }
 
+/// Split, a changed line stands beside what it replaced, what one side
+/// lacks is blank there, and an unchanged line is on both.
+#[gpui::test]
+fn split_sets_the_old_side_beside_the_new(cx: &mut TestAppContext) {
+    let (diff, cx) = open(vec![sides("a.rs", "a\nb\nc\n", "a\nB\nmore\nc\n")], cx);
+    let count = lines(&diff, cx);
+    diff.update(cx, |diff, cx| diff.toggle_split(cx));
+    cx.run_until_parked();
+    assert_eq!(lines(&diff, cx), count, "the same lines to walk and pick");
+    let middle = bounds("diff-scroll", cx).center().x;
+    // a / b / B / more / c, in the file's order.
+    let (removed, added) = (bounds("diff-old-0-1", cx), bounds("diff-row-0-2", cx));
+    assert_eq!(removed.top(), added.top(), "b beside B");
+    assert!(removed.right() <= middle && added.left() >= middle);
+    assert_eq!(bounds("diff-row-0-3", cx).top(), added.bottom(), "more under it, alone");
+    assert!(!shows(cx, "diff-old-0-3"));
+    assert_eq!(bounds("diff-old-0-4", cx).top(), bounds("diff-row-0-4", cx).top(), "c on both");
+    press("diff-old-0-1", cx);
+    assert_eq!(picked(&diff, cx), Some((2, 2)));
+    assert!(shows(cx, "diff-add-comment"), "a removed line takes a comment");
+}
+
 /// The gutter holds a long file's numbers in every file shown.
 #[gpui::test]
 fn long_files_widen_the_gutter(cx: &mut TestAppContext) {

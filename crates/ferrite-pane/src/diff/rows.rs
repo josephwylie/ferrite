@@ -20,6 +20,14 @@ use crate::pane::DiffKind;
 /// A highlighted run of a line.
 type Run = (Range<usize>, HighlightStyle);
 
+/// The column a line is drawn in: the one there is, or a side of two.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Column {
+    Only,
+    Old,
+    New,
+}
+
 impl DiffView {
     /// Where the code starts, past the gutter: its number, its sign.
     pub(super) fn code_left(&self) -> f32 {
@@ -50,19 +58,14 @@ impl DiffView {
 
     fn child(&self, item: usize, cx: &mut Context<Self>) -> AnyElement {
         match self.children.get(item) {
-            Some(&Child::Line(at)) => {
-                let line = match self.lines[at] {
-                    Line::File(index) => self.file_line(at, index, cx),
-                    Line::Row { file, .. } => self.row_line(at, file, cx),
-                };
-                let field = self.writing.as_ref().filter(|_| self.field_under(at)).map(|writing| writing.field.clone());
-                match field {
-                    Some(field) => {
-                        div().flex().flex_col().w_full().child(line).child(self.editor_card(field, cx)).into_any_element()
-                    }
-                    None => line,
+            Some(&Child::Line(at)) => match self.lines[at] {
+                Line::File(index) => {
+                    let file = self.file_line(at, index, cx);
+                    self.over_hung(file, [Some(at), None], cx)
                 }
-            }
+                Line::Row { file, .. } => self.row_line(at, file, cx),
+            },
+            Some(&Child::Pair { old, new }) => self.pair(old, new, cx),
             Some(&Child::Notice(file)) => self.notice_line(file),
             Some(&Child::Markdown(file)) => self.markdown_block(file),
             None => div().into_any_element(),
@@ -227,10 +230,53 @@ impl DiffView {
             .collect()
     }
 
-    /// The row at line `at`, of file `index` (`.diff > div`): its gutter and
-    /// its code, washed added or removed, with what hangs off it: the
-    /// comments that end on it.
+    /// The row at line `at`, of file `index`: split, an unchanged line
+    /// stands on both sides.
     fn row_line(&self, at: usize, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        if self.split && self.row_of(at).is_some_and(Row::is_content) {
+            return self.pair(Some(at), Some(at), cx);
+        }
+        let cells = self.cells(at, index, Column::Only, cx);
+        self.over_hung(cells, [Some(at), None], cx)
+    }
+
+    /// The old side's line beside the new side's, either of them blank, and
+    /// under both what hangs off them.
+    fn pair(&self, old: Option<usize>, new: Option<usize>, cx: &mut Context<Self>) -> AnyElement {
+        let half = |at: Option<usize>, column: Column, cx: &mut Context<Self>| {
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .when(column == Column::New, |half| half.border_l_1().border_color(LINE))
+                .children(at.map(|at| self.cells(at, self.lines[at].file(), column, cx)))
+        };
+        let halves = div()
+            .flex()
+            .w_full()
+            .child(half(old, Column::Old, cx))
+            .child(half(new, Column::New, cx));
+        self.over_hung(halves.into_any_element(), [old.filter(|_| old != new), new], cx)
+    }
+
+    /// `drawn` over what hangs under the `lines` it draws: the comments that
+    /// end on each, and the open field.
+    fn over_hung(&self, drawn: AnyElement, lines: [Option<usize>; 2], cx: &mut Context<Self>) -> AnyElement {
+        let mut stack = div().flex().flex_col().w_full().child(drawn);
+        for at in lines.into_iter().flatten() {
+            for (id, comment) in self.comments_at(at) {
+                stack = stack.child(self.comment_card(*id, comment, cx));
+            }
+            if let Some(writing) = self.writing.as_ref().filter(|_| self.field_under(at)) {
+                stack = stack.child(self.editor_card(writing.field.clone(), cx));
+            }
+        }
+        stack.into_any_element()
+    }
+
+    /// Line `at`, of file `index`, in `column` (`.diff > div`): its gutter
+    /// and its code, washed added or removed.
+    fn cells(&self, at: usize, index: usize, column: Column, cx: &mut Context<Self>) -> AnyElement {
         let Some(row) = self.row_of(at) else {
             return div().into_any_element();
         };
@@ -247,6 +293,7 @@ impl DiffView {
         let cell = self.grid.cell();
         let number = match row {
             Row::Fold { .. } => None,
+            row if column == Column::Old => row.old_no(),
             row => row.new_no().or(row.old_no()),
         };
         let code: AnyElement = if let Row::Fold { lines } = row {
@@ -276,9 +323,12 @@ impl DiffView {
         };
         let ordinal = at - self.file_lines[index].map_or(0, |head| head + 1);
         let this = cx.entity();
-        let line = div()
-            .id(("diff-line", at))
-            .debug_selector(move || format!("diff-row-{index}-{ordinal}"))
+        div()
+            .id((if column == Column::Old { "diff-old" } else { "diff-line" }, at))
+            .debug_selector(move || {
+                let side = if column == Column::Old { "old" } else { "row" };
+                format!("diff-{side}-{index}-{ordinal}")
+            })
             .relative()
             .w_full()
             .cursor_pointer()
@@ -313,7 +363,9 @@ impl DiffView {
                     .child(code),
             )
             .when(
-                last_picked && self.writing.is_none() && self.composer.is_some() && row.is_content(),
+                last_picked
+                    && (column != Column::Old || row.new_no().is_none())
+                    && self.writing.is_none() && self.composer.is_some() && row.is_content(),
                 |line| line.child(self.comment_door(at, cx)),
             )
             .on_mouse_down(
@@ -342,12 +394,8 @@ impl DiffView {
                     }
                     cx.emit(DiffEvent::Menu { at: position, line: at });
                 })
-            });
-        let mut stack = div().flex().flex_col().w_full().child(line);
-        for (id, comment) in self.comments_at(at) {
-            stack = stack.child(self.comment_card(*id, comment, cx));
-        }
-        stack.into_any_element()
+            })
+            .into_any_element()
     }
 
     /// The pick's button, at the end of its last line `at`.
