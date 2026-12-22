@@ -96,7 +96,8 @@ What each Surface puts there and shows under it:
 - **Side chat** has the Pane's Composer, shows what the agent asks, and
   has Stop. Closing its tab keeps the chat while the window lives: the
   `+` menu's Side chat and Reopen bring it back, and Delete, in its row,
-  ends it.
+  ends it. `Ask in side chat`, beside Cite, puts the selected passage in
+  its Composer.
 
 A row names a file, never its full path, as everywhere in Ferrite
 (`docs/design/look/README.md`).

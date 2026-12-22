@@ -12,11 +12,13 @@ agent alone.
 - `side-chat-escape` Escape stops the side chat's agent, never the Thread's.
 - `side-chat-composer` its Composer is the Thread's: model, mode, attachments, `/` menu, Stop.
 - `side-chat-kept` closing its tab keeps the chat; `+` `s` brings the last one closed back. Delete ends it.
+- `side-chat-aside` `Ask in side chat`, beside Cite on selected text, puts the passage in its Composer.
 - `side-chat-hidden` while its tab is hidden, a request marks the Thread's nav row; the row, `cmd-d` and the alert open the tab.
 
 ## How to get to it (user POV)
 
 - The Panel's `+` menu, then `Side chat` (`s`).
+- Text selected in the Thread's chat, then `Ask in side chat`.
 - In its line: `enter` or `cmd-enter` sends, `escape` stops its agent, `cmd-w` closes its tab.
 - On a waiting request: `Allow once` and `Deny`, `1` to `3`, `cmd-enter`, `cmd-.`.
 
@@ -29,6 +31,7 @@ turn has nothing to fork.
 - **Open.** Show the Panel (`fv key cmd-alt-b`), `fv click --selector panel-plus`, `fv key s`. `side-chat-empty` shows while the agent forks, then `start-hero` inside `side-chat`.
 - **Decision.** `fv type "Use the Bash tool to run: touch side.txt . Do nothing else."`, `fv key enter`, then wait until `fv cli -- thread get 2` says `blocked` (the fork is Thread `2` in a fresh run). `fv find decision-head` lies inside `fv find side-chat`. `fv shot side-chat-approval`. `fv key 1`: the card goes and `repo/side.txt` exists.
 - **Kept.** Type part of a question, `fv key cmd-w`, then `panel-plus` and `s`: the same words and the typed part are back, and `fv cli -- thread list` counts no new Thread.
+- **Aside.** Drag over words of the Thread's answer; `fv find selection-reply-aside`, then `fv click --selector selection-reply-aside`: the side chat opens with a quote chip.
 - **Hidden.** Ask for another tool, then hide the Panel (`fv key cmd-alt-b`). `fv shot side-chat-hidden`: the Thread's nav row has the amber dot. `fv key cmd-d`, or a press on the row, brings the Panel back on the side chat with its card. So does the row from another tab, and from another Thread.
 - **Menu.** On a waiting card, `fv click --selector request-more-2-<serial>`: `fv find decision-allow-menu` ends inside the window, at the Panel's default width and dragged to its least.
 - **Escape.** Have the Thread run `sleep 45 && touch main.txt` (`fv cli -- agent prompt 1 "…"`) and the side chat `sleep 60 && touch side-late.txt`, and allow both (`fv cli -- decision answer`). With the keyboard in the side chat, `fv key escape`: `thread get 2` says `interrupted` and `thread get 1` still `working`. `main.txt` comes, `side-late.txt` never does.

@@ -57,6 +57,30 @@ impl CockpitView {
         id
     }
 
+    /// Ask in side chat: `reply` waits in `owner`'s side chat's Composer,
+    /// the one shown, else the last with a tab, else the one the `+` menu
+    /// opens.
+    pub(super) fn ask_in_side_chat(&mut self, owner: ThreadKey, reply: Reply, cx: &mut Context<Self>) {
+        let side_chat = |id: &SurfaceId| match id {
+            SurfaceId::SideChat(tab) => Some(*tab),
+            _ => None,
+        };
+        let panel = self.panel.surfaces.get(owner);
+        let tab = panel.and_then(|panel| {
+            panel.active.as_ref().and_then(side_chat).or_else(|| panel.tabs.iter().rev().find_map(side_chat))
+        });
+        let tab = match tab {
+            Some(tab) => {
+                self.upsert_surface(owner, SurfaceId::SideChat(tab), cx);
+                tab
+            }
+            None => self.open_side_chat(owner, cx),
+        };
+        if let Some(composer) = self.panel.side_chat.read(cx).composer(owner, tab) {
+            composer.update(cx, |composer, cx| composer.reply(reply, cx));
+        }
+    }
+
     /// Whether `owner`'s agent can be asked for a fork of the whole
     /// conversation now, or why not.
     fn can_side_fork(&self, owner: ThreadKey, cx: &gpui::App) -> Result<(), SharedString> {

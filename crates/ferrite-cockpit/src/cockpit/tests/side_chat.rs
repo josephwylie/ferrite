@@ -369,6 +369,34 @@ fn stop_in_the_side_chat_stops_its_own_agent(cx: &mut TestAppContext) {
     });
 }
 
+/// Ask in side chat, beside Cite: the passage waits in the side chat's
+/// Composer, opened if it was not, and goes with the question; the
+/// Thread's own line gets none of it.
+#[gpui::test]
+fn ask_in_side_chat_puts_the_selection_in_its_composer(cx: &mut TestAppContext) {
+    let (view, fake, cx) = answered("side-chat-aside", cx);
+    let owner = owner(&view, cx);
+    super::transcript_pointer::drag(&view, cx, (0, 0), (0, 5));
+    let aside = cx.debug_bounds("selection-reply-aside").expect("offered beside Cite");
+    let cite = cx.debug_bounds("selection-reply-quote").expect("Cite");
+    assert!(cite.right() <= aside.left() && cite.top() == aside.top());
+    cx.simulate_click(aside.center(), gpui::Modifiers::none());
+    tick(cx);
+    tick(cx);
+    assert_eq!(side_tabs(&view, owner, cx).len(), 1, "the side chat opens");
+    view.read_with(cx, |view, cx| {
+        let composer = composer_at(view, owner, 0, cx).unwrap();
+        assert_eq!(quotes(composer.read(cx).replies()), [("alpha", "")]);
+        assert!(view.panes[0].read(cx).composer.read(cx).replies().is_empty());
+    });
+    cx.simulate_input("what is this?");
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    let sent = fake.sent.borrow().last().cloned().unwrap();
+    assert!(sent.contains("> alpha") && sent.contains("what is this?"), "{sent:?}");
+    assert_eq!(view.read_with(cx, |view, cx| view.board_thread(cx)), Some(owner));
+}
+
 /// A question typed in a tab goes to its fork alone — never the Thread —
 /// and the tab then shows the fork's own words, not the history it
 /// inherited.

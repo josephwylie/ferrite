@@ -877,6 +877,11 @@ impl CockpitView {
                     .update(cx, |composer, cx| composer.cite_with_comment(reply, anchor.clone(), cx));
                 cx.notify();
             }
+            ferrite_pane::transcript::TranscriptEvent::AskAside(reply) => {
+                if let Some(thread) = self.panes[index].thread() {
+                    self.ask_in_side_chat(thread, reply.clone(), cx);
+                }
+            }
             ferrite_pane::transcript::TranscriptEvent::CopyFullHistory => {
                 if let Some(thread) = self.panes[index].thread() {
                     self.copy_transcript(thread, cx);
