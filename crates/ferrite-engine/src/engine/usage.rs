@@ -17,8 +17,8 @@ use std::time::SystemTime;
 
 use super::*;
 use crate::providers::UsageRead;
-use ferrite_core::RateLimits;
 use ferrite_core::protocol::WireAccountState;
+use ferrite_core::RateLimits;
 
 /// How long an account's last read serves a page that opens.
 const FRESH_FOR: Duration = Duration::from_secs(5 * 60);
@@ -129,9 +129,10 @@ impl Engine {
 
     /// `turn`: whether it may run one where the read itself finds nothing.
     fn start_usage_read(&mut self, provider: Provider, account: Account, turn: bool) -> bool {
-        self.usage_reads
-            .tried
-            .insert((provider, account.clone()), ferrite_core::clock::system_time());
+        self.usage_reads.tried.insert(
+            (provider, account.clone()),
+            ferrite_core::clock::system_time(),
+        );
         let mut reads = self.usage_reads.running.iter();
         let running = reads.any(|read| read.provider == provider && read.account == account);
         if self.restarting || running {
@@ -223,5 +224,177 @@ impl Engine {
             }
         }
         states
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+    use std::sync::{Arc, Mutex};
+
+    use ferrite_core::clock::ThreadFixture;
+    use ferrite_core::{LimitWindow, RateLimitWindow, TurnOutcome};
+
+    use super::*;
+
+    /// What each Session started was asked, and the provider's end of its
+    /// events.
+    #[derive(Clone, Default)]
+    struct Clis {
+        started: Arc<Mutex<Vec<mpsc::Sender<SessionEvent>>>>,
+        turns: Arc<Mutex<Vec<String>>>,
+    }
+
+    struct Cli {
+        events: Receiver<SessionEvent>,
+        turns: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Session for Cli {
+        fn events(&self) -> &Receiver<SessionEvent> {
+            &self.events
+        }
+        fn read_limits(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+        fn send(&mut self, text: &str) -> io::Result<()> {
+            self.turns.lock().unwrap().push(text.into());
+            Ok(())
+        }
+        fn interrupt(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+        fn respond_to_decision(&mut self, _: &str, _: DecisionAnswer) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Spawner for Clis {
+        fn spawn(&mut self, _: SpawnRequest) -> io::Result<Box<dyn Session>> {
+            let (says, events) = mpsc::channel();
+            self.started.lock().unwrap().push(says);
+            Ok(Box::new(Cli {
+                events,
+                turns: self.turns.clone(),
+            }))
+        }
+    }
+
+    struct World {
+        engine: Engine,
+        clis: Clis,
+        clock: ThreadFixture,
+    }
+
+    impl World {
+        fn new(name: &str) -> Self {
+            let store = std::env::temp_dir().join(format!(
+                "ferrite-engine-usage-{}-{name}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&store);
+            let clis = Clis::default();
+            World {
+                clock: ThreadFixture::install(chrono::Local::now()),
+                engine: Engine::try_new(Store::open(&store).unwrap(), Box::new(clis.clone()))
+                    .unwrap(),
+                clis,
+            }
+        }
+
+        /// A page of usage opens: whether Claude's CLI sign-in is read.
+        fn open_page(&mut self) -> bool {
+            let started = self
+                .engine
+                .refresh_usage([(Provider::Claude, Account::Cli)]);
+            self.engine.pump();
+            started
+        }
+
+        /// The latest read's Session says `event`.
+        fn say(&mut self, event: SessionEvent) {
+            self.clis
+                .started
+                .lock()
+                .unwrap()
+                .last()
+                .unwrap()
+                .send(event)
+                .unwrap();
+            self.engine.pump();
+        }
+
+        /// The weekly share a page shows.
+        fn weekly(&self) -> Option<f32> {
+            let limits = self.engine.account_limits(Provider::Claude, &Account::Cli);
+            limits
+                .get(&LimitWindow::weekly())
+                .map(|weekly| weekly.used_fraction)
+        }
+
+        fn turns(&self) -> usize {
+            self.clis.turns.lock().unwrap().len()
+        }
+    }
+
+    fn weekly(used: f32, resets_in: Duration) -> SessionEvent {
+        let resets_at = ferrite_core::clock::now().timestamp() as u64 + resets_in.as_secs();
+        SessionEvent::RateLimits(RateLimits::from([RateLimitWindow::new(
+            LimitWindow::weekly(),
+            used,
+            Some(resets_at),
+        )]))
+    }
+
+    /// An account whose windows have all reset has no reading, and is read
+    /// again as any other is: once its last read is five minutes old, and
+    /// for no turn's price.
+    #[test]
+    fn an_account_whose_windows_all_reset_is_read_again() {
+        let mut world = World::new("reset");
+        assert!(world.open_page());
+        world.say(weekly(0.4, Duration::from_secs(75)));
+        assert_eq!(world.weekly(), Some(0.4));
+
+        world.clock.advance(Duration::from_secs(76));
+        assert_eq!(world.weekly(), None, "its only window reset");
+        assert!(!world.open_page(), "its last read is fresh");
+
+        world.clock.advance(FRESH_FOR);
+        assert!(world.open_page());
+        world.say(SessionEvent::RateLimits(RateLimits::default()));
+        assert_eq!(world.turns(), 0, "a read that finds nothing runs no turn");
+
+        world.clock.advance(FRESH_FOR);
+        assert!(world.open_page());
+        world.say(weekly(0.1, Duration::from_secs(3_600)));
+        assert_eq!(world.weekly(), Some(0.1));
+    }
+
+    /// A read that failed is tried again at the same pace, and only an
+    /// account's first try may run a turn.
+    #[test]
+    fn a_failed_read_is_tried_again_after_five_minutes_without_a_turn() {
+        let mut world = World::new("failed");
+        assert!(world.open_page());
+        world.say(SessionEvent::RateLimits(RateLimits::default()));
+        assert_eq!(
+            world.turns(),
+            1,
+            "nothing was known of it: its first try runs one"
+        );
+        world.say(SessionEvent::TurnEnded {
+            outcome: TurnOutcome::Error("no usage".into()),
+            cost_usd: None,
+        });
+
+        for _ in 0..3 {
+            world.clock.advance(FRESH_FOR - Duration::from_secs(1));
+            assert!(!world.open_page(), "its last try is fresh");
+            world.clock.advance(Duration::from_secs(1));
+            assert!(world.open_page());
+            world.say(SessionEvent::RateLimits(RateLimits::default()));
+        }
+        assert_eq!(world.turns(), 1);
     }
 }
