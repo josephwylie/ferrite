@@ -4,11 +4,10 @@
 
 use ferrite_core::activity::DecisionHandle;
 use ferrite_core::roster::PaneIdentity;
+use ferrite_ui::theme;
 use std::time::{Duration, Instant};
 
-/// How long it stands before a key acts on it: longer than the second tap
-/// of a double press takes, shorter than reading a request.
-const UNREAD: Duration = Duration::from_millis(500);
+const UNREAD: Duration = Duration::from_millis(theme::UNREAD_MS);
 
 /// What a key acts on: the Pane on screen, the request it shows, and
 /// whether its line holds words.
