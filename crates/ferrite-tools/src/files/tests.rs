@@ -5,12 +5,15 @@
 
 use std::time::Duration;
 
-use ferrite_ui::testing::{click, mount, record, shows};
+use ferrite_ui::testing::{click, fill, mount, record, shows};
+use gpui::prelude::*;
 use gpui::{
-    size, Bounds, DummyKeyboardMapper, KeyBinding, KeyBindingContextPredicate, Modifiers,
+    div, px, size, Bounds, DummyKeyboardMapper, KeyBinding, KeyBindingContextPredicate, Modifiers,
     TestAppContext, VisualTestContext,
 };
 
+use super::save::SaveState;
+use super::tree::Status;
 use super::*;
 use crate::changes::Diff;
 
@@ -87,6 +90,7 @@ fn files_window<'a>(
             thread: kept.shown?,
             stops: kept.stops.clone(),
             changes: kept.changes.clone(),
+            more: ferrite_ui::components::MenuDoor::new(false, |_, _, _| {}),
         })
     });
     let (column, cx) = mount(cx, |_, cx| Column(cx.new(|_| FilesView::new(inputs))));
@@ -332,6 +336,43 @@ fn a_revealed_tab_sits_whole_in_the_row_whatever_the_chevrons_do(cx: &mut TestAp
     }
 }
 
+/// Draws every frame the window asks for, until it asks for none.
+fn rest(cx: &mut VisualTestContext) {
+    for _ in 0..12 {
+        tick(cx);
+        if cx.update(|window, cx| window.simulate_next_frame(cx)) == 0 {
+            return;
+        }
+    }
+    panic!("the window still asks for frames");
+}
+
+/// Whatever changes the row's width, the window or the tree beside it, the
+/// row comes to rest with the shown tab whole in it and a whole tab at its
+/// start.
+#[gpui::test]
+fn the_shown_tab_stays_in_the_row_as_its_width_changes(cx: &mut TestAppContext) {
+    let (view, _kept, cx) = twenty_tabs("widths", cx);
+    let tabs: Vec<&'static str> = (0..20).map(|at| &*format!("files-tab-{at}").leak()).collect();
+    for at in [19, 12, 5] {
+        click(cx, "files-toggle-tree");
+        view.update(cx, |view, cx| view.select_tab(thread(), at, cx));
+        for width in [1200., 900., 640., 1000., 2000., 700.] {
+            cx.simulate_resize(size(px(width), px(800.)));
+            for tree in ["as it was", "turned", "turned back"] {
+                rest(cx);
+                assert_eq!(inside_the_row(tabs[at], cx), Some(true), "tab {at} at {width}, the tree {tree}");
+                let row = bounds(cx, "files-tabs").unwrap().left();
+                let starts: Vec<Pixels> = tabs.iter().map(|tab| bounds(cx, tab).unwrap().left() - row).collect();
+                assert!(starts.iter().any(|start| start.abs() < px(1.)), "a cut tab at {width}, the tree {tree}: {starts:?}");
+                if tree != "turned back" {
+                    click(cx, "files-toggle-tree");
+                }
+            }
+        }
+    }
+}
+
 /// A Thread with the same id on another machine is another Thread (ADR
 /// 0045): its Files hold tabs of their own, closing one leaves this
 /// Thread's, and the view draws the Files of the Thread it is given.
@@ -453,37 +494,138 @@ fn the_tree_asks_the_window_to_open_a_file_and_for_a_rows_menu(cx: &mut TestAppC
     );
 }
 
-/// The tree draws no filter until ⌘P, which shows it with the keyboard in
-/// it until a file opens. It lists the matches only, and its ⏎ asks to
-/// open the first. A typed filter stays drawn while it filters.
+/// The tree's filter is always over it. Go to file gives it the keyboard;
+/// it lists the matches only, its ⏎ asks to open the first, and Escape
+/// empties it.
 #[gpui::test]
-fn go_to_file_shows_the_filter_and_its_enter_opens_the_first_match(cx: &mut TestAppContext) {
+fn go_to_file_types_in_the_filter_and_its_enter_opens_the_first_match(cx: &mut TestAppContext) {
     let (view, _kept, root, cx) = files_window("filter", 1200., cx);
     let heard = record(cx, &view, |event: &FilesEvent| match event {
         FilesEvent::Open { path, keep, .. } => Some((path.clone(), *keep)),
         _ => None,
     });
-    assert!(!shows(cx, "files-filter"), "no field until Go to file");
-    view.update_in(cx, |view, window, cx| view.go_to_file(thread(), window, cx));
-    tick(cx);
+    let rows = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.row_names(thread()));
     assert!(shows(cx, "files-filter"));
-    let readme = root.join("README.md");
-    open(&view, &readme, false, cx);
-    assert!(!shows(cx, "files-filter"), "a file opened: the field goes");
-
     view.update_in(cx, |view, window, cx| view.go_to_file(thread(), window, cx));
-    view.update(cx, |view, cx| view.set_filter_for_test(thread(), "lib", cx));
     tick(cx);
-    assert_eq!(view.read_with(cx, |view, _| view.row_names(thread())), ["lib.rs"], "only lib.rs matches");
+    cx.simulate_input("lib");
+    tick(cx);
+    assert_eq!(rows(cx), ["lib.rs"], "only lib.rs matches");
     cx.simulate_keystrokes("enter");
     tick(cx);
-    let lib = root.join("src").join("lib.rs");
-    assert_eq!(heard.take(), [Some((lib.clone(), false))]);
-    open(&view, &lib, false, cx);
-    assert!(shows(cx, "files-filter"), "a typed filter stays while it filters");
-    view.update(cx, |view, cx| view.set_filter_for_test(thread(), "", cx));
+    assert_eq!(heard.take(), [Some((root.join("src").join("lib.rs"), false))]);
+    cx.simulate_keystrokes("escape");
     tick(cx);
-    assert!(!shows(cx, "files-filter"));
+    assert_eq!(rows(cx), ["src", "README.md"], "the whole tree again");
+}
+
+/// The tree is as wide as its edge is dragged, for every Thread, but never
+/// so wide or narrow that it or its file is lost. A double click puts it
+/// back.
+#[gpui::test]
+fn the_trees_edge_drags_its_width(cx: &mut TestAppContext) {
+    let (view, _kept, _root, cx) = files_window("edge", 600., cx);
+    let tree = |cx: &mut VisualTestContext| f32::from(bounds(cx, "files-tree-column").unwrap().size.width);
+    let drag = |to: f32, cx: &mut VisualTestContext| {
+        let edge = bounds(cx, "files-tree-edge").unwrap().center();
+        cx.simulate_mouse_down(edge, gpui::MouseButton::Left, Modifiers::none());
+        for x in [f32::from(edge.x) + 8., to] {
+            cx.simulate_mouse_move(gpui::point(px(x), edge.y), gpui::MouseButton::Left, Modifiers::none());
+        }
+        cx.simulate_mouse_up(gpui::point(px(to), edge.y), gpui::MouseButton::Left, Modifiers::none());
+        tick(cx);
+    };
+    assert_eq!(tree(cx), theme::FILES_TREE_W);
+    drag(260., cx);
+    assert_eq!(tree(cx), 260.);
+    drag(20., cx);
+    assert_eq!(tree(cx), TREE_LEAST_W);
+    drag(590., cx);
+    let editor = f32::from(bounds(cx, "files-editor").unwrap().size.width);
+    assert!(editor >= theme::FILES_TREE_W, "the file keeps {editor}");
+    view.update(cx, |view, cx| view.set_tree_w(200., cx));
+    tick(cx);
+    let edge = bounds(cx, "files-tree-edge").unwrap().center();
+    for click_count in [1, 2] {
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Left,
+            position: edge,
+            modifiers: Modifiers::none(),
+            click_count,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            position: edge,
+            modifiers: Modifiers::none(),
+            click_count,
+        });
+    }
+    tick(cx);
+    assert_eq!(tree(cx), theme::FILES_TREE_W);
+}
+
+/// The head says which file shows and holds what is done with it: its
+/// wrap, its text to the clipboard as the buffer has it, the tree away and
+/// back, the Files menu. With no file open it holds the tree's alone.
+#[gpui::test]
+fn the_head_names_the_file_and_holds_its_verbs(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("head", 1200., cx);
+    assert!(!shows(cx, "files-name") && !shows(cx, "files-wrap") && !shows(cx, "files-copy"));
+    open(&view, &root.join("src/lib.rs"), true, cx);
+    assert!(shows(cx, "files-name"));
+    let wraps = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.wraps(thread()));
+    assert_eq!(wraps(cx), Some(true));
+    click(cx, "files-wrap");
+    assert_eq!(wraps(cx), Some(false));
+    type_into("// new\n", cx);
+    click(cx, "files-copy");
+    assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("// new\nl\n"));
+    click(cx, "files-toggle-tree");
+    assert!(!shows(cx, "files-tree-column"));
+    click(cx, "files-toggle-tree");
+    assert!(shows(cx, "files-tree-column"));
+    let asked = record(cx, &view, |event: &FilesEvent| matches!(event, FilesEvent::MoreButton { .. }));
+    click(cx, "files-more");
+    assert_eq!(asked.take(), [true]);
+}
+
+/// Text dragged over in the open file offers Cite, which quotes it under
+/// its file and lines; the key does the same, and neither has anything to
+/// cite without a selection.
+#[gpui::test]
+fn a_selection_in_the_file_is_cited_with_its_lines(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("cite", 1200., cx);
+    let file = root.join("src").join("lib.rs");
+    std::fs::write(&file, "one\n    two\nthree\nfour\n").unwrap();
+    open(&view, &file, true, cx);
+    let heard = record(cx, &view, |event: &FilesEvent| match event {
+        FilesEvent::Cite { quote, .. } => Some(quote.clone()),
+        _ => None,
+    });
+    let key = |cx: &mut VisualTestContext| {
+        view.update_in(cx, |view, window, cx| view.cite_selection(thread(), window, cx))
+    };
+    click(cx, "editor");
+    tick(cx);
+    assert!(!shows(cx, "files-cite"), "nothing is selected");
+    assert!(!key(cx));
+
+    let line = |cx: &mut VisualTestContext, at: usize| {
+        bounds(cx, Box::leak(format!("editor-line-{at}").into_boxed_str())).expect("a line")
+    };
+    let (from, to) = (line(cx, 1), line(cx, 2));
+    let (from, to) = (gpui::point(from.left() + px(1.), from.center().y), gpui::point(to.right() - px(1.), to.center().y));
+    cx.simulate_mouse_down(from, gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::none());
+    tick(cx);
+    let quote = "src/lib.rs:2-3\n    two\nthree".to_string();
+    click(cx, "files-cite");
+    assert_eq!(heard.take(), [Some(quote.clone())]);
+    assert!(!shows(cx, "files-cite"), "the pill goes with its press");
+    assert!(key(cx), "the selection still stands for the key");
+    assert_eq!(heard.take(), [Some(quote)]);
 }
 
 /// `?` and words ask the window what is inside the files. Its answer lists
@@ -539,6 +681,26 @@ fn a_question_mark_asks_for_a_search_and_lists_its_matches(cx: &mut TestAppConte
     answer("needles", &[], cx);
     assert_eq!(rows(cx), 0);
     assert!(shows(cx, "files-tree-note"), "nothing matched, and it says so");
+
+    filter("?needle", cx);
+    answer("needle", &[4, 9], cx);
+    let picked = |cx: &mut VisualTestContext| {
+        ["files-row-0", "files-row-1"].map(|row| fill(cx, row) == Some(ferrite_ui::theme::SEL.into()))
+    };
+    let file = root.join("src/lib.rs");
+    view.update(cx, |view, cx| view.open(thread(), file.clone(), Some(9), false, cx));
+    tick(cx);
+    assert_eq!(picked(cx), [false, true], "the match opened, not every one in its file");
+    view.update(cx, |view, cx| view.open(thread(), file, Some(4), false, cx));
+    tick(cx);
+    assert_eq!(picked(cx), [true, false]);
+
+    filter("lib", cx);
+    let note = |cx: &mut VisualTestContext| cx.update(|window, _| window.debug_text("files-tree-note"));
+    assert_eq!(picked(cx)[0], true, "the open file, by its name");
+    assert_eq!(note(cx), None);
+    filter("libz", cx);
+    assert_eq!(note(cx), Some(vec!["No matches".into()]), "a name no file has");
     filter("lib", cx);
     assert_eq!(view.read_with(cx, |view, _| view.row_names(thread())), ["lib.rs"], "file names again");
 }
@@ -871,6 +1033,46 @@ fn an_external_edit_is_not_overwritten_until_the_user_chooses(cx: &mut TestAppCo
     assert_eq!(save_state(&editor, cx), SaveState::Saved);
 }
 
+/// The question a refused close asks is the source's, so a rendered tab
+/// turns to it.
+#[gpui::test]
+fn closing_a_rendered_file_that_changed_on_disk_shows_the_question(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("prose-conflict", 1200., cx);
+    let file = root.join("README.md");
+    open(&view, &file, true, cx);
+    click(cx, "files-show-source");
+    std::fs::write(&file, "agent\n").unwrap();
+    type_into("mine", cx);
+    pause_and_settle(cx);
+    click(cx, "files-show-rendered");
+    open(&view, &root.join("src/lib.rs"), true, cx);
+    close(&view, 0, cx);
+    assert_eq!(view.read_with(cx, |view, _| view.active_path(thread())), Some(file.clone()));
+    assert!(shows(cx, "editor-overwrite"), "the question shows");
+    click(cx, "editor-overwrite");
+    pause_and_settle(cx);
+    assert!(std::fs::read_to_string(&file).unwrap().contains("mine"));
+    assert_eq!(tab_names(&view, cx), [("lib.rs".to_string(), false)], "answered, it closes");
+}
+
+/// A file deleted under its tab says so once the tab is shown, until the
+/// file is back.
+#[gpui::test]
+fn a_deleted_file_says_so_and_keeps_its_text(cx: &mut TestAppContext) {
+    let (view, _kept, file, editor, cx) = open_editor("deleted", cx);
+    let text = editor.read_with(cx, |e, _| e.text().to_string());
+    open(&view, &file.with_file_name("other.rs"), true, cx);
+    std::fs::remove_file(&file).unwrap();
+    click(cx, "files-tab-0");
+    assert!(editor.read_with(cx, |e, _| e.is_gone()));
+    assert!(shows(cx, "files-save-state"), "the row says so");
+    assert_eq!(editor.read_with(cx, |e, _| e.text().to_string()), text);
+    std::fs::write(&file, &text).unwrap();
+    view.update(cx, |view, cx| view.follow_disk(thread(), cx));
+    tick(cx);
+    assert!(!shows(cx, "files-save-state"));
+}
+
 #[gpui::test]
 fn a_failed_reload_says_so_and_keeps_the_buffer(cx: &mut TestAppContext) {
     let (_view, _kept, file, editor, cx) = open_editor("reload-fails", cx);
@@ -941,6 +1143,3 @@ fn a_gone_threads_edit_is_kept_until_the_disk_has_it(cx: &mut TestAppContext) {
     let elsewhere = ThreadKey::fixture(2, 7).machine();
     assert_eq!(view.read_with(cx, |view, cx| view.unsaved_at_leaving(elsewhere, cx)), None, "only by its own machine");
 }
-
-
-

@@ -59,6 +59,6 @@
   "crates/ferrite-settings/src/project_editor.rs": 1,
   "crates/ferrite-terminal/src/view.rs": 1,
   "crates/ferrite-tools/src/changes.rs": 2,
-  "crates/ferrite-tools/src/files.rs": 5,
+  "crates/ferrite-tools/src/files/draw.rs": 2,
   "crates/ferrite-tools/src/files/editor.rs": 3
 }

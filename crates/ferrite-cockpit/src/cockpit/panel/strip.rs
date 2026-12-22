@@ -21,7 +21,7 @@
 
 use super::*;
 use crate::cockpit::menu_button::{Door, Edge};
-use ferrite_ui::tab_scroll::{self, Side};
+use ferrite_ui::tab_scroll::{self, Shown, Side};
 use ferrite_ui::components::{IconSize, Tip as _};
 use ferrite_ui::icons;
 
@@ -357,7 +357,8 @@ impl CockpitView {
                 view.toggle_panel_maximized(thread, cx);
             }));
         let scroll = &self.panel.tabs_scroll;
-        let tail = scroll.settle(cx);
+        let shown = shown.map(|at| Shown { thread, at, tabs: tabs.len() });
+        let tail = scroll.settle(shown, cx);
         let chevron = |side: Side| {
             tab_scroll::chevron(
                 "panel-tabs",
@@ -409,7 +410,7 @@ impl CockpitView {
                                 },
                             ))
                             .children(strip)
-                            .children(tail),
+                            .child(tail),
                     )
                     .children(chevron(Side::Right))
                     .child(plus),

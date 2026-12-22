@@ -10,6 +10,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use ferrite_core::{MachineKey, SavedThread, ThreadId};
+use ferrite_ui::theme;
 use serde::{Deserialize, Serialize};
 
 use super::editor::Settings;
@@ -47,6 +48,9 @@ struct Saved {
 #[derive(Serialize, Deserialize)]
 struct Persisted {
     version: u32,
+    /// Absent until the tree's edge is dragged, and before it could be.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tree_w: Option<f32>,
     threads: Vec<Saved>,
 }
 
@@ -67,22 +71,24 @@ struct Version {
 #[derive(Clone, Default)]
 pub struct WorkingSets {
     sets: BTreeMap<SavedThread, WorkingSet>,
+    /// How wide every Thread's tree is, once dragged.
+    tree_w: Option<f32>,
     revision: u64,
 }
 
 impl WorkingSets {
     pub fn load(dir: &Path) -> Self {
-        let read = || -> io::Result<BTreeMap<SavedThread, WorkingSet>> {
+        let read = || -> io::Result<(BTreeMap<SavedThread, WorkingSet>, Option<f32>)> {
             let bytes = match std::fs::read(dir.join(FILE_NAME)) {
                 Ok(bytes) => bytes,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Default::default()),
                 Err(error) => return Err(error),
             };
             let Version { version } = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
             match version {
                 1 => {
                     let Legacy { threads } = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-                    Ok(threads
+                    let sets = threads
                         .into_iter()
                         .map(|(thread, set)| {
                             let thread = SavedThread {
@@ -91,28 +97,37 @@ impl WorkingSets {
                             };
                             (thread, set)
                         })
-                        .collect())
+                        .collect();
+                    Ok((sets, None))
                 }
                 SCHEMA_VERSION => {
                     let stored: Persisted = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-                    Ok(stored.threads.into_iter().map(|saved| (saved.thread, saved.set)).collect())
+                    let sets = stored.threads.into_iter().map(|saved| (saved.thread, saved.set)).collect();
+                    Ok((sets, stored.tree_w))
                 }
                 version => Err(io::Error::other(format!("version {version} is not supported"))),
             }
         };
-        let sets = read().unwrap_or_else(|error| {
+        let (sets, tree_w) = read().unwrap_or_else(|error| {
             ferrite_core::log!("the Files tabs were not read: {error}");
-            BTreeMap::new()
+            Default::default()
         });
-        Self { sets, revision: 0 }
+        Self { sets, tree_w, revision: 0 }
     }
 
     pub fn get(&self, thread: &SavedThread) -> Option<&WorkingSet> {
         self.sets.get(thread)
     }
 
-    pub fn sync(&mut self, live: impl Iterator<Item = (SavedThread, WorkingSet)>) -> bool {
-        let mut changed = false;
+    pub fn tree_w(&self) -> Option<f32> {
+        self.tree_w
+    }
+
+    pub fn sync(&mut self, live: impl Iterator<Item = (SavedThread, WorkingSet)>, tree_w: f32) -> bool {
+        let mut changed = self.tree_w.unwrap_or(theme::FILES_TREE_W) != tree_w;
+        if changed {
+            self.tree_w = Some(tree_w);
+        }
         for (thread, set) in live {
             if self.sets.get(&thread) != Some(&set) {
                 self.sets.insert(thread, set);
@@ -146,6 +161,7 @@ impl WorkingSets {
     pub fn save(&self, dir: &Path) -> io::Result<()> {
         let bytes = serde_json::to_vec_pretty(&Persisted {
             version: SCHEMA_VERSION,
+            tree_w: self.tree_w,
             threads: self
                 .sets
                 .iter()
@@ -225,11 +241,12 @@ mod tests {
         let dir = scratch("two-machines");
         let mut sets = WorkingSets::default();
         let (here, there) = (saved(None, 3), saved(Some("me@box"), 3));
-        sets.sync([(here.clone(), set("here.rs")), (there.clone(), set("there.rs"))].into_iter());
+        sets.sync([(here.clone(), set("here.rs")), (there.clone(), set("there.rs"))].into_iter(), 240.);
         sets.save(&dir).unwrap();
         let mut sets = WorkingSets::load(&dir);
         assert_eq!(sets.get(&here), Some(&set("here.rs")));
         assert_eq!(sets.get(&there), Some(&set("there.rs")));
+        assert_eq!(sets.tree_w(), Some(240.));
         sets.retain(&MachineKey(None), &HashSet::from([ThreadId::new(4)]));
         assert_eq!(sets.get(&here), None, "this computer no longer has its 3");
         assert_eq!(sets.get(&there), Some(&set("there.rs")), "box's 3 is box's to judge");

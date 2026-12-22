@@ -97,6 +97,8 @@ pub struct Editor {
     remote_read: Option<gpui::Task<()>>,
     /// The file's modification time and size when `follow_disk` last read it.
     seen: Option<(std::time::SystemTime, u64)>,
+    /// The file was not on disk when `follow_disk` last looked.
+    gone: bool,
     save: SaveState,
     /// The last write was refused, and none has landed since.
     refused: bool,
@@ -141,6 +143,7 @@ impl Editor {
             remote: None,
             remote_read: None,
             seen: None,
+            gone: false,
             save: SaveState::Idle,
             refused: false,
             writer: save::replace_file,
@@ -171,7 +174,7 @@ impl Editor {
     pub(crate) fn configure(&mut self, settings: Settings, cx: &mut Context<Self>) {
         if self.settings != settings {
             self.settings = settings;
-            self.list.reset(self.starts.len());
+            self.list.remeasure();
             if self.is_dirty() && settings.auto_save {
                 self.schedule_save(cx);
             }
@@ -262,6 +265,20 @@ impl Editor {
         self.closing && !self.is_dirty()
     }
 
+    /// A close that waits on an answer in the status bar.
+    pub fn is_closing_stuck(&self) -> bool {
+        self.closing
+            && matches!(
+                self.save,
+                SaveState::Failed(_) | SaveState::Conflict | SaveState::ReloadFailed(_)
+            )
+    }
+
+    /// Whether the file was deleted under the buffer.
+    pub fn is_gone(&self) -> bool {
+        self.gone
+    }
+
     fn begin_save(&mut self, overwrite: bool, cx: &mut Context<Self>) {
         self.pause = None;
         let blocked = matches!(self.save, SaveState::Saving(_))
@@ -308,6 +325,7 @@ impl Editor {
             Outcome::Written(on_disk) => {
                 self.saved_revision = revision;
                 self.on_disk = on_disk;
+                self.gone = false;
                 if self.is_dirty() {
                     self.schedule_save(cx);
                     SaveState::Idle
@@ -327,14 +345,23 @@ impl Editor {
     /// An edited buffer is left alone; saving it reports the conflict. The
     /// file is read only once its size or modification time has moved.
     pub fn follow_disk(&mut self, cx: &mut Context<Self>) {
+        if self.remote.is_some() {
+            if !self.is_dirty() && !matches!(self.save, SaveState::Saving(_)) {
+                self.read_remote(false, cx);
+            }
+            return;
+        }
+        let found = std::fs::metadata(&self.path);
+        let gone = matches!(&found, Err(error) if error.kind() == std::io::ErrorKind::NotFound);
+        if gone != self.gone {
+            self.gone = gone;
+            cx.emit(Event::Settled);
+            cx.notify();
+        }
         if self.is_dirty() || matches!(self.save, SaveState::Saving(_)) {
             return;
         }
-        if self.remote.is_some() {
-            self.read_remote(false, cx);
-            return;
-        }
-        let stamp = std::fs::metadata(&self.path)
+        let stamp = found
             .ok()
             .and_then(|meta| Some((meta.modified().ok()?, meta.len())));
         if stamp.is_none() || stamp == self.seen {
@@ -778,6 +805,7 @@ impl Editor {
             )
             .child(
                 div()
+                    .debug_selector(move || format!("editor-line-{line}"))
                     .flex_1()
                     .min_w_0()
                     .pr(px(theme::READER_NUMBER_GAP))
@@ -1214,6 +1242,17 @@ impl Element for CodeLine {
 impl Editor {
     pub fn save_state(&self) -> &SaveState {
         &self.save
+    }
+
+    /// The selected text, and the lines it is on as `:12` or `:12-14`.
+    pub(super) fn selection(&self) -> Option<(String, String)> {
+        let text = self.text.selected_text()?.to_string();
+        let range = self.text.selection();
+        // A selection that ends at a line's start holds none of that line.
+        let end = range.end - usize::from(text.ends_with('\n'));
+        let (first, last) = (self.line_of(range.start) + 1, self.line_of(end) + 1);
+        let lines = if first == last { format!(":{first}") } else { format!(":{first}-{last}") };
+        Some((lines, text))
     }
 
     pub fn text(&self) -> &str {

@@ -719,7 +719,7 @@ impl CockpitView {
             .detach();
         let sheets = cx.new(|_| sheets::Sheets::default());
         cx.subscribe(&sheets, Self::on_sheets_event).detach();
-        let files = Self::new_files(cx);
+        let files = Self::new_files(panel.working_sets.tree_w(), cx);
         let terminals = Self::new_terminals(cx);
         let changes = Self::new_changes(cx);
         // The root draws the diffs into its own frame (`changes_pane`), so

@@ -28,6 +28,7 @@ pub mod motion;
 pub mod pill;
 pub mod platform_text;
 pub mod pointer;
+pub mod resize;
 pub mod project_badge;
 pub mod provider;
 pub mod pull_request;

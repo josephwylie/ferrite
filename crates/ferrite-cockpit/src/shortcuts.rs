@@ -70,7 +70,7 @@ pub(crate) fn label(action: &str, context: Option<&str>) -> Option<Entry> {
     // rows, not new ones.
     if context == Some(ferrite_ui::keymap::FILE_EDITOR)
         || context == Some(ferrite_ui::keymap::TERMINAL)
-        || action == "files::OpenFirst"
+        || matches!(action, "files::OpenFirst" | "files::ClearFilter")
     {
         return Some(Hidden);
     }

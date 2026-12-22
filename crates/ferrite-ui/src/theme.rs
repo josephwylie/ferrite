@@ -1079,8 +1079,8 @@ pub const TERMINAL_FIRST_ROWS: f32 = 40.0;
 pub const TERMINAL_SCROLLBACK: usize = 10_000;
 /// How far over its selection the `Attach as context` pill hangs.
 pub const TERMINAL_PILL_LIFT: f32 = S7 + S4;
-/// Files' tree at the Panel's left (the prototype's 150).
-pub const FILES_TREE_W: f32 = 150.0;
+/// Files' tree at the Panel's left, until the operator drags it.
+pub const FILES_TREE_W: f32 = 180.0;
 /// What a wide or maximized Panel leaves the thread.
 pub const DOCK_THREAD_MIN_W: f32 = 30.0 * S6;
 // ------------------------------------------------- markdown and scrollbars

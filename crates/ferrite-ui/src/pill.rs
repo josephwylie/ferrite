@@ -1,7 +1,7 @@
 //! The glass pill that floats over the transcript: Cite over a selection,
 //! Scroll to end over the foot (the prototype's `.citepill` and `.toend`).
 
-use gpui::{prelude::*, px, rgb, ElementId, SharedString, Stateful};
+use gpui::{prelude::*, px, rgb, App, ElementId, SharedString, Stateful, Window};
 
 use crate::glass::{glass, Glass, GlassSurface};
 use crate::{icons, theme};
@@ -51,4 +51,20 @@ pub fn glass_pill(
     };
     pill.children(glyph.map(|glyph| icons::icon(glyph, theme::ICON_SM, theme::TEXT_2)))
         .child(label.into())
+}
+
+/// The Cite pill as a button: `press` cites the selection. With none the
+/// selection is too long to cite, and the pill says so.
+pub fn cite_button(
+    id: impl Into<ElementId>,
+    press: Option<impl Fn(&mut Window, &mut App) + 'static>,
+) -> Stateful<GlassSurface> {
+    match press {
+        Some(press) => glass_pill(id, Pill::Cite, Some(icons::QUOTE), "Cite")
+            .on_click(move |_, window, cx| press(window, cx)),
+        None => glass_pill(id, Pill::Cite, None, "Shorten selection")
+            .cursor_default()
+            .opacity(theme::ICON_DISABLED_OPACITY)
+            .tooltip(crate::menu::tooltip("Selection is too long to cite")),
+    }
 }
