@@ -32,6 +32,7 @@ mod environment;
 mod factory;
 mod file_operations;
 mod keep_awake;
+mod machine_load;
 mod machine_restart;
 mod remote_handover;
 mod remote_operations;
@@ -151,6 +152,10 @@ impl Session for Scripted {
     }
     fn interrupt(&mut self) -> io::Result<()> {
         Ok(())
+    }
+    /// The test's own process plays its provider's.
+    fn pid(&self) -> Option<u32> {
+        Some(std::process::id())
     }
     fn holds_place(&self) -> bool {
         self.placed.load(std::sync::atomic::Ordering::SeqCst)

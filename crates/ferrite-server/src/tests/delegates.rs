@@ -660,6 +660,13 @@ fn the_linked_machines_are_asked_whether_they_answer_and_what_they_run() {
     let world = world("delegates-reach");
     let listed = world.as_agent("machine.list", serde_json::json!({ "reach": true }));
     assert_eq!(listed["result"]["machines"][0]["status"], "reachable", "{listed}");
+    assert_eq!(
+        (&listed["result"]["load"]["pressure"], &listed["result"]["machines"][0]["load"]["pressure"]),
+        (&"none".into(), &"none".into()),
+        "each says its load: {listed}"
+    );
+    let load = world.as_agent("machine.load", serde_json::json!({ "machine": "pc" }));
+    assert_eq!(load["result"]["load"]["pressure"], "none", "{load}");
     let providers = world.as_agent("provider.list", serde_json::json!({ "machine": "pc" }));
     assert_eq!(providers["result"]["providers"][1]["provider"], "codex", "{providers}");
     let unasked = world.as_agent("machine.list", serde_json::json!({}));

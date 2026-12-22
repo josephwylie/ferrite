@@ -495,6 +495,13 @@ delegated it, over its rows and in its Lineage.
 _Avoid_: child, subagent (a Provider's), task (the Factory's), remote
 thread.
 
+**Machine load**
+How busy a machine's CPU, memory and disks are, read by its own Server, and
+the pressure each is under: none, elevated or severe. A Thread's details
+show its own machine's, agents pick a machine by it, and the Server warns
+of severe pressure, naming the heaviest agents (ADR 0047).
+_Avoid_: health, usage (that is an account's allowance).
+
 **Placement**
 Where a Project of this computer lives on a Machine: the folder its copy
 was sent to there, kept for every copy (`placements.json` in the Machine's

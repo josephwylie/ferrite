@@ -313,6 +313,8 @@ operations! {
         "List the Ferrite tools offered to a Thread.";
     ToolsCall(ToolsCallParams) => "tools.call", ["tool"], Operator,
         "Invoke one of a Thread's Ferrite tools over the API socket.";
+    MachineLoad(MachineParams) => "machine.load", [], Anyone,
+        "How loaded this machine, or a saved one, is: its CPU, memory and disks, how pressed each is, and then the heaviest agents.";
 }
 
 /// Who may call an operation (#224). A call that names no Thread is the

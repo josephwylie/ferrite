@@ -42,6 +42,7 @@ pub mod link;
 pub mod local_server;
 pub mod login_shell;
 pub mod machine;
+pub mod machine_load;
 pub mod memory;
 pub mod models;
 pub mod next_steps;

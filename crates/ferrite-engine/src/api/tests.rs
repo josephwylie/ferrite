@@ -267,6 +267,7 @@ fn the_operations_are_the_ones_declared_and_never_renamed() {
             "endpoint.address",
             "tools.list",
             "tools.call",
+            "machine.load",
         ]
     );
 }
@@ -780,6 +781,7 @@ fn samples() -> Vec<Request> {
             call_id: Some("call_2".into()),
             main: true,
         })),
+        request(Method::MachineLoad(MachineParams::default())),
     ]
 }
 

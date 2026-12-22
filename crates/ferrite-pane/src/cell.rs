@@ -548,6 +548,7 @@ fn content(
     let details_card = crate::details::card(
         thread,
         pane,
+        model,
         inputs.details_menu_up,
         details,
         asks,

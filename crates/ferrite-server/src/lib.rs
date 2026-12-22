@@ -57,6 +57,7 @@ mod factory;
 mod github;
 mod handoff;
 mod keep_awake;
+mod machine_load;
 pub mod peers;
 mod places;
 mod pr_watch;
@@ -277,6 +278,7 @@ pub fn run(options: Options) -> i32 {
     server.browser_requests = browser_requests;
     server.tools = tools;
     server.accepting = accepting;
+    server.loads = machine_load::Loads::new(machine_load::system());
     server.keep_awake = keep_awake::KeepAwake::new(Box::new(keep_awake::take));
     server.apply_settings(&settings);
     // What it runs on, before any Thread it reopens starts.
@@ -652,6 +654,8 @@ struct Server {
     delegation: delegates::Delegation,
     /// Ephemeral hosted remote subagent Sessions and pending MCP tool calls.
     subagents: subagents::SubagentRuntime,
+    /// This computer's load.
+    loads: machine_load::Loads,
     /// Holds this computer awake while its agents work.
     keep_awake: keep_awake::KeepAwake,
     /// How long the pump sleeps when nothing wakes it: [`PACE`], or a
@@ -752,6 +756,8 @@ impl Server {
             delegation: delegates::Delegation::new(Arc::new(peers::Peers::new(settings_dir.clone()))),
             subagents: Default::default(),
             settings_dir,
+            // Nor does it read the operator's computer.
+            loads: machine_load::Loads::new(Box::new(|_| ferrite_core::machine_load::MachineLoad::default().judged())),
             // Nor does it hold the operator's computer awake.
             keep_awake: keep_awake::KeepAwake::new(Box::new(|| Err(io::Error::other("a test's machine")))),
             pace: PACE,
@@ -812,6 +818,7 @@ impl Server {
             let at_work = self.at_work();
             self.keep_awake.step(at_work);
             self.warn_expiring();
+            self.warn_of_load();
             self.places.rest();
             self.tell_resting();
             if self.swept.elapsed() >= SWEEP_INTERVAL {
@@ -1178,6 +1185,14 @@ impl Server {
                 }
                 None => Err(failed("no such Project")),
             },
+            Op::MachineLoad => {
+                let load = self.loads.ask(self.load_subject(false));
+                self.read_off_pump(id, request, move || {
+                    let load = load.recv().map_err(failed)?;
+                    Ok(Some(Done::MachineLoad { load }))
+                });
+                return;
+            }
             Op::Repositories => {
                 let read = self.engine.repositories();
                 self.read_off_pump(id, request, move || Ok(Some(read().into())));
@@ -1679,6 +1694,40 @@ impl Server {
                 .unwrap_or_else(|_| Err(failed("the read ended")));
             let _ = heard.send(Heard::Answered(client, request, answer));
         });
+    }
+
+    /// What this computer's load is read for: the volumes of the Store, the
+    /// temp folder and every open Thread, and with `named` the agents to
+    /// name the heaviest of.
+    fn load_subject(&self, named: bool) -> machine_load::Subject {
+        let mut places = vec![self.engine.browser_store().dir().to_path_buf(), std::env::temp_dir()];
+        places.extend(self.engine.checkouts().into_iter().map(|(_, cwd)| cwd));
+        let agents = named.then(|| self.engine.agent_processes()).unwrap_or_default();
+        machine_load::Subject {
+            places,
+            agents: agents
+                .into_iter()
+                .map(|(thread, title, pid)| machine_load::Process { thread, title, pid })
+                .collect(),
+        }
+    }
+
+    /// Look for severe pressure while there are agents to make it and a
+    /// window to say it in.
+    fn warn_of_load(&mut self) {
+        if self.loads.due() && self.windows() > 0 {
+            let subject = self.load_subject(true);
+            self.loads.check(subject);
+        }
+        for (title, body) in self.loads.warnings() {
+            ferrite_core::log!("server: {title}: {body}");
+            self.say(ServerMessage::Notification {
+                title,
+                body: Some(body),
+                sound: Default::default(),
+                important: true,
+            });
+        }
     }
 
     /// Reply to each browser capture's image read that finished.

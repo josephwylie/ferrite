@@ -345,16 +345,18 @@ pub enum ContextCardItem {
     Changes,
     Lineage,
     Context,
+    Load,
 }
 
 impl ContextCardItem {
     /// The details card's groups, in its order.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Environment,
         Self::Branch,
         Self::Changes,
         Self::Lineage,
         Self::Context,
+        Self::Load,
     ];
 
     pub fn id(self) -> &'static str {
@@ -364,6 +366,7 @@ impl ContextCardItem {
             Self::Changes => "changes",
             Self::Lineage => "lineage",
             Self::Context => "context",
+            Self::Load => "load",
         }
     }
 
@@ -374,11 +377,12 @@ impl ContextCardItem {
             Self::Changes => "Changes",
             Self::Lineage => "Lineage",
             Self::Context => "Context window",
+            Self::Load => "Machine load",
         }
     }
 
     pub fn default_visible(self) -> bool {
-        self != Self::Context
+        !matches!(self, Self::Context | Self::Load)
     }
 }
 
@@ -1203,7 +1207,7 @@ mod tests {
         let mut prefs = ContextCardPreferences::default();
         assert!(prefs.is_default());
         for item in ContextCardItem::ALL {
-            assert_eq!(prefs.visible(item), item != ContextCardItem::Context);
+            assert_eq!(prefs.visible(item), !matches!(item, ContextCardItem::Context | ContextCardItem::Load));
         }
         prefs.set(ContextCardItem::Environment, false);
         prefs.set(ContextCardItem::Context, true);

@@ -56,6 +56,7 @@ impl CockpitView {
                         ),
                     })
                 }),
+            load: shown(Item::Load),
             previous_pages,
         }
     }
