@@ -75,3 +75,4 @@ exactly four H2s in order: `Sub-features`, `How to get to it (user POV)`,
 - [Popups](./popups.md): the five menus and cards in one slot, the keyboard and Escape.
 - [Files](./files.md): file tabs, moved along, shown and closed with the keyboard.
 - [Panel](./panel.md): its width, its tabs and their close, maximize, and the controls row.
+- [Overview](./overview.md): changes, the pull request, local servers, background work with Stop, MCP servers.
