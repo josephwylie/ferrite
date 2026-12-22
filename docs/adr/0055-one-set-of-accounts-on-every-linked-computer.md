@@ -62,7 +62,9 @@ ADR 0051 stays, as the fallback for every provider.
   Session reports; a plan shows as a Session reports it. An account with
   no name, as a Server before names adds it, reads `Account 3f9a`, from
   the random part of its id.
-- **Readings.** The 5-hour and weekly windows are an account's. The limits
+- **Readings.** An account's windows are a list, each named by how long it
+  runs and, where it meters some models alone, by the provider's own name
+  for them (`LimitWindow`: `5-hour`, `Weekly`, `Weekly · Opus`). The limits
   cache keeps them by provider and account, each window with the time it
   was taken. A window shows the readings of the account its Thread runs
   on.
@@ -179,7 +181,10 @@ for a new field:
   Server before it sends only `limits`, which a window reads as the `Cli`
   account's. A Server after it sends `limits` too, the `Cli` account's,
   for a window before it.
-- `WireRateWindow.saved_at` is when a reading was taken. A Server before
+- `RateLimits` keeps `five_hour` and `weekly` as the fields they always
+  were, and every other window in `others`, each with its `minutes` and
+  `scope`. A window or Server before `others` skips it, and shows the two.
+- A window's `saved_at` is when its reading was taken. A Server before
   it sends none.
 - `ThreadState.account` is the account a Thread's Session runs on.
   Absent, it is `Cli`.
@@ -405,10 +410,10 @@ Read on a Windows computer, 2026-12-11, with each CLI's own sign-in:
 
 | Provider | How it is read | What it costs |
 | --- | --- | --- |
-| Claude | The `get_usage` control request of `claude -p --input-format stream-json` 2.1.341, the CLI's `/usage`: `rate_limits.five_hour` and `seven_day`, each a `utilization` in percent and an RFC 3339 `resets_at`, or `null` for a window with no use yet. `rate_limits_available` says whether it could read. | No model call: under 3 s. |
+| Claude | The `get_usage` control request of `claude -p --input-format stream-json` 2.1.341, the CLI's `/usage`: `rate_limits.five_hour` and `seven_day`, each a `utilization` in percent and an RFC 3339 `resets_at`, or `null` for a window with no use yet; and `limits`, whose `weekly_scoped` entries (2.1.354) meter one model's week and name it (`scope.model.display_name`). `rate_limits_available` says whether it could read. | No model call: under 3 s. |
 | Claude, read finds nothing | One turn: `haiku` at `low` effort, `--tools ""`, `--strict-mcp-config`, `--disable-slash-commands`, `--no-session-persistence`, the prompt "Hi". It reports `rate_limit_event`. | One small model call: about 4,300 input tokens, nearly all a cache write, and 50 out ($0.00075 at list price), drawn from the account's 5-hour window. |
-| Codex | The app server's `account/rateLimits/read` (0.171.0), answered as `account/rateLimits/updated` tells: `rateLimits.primary` and `secondary` by `windowDurationMins`. | No model call: the CLI reads ChatGPT's usage endpoint. |
-| Gemini | `agy usage --json` (1.5.28), as each Session already polls after a turn. | No model call. |
+| Codex | The app server's `account/rateLimits/read` (0.171.0), answered as `account/rateLimits/updated` tells: `rateLimits.primary` and `secondary` by `windowDurationMins`, and each other limit of `rateLimitsByLimitId` under its `limitName`. | No model call: the CLI reads ChatGPT's usage endpoint. |
+| Gemini | `agy usage --json` (1.5.28), as each Session already polls after a turn. The Gemini group's windows are the account's; another group's carry its name. | No model call. |
 | Grok | Nothing: its CLI has no usage read, and its ACP turns report none. It stays "Not reported". | None. |
 
 So a Claude CLI sign-in, a Codex and a Gemini account are read for
@@ -420,12 +425,13 @@ When a read runs:
 - **An account added or renewed** is read on the Server that added it, as
   its `account_added` is answered. The add does not wait for the read and
   cannot fail by it.
-- **Settings › Accounts opened.** The window asks each Machine
-  `accounts {step: read_usage}`. That Server reads each account it can
-  run that has no reading there: each held account it holds whose token
-  has not expired, and each provider's CLI sign-in. An account it has
-  tried to read since it started is not read again, whether or not the
-  read found anything. A Server before it answers `unsupported`.
+- **Settings › Accounts or the Usage page opened.** The window asks each
+  Machine `accounts {step: read_usage}`. That Server reads each account it
+  can run: each held account it holds whose token has not expired, and each
+  provider's CLI sign-in. One with a reading is read again once its last
+  read is five minutes old, since a turn does not report every window, and
+  never by a turn of its own. One with none is tried once in the Server's
+  life. A Server before it answers `unsupported`.
 
 Nothing else starts a read: no retry, no timer. While a read runs, the
 Server lists the account in `ProviderState.accounts` with `reading`, and

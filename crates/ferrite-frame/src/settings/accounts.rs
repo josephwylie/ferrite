@@ -262,8 +262,10 @@ fn usage(read: SharedString, windows: Vec<UsageWindow>) -> Vec<AnyElement> {
         .child(sub_line(read).debug_selector(|| "account-usage-read".into()));
     let meters = (!windows.is_empty()).then(|| {
         div()
-            .flex()
-            .gap(px(S6))
+            .grid()
+            .grid_cols(windows.len().min(2) as u16)
+            .gap_x(px(S6))
+            .gap_y(px(S5))
             .px(px(S5))
             .py(px(S4))
             .rounded(px(R_CARD))
@@ -368,11 +370,13 @@ fn usage_window(window: UsageWindow) -> Div {
     let UsageWindow {
         name,
         used,
+        pace,
         percent,
         tight,
         resets,
     } = window;
     let selector = format!("account-usage-{}", name.to_ascii_lowercase());
+    let mark = SharedString::from(format!("{selector}-pace"));
     div()
         .flex()
         .flex_col()
@@ -392,7 +396,7 @@ fn usage_window(window: UsageWindow) -> Div {
                         .child(percent),
                 )),
         )
-        .child(components::meter(used, if tight { WARN } else { TEXT_2 }).mt(px(METER_TOP)))
+        .child(components::paced_meter(mark, used, if tight { WARN } else { TEXT_2 }, pace, SURFACE).mt(px(METER_TOP)))
         .children(resets.map(|resets| sub_line(resets).mt(px(S3))))
 }
 

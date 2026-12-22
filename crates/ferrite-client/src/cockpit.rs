@@ -2301,7 +2301,7 @@ impl Cockpit {
         machine: MachineId,
         provider: Provider,
         account: &ferrite_core::account::Account,
-    ) -> ferrite_core::transcript::RateLimits {
+    ) -> ferrite_core::RateLimits {
         self.shared(machine).account_limits(provider, account)
     }
 

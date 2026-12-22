@@ -11,7 +11,7 @@ use ferrite_core::account::{Account, AccountId, AccountSet};
 use ferrite_core::endpoint::{Hosting, Reported, Resting};
 use ferrite_core::protocol::{ProviderState, ServerMessage, Snapshot, WireAccountState, WireHeldAccount};
 use ferrite_core::provider::Provider;
-use ferrite_core::transcript::RateLimits;
+use ferrite_core::RateLimits;
 use ferrite_core::{ModelInfo, ThreadId};
 
 pub(crate) struct Shared {
@@ -167,7 +167,7 @@ impl Shared {
     pub(crate) fn account_limits(&self, provider: Provider, account: &Account) -> RateLimits {
         self.provider(provider)
             .and_then(|state| state.limits_of(account))
-            .map(Into::into)
+            .cloned()
             .unwrap_or_default()
     }
 

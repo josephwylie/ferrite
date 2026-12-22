@@ -274,15 +274,15 @@ pub fn recent_day(at: SystemTime, now: SystemTime) -> Option<(u32, String)> {
     Some((ago as u32, heading))
 }
 
-/// A wall time within the week ahead of `now`, as a reset reads one: the
-/// stamp alone on the same day (`3:30 pm`), after its weekday otherwise
-/// (`Tue 3:30 pm`).
+/// A wall time ahead of `now`, as a reset reads one: the stamp alone on
+/// the same day (`3:30 pm`), after its weekday within a week (`Tue 3:30
+/// pm`), else after its date (`19 Jan 3:30 pm`).
 pub fn day_label(at: SystemTime, now: SystemTime) -> String {
     let at = DateTime::<Local>::from(at);
-    if at.date_naive() == DateTime::<Local>::from(now).date_naive() {
-        label(at)
-    } else {
-        format!("{} {}", at.format("%a"), label(at))
+    match (at.date_naive() - DateTime::<Local>::from(now).date_naive()).num_days() {
+        0 => label(at),
+        8.. => format!("{} {}", at.format("%-d %b"), label(at)),
+        _ => format!("{} {}", at.format("%a"), label(at)),
     }
 }
 
@@ -481,6 +481,7 @@ mod tests {
         // Tuesday 3 November 2026.
         assert_eq!(day_label(at(3, 15), at(3, 9)), "3:30 pm");
         assert_eq!(day_label(at(10, 3), at(3, 9)), "Tue 3:30 am");
+        assert_eq!(day_label(at(29, 3), at(3, 9)), "29 Nov 3:30 am", "a month's window");
     }
 
     #[test]

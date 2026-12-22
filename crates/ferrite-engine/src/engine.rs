@@ -4518,7 +4518,7 @@ impl Engine {
         &self,
         provider: Provider,
         account: &Account,
-    ) -> ferrite_core::transcript::RateLimits {
+    ) -> ferrite_core::RateLimits {
         self.limit_cache.get(provider, account)
     }
 
@@ -5146,7 +5146,7 @@ impl Engine {
                 provider,
                 live_sessions: self.live_sessions(provider),
                 models: self.listed_models(provider),
-                limits: Some(self.account_limits(provider, &Account::Cli).into()),
+                limits: Some(self.account_limits(provider, &Account::Cli)),
                 accounts: self.account_states(provider),
             })
             .collect()
@@ -5201,7 +5201,7 @@ impl Engine {
             servers: transcript.mcp_servers().iter().map(Into::into).collect(),
         }));
         live.push(WireInput::Live(Live::RateLimits {
-            limits: transcript.rate_limits().into(),
+            limits: transcript.rate_limits().clone(),
         }));
         if let Some(name) = transcript.plan() {
             live.push(WireInput::Live(Live::AccountPlan { name: name.into() }));
@@ -5394,11 +5394,13 @@ impl Engine {
             });
         }
         for warning in self.allowance_warnings.drain(..) {
+            let (window, other) = protocol::WireLimitWindow::of(&warning.window);
             self.outbox.push(ServerMessage::AllowanceWarning {
                 provider: warning.provider,
                 account: (&warning.account).into(),
                 name: warning.name,
-                window: warning.window.into(),
+                window,
+                other,
                 threshold: warning.threshold,
                 used_fraction: warning.used_fraction,
             });

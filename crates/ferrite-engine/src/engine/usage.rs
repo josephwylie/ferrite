@@ -6,15 +6,21 @@
 //! report more, it runs one turn (`UsageRead::turn`) and ends at its
 //! reading. A read that finds nothing leaves the account as it was.
 //!
-//! Nothing here repeats: a read runs when it is asked, and an account the
-//! Engine has tried to read since it started is not read again unasked.
+//! Nothing here repeats by itself: a read runs when it is asked. A page
+//! that shows usage asks as it opens (`refresh_usage`). An account with a
+//! reading is read again then, for the windows a turn does not report, but
+//! never at the price of a turn; one the Engine has tried to read with
+//! nothing found is not tried again until it restarts.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use super::*;
 use crate::providers::UsageRead;
-use ferrite_core::protocol::{WireAccountState, WireRateLimits};
-use ferrite_core::transcript::RateLimits;
+use ferrite_core::RateLimits;
+use ferrite_core::protocol::WireAccountState;
+
+/// How long an account's last read serves a page that opens.
+const FRESH_FOR: Duration = Duration::from_secs(5 * 60);
 
 /// How long a read may take, a turn included, before it is given up.
 const READ_FOR: Duration = Duration::from_secs(90);
@@ -22,8 +28,8 @@ const READ_FOR: Duration = Duration::from_secs(90);
 #[derive(Default)]
 pub(super) struct UsageReads {
     running: Vec<Reading>,
-    /// Each account a read was started for, in this Engine's life.
-    tried: HashSet<(Provider, Account)>,
+    /// When a read was last started for each account, in this Engine's life.
+    tried: HashMap<(Provider, Account), Instant>,
 }
 
 /// One account's read, under way.
@@ -72,12 +78,8 @@ impl Reading {
         }
         while let Ok(event) = session.events().try_recv() {
             match event {
-                SessionEvent::RateLimits { five_hour, weekly }
-                    if five_hour.is_some() || weekly.is_some() =>
-                {
-                    return Some(RateLimits { five_hour, weekly });
-                }
-                SessionEvent::RateLimits { .. } if self.asked == Asked::Read => {
+                SessionEvent::RateLimits(limits) if !limits.is_empty() => return Some(limits),
+                SessionEvent::RateLimits(_) if self.asked == Asked::Read => {
                     let Some(prompt) = self.read.turn else {
                         return ended;
                     };
@@ -100,37 +102,41 @@ impl Engine {
     /// Read `account`'s usage now, whatever it last read: it was just
     /// added, or its token renewed. Whether a read started.
     pub fn read_usage(&mut self, provider: Provider, account: Account) -> bool {
-        self.usage_reads.tried.insert((provider, account.clone()));
-        self.start_usage_read(provider, account)
+        self.start_usage_read(provider, account, true)
     }
 
-    /// Read the usage of each of `accounts` that has no reading and that
-    /// no read was started for since this Engine started. Whether any did.
-    pub fn read_missing_usage(
+    /// Read the usage of each of `accounts` a page that opens should not
+    /// show as it is: one with no reading, once; one with a reading, when
+    /// its last read is no longer fresh. Whether any read started.
+    pub fn refresh_usage(
         &mut self,
         accounts: impl IntoIterator<Item = (Provider, Account)>,
     ) -> bool {
         let mut started = false;
         for (provider, account) in accounts {
-            if self.limit_cache.get(provider, &account) != RateLimits::default()
-                || !self.usage_reads.tried.insert((provider, account.clone()))
-            {
-                continue;
+            let known = !self.limit_cache.get(provider, &account).is_empty();
+            let tried = self.usage_reads.tried.get(&(provider, account.clone()));
+            if tried.is_none_or(|at| known && at.elapsed() >= FRESH_FOR) {
+                started |= self.start_usage_read(provider, account, !known);
             }
-            started |= self.start_usage_read(provider, account);
         }
         started
     }
 
-    fn start_usage_read(&mut self, provider: Provider, account: Account) -> bool {
+    /// `turn`: whether it may run one where the read itself finds nothing.
+    fn start_usage_read(&mut self, provider: Provider, account: Account, turn: bool) -> bool {
+        self.usage_reads
+            .tried
+            .insert((provider, account.clone()), Instant::now());
         let mut reads = self.usage_reads.running.iter();
         let running = reads.any(|read| read.provider == provider && read.account == account);
         if self.restarting || running {
             return false;
         }
-        let Some(read) = crate::providers::usage_read(provider) else {
+        let Some(mut read) = crate::providers::usage_read(provider) else {
             return false;
         };
+        read.turn = read.turn.filter(|_| turn);
         let cwd = std::env::temp_dir();
         let args: Vec<String> = read.args.iter().map(ToString::to_string).collect();
         let started = self.spawner.start(SpawnRequest {
@@ -207,10 +213,7 @@ impl Engine {
                 None => states.push(WireAccountState {
                     account,
                     label: Default::default(),
-                    limits: WireRateLimits {
-                        five_hour: None,
-                        weekly: None,
-                    },
+                    limits: RateLimits::default(),
                     reading: true,
                 }),
             }

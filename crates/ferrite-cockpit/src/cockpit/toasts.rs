@@ -200,7 +200,7 @@ impl CockpitView {
         let viewport = window.viewport_size();
         // A Pane the board does not show keeps where it was last drawn.
         let panes_shown =
-            self.cockpit.read(cx).environment_available() && self.factory().is_none() && !self.prs_shown();
+            self.cockpit.read(cx).environment_available() && !self.destination_shown();
         let panes = if panes_shown { self.pane_rects(window, cx) } else { Vec::new() };
         let answerable = !self.sheet_up(cx);
         let tall = toasts_tall(window, cx);
@@ -390,7 +390,7 @@ impl CockpitView {
         self.present_account_expiries(window, cx);
     }
 
-    /// A provider's 5-hour or weekly window rising past one of the
+    /// A window of a provider's account rising past one of the
     /// operator's thresholds: one toast per crossing, left up — the
     /// allowance is the account's, and every Thread on it draws it down.
     /// It names the account where its CLI reported a name (ADR 0055).
@@ -398,17 +398,14 @@ impl CockpitView {
     /// card's frame (`decision::notice`), which allowance in its `WARN`
     /// eyebrow, how much is used as its title.
     fn present_allowance_warnings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use ferrite_core::allowance::LimitWindow;
         use ferrite_ui::theme::{FLOAT, HAIRLINE_W, LINE_2, R_CARD, S5};
         use gpui::component::notification::Notification;
         use gpui::component::WindowExt as _;
         for warning in self.cockpit.update(cx, |cockpit, _| cockpit.take_allowance_warnings()) {
-            let span = match warning.window {
-                LimitWindow::FiveHour => "5-hour",
-                LimitWindow::Weekly => "weekly",
-            };
             let provider = ferrite_ui::provider::title(warning.provider);
-            let eyebrow = SharedString::from(format!("{provider} {span} allowance"));
+            let span = warning.window.length().to_lowercase();
+            let scope = warning.window.scope.map(|scope| format!(" {scope}")).unwrap_or_default();
+            let eyebrow = SharedString::from(format!("{provider} {span}{scope} allowance"));
             let title = SharedString::from(format!("{:.0}% used", warning.used_fraction * 100.0));
             let note = SharedString::from(allowance_note(
                 warning.threshold,
