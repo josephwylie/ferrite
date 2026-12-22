@@ -893,3 +893,133 @@ fn escape_in_the_side_chat_stops_only_its_own_agent(cx: &mut TestAppContext) {
     tick(cx);
     assert_eq!(*fake.interrupts.borrow(), 1, "the side chat's agent stops");
 }
+
+/// The side chat's agent, asked a question, asks `decision` of the
+/// operator: its fork, and the request's serial.
+fn asked_back(
+    view: &Entity<CockpitView>,
+    fake: &Fake,
+    decision: Decision,
+    cx: &mut gpui::VisualTestContext,
+) -> (ThreadKey, u64) {
+    open_chat(view, cx);
+    let owner = owner(view, cx);
+    cx.simulate_input("close the issue");
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    fake.streams.borrow()[1]
+        .send(SessionEvent::DecisionRequested { decision })
+        .unwrap();
+    tick(cx);
+    tick(cx);
+    view.read_with(cx, |view, cx| {
+        let fork = shown_fork(view, owner, cx).expect("the tab took its fork");
+        let open = view.cockpit.read(cx).thread(fork).expect("the fork is open");
+        (fork, open.pending_decisions()[0].handle.serial)
+    })
+}
+
+/// An approval the side chat's agent asks for shows in its tab, and its
+/// button answers it. The keyboard then goes back to the side chat's line.
+#[gpui::test]
+fn a_side_chat_approval_is_shown_and_answered_in_its_tab(cx: &mut TestAppContext) {
+    let (view, fake, cx) = answered("side-chat-approval", cx);
+    let (fork, serial) = asked_back(&view, &fake, super::decision_box::bash("ask", "gh issue close 212"), cx);
+    let chat = cx.debug_bounds("side-chat").expect("the side chat");
+    let allow = bounds(cx, format!("request-allow-{}-{serial}", fork.thread().get()));
+    assert!(chat.contains(&allow.center()), "Allow {allow:?} is in the side chat {chat:?}");
+    cx.simulate_click(allow.center(), gpui::Modifiers::none());
+    tick(cx);
+    let answers = fake.answered.borrow().clone();
+    assert!(
+        matches!(&answers[..], [(id, DecisionAnswer::Allow { .. })] if id == "ask"),
+        "{answers:?}"
+    );
+    cx.simulate_input("and then?");
+    let owner = owner(&view, cx);
+    assert_eq!(view.read_with(cx, |view, cx| draft(view, owner, cx)).as_deref(), Some("and then?"));
+}
+
+/// The digits and the chords answer the side chat's request while the
+/// keyboard is there, never the Thread's own.
+#[gpui::test]
+fn the_decision_keys_in_a_side_chat_answer_its_own_request(cx: &mut TestAppContext) {
+    let (view, fake, cx) = answered("side-chat-approval-keys", cx);
+    asked_back(&view, &fake, super::decision_box::bash("side", "ls"), cx);
+    fake.streams.borrow()[0]
+        .send(SessionEvent::DecisionRequested {
+            decision: super::decision_box::bash("main", "rm notes.md"),
+        })
+        .unwrap();
+    tick(cx);
+    cx.simulate_keystrokes("1");
+    tick(cx);
+    fake.streams.borrow()[1]
+        .send(SessionEvent::DecisionRequested {
+            decision: super::decision_box::bash("again", "ls"),
+        })
+        .unwrap();
+    tick(cx);
+    cx.simulate_keystrokes("cmd-.");
+    tick(cx);
+    let answers = fake.answered.borrow().clone();
+    assert!(
+        matches!(
+            &answers[..],
+            [(side, DecisionAnswer::Allow { .. }), (again, DecisionAnswer::Deny { .. })]
+                if side == "side" && again == "again"
+        ),
+        "{answers:?}"
+    );
+}
+
+/// A question the side chat's agent asks is answered in its tab.
+#[gpui::test]
+fn a_side_chat_question_is_answered_in_its_tab(cx: &mut TestAppContext) {
+    let (view, fake, cx) = answered("side-chat-question", cx);
+    let SessionEvent::DecisionRequested { decision } = question("ask") else {
+        panic!("a question is a request");
+    };
+    asked_back(&view, &fake, decision, cx);
+    assert!(cx.debug_bounds("question-island").is_some(), "the question shows");
+    cx.simulate_keystrokes("2");
+    tick(cx);
+    let answers = fake.answered.borrow().clone();
+    assert!(
+        matches!(
+            &answers[..],
+            [(id, DecisionAnswer::Questions { answers })] if id == "ask" && answers[0].picks == [1]
+        ),
+        "{answers:?}"
+    );
+}
+
+/// A press on the alert of a request asked out of sight lands on the side
+/// chat that asks it, beside its own Thread.
+#[gpui::test]
+fn a_side_chat_requests_alert_opens_its_tab(cx: &mut TestAppContext) {
+    use ferrite_core::notifications::DecisionNoticeId;
+    let (view, fake, cx) = answered("side-chat-alert", cx);
+    let (fork, _) = asked_back(&view, &fake, super::decision_box::bash("ask", "ls"), cx);
+    let owner = owner(&view, cx);
+    let id = side_tabs(&view, owner, cx)[0];
+    view.update(cx, |view, cx| view.toggle_panel_now(cx));
+    tick(cx);
+    let request = view.read_with(cx, |view, cx| {
+        assert_eq!(view.shown_surface(0, cx), None, "the Panel is shut");
+        DecisionNoticeId {
+            thread: fork.thread(),
+            handle: view.cockpit.read(cx).thread(fork).unwrap().pending_decisions()[0].handle.clone(),
+        }
+    });
+    view.update(cx, |view, cx| {
+        view.notice_verb(ferrite_nav::notifications::Verb::OpenDecision(fork.machine(), request), cx)
+    });
+    tick(cx);
+    tick(cx);
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.focused_thread(cx), Some(owner));
+        assert_eq!(view.shown_surface(0, cx), Some(crate::cockpit::surfaces::SurfaceId::SideChat(id)));
+    });
+    assert!(cx.debug_bounds("question-island").is_some(), "its request shows");
+}

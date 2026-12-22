@@ -9,7 +9,7 @@ fn answered(fake: &Fake) -> Vec<(String, DecisionAnswer)> {
 }
 
 /// A Claude `Bash` approval of `command`.
-fn bash(id: &str, command: &str) -> Decision {
+pub(super) fn bash(id: &str, command: &str) -> Decision {
     Decision {
         delivery: Default::default(),
         kind: Default::default(),
