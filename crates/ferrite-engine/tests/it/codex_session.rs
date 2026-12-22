@@ -17,7 +17,8 @@ use ferrite_core::activity::{Activity, ActivityEvent, ActivityInput, ExecutionEv
 use ferrite_engine::providers::{CodexCapabilities, CodexConfig, CodexSession, CodexSpawnError};
 use ferrite_core::transcript::{Body, Input};
 use ferrite_core::{
-    Decision, DecisionAnswer, RateLimitWindow, SessionEvent, ToolResult, TurnOutcome,
+    Decision, DecisionAnswer, LimitWindow, RateLimitWindow, RateLimits, SessionEvent, ToolResult,
+    TurnOutcome,
 };
 
 const VERSION_CASE: &str = "case \"$1\" in --version) echo 'codex-cli 0.149.1'; exit 0;; esac";
@@ -304,18 +305,9 @@ fn the_reader_thread_delivers_the_captured_stream() {
     assert!(events
         .iter()
         .any(|e| matches!(e, SessionEvent::TokenUsage { .. })));
-    assert!(events.iter().any(|event| {
-        matches!(
-            event,
-            SessionEvent::RateLimits {
-                five_hour: None,
-                weekly: Some(RateLimitWindow {
-                    used_fraction: 0.08,
-                    resets_at: Some(1_788_137_211),
-                }),
-            }
-        )
-    }));
+    assert!(events.contains(&SessionEvent::RateLimits(RateLimits::from([
+        RateLimitWindow::new(LimitWindow::weekly(), 0.08, Some(1_788_137_211)),
+    ]))));
     assert_eq!(
         events.last(),
         Some(&SessionEvent::TurnEnded {

@@ -189,6 +189,7 @@ actions!(
         CiteSelection,
         Paste,
         OpenSettings,
+        OpenUsage,
         ToggleNav,
         TogglePanel,
         ToggleDetails,
@@ -1068,6 +1069,8 @@ impl CockpitView {
         }
         self.take_handed_back_prompts(cx);
         let models_changed = self.cockpit.update(cx, |cockpit, _| cockpit.take_models_changed());
+        // A reading comes from a read with no Thread, so with no frame.
+        let accounts_changed = self.cockpit.update(cx, |cockpit, _| cockpit.take_accounts_changed());
         let tuning_availability_changed = self.model_picker().is_some_and(|open| {
             open.pane().and_then(PaneIdentity::thread).is_some_and(|thread| {
                 self.cockpit
@@ -1153,6 +1156,7 @@ impl CockpitView {
             && !swept_frame
             && !startup_changed
             && !models_changed
+            && !accounts_changed
             && !commands_changed
             && !server_moved
             && !asked
@@ -1236,6 +1240,7 @@ impl CockpitView {
             && !panes_changed
             && !startup_changed
             && !models_changed
+            && !accounts_changed
             && !commands_changed
             && shared.is_some_and(|shared| shared == self.shared_chrome(cx));
         for thread in restarted {
@@ -1283,10 +1288,9 @@ impl CockpitView {
     }
 
     /// What a stream can change that more than its own Pane and nav row
-    /// draw: the account's usage windows (every Pane's meter), the Threads
-    /// waiting on the operator (the Inbox's needs-you rows), the unread
-    /// notices and attention (the Inbox, each
-    /// Pane's head).
+    /// draw: the Threads waiting on the operator (the Inbox's needs-you
+    /// rows), the unread notices and attention (the Inbox, each Pane's
+    /// head).
     fn shared_chrome(&self, cx: &gpui::App) -> String {
         let cockpit = self.cockpit.read(cx);
         let attention: Vec<ThreadKey> = cockpit
@@ -1298,15 +1302,8 @@ impl CockpitView {
             .every_notifications()
             .map(|notifications| notifications.unread())
             .collect();
-        format!(
-            "{} {:?} {:?} {:?}",
-            cockpit.usage_fingerprint(),
-            cockpit.needs_you(),
-            unread,
-            attention,
-        )
+        format!("{:?} {unread:?} {attention:?}", cockpit.needs_you())
     }
-
 
     fn pane_for(&self, thread: ThreadKey) -> Option<usize> {
         self.panes
@@ -1747,10 +1744,8 @@ impl CockpitView {
             .unwrap_or_else(|| self.focus.clone());
         let wanted = if lost {
             self.focus.clone()
-        } else if let Some(focus) = self.factory_focus(window, cx) {
+        } else if let Some(focus) = self.destination_focus(window, cx) {
             focus
-        } else if !self.rename.is_open() && self.prs_shown() {
-            self.prs.read(cx).focus().clone()
         } else {
             wanted
         };
@@ -1840,11 +1835,8 @@ impl CockpitView {
         // New thread and the empty board stand over the magnet (`over_art`).
         let (grid, over_art) = if !self.cockpit.read(cx).environment_available() {
             (frame().flex().child(self.no_environment(cx)), false)
-        } else if self.factory().is_some() {
-            // A Project's Factory board stands in the board's place.
-            (frame().flex().child(self.factory_board(window, cx)), false)
-        } else if self.prs_shown() {
-            (frame().flex().child(self.prs.clone()), false)
+        } else if let Some(destination) = self.destination_element(window, cx) {
+            (frame().flex().child(destination), false)
         } else if visible.is_empty() {
             // Nothing open: the board says how to start instead of lying
             // blank.
@@ -2094,6 +2086,7 @@ impl CockpitView {
                 view.typing_leaves_control(&event.keystroke, window, cx);
             }))
             .on_action(cx.listener(Self::open_settings))
+            .on_action(cx.listener(|view, _: &OpenUsage, _, cx| view.toggle_usage(cx)))
             // The titlebar's drag strip lies under the head rows: a press
             // no control in a row takes falls through to it. The drag
             // region stands down while an overlay that may reach into the

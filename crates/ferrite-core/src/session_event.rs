@@ -199,10 +199,7 @@ pub enum SessionEvent {
     /// Provider-reported subscription usage. Windows are named by duration,
     /// rather than by the provider's primary/secondary ordering, because that
     /// ordering is not stable across plans.
-    RateLimits {
-        five_hour: Option<RateLimitWindow>,
-        weekly: Option<RateLimitWindow>,
-    },
+    RateLimits(crate::RateLimits),
     /// The Session's own command menu, announced at Session start — what the
     /// Composer's `/` popover lists (#23). Claude lifts it from the initialize
     /// handshake's `commands[]`; Codex answers a `skills/list` request. Not
@@ -346,14 +343,6 @@ pub enum McpStatus {
     Failed,
     Disabled,
     Unknown,
-}
-
-/// One rolling subscription limit, normalized to a fraction for the UI while
-/// retaining the provider's reset instant for detail surfaces.
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct RateLimitWindow {
-    pub used_fraction: f32,
-    pub resets_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

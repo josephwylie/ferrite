@@ -30,6 +30,8 @@ impl CockpitView {
             self.factory_crumbs(cx)
         } else if self.prs_shown() {
             self.prs_crumbs(cx)
+        } else if self.usage_shown() {
+            vec![current_crumb("Usage".into()).debug_selector(|| "view-head-usage".into()).into_any_element()]
         } else if self.empty_board_shown(cx) {
             Vec::new()
         } else {
