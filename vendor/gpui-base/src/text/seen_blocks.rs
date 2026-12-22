@@ -5,15 +5,15 @@
 //! has painted: where the block's source is, the size it stood at, and what it
 //! added to the counts that run through the document. A block that is
 //! unchanged and off screen then stands as that size and those counts. A
-//! block is built when it is new, was on screen in the last frame, or has
-//! come into view.
+//! block is built when it is new, was on screen in the last frame, has come
+//! into view, or holds the keyboard's focus.
 
 use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
 
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId,
-    InspectorElementId, IntoElement, LayoutId, Pixels, Size, Style, TextStyle, Window, point, px,
-    size,
+    InspectorElementId, IntoElement, LayoutId, Pixels, Size, Style, TextStyle, WeakFocusHandle, Window, point,
+    px, size,
 };
 
 use super::{
@@ -71,7 +71,10 @@ struct SeenBlock {
     span: Span,
     is_last: bool,
     size: Size<Pixels>,
-    on_screen: bool,
+    /// On screen, or holding the focus: built again in the next frame.
+    stays: bool,
+    /// The last frame built it, so the focus may have moved into it since.
+    built: bool,
     counts: Counts,
 }
 
@@ -99,6 +102,8 @@ struct Setting {
 pub(super) struct SeenBlocks {
     setting: Option<Setting>,
     width: Pixels,
+    /// What held the focus as the last frame was built.
+    focus: Option<WeakFocusHandle>,
     blocks: Vec<Option<SeenBlock>>,
 }
 
@@ -184,6 +189,7 @@ impl Element for Blocks {
             scale_factor: window.scale_factor(),
         };
         let ends = self.ends();
+        let focus = window.focused(cx).map(|focus| focus.downgrade());
         let standing: Vec<Option<Size<Pixels>>> = {
             let mut seen = self.seen.borrow_mut();
             if seen.setting.as_ref() != Some(&setting) {
@@ -191,13 +197,16 @@ impl Element for Blocks {
                 seen.blocks.clear();
             }
             seen.blocks.resize(self.blocks.len(), None);
+            let focus_moved = seen.focus != focus;
+            seen.focus = focus;
             seen.blocks
                 .iter()
                 .enumerate()
                 .map(|(ix, block)| {
                     let block = block.as_ref().filter(|block| {
                         !self.seen_as.whole
-                            && !block.on_screen
+                            && !block.stays
+                            && !(focus_moved && block.built)
                             && self.blocks[ix].span() == Some(block.span)
                             && block.is_last == (Some(ix) == ends.1)
                     })?;
@@ -269,8 +278,11 @@ impl Element for Blocks {
             match piece {
                 Piece::Built(ix, mut element, layout) => {
                     let at = window.unsnapped_layout_bounds(layout);
+                    let focus_before = window.is_focus_drawn();
                     element.prepaint(window, cx);
-                    built.push((ix, element, at.size, on_screen(at.top(), at.size.height)));
+                    let holds_focus = !focus_before && window.is_focus_drawn();
+                    let stays = holds_focus || on_screen(at.top(), at.size.height);
+                    built.push((ix, element, at.size, stays));
                 }
                 Piece::Standing(range, layout) => {
                     moved |= own.size.width != self.seen.borrow().width;
@@ -304,14 +316,18 @@ impl Element for Blocks {
             seen.width = own.size.width;
             seen.setting = None;
         }
+        for block in seen.blocks.iter_mut().flatten() {
+            block.built = false;
+        }
         built
             .into_iter()
-            .map(|(ix, element, size, on_screen)| {
+            .map(|(ix, element, size, stays)| {
                 seen.blocks[ix] = self.known_by(ix).map(|span| SeenBlock {
                     span,
                     is_last: Some(ix) == ends.1,
                     size,
-                    on_screen,
+                    stays,
+                    built: true,
                     counts: Counts::default(),
                 });
                 (ix, element)
@@ -499,5 +515,34 @@ mod tests {
         }
         change(&scroller, cx, |scroller| scroller.scrolled = px(0.));
         assert_eq!(text_size(&scroller, cx), shown, "in the frame that shows it again");
+    }
+
+    /// What holds the keyboard's focus is drawn, or its keys go nowhere.
+    #[gpui::test]
+    fn a_block_that_holds_focus_stays_built(cx: &mut TestAppContext) {
+        let link = |name: &str| format!("[{name}](https://{name}.example)\n\n");
+        let (scroller, cx) = scroller(&(link("near") + &numbered(0..BLOCKS)), cx);
+        let on_link = |cx: &mut VisualTestContext| {
+            cx.update(|window, _| {
+                window.context_stack().iter().any(|context| context.contains("LinkStop"))
+            })
+        };
+        frame(&scroller, cx);
+        cx.update(|window, cx| window.focus_next(cx));
+        frame(&scroller, cx);
+        assert!(on_link(cx));
+        change(&scroller, cx, |scroller| scroller.scrolled = px(600.));
+        for _ in 0..4 {
+            frame(&scroller, cx);
+            assert!(on_link(cx), "scrolled away");
+        }
+
+        // A link in a block built off screen, reached before it stands.
+        append(&scroller, &link("far"), cx);
+        cx.update(|window, cx| window.focus_next(cx));
+        for _ in 0..4 {
+            frame(&scroller, cx);
+            assert!(on_link(cx), "reached off screen");
+        }
     }
 }

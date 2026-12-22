@@ -5664,6 +5664,12 @@ impl Window {
         self.next_frame.dispatch_tree.contains_view(view)
     }
 
+    /// Ferrite's patch: whether what holds the focus is part of the frame
+    /// being drawn so far, as of now in its prepaint.
+    pub fn is_focus_drawn(&self) -> bool {
+        self.next_frame.focus.is_some()
+    }
+
     /// Ferrite's patch: whether `view` was part of the last frame drawn.
     pub fn drew_view(&self, view: EntityId) -> bool {
         self.rendered_frame.dispatch_tree.contains_view(view)

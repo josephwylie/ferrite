@@ -27,7 +27,9 @@ selection calculation and copying of offscreen text remain unchanged.
   streamed text's count and the selection's run ordinals what it last added.
   A block with an image, a host's drawing or no source span is always built,
   and so is every block while there is a find or a selection, which read the
-  text from what paints.
+  text from what paints. So is a block that holds the focus
+  (`Window::is_focus_drawn`, `gpui-pre`). Links in an unbuilt block are not
+  tab stops.
 
 - `Inline` and `InlineFlow` drop a highlight that overlaps its predecessor, runs past the text
   or splits a character, instead of handing `StyledText::with_runs` runs that
