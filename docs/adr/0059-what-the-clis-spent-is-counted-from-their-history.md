@@ -30,7 +30,7 @@ ledger was damaged, sends its file to be read whole. The ledger is written anew 
 keeps 92 days.
 
 **Off the pump.** An ask answers with the count as it stands and starts a
-read on a thread of its own when the last began a minute ago. `unread` says
+read on a thread of its own when the last began ten seconds ago. `unread` says
 how many files are left and `reading` that a read is under way: the window
 asks again in two seconds while there is either, else in a minute, so new
 work shows within about a minute. Limits asks for the first count alone. A read that finds every file as the last

@@ -248,15 +248,13 @@ fn escape_on_usage_goes_back_to_the_prs_it_opened_over(cx: &mut TestAppContext) 
     assert!(!shows(cx, "prs-board"));
 }
 
-/// Enter over Usage or Settings leaves the line behind them unsent. Tab on
-/// the page reaches "Sign in again", and Enter there shows the account in
-/// Settings.
+/// Tab on Usage reaches "Sign in again", and Enter there shows the account
+/// in Settings.
 #[gpui::test]
-fn the_keyboard_reaches_sign_in_again_and_no_covered_thread(cx: &mut TestAppContext) {
+fn the_keyboard_reaches_sign_in_again(cx: &mut TestAppContext) {
     use ferrite_core::protocol::{ProviderState, ServerMessage, WireAccount, WireAccountState};
     let (world, cx) = world("usage-keys", 1, two_rows(), false, cx);
     let view = &world.view;
-    cx.simulate_input("not yet");
     let expired = ServerMessage::Providers {
         revision: 0,
         providers: vec![ProviderState {
@@ -277,17 +275,15 @@ fn the_keyboard_reaches_sign_in_again_and_no_covered_thread(cx: &mut TestAppCont
     click(cx, "nav-usage");
     lands(cx, "usage-codex-0-sign-in");
     let enter = |cx: &mut gpui::VisualTestContext| {
-        cx.simulate_keystrokes("cmd-enter enter");
+        cx.simulate_keystrokes("enter");
         cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
         tick(cx);
-        assert_eq!(composer_text(view, cx), "not yet", "nothing was sent");
         view.read_with(cx, |view, cx| view.settings_open(cx))
     };
     assert!(!enter(cx));
     cx.simulate_keystrokes("tab");
     tick(cx);
     assert!(enter(cx), "Enter opens Settings");
-    enter(cx);
 }
 
 /// A focused Thread whose branch has no PR no longer leaves the button

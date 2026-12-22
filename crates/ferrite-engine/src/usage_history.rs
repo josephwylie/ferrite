@@ -29,9 +29,10 @@ mod ledger;
 /// How far back the count goes: the page's longest range, and a day for
 /// every computer's own midnight.
 const KEPT: Duration = Duration::from_secs(92 * 24 * 60 * 60);
-/// How long after the files were last looked at they are looked at again:
-/// no longer than a page waits between two asks.
-const FRESH_FOR: Duration = Duration::from_secs(60);
+/// How long after the files were last looked at an ask has them looked at
+/// again: longer than a page waits for what a read found, and short, so
+/// Cost opens on what was just spent. An open page asks once a minute.
+const FRESH_FOR: Duration = Duration::from_secs(10);
 /// How often a long read puts what it has so far on the page.
 const TELL_EVERY: Duration = Duration::from_secs(2);
 const HALF_HOUR: i64 = 30 * 60;
