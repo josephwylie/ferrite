@@ -1029,7 +1029,10 @@ pub enum Boundary {
 }
 
 pub struct Transcript {
+    /// Everything folded, the first `hidden` of it unseen: rows of an older
+    /// page not loaded yet, held for what still lands on them (`hide`).
     blocks: Vec<Block>,
+    hidden: usize,
     last_id: u64,
     /// Monotonic presentation version for cached transcript renderers.
     revision: u64,
@@ -1386,6 +1389,7 @@ impl Transcript {
     pub fn with_capacity(highlighter: Arc<dyn Highlighter>, capacity: usize) -> Self {
         Self {
             blocks: Vec::new(),
+            hidden: 0,
             last_id: 0,
             revision: 0,
             section: OpenSection::default(),
@@ -1439,10 +1443,10 @@ impl Transcript {
         self.earlier_dropped
     }
 
-    /// Record a drop the owner made beyond this Transcript's sight: it
-    /// rebuilt the Blocks from the records it kept.
-    pub(crate) fn mark_earlier_dropped(&mut self) {
-        self.earlier_dropped = true;
+    /// Say whether there is more before these Blocks: the owner dropped it
+    /// beyond this Transcript's sight, or has not loaded it.
+    pub(crate) fn set_earlier_dropped(&mut self, dropped: bool) {
+        self.earlier_dropped = dropped;
     }
 
     /// The latest clock observation's stamp, which new blocks are stamped
@@ -1634,7 +1638,7 @@ impl Transcript {
     pub fn turn_result(&self) -> TurnResult {
         TurnResult {
             outcome: self.turn_outcome.clone(),
-            reply: final_reply(&self.blocks),
+            reply: final_reply(self.blocks()),
         }
     }
 
@@ -1753,7 +1757,7 @@ impl Transcript {
     /// When the Thread's first prompt in this window was sent, as its band
     /// prints it (`7:18 pm`).
     pub fn started_at(&self) -> Option<&str> {
-        self.blocks
+        self.blocks()
             .iter()
             .find(|block| matches!(block.body, Body::Prompt(_)))
             .and_then(|block| block.sent_at.as_deref())
@@ -1763,7 +1767,7 @@ impl Transcript {
     /// the epoch on the clock that stamped it: what `Store::last_activity`
     /// reads off a log's tail, for a Thread whose log is on another machine.
     pub fn last_activity_ms(&self) -> Option<i64> {
-        self.blocks.iter().rev().find_map(|block| {
+        self.blocks().iter().rev().find_map(|block| {
             let stamp = match &block.body {
                 Body::Prompt(_) => block.sent_at.as_deref(),
                 Body::TurnEnd(end) => end.completed_at.as_deref(),
@@ -1775,7 +1779,7 @@ impl Transcript {
 
     /// How many turns have ended in this window.
     pub fn turn_count(&self) -> usize {
-        self.blocks
+        self.blocks()
             .iter()
             .filter(|block| matches!(block.body, Body::TurnEnd(_)))
             .count()
@@ -1783,7 +1787,7 @@ impl Transcript {
 
     /// The latest completed turn's settled time (`41s`).
     pub fn last_working_ms(&self) -> Option<u64> {
-        self.blocks
+        self.blocks()
             .iter()
             .rev()
             .find_map(|block| match &block.body {
@@ -1804,7 +1808,7 @@ impl Transcript {
     /// the latest edit, and when that edit landed. `None` when the Thread
     /// never changed the file.
     pub fn file_stat(&self, path: &str) -> Option<FileStat> {
-        file_stat_in(&self.blocks, &self.settled_at, path)
+        file_stat_in(self.blocks(), &self.settled_at, path)
     }
 
     /// When each edit settled, where a live fold saw it, by call: what a
@@ -1825,7 +1829,7 @@ impl Transcript {
     /// and the pick that closes the blank Thread — so no two can disagree.
     pub fn offers_import(&self) -> bool {
         self.status() == Status::Idle
-            && self.blocks.iter().all(|block| {
+            && self.blocks().iter().all(|block| {
                 matches!(
                     block.body,
                     Body::Notice(_) | Body::Meta(_) | Body::TurnEnd(_)
@@ -1834,11 +1838,11 @@ impl Transcript {
     }
 
     pub fn blocks(&self) -> &[Block] {
-        &self.blocks
+        &self.blocks[self.hidden..]
     }
 
     pub fn apply(&mut self, input: Input) -> Update {
-        let update = self.apply_inner(input);
+        let mut update = self.apply_inner(input);
         // Activity can resume without a prompt in this window (replay or a
         // revived Session). The previous turn's result must not follow it.
         if matches!(self.status, Status::Streaming | Status::Blocked) {
@@ -1853,6 +1857,9 @@ impl Transcript {
             }
             Status::Idle => self.turn_started = None,
             _ => {}
+        }
+        if self.hidden > 0 {
+            update.dirty.retain(|id| *id > HIDDEN_THROUGH);
         }
         self.advance_revision();
         update
@@ -1888,7 +1895,7 @@ impl Transcript {
         if end == 0 {
             return Update::default();
         }
-        let evicted = self.blocks.drain(..end).map(|block| block.id).collect();
+        let evicted = self.drop_blocks(0..end);
         self.earlier_dropped = true;
         if self.section.block().is_some_and(|open| open <= through) {
             self.section.clear();
@@ -1923,7 +1930,7 @@ impl Transcript {
         if start == self.blocks.len() {
             return Update::default();
         }
-        let evicted = self.blocks.drain(start..).map(|block| block.id).collect();
+        let evicted = self.drop_blocks(start..self.blocks.len());
         self.rewound();
         // What replaced the last visual left went with the rest.
         let last = self.blocks.iter_mut().rev().find_map(|block| match &mut block.body {
@@ -1953,6 +1960,110 @@ impl Transcript {
         self.turn_outcome = None;
         self.forget_evicted();
         self.advance_revision();
+    }
+
+    /// Take Blocks out, answering those that showed.
+    fn drop_blocks(&mut self, range: Range<usize>) -> Vec<BlockId> {
+        let hidden = range.len().min(self.hidden.saturating_sub(range.start));
+        self.hidden -= hidden;
+        self.blocks
+            .drain(range)
+            .skip(hidden)
+            .map(|block| block.id)
+            .collect()
+    }
+
+    /// Everything folded so far belongs to an older page: hold it unseen,
+    /// and show `settled`, the older pages' Blocks already loaded.
+    pub(crate) fn hide(&mut self, settled: Vec<Block>) {
+        self.hidden = self.blocks.len();
+        self.last_id = SETTLED_THROUGH.0;
+        // Nothing shown goes on from words unseen.
+        if let Some(last) = self.blocks.last_mut() {
+            last.markdown_run = None;
+        }
+        self.load(settled);
+    }
+
+    /// Show `settled`, what comes just before the Blocks shown now. A held
+    /// row it brings is the same row, and has heard more.
+    fn load(&mut self, mut settled: Vec<Block>) {
+        if settled.is_empty() {
+            return;
+        }
+        let mut rows = std::collections::HashMap::new();
+        let mut prompted = false;
+        for (at, block) in settled.iter().enumerate() {
+            match &block.body {
+                Body::Tool(tool) => {
+                    rows.insert(tool.call.clone(), at);
+                }
+                Body::Visual(visual) => {
+                    rows.insert(visual.id.clone(), at);
+                }
+                Body::Prompt(_) => prompted = true,
+                _ => {}
+            }
+        }
+        let shown = self.blocks.split_off(self.hidden);
+        for block in std::mem::take(&mut self.blocks) {
+            let row = match &block.body {
+                Body::Tool(tool) => rows.get(&tool.call),
+                Body::Visual(visual) => rows.get(&visual.id),
+                Body::Prompt(_) | Body::TurnEnd(_) if !prompted => None,
+                _ => continue,
+            };
+            match row {
+                Some(at) => settled[*at].body = block.body,
+                None => self.blocks.push(block),
+            }
+        }
+        self.hidden = self.blocks.len();
+        self.blocks.extend(settled);
+        self.blocks.extend(shown);
+    }
+
+    /// The Blocks older pages brought (`prepend`), which no record of the
+    /// owner's rebuilds.
+    pub(crate) fn settled(&self) -> &[Block] {
+        let shown = self.blocks();
+        &shown[..shown.partition_point(|block| block.id <= SETTLED_THROUGH)]
+    }
+
+    /// Put the first `shown` Blocks of `page`, folded alone, before
+    /// everything shown here.
+    pub(crate) fn prepend(&mut self, mut page: Transcript, shown: usize) -> Update {
+        let mut settled = page.blocks.split_off(page.hidden);
+        settled.truncate(shown);
+        let first = self
+            .settled()
+            .first()
+            .map_or(SETTLED_THROUGH.0 + 1, |block| block.id.0)
+            - settled.len() as u64;
+        let ids: std::collections::HashMap<BlockId, BlockId> = settled
+            .iter()
+            .zip(first..)
+            .map(|(block, id)| (block.id, BlockId(id)))
+            .collect();
+        for block in &mut settled {
+            block.id = ids[&block.id];
+            block.markdown_run = block.markdown_run.and_then(|run| ids.get(&run).copied());
+        }
+        for (part, id) in page.reasoning_parts {
+            if let Some(id) = ids.get(&id) {
+                self.reasoning_parts.entry(part).or_insert(*id);
+            }
+        }
+        let dirty: Vec<BlockId> = settled.iter().map(|block| block.id).collect();
+        self.load(settled);
+        for id in &dirty {
+            self.ask_to_highlight(*id);
+        }
+        self.advance_revision();
+        Update {
+            dirty,
+            ..Update::default()
+        }
     }
 
     /// The Block a reasoning summary part streams into, while it lives.
@@ -3105,11 +3216,8 @@ impl Transcript {
 
     /// Drop the oldest Blocks once the Pane holds more than it keeps.
     fn evict(&mut self) -> Vec<BlockId> {
-        if self.blocks.len() <= self.capacity {
-            return Vec::new();
-        }
-        let over = self.blocks.len() - self.capacity;
-        self.blocks.drain(..over).map(|block| block.id).collect()
+        let over = self.blocks().len().saturating_sub(self.capacity);
+        self.drop_blocks(self.hidden..self.hidden + over)
     }
 
     /// A code Block stops changing the moment its fence closes — that is when
@@ -3391,6 +3499,12 @@ fn next_id(last_id: &mut u64) -> BlockId {
     *last_id += 1;
     BlockId(*last_id)
 }
+
+/// The ids of rows held unseen (`Transcript::hide`) come first, then those
+/// of the Blocks older pages bring, counting down from `SETTLED_THROUGH` as
+/// they load, then those of everything folded here.
+const HIDDEN_THROUGH: BlockId = BlockId(1 << 32);
+const SETTLED_THROUGH: BlockId = BlockId(1 << 40);
 
 /// How many early results wait for their rows; the oldest gives way.
 const ORPHAN_RESULTS: usize = 16;

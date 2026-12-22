@@ -8,8 +8,11 @@ use std::sync::{mpsc::Receiver, Arc};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::provider::Provider;
+use crate::thread_log::page::Place;
 use crate::transcript::{self, BlockId, Input, Lexer, Transcript};
 use crate::{Decision, SessionEvent, ToolResult, TurnOutcome};
+
+mod paged;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub struct AgentKey(String);
@@ -448,6 +451,12 @@ struct SubjectState {
     // against another subject's live records when the identities join; reload their combined stored stream.
     rehydrated: bool,
     truncated: bool,
+    /// Where the newest page starts, in an Activity opened from one
+    /// (`Activity::open`): records before it draw unseen rows, there for
+    /// what lands on them. Zero otherwise, which no record comes before.
+    page_start: u64,
+    /// The history before what is loaded (`Activity::older`).
+    older: Option<Place>,
 }
 
 impl SubjectState {
@@ -475,6 +484,8 @@ impl SubjectState {
             retained: true,
             rehydrated: false,
             truncated: false,
+            page_start: 0,
+            older: None,
         }
     }
 
@@ -678,6 +689,7 @@ impl SubjectState {
         let mut update = self.transcript.apply(input.clone());
         if !update.evicted.is_empty() {
             self.truncated = true;
+            self.older = None;
         }
         if matches!(input, Input::Highlighted { .. } | Input::Revived) {
             return update;
@@ -818,6 +830,7 @@ impl SubjectState {
         }
         if !matches!(trimmed, Trimmed::Nothing) {
             self.truncated = true;
+            self.older = None;
             self.coverage = TranscriptCoverage::Partial;
         }
         trimmed
@@ -960,10 +973,16 @@ impl SubjectState {
             .map(|block| block.id)
             .collect();
         let (lexer, highlights) = Lexer::new();
+        let mut settled = Some(self.transcript.settled().to_vec()).filter(|_| self.page_start > 0);
         self.transcript = Transcript::with_capacity(Arc::new(lexer), limits.blocks_per_subject);
         self.highlights = highlights; // drops answers for the old content revision
         self.authors.clear();
         for at in 0..self.records.len() {
+            if self.records[at].sequence >= self.page_start {
+                if let Some(settled) = settled.take() {
+                    self.transcript.hide(settled);
+                }
+            }
             let serial = at as u64;
             let record = &mut self.records[at];
             let newest = self.transcript.blocks().last().map(|block| block.id);
@@ -986,10 +1005,12 @@ impl SubjectState {
                 self.forget_authors(&update);
             }
         }
-        self.serials = self.records.len() as u64;
-        if self.truncated {
-            self.transcript.mark_earlier_dropped();
+        if let Some(settled) = settled {
+            self.transcript.hide(settled);
         }
+        self.serials = self.records.len() as u64;
+        self.transcript
+            .set_earlier_dropped(self.truncated || self.older.is_some());
         self.transcript.restore_runtime(runtime);
         self.revision = self.revision.wrapping_add(1);
         transcript::Update {

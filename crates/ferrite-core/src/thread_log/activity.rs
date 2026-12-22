@@ -528,6 +528,29 @@ impl Execution {
             },
         }
     }
+
+    /// Extend this delta with the next one, if both are of one kind.
+    fn coalesce(&mut self, next: &Self) -> bool {
+        let (text, more) = match (self, next) {
+            (Self::TextDelta { text }, Self::TextDelta { text: more })
+            | (Self::ThinkingDelta { text }, Self::ThinkingDelta { text: more }) => (text, more),
+            (
+                Self::ReasoningSummaryDelta { text, summary_index },
+                Self::ReasoningSummaryDelta {
+                    text: more,
+                    summary_index: part,
+                },
+            ) if summary_index == part => (text, more),
+            (Self::ToolOutputDelta { id, text }, Self::ToolOutputDelta { id: next, text: more })
+                if id == next =>
+            {
+                (text, more)
+            }
+            _ => return false,
+        };
+        text.push_str(more);
+        true
+    }
 }
 
 impl PersistedActivity {
@@ -711,6 +734,27 @@ impl PersistedActivity {
                 | Self::CompletionObservation { .. }
         )
     }
+
+    /// Extend this observation with a later delta of the same item, if the
+    /// two join: `Record::coalesce` for attributed content.
+    pub(super) fn coalesce(&mut self, next: &Self) -> bool {
+        match (self, next) {
+            (Self::MainContent { id, event, .. }, Self::MainContent { id: other, event: next, .. }) => {
+                id == other && event.coalesce(next)
+            }
+            (
+                Self::Content { key, id, event, .. },
+                Self::Content {
+                    key: agent,
+                    id: other,
+                    event: next,
+                    ..
+                },
+            ) => key == agent && id == other && event.coalesce(next),
+            _ => false,
+        }
+    }
+
     pub fn tool_duration(&self) -> Option<(Subject, String, Duration)> {
         match self {
             Self::Content {

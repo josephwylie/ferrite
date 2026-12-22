@@ -5,9 +5,11 @@
 //! file is the Store's.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::activity::Subject;
 use crate::checkout::WorkspaceBinding;
 use crate::header::{ThreadMeta, ThreadSummary};
 use crate::project::ProjectId;
@@ -16,6 +18,7 @@ use crate::transcript::Input;
 use crate::SessionEvent;
 
 pub mod activity;
+pub mod page;
 use activity::PersistedActivity;
 
 /// The schema this store writes. Every log names the schema it was written
@@ -560,6 +563,19 @@ impl Record {
         }
     }
 
+    /// How long the call this record settles ran, and whose call it is.
+    pub fn tool_duration(&self) -> Option<(Subject, String, Duration)> {
+        match self {
+            Record::Activity { observation } => observation.tool_duration(),
+            Record::ToolCompleted {
+                id,
+                duration_ms: Some(ms),
+                ..
+            } => Some((Subject::Main, id.clone(), Duration::from_millis(*ms))),
+            _ => None,
+        }
+    }
+
     /// The store's own bookkeeping, folded into the facts when a log is
     /// read and never part of the conversation.
     pub fn is_bookkeeping(&self) -> bool {
@@ -577,7 +593,7 @@ pub struct LogRecord(Record);
 impl LogRecord {
     /// The line a live transcript input is logged as, or `None` for what
     /// the log never keeps. `duration` is as `ThreadWriter::record_event`'s.
-    pub fn of(input: &Input, duration: Option<std::time::Duration>) -> Option<Self> {
+    pub fn of(input: &Input, duration: Option<Duration>) -> Option<Self> {
         Some(Self(match input {
             Input::Event(event) => Record::from_event(event, duration)?,
             Input::Prompt(text) => Record::Prompt { text: text.clone() },
@@ -634,6 +650,11 @@ impl LogRecord {
             }
             _ => None,
         }
+    }
+
+    /// How long the call this line settles ran, and whose call it is.
+    pub fn tool_duration(&self) -> Option<(Subject, String, Duration)> {
+        self.0.tool_duration()
     }
 
     /// What this line replays as; `None` for the store's own bookkeeping
@@ -1232,7 +1253,7 @@ impl Record {
     /// with its Session; there is nothing to replay it into). `duration` is
     /// the wall clock the cockpit measured for a settled tool call — the one
     /// thing in the record no event carries.
-    pub fn from_event(event: &SessionEvent, duration: Option<std::time::Duration>) -> Option<Record> {
+    pub fn from_event(event: &SessionEvent, duration: Option<Duration>) -> Option<Record> {
         Some(match event {
             SessionEvent::ReasoningSummaryPart {
                 item_id,
