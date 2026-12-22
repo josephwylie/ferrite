@@ -940,7 +940,22 @@ pub fn composer_row_limit(height: f32, queued: usize) -> usize {
 
 /// A held prompt as one line: the queue strip is a single line and
 /// gpui's truncation still breaks at `\n`, so a multi-line prompt would
-/// stack its lines into the row and clip them both.
+/// stack its lines into the row and clip them both. The files it carries
+/// follow by name.
 pub(super) fn queued_preview(held: &str) -> String {
-    held.split_whitespace().collect::<Vec<_>>().join(" ")
+    let (words, files, _) = ferrite_core::browser_annotations::split(held.to_owned());
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    let files = files
+        .iter()
+        .map(|file| {
+            ferrite_core::attachment_transfer::file_name_any(file)
+                .map_or_else(|| file.display().to_string(), str::to_owned)
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    [words, files]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ")
 }
