@@ -19,6 +19,7 @@
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use ferrite_core::attachment::{Destination, Source};
@@ -164,6 +165,8 @@ pub struct Edited;
 /// wire was given.
 #[derive(Clone, Debug)]
 pub struct SentDraft {
+    /// Which send of this window's it was: a later one has a higher number.
+    order: u64,
     prompt: String,
     content: DraftContent,
     /// The line with its quotes and review comments, ahead of its files.
@@ -237,6 +240,9 @@ pub struct Composer {
     /// 0021): one attachment on the shelf, sent after the line's text.
     review: CommentStore,
     browser_annotations: Vec<Annotation>,
+    /// The sends that came back and stand at the head of the line, by their
+    /// order (`put_back_words`).
+    back: Vec<(u64, String)>,
     /// Tokens the operator picked from a menu — an `@` mention's
     /// `@rel/path`, a `/` command's `/name`, a `$` skill's `$name`: any
     /// occurrence still standing whole in the text is a token, whichever
@@ -326,6 +332,7 @@ impl Composer {
             citations: citations::Citations::default(),
             review: CommentStore::new(),
             browser_annotations: Vec::new(),
+            back: Vec::new(),
             chips: Vec::new(),
             commands: Default::default(),
             skills: Default::default(),
@@ -781,7 +788,9 @@ impl Composer {
     pub fn take_draft(&mut self, cx: &mut Context<Self>) -> SentDraft {
         // A comment still open in its field goes with its quote.
         self.commit_comment(cx);
+        static SENDS: AtomicU64 = AtomicU64::new(0);
         let draft = SentDraft {
+            order: SENDS.fetch_add(1, Ordering::Relaxed),
             prompt: self.prompt(),
             content: self.content(),
             words: ferrite_reviewr::ferrite::attach(&self.quoted_line(), &self.review),
@@ -800,13 +809,43 @@ impl Composer {
         draft
     }
 
-    /// Put a `SentDraft` back whole beside what the operator has typed
-    /// since: the restored words go ahead of the new ones when `prepend`,
-    /// after them otherwise. Attachments already on the shelf are not added
-    /// twice.
-    pub fn restore(&mut self, draft: SentDraft, prepend: bool, cx: &mut Context<Self>) {
-        self.restore_content(draft.content, prepend, cx);
+    /// Put a `SentDraft` back whole: ahead of what the operator has typed
+    /// since, and beside the others that came back in the order they were
+    /// sent. Attachments already on the shelf are not added twice.
+    pub fn restore(&mut self, draft: SentDraft, cx: &mut Context<Self>) {
+        let mut content = draft.content;
+        let first = self.put_back_words(draft.order, std::mem::take(&mut content.text));
+        self.restore_content(content, first, cx);
         self.files.adopt_failures(draft.files);
+    }
+
+    /// The words of send `order` into the line. Whether no earlier send's
+    /// stand ahead of them. Once the operator has edited what came back, it
+    /// is their own typing.
+    fn put_back_words(&mut self, order: u64, words: String) -> bool {
+        let join = |sends: &[(u64, String)]| {
+            let words: Vec<_> = sends.iter().map(|(_, words)| words.as_str()).filter(|words| !words.is_empty()).collect();
+            words.join("\n\n")
+        };
+        let line = self.line.text().to_string();
+        let typed = line
+            .strip_prefix(&join(&self.back))
+            .and_then(|rest| if rest.is_empty() { Some(rest) } else { rest.strip_prefix("\n\n") });
+        let typed = typed.unwrap_or_else(|| {
+            self.back.clear();
+            &line
+        });
+        let at = self.back.partition_point(|(earlier, _)| *earlier < order);
+        self.back.insert(at, (order, words));
+        let mut line = join(&self.back);
+        if !typed.is_empty() {
+            if !line.is_empty() {
+                line.push_str("\n\n");
+            }
+            line.push_str(typed);
+        }
+        self.line.set(line);
+        at == 0
     }
 
     /// `restore` for typed parts that never went out as a send: a prompt

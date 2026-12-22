@@ -447,7 +447,7 @@ impl SideChatView {
     pub fn unsent(&mut self, id: u64, draft: SentDraft, cx: &mut Context<Self>) {
         if let Some(tab) = self.tab_mut(id) {
             tab.field
-                .update(cx, |field, cx| field.restore(draft, true, cx));
+                .update(cx, |field, cx| field.restore(draft, cx));
         }
     }
 

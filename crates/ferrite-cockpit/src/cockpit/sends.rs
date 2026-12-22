@@ -584,7 +584,7 @@ impl CockpitView {
     /// newer typing: now while a Pane shows the Thread, else when one does.
     fn return_send(&mut self, thread: ThreadKey, draft: SentDraft, cx: &mut Context<Self>) {
         match self.pane_sending(thread, cx) {
-            Some(index) => self.put_back_send(index, draft, true, cx),
+            Some(index) => self.put_back_send(index, draft, cx),
             None => self.sends.hold(thread, Held {
                 draft,
                 listed: false,
@@ -643,18 +643,16 @@ impl CockpitView {
         }
     }
 
-    /// `draft` back into Pane `index`'s Composer, ahead of newer typing when
-    /// `prepend`.
+    /// `draft` back into Pane `index`'s Composer, ahead of newer typing.
     pub(super) fn put_back_send(
         &mut self,
         index: usize,
         draft: SentDraft,
-        prepend: bool,
         cx: &mut Context<Self>,
     ) {
         self.panes[index]
             .composer(cx)
-            .update(cx, |composer, cx| composer.restore(draft, prepend, cx));
+            .update(cx, |composer, cx| composer.restore(draft, cx));
         cx.notify();
     }
 
