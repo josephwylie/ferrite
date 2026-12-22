@@ -109,7 +109,7 @@ that happened to touch it, and nothing in the code said whose a field was.
   tab and is answered there, through the same cards and forms as a Pane's
   (`CockpitView::conversation`). While the keyboard is in the side chat the
   Decision keys, Escape and ⌘⏎ act on its fork, never on the Thread beside
-  it.
+  it. The fork has no nav row, so its owner's row says that it waits.
 - **The Terminal is the seventh.** `TerminalsView`
   (`cockpit/tools/terminal.rs`) owns every Thread's shells in one view:
   each tab's number and its shell or why it would not start, what the

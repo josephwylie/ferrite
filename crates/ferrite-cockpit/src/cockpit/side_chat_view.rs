@@ -246,6 +246,18 @@ impl CockpitView {
         true
     }
 
+    /// The side chat of `owner` that waits on the operator. It has no nav
+    /// row, so its owner's says so.
+    pub(super) fn waiting_side_chat(&self, owner: ThreadKey, cx: &gpui::App) -> Option<ThreadKey> {
+        let chat = self.panel.side_chat.read(cx);
+        chat.forks_held().find(|fork| {
+            chat.tab_of(*fork).is_some_and(|(of, _)| of == owner)
+                && self.cockpit.read(cx).thread(*fork).is_some_and(|open| {
+                    open.pending_decisions().iter().any(|request| request.decision.blocks_execution())
+                })
+        })
+    }
+
     /// Put a fork away with its tab. Deleted, so it leaves no Thread
     /// behind — but a fork that works in a legacy worktree would take the
     /// operator's checkout with it, so that one is only parked.

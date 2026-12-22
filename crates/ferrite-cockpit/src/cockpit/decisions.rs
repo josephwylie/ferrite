@@ -579,38 +579,35 @@ impl CockpitView {
 
     /// Jump to the next Thread waiting on the operator.
     pub(super) fn next_decision(&mut self, _: &NextDecision, window: &mut Window, cx: &mut Context<Self>) {
-        let focused = self.focused(cx);
         let mut requests = Vec::new();
         // The answer order (`Cockpit::needs_you`): ⌘D walks the answer
         // queue top to bottom, so its first press lands on the answer target.
         let queue = self.cockpit.read(cx).needs_you();
-        let mut panes: Vec<&CockpitPane> = self.panes.iter().collect();
-        panes.sort_by_key(|pane| {
-            pane.thread()
-                .and_then(|thread| queue.iter().position(|queued| *queued == thread))
-                .unwrap_or(usize::MAX)
-        });
-        for pane in panes {
-            if let Some(thread) = pane.thread() {
-                if let Some(open) = self.cockpit.read(cx).thread(thread) {
-                    for request in open.pending_decisions() {
-                        requests.push((
-                            thread,
-                            request
-                                .subject
-                                .clone()
-                                .unwrap_or(ferrite_core::activity::Subject::Main),
-                        ));
-                    }
-                }
+        // An owned Thread's come last: the queue leaves them out.
+        let owned = self.panes.iter().filter_map(|pane| pane.thread());
+        let owned: Vec<_> = owned.filter(|thread| !queue.contains(thread)).collect();
+        for thread in queue.into_iter().chain(owned) {
+            let side_chat = self.panel.side_chat.read(cx).owns(thread);
+            if !side_chat && self.pane_for(thread).is_none() {
+                continue;
+            }
+            let Some(open) = self.cockpit.read(cx).thread(thread) else {
+                continue;
+            };
+            for request in open.pending_decisions() {
+                // A side chat shows its subagents' requests with its own.
+                let subject = request.subject.clone().filter(|_| !side_chat);
+                requests.push((thread, subject.unwrap_or(ferrite_core::activity::Subject::Main)));
             }
         }
-        let current = self
-            .panes
-            .get(focused)
-            .and_then(|pane| pane.thread().map(|thread| (thread, pane.read(cx).selected.clone())));
+        let current = self.keyed_conversation(window, cx).and_then(|pane| {
+            let pane = pane.read(cx);
+            Some((pane.thread()?, pane.selected.clone()))
+        });
         if let Some((thread, subject)) = subagents::next_request(requests, current.as_ref()) {
-            self.select_subject(thread, subject, window, cx);
+            if !self.land_on_side_chat(thread, cx) {
+                self.select_subject(thread, subject, window, cx);
+            }
         }
     }
 

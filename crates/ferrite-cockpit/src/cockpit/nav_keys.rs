@@ -107,9 +107,11 @@ impl CockpitView {
     }
 
     /// A Thread row's press, and ⏎ on it: an open Thread takes the screen;
-    /// a parked one revives.
+    /// a parked one revives. One whose side chat waits opens on that.
     pub(super) fn open_nav_row(&mut self, key: ThreadKey, cx: &mut Context<Self>) {
-        if self.pane_for(key).is_some() {
+        if let Some(fork) = self.waiting_side_chat(key, cx) {
+            self.land_on_side_chat(fork, cx);
+        } else if self.pane_for(key).is_some() {
             self.focus_thread(key, cx);
         } else {
             self.revive_thread(key, cx);

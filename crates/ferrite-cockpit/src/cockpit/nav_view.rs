@@ -809,7 +809,12 @@ impl CockpitView {
             .attention(key.thread());
         let status = match open {
             None => nav::ThreadState::Parked,
-            Some(open) => nav::ThreadState::of(open, unread),
+            Some(open) => {
+                let asking = self
+                    .waiting_side_chat(key, cx)
+                    .and_then(|fork| self.cockpit.read(cx).thread(fork));
+                nav::ThreadState::of(asking.unwrap_or(open), unread)
+            }
         };
         let row = nav::ThreadRow {
             key,
