@@ -96,12 +96,13 @@ fn window(cx: &mut TestAppContext) -> (Entity<Host>, Entity<SideChatView>, &mut 
                 tab: host.tab?,
                 shown: host.shown,
                 answered: host.answered,
+                asking: false,
                 blocked: host.blocked,
                 confirm_delete: host.confirm_delete,
             })
         });
         Host {
-            chat: cx.new(|_| SideChatView::new(inputs)),
+            chat: cx.new(|cx| SideChatView::new(inputs, cx)),
             tab: None,
             shown: true,
             answered: false,
@@ -135,7 +136,7 @@ fn said(chat: &Entity<SideChatView>, id: u64, cx: &mut VisualTestContext) -> Opt
 }
 
 fn holds_focus(chat: &Entity<SideChatView>, cx: &mut VisualTestContext) -> bool {
-    cx.update(|window, cx| chat.read(cx).holds_focus(owner(), window, cx))
+    cx.update(|window, cx| chat.read(cx).holds_focus(window, cx))
 }
 
 /// A new tab says `No messages yet` over `Ask a quick question`, and its

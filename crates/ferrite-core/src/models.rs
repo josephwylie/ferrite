@@ -301,6 +301,33 @@ pub fn groom_detail(detail: &str) -> String {
     }
 }
 
+/// An effort rung as a person says it, in a menu or a Settings row:
+/// `xhigh` is "Extra high", the rest capitalized.
+pub fn effort_title(effort: &str) -> String {
+    match effort {
+        "xhigh" => "Extra high".to_string(),
+        other => {
+            let mut chars = other.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        }
+    }
+}
+
+const EFFORT_CHANGED: &str = "effort changed to ";
+
+/// What the chat says of a Thread's new effort.
+pub fn effort_notice(effort: Option<&str>) -> String {
+    format!("{EFFORT_CHANGED}{}", effort.map_or_else(|| "default".to_owned(), effort_title))
+}
+
+/// Whether `notice` is an `effort_notice`.
+pub(crate) fn is_effort_notice(notice: &str) -> bool {
+    notice.starts_with(EFFORT_CHANGED)
+}
+
 /// The name to show for `model` — a chosen value or an Init's full id:
 /// the announced row's own display when one matches, else the fallback
 /// catalog's for a value it lists (`fable` → `Fable 5.2`), else groomed
