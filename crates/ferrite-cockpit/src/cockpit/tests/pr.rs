@@ -528,18 +528,18 @@ fn a_prs_code_view_reads_the_published_diff(cx: &mut TestAppContext) {
             ))) == Some(1)
         })
     });
-    let row = cx.debug_bounds("changes-file-0").expect("the file's row");
+    let row = cx.debug_bounds("diff-file-0").expect("the file's row");
     cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
     cx.run_until_parked();
     assert!(
-        cx.debug_bounds("changes-stage-0").is_none(),
+        cx.debug_bounds("diff-stage-0").is_none(),
         "published files cannot stage local files"
     );
     assert!(
-        cx.debug_bounds("changes-open-0").is_none(),
+        cx.debug_bounds("diff-open-0").is_none(),
         "published files cannot open an unrelated local file"
     );
-    assert!(cx.debug_bounds("changes-reviewed-0").is_some());
+    assert!(cx.debug_bounds("diff-reviewed-0").is_some());
 }
 
 /// A push from anywhere moves the PR's head: the Code in view is read

@@ -144,7 +144,7 @@ impl CockpitView {
         let inputs = Source::of(&root, |root: &Self, _: &(), _| Some(root.prs_inputs()));
         let shown = Source::of(&root, |root: &Self, _: &(), cx| {
             let (target, tab) = root.prs.read(cx).open()?;
-            root.pr_code(root.pr_shown(target, tab))
+            root.pr_code(root.pr_shown(target, tab), cx)
         });
         let code = cx.new(|_| ferrite_tools::changes::ChangesPane::new(changes.clone(), shown));
         let reader = reader.clone();

@@ -11,6 +11,11 @@ same kind of diff of what was pushed, and follows the pull request's head.
 - `changes-pr-follow` a push to the open pull request shows in its Code within about half
   a minute, with no press.
 
+- `changes-read` a file's changes show with line numbers, syntax colour and the changed
+  words marked, and the unchanged runs between them open with a press.
+- `changes-comment` a comment on a line waits in the Thread's prompt and goes with the next
+  one.
+
 ## How to get to it (user POV)
 
 - `cmd-shift-d` opens Changes.
@@ -26,6 +31,12 @@ Preconditions:
 - **An edit.** `fv key ctrl-shift-d`; `fv text panel` says `No changes`. Change a line of
   `greet.rs` from a shell, wait 6 s: `fv text panel` shows the file and both lines.
 - **A commit.** `git commit -am edited` in the repo, wait 6 s: `No changes` again.
+- **Reading.** With two changes far apart in one file, open it: `fv click --selector
+  diff-file-<n>`. A row `⋯ N lines` stands between them; `fv click --selector
+  diff-row-<n>-0` opens the first one. A shot shows the numbers and the colours.
+- **A comment.** `fv click --selector diff-row-0-1`, then `diff-add-comment`. `fv type
+  "keep this"`, `fv key enter`: `fv find diff-comment` finds it under its line, and the
+  prompt shows a chip with one comment.
 - **A push.** Needs a pull request whose head you can move. Launch with a stand-in `gh`
   first on `PATH` that answers for one, with the repo's `origin` on github.com and its
   branch tracking the pull request's. Open Code, move the head the stand-in answers, wait

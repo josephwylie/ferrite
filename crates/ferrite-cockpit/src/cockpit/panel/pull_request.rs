@@ -187,7 +187,7 @@ impl CockpitView {
         let wanted = Source::of(&root, |root: &Self, target: &PrTarget, _| Some(root.pr_tab_open(*target)));
         let shown = Source::of(&root, |root: &Self, _: &(), cx| {
             let (shown, _) = root.panel_pr(cx)?;
-            root.pr_code(shown)
+            root.pr_code(shown, cx)
         });
         let code = cx.new(|_| ferrite_tools::changes::ChangesPane::new(changes.clone(), shown));
         cx.new(|_| PullRequestView::new(inputs, wanted, code.into()))
@@ -198,9 +198,10 @@ impl CockpitView {
     pub(in crate::cockpit) fn pr_code(
         &self,
         shown: PrShown,
+        cx: &gpui::App,
     ) -> Option<(ferrite_tools::changes::Diff, ferrite_tools::changes::ChangesInputs)> {
         let diff = ferrite_tools::changes::Diff::PullRequest(shown.target);
-        (shown.tab == PrTab::Code).then(|| (diff, self.changes_inputs(diff)))
+        (shown.tab == PrTab::Code).then(|| (diff, self.changes_inputs(diff, cx)))
     }
 
     /// `target` in `tab`, as its reader draws it.

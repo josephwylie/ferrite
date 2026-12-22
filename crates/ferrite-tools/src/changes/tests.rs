@@ -15,125 +15,6 @@ use gpui::{Bounds, Modifiers, ScrollDelta, ScrollWheelEvent, TestAppContext, Vis
 
 use super::*;
 
-fn line(sign: Sign, text: &str) -> Line {
-    Line {
-        sign,
-        text: text.to_string().into(),
-    }
-}
-
-#[test]
-fn a_block_too_big_to_match_keeps_its_changes() {
-    let side = 1_001;
-    let block: Vec<Line> = (0..side)
-        .map(|n| line(Sign::Removed, &format!("line {n}")))
-        .chain((0..side).map(|n| line(Sign::Added, &format!("  line {n}"))))
-        .collect();
-    let out = without_whitespace(vec![block.clone()]);
-    assert_eq!(out, vec![block]);
-}
-
-#[test]
-fn hiding_whitespace_keeps_a_swap_of_two_lines() {
-    let swap = vec![
-        line(Sign::Removed, "x"),
-        line(Sign::Removed, "y"),
-        line(Sign::Added, "y"),
-        line(Sign::Added, "x"),
-    ];
-    let out = without_whitespace(vec![swap]);
-    assert_eq!(out.len(), 1, "a swap is still a change");
-    assert!(out[0].iter().any(|line| line.sign != Sign::Context));
-}
-
-#[test]
-fn hiding_whitespace_keeps_the_lines_in_file_order() {
-    let block = vec![
-        line(Sign::Removed, "let a = 1;"),
-        line(Sign::Removed, "let b = 2;"),
-        line(Sign::Added, "    let a = 1;"),
-    ];
-    let out = without_whitespace(vec![block]);
-    let shown: Vec<_> = out[0]
-        .iter()
-        .map(|l| (l.sign, l.text.trim().to_string()))
-        .collect();
-    assert_eq!(
-        shown,
-        [
-            (Sign::Context, "let a = 1;".into()),
-            (Sign::Removed, "let b = 2;".into())
-        ]
-    );
-}
-
-#[test]
-fn hiding_whitespace_drops_blank_changes_and_the_hunks_they_leave_bare() {
-    let kept = vec![line(Sign::Context, "a"), line(Sign::Added, "b")];
-    let bare = vec![
-        line(Sign::Context, "c"),
-        line(Sign::Added, "  "),
-        line(Sign::Removed, ""),
-    ];
-    let mixed = vec![line(Sign::Added, ""), line(Sign::Removed, "x")];
-    let out = without_whitespace(vec![kept.clone(), bare, mixed]);
-    assert_eq!(out, [kept, vec![line(Sign::Removed, "x")]]);
-}
-
-#[test]
-fn hiding_whitespace_drops_reindented_and_trailing_space_changes() {
-    let reindented = vec![
-        line(Sign::Context, "fn a() {"),
-        line(Sign::Removed, "    let x = 1;"),
-        line(Sign::Added, "\tlet x = 1; "),
-        line(Sign::Context, "}"),
-    ];
-    let substantive = vec![
-        line(Sign::Removed, "    let y = 1;"),
-        line(Sign::Added, "        let y = 2;"),
-    ];
-    let out = without_whitespace(vec![reindented, substantive.clone()]);
-    assert_eq!(out, [substantive]);
-}
-
-#[test]
-fn hiding_whitespace_keeps_the_real_edit_beside_a_reindented_line() {
-    let hunk = vec![
-        line(Sign::Removed, "  a"),
-        line(Sign::Removed, "b"),
-        line(Sign::Added, "a"),
-        line(Sign::Added, "c"),
-    ];
-    let out = without_whitespace(vec![hunk]);
-    assert_eq!(
-        out,
-        [vec![
-            line(Sign::Context, "a"),
-            line(Sign::Removed, "b"),
-            line(Sign::Added, "c")
-        ]]
-    );
-}
-
-#[test]
-fn test_files_are_told_by_their_path() {
-    use super::is_test_path;
-    for test in [
-        "tests/a.rs",
-        "src/cockpit/tests/pr.rs",
-        "a_test.go",
-        "test_a.py",
-        "a.test.ts",
-        "a.spec.js",
-        "src/tests.rs",
-    ] {
-        assert!(is_test_path(test), "{test}");
-    }
-    for code in ["src/attest.rs", "contest.md", "src/testing.rs", "a.rs"] {
-        assert!(!is_test_path(code), "{code}");
-    }
-}
-
 #[test]
 fn a_scope_says_what_it_reads() {
     assert_eq!(Scope::Uncommitted.read(), ReadScope::Uncommitted);
@@ -213,6 +94,7 @@ struct Host {
     changes: Entity<ChangesView>,
     roots: HashMap<Diff, PathBuf>,
     up: bool,
+    composer: Entity<Composer>,
 }
 
 impl Render for Host {
@@ -221,6 +103,7 @@ impl Render for Host {
             head: Some("feature".into()),
             default_branch: Some("main".into()),
             scope: MenuDoor::new(self.up, |_, _, _| {}),
+            composer: Some(self.composer.clone()),
         };
         div()
             .size_full()
@@ -239,12 +122,12 @@ fn open(cx: &mut TestAppContext) -> (Entity<Host>, Entity<ChangesView>, &mut Vis
         let changes = cx.new(|_| ChangesView::new(origin));
         cx.observe(&changes, |_, _, cx| cx.notify()).detach();
         let roots = HashMap::from([(diff(), checkout()), (other(), PathBuf::from("/work/other"))]);
-        Host { changes, roots, up: false }
+        Host { changes, roots, up: false, composer: cx.new(Composer::new) }
     });
     cx.simulate_resize(gpui::size(px(900.), px(700.)));
     let changes = host.read_with(cx, |host, _| host.changes.clone());
-    assert!(changes.update(cx, |changes, _| changes.make(diff())), "made now");
-    assert!(!changes.update(cx, |changes, _| changes.make(diff())), "made once");
+    assert!(changes.update(cx, |changes, cx| changes.make(diff(), cx)), "made now");
+    assert!(!changes.update(cx, |changes, cx| changes.make(diff(), cx)), "made once");
     (host, changes, cx)
 }
 
@@ -281,6 +164,10 @@ fn files_read(changes: &Entity<ChangesView>, cx: &mut VisualTestContext) -> Opti
     changes.read_with(cx, |changes, _| changes.files_read(diff()))
 }
 
+fn reviewed(changes: &Entity<ChangesView>, path: &str, cx: &mut VisualTestContext) -> bool {
+    changes.read_with(cx, |changes, cx| changes.view_for_test(diff()).unwrap().read(cx).reviewed_for_test(path))
+}
+
 fn scope_label(changes: &Entity<ChangesView>, cx: &mut VisualTestContext) -> Option<String> {
     changes.read_with(cx, |changes, _| changes.scope_label(diff()))
 }
@@ -291,7 +178,7 @@ fn bounds(selector: &str, cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> 
 }
 
 fn file_head(at: usize, cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
-    bounds(&format!("changes-file-{at}"), cx)
+    bounds(&format!("diff-file-{at}"), cx)
 }
 
 /// Which of the first `files` files the last frame laid out.
@@ -323,7 +210,7 @@ fn scroll(selector: &str, by: Point<Pixels>, cx: &mut VisualTestContext) {
 
 /// The first file whose head is in view below the list's top, and where.
 fn first_head_in_view(files: usize, cx: &mut VisualTestContext) -> (usize, Pixels) {
-    let top = bounds("changes-scroll", cx).unwrap().top();
+    let top = bounds("diff-scroll", cx).unwrap().top();
     (0..files)
         .find_map(|at| file_head(at, cx).filter(|head| head.top() >= top).map(|head| (at, head.top())))
         .expect("a head in view")
@@ -350,14 +237,14 @@ fn the_pane_lists_each_changed_file_with_its_hunks_and_stat(cx: &mut TestAppCont
     read(&changes, two_files(), cx);
     assert_eq!(files_read(&changes, cx), Some(2));
     assert_eq!(scope_label(&changes, cx).as_deref(), Some("Uncommitted changes"));
-    assert!(shows(cx, "changes-file-0") && shows(cx, "changes-file-1"));
-    assert!(shows(cx, "panel-hunks-0"), "the first file open, its hunks under its head");
-    assert!(!shows(cx, "panel-hunks-1"), "the rest folded");
-    let edited = text("changes-file-0", cx);
+    assert!(shows(cx, "diff-file-0") && shows(cx, "diff-file-1"));
+    assert!(shows(cx, "diff-row-0-0"), "the first file open, its hunks under its head");
+    assert!(!shows(cx, "diff-row-1-0"), "the rest folded");
+    let edited = text("diff-file-0", cx);
     for said in ["a.rs", "+1", "\u{2212}1"] {
         assert!(edited.iter().any(|text| text == said), "a.rs says {said}: {edited:?}");
     }
-    let new = text("changes-file-1", cx);
+    let new = text("diff-file-1", cx);
     assert!(new.iter().any(|text| text == "b.rs") && new.iter().any(|text| text == "+2"), "{new:?}");
     assert!(!new.iter().any(|text| text.starts_with('\u{2212}')), "nothing removed, no count of it: {new:?}");
 }
@@ -366,20 +253,20 @@ fn the_pane_lists_each_changed_file_with_its_hunks_and_stat(cx: &mut TestAppCont
 fn marking_reviewed_folds_the_file_and_a_press_on_its_head_opens_or_folds_it(cx: &mut TestAppContext) {
     let (_, changes, cx) = open(cx);
     read(&changes, two_files(), cx);
-    assert!(!shows(cx, "changes-reviewed-0"), "a row's doors wait for the pointer");
-    press_door(0, "changes-reviewed-0", cx);
+    assert!(!shows(cx, "diff-reviewed-0"), "a row's doors wait for the pointer");
+    press_door(0, "diff-reviewed-0", cx);
     settle(cx);
-    assert!(!shows(cx, "panel-hunks-0"), "reviewed folds it");
-    assert!(changes.read_with(cx, |changes, _| changes.reviewed_for_test(diff(), "a.rs")));
+    assert!(!shows(cx, "diff-row-0-0"), "reviewed folds it");
+    assert!(reviewed(&changes, "a.rs", cx));
     press_head(1, cx);
-    assert!(shows(cx, "panel-hunks-1"), "a press opens a folded file");
+    assert!(shows(cx, "diff-row-1-0"), "a press opens a folded file");
     press_head(1, cx);
-    assert!(!shows(cx, "panel-hunks-1"), "and another folds it");
+    assert!(!shows(cx, "diff-row-1-0"), "and another folds it");
     let mut files = two_files();
     files.push(sides("c.rs", "", "new\n"));
     read(&changes, files, cx);
-    assert!(shows(cx, "panel-hunks-1"), "another diff with none open opens the first not reviewed");
-    assert!(!shows(cx, "panel-hunks-0"), "the reviewed one stays folded");
+    assert!(shows(cx, "diff-row-1-0"), "another diff with none open opens the first not reviewed");
+    assert!(!shows(cx, "diff-row-0-0"), "the reviewed one stays folded");
 }
 
 /// The row under the head: the scope picker at the left and the total at
@@ -401,7 +288,7 @@ fn the_row_holds_the_scope_picker_and_the_total(cx: &mut TestAppContext) {
     assert_eq!(bar.right() - total.right(), px(theme::S5), "the total at the right");
     assert_eq!(text("changes-total", cx), ["+4 \u{2212}2"]);
     assert!(!shows(cx, "changes-comparing"), "uncommitted compares nothing");
-    let menu = changes.read_with(cx, |changes, _| labels(changes.menu_rows(diff())));
+    let menu = changes.read_with(cx, |changes, cx| labels(changes.menu_rows(diff(), cx)));
     let names: Vec<&str> = menu.iter().map(|(label, _)| label.as_str()).collect();
     assert_eq!(
         names,
@@ -423,10 +310,10 @@ fn the_row_holds_the_scope_picker_and_the_total(cx: &mut TestAppContext) {
     assert_eq!(laid_out(3, cx), [0, 1], "tests/c.rs is left out");
     changes.update(cx, |changes, cx| changes.run_verb(diff(), Verb::CollapseAll, cx));
     settle(cx);
-    assert!(!shows(cx, "panel-hunks-0") && !shows(cx, "panel-hunks-1"), "collapsed");
+    assert!(!shows(cx, "diff-row-0-0") && !shows(cx, "diff-row-1-0"), "collapsed");
     changes.update(cx, |changes, cx| changes.run_verb(diff(), Verb::ExpandAll, cx));
     settle(cx);
-    assert!(shows(cx, "panel-hunks-0"), "and expanded again");
+    assert!(shows(cx, "diff-row-0-0"), "and expanded again");
     changes.update(cx, |changes, cx| changes.run_verb(diff(), Verb::Refresh, cx));
     assert_eq!(heard.take(), [ChangesEvent::Read { diff: diff(), keep_shown: false }]);
     changes.update(cx, |changes, cx| changes.run_verb(diff(), Verb::All, cx));
@@ -461,11 +348,11 @@ fn a_files_buttons_ask_the_window_to_stage_and_open_it(cx: &mut TestAppContext) 
     let (_, changes, cx) = open(cx);
     read(&changes, two_files(), cx);
     let heard = record(cx, &changes, ChangesEvent::clone);
-    press_door(0, "changes-stage-0", cx);
+    press_door(0, "diff-stage-0", cx);
     assert_eq!(heard.take(), [ChangesEvent::Stage { diff: diff(), path: "a.rs".into(), stage: true }]);
-    press_door(1, "changes-open-1", cx);
+    press_door(1, "diff-open-1", cx);
     assert_eq!(heard.take(), [ChangesEvent::Open { thread: thread(), path: "b.rs".into() }]);
-    assert!(shows(cx, "panel-hunks-0"), "neither press folds the file");
+    assert!(shows(cx, "diff-row-0-0"), "neither press folds the file");
 }
 
 /// A stage git refused names its file and git's word; the list is read
@@ -513,7 +400,7 @@ fn an_empty_uncommitted_scope_offers_the_branch_diff(cx: &mut TestAppContext) {
 fn the_menus_hold_what_the_spec_names_and_tick_what_stands(cx: &mut TestAppContext) {
     let (_, changes, cx) = open(cx);
     read(&changes, two_files(), cx);
-    let menu = |cx: &mut VisualTestContext| changes.read_with(cx, |changes, _| labels(changes.menu_rows(diff())));
+    let menu = |cx: &mut VisualTestContext| changes.read_with(cx, |changes, cx| labels(changes.menu_rows(diff(), cx)));
     assert_eq!(
         menu(cx),
         [
@@ -528,7 +415,7 @@ fn the_menus_hold_what_the_spec_names_and_tick_what_stands(cx: &mut TestAppConte
             ("Refresh".into(), false),
         ]
     );
-    let rows = changes.read_with(cx, |changes, _| changes.menu_rows(diff()));
+    let rows = changes.read_with(cx, |changes, cx| changes.menu_rows(diff(), cx));
     assert_eq!(rows[2].clone().map(|(_, row)| row), Some(Row::Sub(Sub)), "Compare against ›");
     let branches = changes.read_with(cx, |changes, _| changes.branch_rows(diff()));
     assert_eq!(
@@ -548,47 +435,19 @@ fn the_menus_hold_what_the_spec_names_and_tick_what_stands(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn a_file_longer_than_the_overview_cap_is_reviewable_to_its_last_line(cx: &mut TestAppContext) {
-    let (_, changes, cx) = open(cx);
-    let body: String = (0..300).map(|n| format!("changed {n}\n")).collect();
-    read(&changes, vec![sides("a.rs", "one\ntwo\n", &body)], cx);
-    let last = bounds("panel-hunk-0-301", cx).expect("the 302nd line of the file is drawn");
-    assert!(last.size.width > px(0.));
-    assert!(!shows(cx, "panel-hunk-0-302"), "and no more than the diff holds");
-}
-
-#[gpui::test]
-fn an_unwrapped_long_line_scrolls_sideways_to_its_tail(cx: &mut TestAppContext) {
-    let (_, changes, cx) = open(cx);
-    let wide = format!("{}TAIL", "abcdefghij".repeat(60));
-    read(&changes, vec![sides("a.rs", "one\ntwo\n", &format!("one\n{wide}\n"))], cx);
-    assert!(!shows(cx, "panel-hunks-scroll-0"), "wrapped lines need no scroller");
-    changes.update(cx, |changes, cx| changes.run_verb(diff(), Verb::ToggleWrap, cx));
-    settle(cx);
-    let scroller = bounds("panel-hunks-scroll-0", cx).expect("unwrapped: a scroller");
-    let line = bounds("panel-hunk-0-2", cx).expect("the long line");
-    assert_eq!(line.size.height, px(theme::LH_DIFF), "one row");
-    assert!(line.size.width > scroller.size.width, "the line keeps its width");
-    scroll("panel-hunks-scroll-0", gpui::point(px(-5_000.), px(0.)), cx);
-    let after = bounds("panel-hunk-0-2", cx).unwrap();
-    assert!(after.left() < line.left(), "scrolled sideways");
-    assert!(after.right() <= scroller.right() + px(1.), "the tail is in view");
-}
-
-#[gpui::test]
 fn a_reviewed_file_changed_afterwards_is_unreviewed_and_open_again(cx: &mut TestAppContext) {
     let (_, changes, cx) = open(cx);
     read(&changes, two_files(), cx);
-    press_door(0, "changes-reviewed-0", cx);
+    press_door(0, "diff-reviewed-0", cx);
     settle(cx);
-    assert!(!shows(cx, "panel-hunks-0"), "reviewed folds it");
+    assert!(!shows(cx, "diff-row-0-0"), "reviewed folds it");
     read(&changes, two_files(), cx);
-    assert!(!shows(cx, "panel-hunks-0"), "the same content stays reviewed");
+    assert!(!shows(cx, "diff-row-0-0"), "the same content stays reviewed");
     let mut files = two_files();
     files[0] = sides("a.rs", "one\ntwo\n", "one\nTWO\n");
     read(&changes, files, cx);
-    assert!(shows(cx, "panel-hunks-0"), "other content shows its hunks again");
-    assert!(!changes.read_with(cx, |changes, _| changes.reviewed_for_test(diff(), "a.rs")));
+    assert!(shows(cx, "diff-row-0-0"), "other content shows its hunks again");
+    assert!(!reviewed(&changes, "a.rs", cx));
 }
 
 #[gpui::test]
@@ -597,11 +456,11 @@ fn a_fold_keeps_the_place_in_the_list(cx: &mut TestAppContext) {
     read(&changes, tall_files(30), cx);
     changes.update(cx, |changes, cx| changes.run_verb(diff(), Verb::ExpandAll, cx));
     settle(cx);
-    scroll("changes-scroll", gpui::point(px(0.), px(-2_000.)), cx);
+    scroll("diff-scroll", gpui::point(px(0.), px(-2_000.)), cx);
     let (at, top) = first_head_in_view(30, cx);
     assert!(at > 0, "scrolled past the first file");
     press_head(at, cx);
-    assert!(!shows(cx, &format!("panel-hunks-{at}")), "folded");
+    assert!(!shows(cx, &format!("diff-row-{at}-0")), "folded");
     assert_eq!(file_head(at, cx).map(|head| head.top()), Some(top), "the folded head stays put");
     assert!(file_head(at + 1, cx).is_some_and(|next| next.top() < top + px(60.)), "the next file comes up under it");
     read(&changes, tall_files(30), cx);
@@ -625,15 +484,15 @@ fn the_list_lays_out_the_files_in_view_whatever_the_size_of_the_diff(cx: &mut Te
 fn a_file_revealed_far_down_the_list_comes_into_view_unfolded(cx: &mut TestAppContext) {
     let (_, changes, cx) = open(cx);
     read(&changes, tall_files(30), cx);
-    assert!(!shows(cx, "panel-hunks-25"), "folded, as every file but the first");
+    assert!(!shows(cx, "diff-row-25-0"), "folded, as every file but the first");
     assert!(changes.read_with(cx, |changes, _| changes.lists(thread(), "f025.rs")));
     assert!(!changes.read_with(cx, |changes, _| changes.lists(thread(), "f031.rs")));
     changes.update(cx, |changes, cx| changes.reveal(diff(), "f025.rs", cx));
     settle(cx);
-    let list = bounds("changes-scroll", cx).unwrap();
+    let list = bounds("diff-scroll", cx).unwrap();
     let head = file_head(25, cx).expect("f025.rs is laid out");
     assert!(head.top() >= list.top() && head.bottom() <= list.bottom(), "its head is in view");
-    assert!(shows(cx, "panel-hunks-25"), "unfolded");
+    assert!(shows(cx, "diff-row-25-0"), "unfolded");
 }
 
 /// An answer read where the window no longer reads the diff (the Thread
@@ -642,7 +501,7 @@ fn a_file_revealed_far_down_the_list_comes_into_view_unfolded(cx: &mut TestAppCo
 #[gpui::test]
 fn an_answer_from_elsewhere_or_from_an_older_read_is_dropped(cx: &mut TestAppContext) {
     let (host, changes, cx) = open(cx);
-    assert!(changes.update(cx, |changes, _| changes.make(other())));
+    assert!(changes.update(cx, |changes, cx| changes.make(other(), cx)));
     // Both diffs are read where the window reads them, and git takes its
     // time to answer.
     let held = |diff: Diff, root: PathBuf, cx: &mut VisualTestContext| {

@@ -77,6 +77,21 @@ pub(crate) use ferrite_tools::files::{FileSaveState as SaveState, FileStatus, AU
 pub(crate) use ferrite_tools::files::{Editor, FilesView, Sub as FilesSub, Verb as FilesVerb, WorkingSets};
 
 impl CockpitView {
+    /// Whether the shown shell or diff has the keyboard. The focus pump
+    /// (`render`'s) leaves it there, else a press on a line would hand it
+    /// back to the Composer the next frame.
+    pub(super) fn tool_holds_focus(&self, window: &gpui::Window, cx: &gpui::App) -> bool {
+        self.terminal_holds_focus(window, cx) || self.diff_holds_focus(window, cx)
+    }
+
+    /// Whether the diff shown, or a field of it, has the keyboard.
+    pub(super) fn diff_holds_focus(&self, window: &gpui::Window, cx: &gpui::App) -> bool {
+        use ferrite_tools::changes::Diff;
+        let changes = self.shown_changes(cx).map(Diff::Changes);
+        let shown = changes.or_else(|| self.shown_code(cx).map(Diff::PullRequest));
+        shown.is_some_and(|diff| self.tools.changes.read(cx).holds_focus(diff, window, cx))
+    }
+
     /// What may have changed in a checkout since the last call shows: the
     /// Changes in view, whoever changed it, and what the agents that worked
     /// did in theirs. The Changes are read again only if the checkout moved

@@ -518,7 +518,7 @@ impl CockpitView {
             MenuTarget::FilesMore(thread) => rows = files_rows(self.tools.files.read(cx).more_rows(thread)),
             MenuTarget::ChangesScope(diff) => {
                 use ferrite_tools::changes::Row;
-                rows = (self.tools.changes.read(cx).menu_rows(diff).into_iter())
+                rows = (self.tools.changes.read(cx).menu_rows(diff, cx).into_iter())
                     .map(|row| {
                         row.map(|(item, row)| match row {
                             Row::Verb(verb) => (item, MenuVerb::Changes(verb)),

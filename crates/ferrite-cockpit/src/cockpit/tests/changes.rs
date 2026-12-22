@@ -139,12 +139,12 @@ fn the_menus_hold_what_the_spec_names_and_a_scope_rereads(cx: &mut TestAppContex
     assert!(cx.debug_bounds("changes-comparing").is_some(), "against the base, it says so");
     let c = (0..3)
         .find(|at| {
-            let head: &'static str = Box::leak(format!("changes-file-{at}").into_boxed_str());
+            let head: &'static str = Box::leak(format!("diff-file-{at}").into_boxed_str());
             cx.update(|window, _| window.debug_text(head)).is_some_and(|text| text.iter().any(|text| text == "c.rs"))
         })
         .expect("c.rs is listed");
     hover_file(c, cx);
-    press(Box::leak(format!("changes-open-{c}").into_boxed_str()), cx);
+    press(Box::leak(format!("diff-open-{c}").into_boxed_str()), cx);
     assert_eq!(view.read_with(cx, |view, _| view.active_surface(thread)), Some(SurfaceId::Files), "it opens in Files");
     let shown = view.read_with(cx, |view, cx| view.tools.files.read(cx).active_path(thread));
     assert_eq!(shown.as_deref().and_then(|path| path.file_name()), Some(std::ffi::OsStr::new("c.rs")), "{shown:?}");
@@ -161,7 +161,7 @@ fn the_stage_button_moves_a_file_into_and_out_of_the_index(cx: &mut TestAppConte
     };
     assert!(staged(&repo).is_empty());
     hover_file(0, cx);
-    let button = cx.debug_bounds("changes-stage-0").expect("a stage button on the first file");
+    let button = cx.debug_bounds("diff-stage-0").expect("a stage button on the first file");
     cx.simulate_click(button.center(), gpui::Modifiers::none());
     until(cx, |_| !staged(&repo).is_empty());
     assert_eq!(staged(&repo), ["a.rs"]);
@@ -193,7 +193,7 @@ fn a_refused_stage_names_its_file_and_git_and_a_retry_stages_it(cx: &mut TestApp
     let lock = repo.join(".git/index.lock");
     std::fs::write(&lock, "").unwrap();
     hover_file(0, cx);
-    let button = cx.debug_bounds("changes-stage-0").unwrap();
+    let button = cx.debug_bounds("diff-stage-0").unwrap();
     cx.simulate_click(button.center(), gpui::Modifiers::none());
     view.update(cx, |view, cx| view.read_diff(Diff::Changes(thread), true, cx));
     wait_for_changes(&view, thread, cx, |changes, diff| changes.stage_failure_for_test(diff).is_some());
@@ -202,7 +202,7 @@ fn a_refused_stage_names_its_file_and_git_and_a_retry_stages_it(cx: &mut TestApp
     assert!(said.contains("a.rs") && said.contains("index.lock"), "{said}");
     std::fs::remove_file(&lock).unwrap();
     hover_file(0, cx);
-    let button = cx.debug_bounds("changes-stage-0").unwrap();
+    let button = cx.debug_bounds("diff-stage-0").unwrap();
     cx.simulate_click(button.center(), gpui::Modifiers::none());
     wait_for_changes(&view, thread, cx, |changes, diff| changes.stage_failure_for_test(diff).is_none());
     assert!(cx.debug_bounds("changes-stage-failure").is_none(), "the retry cleared it");
@@ -244,7 +244,7 @@ fn window_of_files<'a>(
 }
 
 fn file_head(at: usize, cx: &mut gpui::VisualTestContext) -> Option<gpui::Bounds<gpui::Pixels>> {
-    cx.debug_bounds(Box::leak(format!("changes-file-{at}").into_boxed_str()))
+    cx.debug_bounds(Box::leak(format!("diff-file-{at}").into_boxed_str()))
 }
 
 /// The pointer on file `at`'s row, which shows its doors.
@@ -255,7 +255,7 @@ fn hover_file(at: usize, cx: &mut gpui::VisualTestContext) {
 }
 
 fn scroll_down(by: f32, cx: &mut gpui::VisualTestContext) {
-    let list = cx.debug_bounds("changes-scroll").expect("the list");
+    let list = cx.debug_bounds("diff-scroll").expect("the list");
     cx.simulate_event(gpui::ScrollWheelEvent {
         position: list.center(),
         delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-by))),
@@ -267,7 +267,7 @@ fn scroll_down(by: f32, cx: &mut gpui::VisualTestContext) {
 
 /// The first file whose head is in view below the list's top, and where.
 fn first_head_in_view(files: usize, cx: &mut gpui::VisualTestContext) -> (usize, gpui::Pixels) {
-    let top = cx.debug_bounds("changes-scroll").unwrap().top();
+    let top = cx.debug_bounds("diff-scroll").unwrap().top();
     (0..files)
         .find_map(|at| file_head(at, cx).filter(|head| head.top() >= top).map(|head| (at, head.top())))
         .expect("a head in view")
@@ -307,8 +307,33 @@ fn show_changes_brings_a_file_far_down_the_list_into_view(cx: &mut TestAppContex
     cx.simulate_click(link.center(), gpui::Modifiers::none());
     tick(cx);
     tick(cx);
-    let list = cx.debug_bounds("changes-scroll").unwrap();
+    let list = cx.debug_bounds("diff-scroll").unwrap();
     let head = file_head(25, cx).expect("f025.rs is laid out");
     assert!(head.top() >= list.top() && head.bottom() <= list.bottom(), "its head is in view");
-    assert!(cx.debug_bounds("panel-hunks-25").is_some(), "unfolded");
+    assert!(cx.debug_bounds("diff-row-25-0").is_some(), "unfolded");
+}
+
+/// A press on a line keeps the keyboard in the diff, so a comment can be
+/// written there; saved, it waits in the Thread's prompt.
+#[gpui::test]
+fn a_comment_on_a_changed_line_waits_in_the_threads_prompt(cx: &mut TestAppContext) {
+    let (view, thread, cx) = window("changes-comment", cx);
+    opened(&view, thread, cx);
+    let line = cx.debug_bounds("diff-row-0-1").expect("a line of the first file");
+    cx.simulate_click(line.center(), gpui::Modifiers::none());
+    tick(cx);
+    let door = cx.debug_bounds("diff-add-comment").expect("the picked line's button");
+    cx.simulate_click(door.center(), gpui::Modifiers::none());
+    tick(cx);
+    cx.simulate_input("keep this");
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    assert!(cx.debug_bounds("diff-comment").is_some(), "it hangs under its line");
+    let waiting = view.read_with(cx, |view, cx| view.panes[0].read(cx).composer.read(cx).review_comments().len());
+    assert_eq!(waiting, 1);
+    cx.simulate_keystrokes("escape");
+    tick(cx);
+    cx.simulate_input("go");
+    let prompt = view.read_with(cx, |view, cx| view.panes[0].read(cx).composer.read(cx).text().to_string());
+    assert_eq!(prompt, "go", "Escape hands the keyboard back to the prompt");
 }

@@ -167,10 +167,10 @@ fn case(name: &str) -> String {
         (0., 0., 0.)
     };
     let drawn = (0..listed)
-        .filter(|at| driver.bounds(&format!("changes-file-{at}")).is_some())
+        .filter(|at| driver.bounds(&format!("diff-file-{at}")).is_some())
         .count();
     let lines: usize = (0..listed)
-        .map(|at| (0..).take_while(|n| driver.bounds(&format!("panel-hunk-{at}-{n}")).is_some()).count())
+        .map(|at| (0..).take_while(|n| driver.bounds(&format!("diff-row-{at}-{n}")).is_some()).count())
         .sum();
     if let Ok(dir) = std::env::var("FERRITE_FRAMES_SHOTS") {
         driver.shot(&Path::new(&dir).join(format!("changes-frames-{name}.png"))).expect("a shot");

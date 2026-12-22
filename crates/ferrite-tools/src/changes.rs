@@ -8,11 +8,9 @@
 //!   and Expand all files, Word wrap, Hide whitespace changes, Hide test
 //!   files, Refresh. Against a branch, `Comparing <head> against <base>`
 //!   follows, the base a dropdown of its own.
-//! - **Each file** (`file_row::file_row`): its fold chevron, name and folder,
-//!   `+N −M`, and under the pointer its stage, its reviewed mark (which
-//!   folds it away) and `↗` to open it in Files; then, unfolded, its hunks
-//!   (`ferrite_pane::hunks`). As the Review's, the first file is open and
-//!   the rest folded until the operator opens them.
+//! - **Its files**, as the one diff view draws them (`ferrite_pane::diff`),
+//!   each with its stage and `↗` to open it in Files. A comment on its lines
+//!   waits in the Composer of the Thread's Pane.
 //!
 //! The diff is the Review core's (`ferrite_reviewr::ferrite::review_against`),
 //! read off the UI thread when the pane opens, the scope changes or Refresh
@@ -29,8 +27,7 @@
 //! and drops an answer once the window's `Source` says the diff is read
 //! from another checkout or machine.
 
-use std::collections::{HashMap, HashSet};
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -38,16 +35,18 @@ use ferrite_core::changes::Scope as ReadScope;
 use ferrite_core::machine::Bridge;
 use ferrite_core::pull_request::{PrSource, PrTarget};
 use ferrite_core::ThreadKey;
-use ferrite_pane::hunks::{hunks_element, shown, Layout, Line, Shown, Sign};
+use ferrite_pane::composer::Composer;
+use ferrite_pane::diff::{self, DiffEvent, DiffFile, DiffView, Doors};
+use ferrite_reviewr::model::Rev;
 use ferrite_ui::answer::answered;
-use ferrite_ui::components::{IconState, MenuDoor};
+use ferrite_ui::components::MenuDoor;
 use ferrite_ui::source::Source;
 use ferrite_ui::theme;
 use ferrite_ui::{icons, menu};
 use gpui::prelude::*;
 use gpui::{
-    div, list, px, rgb, AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, ListAlignment, ListOffset,
-    ListState, Pixels, Point, SharedString,
+    div, px, rgb, App, ClickEvent, Context, Div, Entity, EventEmitter, Pixels, Point, SharedString,
+    Window,
 };
 
 /// What the Changes diff is against.
@@ -150,83 +149,20 @@ pub enum Row {
     Sub(Sub),
 }
 
-/// How far past the list's viewport files are laid out.
-const OVERDRAW: f32 = 400.0;
-
 /// How many branches `Compare against ›` lists.
 const BRANCHES_LISTED: usize = 20;
 
-struct File {
-    path: String,
-    added: u32,
-    removed: u32,
-    hunks: Shown,
-    /// `hunks` without its whitespace-only changes, worked out off the UI
-    /// thread with the diff.
-    hunks_without_whitespace: Shown,
-    /// The file's change is in git's index (`git add`).
-    staged: bool,
-    /// What its hunks say, so a mark made on other content is not this one's.
-    revision: u64,
-}
-
-impl File {
-    fn of(sides: &ferrite_reviewr::ferrite::FileSides, staged: bool) -> Self {
-        let hunks = shown(Some(sides));
-        let hunks_without_whitespace = match &hunks {
-            Shown::Hunks(hunks) => Shown::Hunks(without_whitespace(hunks.clone())),
-            other => other.clone(),
-        };
-        Self {
-            path: sides.file.path.clone(),
-            added: sides.file.additions,
-            removed: sides.file.deletions,
-            revision: revision_of(&hunks),
-            hunks,
-            hunks_without_whitespace,
-            staged,
-        }
-    }
-
-    fn same(&self, other: &File) -> bool {
-        self.path == other.path
-            && self.revision == other.revision
-            && self.staged == other.staged
-            && (self.added, self.removed) == (other.added, other.removed)
-    }
-}
-
-fn revision_of(hunks: &Shown) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    hunks.hash(&mut hasher);
-    hasher.finish()
-}
-
 enum Load {
     Reading,
-    Read(Vec<File>),
+    Read(Vec<Arc<DiffFile>>),
     Failed(SharedString),
 }
 
 pub struct Changes {
     scope: Scope,
     load: Load,
-    /// Files marked reviewed (folded, their circle filled), each with the
-    /// revision of the hunks that were reviewed.
-    reviewed: HashMap<String, u64>,
-    /// The files shown unfolded: on a read with none of them open, the
-    /// first not reviewed.
-    open: HashSet<String>,
-    wrap: bool,
-    hide_whitespace: bool,
-    /// Test files left out of the list (`is_test_path`).
-    hide_tests: bool,
-    /// The list of files, one item each: only the files in view are laid
-    /// out.
-    scroll: ListState,
-    /// Where in the read's files each item of the list is: the files Hide
-    /// test files leaves.
-    listed: Vec<usize>,
+    /// The files read, and how the operator has them drawn.
+    view: Entity<DiffView>,
     /// The branches `Compare against ›` lists, as of the last read.
     branches: Vec<String>,
     /// Bumped by every read, so a late answer for an old scope is dropped.
@@ -253,89 +189,11 @@ struct StageFailure {
 }
 
 impl Changes {
-    /// A mark made on content other than what `files` now holds goes, and its
-    /// file opens again so the new hunks show.
-    fn forget_stale_reviews(&mut self, files: &[File]) {
-        let current: HashMap<&str, u64> = files
-            .iter()
-            .map(|file| (file.path.as_str(), file.revision))
-            .collect();
-        let stale: Vec<String> = self
-            .reviewed
-            .iter()
-            .filter(|(path, revision)| current.get(path.as_str()) != Some(revision))
-            .map(|(path, _)| path.clone())
-            .collect();
-        for path in stale {
-            self.reviewed.remove(&path);
-            self.open.insert(path);
-        }
-    }
-
-    /// Whether a read found what is shown: the list then stands, its place
-    /// and folds with it, and nothing is drawn again.
-    fn shows(&self, files: &[File], branches: &[String]) -> bool {
-        let Load::Read(shown) = &self.load else {
-            return false;
-        };
-        self.branches == branches
-            && shown.len() == files.len()
-            && shown.iter().zip(files).all(|(shown, file)| shown.same(file))
-    }
-
-    /// A read landed: its files listed, a review of content since changed
-    /// forgotten, and the first file not reviewed open when none is.
-    fn land(&mut self, files: Vec<File>) {
-        self.forget_stale_reviews(&files);
-        self.open.retain(|path| files.iter().any(|file| &file.path == path));
-        if self.open.is_empty() {
-            self.open.extend(
-                files
-                    .iter()
-                    .find(|file| !self.reviewed.contains_key(&file.path))
-                    .map(|file| file.path.clone()),
-            );
-        }
-        self.load = Load::Read(files);
-    }
-
-    /// List the files Hide test files leaves, every one
-    /// measured again on the next frame (a fold, the wrap or the read may
-    /// have changed its height), at the same place in the list. Until a
-    /// read lands the list stands as it was.
-    fn relist(&mut self) {
-        let Load::Read(files) = &self.load else {
-            return;
-        };
-        let listed: Vec<usize> = files
-            .iter()
-            .enumerate()
-            .filter(|(_, file)| !self.hide_tests || !is_test_path(&file.path))
-            .map(|(at, _)| at)
-            .collect();
-        if listed.len() == self.scroll.item_count() {
-            self.scroll.remeasure_items(0..listed.len());
-        } else {
-            let top = self.scroll.logical_scroll_top();
-            self.scroll.reset(listed.len());
-            if top.item_ix < listed.len() {
-                self.scroll.scroll_to(top);
-            }
-        }
-        self.listed = listed;
-    }
-
-    fn new(scope: Scope) -> Self {
+    fn new(scope: Scope, view: Entity<DiffView>) -> Self {
         Self {
             scope,
             load: Load::Reading,
-            reviewed: HashMap::new(),
-            open: HashSet::new(),
-            wrap: true,
-            hide_whitespace: false,
-            hide_tests: false,
-            scroll: ListState::new(0, ListAlignment::Top, px(OVERDRAW)),
-            listed: Vec::new(),
+            view,
             branches: Vec::new(),
             generation: 0,
             stage_generation: 0,
@@ -346,116 +204,14 @@ impl Changes {
             refresh_failure: None,
         }
     }
-}
 
-/// Whether `path` reads as a test file (T3's Hide test files): under a
-/// `test`/`tests`/`__tests__`/`spec` directory, or named as one
-/// (`*_test.*`, `test_*`, `*.test.*`, `*.spec.*`, `tests.rs`).
-pub fn is_test_path(path: &str) -> bool {
-    let mut parts = path.split('/').collect::<Vec<_>>();
-    let name = parts.pop().unwrap_or_default();
-    if parts
-        .iter()
-        .any(|dir| matches!(*dir, "test" | "tests" | "__tests__" | "spec"))
-    {
-        return true;
+    /// A read landed: whether it changed what is drawn.
+    fn land(&mut self, files: Vec<DiffFile>, cx: &mut App) -> bool {
+        let files: Vec<_> = files.into_iter().map(Arc::new).collect();
+        let waited = !matches!(self.load, Load::Read(_));
+        self.load = Load::Read(files.clone());
+        self.view.update(cx, |view, cx| view.show(files, Rev::Worktree, cx)) || waited
     }
-    let stem = name.split('.').next().unwrap_or(name);
-    stem.ends_with("_test")
-        || stem.starts_with("test_")
-        || stem == "tests"
-        || name.contains(".test.")
-        || name.contains(".spec.")
-}
-
-/// The most removed-by-added line pairs one changed block is matched over.
-const MATCHED_CELLS: usize = 1_000_000;
-
-/// A line with every whitespace character taken out, which is how
-/// `git diff -w` reads two lines as the same.
-fn bare(line: &Line) -> String {
-    line.text.chars().filter(|c| !c.is_whitespace()).collect()
-}
-
-/// `hunks` without the changes that are only whitespace: a changed line
-/// blank after trimming goes, a removed line and an added one that differ
-/// only in whitespace become one unchanged line, and a hunk left with no
-/// change goes with it.
-pub fn without_whitespace(hunks: Vec<Vec<Line>>) -> Vec<Vec<Line>> {
-    hunks
-        .into_iter()
-        .map(|hunk| {
-            let mut out = Vec::with_capacity(hunk.len());
-            let mut lines = hunk.into_iter().peekable();
-            while let Some(line) = lines.next() {
-                if line.sign == Sign::Context {
-                    out.push(line);
-                    continue;
-                }
-                let mut block = vec![line];
-                while let Some(next) = lines.next_if(|next| next.sign != Sign::Context) {
-                    block.push(next);
-                }
-                out.extend(unchanged_in_block(block));
-            }
-            out
-        })
-        .filter(|hunk| hunk.iter().any(|line| line.sign != Sign::Context))
-        .collect()
-}
-
-/// One run of changed lines, less its blank lines. The removed and added
-/// lines are matched in order (a longest common subsequence, whitespace
-/// ignored), each match shown as one unchanged line, so a swap of two lines
-/// stays a change and the lines keep their file order. A block too big to
-/// match cheaply keeps its changes as they are.
-fn unchanged_in_block(block: Vec<Line>) -> Vec<Line> {
-    let (removed, added): (Vec<Line>, Vec<Line>) = block
-        .into_iter()
-        .filter(|line| !line.text.trim().is_empty())
-        .partition(|line| line.sign == Sign::Removed);
-    if removed.len().saturating_mul(added.len()) > MATCHED_CELLS {
-        let mut out = removed;
-        out.extend(added);
-        return out;
-    }
-    let removed_keys: Vec<String> = removed.iter().map(bare).collect();
-    let added_keys: Vec<String> = added.iter().map(bare).collect();
-    let (rows, columns) = (removed.len(), added.len());
-    let mut common = vec![vec![0usize; columns + 1]; rows + 1];
-    for i in (0..rows).rev() {
-        for j in (0..columns).rev() {
-            common[i][j] = if removed_keys[i] == added_keys[j] {
-                common[i + 1][j + 1] + 1
-            } else {
-                common[i + 1][j].max(common[i][j + 1])
-            };
-        }
-    }
-    let (mut removed, mut added) = (removed.into_iter(), added.into_iter());
-    let (mut i, mut j) = (0, 0);
-    let mut out = Vec::new();
-    while i < rows && j < columns {
-        if removed_keys[i] == added_keys[j] {
-            removed.next();
-            let line = added.next().expect("j < columns");
-            out.push(Line {
-                sign: Sign::Context,
-                ..line
-            });
-            i += 1;
-            j += 1;
-        } else if common[i + 1][j] >= common[i][j + 1] {
-            out.extend(removed.next());
-            i += 1;
-        } else {
-            out.extend(added.next());
-            j += 1;
-        }
-    }
-    out.extend(removed);
-    out.extend(added);
-    out
 }
 
 /// Where a diff is read: the checkout, and for a Thread's own diff the
@@ -495,6 +251,9 @@ pub struct ChangesInputs {
     pub default_branch: Option<SharedString>,
     /// The scope picker's door, for the diff drawn.
     pub scope: MenuDoor,
+    /// The Composer of the Thread's Pane, which takes the comments made on
+    /// the diff; without one none are offered.
+    pub composer: Option<Entity<Composer>>,
 }
 
 /// A diff drawn as a view of its own, for a view of another crate to hold
@@ -564,13 +323,19 @@ impl ChangesView {
         self.diffs.contains_key(&diff)
     }
 
+    /// The files of `diff`'s last read, once it has landed.
+    fn files(&self, diff: Diff) -> Option<&[Arc<DiffFile>]> {
+        match &self.diffs.get(&diff)?.load {
+            Load::Read(files) => Some(files),
+            _ => None,
+        }
+    }
+
     /// Whether the last read of `thread`'s Changes lists the file at `path`
     /// (relative to the checkout).
     pub fn lists(&self, thread: ThreadKey, path: &str) -> bool {
-        matches!(
-            self.diffs.get(&Diff::Changes(thread)).map(|changes| &changes.load),
-            Some(Load::Read(files)) if files.iter().any(|file| file.path == path)
-        )
+        let files = self.files(Diff::Changes(thread)).unwrap_or_default();
+        files.iter().any(|file| file.path() == path)
     }
 
     /// Every diff of a Thread `keep` refuses goes.
@@ -580,11 +345,22 @@ impl ChangesView {
 
     /// `diff`, unless it is made already: whether it was made now, and so
     /// is to be read.
-    pub fn make(&mut self, diff: Diff) -> bool {
+    pub fn make(&mut self, diff: Diff, cx: &mut Context<Self>) -> bool {
         if self.diffs.contains_key(&diff) {
             return false;
         }
-        self.diffs.insert(diff, Changes::new(diff.scope()));
+        let own = diff.local_thread().is_some();
+        let view = cx.new(|cx| DiffView::new(ferrite_core::settings::ReadingSize::STANDARD, Doors { stage: own, open: own }, cx));
+        cx.subscribe(&view, move |_, _, event: &DiffEvent, cx| {
+            let event = match (event.clone(), diff.local_thread()) {
+                (DiffEvent::Stage { path, stage }, _) => ChangesEvent::Stage { diff, path, stage },
+                (DiffEvent::Open { path }, Some(thread)) => ChangesEvent::Open { thread, path },
+                (DiffEvent::Open { .. } | DiffEvent::Menu { .. }, _) => return,
+            };
+            cx.emit(event);
+        })
+        .detach();
+        self.diffs.insert(diff, Changes::new(diff.scope(), view));
         true
     }
 
@@ -721,8 +497,11 @@ impl ChangesView {
                 snapshot.map(|snapshot| {
                     let files = snapshot
                         .files
-                        .iter()
-                        .map(|sides| File::of(sides, snapshot.staged.contains(&sides.file.path)))
+                        .into_iter()
+                        .map(|sides| {
+                            let staged = snapshot.staged.contains(&sides.file.path);
+                            DiffFile::of(sides, staged)
+                        })
                         .collect::<Vec<_>>();
                     (files, snapshot.branches.into_iter().take(BRANCHES_LISTED).collect::<Vec<_>>(), snapshot.revision)
                 })
@@ -734,15 +513,14 @@ impl ChangesView {
                 match outcome {
                     Ok((files, branches, revision)) => {
                         changes.revision = revision;
-                        if changes.shows(&files, &branches) {
+                        let relisted = changes.branches != branches;
+                        changes.branches = branches;
+                        if !changes.land(files, cx) && !relisted {
                             return;
                         }
-                        changes.branches = branches;
-                        changes.land(files);
                     }
                     Err(why) => changes.load = Load::Failed(why.to_string().into()),
                 }
-                changes.relist();
                 cx.notify();
             }).ok();
         }).detach();
@@ -764,7 +542,7 @@ impl ChangesView {
             let files = cx
                 .background_executor()
                 .spawn(async move {
-                    files.map(|files| files.iter().map(|sides| File::of(sides, false)).collect::<Vec<_>>())
+                    files.map(|files| files.into_iter().map(|sides| DiffFile::of(sides, false)).collect::<Vec<_>>())
                 })
                 .await;
             view.update(cx, |view, cx| {
@@ -773,8 +551,7 @@ impl ChangesView {
                 };
                 match files {
                     Ok(files) => {
-                        changes.land(files);
-                        changes.relist();
+                        changes.land(files, cx);
                     }
                     Err(error) if matches!(changes.load, Load::Read(_)) => {
                         changes.refresh_failure = Some(error.to_string().into());
@@ -828,29 +605,16 @@ impl ChangesView {
         }).detach();
     }
 
+    /// Whether `diff`, or a field of it, has the keyboard, drawn yet or not.
+    pub fn holds_focus(&self, diff: Diff, window: &Window, cx: &App) -> bool {
+        self.diffs.get(&diff).is_some_and(|changes| changes.view.read(cx).held_focus(window, cx).is_some())
+    }
+
     /// The file at `path` unfolded and brought into view.
     pub fn reveal(&mut self, diff: Diff, path: &str, cx: &mut Context<Self>) {
-        let Some(changes) = self.diffs.get_mut(&diff) else {
-            return;
-        };
-        changes.open.insert(path.to_string());
-        changes.relist();
-        if let Load::Read(files) = &changes.load {
-            let item = files
-                .iter()
-                .position(|file| file.path == path)
-                .and_then(|at| changes.listed.iter().position(|&listed| listed == at));
-            if let Some(item) = item {
-                // A file the list has not laid out has no height yet, so a
-                // reveal would stop short of it.
-                if changes.scroll.bounds_for_item(item).is_some() {
-                    changes.scroll.scroll_to_reveal_item(item);
-                } else {
-                    changes.scroll.scroll_to(ListOffset { item_ix: item, offset_in_item: px(0.) });
-                }
-            }
+        if let Some(changes) = self.diffs.get(&diff) {
+            changes.view.update(cx, |view, cx| view.reveal(path, None, cx));
         }
-        cx.notify();
     }
 
     pub fn run_verb(&mut self, diff: Diff, verb: Verb, cx: &mut Context<Self>) {
@@ -872,15 +636,11 @@ impl ChangesView {
                 cx.notify();
                 return;
             }
-            Verb::CollapseAll => changes.open.clear(),
-            Verb::ExpandAll => {
-                if let Load::Read(files) = &changes.load {
-                    changes.open = files.iter().map(|file| file.path.clone()).collect();
-                }
-            }
-            Verb::ToggleWrap => changes.wrap = !changes.wrap,
-            Verb::ToggleWhitespace => changes.hide_whitespace = !changes.hide_whitespace,
-            Verb::ToggleTests => changes.hide_tests = !changes.hide_tests,
+            Verb::CollapseAll => changes.view.update(cx, |view, cx| view.set_all_open(false, cx)),
+            Verb::ExpandAll => changes.view.update(cx, |view, cx| view.set_all_open(true, cx)),
+            Verb::ToggleWrap => changes.view.update(cx, DiffView::toggle_wrap),
+            Verb::ToggleWhitespace => changes.view.update(cx, DiffView::toggle_whitespace),
+            Verb::ToggleTests => changes.view.update(cx, DiffView::toggle_tests),
             Verb::Refresh => {
                 changes.stage_failure = None;
                 cx.emit(ChangesEvent::Read { diff, keep_shown: false });
@@ -888,41 +648,16 @@ impl ChangesView {
                 return;
             }
         }
-        changes.relist();
         cx.notify();
-    }
-
-    fn toggle_fold(&mut self, diff: Diff, path: &str, cx: &mut Context<Self>) {
-        if let Some(changes) = self.diffs.get_mut(&diff) {
-            if !changes.open.remove(path) {
-                changes.open.insert(path.to_string());
-            }
-            changes.relist();
-            cx.notify();
-        }
-    }
-
-    fn toggle_reviewed(&mut self, diff: Diff, path: &str, cx: &mut Context<Self>) {
-        if let Some(changes) = self.diffs.get_mut(&diff) {
-            if changes.reviewed.remove(path).is_some() {
-                changes.open.insert(path.to_string());
-            } else if let Load::Read(files) = &changes.load {
-                if let Some(file) = files.iter().find(|file| file.path == path) {
-                    changes.reviewed.insert(path.to_string(), file.revision);
-                    changes.open.remove(path);
-                }
-            }
-            changes.relist();
-            cx.notify();
-        }
     }
 
     /// The scope picker's menu: a Thread's scopes (a pull request has the
     /// one), then the view's verbs.
-    pub fn menu_rows(&self, diff: Diff) -> Vec<Option<(menu::Item, Row)>> {
+    pub fn menu_rows(&self, diff: Diff, cx: &App) -> Vec<Option<(menu::Item, Row)>> {
         let Some(changes) = self.diffs.get(&diff) else {
             return Vec::new();
         };
+        let view = changes.view.read(cx);
         let row = |label: &'static str, checked: bool, verb: Verb| {
             let mut item = menu::Item::new(label);
             item.checked = checked;
@@ -941,9 +676,9 @@ impl ChangesView {
             row("Collapse all files", false, Verb::CollapseAll),
             row("Expand all files", false, Verb::ExpandAll),
             None,
-            row("Word wrap", changes.wrap, Verb::ToggleWrap),
-            row("Hide whitespace changes", changes.hide_whitespace, Verb::ToggleWhitespace),
-            row("Hide test files", changes.hide_tests, Verb::ToggleTests),
+            row("Word wrap", view.wraps(), Verb::ToggleWrap),
+            row("Hide whitespace changes", view.hides_whitespace(), Verb::ToggleWhitespace),
+            row("Hide test files", view.hides_tests(), Verb::ToggleTests),
             None,
             row("Refresh", false, Verb::Refresh),
         ]);
@@ -973,30 +708,18 @@ impl ChangesView {
         let Some(changes) = self.diffs.get(&diff) else {
             return div().flex_1();
         };
+        let total = total(self.files(diff).unwrap_or_default());
+        let hides_all = changes.view.read(cx).hides_all();
+        changes.view.update(cx, |view, _| view.set_composer(inputs.composer.clone()));
         let body = match &changes.load {
             Load::Reading => note("Reading changes\u{2026}").into_any_element(),
             Load::Failed(why) => note(why.clone()).into_any_element(),
-            Load::Read(files) if files.is_empty() => {
-                Self::empty(diff, &changes.scope, cx).into_any_element()
-            }
+            Load::Read(files) if files.is_empty() => Self::empty(diff, &changes.scope, cx).into_any_element(),
             Load::Read(_) => {
-                let list = if changes.listed.is_empty() {
-                    note("Only test files changed").into_any_element()
+                let list = if hides_all {
+                    note("Only test files changed")
                 } else {
-                    div()
-                        .debug_selector(|| "changes-scroll".into())
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_h_0()
-                        .child(
-                            list(
-                                changes.scroll.clone(),
-                                cx.processor(move |view, item, _, cx| view.item(diff, item, cx)),
-                            )
-                            .size_full(),
-                        )
-                        .into_any_element()
+                    diff::keyed(div(), &changes.view, cx).flex_1().min_h_0().child(changes.view.clone())
                 };
                 div()
                     .flex()
@@ -1014,7 +737,7 @@ impl ChangesView {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .child(Self::head(diff, changes, inputs, cx))
+            .child(Self::head(diff, changes, total, inputs, cx))
             .when(diff.local_thread().is_none() && changes.reading && matches!(changes.load, Load::Read(_)), |pane| {
                 pane.child(
                     div()
@@ -1058,9 +781,15 @@ impl ChangesView {
 
     /// The row under the Panel's head (see the module doc): the scope
     /// picker and the total; against a branch, what it compares.
-    fn head(diff: Diff, changes: &Changes, inputs: ChangesInputs, cx: &mut Context<Self>) -> Div {
+    fn head(
+        diff: Diff,
+        changes: &Changes,
+        total: Option<(u32, u32)>,
+        inputs: ChangesInputs,
+        cx: &mut Context<Self>,
+    ) -> Div {
         use theme::*;
-        let ChangesInputs { head, default_branch, scope } = inputs;
+        let ChangesInputs { head, default_branch, scope, .. } = inputs;
         let press = cx.listener(move |_, _: &(), _, cx| cx.emit(ChangesEvent::Scope { diff }));
         // A published PR cannot switch to a local checkout scope.
         let picker = matches!(diff, Diff::Changes(_)).then(|| {
@@ -1077,20 +806,13 @@ impl ChangesView {
                 move |window, cx| press(&(), window, cx),
             )
         });
-        let total = match &changes.load {
-            Load::Read(files) if !files.is_empty() => {
-                let added: u32 = files.iter().map(|file| file.added).sum();
-                let removed: u32 = files.iter().map(|file| file.removed).sum();
-                Some(
-                    ferrite_ui::components::tabular(div())
-                        .debug_selector(|| "changes-total".into())
-                        .flex_shrink_0()
-                        .text_size(px(T_SM))
-                        .child(ferrite_pane::pane::trail_diff_stat(added as usize, removed as usize)),
-                )
-            }
-            _ => None,
-        };
+        let total = total.map(|(added, removed)| {
+            ferrite_ui::components::tabular(div())
+                .debug_selector(|| "changes-total".into())
+                .flex_shrink_0()
+                .text_size(px(T_SM))
+                .child(ferrite_pane::pane::trail_diff_stat(added as usize, removed as usize))
+        });
         let base = match &changes.scope {
             Scope::Uncommitted => None,
             Scope::All => Some(
@@ -1161,145 +883,12 @@ impl ChangesView {
             )
             .children(comparing)
     }
+}
 
-    /// The list's `item`th file, as wide as the list so an unwrapped
-    /// file's own scroller carries its long lines sideways.
-    fn item(&self, diff: Diff, item: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some(changes) = self.diffs.get(&diff) else {
-            return div().into_any_element();
-        };
-        let Load::Read(files) = &changes.load else {
-            return div().into_any_element();
-        };
-        let Some((at, file)) = changes.listed.get(item).and_then(|&at| Some((at, files.get(at)?))) else {
-            return div().into_any_element();
-        };
-        Self::file(diff, changes, at, file, cx).w_full().into_any_element()
-    }
-
-    fn file(
-        diff: Diff,
-        changes: &Changes,
-        at: usize,
-        file: &File,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        use theme::*;
-        let folded = !changes.open.contains(&file.path);
-        let reviewed = changes.reviewed.get(&file.path) == Some(&file.revision);
-        let (name, dir) = match file.path.rsplit_once('/') {
-            Some((dir, name)) => (name.to_string(), dir.to_string()),
-            None => (file.path.clone(), String::new()),
-        };
-        let (fold_path, review_path, open_path) =
-            (file.path.clone(), file.path.clone(), file.path.clone());
-        let (stage_path, staged) = (file.path.clone(), file.staged);
-        let row_id = SharedString::from(format!("changes-file-{at}"));
-        // The doors show while the row is under the pointer.
-        let lit = ferrite_ui::motion::hover_t(&ferrite_ui::pointer::hover_key(&row_id.clone().into())) > 0.0;
-        // A door of this file's row, its key naming the row.
-        let door = |key: String, glyph: &'static str, tip: &'static str, state: IconState| {
-            use ferrite_ui::components::{icon_button_as, IconSize, Tip as _};
-            icon_button_as(key, glyph, IconSize::Inline, tip, state, cx).tip(tip)
-        };
-        let doors = div()
-            .flex()
-            .when(!lit, |doors| doors.hidden())
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(S1))
-            .when(diff.local_thread().is_some(), |doors| {
-                doors.child(
-                    door(
-                        format!("changes-stage-{at}"),
-                        if staged { icons::CHECK } else { icons::PLUS },
-                        if staged { "Unstage" } else { "Stage" },
-                        if staged { IconState::Done } else { IconState::Plain },
-                    )
-                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        cx.emit(ChangesEvent::Stage { diff, path: stage_path.clone(), stage: !staged });
-                    })),
-                )
-            })
-            .child(
-                door(
-                    format!("changes-reviewed-{at}"),
-                    if reviewed { icons::CHECK_CIRCLE } else { icons::CIRCLE_DASHED },
-                    if reviewed { "Mark as not reviewed" } else { "Mark as reviewed" },
-                    if reviewed { IconState::Done } else { IconState::Plain },
-                )
-                .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-                    cx.stop_propagation();
-                    view.toggle_reviewed(diff, &review_path, cx);
-                })),
-            )
-            .when_some(diff.local_thread(), |doors, thread| {
-                doors.child(
-                    door(format!("changes-open-{at}"), icons::EXTERNAL, "Open file", IconState::Plain).on_click(
-                        cx.listener(move |_, _: &ClickEvent, _, cx| {
-                            cx.stop_propagation();
-                            cx.emit(ChangesEvent::Open { thread, path: open_path.clone() });
-                        }),
-                    ),
-                )
-            });
-        let ink = if folded { TEXT_2 } else { TEXT };
-        let parts = [
-            ferrite_ui::components::chevron_at(if folded { 0. } else { 1. }, ICON_SM, ink).into_any_element(),
-            div()
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .gap(px(S4))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .when(reviewed, |name| name.text_color(rgb(TEXT_3)))
-                        .child(SharedString::from(name)),
-                )
-                .child(div().min_w_0().truncate().text_color(rgb(TEXT_3)).child(SharedString::from(dir)))
-                .into_any_element(),
-            ferrite_ui::components::tabular(div())
-                .flex_shrink_0()
-                .text_color(rgb(OK))
-                .child(SharedString::from(format!("+{}", file.added)))
-                .into_any_element(),
-        ]
-        .into_iter()
-        .chain((file.removed > 0).then(|| {
-            ferrite_ui::components::tabular(div())
-                .flex_shrink_0()
-                .text_color(rgb(DANGER))
-                .child(SharedString::from(format!("\u{2212}{}", file.removed)))
-                .into_any_element()
-        }))
-        .chain([doors.into_any_element()]);
-        let state = if folded {
-            ferrite_ui::file_row::FileRowState::Rest
-        } else {
-            ferrite_ui::file_row::FileRowState::Open
-        };
-        let head = ferrite_ui::file_row::file_row(row_id, state, parts, cx)
-            .debug_selector(move || format!("changes-file-{at}"))
-            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.toggle_fold(diff, &fold_path, cx)));
-        let hunks = (!folded).then(|| {
-            let hunks = if changes.hide_whitespace {
-                &file.hunks_without_whitespace
-            } else {
-                &file.hunks
-            };
-            hunks_element(at, hunks, Layout { wrap: changes.wrap })
-        });
-        div()
-            .flex()
-            .flex_col()
-            .flex_shrink_0()
-            .child(head)
-            .children(hunks)
-    }
+/// What `files` add and remove, for any.
+fn total(files: &[Arc<DiffFile>]) -> Option<(u32, u32)> {
+    let sum = |count: fn(&DiffFile) -> u32| files.iter().map(|file| count(file)).sum();
+    (!files.is_empty()).then(|| (sum(|file| file.additions), sum(|file| file.deletions)))
 }
 
 /// Why the last stage or unstage did nothing, naming its file; pressing
@@ -1344,31 +933,22 @@ fn note(note: impl Into<SharedString>) -> Div {
 impl ChangesView {
     /// How many files the last read found, once it has landed.
     pub fn files_read(&self, diff: Diff) -> Option<usize> {
-        match &self.diffs.get(&diff)?.load {
-            Load::Read(files) => Some(files.len()),
-            _ => None,
-        }
+        self.files(diff).map(<[_]>::len)
     }
-}
 
-#[cfg(any(test, feature = "test-support"))]
-impl ChangesView {
     /// How many of `thread`'s diffs are held.
     pub fn held(&self, thread: ThreadKey) -> usize {
         self.diffs.keys().filter(|diff| diff.thread() == Some(thread)).count()
     }
 
-    pub fn reviewed_for_test(&self, diff: Diff, path: &str) -> bool {
-        self.diffs
-            .get(&diff)
-            .is_some_and(|changes| changes.reviewed.contains_key(path))
+    pub fn view_for_test(&self, diff: Diff) -> Option<&Entity<DiffView>> {
+        Some(&self.diffs.get(&diff)?.view)
     }
 
     pub fn stage_failure_for_test(&self, diff: Diff) -> Option<String> {
         let failure = self.diffs.get(&diff)?.stage_failure.as_ref()?;
         Some(format!("{} {}", failure.path, failure.message))
     }
-
 
     pub fn scope_label(&self, diff: Diff) -> Option<String> {
         Some(self.diffs.get(&diff)?.scope.label())

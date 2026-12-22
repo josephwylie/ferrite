@@ -42,13 +42,14 @@ impl CockpitView {
     /// pull request's Code is drawn by a view of its own
     /// (`ferrite_tools::changes::ChangesPane`), which its reader holds.
     pub(in crate::cockpit) fn changes_pane(&self, diff: Diff, cx: &mut Context<Self>) -> Div {
-        let inputs = self.changes_inputs(diff);
+        let inputs = self.changes_inputs(diff, cx);
         self.tools.changes
             .update(cx, |changes, cx| changes.pane(diff, inputs, cx))
     }
 
-    /// What `diff` draws of the window: its branch names and its `⋯`.
-    pub(in crate::cockpit) fn changes_inputs(&self, diff: Diff) -> ChangesInputs {
+    /// What `diff` draws of the window: its branch names, its scope's menu
+    /// and the prompt its comments go to.
+    pub(in crate::cockpit) fn changes_inputs(&self, diff: Diff, cx: &App) -> ChangesInputs {
         let thread = diff.local_thread();
         ChangesInputs {
             head: thread.and_then(|thread| self.thread_branch(thread)),
@@ -56,6 +57,9 @@ impl CockpitView {
                 .and_then(|thread| self.facts.get(thread))
                 .and_then(|facts| facts.default_branch.clone()),
             scope: self.doors().door(MenuTarget::ChangesScope(diff)),
+            composer: thread
+                .and_then(|thread| self.panes.get(self.pane_for(thread)?))
+                .map(|pane| pane.read(cx).composer.clone()),
         }
     }
 
@@ -70,7 +74,7 @@ impl CockpitView {
                 None => return,
             },
         };
-        if self.tools.changes.update(cx, |changes, _| changes.make(diff)) {
+        if self.tools.changes.update(cx, |changes, cx| changes.make(diff, cx)) {
             self.read_diff(diff, false, cx);
         }
         if let Some(head) = head {

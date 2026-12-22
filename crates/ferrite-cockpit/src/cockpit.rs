@@ -1818,7 +1818,7 @@ impl CockpitView {
             || self.details_hold_focus(window, cx)
             || native_text_focused
             || reader_text_focused
-            || self.terminal_holds_focus(window, cx)
+            || self.tool_holds_focus(window, cx)
             || pane_control_focused
         {
             // Native text, dialogs, and the Inbox keep their own keyboard focus.

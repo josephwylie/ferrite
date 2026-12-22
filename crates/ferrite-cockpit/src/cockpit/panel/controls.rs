@@ -444,7 +444,7 @@ impl CockpitView {
         };
         let held = self.panel_control_focused(window, cx)
             || self.panel_keys_held(window, cx)
-            || self.terminal_holds_focus(window, cx)
+            || self.tool_holds_focus(window, cx)
             || self.side_chat_holds_focus(window, cx);
         if !held {
             return false;
