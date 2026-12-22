@@ -425,7 +425,7 @@ impl FilesView {
                     if let Some(query) = files.tree.set_filter(text) {
                         cx.emit(FilesEvent::Search { thread, query });
                     } else if files.remote.is_some() {
-                        view.refresh(thread, cx);
+                        view.read_tree(thread, cx);
                     }
                     cx.notify();
                 }
@@ -474,7 +474,7 @@ impl FilesView {
             }
         }
         self.threads.insert(thread, files);
-        self.refresh(thread, cx);
+        self.read_tree(thread, cx);
     }
 
     /// Open `path` in `thread`'s editor (at `line`, 1-based). `keep` opens it
@@ -527,7 +527,7 @@ impl FilesView {
             }
         }
         if files.remote.is_some() {
-            self.refresh(thread, cx);
+            self.read_tree(thread, cx);
         }
         cx.notify();
     }
@@ -665,9 +665,15 @@ impl FilesView {
         cx.notify();
     }
 
-    /// Read the tree and git's word again: the Files tab is brought forward
-    /// again, and what changed in the checkout while it was away shows.
+    /// Read the tree, git's word and the open files again: the Files tab is
+    /// brought forward again, and what changed in the checkout while it was
+    /// away shows.
     pub fn refresh(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
+        self.read_tree(thread, cx);
+        self.follow_disk(thread, cx);
+    }
+
+    fn read_tree(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
         let Some(files) = self.files_of(thread) else {
             return;
         };
@@ -1625,7 +1631,7 @@ impl FilesView {
                 if dir {
                     files.tree.toggle(&press);
                     if files.remote.is_some() {
-                        view.refresh(thread, cx);
+                        view.read_tree(thread, cx);
                     }
                     cx.notify();
                 } else {
