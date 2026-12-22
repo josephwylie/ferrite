@@ -376,7 +376,6 @@ impl FilesView {
             }
             files.active = stored.active.filter(|at| *at < files.tabs.len());
             if let Some(active) = files.active {
-                files.tab_scroll.reveal(active);
                 let path = files.tabs[active].path.clone();
                 files.tree.reveal(&path);
             }
@@ -702,9 +701,6 @@ impl FilesView {
             let active = files.active.unwrap_or_default();
             if at < active { active - 1 } else { active.min(last) }
         });
-        if let Some(active) = files.active {
-            files.tab_scroll.reveal(active);
-        }
         cx.notify();
     }
 

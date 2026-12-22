@@ -12,7 +12,7 @@ use ferrite_ui::icons::{self, icon};
 use ferrite_ui::resize::{resize_edge, ResizeEdge};
 use ferrite_ui::stop::focusable;
 use ferrite_ui::surface_head::{surface_head, SurfaceHead};
-use ferrite_ui::tab_scroll::{self, Side};
+use ferrite_ui::tab_scroll::{self, Shown, Side};
 use ferrite_ui::theme;
 use gpui::component::button::Button;
 use gpui::prelude::*;
@@ -162,7 +162,8 @@ impl FilesView {
         if files.strip().is_empty() {
             return None;
         }
-        let tail = files.tab_scroll.settle(cx);
+        let shown = files.active.map(|at| Shown { thread, at, tabs: files.tabs.len() });
+        let tail = files.tab_scroll.settle(shown, cx);
         // A tab's most is `SURFACE_TAB_MAX_W`, its close button and padding in it.
         let name_most = SURFACE_TAB_MAX_W - S4 - 2. * S2 - IconSize::Compact.side();
         let tabs = files.strip().iter().zip(files.stops()).enumerate().map(|(at, (tab, (_, semantics)))| {
@@ -253,7 +254,7 @@ impl FilesView {
                             },
                         ))
                         .children(tabs)
-                        .children(tail),
+                        .child(tail),
                 )
                 .children(chevron(Side::Right)),
         )
