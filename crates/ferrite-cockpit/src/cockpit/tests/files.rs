@@ -50,6 +50,31 @@ fn the_door_opens_files_with_its_empty_word_and_the_tree(cx: &mut TestAppContext
     assert!(cx.debug_bounds("files-row-2").is_some(), "a press opens the folder");
 }
 
+/// `?` and words in the tree's filter search inside the checkout's files,
+/// and a press on a match opens its file at the line.
+#[gpui::test]
+fn a_question_mark_searches_in_files_and_a_match_opens_at_its_line(cx: &mut TestAppContext) {
+    let (view, thread, checkout, cx) = files_window("files-search", cx);
+    std::fs::write(checkout.join("src/lib.rs"), "one\ntwo\nthe needle\n").unwrap();
+    view.update(cx, |view, cx| view.run_opener(thread, Opener::Files, cx));
+    tick(cx);
+    let files = view.read_with(cx, |view, _| view.tools.files.clone());
+    files.update(cx, |files, cx| files.set_filter_for_test(thread, "?needle", cx));
+    // The index answers from a thread of its own.
+    let lost = std::time::Instant::now() + ferrite_core::doorbell::LOST_AFTER;
+    while files.read_with(cx, |files, _| files.row_names(thread).is_empty()) {
+        assert!(std::time::Instant::now() < lost, "the search never answered");
+        std::thread::sleep(Duration::from_millis(5));
+        tick(cx);
+    }
+    let row = cx.debug_bounds("files-row-0").expect("the match has a row");
+    cx.simulate_click(row.center(), gpui::Modifiers::none());
+    tick(cx);
+    assert_eq!(files.read_with(cx, |files, _| files.active_path(thread)), Some(checkout.join("src/lib.rs")));
+    let editor = files.read_with(cx, |files, _| files.shown_editor(thread).expect("a code file"));
+    assert_eq!(editor.read_with(cx, |editor, _| editor.caret_line_for_test()), 3);
+}
+
 #[gpui::test]
 fn an_image_from_the_tree_opens_the_lightbox_and_a_pdf_names_its_kind(cx: &mut TestAppContext) {
     let (view, thread, checkout, cx) = files_window("files-media", cx);
