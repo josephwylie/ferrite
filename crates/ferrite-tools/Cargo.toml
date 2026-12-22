@@ -30,6 +30,8 @@ futures = "0.3"
 # Files' saved tabs (files.json) and the editor's settings in them.
 serde = { workspace = true }
 serde_json = { workspace = true }
+# A CSV column's width: a Chinese or Japanese character takes two columns.
+unicode-width = "0.2"
 # A PDF page's pixels, for the renderer's image. Already in the tree via gpui.
 image = { version = "0.25.1", default-features = false, features = ["png"] }
 

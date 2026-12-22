@@ -2629,6 +2629,7 @@ dependencies = [
  "objc2-core-graphics",
  "serde",
  "serde_json",
+ "unicode-width",
  "windows 0.62.2",
 ]
 
