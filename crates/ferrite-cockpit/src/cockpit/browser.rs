@@ -1378,7 +1378,7 @@ impl CockpitView {
                 generation: None,
             });
         }
-        let focused = self.focused_thread(cx);
+        let focused = self.board_thread(cx);
         let mut candidates = Vec::new();
         for (thread, browser) in &self.browsers.threads {
             let Some(owner) = browser.owner else { continue };

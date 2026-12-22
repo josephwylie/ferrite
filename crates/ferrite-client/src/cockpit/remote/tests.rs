@@ -239,7 +239,8 @@ fn server_restarting(
     watched
 }
 
-/// A snapshot of a Server on `boot_id` with Thread 1 open.
+/// A snapshot of a Server on `boot_id` with Thread 1 open and Thread 2
+/// parked, whose row it has not read yet.
 fn one_thread_open(boot_id: &str) -> Snapshot {
     let state = serde_json::from_value(serde_json::json!({
         "thread": 1,
@@ -259,7 +260,7 @@ fn one_thread_open(boot_id: &str) -> Snapshot {
         threads: vec![state],
         roster: SharedRoster {
             open: vec![ThreadId::new(1)],
-            parked: Vec::new(),
+            parked: vec![ThreadId::new(2)],
         },
         decisions: Vec::new(),
         groups: None,
@@ -909,6 +910,25 @@ fn a_restart_onto_the_same_boot_keeps_the_mirrors_and_resumes_each_thread() {
     );
     pump_until(&mut window, |window| shows(window, thread, "after"));
     assert!(shows(&window, thread, "before"), "the mirror as it was drawn");
+    let _ = std::fs::remove_dir_all(&store);
+}
+
+/// A Server names the Threads it parked before it has read their rows: a
+/// window that has just attached takes none of them for a deleted one.
+#[test]
+fn a_parked_thread_whose_row_is_not_read_yet_is_known() {
+    let store = scratch("parked-unread");
+    let _watched = server_restarting(&store, |_| ("b-1", Some("i-1")), None);
+    let (mut window, open) = window_on(&store);
+    pump_until(&mut window, |window| window.thread(open).is_some());
+    let parked = window
+        .resolve(&ferrite_core::SavedThread {
+            machine: ferrite_core::MachineKey(None),
+            thread: ThreadId::new(2),
+        })
+        .unwrap();
+    assert_eq!(window.known_threads(), [open, parked].into());
+    assert_eq!(window.holds(parked), Some(true));
     let _ = std::fs::remove_dir_all(&store);
 }
 

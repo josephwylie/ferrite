@@ -333,7 +333,15 @@ impl Engine {
                 self.store
                     .fork(thread, request.before.as_deref(), native.as_ref())
             })
-            .and_then(|fork| self.revive(fork).map(|()| fork));
+            .and_then(|fork| {
+                // It has no Session of its own to ask yet: what this
+                // Thread's agent said, the permission mode among it, is the
+                // fork's until its own says otherwise.
+                self.threads[&thread]
+                    .announced
+                    .copy_to(&self.store.dir().join(fork.to_string()).join("announced.json"));
+                self.revive(fork).map(|()| fork)
+            });
         if let Ok(fork) = made {
             if let (Some(draft), Some(state)) = (draft, self.threads.get_mut(&fork)) {
                 state.native_queue.give_back(draft, false);

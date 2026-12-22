@@ -133,7 +133,7 @@ impl CockpitView {
             let index = self.pane_for(thread)?;
             Some(self.panes[index].read(cx).selected.clone())
         };
-        let thread = self.focused_thread(cx)?;
+        let thread = self.board_thread(cx)?;
         Some(Place {
             thread,
             subject: subject_of(thread)?,
@@ -186,14 +186,14 @@ impl CockpitView {
         } else {
             // What `switch_thread` reads before the switch, read at the
             // press: the Thread is back only once its Server answers.
-            let shown = self.focused_thread(cx);
+            let shown = self.board_thread(cx);
             let on_stop = self.panel_control_focused(window, cx);
             self.revive_thread_in(
                 thread,
                 window,
                 move |view, _, window, cx| {
                     view.show_subject(thread, subject, window, cx);
-                    if on_stop && view.focused_thread(cx) != shown {
+                    if on_stop && view.board_thread(cx) != shown {
                         window.blur(cx);
                     }
                     cx.notify();

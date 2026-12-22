@@ -353,6 +353,9 @@ pub enum TranscriptEvent {
     /// the Block that showed the passage: a Reply chip in the Pane's tray
     /// (`Composer::reply`).
     Reply(ferrite_core::replies::Reply, Option<BlockId>, Option<gpui::base::TextSelectionAnchor>),
+    /// A selection's `Ask in side chat`: the passage, for the Thread's side
+    /// chat.
+    AskAside(ferrite_core::replies::Reply),
     /// A background call's `View live output ▸`: the Background tasks
     /// pane.
     OpenBackground,

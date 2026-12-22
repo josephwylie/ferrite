@@ -366,7 +366,7 @@ impl Cockpit {
     pub fn heard(&self, machine: MachineId) -> bool {
         self.machines
             .get(&machine)
-            .is_some_and(|machine| machine.known().next().is_some())
+            .is_some_and(|machine| machine.parked.named().is_some())
     }
 
     /// `machine`, held, or why not.
@@ -2825,6 +2825,11 @@ impl Cockpit {
             return Ask::answered(Ok(()));
         }
         self.ask_on_then(thread, |thread| Op::Revive { thread }, done, Follow::Reopened(thread))
+    }
+
+    /// Revive a parked Thread that no Pane of the board is for (`set_aside`).
+    pub fn reopen_aside(&mut self, thread: ThreadKey) -> Ask<()> {
+        self.ask_on(thread, |thread| Op::Revive { thread }, done)
     }
 
     /// `reopen`, waited for: an import's, which still waits for each of

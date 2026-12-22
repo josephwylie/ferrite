@@ -15,6 +15,57 @@ pub(super) struct FieldWatch {
 }
 
 impl CockpitView {
+    /// The Pane the board shows, by its index in this window's mirror; with
+    /// none, one no Pane has. A core act can receive roster changes before
+    /// the next pump reconciles the Panes; another Thread's old index must
+    /// never receive this one's input.
+    pub(super) fn board_pane(&self, cx: &gpui::App) -> usize {
+        match self.cockpit.read(cx).roster().focused() {
+            Some(identity) => self.index_of(identity).unwrap_or(0),
+            None => self.panes.len(),
+        }
+    }
+
+    /// The Thread the board shows: the window's own, whose nav row, head
+    /// and Panel it draws.
+    pub(super) fn board_thread(&self, cx: &gpui::App) -> Option<ThreadKey> {
+        self.cockpit.read(cx).roster().focused_thread()
+    }
+
+    /// The Panes there should be, in their order: the roster's, then the
+    /// side chats'.
+    pub(super) fn wanted_panes<'a>(&'a self, cx: &'a gpui::App) -> impl Iterator<Item = PaneIdentity> + 'a {
+        let forks = self.panel.side_chat.read(cx).settled();
+        let roster = self.cockpit.read(cx).roster().panes().iter().copied();
+        // One parked when its Server restarted has none until it is back.
+        let open = forks.into_iter().filter(|fork| self.cockpit.read(cx).thread(*fork).is_some());
+        roster.chain(open.map(PaneIdentity::Thread))
+    }
+
+    /// The Pane the operator types in, whose Composer, requests and turn
+    /// the keys act on: the board's, or while they are in it the side
+    /// chat's beside it. None has the keys while its fork is on its way.
+    pub(super) fn focused(&self, cx: &gpui::App) -> usize {
+        if self.in_side_chat(cx) {
+            return self.side_chat_pane(cx).unwrap_or(self.panes.len());
+        }
+        self.board_pane(cx)
+    }
+
+    /// `focused`'s Thread.
+    pub(super) fn focused_thread(&self, cx: &gpui::App) -> Option<ThreadKey> {
+        if self.in_side_chat(cx) {
+            return self.panes.get(self.focused(cx))?.thread();
+        }
+        self.board_thread(cx)
+    }
+
+    /// Whether Pane `index` draws as the one in use: the board's does
+    /// beside a side chat with the keys, and the side chat's with them.
+    pub(super) fn in_use(&self, index: usize, cx: &gpui::App) -> bool {
+        index == self.board_pane(cx) || index == self.focused(cx)
+    }
+
     /// Whether a text field holds the keyboard the pump must leave alone:
     /// the focused node sits inside a Composer the last frame drew, and that
     /// Composer is none of the pump's own, a Pane's prompt or the field it

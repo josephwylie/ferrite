@@ -663,7 +663,7 @@ impl CockpitView {
     /// focused Thread's PR, hung from its Pane's top edge. Nothing when the
     /// PR reports no checks.
     pub(crate) fn open_checks(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let Some(thread) = self.focused_thread(cx) else {
+        let Some(thread) = self.board_thread(cx) else {
             return;
         };
         let has_checks = self.facts.pr(thread).is_some_and(|pr| pr.checks.is_some());

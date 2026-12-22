@@ -1395,7 +1395,7 @@ fn deleting_a_thread_preserves_a_shared_registered_worktree() {
 }
 
 /// A Thread from before the registry, bound to an unregistered worktree,
-/// takes its clean tree with it.
+/// takes its clean tree with it, once no other Thread works there.
 #[test]
 fn deleting_a_legacy_worktree_thread_removes_its_tree() {
     let root = scratch("delete-legacy-worktree");
@@ -1419,8 +1419,11 @@ fn deleting_a_legacy_worktree_thread_removes_its_tree() {
     };
     let (thread, writer) = store.create(Provider::Claude, None, binding).unwrap();
     drop(writer);
+    let fork = store.fork(thread, None, None).unwrap();
     let mut engine = Engine::try_new(store, Box::new(Fake::default())).unwrap();
 
+    engine.delete(fork).unwrap();
+    assert!(path.exists(), "the Thread it was forked from works there");
     engine.delete(thread).unwrap();
 
     assert!(!path.exists(), "the clean tree is removed");

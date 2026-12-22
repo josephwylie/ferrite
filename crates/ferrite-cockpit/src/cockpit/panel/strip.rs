@@ -180,7 +180,9 @@ impl CockpitView {
             Opener::Files => self.upsert_surface(thread, SurfaceId::Files, cx),
             Opener::Changes => self.upsert_surface(thread, SurfaceId::Changes, cx),
             Opener::PullRequest => self.open_pr_surface(thread, cx),
-            Opener::SideChat => self.open_side_chat(thread, cx),
+            Opener::SideChat => {
+                self.open_side_chat(thread, cx);
+            }
             Opener::Background => self.open_background(thread, cx),
             Opener::Overview => self.open_panel(thread, cx),
         }
@@ -566,7 +568,7 @@ impl CockpitView {
     /// The `+ menu` command: the focused Thread's Panel opens with its
     /// opener menu up under the head's left end.
     pub(in crate::cockpit) fn open_surface_menu(&mut self, cx: &mut Context<Self>) {
-        let Some(thread) = self.focused_thread(cx) else {
+        let Some(thread) = self.board_thread(cx) else {
             return;
         };
         if !self.panel_open(thread) {

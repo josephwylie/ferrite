@@ -2616,7 +2616,8 @@ impl Engine {
     /// Delete a Thread for good: its log and directory. Registered project
     /// worktrees survive as durable, adoptable workspace inventory. Only a
     /// legacy unregistered worktree binding is removed, and then only when
-    /// clean (`git status` defines clean); its branch is never deleted.
+    /// no other Thread works in it and it is clean (`git status` defines
+    /// clean); its branch is never deleted.
     /// A Thread whose log does not read names no binding: its directory
     /// alone goes, and the Thread is deleted only once it has.
     pub fn delete(&mut self, thread: ThreadId) -> Result<(), DeleteError> {
@@ -2638,6 +2639,12 @@ impl Engine {
                 );
                 None
             }
+        };
+        // A fork works where its source does: the last Thread there takes
+        // the tree.
+        let legacy = match legacy {
+            Some((_, path)) if self.threads_in_worktree(&path).map_err(DeleteError::Io)?.iter().any(|other| *other != thread) => None,
+            alone => alone,
         };
         let live = self
             .threads

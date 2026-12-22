@@ -423,7 +423,7 @@ impl CockpitView {
     pub(super) fn open_draft(&mut self, target: DraftTarget, cx: &mut Context<Self>) {
         let provider = self
             .panes
-            .get(self.focused(cx))
+            .get(self.board_pane(cx))
             .map(|pane| match pane.read(cx).draft() {
                 Some(draft) => draft.binding.provider().clone(),
                 None => {

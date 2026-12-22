@@ -102,7 +102,7 @@ impl NavView {
     }
 
     /// The rows a shelf draws: all of them open (Parked's first pages),
-    /// folded only the shown Thread's.
+    /// and either way those that stand (`ThreadRow::stands`).
     pub fn shelf_rows<'a>(
         &self,
         inputs: &'a NavInputs,
@@ -118,14 +118,13 @@ impl NavView {
         shelf: Shelf,
         open: bool,
     ) -> Vec<&'a crate::ThreadRow> {
-        let rows = state.shelf(shelf);
-        if !open {
-            return rows.iter().filter(|row| row.selected).collect();
-        }
-        match shelf {
-            Shelf::Parked => rows.iter().take(self.parked_shown).collect(),
-            _ => rows.iter().collect(),
-        }
+        let drawn = match shelf {
+            _ if !open => 0,
+            Shelf::Parked => self.parked_shown,
+            _ => usize::MAX,
+        };
+        let rows = state.shelf(shelf).iter().enumerate();
+        rows.filter(|(at, row)| *at < drawn || row.stands(shelf)).map(|(_, row)| row).collect()
     }
 
     /// Whose hover card stands this frame: the row last drawn that the
@@ -209,9 +208,9 @@ impl NavView {
                 anchored = true;
             }
             rows.push(self.shelf_header(inputs, shelf, all.len(), cx));
-            // Its body: the rows between the shown Thread's (which a fold
-            // keeps) ride one clip each, so they close without the
-            // Thread's row, or the rows below, jumping.
+            // Its body: the rows between those that stand (which a fold
+            // keeps) ride one clip each, so they close without a standing
+            // row, or the rows below, jumping.
             let (shown, moving) = self.shelf_shown(inputs, shelf, now, reduced);
             folding |= moving;
             let name = list::shelf_key(shelf);
@@ -230,7 +229,7 @@ impl NavView {
                     Shelf::Working => self.listed(inputs, row, None, card, &mut faces, cx),
                     Shelf::Snoozed | Shelf::Parked => self.shelved(inputs, row, shelf, card, &mut faces, cx),
                 };
-                if row.selected {
+                if row.stands(shelf) {
                     clip(&mut body, &mut rows);
                     rows.push(face);
                 } else {

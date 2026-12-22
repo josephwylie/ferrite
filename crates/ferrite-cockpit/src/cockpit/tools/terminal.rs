@@ -110,7 +110,7 @@ impl CockpitView {
     /// (`render`'s) leaves it alone, else it would hand the keyboard back to
     /// the Composer every frame.
     pub(in crate::cockpit) fn terminal_holds_focus(&self, window: &Window, cx: &gpui::App) -> bool {
-        self.focused_thread(cx).is_some_and(|thread| {
+        self.board_thread(cx).is_some_and(|thread| {
             self.shown_terminal(thread)
                 .is_some_and(|number| {
                     self.tools.terminals.read(cx).holds_focus(thread, number, window, cx)
@@ -132,7 +132,7 @@ impl CockpitView {
         Some(TerminalInputs {
             thread,
             number: self.shown_terminal(thread)?,
-            focused: self.focused_thread(cx) == Some(thread),
+            focused: self.board_thread(cx) == Some(thread),
         })
     }
 }
