@@ -209,7 +209,7 @@ impl Manual {
     pub fn finish(&mut self, reason: Finish) -> Option<(Document, u64)> {
         #[cfg(feature = "browser-smoke")]
         if self.active {
-            ferrite_pane::visual::hold_trace::record(serde_json::json!({
+            ferrite_pane::visual::smoke_trace::hold(serde_json::json!({
                 "kind": "finish",
                 "reason": format!("{reason:?}"),
                 "tab": self.peers.as_ref().map(|(_, tab)| *tab),

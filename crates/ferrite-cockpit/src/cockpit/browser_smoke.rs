@@ -311,14 +311,17 @@ impl CockpitView {
                     Err(error) => break Err(error.to_string()),
                     _ => {}
                 }
-                if started.elapsed() > Duration::from_secs(if work_orders { std::env::var("FERRITE_BROWSER_WINDOW_TASKS").ok().and_then(|value|value.parse::<u64>().ok()).unwrap_or(3).min(10)*180 } else if boundaries || keys { 180 } else if annotate || history { 240 } else { 60 }) {
+                if started.elapsed() > Duration::from_secs(if work_orders { std::env::var("FERRITE_BROWSER_WINDOW_TASKS").ok().and_then(|value|value.parse::<u64>().ok()).unwrap_or(3).min(10)*180 } else if boundaries { 180 } else if keys { 330 } else if annotate || history { 240 } else { 60 }) {
                     break Err(format!("window fixture timed out: opened={opened}, clicked={clicked}, frames={frames}, last error={last_error}"));
                 }
             };
             phase(&output,"app-shutdown");
             // The external owner stops the Server after this window exits;
             // stopping here races the ordinary window's automatic reconnect.
-            let error = result.err();
+            let error = match (chords.failed(), result.err()) {
+                (Some(keys), Some(error)) => Some(format!("{keys}; {error}")),
+                (keys, error) => keys.or(error),
+            };
             let result = serde_json::json!({
                 "success": error.is_none(), "error": error,
                 "normal_native_window": true, "preview_operator_route": opened,

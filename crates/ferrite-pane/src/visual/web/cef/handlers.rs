@@ -704,7 +704,13 @@ wrap_load_handler! {
 wrap_find_handler! {
     struct ViewFind { state: Arc<ViewState>, generation: u64 }
     impl FindHandler {
-        fn on_find_result(&self, _browser: Option<&mut Browser>, _identifier: ::std::os::raw::c_int, count: ::std::os::raw::c_int, _selection_rect: Option<&Rect>, active_match_ordinal: ::std::os::raw::c_int, _final_update: ::std::os::raw::c_int) {
+        fn on_find_result(&self, _browser: Option<&mut Browser>, identifier: ::std::os::raw::c_int, count: ::std::os::raw::c_int, _selection_rect: Option<&Rect>, active_match_ordinal: ::std::os::raw::c_int, final_update: ::std::os::raw::c_int) {
+            #[cfg(feature = "browser-smoke")]
+            crate::visual::smoke_trace::find(serde_json::json!({
+                "answer": identifier, "count": count, "active": active_match_ordinal, "final": final_update != 0,
+            }));
+            #[cfg(not(feature = "browser-smoke"))]
+            let _ = (identifier, final_update);
             // Chromium counts as it goes: -1 is a number it does not have yet.
             let (Ok(count), Ok(active)) = (count.try_into(), active_match_ordinal.try_into()) else { return };
             self.state.navigation(self.generation, |state| {

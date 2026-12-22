@@ -452,7 +452,7 @@ impl Inner {
     fn leave(&self, why: Leaving, window: Option<&Window>) {
         #[cfg(feature = "browser-smoke")]
         if self.browser.borrow().is_some() {
-            crate::visual::hold_trace::record(serde_json::json!({
+            crate::visual::smoke_trace::hold(serde_json::json!({
                 "kind": "leave",
                 "source": format!("{why:?}"),
                 "pressed": self.pressed.get(),

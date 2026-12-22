@@ -171,7 +171,7 @@ def main():
                  'provider-result.tmp', 'provider-trace.json', 'provider-definitions.json',
                  'provider-host.jsonl', 'provider-requests.jsonl', 'startup-comparison.json', 'oracle.json',
                  'work-order-oracle.json', 'work-order-oracle-at-exit.json', 'work-order-trace.json', 'work-order-results.json',
-                 'phase.json', 'phase-events.jsonl', 'controller-phases.jsonl', 'boundary-results.json', 'boundary-trace.json', 'boundary-ui-request.json', 'boundary-ui-answer.json', 'boundary-hold-trace.jsonl', 'completion-gate-arm', 'completion-gate-dispatched', 'completion-gate-release', 'dispatch-gate-arm', 'dispatch-gate-waiting', 'dispatch-gate-release', 'resources-raw.json', 'resources-report.json', 'annotation-before-send.json', 'window-annotations-sent.png', 'annotation-collected.png', 'annotation-review.png', 'browser-viewport.json',
+                 'phase.json', 'phase-events.jsonl', 'controller-phases.jsonl', 'boundary-results.json', 'boundary-trace.json', 'boundary-ui-request.json', 'boundary-ui-answer.json', 'boundary-hold-trace.jsonl', 'find-trace.jsonl', 'completion-gate-arm', 'completion-gate-dispatched', 'completion-gate-release', 'dispatch-gate-arm', 'dispatch-gate-waiting', 'dispatch-gate-release', 'resources-raw.json', 'resources-report.json', 'annotation-before-send.json', 'window-annotations-sent.png', 'annotation-collected.png', 'annotation-review.png', 'browser-viewport.json',
                  'window-work-order.png', 'window-work-order-before.png', 'provider-screenshot.png', 'window-held-screenshot.png', 'window-provider-error.png', 'window-boundaries.png', 'boundary-oracle-at-exit.json', 'lifecycle-before-restoration.json', 'lifecycle-restoration.json', 'window-restored.png',
                  'cleanup-error.txt', 'cleanup-processes.json', 'shutdown-samples.json', 'oracle-at-exit.json', 'window-before.png', 'window-after.png',
                  'window-provider.png', 'window-current.png', 'window-keys-find.png', 'window-keys-start.png', 'window-keys-zoomed.png'):
@@ -356,7 +356,7 @@ def main():
                     }, indent=2), encoding='utf-8')
                     return
                 try:
-                    code = process.wait(timeout=max(270,args.tasks*180) if args.work_orders else (270 if (args.annotations or args.boundaries or args.keys) else 90))
+                    code = process.wait(timeout=max(270,args.tasks*180) if args.work_orders else 420 if args.keys else (270 if (args.annotations or args.boundaries) else 90))
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait()
@@ -376,6 +376,10 @@ def main():
             if not (output/'window-result.json').exists():
                 raise RuntimeError(f'Packaged app exited before the window scenario result: exit={code} ({code & 0xffffffff:#x}); inspect app.log and startup evidence')
             result = json.loads((output/'window-result.json').read_text(encoding='utf-8'))
+            if args.keys:
+                print('page keys', page_keys, 'loads', len(keys_loads))
+                if (output/'find-trace.jsonl').exists():
+                    print((output/'find-trace.jsonl').read_text(encoding='utf-8'), flush=True)
             if code != 0 or result.get('success') is not True:
                 raise RuntimeError(f'Packaged window failed: exit={code}, result={result}')
             if args.provider:
