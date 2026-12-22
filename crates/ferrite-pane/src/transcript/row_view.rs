@@ -28,7 +28,7 @@ impl Render for RowView {
         else {
             return div().into_any_element();
         };
-        // A path underline mid-fade: draw again next frame.
+        // A hover blend mid-fade: draw again next frame.
         if crate::file_links::take_fading() {
             cx.notify();
         }

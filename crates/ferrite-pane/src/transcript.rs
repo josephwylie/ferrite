@@ -379,8 +379,8 @@ pub struct TranscriptView {
     /// A turn's work folding away under its fold at its end.
     fold_away: Option<fold_away::FoldAway>,
     /// When the streaming answer last grew: its new words fade in by the
-    /// run (`rich::Markdown::streaming`), and this transcript asks for the
-    /// frames until the last has landed.
+    /// run (`rich::Markdown::streaming`), and its row asks for the frames
+    /// until the last has landed (`row_view`).
     streamed_at: Option<Instant>,
     /// When the turn last ended: every streamed fade still running lands
     /// within `motion::STREAM_LAND` of it (Claude's fast finish).
@@ -636,8 +636,8 @@ impl TranscriptView {
 
     /// Nothing under this transcript's namespace can be drawn again: the
     /// transcript was released, or its history regenerated under a new
-    /// namespace. Release its ⌘-click route, its laid-out targets and its
-    /// native text, unless another transcript has taken the namespace.
+    /// namespace. Release its ⌘-click route and its native text, unless
+    /// another transcript has taken the namespace.
     /// A Subject switch keeps both transcripts and their namespaces.
     fn forget_namespace(&self, owner: gpui::EntityId, cx: &mut App) {
         if crate::file_links::release_scope(&self.input.presentation.namespace, owner, cx) {
@@ -1660,9 +1660,6 @@ impl Render for TranscriptView {
                 self.input.presentation.selection_scope
             });
         let latest = self.scroll_to_end_pill(cx);
-        if crate::file_links::take_fading() {
-            cx.notify();
-        }
         let reply = self.reply_float(window, cx);
         let message_menu = self.message_menu_float(cx);
         let find_bar = self.find_bar(cx);

@@ -320,21 +320,19 @@ pub fn scopes(cx: &App) -> Vec<SharedString> {
 }
 
 thread_local! {
-    /// A path underline mid-fade was drawn this frame: the transcript keeps
-    /// rendering until it settles (`take_fading`).
-    static PATH_FADING: Cell<bool> = const { Cell::new(false) };
+    /// A hover blend mid-fade was drawn: the row that drew it is drawn again
+    /// until it settles (`take_fading`).
+    static HOVER_FADING: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Whether an underline was drawn mid-fade since the last ask.
+/// Whether a hover blend was drawn mid-fade since the last ask.
 pub(crate) fn take_fading() -> bool {
-    PATH_FADING.with(|fading| fading.replace(false))
+    HOVER_FADING.with(|fading| fading.replace(false))
 }
 
-/// Something else mid-fade was drawn this frame (a hover blend, a Markdown
-/// link's underline): the transcript keeps rendering until it
-/// settles, on the same clock as the path underlines.
+/// A hover blend mid-fade was drawn: its row draws again until it settles.
 pub(crate) fn mark_fading() {
-    PATH_FADING.with(|fading| fading.set(true));
+    HOVER_FADING.with(|fading| fading.set(true));
 }
 
 /// Wire `element` as a path target: the pointer cursor, its underline's

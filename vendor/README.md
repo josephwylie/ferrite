@@ -206,7 +206,10 @@ Remove each knob when upstream offers an equivalent.
 Native selection registration updates one participant at a time, then sweeps
 and publishes once after the frame. `TextSelectionDocument` separates retained
 logical text membership from viewport geometry; its owner wrapper replays the
-visible registrations when a cached view reuses its scene. Viewport unmounting
+visible registrations when a cached view reuses its scene. Each registration
+names the view that painted it, and the wrapper drops one whose view is not in
+the frame (`Window::is_view_drawn`), so any mix of redrawn and reused rows
+keeps exactly the text on screen. Viewport unmounting
 preserves selection, while logical eviction, source replacement, scope changes
 and owner unmounting clear it. Only active endpoints pin native text states
 beyond the host cache. Logical inline/UTF-8 positions preserve partial ranges
