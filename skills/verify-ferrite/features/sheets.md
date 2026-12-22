@@ -64,7 +64,10 @@ Preconditions:
   open Settings: `fv focus` is `settings-card`, and typing and `enter` change nothing
   behind it. `tab` and `shift-tab` go round its controls, `shift-tab` first to the last.
   One `escape` closes it, and `fv focus` is where it was. Usage (`ctrl-shift-u`), Pull
-  requests and the palette do the same.
+  requests and the palette do the same. So does one opened from another: `ctrl-k`,
+  "Settings", `enter`, `escape` is back in the terminal. A rename in the sidebar (`cmd-shift-e`,
+  `f2`) ends as any of them opens (`fv find rename-field`: `nothing drawn`), and the list
+  has the keyboard back after.
 
 ## Gotchas
 

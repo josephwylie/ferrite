@@ -162,13 +162,18 @@ impl PrsView {
         self.project
     }
 
-    /// What holds the keyboard while the destination shows.
+    /// What holds the keyboard while the destination shows: the part it is
+    /// in, else the marked row, else the view.
     pub fn focus_target(&self, window: &Window, cx: &App) -> FocusHandle {
         if self.head_focus.contains_focused(window, cx) {
-            self.head_focus.clone()
-        } else {
-            self.focus.clone()
+            return self.head_focus.clone();
         }
+        let on_row = !self.focus.is_focused(window) && self.focus.contains_focused(window, cx);
+        self.selected
+            .filter(|number| !self.detail && !on_row && self.rows().iter().any(|row| row.number == *number))
+            .and_then(|number| self.row_focus.get(&number))
+            .unwrap_or(&self.focus)
+            .clone()
     }
 
     /// The state the list is filtered to.
