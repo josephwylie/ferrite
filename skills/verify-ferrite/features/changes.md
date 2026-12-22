@@ -41,8 +41,9 @@ Preconditions:
 - **A commit's diff.** Commit twice on a branch. `fv click --selector changes-scope`, press
   `Commits`, then a subject: the diff is that commit's, and the picker says its subject,
   cut short when it is long.
-- **The last turn.** Pick `Last turn` with no turn run yet: the tab says so in words. With a
-  signed-in agent, have it edit a file next to an edit of yours: only its own shows.
+- **The last turn.** Pick `Last turn` with no turn run yet: the tab says so in words. Edit a
+  file, then have a signed-in agent (`fv launch --operator-home`) edit two others: only its
+  two show. What you edit after the turn shows too (ADR 0021).
 - **The buttons.** `fv click --selector changes-split`, `changes-wrap`, `changes-fold`,
   `changes-refresh`.
 - **A comment.** `fv click --selector diff-row-0-1`, then `diff-add-comment`. `fv type
