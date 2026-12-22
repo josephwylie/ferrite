@@ -60,3 +60,37 @@ pub(super) fn no_cli() -> io::Result<(Process, (ChildStdin, ChildStdout, ChildSt
     );
     Ok((process, (null()?.into(), null()?.into(), null()?.into())))
 }
+
+#[cfg(test)]
+mod tests {
+    use ferrite_core::SessionEvent;
+
+    use super::LineProbe;
+
+    const BANNER: &str = "Update available! Run: npm i -g the-cli";
+
+    #[test]
+    fn claude_passes_over_a_line_that_is_not_json_and_goes_on() {
+        let mut probe = LineProbe::claude().unwrap();
+        assert!(probe.take(BANNER));
+        assert!(probe.events().is_empty());
+        let word = r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}}"#;
+        assert!(probe.take(word));
+        let texts: Vec<_> = probe
+            .events()
+            .into_iter()
+            .filter_map(|event| match event {
+                SessionEvent::TextDelta { text } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, ["hi"]);
+    }
+
+    #[test]
+    fn codex_passes_over_a_line_that_is_not_json_and_goes_on() {
+        let mut probe = LineProbe::codex().unwrap();
+        assert!(probe.take(BANNER));
+        assert!(probe.events().is_empty());
+    }
+}
