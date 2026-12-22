@@ -77,8 +77,10 @@ Usage windows and their warnings are a subscription's, not a Thread's
 _Avoid_: login, profile, user; sign-in (how a CLI keeps its credential).
 
 **Usage**
-The page, in the board's place, with every Account's windows: how much of
-each is used and when it resets. A window is named by its length and, where
+The page, in the board's place, with what this computer's Claude and Codex
+spent, in tokens or at API prices (an **estimate**: no subscription charges
+it), and every Account's windows: how much of each is used and when it
+resets. A window is named by its length and, where
 it meters some models alone, by those (`Weekly · Opus`). The **pace mark** on
 its bar stands where even spending would be now.
 _Avoid_: limits, quota (a provider's own words); plan usage.
