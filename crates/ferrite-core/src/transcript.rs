@@ -931,6 +931,15 @@ pub enum Input {
     /// Never recorded — a log that replayed itself would grow one revival
     /// line per restart.
     Revived,
+    /// Nothing the Subject ran runs any more: it settled, went away or lost
+    /// its Session. Never recorded: the log holds what said so.
+    Retired,
+    /// Another name of the Subject brought its records in among these, and a
+    /// turn that ended under one name leaves what the other ran, `running`,
+    /// running. Never recorded: the log holds the alias.
+    Joined {
+        running: std::collections::BTreeSet<String>,
+    },
     /// A highlighter's answer, arriving whenever it is ready.
     Highlighted {
         block: BlockId,
@@ -1323,7 +1332,7 @@ fn tail_of(text: &str, bytes: usize) -> &str {
 pub(crate) struct Runtime {
     progress: Progress,
     output_tails: std::collections::BTreeMap<String, OutputTail>,
-    running_calls: std::collections::BTreeSet<String>,
+    pub(crate) running_calls: std::collections::BTreeSet<String>,
     status: Status,
     model: Option<String>,
     session_id: Option<String>,
@@ -1471,20 +1480,6 @@ impl Transcript {
         self.advance_revision();
     }
 
-    pub(crate) fn clear_activity(&mut self) -> Update {
-        if matches!(self.status, Status::Streaming | Status::Blocked) {
-            self.status = Status::Idle;
-        }
-        self.turn_started = None;
-        self.progress.disconnected();
-        let update = Update {
-            dirty: self.retire_tools(Retire::All),
-            ..Update::default()
-        };
-        self.advance_revision();
-        update
-    }
-
     pub(crate) fn runtime(&self) -> Runtime {
         Runtime {
             progress: self.progress.clone(),
@@ -1519,6 +1514,48 @@ impl Transcript {
             rate_limits: self.rate_limits.clone(),
             plan: self.plan.clone(),
         }
+    }
+
+    /// The calls and visuals still running here, for a Subject this one joins.
+    pub(crate) fn running(&self) -> std::collections::BTreeSet<String> {
+        use crate::visual::Status;
+        self.blocks
+            .iter()
+            .filter_map(|block| match &block.body {
+                Body::Tool(tool) if tool.state == ToolState::Running => Some(tool.call.clone()),
+                Body::Visual(visual)
+                    if matches!(visual.status, Status::Drawing | Status::Checking) =>
+                {
+                    Some(visual.id.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn resume(&mut self, running: &std::collections::BTreeSet<String>) -> Vec<BlockId> {
+        use crate::visual::Status;
+        self.blocks
+            .iter_mut()
+            .filter_map(|block| {
+                match &mut block.body {
+                    Body::Tool(tool)
+                        if matches!(tool.state, ToolState::Unavailable | ToolState::Stopped)
+                            && running.contains(&tool.call) =>
+                    {
+                        tool.state = ToolState::Running
+                    }
+                    Body::Visual(visual)
+                        if matches!(&visual.status, Status::Failed(why) if why == VISUAL_UNFINISHED)
+                            && running.contains(&visual.id) =>
+                    {
+                        visual.status = Status::Checking
+                    }
+                    _ => return None,
+                }
+                Some(block.id)
+            })
+            .collect()
     }
 
     pub(crate) fn restore_runtime(&mut self, runtime: Runtime) {
@@ -1876,12 +1913,29 @@ impl Transcript {
             .iter()
             .position(|block| block.prompt_id.as_deref() == Some(prompt))
             .unwrap_or(0);
-        let evicted: Vec<BlockId> = self.blocks.drain(start..).map(|block| block.id).collect();
-        if evicted.is_empty() {
+        if start == self.blocks.len() {
             return Update::default();
         }
-        let cut = evicted[0];
-        self.reasoning_parts.retain(|_, id| *id < cut);
+        let evicted = self.blocks.drain(start..).map(|block| block.id).collect();
+        self.rewound();
+        // What replaced the last visual left went with the rest.
+        let last = self.blocks.iter_mut().rev().find_map(|block| match &mut block.body {
+            Body::Visual(visual) => Some((block.id, visual)),
+            _ => None,
+        });
+        let back = last.filter(|(_, visual)| visual.replaced).map(|(block, visual)| {
+            visual.replaced = false;
+            block
+        });
+        Update {
+            dirty: back.into_iter().collect(),
+            evicted,
+            ..Update::default()
+        }
+    }
+
+    /// Forget what the turns a rewind dropped left behind.
+    fn rewound(&mut self) {
         self.section.clear();
         self.thinking_open = false;
         self.thought = None;
@@ -1892,10 +1946,6 @@ impl Transcript {
         self.turn_outcome = None;
         self.forget_evicted();
         self.advance_revision();
-        Update {
-            evicted,
-            ..Update::default()
-        }
     }
 
     /// The Block a reasoning summary part streams into, while it lives.
@@ -1908,9 +1958,9 @@ impl Transcript {
     /// Release what only evicted Blocks needed. One pass over the Blocks
     /// left, however many calls are remembered.
     fn forget_evicted(&mut self) {
-        let first = self.blocks.first().map(|block| block.id);
+        let blocks = &self.blocks;
         self.reasoning_parts
-            .retain(|_, id| first.is_some_and(|first| *id >= first));
+            .retain(|_, id| blocks.binary_search_by_key(id, |block| block.id).is_ok());
         let mut calls = std::collections::HashSet::new();
         let mut running = std::collections::HashSet::new();
         for block in &self.blocks {
@@ -2003,7 +2053,15 @@ impl Transcript {
                 self.clock = Some(at);
                 Update::default()
             }
-            Input::Rewind { prompt, .. } => self.truncate_from(&prompt),
+            Input::Rewind { prompt, .. } => {
+                // A turn is stopped before it is rewound. What came late from
+                // one the rewind drops leaves nothing running.
+                if matches!(self.status, Status::Streaming | Status::Blocked) {
+                    self.status = Status::Idle;
+                }
+                self.progress.end_turn();
+                self.truncate_from(&prompt)
+            }
             Input::Event(SessionEvent::ReasoningSummaryPart {
                 item_id,
                 summary_index,
@@ -2378,6 +2436,20 @@ impl Transcript {
                     ..Update::default()
                 }
             }
+            Input::Retired => {
+                if matches!(self.status, Status::Streaming | Status::Blocked) {
+                    self.status = Status::Idle;
+                }
+                self.progress.disconnected();
+                Update {
+                    dirty: self.retire_tools(Retire::All),
+                    ..Update::default()
+                }
+            }
+            Input::Joined { running } => Update {
+                dirty: self.resume(&running),
+                ..Update::default()
+            },
             Input::Revived => {
                 self.mcp_servers.clear();
                 self.mcp_authorizations.clear();
@@ -3123,6 +3195,11 @@ impl Transcript {
             return None;
         };
         (!std::mem::replace(&mut tool.image, true)).then_some(block.id)
+    }
+
+    /// Whether a row of call `id` is here.
+    pub(crate) fn draws(&self, id: &str) -> bool {
+        self.tool(id).is_some() || self.visual_index(id).is_some()
     }
 
     /// The row of call `call`, newest first.
