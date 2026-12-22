@@ -70,6 +70,22 @@ pub enum DecisionEvent {
     },
 }
 
+impl DecisionEvent {
+    /// The request it is about.
+    pub fn request(&self) -> (ThreadKey, &DecisionHandle) {
+        match self {
+            Self::Approve { thread, request, .. } => (*thread, &request.handle),
+            Self::Respond { thread, handle, .. }
+            | Self::SendQuestions { thread, handle }
+            | Self::SendForm { thread, handle, .. }
+            | Self::Picked { thread, handle }
+            | Self::SendNote { thread, handle }
+            | Self::CloseNote { thread, handle }
+            | Self::Answered { thread, handle, .. } => (*thread, handle),
+        }
+    }
+}
+
 /// A Decision key, as the root's element hears it.
 #[derive(Clone, Copy)]
 pub enum DecisionKey {
