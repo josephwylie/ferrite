@@ -3,7 +3,8 @@
 answers from a folder, so a run can press Merge, Close or Approve.
 
     fake_gh.py install <dir> [--pr OWNER/REPO#N]   put `gh` in <dir>/bin
-    PATH=<dir>/bin:$PATH fv launch                 the run's `gh` is this one
+    PATH=<dir>/bin:$PATH FERRITE_GH=<dir>/bin/gh fv launch
+                                                   the run's `gh` is this one
     fake_gh.py set <dir> KEY=JSON ...              change the pull request
     fake_gh.py refuse <dir> VERB "words"           fail VERB with these words
     fake_gh.py calls <dir>                         every call, one JSON a line

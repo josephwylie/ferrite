@@ -27,7 +27,8 @@ a folder, writes down every call and changes nothing on GitHub.
 Preconditions:
 
 - `python3 skills/verify-ferrite/scripts/fake_gh.py install <dir> --pr example/rows#48`,
-  then `PATH=<dir>/bin:$PATH fv launch`; `fv doctor` all `ok`.
+  then `PATH=<dir>/bin:$PATH FERRITE_GH=<dir>/bin/gh fv launch`, with `<dir>` absolute: on
+  its own, `PATH` does not come before a Homebrew `gh`. `fv doctor` all `ok`.
 - In the run's repo: `git remote add origin https://github.com/example/rows.git` and
   `git checkout -b fix/rows`. One haiku Thread there with `--focus`. No prompt is needed.
 - The PR tab open: `fv key ctrl-alt-b`, `fv click --selector panel-plus`, then Pull request.

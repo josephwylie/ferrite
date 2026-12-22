@@ -135,7 +135,7 @@ esac
         std::fs::write(&gh, script).unwrap();
         std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
         // This test has its process to itself (nextest).
-        std::env::set_var("PATH", format!("{}:{}", base.display(), std::env::var("PATH").unwrap()));
+        std::env::set_var("FERRITE_GH", &gh);
         let git = |args: &str| {
             let ran = std::process::Command::new("git").current_dir(&repo).args(args.split(' ')).output().unwrap();
             assert!(ran.status.success(), "{args}: {}", String::from_utf8_lossy(&ran.stderr));
