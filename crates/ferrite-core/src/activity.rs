@@ -509,7 +509,7 @@ impl SubjectState {
             }
             Input::Event(SessionEvent::ToolOutputDelta { id, .. }) => {
                 // Background work's output is not the agent working.
-                if live && !self.in_background(id) && self.transcript.blocks().iter().any(|block| matches!(&block.body, transcript::Body::Tool(tool) if &tool.call == id && tool.state == transcript::ToolState::Running)) {
+                if live && !self.in_background(id) && self.transcript.tool(id).is_some_and(|tool| tool.state == transcript::ToolState::Running) {
                     self.status = AgentStatus::Working;
                     self.busy = true;
                 }
@@ -848,34 +848,111 @@ impl SubjectState {
         self.transcript.evict_through(reach)
     }
 
-    /// Go back to before the prompt `prompt` names: its records and every
-    /// one after them go, so no rebuild brings the dropped turns back, and
-    /// the transcript cuts the same place (`Transcript::truncate_from`). A
-    /// prompt no longer retained came before everything that is.
-    fn rewind(&mut self, prompt: String, dropped: u64) -> transcript::Update {
-        let observed = self.records.iter().rposition(|record| {
-            matches!(&record.input, Input::PromptObservation { prompt_id: Some(id), .. } if *id == prompt)
-        });
-        let cut = observed
+    /// Go back to before the prompt `prompt` names
+    /// (`Transcript::truncate_from`). The rewind is itself a record, so a
+    /// rebuild cuts there again and comes to the same. Of the dropped turns
+    /// only what gave their own Blocks words goes: the rest set the state
+    /// they left, or landed on rows that stay. A prompt no longer retained
+    /// came before everything that is.
+    fn rewind(&mut self, prompt: String, dropped: u64, sequence: u64) -> transcript::Update {
+        let cut = self
+            .records
+            .iter()
+            .position(|record| {
+                matches!(&record.input, Input::PromptObservation { prompt_id: Some(id), .. } if *id == prompt)
+            })
             .and_then(|at| {
                 self.records
                     .range(..at)
-                    .rposition(|record| matches!(record.input, Input::Prompt(_)))
+                    .rposition(|record| matches!(record.input, Input::Prompt(_) | Input::Wake(_)))
             })
             .unwrap_or(0);
-        self.records.truncate(cut);
+        let input = Input::Rewind { prompt, dropped };
+        let update = self.transcript.apply(input.clone());
+        self.forget_authors(&update);
+        let transcript = &self.transcript;
+        let first = update.evicted.first().copied();
+        let gone = |reach: Option<BlockId>| first.zip(reach).is_some_and(|(first, reach)| reach >= first);
+        let mut at = 0;
+        self.records.retain(|record| {
+            at += 1;
+            at <= cut
+                || match &record.input {
+                    Input::Prompt(_)
+                    | Input::Wake(_)
+                    | Input::PromptObservation { .. }
+                    | Input::Event(
+                        SessionEvent::TurnEnded { .. }
+                        | SessionEvent::Closed { .. }
+                        | SessionEvent::Progress { .. },
+                    )
+                    | Input::Retired => true,
+                    // Without the row it captioned it would find another.
+                    Input::Event(SessionEvent::ToolSummary { .. }) => {
+                        record.reach.is_some() && !gone(record.reach)
+                    }
+                    Input::Event(
+                        SessionEvent::ToolStarted { id, .. }
+                        | SessionEvent::ToolOutputDelta { id, .. }
+                        | SessionEvent::FileChanges { id, .. }
+                        | SessionEvent::ToolCompleted { id, .. },
+                    ) => transcript.draws(id),
+                    _ => !gone(record.reach),
+                }
+        });
         self.bytes = self.records.iter().map(|record| record.bytes).sum();
-        let update = self.transcript.apply(Input::Rewind { prompt, dropped });
-        if let Some(first) = update.evicted.first() {
-            self.authors.retain(|block, _| block < first);
-        }
+        self.record(input, sequence, None);
         self.busy = false;
         self.revision = self.revision.wrapping_add(1);
         update
     }
 
+    /// The Blocks a rewind took have no authors any more.
+    fn forget_authors(&mut self, rewound: &transcript::Update) {
+        if let Some(first) = rewound.evicted.first() {
+            self.authors.retain(|block, _| block < first);
+        }
+    }
+
+    /// Nothing this Subject ran runs any more. Kept even when nothing did:
+    /// another name's records may yet join these (`Input::Joined`).
+    fn retire(&mut self, sequence: u64) -> transcript::Update {
+        let update = self.transcript.apply(Input::Retired);
+        if self.retained {
+            self.record(Input::Retired, sequence, update.dirty.iter().copied().max());
+        }
+        update
+    }
+
+    /// Keep an input the Transcript has taken, for a rebuild to take again.
+    fn record(&mut self, input: Input, sequence: u64, reach: Option<BlockId>) {
+        let bytes = input_bytes(&input);
+        self.records.push_back(Record {
+            sequence,
+            stream: None,
+            content_id: None,
+            input,
+            bytes,
+            serial: self.serials,
+            reach,
+        });
+        self.serials += 1;
+        self.bytes += bytes;
+    }
+
     fn rebuild(&mut self, limits: ActivityLimits) -> transcript::Update {
-        let runtime = self.transcript.runtime();
+        self.rebuild_with(limits, BTreeSet::new())
+    }
+
+    /// `running`: calls another name of this Subject runs, whose records
+    /// have joined these.
+    fn rebuild_with(
+        &mut self,
+        limits: ActivityLimits,
+        running: BTreeSet<String>,
+    ) -> transcript::Update {
+        let mut runtime = self.transcript.runtime();
+        runtime.running_calls.extend(running);
         let evicted = self
             .transcript
             .blocks()
@@ -891,7 +968,8 @@ impl SubjectState {
             let record = &mut self.records[at];
             let newest = self.transcript.blocks().last().map(|block| block.id);
             let update = self.transcript.apply(record.input.clone());
-            if !update.evicted.is_empty() {
+            let rewound = matches!(record.input, Input::Rewind { .. });
+            if !rewound && !update.evicted.is_empty() {
                 self.truncated = true;
             }
             record.serial = serial;
@@ -904,6 +982,9 @@ impl SubjectState {
                 newest,
             );
             adopt_orphans(&mut self.records, at);
+            if rewound {
+                self.forget_authors(&update);
+            }
         }
         self.serials = self.records.len() as u64;
         if self.truncated {
@@ -1237,7 +1318,7 @@ impl Activity {
                 }
                 self.event(event, at, true)
             }
-            ActivityInput::Replay(input) => self.main_input(input, crate::clock::instant(), false),
+            ActivityInput::Replay(input) => self.replay(input),
             ActivityInput::ReplayEvent(event) => self.replay_event(event),
             ActivityInput::Connect { generation } => {
                 self.generation = generation;
@@ -1297,6 +1378,14 @@ impl Activity {
         };
         update.order_changed |= self.settle_order();
         update
+    }
+
+    /// Hear one thing a log says again.
+    fn replay(&mut self, input: Input) -> ActivityUpdate {
+        match input {
+            Input::Event(SessionEvent::Activity(event)) => self.replay_event(event),
+            input => self.main_input(input, crate::clock::instant(), false),
+        }
     }
 
     fn replay_event(&mut self, event: ActivityEvent) -> ActivityUpdate {
@@ -1404,14 +1493,14 @@ impl Activity {
         self.main.fresh = false;
         self.main.busy = false;
         self.main.stop_timings(at, Timings::All);
-        let mut blocks = vec![(Subject::Main, self.main.transcript.clear_activity())];
+        let mut blocks = vec![(Subject::Main, self.main.retire(self.sequence))];
         for (key, agent) in &mut self.agents {
             agent.state.fresh = false;
             agent.state.busy = false;
             agent.state.stop_timings(at, Timings::All);
             blocks.push((
                 Subject::Subagent(key.clone()),
-                agent.state.transcript.clear_activity(),
+                agent.state.retire(self.sequence),
             ));
             changed.push(Subject::Subagent(key.clone()));
         }
@@ -1430,7 +1519,7 @@ impl Activity {
             return self.conversation_reset(session_id, at, live);
         }
         if let Input::Rewind { prompt, dropped } = input {
-            let blocks = self.main.rewind(prompt, dropped);
+            let blocks = self.main.rewind(prompt, dropped, self.sequence);
             return ActivityUpdate {
                 changed: vec![Subject::Main],
                 blocks: vec![(Subject::Main, blocks)],
@@ -1622,7 +1711,7 @@ impl Activity {
                     AgentStatus::Working | AgentStatus::Pending | AgentStatus::Waiting
                 ) {
                     agent.state.stop_timings(at, Timings::All);
-                    let blocks = agent.state.transcript.clear_activity();
+                    let blocks = agent.state.retire(self.sequence);
                     if !blocks.dirty.is_empty() {
                         update.blocks.push((subject.clone(), blocks));
                     }
@@ -1671,7 +1760,7 @@ impl Activity {
                     agent.state.fresh = false;
                     agent.state.busy = false;
                     agent.state.coverage = TranscriptCoverage::Unavailable;
-                    let blocks = agent.state.transcript.clear_activity();
+                    let blocks = agent.state.retire(self.sequence);
                     update.blocks.push((Subject::Subagent(key.clone()), blocks));
                     update.changed.push(Subject::Subagent(key));
                 }
@@ -2208,7 +2297,12 @@ impl Activity {
             if let Some(target) = self.agents.get_mut(&to) {
                 target.discovered = target.discovered.min(source.discovered);
                 let source_is_newer = source.last_live > target.last_live;
-                let runtime = source_is_newer.then(|| RuntimeState::capture(&source.state));
+                let mut running = source.state.transcript.running();
+                running.extend(target.state.transcript.running());
+                let mut runtime = source_is_newer.then(|| RuntimeState::capture(&source.state));
+                if let Some(runtime) = &mut runtime {
+                    runtime.transcript.running_calls.extend(running.iter().cloned());
+                }
                 target.ran = if source_is_newer {
                     source.ran.or(target.ran)
                 } else {
@@ -2243,8 +2337,10 @@ impl Activity {
                 records.sort_by_key(|record| record.sequence);
                 target.state.records = records.into();
                 target.state.bytes = target.state.records.iter().map(|record| record.bytes).sum();
+                let joined = Input::Joined { running: running.clone() };
+                target.state.record(joined, self.sequence, None);
                 target.state.trim(self.limits);
-                let blocks = target.state.rebuild(self.limits);
+                let blocks = target.state.rebuild_with(self.limits, running);
                 for (id, timing) in source.state.timings {
                     if source_is_newer || !target.state.timings.contains_key(&id) {
                         target.state.timings.insert(id, timing);

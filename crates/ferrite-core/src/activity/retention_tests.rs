@@ -9,7 +9,7 @@
 //! from the live view), and a revival's notice, which is not a record.
 
 use super::*;
-use crate::transcript::{Block, Body};
+use crate::transcript::{Block, Body, ToolState};
 use crate::FileEdit;
 
 /// Deterministic xorshift, so a failing seed replays exactly. It also
@@ -461,4 +461,174 @@ fn a_finished_calls_payload_is_held_as_its_bounded_preview() {
         "the records keep {} bytes",
         state.bytes
     );
+}
+
+/// A rewind keeps rows that calls of the dropped turns landed on, and the
+/// clock those turns set. Any later rebuild must keep them too.
+#[test]
+fn a_rebuild_after_a_rewind_reads_as_before_it() {
+    let mut activity = Activity::default();
+    let mut replay = |input: Input| {
+        activity.apply(ActivityInput::Replay(input));
+        activity.main.transcript.blocks().to_vec()
+    };
+    let prompt = |id: &str| {
+        [
+            Input::Prompt(id.into()),
+            Input::PromptObservation {
+                sent_at: "7:00 pm".into(),
+                prompt_id: Some(id.into()),
+            },
+        ]
+    };
+    let call = |id: &str, name: &str, input: serde_json::Value| {
+        Input::Event(SessionEvent::ToolStarted {
+            id: id.into(),
+            name: name.into(),
+            input,
+        })
+    };
+    let result = |id: &str| {
+        Input::Event(SessionEvent::ToolCompleted {
+            id: id.into(),
+            output: "done".into(),
+            is_error: false,
+            result: ToolResult::Opaque,
+        })
+    };
+    let visual = |id: &str, replace: bool| {
+        let input = serde_json::json!({ "title": "t", "html": "<p>", "replace": replace });
+        call(id, crate::visual::CLAUDE_NAME, input)
+    };
+    prompt("first").map(&mut replay);
+    replay(call("slow", "Bash", serde_json::json!({ "command": "make" })));
+    replay(visual("chart", false));
+    replay(result("chart"));
+    replay(Input::ClockObservation { at: "7:01 pm".into() });
+    prompt("second").map(&mut replay);
+    replay(visual("better", true));
+    replay(result("better"));
+    replay(result("slow"));
+    replay(Input::Event(SessionEvent::TurnEnded {
+        outcome: TurnOutcome::Interrupted,
+        cost_usd: None,
+    }));
+    replay(Input::Event(SessionEvent::TextDelta { text: "late".into() }));
+    let rewound = replay(Input::Rewind {
+        prompt: "second".into(),
+        dropped: 1,
+    });
+    let states = |blocks: &[Block]| -> Vec<String> {
+        blocks
+            .iter()
+            .filter_map(|block| match &block.body {
+                Body::Tool(tool) => Some(format!("{:?}", tool.state)),
+                Body::Visual(visual) => Some(format!("replaced: {}", visual.replaced)),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(states(&rewound), ["Ok", "replaced: false"]);
+    prompt("third").map(&mut replay);
+    let spoken = replay(Input::Event(SessionEvent::Activity(ActivityEvent::MainContent {
+        id: Some("message".into()),
+        event: ExecutionEvent::Text { text: "words".into() },
+    })));
+    let rebuilt = replay(Input::Event(SessionEvent::Activity(ActivityEvent::MainContent {
+        id: None,
+        event: ExecutionEvent::Retract {
+            ids: vec!["message".into()],
+        },
+    })));
+    let read = |blocks: &[Block]| -> Vec<(Body, Option<String>, bool)> {
+        let blocks = blocks.iter();
+        blocks.map(|block| (block.body.clone(), block.at.clone(), block.steer)).collect()
+    };
+    assert_eq!(read(&rebuilt), read(&spoken[..spoken.len() - 1]));
+}
+
+/// A turn that ends under one name of a Subagent, between a call of the
+/// other name and what that call says next.
+#[test]
+fn joined_names_read_the_same_live_replayed_and_rebuilt() {
+    use crate::thread_log::LogRecord;
+    let [a, b] = ["a", "b"].map(|id| AgentKey::new(Provider::Claude, "root", id));
+    let say = |key: &AgentKey, id: Option<&str>, event| ActivityEvent::Content {
+        key: key.clone(),
+        id: id.map(str::to_owned),
+        event,
+    };
+    let started = say(
+        &a,
+        None,
+        ExecutionEvent::ToolStarted {
+            id: "call".into(),
+            name: "Bash".into(),
+            input: serde_json::json!({ "command": "make" }),
+        },
+    );
+    let finished = |result| {
+        say(
+            &a,
+            None,
+            ExecutionEvent::ToolCompleted {
+                id: "call".into(),
+                output: "done".into(),
+                is_error: false,
+                result,
+            },
+        )
+    };
+    let ended = ActivityEvent::Status {
+        key: b.clone(),
+        state: AgentStatus::Interrupted,
+    };
+    let words = say(&a, Some("words"), ExecutionEvent::Text { text: "words".into() });
+    let unsaid = say(&a, None, ExecutionEvent::Retract { ids: vec!["words".into()] });
+    let row = |activity: &Activity| {
+        let subject = activity.view().subject(&Subject::Subagent(a.clone())).unwrap();
+        let tool = subject.transcript().tool("call").unwrap();
+        (tool.state.clone(), tool.background.is_some())
+    };
+    let done = finished(ToolResult::Opaque);
+    let launched = finished(ToolResult::Background { task: "b-1".into() });
+    let cases = [
+        // The end comes first in the order both names share.
+        (vec![done.clone()], vec![], ToolState::Stopped),
+        (vec![launched], vec![], ToolState::Running),
+        // Only a call still running outlives it.
+        (vec![], vec![], ToolState::Running),
+        (vec![], vec![done], ToolState::Ok),
+    ];
+    for (before, after, state) in cases {
+        for (from, to) in [(&a, &b), (&b, &a)] {
+            let alias = ActivityEvent::Alias {
+                from: from.clone(),
+                to: to.clone(),
+            };
+            let heard = [started.clone(), ended.clone()]
+                .into_iter()
+                .chain(before.clone())
+                .chain([alias])
+                .chain(after.clone())
+                .chain([words.clone()]);
+            let (mut live, mut replayed) = (Activity::default(), Activity::default());
+            live.apply(ActivityInput::Connect { generation: 1 });
+            for event in heard {
+                live.apply(ActivityInput::Observe {
+                    generation: 1,
+                    event: event.clone(),
+                    at: Instant::now(),
+                });
+                let line = LogRecord::of(&Input::Event(SessionEvent::Activity(event)), None);
+                replayed.apply(ActivityInput::Replay(line.unwrap().input().unwrap()));
+            }
+            let case = format!("{before:?}, then {from:?} is {to:?}, then {after:?}");
+            assert_eq!(row(&live).0, state, "{case}");
+            assert_eq!(row(&live), row(&replayed), "{case}");
+            let shown = row(&replayed);
+            replayed.apply(ActivityInput::ReplayEvent(unsaid.clone()));
+            assert_eq!(row(&replayed), shown, "rebuilt: {case}");
+        }
+    }
 }
