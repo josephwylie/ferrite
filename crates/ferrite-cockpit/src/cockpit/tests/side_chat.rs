@@ -36,6 +36,17 @@ fn answered_among<'a>(
     cx: &'a mut TestAppContext,
 ) -> (Entity<CockpitView>, Fake, &'a mut gpui::VisualTestContext) {
     let (core, fake) = cockpit(name, threads);
+    let (view, cx) = answered_in(core, &fake, cx);
+    (view, fake, cx)
+}
+
+/// `core`'s first Thread, its agent one that can fork, holding a finished
+/// answer, shown.
+fn answered_in<'a>(
+    core: Cockpit,
+    fake: &Fake,
+    cx: &'a mut TestAppContext,
+) -> (Entity<CockpitView>, &'a mut gpui::VisualTestContext) {
     *fake.native_controls.borrow_mut() = true;
     bind_production_keys(cx);
     let (view, cx) = window(core, Preferences::ephemeral().dir, cx);
@@ -53,7 +64,7 @@ fn answered_among<'a>(
     tick(cx);
     view.update(cx, |view, cx| view.focus_thread(view.panes[0].thread().unwrap(), cx));
     tick(cx);
-    (view, fake, cx)
+    (view, cx)
 }
 
 fn open_chat(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) {
@@ -1469,4 +1480,120 @@ fn the_next_decision_key_opens_a_waiting_side_chat(cx: &mut TestAppContext) {
         assert_eq!(view.shown_surface(0, cx), Some(SurfaceId::SideChat(id)));
     });
     assert!(cx.debug_bounds("question-island").is_some(), "its request shows");
+}
+
+/// Opens a side chat whose agent answers `answer` alone, and says where in
+/// its transcript the answer is: its Pane and its first block.
+fn answered_aside(
+    view: &Entity<CockpitView>,
+    fake: &Fake,
+    answer: &str,
+    cx: &mut gpui::VisualTestContext,
+) -> (usize, usize) {
+    open_chat(view, cx);
+    cx.simulate_input("where is it?");
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    let stream = fake.streams.borrow().last().unwrap().clone();
+    let pane = side_pane(view, cx);
+    let blocks = |view: &CockpitView, cx: &gpui::App| {
+        let fork = view.panes[pane].thread().unwrap();
+        view.cockpit.read(cx).thread(fork).unwrap().transcript().blocks().len()
+    };
+    let first = view.read_with(cx, blocks);
+    stream.send(SessionEvent::TextDelta { text: format!("{answer}\n\n") }).unwrap();
+    let ended = SessionEvent::TurnEnded { outcome: ferrite_core::TurnOutcome::Completed, cost_usd: None };
+    stream.send(ended).unwrap();
+    tick(cx);
+    tick(cx);
+    (pane, first)
+}
+
+/// Presses the answer's first link, which its text begins with.
+fn press_link(view: &Entity<CockpitView>, (pane, block): (usize, usize), cx: &mut gpui::VisualTestContext) {
+    let at = caret_in(pane, view, cx, block, 2);
+    cx.simulate_click(at, gpui::Modifiers::none());
+    settles(cx);
+}
+
+/// A web link in a side chat's answer opens in Browser on the Panel the
+/// side chat is drawn in, its Thread's. The side chat's tab stays beside
+/// it, and its link opens Browser again.
+#[gpui::test]
+fn a_web_link_in_a_side_chat_opens_browser_in_its_panel(cx: &mut TestAppContext) {
+    let (view, fake, cx) = answered("side-chat-web-link", cx);
+    let owner = owner(&view, cx);
+    let answer = answered_aside(&view, &fake, "[example](https://example.com/) is it.", cx);
+    let tab = side_tabs(&view, owner, cx)[0];
+    for _ in 0..2 {
+        press_link(&view, answer, cx);
+        assert_eq!(cx.opened_url(), None, "it stays in Ferrite");
+        assert_eq!(panel_tabs(&view, owner, cx).1, Some(SurfaceId::Browser));
+        assert!(cx.debug_bounds("browser-toolbar").is_some(), "Browser is on screen");
+        assert_eq!(side_tabs(&view, owner, cx), [tab]);
+        press_tab(cx, tab);
+        tick(cx);
+        assert!(cx.debug_bounds("side-chat").is_some(), "back in the side chat");
+    }
+}
+
+/// A file a side chat's answer names opens on the Panel the side chat is
+/// drawn in: in Files when it is of the Thread's checkout, else, as from a
+/// side chat that works in another folder, in a tab of its own.
+#[gpui::test]
+fn a_file_in_a_side_chats_answer_opens_in_its_panel(cx: &mut TestAppContext) {
+    let (core, fake, checkout) = bound_cockpit("side-chat-file-link", Provider::Claude);
+    let (view, cx) = answered_in(core, &fake, cx);
+    let owner = owner(&view, cx);
+    let answer = answered_aside(&view, &fake, "[README.md](README.md) says so.", cx);
+    press_link(&view, answer, cx);
+    assert_eq!(panel_tabs(&view, owner, cx).1, Some(SurfaceId::Files));
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.tools.files.read(cx).active_path(owner), Some(checkout.join("README.md")));
+    });
+
+    let elsewhere = checkout.with_file_name("elsewhere").join("notes.md");
+    std::fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
+    std::fs::write(&elsewhere, "words of another folder\n").unwrap();
+    let link = url::Url::from_file_path(&elsewhere).unwrap();
+    let answer = answered_aside(&view, &fake, &format!("[notes.md]({link}) says so."), cx);
+    press_link(&view, answer, cx);
+    assert_eq!(panel_tabs(&view, owner, cx).1, Some(SurfaceId::File(elsewhere)));
+    assert!(cx.debug_bounds("panel-preview").is_some(), "it is on screen");
+}
+
+/// What a Panel saved for a side chat's fork, from when its links opened
+/// there, holds stays out of its Thread's Panel.
+#[gpui::test]
+fn a_panel_kept_for_a_side_chats_fork_is_not_its_threads(cx: &mut TestAppContext) {
+    let (view, fake, cx) = answered("side-chat-stale-panel", cx);
+    let owner = owner(&view, cx);
+    answered_aside(&view, &fake, "It is here.", cx);
+    view.update(cx, |view, cx| {
+        let fork = shown_fork(view, owner, cx).unwrap();
+        view.panel.surfaces.apply(fork, true, crate::cockpit::surfaces::SurfaceAction::Open(SurfaceId::Browser));
+        cx.notify();
+    });
+    settles(cx);
+    assert!(cx.debug_bounds("side-chat").is_some(), "the side chat still shows");
+}
+
+/// `View live output` in a side chat opens the list under its own line: its
+/// Thread's Background tab lists the Thread's work alone.
+#[gpui::test]
+fn live_output_in_a_side_chat_opens_under_its_own_line(cx: &mut TestAppContext) {
+    let (view, fake, cx) = answered("side-chat-live-output", cx);
+    let owner = owner(&view, cx);
+    let (pane, _) = answered_aside(&view, &fake, "Running it.", cx);
+    super::background_work::launch_command_in(&fake, 1, "call", "npm run dev", "Start the server");
+    super::background_work::running_in(&fake, 1, &[("task:call", "Start the server")]);
+    tick(cx);
+    let transcript = view.read_with(cx, |view, cx| view.panes[pane].read(cx).transcript()).unwrap();
+    for _ in 0..2 {
+        transcript.update(cx, |_, cx| cx.emit(ferrite_pane::transcript::TranscriptEvent::OpenBackground));
+        tick(cx);
+        let chat = cx.debug_bounds("side-chat").expect("the side chat still shows");
+        assert!(chat.contains(&bounds(cx, "background-tree-command".into()).center()), "its command and output");
+    }
+    assert!(!panel_tabs(&view, owner, cx).0.contains(&SurfaceId::Background));
 }
