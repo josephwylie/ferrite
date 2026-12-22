@@ -836,7 +836,8 @@ impl SubjectState {
                 trimmed = Trimmed::Oversized;
             }
         }
-        if !matches!(trimmed, Trimmed::Nothing) {
+        // Records that drew no row take nothing away from what shows.
+        if !matches!(trimmed, Trimmed::Nothing | Trimmed::Front { reach: None, .. }) {
             self.truncated = true;
             self.coverage = TranscriptCoverage::Partial;
         }
@@ -1056,6 +1057,8 @@ impl SubjectState {
                     return transcript::Update::default();
                 }
                 let bytes = input_bytes(&input);
+                let own = self.records.iter().filter(|record| record.stream.as_ref() == Some(identity));
+                let reach = own.filter_map(|record| record.reach).max();
                 let mut kept = VecDeque::new();
                 for (index, record) in self.records.drain(..).enumerate() {
                     if index == first {
@@ -1075,6 +1078,8 @@ impl SubjectState {
                         kept.push_back(record);
                     }
                 }
+                // Whether trimming it takes a row away.
+                kept[first].reach = reach;
                 self.records = kept;
                 self.bytes = self.records.iter().map(|record| record.bytes).sum();
                 self.bookkeeping(&input, at, live);

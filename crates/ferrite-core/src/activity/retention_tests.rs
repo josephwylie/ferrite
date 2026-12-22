@@ -291,6 +291,43 @@ fn trimmed_history_reads_as_a_rebuild_from_the_retained_records() {
     trimmed_histories_read_as_rebuilds(20);
 }
 
+/// Earlier history is said to be gone once a row of it is, and not when the
+/// records that fell away drew none.
+#[test]
+fn records_that_drew_no_row_fall_away_unsaid() {
+    let mut activity = Activity::new(ActivityLimits {
+        content_bytes_per_subject: 300,
+        ..ActivityLimits::default()
+    });
+    let said = |activity: &Activity| {
+        let main = &activity.main;
+        let partial = main.coverage() == TranscriptCoverage::Partial;
+        (partial, main.transcript.earlier_dropped())
+    };
+    let words = |id: &str, event| {
+        let id = Some(id.into());
+        let said = SessionEvent::Activity(ActivityEvent::MainContent { id, event });
+        ActivityInput::Replay(Input::Event(said))
+    };
+    for plan in 0..10 {
+        let label = crate::account::AccountLabel {
+            plan: Some(format!("plan {plan}")),
+            ..Default::default()
+        };
+        let label = SessionEvent::AccountLabel(label);
+        activity.apply(ActivityInput::Replay(Input::Event(label)));
+    }
+    assert!(activity.main.records.len() < 10, "the limit was reached");
+    let snapshot = |text: String| words("first", ExecutionEvent::TextSnapshot { text });
+    activity.apply(words("first", ExecutionEvent::TextDelta { text: "a".into() }));
+    activity.apply(snapshot("b".into()));
+    assert_eq!(said(&activity), (false, false));
+
+    activity.apply(words("second", ExecutionEvent::TextDelta { text: "c".into() }));
+    activity.apply(snapshot("d".repeat(300)));
+    assert_eq!(said(&activity), (true, true));
+}
+
 /// The same property over five times the seeds, for rarer interleavings.
 #[test]
 #[ignore = "soak: the full seed sweep"]
