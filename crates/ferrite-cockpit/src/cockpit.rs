@@ -1072,18 +1072,7 @@ impl CockpitView {
         let models_changed = self.cockpit.update(cx, |cockpit, _| cockpit.take_models_changed());
         // A reading comes from a read with no Thread, so with no frame.
         let accounts_changed = self.cockpit.update(cx, |cockpit, _| cockpit.take_accounts_changed());
-        let tuning_availability_changed = self.model_picker().is_some_and(|open| {
-            open.pane().and_then(PaneIdentity::thread).is_some_and(|thread| {
-                self.cockpit
-                    .read(cx)
-                    .thread(thread)
-                    .and_then(|thread| tuning_hold(&thread))
-                    != open.view.read(cx).hold
-            })
-        });
-        if models_changed || tuning_availability_changed {
-            self.refresh_model_picker(cx);
-        }
+        self.follow_tuning(models_changed, cx);
         let startup_changed = self.settle_draft_starts(&frame, cx);
         // The Server can open or park Threads without a window action (the
         // board and other windows do both). Keep this mirror in roster order

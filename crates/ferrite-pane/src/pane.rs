@@ -48,7 +48,7 @@ pub(crate) use text::{
 };
 pub use turn_end::{failure_strip, strip_button};
 pub use usage::{
-    account_section, compact_count, context_ink, context_reading, plan_usage_card, plan_usage_fraction,
+    account_section, compact_count, context_window, plan_usage_card, plan_usage_fraction,
     plan_usage_ring, reset_label, usage_ink, AccountChoice, AccountChoices, PlanUsage,
 };
 pub(crate) use work_row::{StepControl, StepPress};
@@ -570,9 +570,16 @@ impl PaneView {
         self.disclosure.target.as_ref()
     }
 
-    pub fn prune_tools(&mut self, calls: &HashSet<DisclosureId>) {
+    /// Forget every disclosure but `calls`. A message opened while it was
+    /// unread stays open as the prompt it became, which `read` names.
+    pub fn prune_tools(&mut self, calls: &HashSet<DisclosureId>, read: Vec<(std::rc::Rc<str>, BlockId)>) {
         let expanded = self.disclosure.expanded.clone();
         let target = self.disclosure.target.clone();
+        for (unread, prompt) in read {
+            if self.disclosure.expanded.remove(&DisclosureId::Unread(unread)) {
+                self.disclosure.expanded.insert(DisclosureId::Prompt(prompt));
+            }
+        }
         self.disclosure.expanded.retain(|call| calls.contains(call));
         if self
             .disclosure
@@ -3341,14 +3348,6 @@ mod tests {
             composer_queue_height(9),
             (1 + theme::QUEUE_ROWS_SHOWN) as f32 * theme::ROW
         );
-    }
-
-    /// The context meter fills in `TEXT_2`, then yellow, then red.
-    #[test]
-    fn the_context_meter_fills_by_state() {
-        assert_eq!(context_ink(0.27), TEXT_2);
-        assert_eq!(context_ink(0.61), WARN);
-        assert_eq!(context_ink(0.90), DANGER);
     }
 
     /// Usage is neutral until it runs tight: colour is state.

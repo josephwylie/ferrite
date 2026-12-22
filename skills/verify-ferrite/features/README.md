@@ -77,3 +77,4 @@ exactly four H2s in order: `Sub-features`, `How to get to it (user POV)`,
 - [Files](./files.md): file tabs, moved along, shown and closed with the keyboard.
 - [Panel](./panel.md): its width, its tabs and their close, maximize, and the controls row.
 - [Side chat](./side-chat.md): a side question in the Panel, its requests and its Escape.
+- [Overview](./overview.md): changes, the pull request, local servers, background work with Stop, MCP servers.

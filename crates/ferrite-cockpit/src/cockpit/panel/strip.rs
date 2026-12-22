@@ -357,7 +357,7 @@ impl CockpitView {
                 view.toggle_panel_maximized(thread, cx);
             }));
         let scroll = &self.panel.tabs_scroll;
-        scroll.settle(cx);
+        let tail = scroll.settle(cx);
         let chevron = |side: Side| {
             tab_scroll::chevron(
                 "panel-tabs",
@@ -409,7 +409,7 @@ impl CockpitView {
                                 },
                             ))
                             .children(strip)
-                            .children(scroll.tail()),
+                            .children(tail),
                     )
                     .children(chevron(Side::Right))
                     .child(plus),
@@ -419,7 +419,7 @@ impl CockpitView {
 
     /// Whether the strip is mid-ease: the frame must be drawn again.
     pub(in crate::cockpit) fn tabs_scrolling(&self, cx: &gpui::App) -> bool {
-        self.panel.tabs_scroll.running(cx) || self.tools.files.read(cx).tabs_scrolling(cx)
+        self.panel.tabs_scroll.running(cx)
     }
 
     /// One tab (see the module doc).

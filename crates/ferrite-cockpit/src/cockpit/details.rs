@@ -48,6 +48,22 @@ impl CockpitView {
         cx.notify();
     }
 
+    /// Ask `thread`'s Session to report its context afresh, when it can.
+    fn refresh_context(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
+        let Some(open) = self.cockpit.read(cx).thread(thread) else {
+            return;
+        };
+        if open.supports_control(ferrite_core::ControlKind::RefreshContext) {
+            let generation = open.generation();
+            self.run_session_control(
+                thread,
+                generation,
+                ferrite_core::SessionControl::RefreshContext,
+                cx,
+            );
+        }
+    }
+
     pub(super) fn dismiss_details(
         &mut self,
         _: &CloseDetails,
