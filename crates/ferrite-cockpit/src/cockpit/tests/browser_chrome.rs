@@ -716,3 +716,21 @@ fn a_dialog_left_on_another_thread_holds_no_keyboard(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("browser-dialog").is_none());
     assert!(!dialog_holds(&view, cx), "a dialog off screen holds nothing");
 }
+
+#[gpui::test]
+fn a_dialog_that_arrives_under_settings_waits_for_the_keys(cx: &mut TestAppContext) {
+    let (engine, view, _thread, cx) = browser_window(cx, "bnt-dialog-settings");
+    cx.simulate_keystrokes("cmd-,");
+    tick(cx);
+    engine.raise_dialog_at("http://localhost:5173/start", alert("Under Settings"));
+    until(cx, |cx| cx.debug_bounds("browser-dialog").is_some());
+    tick(cx);
+    let held = |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| view.read(cx).dialog_holds_focus(window, cx));
+    assert!(!held(cx), "Settings has the keyboard");
+    cx.simulate_keystrokes("escape");
+    tick(cx);
+    tick(cx);
+    assert!(!view.read_with(cx, |view, cx| view.settings_open(cx)), "Escape closes Settings");
+    assert!(cx.debug_bounds("browser-dialog").is_some(), "and answers no dialog");
+    assert!(held(cx), "which has the keyboard now");
+}

@@ -599,3 +599,28 @@ fn cmd_click_opens_what_the_shell_printed(cx: &mut TestAppContext) {
     assert_eq!(text[..caret].matches('\n').count(), 2, "the caret is on line 3");
 }
 
+
+/// Something opened over a Thread takes the keyboard from the shell in its
+/// Panel, so Escape closes it, and gives it back.
+#[gpui::test]
+fn what_opens_over_the_shell_takes_its_keyboard_and_gives_it_back(cx: &mut TestAppContext) {
+    let (view, thread, cx) = window("terminal-covered", cx);
+    opened(&view, cx);
+    let shell = shown_shell(&view, thread, cx).unwrap();
+    cx.update(|window, cx| window.focus(&shell.focus_handle(cx), cx));
+    tick(cx);
+    let held = |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| shell.focus_handle(cx).is_focused(window));
+    let covered = |cx: &mut gpui::VisualTestContext| view.read_with(cx, |view, cx| view.thread_covered(cx));
+    assert!(held(cx), "the shell has the keyboard");
+    for over in ["cmd-,", "cmd-shift-u", "cmd-k", "cmd-/"] {
+        cx.simulate_keystrokes(over);
+        tick(cx);
+        assert!(covered(cx), "{over} covers the Thread");
+        assert!(!held(cx), "{over}: the shell keeps the keyboard");
+        cx.simulate_keystrokes("escape");
+        tick(cx);
+        tick(cx);
+        assert!(!covered(cx), "{over}: Escape closes it");
+        assert!(held(cx), "{over}: the shell has the keyboard back");
+    }
+}

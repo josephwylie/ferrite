@@ -661,3 +661,102 @@ fn a_filter_reads_its_own_list(cx: &mut TestAppContext) {
     click(cx, "prs-filter-Open");
     lands(cx, "prs-row-7");
 }
+
+/// The PR whose detail shows.
+fn shown_pr(world: &World, cx: &mut gpui::VisualTestContext) -> Option<u64> {
+    world.view.read_with(cx, |view, cx| view.prs.read(cx).detail_shown())
+}
+
+/// The row the keyboard is on is the one ⏎ opens, whether ⇥ or an arrow
+/// reached it, and each goes on from where the other left it.
+#[gpui::test]
+fn enter_opens_the_row_the_keyboard_is_on(cx: &mut TestAppContext) {
+    use super::panel_focus::activate;
+    let (world, cx) = world("prs-enter-row", 1, two_rows(), false, cx);
+    world.view.update(cx, |view, cx| view.open_prs(Some(world.project), cx));
+    lands(cx, "prs-row-7");
+    tick(cx);
+
+    cx.simulate_keystrokes("tab");
+    activate("enter", cx);
+    assert_eq!(shown_pr(&world, cx), Some(7), "the first row, by ⇥");
+    cx.simulate_keystrokes("escape");
+    tick(cx);
+    assert!(shows(cx, "prs-rows"), "back on the list");
+
+    cx.simulate_keystrokes("tab");
+    cx.simulate_keystrokes("tab");
+    activate("enter", cx);
+    assert_eq!(shown_pr(&world, cx), Some(3), "the second by ⇥, though 7 was opened last");
+    cx.simulate_keystrokes("escape");
+    tick(cx);
+
+    cx.simulate_keystrokes("up");
+    activate("enter", cx);
+    assert_eq!(shown_pr(&world, cx), Some(7), "↑ from the row ⇥ reached");
+    cx.simulate_keystrokes("escape");
+    tick(cx);
+    cx.simulate_keystrokes("down");
+    cx.simulate_keystrokes("shift-tab");
+    activate("enter", cx);
+    assert_eq!(shown_pr(&world, cx), Some(7), "⇧⇥ from the row ↓ reached");
+}
+
+/// ⇥ goes round what is over the Thread and ⇧⇥ goes round it the other
+/// way, from its first control to its last too.
+#[gpui::test]
+fn shift_tab_goes_round_what_is_open_as_tab_does(cx: &mut TestAppContext) {
+    let (world, cx) = world("prs-shift-tab-round", 1, two_rows(), false, cx);
+    let step = |key: &str, cx: &mut gpui::VisualTestContext| {
+        cx.simulate_keystrokes(key);
+        tick(cx);
+        cx.update(|window, cx| window.focused(cx)).expect("something has the keyboard")
+    };
+    for page in ["Settings", "the project card", "Pull requests"] {
+        let open = |cx: &mut gpui::VisualTestContext| {
+            match page {
+                "Settings" => cx.simulate_keystrokes("cmd-,"),
+                "the project card" => world.view.update(cx, |view, cx| view.open_project_creator(cx)),
+                _ => world.view.update(cx, |view, cx| view.open_prs(Some(world.project), cx)),
+            }
+            tick(cx);
+            if page == "Pull requests" {
+                lands(cx, "prs-row-7");
+                tick(cx);
+            }
+        };
+        open(cx);
+        let mut round = vec![step("tab", cx)];
+        loop {
+            let next = step("tab", cx);
+            if next == round[0] {
+                break;
+            }
+            assert!(!round.contains(&next) && round.len() < 99, "{page}: ⇥ comes round");
+            round.push(next);
+        }
+        match page {
+            // Its two rows, and Open, Closed and All.
+            "Pull requests" => assert_eq!(round.len(), 5, "{page}"),
+            "the project card" => {
+                let name = world.view.read_with(cx, |view, cx| {
+                    view.project_card(cx).unwrap().read(cx).name.read(cx).focus_handle(cx)
+                });
+                assert!(round.contains(&name), "{page}: its Name field");
+            }
+            _ => assert!(round.len() > 2, "{page}"),
+        }
+        let mut back: Vec<_> = round.iter().map(|_| step("shift-tab", cx)).collect();
+        back.reverse();
+        assert!(back == round, "{page}: ⇧⇥ from the first control goes to the last, and on");
+
+        cx.simulate_keystrokes("escape");
+        tick(cx);
+        open(cx);
+        let last = step("shift-tab", cx);
+        assert!(round.contains(&last), "{page}: ⇧⇥ first reaches a control");
+        cx.simulate_keystrokes("escape");
+        tick(cx);
+        assert!(!world.view.read_with(cx, |view, cx| view.thread_covered(cx)), "{page} closed");
+    }
+}
