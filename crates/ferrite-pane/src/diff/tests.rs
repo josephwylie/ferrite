@@ -321,7 +321,7 @@ fn a_comment_being_written_stays_on_its_lines(cx: &mut TestAppContext) {
     assert!(hangs_under("diff-comment-field", &brace, cx), "under the brace it was opened on");
     cx.simulate_input(" really");
     save(&diff, cx);
-    assert_eq!(said(&diff, cx), [("a.rs:16".into(), "+}".into(), "why? really".into())]);
+    assert_eq!(said(&diff, cx), [("a.rs:22".into(), "+}".into(), "why? really".into())]);
     assert!(hangs_under("diff-comment", &brace, cx), "and once saved it hangs there too");
 }
 
@@ -340,7 +340,8 @@ fn a_comment_being_written_outlives_its_lines(cx: &mut TestAppContext) {
     show(&diff, Vec::new(), cx);
     assert!(shows(cx, "diff-comment-field"), "nothing changed any more");
     save(&diff, cx);
-    assert_eq!(said(&diff, cx), [("a.rs:3".into(), "+fn f2() {".into(), "keep me".into())]);
+    let place = "a.rs, after line 2 (the quoted lines have since changed or gone)";
+    assert_eq!(said(&diff, cx), [(place.into(), "+fn f2() {".into(), "keep me".into())]);
     assert!(!shows(cx, "diff-comment-field"));
 }
 
@@ -427,4 +428,86 @@ fn a_comments_doors_stand_on_its_first_line(cx: &mut TestAppContext) {
     assert!(off("diff-comment-field", "diff-comment-save", cx) < 0.5);
     save(&diff, cx);
     assert!(off("diff-comment", "diff-uncomment", cx) < 0.5);
+}
+
+/// Functions `from` to `to`, each four lines, the third the same in all.
+fn twins(from: usize, to: usize) -> String {
+    (from..=to).map(|n| format!("fn step_{n}() {{\n    let n = {n};\n    return retry(n);\n}}\n")).collect()
+}
+
+/// What the agent is given of the prompt.
+fn sent(diff: &Entity<DiffView>, cx: &mut VisualTestContext) -> String {
+    diff.read_with(cx, |diff, cx| diff.composer().unwrap().read(cx).prompt())
+}
+
+/// A saved comment is sent at the line it is drawn under, which reads the
+/// same as seven others.
+#[gpui::test]
+fn a_comment_is_sent_at_the_line_it_is_drawn_under(cx: &mut TestAppContext) {
+    let (diff, cx) = open(vec![sides("twins.rs", "", &twins(1, 8))], cx);
+    let line = row_after(&diff, "fn step_4() {", 2, cx);
+    write(&diff, &line, "Use n + 1 here", cx);
+    save(&diff, cx);
+    assert_eq!(sent(&diff, cx), "twins.rs:15\n+    return retry(n);\nUse n + 1 here");
+    show(&diff, vec![sides("twins.rs", "", &(twins(0, 0) + &twins(1, 8)))], cx);
+    let line = row_after(&diff, "fn step_4() {", 2, cx);
+    assert!(hangs_under("diff-comment", &line, cx));
+    assert_eq!(sent(&diff, cx), "twins.rs:19\n+    return retry(n);\nUse n + 1 here");
+}
+
+/// A comment whose lines were edited says so, and names the line they come
+/// after instead of one of theirs; back as they were, it names them again.
+#[gpui::test]
+fn a_comment_whose_lines_changed_is_sent_saying_so(cx: &mut TestAppContext) {
+    let (diff, cx) = open(vec![sides("twins.rs", "", &twins(1, 8))], cx);
+    let from = row_after(&diff, "fn step_4() {", 1, cx);
+    write(&diff, &from, "one", cx);
+    save(&diff, cx);
+    press(&row_after(&diff, "fn step_6() {", 1, cx), cx);
+    diff.update(cx, |diff, cx| diff.step(true, true, cx));
+    diff.update_in(cx, |diff, window, cx| diff.act_on_pick(window, cx));
+    cx.run_until_parked();
+    cx.simulate_input("two");
+    save(&diff, cx);
+    assert_eq!(
+        sent(&diff, cx),
+        "twins.rs:14\n+    let n = 4;\none\n\ntwins.rs:22-23\n+    let n = 6;\n+    return retry(n);\ntwo"
+    );
+    let edited = twins(1, 8).replace("n = 4;", "n = 40;").replace("n = 6;", "n = 60;");
+    show(&diff, vec![sides("twins.rs", "", &(twins(0, 0) + &edited))], cx);
+    assert_eq!(
+        sent(&diff, cx),
+        "twins.rs, after line 17 (the quoted lines have since changed or gone)\n+    let n = 4;\none\n\n\
+         twins.rs:27 (some of the quoted lines have since changed or gone)\n+    let n = 6;\n+    return retry(n);\ntwo"
+    );
+    show(&diff, vec![sides("twins.rs", "", &twins(1, 8))], cx);
+    assert!(sent(&diff, cx).starts_with("twins.rs:14\n"));
+}
+
+/// The text of the row the find is on.
+fn found(diff: &Entity<DiffView>, cx: &mut VisualTestContext) -> Option<String> {
+    diff.read_with(cx, |diff, _| Some(diff.row_of(diff.find.as_ref()?.active()?.unit)?.text()))
+}
+
+/// The file changes with find open: it counts again, stays on the match it
+/// was on, and from one that went goes on to the next.
+#[gpui::test]
+fn find_follows_the_lines_as_they_change(cx: &mut TestAppContext) {
+    let (diff, cx) = open(vec![sides("a.rs", "", "one\nneedle a\ntwo\nneedle b\n")], cx);
+    diff.update_in(cx, |diff, window, cx| diff.open_find(window, cx));
+    cx.simulate_input("needle");
+    cx.run_until_parked();
+    let count = |cx: &mut VisualTestContext| diff.read_with(cx, |diff, _| diff.find_count().unwrap().to_string());
+    assert_eq!((count(cx), found(&diff, cx)), ("1 of 2".into(), Some("needle a".into())));
+    show(&diff, vec![sides("a.rs", "", "needle new\nzero\none\nneedle a\ntwo\nneedle b\n")], cx);
+    assert_eq!((count(cx), found(&diff, cx)), ("2 of 3".into(), Some("needle a".into())), "still on its match");
+    diff.update(cx, |diff, cx| diff.step_find(true, cx));
+    assert_eq!((count(cx), found(&diff, cx)), ("3 of 3".into(), Some("needle b".into())));
+    diff.update(cx, |diff, cx| diff.step_find(false, cx));
+    show(&diff, vec![sides("a.rs", "", "needle new\nzero\none\ntwo\nneedle b\n")], cx);
+    assert_eq!((count(cx), found(&diff, cx)), ("2 of 2".into(), Some("needle b".into())), "its match gone, the next");
+    press("diff-file-0", cx);
+    assert_eq!((count(cx), found(&diff, cx)), ("no matches".into(), None), "nothing shown of a folded file");
+    show(&diff, vec![sides("a.rs", "", "one\n")], cx);
+    assert_eq!(count(cx), "no matches");
 }
