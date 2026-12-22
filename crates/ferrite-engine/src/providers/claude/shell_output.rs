@@ -4,11 +4,13 @@
 //! running test suite would show no count until it finished. Claude Code
 //! runs every Bash call as a shell task (`system/task_started`, `task_type`
 //! `local_bash`) and writes the task's output to a file while it runs:
-//! `<tmp>/claude-<uid>/<cwd slug>/<session>/tasks/<task>.output`, where
-//! `<tmp>` is `CLAUDE_CODE_TMPDIR` else `/tmp`, and the slug is the cwd with
-//! every character outside `[A-Za-z0-9]` made a `-` (a slug past 200
-//! characters is cut there and given a hash suffix). Observed on 2.1.289;
-//! the CLI removes the file when the call ends.
+//! `<tmp>/claude-<uid>/<project>/<session>/tasks/<task>.output` on Unix
+//! (observed on 2.1.289) and `<tmp>/claude/<project>/…` on Windows
+//! (2.1.354). `<tmp>` is `CLAUDE_CODE_TMPDIR`, else `/tmp`, on Windows the
+//! user's temp directory. `<project>` is the CLI's own name for the cwd, a
+//! slug or a hash of it, so it is not guessed: the Session's id names the
+//! directory under it, and is unique. The CLI removes the file when the
+//! call ends.
 //!
 //! Following that file turns it into the same `ToolOutputDelta`s Codex
 //! streams natively, so the row's `└ running 357 tests` bar and `212/357`
@@ -35,8 +37,6 @@ use serde_json::Value;
 
 use ferrite_core::SessionEvent;
 
-/// The longest a slug runs before the CLI cuts it and adds a hash.
-const SLUG_MAX: usize = 200;
 /// How often a followed file is read.
 const POLL: Duration = Duration::from_millis(150);
 /// How long a task's file may take to appear before following gives up.
@@ -48,7 +48,6 @@ const STREAM_LIMIT: u64 = 1 << 20;
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct ShellOutputs {
-    cwd: Option<String>,
     session: Option<String>,
     /// Tool call id → its follower.
     #[serde(skip)]
@@ -64,7 +63,6 @@ impl ShellOutputs {
     pub(super) fn observe(&mut self, value: &Value, sender: &ferrite_core::doorbell::SyncSender<SessionEvent>) {
         match (value["type"].as_str(), value["subtype"].as_str()) {
             (Some("system"), Some("init")) => {
-                self.cwd = value["cwd"].as_str().map(str::to_owned);
                 self.session = value["session_id"].as_str().map(str::to_owned);
             }
             (Some("system"), Some("task_started")) => self.started(value, sender),
@@ -113,17 +111,16 @@ impl ShellOutputs {
         if value["task_type"] != "local_bash" || !main {
             return;
         }
-        let (Some(cwd), Some(session)) = (self.cwd.clone(), self.session.clone()) else {
+        let Some(session) = self.session.clone() else {
             return;
         };
         self.stop(tool);
         self.tasks.insert(task.to_owned(), tool.to_owned());
         let root = std::env::var_os("CLAUDE_CODE_TMPDIR")
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/tmp"));
+            .unwrap_or_else(|| if cfg!(windows) { std::env::temp_dir() } else { PathBuf::from("/tmp") });
         let locator = Locator {
             root,
-            slug: slug(&cwd),
             session,
             task: task.to_owned(),
         };
@@ -197,57 +194,31 @@ pub(super) fn read_output(path: &str) -> Option<String> {
     })
 }
 
-/// The cwd as the CLI names its directory: every character outside
-/// `[A-Za-z0-9]` a `-`.
-fn slug(cwd: &str) -> String {
-    cwd.chars()
-        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
-        .collect()
-}
-
-/// Where one task's output file is: found under whichever `claude-<uid>`
-/// directory holds this Session (the session id is unique, so no uid is
-/// needed to name it).
+/// Where one task's output file is: found under whichever user's and
+/// project's directory holds this Session, whose id is unique.
 #[derive(Serialize, Deserialize)]
 struct Locator {
     root: PathBuf,
-    slug: String,
     session: String,
     task: String,
 }
 
 impl Locator {
     fn find(&self) -> Option<PathBuf> {
-        let file = format!("{}.output", self.task);
-        for user in std::fs::read_dir(&self.root).ok()?.flatten() {
-            if !user.file_name().to_string_lossy().starts_with("claude-") {
-                continue;
-            }
-            for project in self.project_dirs(&user.path()) {
-                let path = project.join(&self.session).join("tasks").join(&file);
-                if path.is_file() {
-                    return Some(path);
-                }
-            }
-        }
-        None
+        let file = Path::new(&self.session).join("tasks").join(format!("{}.output", self.task));
+        entries(&self.root)
+            .filter(|user| {
+                let name = user.file_name().unwrap_or_default().to_string_lossy();
+                name == "claude" || name.starts_with("claude-")
+            })
+            .flat_map(|user| entries(&user))
+            .map(|project| project.join(&file))
+            .find(|path| path.is_file())
     }
+}
 
-    /// The project directory the slug names: exact, or for a long cwd the
-    /// cut slug with the CLI's hash after it.
-    fn project_dirs(&self, user: &Path) -> Vec<PathBuf> {
-        if self.slug.len() <= SLUG_MAX {
-            return vec![user.join(&self.slug)];
-        }
-        let cut = format!("{}-", &self.slug[..SLUG_MAX]);
-        std::fs::read_dir(user)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|entry| entry.file_name().to_string_lossy().starts_with(&cut))
-            .map(|entry| entry.path())
-            .collect()
-    }
+fn entries(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path())
 }
 
 /// One task's file followed as a tool call's output, and how far it has
@@ -365,16 +336,33 @@ fn take_text(bytes: &mut Vec<u8>) -> String {
 mod tests {
     use super::*;
 
+    /// The file is found as each platform's CLI lays it out, and another
+    /// Session's of the same task is not taken for it.
     #[test]
-    fn the_slug_is_the_cwd_with_every_other_character_a_dash() {
-        assert_eq!(
-            slug("/Users/me/Desktop/Projects/ferrite/.worktrees/ui-overhaul"),
-            "-Users-me-Desktop-Projects-ferrite--worktrees-ui-overhaul"
-        );
-        assert_eq!(
-            slug("/private/tmp/ferrite-live/repo"),
-            "-private-tmp-ferrite-live-repo"
-        );
+    fn a_tasks_file_is_found_by_its_session() {
+        let root = std::env::temp_dir().join(format!("ferrite-shell-find-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let locator = |session: &str| Locator {
+            root: root.clone(),
+            session: session.into(),
+            task: "b1".into(),
+        };
+        assert_eq!(locator("unix").find(), None);
+        for (project, session) in [
+            ("claude-501/-work-repo", "unix"),
+            ("claude/7c8a4831c1e424a8", "windows"),
+            ("claude/0147bab9f6f4f809", "other"),
+            ("not-claude/x", "stray"),
+        ] {
+            let tasks = root.join(project).join(session).join("tasks");
+            std::fs::create_dir_all(&tasks).unwrap();
+            std::fs::write(tasks.join("b1.output"), session).unwrap();
+        }
+        for session in ["unix", "windows"] {
+            assert_eq!(std::fs::read_to_string(locator(session).find().unwrap()).unwrap(), session);
+        }
+        assert_eq!(locator("stray").find(), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A handback reads the task's whole output file, or the tail of a
@@ -416,7 +404,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let tasks = root
             .join("claude-501")
-            .join(slug("/work/repo"))
+            .join("-work-repo")
             .join("session-1")
             .join("tasks");
         std::fs::create_dir_all(&tasks).unwrap();
@@ -426,7 +414,6 @@ mod tests {
             Follow::new(
                 Locator {
                     root: root.clone(),
-                    slug: slug("/work/repo"),
                     session: "session-1".into(),
                     task: "b1".into(),
                 },
@@ -449,7 +436,7 @@ mod tests {
         let mut outputs = ShellOutputs::default();
         let (sender, events) = ferrite_core::doorbell::sync_channel(16);
         outputs.observe(
-            &serde_json::json!({"type":"system","subtype":"init","cwd":"/work/repo","session_id":"s"}),
+            &serde_json::json!({"type":"system","subtype":"init","session_id":"s"}),
             &sender,
         );
         outputs.observe(
@@ -489,13 +476,12 @@ mod tests {
     fn a_parked_follow_resumes_where_it_had_read() {
         let root = std::env::temp_dir().join(format!("ferrite-shell-park-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let tasks = root.join("claude-501").join(slug("/work/repo")).join("s").join("tasks");
+        let tasks = root.join("claude-501").join("-work-repo").join("s").join("tasks");
         std::fs::create_dir_all(&tasks).unwrap();
         let file = tasks.join("b1.output");
         std::fs::write(&file, "first\n").unwrap();
         let locator = Locator {
             root: root.clone(),
-            slug: slug("/work/repo"),
             session: "s".into(),
             task: "b1".into(),
         };
