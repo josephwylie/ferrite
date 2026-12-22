@@ -3454,6 +3454,25 @@ impl Engine {
         }
     }
 
+    /// Whose servers `thread`'s are, to be read away from here: a system
+    /// can take a while to list them.
+    pub fn local_servers(&self, thread: ThreadId) -> crate::providers::local_servers::Owner {
+        let session = self
+            .threads
+            .get(&thread)
+            .and_then(|state| state.session.as_ref())
+            .and_then(SessionLifecycle::session);
+        crate::providers::local_servers::Owner {
+            cli: session.and_then(|session| session.pid()),
+            #[cfg(windows)]
+            job: session.and_then(|session| session.job()),
+            #[cfg(not(windows))]
+            thread,
+            #[cfg(not(windows))]
+            socket: ferrite_core::link::api_address(self.store.dir()),
+        }
+    }
+
     /// Stop watching `target` for `thread`, keeping what its watch told as
     /// the PR's ended watch (T3's unwatch). Answers whether it was watched.
     pub fn unwatch_pr(&mut self, thread: ThreadId, target: &ferrite_core::pull_request::Target) -> io::Result<bool> {
