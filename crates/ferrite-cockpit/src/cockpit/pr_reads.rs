@@ -71,6 +71,11 @@ impl CockpitView {
         if manual {
             self.refresh_pr_tab(thread, cx);
         }
+        self.ask_branch_pr(thread, manual, cx);
+    }
+
+    /// `check_pr` without the tab.
+    pub(super) fn ask_branch_pr(&mut self, thread: ThreadKey, manual: bool, cx: &mut Context<Self>) {
         let Some(path) = self.thread_path(thread, cx) else {
             return;
         };

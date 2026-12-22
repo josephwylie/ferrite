@@ -56,6 +56,8 @@ pub(crate) enum PanelControl {
     PrRetry,
     PrDismiss,
     PrView(PrTab),
+    /// A failed read's Retry.
+    PrReadAgain,
 }
 
 /// The Panel's row of stops and the keyboard's memory of them, shared by

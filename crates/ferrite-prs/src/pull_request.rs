@@ -264,6 +264,8 @@ pub enum PrStop {
     Retry,
     Dismiss,
     View(PrTab),
+    /// A failed read's Retry.
+    ReadAgain,
 }
 
 impl PrStop {
@@ -581,6 +583,9 @@ impl PullRequestView {
         stops.extend(
             PrTab::ALL.map(|tab| (PrStop::View(tab), Semantics::tab(tab.label(), tab == shown.tab))),
         );
+        if self.reads.get(target).is_some_and(|read| read.failure().is_some()) {
+            stops.push((PrStop::ReadAgain, Semantics::button("Retry")));
+        }
         stops
     }
 
@@ -644,7 +649,7 @@ impl PullRequestView {
         };
         let notice = read.and_then(|read| match (read.reading(), read.failure()) {
             (true, _) if snapshot.is_some() => Some(pr_refreshing()),
-            (_, Some(failure)) => Some(pr_failed(target, failure, snapshot.is_some(), this, cx)),
+            (_, Some(failure)) => Some(pr_failed(target, failure, snapshot.is_some(), stops.get(&PrStop::ReadAgain), this, cx)),
             _ => None,
         });
         div()
@@ -1341,6 +1346,7 @@ fn pr_failed(
     target: PrTarget,
     failure: &PrFailure,
     stale: bool,
+    stop: Option<&FocusHandle>,
     this: &WeakEntity<PullRequestView>,
     cx: &gpui::App,
 ) -> AnyElement {
@@ -1359,7 +1365,11 @@ fn pr_failed(
         .on_click(on(this, move |_, _: &ClickEvent, _, cx| {
             cx.stop_propagation();
             cx.emit(PrEvent::Read(target));
-        }));
+        }))
+        .map(|chip| match stop {
+            Some(handle) => stop::button_stop(chip, handle, &Semantics::button("Retry")),
+            None => chip,
+        });
     div()
         .debug_selector(|| "pr-failed".into())
         .flex()

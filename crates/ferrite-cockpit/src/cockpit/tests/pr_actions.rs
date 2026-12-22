@@ -248,6 +248,41 @@ fn a_pr_that_could_not_be_read_keeps_its_actions(cx: &mut TestAppContext) {
     assert_eq!(writes(&view, cx).len(), 1, "Merge is there again");
 }
 
+/// A window started with no network has the tab but not the branch's PR.
+/// Its Retry, which the arrow keys reach, reads both, so Merge comes back.
+#[gpui::test]
+fn retry_reads_the_branchs_pr_too(cx: &mut TestAppContext) {
+    use super::panel_focus::{activate, focused_control, press};
+    use crate::cockpit::panel::PanelControl;
+    let (view, thread, _fake, cx) = on_pr("pr-act-restart", snapshot(WirePrState::Open), cx);
+    view.update(cx, |view, cx| {
+        view.facts.pr_answered(thread, None);
+        view.read_pr_snapshot(PrTarget::thread(thread, 48), true, cx);
+    });
+    tick(cx);
+    for read in reads(&view, cx) {
+        read.fail("error connecting to api.github.com");
+    }
+    tick(cx);
+    assert!(cx.debug_bounds("pr-retry").is_some(), "the read failed");
+    assert!(cx.debug_bounds("pr-primary").is_none(), "not known as the branch's PR");
+
+    press("f6", cx);
+    press("end", cx);
+    for _ in 0..12 {
+        if focused_control(&view, cx) == Some(PanelControl::PrReadAgain) {
+            break;
+        }
+        press("left", cx);
+    }
+    assert_eq!(focused_control(&view, cx), Some(PanelControl::PrReadAgain));
+    activate("enter", cx);
+    answer(&view, snapshot(WirePrState::Open), cx);
+    assert!(cx.debug_bounds("pr-retry").is_none());
+    merge(cx);
+    assert_eq!(writes(&view, cx).len(), 1);
+}
+
 /// A fork's clone may hold two PRs of one number: `gh` is given the address
 /// of the branch's, to read it and to change it.
 #[gpui::test]

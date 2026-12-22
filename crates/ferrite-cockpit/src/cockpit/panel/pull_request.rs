@@ -245,6 +245,7 @@ impl CockpitView {
                 PanelControl::PrRetry => Some(PrStop::Retry),
                 PanelControl::PrDismiss => Some(PrStop::Dismiss),
                 PanelControl::PrView(tab) => Some(PrStop::View(*tab)),
+                PanelControl::PrReadAgain => Some(PrStop::ReadAgain),
                 _ => None,
             }),
         })
@@ -268,6 +269,7 @@ impl CockpitView {
                 PrStop::Retry => PanelControl::PrRetry,
                 PrStop::Dismiss => PanelControl::PrDismiss,
                 PrStop::View(tab) => PanelControl::PrView(tab),
+                PrStop::ReadAgain => PanelControl::PrReadAgain,
             };
             self.panel.focus.register(control, semantics, cx);
         }
@@ -280,7 +282,14 @@ impl CockpitView {
         cx: &mut Context<Self>,
     ) {
         match *event {
-            PrEvent::Read(target) => self.read_pr_snapshot(target, true, cx),
+            PrEvent::Read(target) => {
+                self.read_pr_snapshot(target, true, cx);
+                // What failed the tab's read failed the branch's too, which
+                // says whether the PR can be merged from here.
+                if let PrSource::Thread(thread) = target.source {
+                    self.ask_branch_pr(thread, true, cx);
+                }
+            }
             PrEvent::SelectTab(target, tab) => {
                 if tab == PrTab::Code {
                     self.ensure_diff(ferrite_tools::changes::Diff::PullRequest(target), cx);
