@@ -342,54 +342,8 @@ pub(crate) fn prompt_row(
     let (text, files) = prompt_text(&visible, row_cx.skills);
     // The passages it replied to, as their Quote rows (Claude's).
     let quotes = quote_rows(line, face.sources);
-    let clamped = face.clamp.as_ref().is_some_and(|clamp| !clamp.open);
-    let bubble = prompt_words(block, text, row_cx).map(|words| {
-        prompt_bubble()
-            .debug_selector(|| "transcript-prompt".into())
-            .when(clamped, |bubble| bubble.relative())
-            .child(
-                div()
-                    .min_w_0()
-                    .when(clamped, |words| {
-                        words
-                            .debug_selector(|| "transcript-prompt-clamped".into())
-                            .max_h(px(theme::PROMPT_CLAMP_H))
-                            .overflow_hidden()
-                    })
-                    .child(words),
-            )
-            .when(clamped, |bubble| {
-                bubble.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .bottom(px(theme::S5))
-                        .child(ferrite_ui::components::fade(
-                            theme::HOVER.into(),
-                            true,
-                            theme::PROMPT_CLAMP_FADE,
-                            &[(0., 0.), (1., 1.)],
-                        )),
-                )
-            })
-    });
-    // A clamped bubble and its toggle stand `S3` apart.
-    let bubble = match face.clamp {
-        Some(clamp) => Some(
-            div()
-                .flex()
-                .flex_col()
-                .items_end()
-                .gap(px(theme::S3))
-                .w_full()
-                .min_w_0()
-                .children(bubble)
-                .child(clamp.toggle)
-                .into_any_element(),
-        ),
-        None => bubble.map(IntoElement::into_any_element),
-    };
+    let bubble = prompt_words(block, text, row_cx)
+        .map(|words| clamping_bubble("transcript-prompt", words, face.clamp.as_ref()));
     let tray = (!files.is_empty() || !annotations.is_empty()).then(|| {
         crate::attachments::Attachments::new(
             SharedString::from(format!("sent-files-{:?}", block.id)),
@@ -399,7 +353,7 @@ pub(crate) fn prompt_row(
         .annotations(annotations)
         .sent()
     });
-    let message = message(tray.map(IntoElement::into_any_element), quotes, bubble, block.steer);
+    let message = message(tray.map(IntoElement::into_any_element), quotes, bubble, face.clamp, block.steer);
     // Its actions hang from the bubble's foot on its right edge (`.hact`),
     // over the gap to the next block.
     let foot = div().relative().w_full().h(px(face.foot)).children(
@@ -415,6 +369,42 @@ pub(crate) fn prompt_row(
         .min_w_0()
         .child(message)
         .child(foot)
+        .into_any_element()
+}
+
+/// A prompt's bubble, called `name`, over its `words`: a long one's cut under
+/// a fade while its `clamp` is shut.
+fn clamping_bubble(name: &'static str, words: AnyElement, clamp: Option<&PromptClamp>) -> AnyElement {
+    let clamped = clamp.is_some_and(|clamp| !clamp.open);
+    prompt_bubble()
+        .debug_selector(move || name.into())
+        .when(clamped, |bubble| bubble.relative())
+        .child(
+            div()
+                .min_w_0()
+                .when(clamped, |words| {
+                    words
+                        .debug_selector(move || format!("{name}-clamped"))
+                        .max_h(px(theme::PROMPT_CLAMP_H))
+                        .overflow_hidden()
+                })
+                .child(words),
+        )
+        .when(clamped, |bubble| {
+            bubble.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom(px(theme::S5))
+                    .child(ferrite_ui::components::fade(
+                        theme::HOVER.into(),
+                        true,
+                        theme::PROMPT_CLAMP_FADE,
+                        &[(0., 0.), (1., 1.)],
+                    )),
+            )
+        })
         .into_any_element()
 }
 
@@ -438,12 +428,14 @@ fn quote_rows(
         .collect()
 }
 
-/// A prompt's files, quotes and bubble, `S3` apart on the column's right
-/// edge. A `steer` has its mark at the bubble's left.
+/// A prompt's files, quotes, bubble and its clamp's toggle, `S3` apart on the
+/// column's right edge. A `steer` has its mark at the bubble's left, or at its files' when
+/// it is only files.
 fn message(
     tray: Option<AnyElement>,
     quotes: Vec<AnyElement>,
     bubble: Option<AnyElement>,
+    clamp: Option<PromptClamp>,
     steer: bool,
 ) -> Div {
     let mark = steer.then(|| {
@@ -454,6 +446,10 @@ fn message(
             .tooltip(ferrite_ui::menu::tooltip("Steer"))
             .child(icon(icons::CORNER_UP_RIGHT, theme::ICON_SM, theme::TEXT_3))
     });
+    let (tray, marked) = match bubble {
+        Some(bubble) => (tray, Some(bubble)),
+        None => (None, tray),
+    };
     div()
         .flex()
         .flex_col()
@@ -472,8 +468,9 @@ fn message(
                 .w_full()
                 .min_w_0()
                 .children(mark)
-                .children(bubble),
+                .children(marked),
         )
+        .children(clamp.map(|clamp| clamp.toggle))
 }
 
 /// A message on its way to the agent, as the prompt it becomes but dimmed,
@@ -481,6 +478,7 @@ fn message(
 pub(crate) fn unread_row(
     unread: &crate::transcript::Unread,
     sources: Vec<Option<crate::attachments::QuoteSource>>,
+    clamp: Option<PromptClamp>,
     preview: &crate::preview::Preview,
     foot: AnyElement,
 ) -> AnyElement {
@@ -497,16 +495,7 @@ pub(crate) fn unread_row(
         .into_any_element()
     });
     let bubble = (!words.is_empty()).then(|| {
-        prompt_bubble()
-            .debug_selector(|| "transcript-unread".into())
-            .child(
-                div()
-                    .min_w_0()
-                    .max_h(px(theme::PROMPT_CLAMP_H))
-                    .overflow_hidden()
-                    .child(SharedString::from(words)),
-            )
-            .into_any_element()
+        clamping_bubble("transcript-unread", SharedString::from(words).into_any_element(), clamp.as_ref())
     });
     div()
         .id(SharedString::from(format!("unread-{}", unread.id)))
@@ -516,7 +505,7 @@ pub(crate) fn unread_row(
         .w_full()
         .min_w_0()
         .child(
-            message(tray, quote_rows(&unread.text, sources), bubble, unread.steer)
+            message(tray, quote_rows(&unread.text, sources), bubble, clamp, unread.steer)
                 .opacity(theme::QUIET_OPACITY),
         )
         .child(foot)

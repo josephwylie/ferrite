@@ -325,6 +325,46 @@ fn a_steer_is_in_the_chat_at_once_until_and_after_it_is_read(cx: &mut TestAppCon
     assert!(cx.debug_bounds("prompt-steer").is_some(), "still marked as a steer");
 }
 
+/// A long unread message clamps as the prompt it becomes: cut under its
+/// fade with `Show full message`, which opens it whole.
+#[gpui::test]
+fn a_long_unread_message_clamps_as_a_prompt_does(cx: &mut TestAppContext) {
+    let (view, _fake, thread, cx) = steerable("steer-long", cx);
+    let long = (0..13).map(|n| format!("Line {n}")).collect::<Vec<_>>().join("\n");
+    view.update(cx, |view, cx| {
+        let _ = view.cockpit.update(cx, |cockpit, _| cockpit.follow_up(thread, long, Default::default()));
+    });
+    tick(cx);
+    let clamped = cx.debug_bounds("transcript-unread-clamped").expect("past 8 lines it clamps");
+    assert_eq!(clamped.size.height, px(ferrite_ui::theme::PROMPT_CLAMP_H));
+    let mark = cx.debug_bounds("prompt-steer").unwrap();
+    let gap = cx.debug_bounds("transcript-unread").unwrap().left() - mark.right();
+    assert_eq!(gap, px(ferrite_ui::theme::S3), "its mark stays at the bubble");
+    let toggle = cx.debug_bounds("prompt-clamp-toggle").expect("Show full message");
+    cx.simulate_click(toggle.center(), gpui::Modifiers::none());
+    tick(cx);
+    assert!(cx.debug_bounds("transcript-unread-clamped").is_none(), "open, whole");
+    let open = cx.debug_bounds("transcript-unread").unwrap();
+    assert!(open.size.height > clamped.size.height);
+}
+
+/// A steer that is only a file has its mark beside the file, on its line.
+#[gpui::test]
+fn a_steer_of_files_alone_is_marked_beside_them(cx: &mut TestAppContext) {
+    let (view, _fake, thread, cx) = steerable("steer-file", cx);
+    let note = real_file("steer-file-note", "note.txt");
+    let files = ferrite_core::prompt_files::compose("", &[note]);
+    view.update(cx, |view, cx| {
+        let _ = view.cockpit.update(cx, |cockpit, _| cockpit.follow_up(thread, files, Default::default()));
+    });
+    tick(cx);
+    assert!(cx.debug_bounds("transcript-unread").is_none(), "no words, no bubble");
+    let mark = cx.debug_bounds("prompt-steer").expect("marked");
+    let file = cx.debug_bounds("sent-file-0").expect("its file");
+    assert!(mark.right() <= file.left(), "{mark:?} left of {file:?}");
+    assert!(file.top() <= mark.center().y && mark.center().y <= file.bottom(), "on its line");
+}
+
 /// ⌘⏎ does what ⏎ does not, for that message alone, whichever the setting
 /// picks for ⏎.
 #[gpui::test]

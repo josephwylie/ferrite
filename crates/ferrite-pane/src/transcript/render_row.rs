@@ -127,6 +127,7 @@ impl TranscriptView {
     ) -> AnyElement {
         use crate::cell::QueuedAct;
         let sources = self.quote_sources(&unread.text, view.as_ref());
+        let clamp = self.prompt_clamp(&unread.text, DisclosureId::Unread(unread.id.clone()), view.clone());
         let acts = [
             (unread.sends_now, "unread-send-now", ferrite_ui::icons::ARROW_UP, "Send now", QueuedAct::SendNow),
             (unread.takes_back, "unread-edit", ferrite_ui::icons::PENCIL, "Edit", QueuedAct::Edit),
@@ -159,7 +160,7 @@ impl TranscriptView {
                 )
                 .children(acts),
         );
-        pane::prompt::unread_row(unread, sources, &self.input.body.preview, foot.into_any_element())
+        pane::prompt::unread_row(unread, sources, clamp, &self.input.body.preview, foot.into_any_element())
     }
 
     /// A settled turn's fold (`pane::turn_fold`): a press toggles it
@@ -409,14 +410,7 @@ impl TranscriptView {
             let face = pane::prompt::PromptFace {
                 sources: self.quote_sources(line, view.as_ref()),
                 foot: self.foot(),
-                clamp: pane::prompt::prompt_clamps(line).then(|| {
-                    let clamp = DisclosureId::Prompt(block.id);
-                    let open = self.tool_state(&clamp) == DisclosureState::Expanded;
-                    pane::prompt::PromptClamp {
-                        open,
-                        toggle: self.clamp_toggle(clamp, open, view.clone()),
-                    }
-                }),
+                clamp: self.prompt_clamp(line, DisclosureId::Prompt(block.id), view.clone()),
             };
             return div()
                 .id(id.clone())

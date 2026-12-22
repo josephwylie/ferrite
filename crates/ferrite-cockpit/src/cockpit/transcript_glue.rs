@@ -913,7 +913,14 @@ impl CockpitView {
         let Some(index) = self.pane_for(thread) else {
             return;
         };
-        let mut valid = std::collections::HashSet::new();
+        let mut valid: std::collections::HashSet<_> = self
+            .cockpit
+            .read(cx)
+            .thread(thread)
+            .into_iter()
+            .flat_map(|open| open.queue())
+            .map(|item| pane::DisclosureId::Unread(item.id.as_str().into()))
+            .collect();
         if let Some(transcript) = self
             .cockpit
             .read(cx)

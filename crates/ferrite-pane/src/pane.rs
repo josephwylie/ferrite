@@ -196,6 +196,8 @@ pub enum DisclosureId {
     /// A long prompt's clamp, opened (`pane::prompt_clamps`), or a wake's
     /// row, opened to its whole text.
     Prompt(BlockId),
+    /// The clamp of a long message not read yet, by its id in the queue.
+    Unread(std::rc::Rc<str>),
 }
 impl From<&str> for DisclosureId {
     fn from(call: &str) -> Self {
