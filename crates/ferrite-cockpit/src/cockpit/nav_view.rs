@@ -78,6 +78,8 @@ fn nav_screen(view: &CockpitView, model: &Cockpit, cx: &gpui::App) -> Option<Nav
         Some(NavScreen::Factory)
     } else if view.prs_shown() {
         Some(NavScreen::PullRequests)
+    } else if view.usage_shown() {
+        Some(NavScreen::Usage)
     } else if matches!(model.roster().focused(), Some(PaneIdentity::Draft(_))) {
         Some(NavScreen::Draft)
     } else {
@@ -277,22 +279,6 @@ fn nav_inputs(
         })
         .collect();
     let shown = view.focused_thread(cx);
-    let shown_thread = shown.and_then(|key| model.thread(key));
-    let provider = shown_thread
-        .as_ref()
-        .map(|open| open.provider())
-        .unwrap_or(view.launch.provider());
-    // The foot's limits are the shown Thread's account's on its machine,
-    // else this computer's active account's.
-    let machine = shown.map(|key| key.machine()).or(model.this_computer());
-    let account = match &shown_thread {
-        Some(thread) => thread.account().cloned(),
-        None => machine.map(|machine| model.active_account(machine, provider)),
-    };
-    let limits = machine
-        .zip(account)
-        .map(|(machine, account)| model.account_limits(machine, provider, &account))
-        .unwrap_or_default();
     let update = match view.ferrite_update.state() {
         State::Ready { version, .. } => Some(format!("Restart to update to {version}").into()),
         State::HandedOver { version } => Some(format!("Install Ferrite {version}").into()),
@@ -321,7 +307,6 @@ fn nav_inputs(
             Some((RenameTarget::Thread(thread), editor)) => Some((thread, editor.clone())),
             _ => None,
         },
-        limits,
         free_disk: view.sweep.free_disk(),
         update,
         state,
@@ -557,6 +542,7 @@ impl CockpitView {
             NavEvent::NewThread => window.dispatch_action(Box::new(NewThread), cx),
             NavEvent::Settings => self.toggle_settings(cx),
             NavEvent::PullRequests => self.open_prs_from_foot(window, cx),
+            NavEvent::Usage => self.toggle_usage(cx),
             NavEvent::Update => self.press_ferrite_update(window, cx),
         }
     }

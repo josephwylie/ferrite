@@ -22,9 +22,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use ferrite_client::cockpit::{EndpointThere, SharedEndpoint};
 use ferrite_core::account::{Account, AccountId, AccountLabel, AccountSet};
 use ferrite_core::endpoint::{Hosting, Power, Resting};
-use ferrite_core::protocol::{WireHeldAccount, WireHeldStatus, WireRateLimits, WireRateWindow};
+use ferrite_core::protocol::{WireHeldAccount, WireHeldStatus};
 use ferrite_core::provider::Provider;
-use ferrite_core::MachineId;
+use ferrite_core::{LimitWindow, MachineId, RateLimits};
 use ferrite_ui::frame::settings::{self, AccountMenu, ConnectionAction, DetailBody, Fact, RowEnd, Tone};
 use ferrite_ui::provider::Origin;
 use ferrite_ui::source::Source;
@@ -54,7 +54,7 @@ pub struct MachineFacts {
     /// The held accounts it holds, with how each token stands there.
     pub held: Vec<WireHeldAccount>,
     /// Each account its Server heard from, with its label and readings.
-    pub accounts: Vec<(Provider, Account, AccountLabel, WireRateLimits)>,
+    pub accounts: Vec<(Provider, Account, AccountLabel, RateLimits)>,
     /// Each account whose usage its Server is reading now.
     pub reading: Vec<(Provider, Account)>,
     /// Whether each provider's CLI is signed in there, once asked.
@@ -100,7 +100,7 @@ pub enum AccountsEvent {
     /// Sign the provider's CLI in on the Machine (ADR 0051).
     SignIn(MachineId, Provider),
     /// The page was opened: each Machine reads the usage of every account
-    /// it can run that has none.
+    /// it can run.
     Shown,
 }
 
@@ -131,8 +131,7 @@ struct Listed {
     name: SharedString,
     plan: Option<SharedString>,
     active: bool,
-    five_hour: Option<WireRateWindow>,
-    weekly: Option<WireRateWindow>,
+    limits: RateLimits,
     /// A Machine it counts is reading its usage now.
     reading: bool,
     machines: Vec<Standing>,
@@ -340,7 +339,8 @@ impl AccountsView {
                         let end = RowEnd::Account {
                             active: row.active,
                             tight: row
-                                .weekly
+                                .limits
+                                .get(&LimitWindow::weekly())
                                 .filter(|weekly| tight(weekly.used_fraction))
                                 .map(|weekly| percent(weekly.used_fraction)),
                         };
@@ -528,8 +528,7 @@ impl AccountsView {
             name,
             plan,
             active,
-            five_hour,
-            weekly,
+            limits,
             reading,
             machines,
         } = row;
@@ -556,31 +555,16 @@ impl AccountsView {
             }
             Key::Cli(..) | Key::Endpoint(_) => AccountMenu::None,
         };
-        let read = [five_hour, weekly]
-            .into_iter()
-            .flatten()
-            .filter_map(|window| window.saved_at)
-            .max()
-            .map(|at| {
-                let ago = ferrite_ui::age::since_label(UNIX_EPOCH + Duration::from_secs(at), now);
-                if ago.is_empty() {
-                    SharedString::from("Read just now")
-                } else {
-                    format!("Read {ago} ago").into()
-                }
-            });
-        let windows: Vec<_> = [("5-hour", five_hour, 5 * 3_600), ("Weekly", weekly, 7 * 86_400)]
-            .into_iter()
-            .filter_map(|(name, window, span)| {
-                let window = window?;
-                let used = window.used_fraction.clamp(0., 1.);
-                Some(settings::UsageWindow {
-                    name,
-                    used,
-                    percent: percent(used),
-                    tight: tight(used),
-                    resets: ferrite_pane::pane::reset_label(window.resets_at, Duration::from_secs(span), now),
-                })
+        let read = read_ago(&limits, now);
+        let windows: Vec<_> = limits
+            .iter()
+            .map(|limit| settings::UsageWindow {
+                name: limit.window.name().into(),
+                used: limit.used_fraction.clamp(0., 1.),
+                pace: limit.pace(now),
+                percent: percent(limit.used_fraction),
+                tight: tight(limit.used_fraction),
+                resets: ferrite_pane::pane::reset_label(limit, now),
             })
             .collect();
         let read = match read {
@@ -687,21 +671,23 @@ pub(crate) fn tokens(count: u32) -> SharedString {
 }
 
 /// A share as the usage surfaces print it: `93%`.
-fn percent(fraction: f32) -> SharedString {
+pub(crate) fn percent(fraction: f32) -> SharedString {
     format!("{}%", (fraction.clamp(0., 1.) * 100.).round() as u32).into()
 }
 
 /// A window that runs tight: the warning's colour.
-fn tight(fraction: f32) -> bool {
+pub(crate) fn tight(fraction: f32) -> bool {
     fraction >= ferrite_ui::theme::USAGE_TIGHT
 }
 
-/// The newer of two readings of one window.
-fn newer(a: Option<WireRateWindow>, b: Option<WireRateWindow>) -> Option<WireRateWindow> {
-    match (a, b) {
-        (Some(a), Some(b)) => Some(if b.saved_at > a.saved_at { b } else { a }),
-        (a, b) => a.or(b),
-    }
+/// How long ago the newest of `limits` was read, where any says.
+pub(crate) fn read_ago(limits: &RateLimits, now: SystemTime) -> Option<SharedString> {
+    let at = limits.iter().filter_map(|limit| limit.saved_at).max()?;
+    let ago = ferrite_ui::age::since_label(UNIX_EPOCH + Duration::from_secs(at), now);
+    Some(match ago.is_empty() {
+        true => "Read just now".into(),
+        false => format!("Read {ago} ago").into(),
+    })
 }
 
 /// Every row, by provider in `Provider::ALL` order: held subscriptions by
@@ -728,7 +714,7 @@ fn listed(inputs: &AccountsInputs, now: SystemTime) -> Vec<Listed> {
                 name: record.label.name.clone().or(reported.name),
                 plan: reported.plan.or_else(|| record.label.plan.clone()),
             };
-            let (five_hour, weekly) = readings(inputs, provider, &account, |_| true);
+            let limits = readings(inputs, provider, &account, |_| true);
             let reading = being_read(inputs, provider, &account, |_| true);
             rows.push(Listed {
                 key: Key::Held(id.clone()),
@@ -740,8 +726,7 @@ fn listed(inputs: &AccountsInputs, now: SystemTime) -> Vec<Listed> {
                     .unwrap_or_else(|| stand_in(id)),
                 plan: label.plan.map(SharedString::from),
                 active: active == account,
-                five_hour,
-                weekly,
+                limits,
                 reading,
                 machines: inputs
                     .machines
@@ -770,7 +755,7 @@ fn listed(inputs: &AccountsInputs, now: SystemTime) -> Vec<Listed> {
             let signed_in_as = |machine: &MachineFacts| {
                 name.is_none() || cli_label(machine, provider).and_then(|label| label.name) == name
             };
-            let (five_hour, weekly) = readings(inputs, provider, &Account::Cli, signed_in_as);
+            let limits = readings(inputs, provider, &Account::Cli, signed_in_as);
             let reading = being_read(inputs, provider, &Account::Cli, signed_in_as);
             let plan = inputs
                 .machines
@@ -783,8 +768,7 @@ fn listed(inputs: &AccountsInputs, now: SystemTime) -> Vec<Listed> {
                 name: name.clone().map_or(CLI_SIGN_IN.into(), SharedString::from),
                 plan: plan.map(SharedString::from),
                 active: active == Account::Cli,
-                five_hour,
-                weekly,
+                limits,
                 reading,
                 machines: inputs
                     .machines
@@ -841,7 +825,37 @@ pub struct Runnable {
     pub plan: Option<SharedString>,
     /// Its provider's active account.
     pub active: bool,
-    pub limits: WireRateLimits,
+    pub limits: RateLimits,
+}
+
+/// An account's usage, as the Usage page lists it.
+pub(crate) struct AccountUsage {
+    pub provider: Provider,
+    pub name: SharedString,
+    pub plan: Option<SharedString>,
+    pub limits: RateLimits,
+    /// A Machine is reading it now.
+    pub reading: bool,
+}
+
+/// Every account's usage, in the page's order, but not a CLI sign-in that
+/// every Machine says is signed out and none has read.
+pub(crate) fn usages(inputs: &AccountsInputs, now: SystemTime) -> Vec<AccountUsage> {
+    let signed_out =
+        |provider| inputs.machines.iter().all(|machine| machine.sign_ins.contains(&(provider, SignIn::SignedOut)));
+    listed(inputs, now)
+        .into_iter()
+        .filter(|row| {
+            !matches!(row.key, Key::Cli(..)) || !row.limits.is_empty() || !signed_out(row.provider)
+        })
+        .map(|row| AccountUsage {
+            provider: row.provider,
+            name: row.name,
+            plan: row.plan,
+            limits: row.limits,
+            reading: row.reading,
+        })
+        .collect()
 }
 
 /// The accounts a Thread of `provider` on `machine` could run on, as the
@@ -865,10 +879,7 @@ pub fn runnable(inputs: &AccountsInputs, provider: Provider, machine: MachineId,
                 name: row.name,
                 plan: row.plan,
                 active: row.active,
-                limits: WireRateLimits {
-                    five_hour: row.five_hour,
-                    weekly: row.weekly,
-                },
+                limits: row.limits,
             })
         })
         .collect()
@@ -915,16 +926,17 @@ fn readings(
     provider: Provider,
     account: &Account,
     counts: impl Fn(&MachineFacts) -> bool,
-) -> (Option<WireRateWindow>, Option<WireRateWindow>) {
-    inputs
+) -> RateLimits {
+    let mut readings: Vec<_> = inputs
         .machines
         .iter()
         .filter(|machine| counts(machine))
         .flat_map(|machine| &machine.accounts)
         .filter(|(each, kind, ..)| *each == provider && kind == account)
-        .fold((None, None), |(five_hour, weekly), (.., limits)| {
-            (newer(five_hour, limits.five_hour), newer(weekly, limits.weekly))
-        })
+        .flat_map(|(.., limits)| limits.iter().cloned())
+        .collect();
+    readings.sort_by_key(|reading| reading.saved_at);
+    readings.into_iter().collect()
 }
 
 /// Whether a Machine `counts` keeps is reading `account`'s usage.
@@ -1025,6 +1037,7 @@ mod tests {
     use super::*;
     use ferrite_client::cockpit::EndpointHome;
     use ferrite_core::account::{Held, Record, Token};
+    use ferrite_core::RateLimitWindow;
     use ferrite_ui::testing::{click, mount, record, shows, Heard};
     use gpui::prelude::*;
     use gpui::{div, px, Entity, FocusHandle, TestAppContext, VisualTestContext};
@@ -1099,15 +1112,11 @@ mod tests {
         }
     }
 
-    fn weekly(used: f32) -> WireRateLimits {
-        WireRateLimits {
-            five_hour: None,
-            weekly: Some(WireRateWindow {
-                used_fraction: used,
-                resets_at: None,
-                saved_at: Some(now_s() - 120),
-            }),
-        }
+    fn weekly(used: f32) -> RateLimits {
+        RateLimits::from([RateLimitWindow {
+            saved_at: Some(now_s() - 120),
+            ..RateLimitWindow::new(LimitWindow::weekly(), used, None)
+        }])
     }
 
     fn machine(name: &str, here: bool) -> MachineFacts {
@@ -1384,13 +1393,11 @@ mod tests {
     fn claudes_sign_in_is_a_row_per_name() {
         let now = ferrite_core::clock::system_time();
         let mut inputs = two();
-        let reading = |used, ago| WireRateLimits {
-            five_hour: Some(WireRateWindow {
-                used_fraction: used,
-                resets_at: None,
+        let reading = |used, ago| {
+            RateLimits::from([RateLimitWindow {
                 saved_at: Some(now_s() - ago),
-            }),
-            weekly: None,
+                ..RateLimitWindow::new(LimitWindow::five_hour(), used, None)
+            }])
         };
         inputs.machines[0]
             .accounts
@@ -1407,7 +1414,7 @@ mod tests {
         let cli: Vec<_> = rows.iter().filter(|row| matches!(row.key, Key::Cli(Provider::Claude, _))).collect();
         assert_eq!(cli.len(), 2);
         assert_eq!(cli[0].name, "me@home.example");
-        assert_eq!(cli[0].five_hour.unwrap().used_fraction, 0.4, "the newer of its two computers'");
+        assert_eq!(cli[0].limits.get(&LimitWindow::five_hour()).unwrap().used_fraction, 0.4, "the newer of its two computers'");
         assert_eq!(cli[0].machines[2].status, "Signed in as studio@work.example");
         assert_eq!(cli[1].name, "studio@work.example");
         assert_eq!(cli[1].machines[2].status, "Signed in");
