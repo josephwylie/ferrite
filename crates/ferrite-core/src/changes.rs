@@ -317,12 +317,11 @@ mod tests {
         assert_ne!(stands(), edited, "a commit");
         settled();
         let committed = stands();
-        let aside = root.with_extension("aside");
-        std::fs::rename(&root, &aside).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
         assert_ne!(stands(), committed, "the folder gone");
         let gone = super::execute(Request::Read { root: root.clone(), scope: Scope::Uncommitted }, &watches);
         assert_eq!(gone.err().as_deref(), Some("This folder is gone"));
-        std::fs::rename(&aside, &root).unwrap();
+        assert_eq!(repo("revision"), root);
         assert_ne!(stands(), Some("gone".into()), "and back");
 
         let clock = ThreadFixture::install(clock::now());
