@@ -302,6 +302,7 @@ impl Engine {
             | Op::Tree { .. }
             | Op::Changes { .. }
             | Op::ListRepo { .. }
+            | Op::MachineLoad
             | Op::Repositories
             | Op::ListCommands { .. }
             | Op::ListSessions { .. }

@@ -15,6 +15,7 @@ use std::time::{Duration, Instant, SystemTime};
 use super::{mirror, parked, remote, shared, Ask, Asked, Said, Unread};
 use ferrite_core::clock::ServerClock;
 use ferrite_core::machine::Bridge;
+use ferrite_core::machine_load::MachineLoad;
 use ferrite_core::pane_update::PaneUpdate;
 use ferrite_core::protocol::{
     CliAction, Done, GitHubAsk, Op, ReviewPullRequest, ReviewPullRequests, ServerMessage, WireError,
@@ -241,6 +242,7 @@ impl HeldMachine {
                 sound,
                 important,
             } => said.asked.push(Asked::Notification {
+                machine: self.id,
                 title: title.clone(),
                 body: body.clone(),
                 sound: sound.sound(),
@@ -536,6 +538,8 @@ pub(super) trait Link {
         &mut self,
         request: ferrite_core::file_operations::Request,
     ) -> io::Result<Receiver<io::Result<ferrite_core::file_operations::Reply>>>;
+
+    fn machine_load(&mut self) -> io::Result<Receiver<io::Result<MachineLoad>>>;
 
     fn repositories(&mut self) -> io::Result<Receiver<io::Result<ferrite_core::protocol::Repositories>>>;
 

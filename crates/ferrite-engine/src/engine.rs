@@ -5486,6 +5486,18 @@ impl Engine {
             .collect()
     }
 
+    /// Each open Thread whose agent runs: its title and its process.
+    pub fn agent_processes(&self) -> Vec<(ThreadId, Option<String>, u32)> {
+        self.threads
+            .iter()
+            .filter_map(|(id, thread)| {
+                let pid = thread.session.as_ref()?.session()?.pid()?;
+                let title = self.thread(*id).and_then(|open| open.title().map(str::to_string));
+                Some((*id, title, pid))
+            })
+            .collect()
+    }
+
     /// The branch `thread`'s checkout is on: its digest says so, and sends
     /// nothing while it stays.
     pub fn set_branch(&mut self, thread: ThreadId, branch: Option<String>) {

@@ -355,11 +355,16 @@ impl CockpitView {
                 });
             }
             Asked::Notification {
+                machine,
                 title,
                 body,
                 sound,
                 important,
             } => {
+                let title = match self.machine_label(machine, cx) {
+                    Some(machine) => format!("{machine} \u{203a} {title}"),
+                    None => title,
+                };
                 let mut toast = Notification::new()
                     .title(title)
                     .with_type(NotificationType::Info)

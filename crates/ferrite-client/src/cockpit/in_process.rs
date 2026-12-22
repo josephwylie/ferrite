@@ -21,6 +21,7 @@ use ferrite_core::checkout::WorkspaceChoice;
 use ferrite_core::clock::ServerClock;
 use ferrite_engine::engine::Launch;
 use ferrite_core::machine::Bridge;
+use ferrite_core::machine_load::MachineLoad;
 use ferrite_core::protocol::{
     CliAction, ClientMessage, Command, Done, GitHubAsk, Op, ReviewPullRequest, ReviewPullRequests,
     ServerMessage, WirePrFilter,
@@ -68,6 +69,8 @@ pub(super) struct InProcess {
     /// What its disk says is free (`fixture_free_disk`), in place of the
     /// volume.
     free_disk: Option<u64>,
+    /// What its Server says of its load (`fixture_machine_load`).
+    machine_load: Option<MachineLoad>,
     /// Where its sessions to import are (`fixture_session_roots`): none
     /// until a test gives it some.
     session_roots: Vec<(Provider, PathBuf)>,
@@ -93,6 +96,7 @@ impl InProcess {
             forge_held: HashSet::new(),
             held_reads: Vec::new(),
             free_disk: None,
+            machine_load: None,
             session_roots: Vec::new(),
             browser_accepts: false,
             factory: Default::default(),
@@ -393,6 +397,13 @@ impl Link for InProcess {
         Ok(read_here(move || {
             ferrite_core::file_operations::execute(request).map_err(|error| error.to_string())
         }))
+    }
+
+    /// The Server's to read: an Engine in the window has none but a
+    /// fixture's.
+    fn machine_load(&mut self) -> io::Result<Receiver<io::Result<MachineLoad>>> {
+        let load = self.machine_load.clone().ok_or(io::ErrorKind::Unsupported)?;
+        Ok(read_here(move || Ok::<_, String>(load)))
     }
 
     fn repositories(&mut self) -> io::Result<Receiver<io::Result<ferrite_core::protocol::Repositories>>> {
@@ -953,6 +964,11 @@ impl Cockpit {
     /// reads `bytes` (`free_disk_fixture`) instead of the volume.
     pub fn fixture_free_disk(&mut self, bytes: u64) {
         self.fixture().free_disk = Some(bytes);
+    }
+
+    /// A fixture world's load, as its Server would read it.
+    pub fn fixture_machine_load(&mut self, load: MachineLoad) {
+        self.fixture().machine_load = Some(load);
     }
 
     /// A fixture world's sessions to import: the files under `roots`,

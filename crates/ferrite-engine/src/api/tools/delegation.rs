@@ -285,7 +285,7 @@ pub(super) fn definitions() -> Vec<Definition> {
         },
         Definition {
             name: "machine_list".into(),
-            description: "List linked machines (the user's other machines) and whether each answers now. Pass one's `machineId` to a tool to act there; `delegate_task` takes `target.machineId`. Expired: the user links it again in Settings → Connections. `sign_in`: the user signs in to it from a Ferrite window.".into(),
+            description: "List linked machines (the user's other machines) and whether each answers now, with its `load` and this machine's: `pressure` (`none`, `elevated`, `severe`) of the CPU, memory and disks. Prefer a machine not under pressure for heavy work. Pass one's `machineId` to a tool to act there; `delegate_task` takes `target.machineId`. Expired: the user links it again in Settings → Connections. `sign_in`: the user signs in to it from a Ferrite window.".into(),
             input_schema: json!({ "type": "object", "properties": {} }),
         },
         Definition {
@@ -722,8 +722,8 @@ fn as_task(info: &Value, wait_timed_out: bool) -> Value {
     Value::Object(answer)
 }
 
-/// `machine.list` with reach as T3's `EnvironmentLinksResult`. A link
-/// lets this machine's agents do anything there, so its access is full.
+/// `machine.list` with reach as T3's `EnvironmentLinksResult`, each with
+/// its load, `null` from a Server too old to say. A link lets this machine's agents do anything there, so its access is full.
 fn machines(listed: Value) -> Value {
     let links: Vec<Value> = listed["machines"]
         .as_array()
@@ -737,10 +737,11 @@ fn machines(listed: Value) -> Value {
                 "access": "full-access",
                 "expiresAt": machine["expires_at"],
                 "lastError": machine.get("problem").cloned().unwrap_or(Value::Null),
+                "load": machine["load"],
             })
         })
         .collect();
-    json!({ "machineId": listed["server_id"], "links": links, "notListed": NOT_LISTED })
+    json!({ "machineId": listed["server_id"], "load": listed["load"], "links": links, "notListed": NOT_LISTED })
 }
 
 /// `project.list`, here or there, a page at a time as T3's: from `cursor`,

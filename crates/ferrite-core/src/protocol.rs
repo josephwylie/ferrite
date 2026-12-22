@@ -547,6 +547,9 @@ pub enum Op {
     ListRepo {
         project: ProjectId,
     },
+    /// How loaded the Server's computer is, read there. Replied
+    /// `machine_load`.
+    MachineLoad,
     /// Which repository each of the Server's Projects is, read where it
     /// runs: how a window finds a Project's counterpart on a machine
     /// (ADR 0048). Replied `repositories`.
@@ -750,6 +753,7 @@ impl Op {
             | Op::Tree { .. }
             | Op::Changes { .. }
             | Op::ListRepo { .. }
+            | Op::MachineLoad
             | Op::Repositories
             | Op::ListCommands { .. }
             | Op::ListSessions { .. }
@@ -2194,6 +2198,9 @@ pub enum Done {
         checked_out: Option<String>,
         worktrees: Vec<WireWorktree>,
         branches: Vec<String>,
+    },
+    MachineLoad {
+        load: crate::machine_load::MachineLoad,
     },
     /// A `repositories`' Projects that are git checkouts with a remote,
     /// each with `repository::repository_key` of its root.

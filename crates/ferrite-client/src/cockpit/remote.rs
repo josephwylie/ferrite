@@ -28,6 +28,7 @@ use ferrite_core::doorbell::Sender;
 use ferrite_core::folder::{DirEntry, Listing};
 use ferrite_core::link;
 use ferrite_core::machine::{self, Bridge, Failure};
+use ferrite_core::machine_load::MachineLoad;
 use ferrite_core::project::ProjectId;
 use ferrite_core::prompt_files::FileSuggestion;
 use ferrite_core::protocol::{
@@ -1666,6 +1667,13 @@ impl Link for Remote {
     ) -> io::Result<Receiver<io::Result<ferrite_core::file_operations::Reply>>> {
         self.ask(Op::FileOperation { request }, |done| match done {
             Done::FileOperation { reply } => Some(reply),
+            _ => None,
+        })
+    }
+
+    fn machine_load(&mut self) -> io::Result<Receiver<io::Result<MachineLoad>>> {
+        self.ask(Op::MachineLoad, |done| match done {
+            Done::MachineLoad { load } => Some(load),
             _ => None,
         })
     }

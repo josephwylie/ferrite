@@ -158,6 +158,20 @@ fn model(value: &str) -> crate::ModelInfo {
     }
 }
 
+fn machine_load() -> crate::machine_load::MachineLoad {
+    use crate::machine_load::{Agent, Cpu, Disk, Gauge, MachineLoad, Pressure};
+    let gauge = |used, total, pressure| Gauge { used, total, pressure };
+    MachineLoad {
+        cpu: Some(Cpu { percent: 97, work_per_core: 1.75, pressure: Pressure::Elevated }),
+        memory: Some(gauge(58_000_000_000, 64_000_000_000, Pressure::Elevated)),
+        commit: Some(gauge(92_000_000_000, 96_000_000_000, Pressure::Severe)),
+        disks: vec![Disk { name: Some("C:".into()), space: gauge(200, 1000, Pressure::None) }],
+        heaviest: vec![Agent { thread: ThreadId::new(12), title: Some("Probe".into()), memory: 4_000_000_000, cores: 2.5 }],
+        ..Default::default()
+    }
+    .judged()
+}
+
 /// Minted only by the registry; a fixture names one by its number.
 fn project_id() -> ProjectId {
     serde_json::from_value(json!(2)).unwrap()
@@ -2347,6 +2361,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
         ),
         ("command_list_repo", command(39, Op::ListRepo { project })),
         ("command_repositories", command(41, Op::Repositories)),
+        ("command_machine_load", command(42, Op::MachineLoad)),
         (
             "command_review_diff",
             command(
@@ -2749,6 +2764,14 @@ fn samples() -> Vec<(&'static str, Sample)> {
                         repository: "github.com/acme/app".into(),
                     }],
                 }),
+                error: None,
+            }),
+        ),
+        (
+            "reply_machine_load",
+            Sample::Server(ServerMessage::Reply {
+                id: 42,
+                ok: Some(Done::MachineLoad { load: machine_load() }),
                 error: None,
             }),
         ),

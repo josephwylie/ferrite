@@ -266,6 +266,12 @@ impl Server {
                 Some(result) => result,
                 None => return,
             },
+            Method::MachineLoad(MachineParams { machine }) => {
+                match self.api_machine_load(caller_id, &id, machine) {
+                    Some(result) => result,
+                    None => return,
+                }
+            }
             // `endpoints`: it runs self-hosted models (ADR 0056). A Server
             // before them would send one to Anthropic on its own sign-in.
             Method::IdentityGet(_) => Ok(json!({ "server_id": self.id, "endpoints": self.runs_endpoints() })),
@@ -508,7 +514,7 @@ impl Server {
     }
 
     /// How many windows hear what the Server says to them all.
-    fn windows(&self) -> usize {
+    pub(super) fn windows(&self) -> usize {
         self.clients
             .values()
             .filter(|client| client.welcomed)
