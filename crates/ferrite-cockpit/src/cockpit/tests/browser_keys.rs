@@ -45,7 +45,7 @@ fn ferrite_never_acts_on_the_browsers_own_keys(cx: &mut TestAppContext) {
     }
 }
 
-fn focus_page(cx: &mut gpui::VisualTestContext) {
+pub(super) fn focus_page(cx: &mut gpui::VisualTestContext) {
     let page = cx
         .debug_bounds("browser-page")
         .expect("the page is drawn")
@@ -54,7 +54,7 @@ fn focus_page(cx: &mut gpui::VisualTestContext) {
     tick(cx);
 }
 
-fn press(selector: &'static str, cx: &mut gpui::VisualTestContext) {
+pub(super) fn press(selector: &'static str, cx: &mut gpui::VisualTestContext) {
     let at = cx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("{selector} is drawn"))
@@ -63,7 +63,7 @@ fn press(selector: &'static str, cx: &mut gpui::VisualTestContext) {
     tick(cx);
 }
 
-fn go(url: &str, cx: &mut gpui::VisualTestContext) {
+pub(super) fn go(url: &str, cx: &mut gpui::VisualTestContext) {
     press("browser-address", cx);
     cx.simulate_keystrokes("cmd-l");
     cx.simulate_input(url);
@@ -71,7 +71,7 @@ fn go(url: &str, cx: &mut gpui::VisualTestContext) {
 }
 
 /// The keys the pages were given, as pressed.
-fn keys_given(engine: &FakeEngine) -> Vec<String> {
+pub(super) fn keys_given(engine: &FakeEngine) -> Vec<String> {
     engine
         .journal()
         .into_iter()
@@ -98,7 +98,7 @@ fn asked(engine: &FakeEngine, what: Call) -> usize {
         .count()
 }
 
-fn active(
+pub(super) fn active(
     view: &Entity<CockpitView>,
     thread: ThreadKey,
     cx: &mut gpui::VisualTestContext,
@@ -529,7 +529,7 @@ fn the_address_rests_at_its_start(cx: &mut TestAppContext) {
     let (_engine, view, thread, cx) = browser_window(cx, "bk-address-rest");
     let caret = |cx: &mut gpui::VisualTestContext| {
         view.read_with(cx, |view, cx| {
-            view.browsers.chrome.read(cx).caret_for_test(thread, cx)
+            view.browsers.chrome.read(cx).field_for_test(thread).read(cx).cursor()
         })
     };
     assert_eq!(caret(cx), 0, "a page's address");

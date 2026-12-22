@@ -131,8 +131,8 @@ impl BrowserChromeView {
     }
 
     #[cfg(test)]
-    pub(in crate::cockpit) fn caret_for_test(&self, thread: ThreadKey, cx: &gpui::App) -> usize {
-        self.threads[&thread].address.read(cx).cursor()
+    pub(in crate::cockpit) fn field_for_test(&self, thread: ThreadKey) -> Entity<Composer> {
+        self.threads[&thread].address.clone()
     }
 
     /// A new tab is being entered: no page's controls apply.

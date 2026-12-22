@@ -290,7 +290,7 @@ fn page_shown_where(
     tick(cx);
 }
 
-fn tab_count(view: &Entity<CockpitView>, thread: ThreadKey, cx: &mut gpui::VisualTestContext) -> usize {
+pub(super) fn tab_count(view: &Entity<CockpitView>, thread: ThreadKey, cx: &mut gpui::VisualTestContext) -> usize {
     view.update(cx, |view, cx| view.cockpit.update(cx, |cockpit, _| served(cockpit, thread).tabs.len()))
 }
 
@@ -526,7 +526,7 @@ pub(super) fn open_second_page(
     second
 }
 
-fn alert(message: &str) -> ferrite_pane::visual::web::DialogRequest {
+pub(super) fn alert(message: &str) -> ferrite_pane::visual::web::DialogRequest {
     ferrite_pane::visual::web::DialogRequest {
         origin: "http://localhost:5173".into(),
         kind: ferrite_pane::visual::web::DialogKind::Alert,
@@ -534,7 +534,7 @@ fn alert(message: &str) -> ferrite_pane::visual::web::DialogRequest {
     }
 }
 
-fn type_in_composer(view: &Entity<CockpitView>, text: &str, cx: &mut gpui::VisualTestContext) {
+pub(super) fn type_in_composer(view: &Entity<CockpitView>, text: &str, cx: &mut gpui::VisualTestContext) {
     let composer = cx.debug_bounds("composer-block").expect("the composer is drawn");
     cx.simulate_click(composer.center(), gpui::Modifiers::none());
     tick(cx);
