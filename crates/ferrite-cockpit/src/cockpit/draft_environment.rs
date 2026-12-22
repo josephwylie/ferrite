@@ -754,9 +754,7 @@ impl CockpitView {
             return;
         }
         if self.thread_covered(cx) {
-            if !self.sheet_float_open() {
-                window.focus_next(cx);
-            }
+            self.walk_cover(false, window, cx);
             return;
         }
         if let Some(at) = self.composer_menu.read(cx).command_selected() {
