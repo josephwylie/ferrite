@@ -105,6 +105,57 @@ fn a_rewind_never_races_a_running_turn() {
     assert!(fake.rewinds.borrow().is_empty());
 }
 
+/// The agent takes a while to answer a rewind. A prompt sent meanwhile
+/// waits for the answer: the cut would take it with the turns it drops.
+#[test]
+fn a_prompt_sent_before_a_rewind_is_answered_goes_out_after_it() {
+    use ferrite_engine::providers::{Cut, Rewound};
+    let sends: [fn(&mut Cockpit, ThreadKey); 2] = [
+        |cockpit, thread| drop(cockpit.send(thread, "three".into())),
+        |cockpit, thread| drop(cockpit.queue(thread, "three".into())),
+    ];
+    let answers = [
+        (Cut::InPlace, vec!["one", "three"]),
+        (Cut::Refused("not now".into()), vec!["one", "two", "three"]),
+    ];
+    for send in sends {
+        for (cut, shown) in answers.clone() {
+            let (mut cockpit, fake, thread) = two_turns("rewind-unanswered");
+            let texts = |cockpit: &Cockpit| -> Vec<String> {
+                prompts(cockpit, thread).into_iter().map(|(text, _)| text).collect()
+            };
+            let waiting = |cockpit: &Cockpit| -> Vec<String> {
+                let queue = cockpit.thread(thread).unwrap().queue();
+                queue.iter().map(|item| item.text.clone()).collect()
+            };
+            let second = prompts(&cockpit, thread)[1].1.clone().unwrap();
+            *fake.answer_later.borrow_mut() = true;
+            cockpit.rewind(thread, &second, false, false).now().unwrap();
+            cockpit.pump();
+            send(&mut cockpit, thread);
+            cockpit.pump();
+            assert_eq!(texts(&cockpit), ["one", "two"], "{cut:?}");
+            assert_eq!(waiting(&cockpit), ["three"], "it waits, in sight");
+
+            let answer = fake.unanswered.borrow_mut().pop().unwrap();
+            answer.send(Ok(Rewound { cut: cut.clone(), files: None })).unwrap();
+            cockpit.pump();
+            cockpit.pump();
+            assert_eq!(texts(&cockpit), shown, "{cut:?}");
+            assert!(waiting(&cockpit).is_empty());
+            live(&fake).send(text("third")).unwrap();
+            cockpit.pump();
+            assert!(cockpit.thread(thread).unwrap().transcript().turn_started().is_some());
+
+            live(&fake).send(ended()).unwrap();
+            cockpit.pump();
+            cockpit.park(thread).now().unwrap();
+            cockpit.revive(thread).now().unwrap();
+            assert_eq!(texts(&cockpit), shown, "read back from the log: {cut:?}");
+        }
+    }
+}
+
 #[test]
 fn a_fork_opens_a_new_thread_with_the_conversation_before_its_prompt() {
     let (mut cockpit, _fake, thread) = two_turns("rewind-fork");

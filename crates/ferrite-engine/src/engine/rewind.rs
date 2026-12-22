@@ -353,6 +353,11 @@ impl Engine {
 }
 
 impl Rewinding {
+    /// Whether its answer cuts this Thread: a fork leaves it whole.
+    pub(super) fn cuts(&self) -> bool {
+        matches!(self.ask, Ask::Rewind(_))
+    }
+
     /// How a Notice names this ask.
     fn noun(&self) -> &'static str {
         match self.ask {

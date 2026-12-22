@@ -50,6 +50,7 @@ struct Scripted {
     answers: Rc<RefCell<Vec<mpsc::SyncSender<io::Result<()>>>>>,
     native_suggestion: Rc<RefCell<Option<String>>>,
     rewinds: Rc<RefCell<Vec<ferrite_engine::providers::RewindRequest>>>,
+    unanswered: Rc<RefCell<Vec<mpsc::SyncSender<io::Result<ferrite_engine::providers::Rewound>>>>>,
     forks: Rc<RefCell<Vec<ferrite_engine::providers::ForkRequest>>>,
     rewindable: Rc<RefCell<bool>>,
     steers: Rc<RefCell<bool>>,
@@ -67,7 +68,8 @@ impl ferrite_engine::providers::Session for Scripted {
     fn supports_control(&self, kind: ferrite_core::ControlKind) -> bool {
         kind == ferrite_core::ControlKind::Rewind && *self.rewindable.borrow()
     }
-    /// Cuts in place at once, restoring one file when asked to.
+    /// Cuts in place at once, restoring one file when asked to; under
+    /// `answer_later`, leaves the answer to the test.
     fn rewind(
         &mut self,
         request: ferrite_engine::providers::RewindRequest,
@@ -79,6 +81,10 @@ impl ferrite_engine::providers::Session for Scripted {
         });
         self.rewinds.borrow_mut().push(request);
         let (answer, ack) = mpsc::sync_channel(1);
+        if *self.answer_later.borrow() {
+            self.unanswered.borrow_mut().push(answer);
+            return Ok(ack);
+        }
         answer
             .send(Ok(ferrite_engine::providers::Rewound {
                 cut: ferrite_engine::providers::Cut::InPlace,
@@ -206,6 +212,8 @@ struct Fake {
     native_suggestion: Rc<RefCell<Option<String>>>,
     /// Every rewind and fork a Session was asked for.
     rewinds: Rc<RefCell<Vec<ferrite_engine::providers::RewindRequest>>>,
+    /// The rewinds asked for under `answer_later`, for the test to answer.
+    unanswered: Rc<RefCell<Vec<mpsc::SyncSender<io::Result<ferrite_engine::providers::Rewound>>>>>,
     forks: Rc<RefCell<Vec<ferrite_engine::providers::ForkRequest>>>,
     /// While set, Sessions offer rewind (`ControlKind::Rewind`): off, the
     /// controls they announce stay what other tests pin.
@@ -286,6 +294,7 @@ impl Spawner for Fake {
             answers: self.answers.clone(),
             native_suggestion: self.native_suggestion.clone(),
             rewinds: self.rewinds.clone(),
+            unanswered: self.unanswered.clone(),
             forks: self.forks.clone(),
             rewindable: self.rewindable.clone(),
             steers: self.steers.clone(),
