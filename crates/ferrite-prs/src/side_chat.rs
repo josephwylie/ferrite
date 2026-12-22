@@ -22,7 +22,9 @@
 //! drawn). The pane draws it with the
 //! transcript components the Pane's own use, compact, over a Field
 //! Composer of its own: `Ask a quick question` when it is empty, ↵
-//! sending.
+//! sending. What the fork asks of the operator is its transcript's last
+//! row, as a Pane's is, and while the keyboard is in the side chat the
+//! Decision keys answer it and Escape stops the fork, never the Thread.
 //!
 //! The fork answers asynchronously (`SideChatView::asked`): the tab is
 //! there at once, `No messages yet`, and takes the fork's Thread when the
@@ -49,7 +51,7 @@ use ferrite_ui::icons::{self, icon};
 use ferrite_ui::source::Source;
 use gpui::prelude::*;
 use gpui::{
-    div, px, rgb, AnyElement, ClickEvent, Context, Div, Entity, EventEmitter, Focusable as _,
+    div, px, rgb, AnyElement, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable as _,
     SharedString, Window,
 };
 
@@ -74,8 +76,9 @@ pub struct Fork {
 struct Conversation {
     fork: Fork,
     /// What the tab draws it with: the Pane's pieces (its transcript, its
-    /// tool disclosures), never in the grid.
-    pane: PaneView,
+    /// tool disclosures, its requests' answers), never in the grid. Its
+    /// Composer is the tab's field.
+    pane: Entity<PaneView>,
 }
 
 struct Tab {
@@ -98,6 +101,8 @@ struct Chat {
 /// Every Thread's side chat, and the forks still on their way.
 pub struct SideChatView {
     inputs: Source<SideChatInputs, Forks>,
+    /// Around everything the shown side chat draws.
+    surface: FocusHandle,
     chats: HashMap<ThreadKey, Chat>,
     /// The tab waiting on each Thread's fork, kept when the tab closes so
     /// the fork is retired when it lands. One per Thread: the engine makes
@@ -122,6 +127,9 @@ pub struct SideChatInputs {
     pub shown: bool,
     /// Whether the fork holds words past the history it inherited.
     pub answered: bool,
+    /// Whether the fork waits on the operator: the Decision keys then
+    /// answer it from the field.
+    pub asking: bool,
     /// Why Bring back cannot run now, or None.
     pub blocked: Option<&'static str>,
     pub confirm_delete: bool,
@@ -158,9 +166,10 @@ pub enum SideChatEvent {
 impl EventEmitter<SideChatEvent> for SideChatView {}
 
 impl SideChatView {
-    pub fn new(inputs: Source<SideChatInputs, Forks>) -> Self {
+    pub fn new(inputs: Source<SideChatInputs, Forks>, cx: &mut Context<Self>) -> Self {
         Self {
             inputs,
+            surface: cx.focus_handle(),
             chats: HashMap::new(),
             asked: HashMap::new(),
             next_tab: 0,
@@ -169,44 +178,50 @@ impl SideChatView {
         }
     }
 
-    /// Whether `thread` is a tab's fork: no Pane, nav row or palette entry
-    /// of its own.
-    pub fn owns(&self, thread: ThreadKey) -> bool {
-        self.chats.values().flat_map(|chat| &chat.tabs).any(|tab| {
-            tab.conversation
-                .as_ref()
-                .is_some_and(|c| c.fork.thread == thread)
+    /// Every tab's conversation, with the Thread and the tab it is in.
+    fn conversations(&self) -> impl Iterator<Item = (ThreadKey, u64, &Conversation)> {
+        self.chats.iter().flat_map(|(owner, chat)| {
+            chat.tabs
+                .iter()
+                .filter_map(|tab| Some((*owner, tab.id, tab.conversation.as_ref()?)))
         })
     }
 
-    /// The Thread whose side chat `thread` is a fork of: the head's
-    /// parent.
-    pub fn owner_of(&self, thread: ThreadKey) -> Option<ThreadKey> {
-        self.chats.iter().find_map(|(owner, chat)| {
-            chat.tabs
-                .iter()
-                .any(|tab| tab.conversation.as_ref().is_some_and(|c| c.fork.thread == thread))
-                .then_some(*owner)
-        })
+    /// Every fork a tab holds.
+    pub fn forks_held(&self) -> impl Iterator<Item = ThreadKey> + '_ {
+        self.conversations().map(|(_, _, conversation)| conversation.fork.thread)
+    }
+
+    /// Whether `thread` is a tab's fork: no Pane, nav row or palette entry
+    /// of its own.
+    pub fn owns(&self, thread: ThreadKey) -> bool {
+        self.forks_held().any(|fork| fork == thread)
+    }
+
+    /// The Thread whose side chat `thread` is a fork of, the head's
+    /// parent, and the tab that holds it.
+    pub fn tab_of(&self, thread: ThreadKey) -> Option<(ThreadKey, u64)> {
+        self.conversations()
+            .find(|(_, _, conversation)| conversation.fork.thread == thread)
+            .map(|(owner, tab, _)| (owner, tab))
+    }
+
+    /// What draws `fork`'s conversation.
+    pub fn conversation(&self, fork: ThreadKey) -> Option<Entity<PaneView>> {
+        self.conversations()
+            .find(|(_, _, conversation)| conversation.fork.thread == fork)
+            .map(|(_, _, conversation)| conversation.pane.clone())
     }
 
     fn tab(&self, owner: ThreadKey, id: u64) -> Option<&Tab> {
         self.chats.get(&owner)?.tabs.iter().find(|tab| tab.id == id)
     }
 
-    /// Side chat `id`'s fork and what draws it, once the agent has made it.
-    pub fn shown_conversation(&self, owner: ThreadKey, id: u64) -> Option<(Fork, &PaneView)> {
-        let conversation = self.tab(owner, id)?.conversation.as_ref()?;
-        Some((conversation.fork, &conversation.pane))
-    }
-
     /// The fork each tab holds: what the view asks the window about.
     fn forks(&self) -> Forks {
         Forks(
-            self.chats
-                .values()
-                .flat_map(|chat| &chat.tabs)
-                .filter_map(|tab| Some((tab.id, tab.conversation.as_ref()?.fork)))
+            self.conversations()
+                .map(|(_, tab, conversation)| (tab, conversation.fork))
                 .collect(),
         )
     }
@@ -234,13 +249,15 @@ impl SideChatView {
         Some(&chat.tabs.get(chat.active)?.field)
     }
 
-    pub fn holds_focus(&self, owner: ThreadKey, window: &Window, cx: &gpui::App) -> bool {
-        self.field(owner).is_some_and(|field| {
-            field
-                .read(cx)
-                .focus_target(window, cx)
-                .contains_focused(window, cx)
-        })
+    /// Whether the keyboard is in the side chat drawn: its field, a
+    /// request's card, its foot.
+    pub fn holds_focus(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.surface.contains_focused(window, cx)
+    }
+
+    /// The shown tab's field takes the keyboard as it next draws.
+    pub fn want_focus(&mut self) {
+        self.focus_wanted = true;
     }
 
     /// One more side chat, empty, for `owner`. `asked` is whether the
@@ -320,10 +337,10 @@ impl SideChatView {
     /// tab asked for one; false when its tab closed while the agent worked.
     pub fn bind(&mut self, owner: ThreadKey, fork: Fork, cx: &mut Context<Self>) -> Option<bool> {
         let id = self.asked.remove(&owner)?;
-        if self.tab_mut(id).is_none() {
+        let Some(field) = self.tab_mut(id).map(|tab| tab.field.clone()) else {
             return Some(false);
-        }
-        let conversation = Self::conversation(fork, cx);
+        };
+        let conversation = Self::converse(fork, field, cx);
         if let Some(tab) = self.tab_mut(id) {
             tab.conversation = Some(conversation);
         }
@@ -331,13 +348,15 @@ impl SideChatView {
         Some(true)
     }
 
-    /// What a tab draws `fork` with, its disclosures pressed in place.
-    fn conversation(fork: Fork, cx: &mut Context<Self>) -> Conversation {
-        let pane = PaneView::new(fork.thread, cx);
+    /// What a tab draws `fork` with over its `field`, its disclosures
+    /// pressed in place.
+    fn converse(fork: Fork, field: Entity<Composer>, cx: &mut Context<Self>) -> Conversation {
+        let mut pane = PaneView::new(fork.thread, cx);
+        pane.composer = field;
         if let Some(entity) = pane.transcript() {
             cx.subscribe(&entity, Self::on_transcript_event).detach();
         }
-        Conversation { fork, pane }
+        Conversation { fork, pane: cx.new(|_| pane) }
     }
 
     /// A machine let go is held again: its Threads' side chats are theirs,
@@ -349,7 +368,7 @@ impl SideChatView {
             for tab in &mut chat.tabs {
                 tab.conversation = tab.conversation.take().map(|was| {
                     let thread = rehold.key(was.fork.thread).unwrap_or(was.fork.thread);
-                    Self::conversation(Fork { thread, ..was.fork }, cx)
+                    Self::converse(Fork { thread, ..was.fork }, tab.field.clone(), cx)
                 });
             }
             self.chats.extend(rehold.key(owner).map(|owner| (owner, chat)));
@@ -361,12 +380,10 @@ impl SideChatView {
 
     /// The forks whose history the window has not held yet.
     pub fn unsettled(&self) -> Vec<ThreadKey> {
-        self.chats
-            .values()
-            .flat_map(|chat| &chat.tabs)
-            .filter_map(|tab| tab.conversation.as_ref())
-            .filter(|conversation| conversation.fork.inherited.is_none())
-            .map(|conversation| conversation.fork.thread)
+        self.conversations()
+            .map(|(_, _, conversation)| conversation.fork)
+            .filter(|fork| fork.inherited.is_none())
+            .map(|fork| fork.thread)
             .collect()
     }
 
@@ -415,31 +432,33 @@ impl SideChatView {
         tab.conversation.map(|conversation| conversation.fork.thread)
     }
 
-    /// ⏎ in tab `id`'s field: its question, for the fork. Nothing before
-    /// the window holds the fork's history, or for an empty line.
-    fn ask(&mut self, id: u64, cx: &mut Context<Self>) {
+    /// ⏎ in tab `id`'s field: its question, for the fork. It waits on the
+    /// line until the window holds the fork's history. False for an empty
+    /// line, which asks nothing.
+    pub fn ask(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
         let Some(tab) = self.tab_mut(id) else {
-            return;
+            return false;
         };
+        if tab.field.read(cx).text().trim().is_empty() {
+            return false;
+        }
         let Some(conversation) = tab
             .conversation
             .as_ref()
             .filter(|conversation| conversation.fork.inherited.is_some())
         else {
-            return;
+            return true;
         };
         let fork = conversation.fork.thread;
-        let transcript = conversation.pane.transcript();
+        let transcript = conversation.pane.read(cx).transcript();
         let field = tab.field.clone();
-        if field.read(cx).text().trim().is_empty() {
-            return;
-        }
         let draft = field.update(cx, |field, cx| field.take_draft(cx));
         if let Some(entity) = transcript {
             entity.update(cx, |transcript, cx| transcript.scroll_to_bottom(cx));
         }
         cx.emit(SideChatEvent::Ask { tab: id, fork, draft });
         cx.notify();
+        true
     }
 
     /// A question its fork did not take: back in the field, ahead of
@@ -474,19 +493,22 @@ impl SideChatView {
         let TranscriptEvent::ToggleDisclosure(call) = event else {
             return;
         };
-        for tab in self.chats.values_mut().flat_map(|chat| chat.tabs.iter_mut()) {
-            if let Some(conversation) = &mut tab.conversation {
-                if conversation.pane.transcript().as_ref() == Some(&entity) {
-                    conversation.pane.clear_tool_target();
-                    conversation.pane.toggle_tool(call);
-                }
-            }
+        let pane = self
+            .conversations()
+            .map(|(_, _, conversation)| conversation.pane.clone())
+            .find(|pane| pane.read(cx).transcript().as_ref() == Some(&entity));
+        if let Some(pane) = pane {
+            pane.update(cx, |pane, _| {
+                pane.clear_tool_target();
+                pane.toggle_tool(call);
+            });
         }
         cx.notify();
     }
 
     /// Follow the tab the Panel shows, and hand its field the keyboard it
-    /// asked for once the Panel is open on it.
+    /// asked for once the Panel is open on it, or that a press on the
+    /// conversation left on nothing that reads keys.
     fn follow(&mut self, inputs: &SideChatInputs, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(chat) = self.chats.get_mut(&inputs.owner) {
             if let Some(at) = chat.tabs.iter().position(|tab| tab.id == inputs.tab) {
@@ -496,7 +518,13 @@ impl SideChatView {
                 }
             }
         }
-        if inputs.shown && std::mem::take(&mut self.focus_wanted) {
+        let stray = self.surface.is_focused(window)
+            || self
+                .tab(inputs.owner, inputs.tab)
+                .and_then(|tab| tab.conversation.as_ref())
+                .is_some_and(|conversation| conversation.pane.read(cx).transcript_focus.is_focused(window))
+                && !gpui::base::TextSelection::has_selection(window, cx);
+        if inputs.shown && (std::mem::take(&mut self.focus_wanted) || stray) {
             if let Some(field) = self.field(inputs.owner) {
                 let focus = field.read(cx).focus_target(window, cx);
                 window.focus(&focus, cx);
@@ -515,7 +543,7 @@ impl SideChatView {
         };
         let said = Self::said(tab, inputs.answered);
         let shown = match &tab.conversation {
-            Some(conversation) if said.is_none() => conversation.pane.transcript(),
+            Some(conversation) if said.is_none() => conversation.pane.read(cx).transcript(),
             _ => None,
         };
         let body = div()
@@ -538,6 +566,7 @@ impl SideChatView {
             });
         div()
             .debug_selector(|| "side-chat".into())
+            .track_focus(&self.surface)
             .size_full()
             .flex()
             .flex_col()
@@ -549,7 +578,7 @@ impl SideChatView {
             .text_color(rgb(TEXT))
             .child(body)
             .child(self.foot(inputs, tab, cx))
-            .child(self.composer(tab, cx))
+            .child(self.composer(inputs, tab, cx))
             .into_any_element()
     }
 
@@ -612,7 +641,7 @@ impl SideChatView {
 
     /// The composer at the foot: a `FLOAT` card with the line, its
     /// placeholder while empty, and `↵` at its own foot.
-    fn composer(&self, tab: &Tab, cx: &mut Context<Self>) -> Div {
+    fn composer(&self, inputs: &SideChatInputs, tab: &Tab, cx: &mut Context<Self>) -> Div {
         use ferrite_ui::theme::*;
         let id = tab.id;
         let empty = tab.field.read(cx).text().is_empty();
@@ -631,7 +660,12 @@ impl SideChatView {
             // a Pane's Composer box does: the window focuses the innermost
             // handle a press lands in.
             .track_focus(&tab.field.focus_handle(cx))
-            .on_action(cx.listener(move |view, _: &Ask, _, cx| view.ask(id, cx)))
+            .when(inputs.asking, |card| card.key_context("Decision"))
+            .on_action(cx.listener(move |view, _: &Ask, _, cx| {
+                if !view.ask(id, cx) {
+                    cx.propagate();
+                }
+            }))
             .child(
                 div()
                     .relative()
@@ -667,15 +701,13 @@ impl SideChatView {
         })
     }
 
-    /// Every fork a tab holds.
+    /// Every fork `owner`'s tabs hold.
     #[cfg(any(test, feature = "test-support"))]
     pub fn threads(&self, owner: ThreadKey) -> Vec<ThreadKey> {
-        self.chats.get(&owner).map_or_else(Vec::new, |chat| {
-            chat.tabs
-                .iter()
-                .filter_map(|tab| tab.conversation.as_ref().map(|c| c.fork.thread))
-                .collect()
-        })
+        self.conversations()
+            .filter(|(of, _, _)| *of == owner)
+            .map(|(_, _, conversation)| conversation.fork.thread)
+            .collect()
     }
 
     /// The shown tab's fork, once it has one — what the tests drive.
@@ -699,7 +731,7 @@ impl SideChatView {
 
     /// The shown tab's pieces, once it has a fork — what the tests press.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn pane(&self, owner: ThreadKey) -> Option<&PaneView> {
+    pub fn pane(&self, owner: ThreadKey) -> Option<&Entity<PaneView>> {
         let chat = self.chats.get(&owner)?;
         Some(&chat.tabs.get(chat.active)?.conversation.as_ref()?.pane)
     }
