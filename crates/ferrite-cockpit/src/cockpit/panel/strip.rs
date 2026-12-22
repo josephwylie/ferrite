@@ -1,12 +1,11 @@
-//! The Panel's head row and its empty body (ADR 0039), the prototype's
-//! `.tabs`: one strip of Surface tabs, the `+` after the last, and
-//! maximize at the row's end. The prototype draws no maximize: it stays
-//! clear until the pointer or the keyboard comes to it, and stands while
-//! the Panel is maximized; every tab's menu offers it too.
+//! The Panel's head row and its empty body (ADR 0039): one strip of Surface
+//! tabs, the `+` after the last, and maximize at the row's end.
 //!
-//! A tab is the shared `controls::tab`, its title cut at
-//! `SURFACE_TAB_MAX_W`; the shown one carries the selection. A middle
-//! click closes it; a right click opens its menu (Close, Close others,
+//! A tab is the shared `controls::tab`: its Surface's icon, its title cut at
+//! `SURFACE_TAB_MAX_W`, and a × (at the shown tab's end; in the icon's place
+//! under the pointer on any other). The shown one carries the selection.
+//! Short of room, the others' titles give way down to `TAB_MIN_W`
+//! before the strip scrolls. A middle click closes a tab too; a right click opens its menu (Close, Close others,
 //! Close to the right, Close all, Maximize panel or Restore panel size,
 //! and a File's Copy path). Dragged
 //! sideways past `S3` and let go over another tab, it moves there; a
@@ -23,6 +22,9 @@ use crate::cockpit::menu_button::{Door, Edge};
 use ferrite_ui::tab_scroll::{self, Side};
 use ferrite_ui::components::{IconSize, Tip as _};
 use ferrite_ui::icons;
+
+/// The least a tab not shown gives way to: its icon and two letters.
+const TAB_MIN_W: f32 = 2.0 * ferrite_ui::theme::CTL;
 
 /// One row of the `+` menu and of "Open a surface", in T3's order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +94,21 @@ pub(crate) fn surface_selector(id: &SurfaceId) -> String {
         SurfaceId::Terminal(number) => format!("panel-tab-Terminal-{number}"),
         SurfaceId::SideChat(tab) => format!("panel-tab-SideChat-{tab}"),
         SurfaceId::PullRequest(number) => format!("panel-tab-PullRequest-{number}"),
+    }
+}
+
+/// A tab's icon: its Surface's kind.
+fn surface_glyph(id: &SurfaceId) -> &'static str {
+    match id {
+        SurfaceId::Overview => icons::LIST,
+        SurfaceId::Changes => icons::DIFF,
+        SurfaceId::Files => icons::FOLDER,
+        SurfaceId::Background => icons::LAYERS,
+        SurfaceId::File(_) => icons::FILE,
+        SurfaceId::Browser => icons::GLOBE,
+        SurfaceId::Terminal(_) => icons::TERMINAL,
+        SurfaceId::SideChat(_) => icons::MESSAGES_SQUARE,
+        SurfaceId::PullRequest(_) => icons::GIT_PULL_REQUEST,
     }
 }
 
@@ -267,7 +284,7 @@ impl CockpitView {
         }
     }
 
-    /// The head row, the prototype's `.tabs`: `HEAD` high, `S4` in, the
+    /// The head row: `HEAD` high, `S4` in, the
     /// tabs `S1` apart in a strip that scrolls sideways, the `+` after it,
     /// then maximize at the row's end. The gaps drag the window.
     pub(super) fn surface_head(&self, thread: ThreadKey, cx: &mut Context<Self>) -> Div {
@@ -296,14 +313,7 @@ impl CockpitView {
         };
         let semantics = Semantics::button(name);
         let handle = self.panel.focus.register(PanelControl::Maximize, semantics.clone(), cx);
-        let shown = if maximized {
-            1.
-        } else {
-            ferrite_ui::motion::hover_t(&ferrite_ui::pointer::hover_key(&id.into()))
-        };
         let maximize = controls::icon_stop(id, glyph, IconSize::Standard, &handle, &semantics, cx)
-            .opacity(shown)
-            .focus_visible(|style| ferrite_ui::components::control_focus(style).opacity(1.))
             .occlude()
             .tip(name)
             .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
@@ -395,12 +405,39 @@ impl CockpitView {
         let title = self.surface_title(thread, id, cx);
         let semantics = Semantics::tab(title.clone(), active);
         let handle = self.panel.focus.register(control.clone(), semantics.clone(), cx);
-        let label = div().max_w(px(SURFACE_TAB_MAX_W)).truncate().child(title);
+        let group = SharedString::from(format!("panel-tab-{at}"));
+        let close = self.surface_tab_close(thread, at, id, &title, cx);
+        let icon = div()
+            .relative()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .size(px(CTL_XS));
+        let glyph = icons::icon(surface_glyph(id), ICON_SM, TEXT_3);
+        let name = div().min_w_0().max_w(px(SURFACE_TAB_MAX_W)).truncate().child(title.clone());
+        let label = div().flex().items_center().min_w_0();
+        let label = if active {
+            label.child(icon.child(glyph.text_color(rgb(TEXT)))).child(name).child(close)
+        } else {
+            let close = div()
+                .absolute()
+                .inset_0()
+                .invisible()
+                .group_hover(group.clone(), |close| close.visible())
+                .child(close);
+            let glyph = div().group_hover(group.clone(), |glyph| glyph.invisible()).child(glyph);
+            label.child(icon.child(glyph).child(close)).child(name)
+        };
         let view = cx.entity().downgrade();
         ferrite_ui::controls::tab(element, label, active, cx)
             .debug_selector(move || selector.clone())
-            .flex_shrink_0()
+            .group(group)
+            .px(px(S2))
+            .when(active, |tab| tab.flex_shrink_0())
+            .when(!active, |tab| tab.flex_shrink_1().min_w(px(TAB_MIN_W)))
             .occlude()
+            .tip(title)
             .map(|tab| controls::button_stop(tab, &handle, &semantics))
             .child(self.panel.focus.measured(control))
             .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
@@ -436,6 +473,34 @@ impl CockpitView {
                 });
             })
             .into_any_element()
+    }
+
+    /// The × of tab `at`. A press on it neither shows the tab nor drags it.
+    fn surface_tab_close(
+        &self,
+        thread: ThreadKey,
+        at: usize,
+        id: &SurfaceId,
+        title: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let closed = id.clone();
+        div()
+            .flex_shrink_0()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                ferrite_ui::components::icon_button(
+                    format!("panel-tab-close-{at}"),
+                    icons::CLOSE,
+                    IconSize::Inline,
+                    format!("Close {title}"),
+                    cx,
+                )
+                .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    view.close_surface(thread, &closed, cx);
+                })),
+            )
     }
 
     /// The `+` after the last tab: the opener menu under it.

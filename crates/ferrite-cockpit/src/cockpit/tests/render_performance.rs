@@ -1403,7 +1403,7 @@ fn the_panel_slides_shut_when_focus_moves_to_a_draft(cx: &mut TestAppContext) {
     display_frames(cx);
     let mid = panel_width(cx).expect("still sliding");
     assert!(
-        mid > 0. && mid < crate::cockpit::panel::least_w(),
+        mid > 0. && mid < ferrite_ui::theme::SIDE_PANEL_DEFAULT_W,
         "narrowing: {mid}"
     );
     settle(cx);
@@ -1415,7 +1415,7 @@ fn the_panel_slides_shut_when_focus_moves_to_a_draft(cx: &mut TestAppContext) {
 /// sections at once.
 #[gpui::test]
 fn a_preview_opens_at_the_panels_width(cx: &mut TestAppContext) {
-    use crate::cockpit::panel::least_w;
+    use ferrite_ui::theme::SIDE_PANEL_DEFAULT_W;
     use ferrite_ui::theme::S6;
     ferrite_ui::motion::testing::drive();
     let (view, cx) = panel_window("motion-panel-preview", cx);
@@ -1430,7 +1430,7 @@ fn a_preview_opens_at_the_panels_width(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     let width = view.read_with(cx, |view, cx| view.panel_column_w(cx));
-    assert_eq!(width, least_w(), "the Thread's one width");
+    assert_eq!(width, SIDE_PANEL_DEFAULT_W, "the one width");
     assert_eq!(panel_width(cx), Some(width), "at once");
     let card_right = 1600. - ferrite_ui::theme::WINDOW_PAD - width;
     assert!((solo_card_right(&view, cx) - card_right).abs() <= 1.);
@@ -1444,7 +1444,7 @@ fn a_preview_opens_at_the_panels_width(cx: &mut TestAppContext) {
 
     view.update(cx, |view, cx| view.close_preview(0, cx));
     cx.run_until_parked();
-    assert_eq!(panel_width(cx), Some(least_w()));
+    assert_eq!(panel_width(cx), Some(SIDE_PANEL_DEFAULT_W));
     assert!(
         cx.debug_bounds("panel-sections").is_some(),
         "the sections, at once"

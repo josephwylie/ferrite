@@ -3,7 +3,7 @@
 use super::*;
 use crate::cockpit::panel::least_w;
 use crate::cockpit::surfaces::SurfaceId;
-use ferrite_ui::theme::{CAPTION_ALLOWANCE, DOCK_THREAD_MIN_W, FILES_TREE_W};
+use ferrite_ui::theme::{CAPTION_ALLOWANCE, DOCK_THREAD_MIN_W, FILES_TREE_W, SIDE_PANEL_DEFAULT_W};
 use std::time::Duration;
 
 fn window<'a>(
@@ -33,8 +33,8 @@ fn drawn(cx: &mut gpui::VisualTestContext) -> f32 {
     )
 }
 
-fn chosen(view: &Entity<CockpitView>, thread: ThreadKey, cx: &mut gpui::VisualTestContext) -> f32 {
-    view.read_with(cx, |view, _| view.panel.surfaces.get(thread).unwrap().width)
+fn chosen(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> f32 {
+    view.read_with(cx, |view, _| view.panel.surfaces.width())
 }
 
 /// Drag the Panel's left edge until the Panel is `width` wide.
@@ -87,10 +87,10 @@ fn back_to_overview(cx: &mut gpui::VisualTestContext) {
 fn a_drag_on_any_tab_is_every_tabs_width(cx: &mut TestAppContext) {
     let (view, thread, cx) = window("panel-width-drag", 1400., cx);
     show(&view, thread, SurfaceId::Files, cx);
-    assert_eq!(drawn(cx), least_w(), "Files at the Panel's width");
+    assert_eq!(drawn(cx), SIDE_PANEL_DEFAULT_W, "Files at the Panel's width");
     let to = 380. + CAPTION_ALLOWANCE;
     drag_to(to, 1400., cx);
-    assert_eq!(chosen(&view, thread, cx), to, "what the pointer chose");
+    assert_eq!(chosen(&view, cx), to, "what the pointer chose");
     assert_eq!(drawn(cx), to, "Files follows the drag");
     show(&view, thread, SurfaceId::Overview, cx);
     assert_eq!(drawn(cx), to, "Overview is the width chosen");
@@ -107,7 +107,7 @@ fn every_tool_leaves_the_chosen_width_alone_at_any_window_width(cx: &mut TestApp
         let (window_w, chosen_w) = (window_w + CAPTION_ALLOWANCE + pads, chosen_w + CAPTION_ALLOWANCE);
         let (view, thread, cx) = window(&format!("panel-width-{window_w}"), window_w, cx);
         drag_to(chosen_w, window_w, cx);
-        let saved = chosen(&view, thread, cx);
+        let saved = chosen(&view, cx);
         assert!(saved >= least_w());
         let rest = drawn(cx);
         for id in [SurfaceId::Files, SurfaceId::Changes, SurfaceId::Browser] {
@@ -126,13 +126,13 @@ fn every_tool_leaves_the_chosen_width_alone_at_any_window_width(cx: &mut TestApp
                 card.w
             );
             back_to_overview(cx);
-            assert_eq!(chosen(&view, thread, cx), saved, "{id:?} at {window_w}");
+            assert_eq!(chosen(&view, cx), saved, "{id:?} at {window_w}");
             assert_eq!(drawn(cx), rest, "Overview again after {id:?} at {window_w}");
         }
         view.update(cx, |view, cx| view.new_terminal_surface(thread, cx));
         tick(cx);
         show(&view, thread, SurfaceId::Overview, cx);
-        assert_eq!(chosen(&view, thread, cx), saved, "terminal at {window_w}");
+        assert_eq!(chosen(&view, cx), saved, "terminal at {window_w}");
         assert_eq!(
             drawn(cx),
             rest,

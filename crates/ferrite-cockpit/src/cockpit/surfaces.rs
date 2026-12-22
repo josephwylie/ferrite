@@ -1,6 +1,6 @@
 //! The Panel's Surfaces (ADR 0039, after T3 Code's `rightPanelStore`):
-//! each Thread keeps one ordered list of tabs, the one shown, whether its
-//! Panel is open, maximized, and its width.
+//! each Thread keeps one ordered list of tabs, the one shown, and whether
+//! its Panel is open and maximized. The width is one for every Thread.
 //!
 //! A Surface's identity is its kind plus what it shows (`SurfaceId`), and
 //! that is the dedupe key: every opener goes through one door, `upsert`,
@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 
 use ferrite_core::{MachineId, MachineKey, Rehold, SavedThread, ThreadId, ThreadKey};
 use ferrite_prs::PrTab;
+use ferrite_ui::theme::SIDE_PANEL_DEFAULT_W;
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// What one tab shows. Singletons per Thread, then one per resource.
@@ -120,8 +121,6 @@ pub(crate) struct ThreadSurfaces {
     pub(crate) active: Option<SurfaceId>,
     pub(crate) tabs: Vec<SurfaceId>,
     pub(crate) maximized: bool,
-    /// The operator's width; the active kind's floor widens it.
-    pub(crate) width: f32,
     /// Each pull request's chosen view, by number: what its Surface
     /// remembers (Summary when unset).
     pub(crate) pr_tabs: BTreeMap<u64, PrTab>,
@@ -140,7 +139,6 @@ impl ThreadSurfaces {
             active: Some(SurfaceId::Overview),
             tabs: vec![SurfaceId::Overview],
             maximized: false,
-            width: 0.,
             pr_tabs: BTreeMap::new(),
             revision: 0,
             closed: Vec::new(),
@@ -353,12 +351,19 @@ pub(crate) struct Surfaces {
     /// What each machine the window let go of was held as, until it holds
     /// that machine again (`Rehold`).
     let_go: HashMap<MachineKey, MachineId>,
+    /// The width the operator dragged the Panel to, for every Thread.
+    width: Option<f32>,
     revision: u64,
 }
 
 impl Surfaces {
     pub(crate) fn get(&self, thread: ThreadKey) -> Option<&ThreadSurfaces> {
         self.threads.get(&thread)
+    }
+
+    /// How wide every Thread's Panel is: as dragged, else the default.
+    pub(crate) fn width(&self) -> f32 {
+        self.width.unwrap_or(SIDE_PANEL_DEFAULT_W)
     }
 
     /// `thread`'s Panel, made with `open` as its first state.
@@ -440,6 +445,7 @@ impl Surfaces {
     pub(crate) fn apply(&mut self, thread: ThreadKey, open: bool, action: SurfaceAction) -> bool {
         let existed = self.threads.contains_key(&thread);
         let saved = self.saved(thread);
+        let mut width = self.width;
         let state = self.entry(thread, open);
         let before = PersistedThread::of(saved.clone(), state);
         let mut accepted = true;
@@ -461,18 +467,19 @@ impl Surfaces {
             }
             SurfaceAction::SetOpen(open) => state.set_open(open),
             SurfaceAction::ToggleMaximized => state.set_maximized(!state.maximized),
-            SurfaceAction::Resize(width) => {
+            SurfaceAction::Resize(to) => {
                 if state.maximized {
                     state.set_maximized(false);
                 }
-                state.width = width;
+                width = Some(to);
             }
             SurfaceAction::Move { id, index } => state.move_to(&id, index),
             SurfaceAction::SelectPrTab { number, tab } => {
                 state.pr_tabs.insert(number, tab);
             }
         }
-        if !existed || PersistedThread::of(saved, state) != before {
+        if !existed || PersistedThread::of(saved, state) != before || width != self.width {
+            self.width = width;
             self.revision += 1;
         }
         accepted
@@ -502,6 +509,8 @@ pub(crate) const FILE_NAME: &str = "panel.json";
 #[derive(PartialEq, Serialize, Deserialize)]
 struct Persisted {
     version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    width: Option<f32>,
     threads: Vec<PersistedThread>,
 }
 
@@ -513,7 +522,10 @@ struct PersistedThread {
     tabs: Vec<StoredTab>,
     active: Option<StoredTab>,
     maximized: bool,
-    width: f32,
+    /// Read only: a file from before the one width kept one a Thread, 0
+    /// for never dragged.
+    #[serde(default, rename = "width", skip_serializing)]
+    own_width: f32,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pr_tabs: BTreeMap<u64, PrTab>,
 }
@@ -554,7 +566,7 @@ impl PersistedThread {
             tabs: surfaces.tabs.iter().cloned().map(StoredTab::Known).collect(),
             active: surfaces.active.clone().map(StoredTab::Known),
             maximized: surfaces.maximized,
-            width: surfaces.width,
+            own_width: 0.,
             pr_tabs: surfaces.pr_tabs.clone(),
         }
     }
@@ -579,6 +591,7 @@ impl Surfaces {
                 format!("panel version {} is not supported", persisted.version),
             ));
         }
+        let width = persisted.width.or_else(|| one_width(&persisted.threads));
         let elsewhere = persisted
             .threads
             .into_iter()
@@ -586,6 +599,7 @@ impl Surfaces {
             .collect();
         Ok(Self {
             elsewhere,
+            width,
             ..Self::default()
         })
     }
@@ -603,6 +617,7 @@ impl Surfaces {
         threads.sort_by(|a, b| a.thread.cmp(&b.thread));
         Persisted {
             version: SCHEMA_VERSION,
+            width: self.width,
             threads,
         }
     }
@@ -624,6 +639,18 @@ impl Surfaces {
         std::fs::create_dir_all(dir)?;
         ferrite_core::disk::replace_file(&dir.join(FILE_NAME), &bytes)
     }
+}
+
+/// The one width out of the width each Thread kept before it: the widest
+/// the operator dragged, never under the default, which is wider than the
+/// one they dragged from. None if they dragged none.
+fn one_width(threads: &[PersistedThread]) -> Option<f32> {
+    threads
+        .iter()
+        .map(|thread| thread.own_width)
+        .filter(|width| *width > 0.)
+        .reduce(f32::max)
+        .map(|widest| widest.max(SIDE_PANEL_DEFAULT_W))
 }
 
 /// A stored Panel as it still resolves: a Surface `resolves` refuses is
@@ -652,7 +679,6 @@ fn restored(stored: PersistedThread, resolves: impl Fn(&SurfaceId) -> bool) -> T
         active,
         tabs,
         maximized: stored.maximized,
-        width: stored.width,
         pr_tabs,
         revision: 0,
         closed: Vec::new(),
@@ -858,7 +884,7 @@ mod tests {
     }
 
     #[test]
-    fn tabs_active_maximized_and_width_survive_a_restart() {
+    fn tabs_active_and_maximized_survive_a_restart() {
         let dir = scratch("roundtrip");
         let thread = here(ThreadId::new(7));
         let mut surfaces = Surfaces::default();
@@ -869,7 +895,6 @@ mod tests {
         panel.pr_tabs.insert(48, PrTab::Timeline);
         panel.activate(&file("a.rs"));
         panel.maximized = true;
-        panel.width = 512.;
         surfaces.save(&dir).unwrap();
 
         let loaded = held(&dir);
@@ -887,7 +912,41 @@ mod tests {
         assert_eq!(panel.pr_tab(7), PrTab::Summary);
         assert_eq!(panel.active, Some(file("a.rs")));
         assert!(panel.maximized && panel.open);
-        assert_eq!(panel.width, 512.);
+    }
+
+    /// Dragged in one Thread, the width is every Thread's, one never opened
+    /// too, and comes back with the window.
+    #[test]
+    fn one_width_serves_every_thread_and_survives_a_restart() {
+        let dir = scratch("one-width");
+        let mut surfaces = Surfaces::default();
+        assert_eq!(surfaces.width(), SIDE_PANEL_DEFAULT_W);
+        surfaces.apply(here(ThreadId::new(1)), true, SurfaceAction::Resize(700.));
+        assert_eq!(surfaces.width(), 700.);
+        surfaces.apply(here(ThreadId::new(2)), true, SurfaceAction::Resize(480.));
+        surfaces.save(&dir).unwrap();
+        assert_eq!(held(&dir).width(), 480., "the last drag, whoever's");
+    }
+
+    /// A file from before the one width: the widest a Thread kept, never
+    /// under the default; the default where none was dragged.
+    #[test]
+    fn widths_kept_by_thread_become_one() {
+        let read = |name: &str, widths: [f32; 2]| {
+            let dir = scratch(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let threads = [1, 2].map(|id| {
+                serde_json::json!({"thread": id, "open": true, "tabs": ["changes"], "active": "changes", "maximized": false, "width": widths[id - 1]})
+            });
+            let file = serde_json::json!({"version": 1, "threads": threads});
+            std::fs::write(dir.join(FILE_NAME), file.to_string()).unwrap();
+            let surfaces = held(&dir);
+            assert_eq!(surfaces.get(here(ThreadId::new(2))).unwrap().tabs, [SurfaceId::Changes]);
+            surfaces.width()
+        };
+        assert_eq!(read("widths-wide", [620., 800.]), 800.);
+        assert_eq!(read("widths-narrow", [0., 420.]), SIDE_PANEL_DEFAULT_W);
+        assert_eq!(read("widths-none", [0., 0.]), SIDE_PANEL_DEFAULT_W);
     }
 
     #[test]
