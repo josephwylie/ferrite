@@ -2,6 +2,7 @@
 //! touch. From it the log's reader learns where a page can start, what that
 //! page needs from before it, and which later lines land in it.
 
+use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 
 use serde::{Deserialize, Serialize};
@@ -226,7 +227,7 @@ impl Pass {
     pub fn resume(&mut self, page: Page) {
         let limits = self.0.limits;
         let subject = self.0.resolve_subject(&page.subject);
-        let page = Folded::alone(&page.known_as, page.older(), page.stretch);
+        let page = Folded::alone(&page.known_as, page.older(), page.stretch, &BTreeMap::new());
         if let (Some(page), Some(held)) = (page, self.0.state_mut(&subject)) {
             held.adopt(page.state, limits);
             // The lines of the page landed when they were first heard.

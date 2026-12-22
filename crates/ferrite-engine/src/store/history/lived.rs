@@ -565,6 +565,14 @@ fn named(agent: &str) -> AgentKey {
     AgentKey::new(Provider::Claude, "root", agent)
 }
 
+fn started(call: &str) -> ExecutionEvent {
+    ExecutionEvent::ToolStarted {
+        id: call.into(),
+        name: "Bash".into(),
+        input: serde_json::json!({ "command": "ls" }),
+    }
+}
+
 #[test]
 fn rows_loaded_by_scrolling_back_stay_after_the_next_event() {
     Story::new()
@@ -613,6 +621,15 @@ fn a_message_that_a_rewind_dropped_unloaded_shows_when_told_again() {
         .input(Input::Rewind { prompt, dropped: 3 })
         .prompt("again")
         .main(Some("answer 3"), ExecutionEvent::TextSnapshot { text })
+        .lives();
+}
+
+#[test]
+fn a_subagents_call_that_a_crash_cut_off_has_ended_when_its_page_loads() {
+    Story::new()
+        .prompt("ask")
+        .agent(Some("call"), started("call"))
+        .then([Step::Open, Step::Connect, Step::Load(1)])
         .lives();
 }
 

@@ -1553,7 +1553,7 @@ impl Transcript {
     }
 
     /// The calls and visuals still running here.
-    fn running(&self) -> std::collections::BTreeSet<String> {
+    pub(crate) fn running(&self) -> std::collections::BTreeSet<String> {
         use crate::visual::Status;
         self.blocks
             .iter()

@@ -532,6 +532,9 @@ struct SubjectState {
     /// joined. Empty unless this Activity was opened from pages.
     before: Vec<Before>,
     shows: Shows,
+    /// The calls a Connect ended, which no line says, each with whether its
+    /// result had come by then: a visual is checked after its own.
+    ended: BTreeMap<String, bool>,
 }
 
 impl SubjectState {
@@ -565,6 +568,7 @@ impl SubjectState {
             older: None,
             before: Vec::new(),
             shows: Shows::LiveEnd,
+            ended: BTreeMap::new(),
         }
     }
 
@@ -1684,11 +1688,13 @@ impl Activity {
         self.main.fresh = false;
         self.main.busy = false;
         self.main.stop_timings(at, Timings::All);
+        self.main.note_ended();
         let mut blocks = vec![(Subject::Main, self.main.retire(self.sequence))];
         for (key, agent) in &mut self.agents {
             agent.state.fresh = false;
             agent.state.busy = false;
             agent.state.stop_timings(at, Timings::All);
+            agent.state.note_ended();
             blocks.push((
                 Subject::Subagent(key.clone()),
                 agent.state.retire(self.sequence),
@@ -2567,6 +2573,7 @@ impl Activity {
                     // Which of its rows come first only the log says.
                     target.state.shows = Shows::Nothing;
                 }
+                target.state.ended.append(&mut source.state.ended);
                 target.state.older = target.state.older.or(source.state.older);
                 target.state.before.append(&mut source.state.before);
                 target.state.transcript.share_turn(&source.state.transcript);

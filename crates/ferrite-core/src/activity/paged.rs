@@ -4,7 +4,7 @@
 //! rows still open are held unseen, and all else the log names has its place
 //! in `Before`.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -15,7 +15,7 @@ use super::{
 };
 use crate::thread_log::page::{shared, Line, Names, Opening, Page, PageAt, Place, Stretch};
 use crate::transcript::{self, Input};
-use crate::SessionEvent;
+use crate::{SessionEvent, ToolResult};
 
 /// How much of its history a Subject shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,7 +99,7 @@ impl Stands {
             lines: Vec::new(),
             owed: Vec::new(),
         };
-        let mut state = Folded::alone(subject, Some(end), stretch)?.state;
+        let mut state = Folded::alone(subject, Some(end), stretch, &BTreeMap::new())?.state;
         self.runtime.restore(&mut state);
         state.coverage = self.coverage;
         state.seen = self.seen.iter().cloned().collect();
@@ -227,7 +227,9 @@ impl Activity {
             names: page.names,
             end: start.map_or(0, Place::offset),
         };
-        let page = Folded::alone(&page.known_as, start, page.stretch);
+        let held = self.state_mut(&subject);
+        let ended = held.map(|held| held.ended.clone()).unwrap_or_default();
+        let page = Folded::alone(&page.known_as, start, page.stretch, &ended);
         let (Some(page), Some(held)) = (page, self.state_mut(&subject)) else {
             return rejected;
         };
@@ -302,7 +304,13 @@ pub(super) struct Folded {
 impl Folded {
     /// Fold `stretch`, which starts at `start` unless the conversation does.
     /// It is only as long as its reader made it, so nothing limits it here.
-    pub fn alone(known_as: &Subject, start: Option<Place>, stretch: Stretch) -> Option<Self> {
+    /// `ended`: the calls a Connect ended since.
+    pub fn alone(
+        known_as: &Subject,
+        start: Option<Place>,
+        stretch: Stretch,
+        ended: &BTreeMap<String, bool>,
+    ) -> Option<Self> {
         let mut alone = Activity::new(ActivityLimits::NONE);
         let Stretch {
             standing,
@@ -340,10 +348,13 @@ impl Folded {
             alone.line(line);
         }
         let read = alone.sequence;
-        let state = match alone.resolve_subject(known_as) {
+        let mut state = match alone.resolve_subject(known_as) {
             Subject::Main => alone.main,
             Subject::Subagent(key) => alone.agents.remove(&key)?.state,
         };
+        if state.end(ended) {
+            state.rebuild(ActivityLimits::NONE);
+        }
         Some(Self {
             state,
             shown,
@@ -448,6 +459,7 @@ impl SubjectState {
         self.retracted = held.retracted;
         self.retracted_order = held.retracted_order;
         self.before = std::mem::take(&mut held.before);
+        self.ended = std::mem::take(&mut held.ended);
         self.revision = held.revision.wrapping_add(1);
         let evicted = self.transcript.keep_at_most(limits.blocks_per_subject);
         if !evicted.is_empty() {
@@ -465,6 +477,62 @@ impl SubjectState {
                 .collect(),
             ..Default::default()
         }
+    }
+
+    /// A Connect ends every call that runs here.
+    pub(super) fn note_ended(&mut self) {
+        if !self.opened() {
+            return;
+        }
+        for call in self.transcript.running() {
+            let mut records = self.records.iter();
+            let told = records.any(|record| settles(&record.input, &call));
+            self.ended.insert(call, told);
+        }
+    }
+
+    /// End `ended` where a Connect did: each after the last it said before.
+    /// Answers whether a rebuild now draws any otherwise.
+    fn end(&mut self, ended: &BTreeMap<String, bool>) -> bool {
+        let calls = self
+            .records
+            .iter()
+            .filter_map(|record| call_of(&record.input));
+        let calls: BTreeSet<_> = calls.map(str::to_owned).collect();
+        let mut ends = false;
+        for (call, told) in ended.iter().filter(|(call, _)| calls.contains(*call)) {
+            let mut records = self.records.iter();
+            let settled = records.position(|record| !told && settles(&record.input, call));
+            let until = settled.unwrap_or(self.records.len());
+            let mut before = self.records.range(..until);
+            let last = before.rposition(|record| call_of(&record.input) == Some(call));
+            let Some(last) = last else {
+                continue;
+            };
+            let spares: BTreeSet<_> = calls
+                .iter()
+                .filter(|other| *other != call)
+                .cloned()
+                .collect();
+            let ended = |next: &Record| {
+                next.input == Input::Retired && next.spares.as_ref() == Some(&spares)
+            };
+            if self.records.get(last + 1).is_some_and(ended) {
+                continue;
+            }
+            self.transcript.apply_sparing(Input::Retired, &spares);
+            let end = Record {
+                input: Input::Retired,
+                bytes: 0,
+                stream: None,
+                content_id: None,
+                spares: Some(spares),
+                ..self.records[last].clone()
+            };
+            self.records.insert(last + 1, end);
+            ends = true;
+        }
+        ends
     }
 
     fn prepend(&mut self, page: Folded) -> transcript::Update {
@@ -489,6 +557,9 @@ impl SubjectState {
         }
         records.append(&mut self.records);
         self.records = records;
+        let ended = std::mem::take(&mut self.ended);
+        self.end(&ended);
+        self.ended = ended;
         self.bytes = self.records.iter().map(|record| record.bytes).sum();
         self.start = page.state.start;
         self.older = page.state.older;
@@ -496,4 +567,14 @@ impl SubjectState {
         self.transcript.set_earlier_dropped(self.older.is_some());
         update
     }
+}
+
+/// Whether `input` is the result of `call`, and not only that it runs on in
+/// the background.
+fn settles(input: &Input, call: &str) -> bool {
+    matches!(
+        input,
+        Input::Event(SessionEvent::ToolCompleted { id, result, .. })
+            if id == call && !matches!(result, ToolResult::Background { .. })
+    )
 }
