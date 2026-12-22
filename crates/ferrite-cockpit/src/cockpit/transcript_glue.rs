@@ -53,6 +53,24 @@ pub(super) fn rewind_gate(
     Some(why.map_or(Ok(()), |why| Err(why.into())))
 }
 
+/// The messages on their way to `open`'s agent, as its chat shows them.
+pub(super) fn unread(
+    open: &ferrite_client::cockpit::ThreadView<'_>,
+) -> Vec<ferrite_pane::transcript::Unread> {
+    use ferrite_core::prompt_queue::Delivery;
+    let running = turn_running(open);
+    open.unread()
+        .map(|item| ferrite_pane::transcript::Unread {
+            id: item.id.as_str().into(),
+            text: item.text.as_str().into(),
+            steer: running && item.delivery != Delivery::Holding,
+            takes_back: pane::queued_takes_back(item),
+            // Codex's, by stopping its turn; the others are due next already.
+            sends_now: running && item.delivery == Delivery::Steering,
+        })
+        .collect()
+}
+
 /// How each subagent stands, by the call that started it, for that call's
 /// row (`pane::render_agent`, T3's statuses): running while it starts or
 /// works, waiting on the operator, failed, stopped, or done; what it does
@@ -601,7 +619,11 @@ impl CockpitView {
             let rewind = transcript_glue::rewind_gate(&open);
             // A subagent's tab draws no Composer to quote into.
             let quotes = pane.read(cx).is_main();
-            let queued = open.queue().len();
+            let unread = match quotes {
+                true => transcript_glue::unread(&open),
+                false => Vec::new(),
+            };
+            let queued = open.waiting_turns().count();
             let presentation = ferrite_pane::transcript::TranscriptPresentation {
                 thread: thread.thread(),
                 selection_scope,
@@ -613,6 +635,7 @@ impl CockpitView {
                 signal_status: Some(status),
                 reading_size,
                 working,
+                unread,
                 tail,
                 pending_call,
                 workspace,
@@ -823,6 +846,11 @@ impl CockpitView {
                 self.focus_pane(index, cx);
                 if let Some(thread) = self.panes[index].thread() {
                     self.cut_at_prompt(thread, *block, false, cx);
+                }
+            }
+            ferrite_pane::transcript::TranscriptEvent::Unread(id, act) => {
+                if let Some(thread) = self.panes[index].thread() {
+                    self.act_on_queued(index, thread, id, *act, cx);
                 }
             }
             // The reply waits in the Pane's tray as a quote chip, naming its

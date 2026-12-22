@@ -62,7 +62,7 @@ impl TranscriptView {
             .rows()
             .iter()
             .filter(|row| {
-                !matches!(row.kind(), RowKind::Working | RowKind::LiveTail | RowKind::Tail)
+                !row.kind().trails()
                     && !kept.contains(row.id())
             })
             .map(|row| row.id().clone())
