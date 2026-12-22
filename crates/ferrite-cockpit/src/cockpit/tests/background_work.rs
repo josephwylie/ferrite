@@ -137,12 +137,16 @@ fn a_commands_branch_shows_its_command_and_live_output(cx: &mut TestAppContext) 
     end_turn(&fake);
     running(&fake, &[("task:later", "Start the server"), ("task:call", "Run the tests")]);
     tick(cx);
-    let details = bounds(cx, "background-details".into()).center();
+    let seen = bounds(cx, "background-details".into());
+    let details = seen.center();
     cx.simulate_mouse_down(details, gpui::MouseButton::Left, gpui::Modifiers::none());
     launch_command(&fake, "burst", "cargo doc", "Write the documentation");
+    fake.streams.borrow()[0].send(SessionEvent::TextDelta { text: "All three run.\n\nMore soon.".into() }).unwrap();
     end_turn(&fake);
     tick(cx);
-    assert!(!bounds(cx, "background-details".into()).contains(&details), "the line moved");
+    let now = bounds(cx, "background-details".into());
+    assert_eq!(now.right(), seen.right(), "more words do not push it aside");
+    assert!(!now.contains(&details), "the transcript moved the line");
     cx.simulate_mouse_up(details, gpui::MouseButton::Left, gpui::Modifiers::none());
     tick(cx);
     let (first, second) = (bounds(cx, "background-tree-call".into()), bounds(cx, "background-tree-later".into()));
@@ -564,6 +568,7 @@ fn opening_a_background_agent_shows_its_full_chat(cx: &mut TestAppContext) {
 fn an_agent_keeps_its_row_through_mains_turns(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("background-inventory-busy", 1);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    let send = |event: SessionEvent| fake.streams.borrow()[0].send(event).unwrap();
     let ended = |key: &ferrite_core::activity::AgentKey| {
         send(SessionEvent::Activity(ferrite_core::activity::ActivityEvent::Status {
             key: key.clone(),

@@ -359,7 +359,8 @@ pub struct NowLine {
 /// One line (T3's `ThreadNowLine`): icon, title and description in 12px
 /// muted words that give way to the actions at the right (so `Stop` stays
 /// reachable), the title only once the description has, fading in over `motion::LINE_IN`, named `{name}-line`.
-/// `actions` are inline buttons or a clock; `details` stand right under it.
+/// `actions` are inline buttons or a clock, at the line's end so that they
+/// hold still while its words change; `details` stand right under it.
 pub fn now_line(
     name: &'static str,
     key: u64,
@@ -423,7 +424,8 @@ pub fn now_line(
                 .flex_shrink_0()
                 .items_baseline()
                 .gap(px(theme::S4))
-                .ml(px(theme::S3))
+                .ml_auto()
+                .pl(px(theme::S3))
                 .children(actions),
         );
     let line = motion::fade_in(
