@@ -997,6 +997,59 @@ fn a_page_shows_every_part_of_a_line_taller_than_the_view(cx: &mut TestAppContex
     assert!(editor.read_with(cx, |editor, _| editor.caret_drawn_in_view_for_test()));
 }
 
+/// The caret is in view after every key, whatever the lines it goes through
+/// wrap to, and so is the line a search opens.
+#[gpui::test]
+fn the_caret_stays_in_view_among_wrapped_lines(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("caret-wrapped", 1200., cx);
+    let file = root.join("src/lib.rs");
+    let text: String = (0..80).map(|line| format!("line {line} {}\n", "word ".repeat(if line == 40 { 9000 } else { 900 }))).collect();
+    std::fs::write(&file, text).unwrap();
+    open(&view, &file, true, cx);
+    let editor = view.read_with(cx, |view, _| view.shown_editor(thread()).expect("a code file"));
+    type_into("", cx);
+    let in_view = |what: &str, cx: &mut VisualTestContext| {
+        editor.read_with(cx, |editor, _| editor.caret_drawn_in_view_for_test());
+        cx.update(|window, _| window.refresh());
+        tick(cx);
+        assert!(editor.read_with(cx, |editor, _| editor.caret_drawn_in_view_for_test()), "{what}");
+    };
+    let press = |key: &str, cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes(key);
+        tick(cx);
+        in_view(key, cx);
+    };
+    for line in [60, 41, 5] {
+        editor.update(cx, |editor, cx| editor.go_to_line(line, cx));
+        tick(cx);
+        in_view(&format!("line {line}"), cx);
+    }
+    for key in ["down", "up"] {
+        for _ in 0..45 {
+            press(key, cx);
+        }
+    }
+    editor.update(cx, |editor, cx| editor.go_to_line(41, cx));
+    tick(cx);
+    for key in ["end", "left", "right", "up", "down", "home", "right", "end"] {
+        press(key, cx);
+    }
+    // Split in the middle of the line, the view stays about there.
+    editor.update(cx, |editor, cx| editor.go_to_line(41, cx));
+    for _ in 0..2 {
+        press("pagedown", cx);
+    }
+    let from = |cx: &mut VisualTestContext| editor.read_with(cx, |editor, _| editor.part_in_view_for_test(41).unwrap().0.start);
+    let before = from(cx);
+    assert!(before > 0.);
+    press("enter", cx);
+    assert_eq!(from(cx), before);
+    // Undo selects the line break it puts back, which draws no caret.
+    for key in ["x", "backspace", "backspace", "cmd-z right"] {
+        press(key, cx);
+    }
+}
+
 /// Undo before anything is typed leaves the file as it was opened.
 #[gpui::test]
 fn undo_with_nothing_typed_leaves_the_file_alone(cx: &mut TestAppContext) {

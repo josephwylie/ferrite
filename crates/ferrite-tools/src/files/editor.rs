@@ -20,7 +20,7 @@
 //! text and reports its layout back, so a press lands the caret where it
 //! fell.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -52,6 +52,8 @@ pub const AUTO_SAVE_AFTER: Duration = Duration::from_millis(800);
 pub(super) const OVERDRAW: f32 = 400.0;
 /// Lines kept above a line the view jumps to.
 const REVEAL_CONTEXT: usize = 3;
+/// Frames a reveal takes at most: one draws the line, the next its row.
+const REVEAL_FRAMES: u8 = 4;
 
 pub(crate) enum Event {
     /// The text changed.
@@ -112,6 +114,9 @@ pub struct Editor {
     goal_column: Option<usize>,
     dragging: bool,
     caret_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    /// Text being brought into view, and the frames it may still take: which
+    /// row of a wrapped line it is on shows once the line is drawn.
+    revealing: Cell<Option<(usize, u8)>>,
     pause: Option<gpui::Task<()>>,
     writing: Option<gpui::Task<()>>,
     find: Option<ferrite_pane::find::Find>,
@@ -154,6 +159,7 @@ impl Editor {
             goal_column: None,
             dragging: false,
             caret_bounds: Rc::default(),
+            revealing: Cell::default(),
             pause: None,
             writing: None,
             find: None,
@@ -214,7 +220,7 @@ impl Editor {
         };
         find.search(ranges.into_iter().map(|range| &text[range]), from, cx);
         if let Some(hit) = find.active().copied() {
-            self.reveal_line(hit.unit);
+            self.reveal_hit(hit);
         }
         cx.notify();
     }
@@ -225,7 +231,7 @@ impl Editor {
             .as_mut()
             .and_then(|find| find.step(forward).copied());
         if let Some(hit) = hit {
-            self.reveal_line(hit.unit);
+            self.reveal_hit(hit);
             cx.notify();
         }
     }
@@ -512,10 +518,23 @@ impl Editor {
         range.start + within
     }
 
-    /// A line in view stays where it is, and one taller than the view while
-    /// any of it shows: its top is no nearer the caret.
     fn reveal_caret(&self) {
-        let (line, view) = (self.cursor_line(), self.list.viewport_bounds());
+        self.reveal(self.text.cursor());
+    }
+
+    fn reveal_hit(&self, hit: ferrite_pane::find::Hit) {
+        let line = self.line_range(hit.unit);
+        let found = self.find.as_ref().and_then(|find| {
+            find.query().matches(&self.text.text()[line.clone()]).into_iter().nth(hit.ordinal)
+        });
+        self.reveal(line.start + found.map_or(0, |found| found.start));
+    }
+
+    /// Bring the text at `at` into view: its line now, and its row once the
+    /// line is drawn (`settle_reveal`).
+    fn reveal(&self, at: usize) {
+        self.revealing.set(Some((at, REVEAL_FRAMES)));
+        let (line, view) = (self.line_of(at), self.list.viewport_bounds());
         let shown = self.list.bounds_for_item(line).is_some_and(|row| {
             if row.size.height > view.size.height {
                 row.top() < view.bottom() && row.bottom() > view.top()
@@ -524,22 +543,45 @@ impl Editor {
             }
         });
         if !shown {
-            self.reveal_line(line);
+            self.bring_line(line, REVEAL_CONTEXT);
         }
     }
 
-    /// Bring `line` into view. A line the list has not laid out has no
-    /// measured height, so a reveal would stop short of it: the list is put
-    /// on it instead, and measures it on the next frame.
-    fn reveal_line(&self, line: usize) {
-        if self.list.bounds_for_item(line).is_some() {
+    /// Bring `line` into view, by no more than it takes from the lines
+    /// beside it. One the list has not laid out has no measured height: the
+    /// list is put `context` lines above it instead, and measures it on the
+    /// next frame.
+    fn bring_line(&self, line: usize, context: usize) {
+        let above = line + 1 == self.list.logical_scroll_top().item_ix;
+        if above || self.list.bounds_for_item(line).is_some() {
             self.list.scroll_to_reveal_item(line);
         } else {
             self.list.scroll_to(ListOffset {
-                item_ix: line.saturating_sub(REVEAL_CONTEXT),
+                item_ix: line.saturating_sub(context),
                 offset_in_item: px(0.),
             });
         }
+    }
+
+    /// With the lines drawn, scroll the row being revealed into view.
+    /// Whether that needs another frame.
+    fn settle_reveal(&self) -> bool {
+        let Some((at, left)) = self.revealing.take().filter(|(at, left)| *left > 0 && *at <= self.text.text().len()) else {
+            return false;
+        };
+        let (line, view) = (self.line_of(at), self.list.viewport_bounds());
+        let row = self.layouts.borrow().get(&line).and_then(|layout| {
+            let top = layout.position_for_index(at - self.starts[line])?.y;
+            Some((top, top + layout.line_height()))
+        });
+        match row {
+            Some((top, _)) if top < view.top() => self.list.scroll_by(top - view.top()),
+            Some((_, bottom)) if bottom > view.bottom() => self.list.scroll_by(bottom - view.bottom()),
+            Some(_) => return false,
+            None => self.bring_line(line, 0),
+        }
+        self.revealing.set(Some((at, left - 1)));
+        true
     }
 
     // ------------------------------------------------------------- acts
@@ -562,6 +604,7 @@ impl Editor {
         self.goal_column = None;
         self.reindex();
         self.relist(was, from);
+        self.revealing.set(Some((self.text.cursor(), REVEAL_FRAMES)));
         self.revision += 1;
         self.closing = false;
         if self.save == SaveState::Saved {
@@ -572,31 +615,22 @@ impl Editor {
         cx.notify();
     }
 
-    /// The list after an edit that began on line `from` of `was`, with the
-    /// caret in view: only the lines it changed are laid out anew, so the
-    /// view stays where it is.
+    /// The list after an edit that began on line `from` of `was`: only the
+    /// lines it changed are laid out anew, so the view stays where it is.
     fn relist(&self, was: usize, from: usize) {
         let (line, now) = (self.cursor_line(), self.starts.len());
         if now == was {
-            self.reveal_caret();
             return self.list.remeasure_items(line..line + 1);
         }
-        let first = from.min(line);
+        let (first, top) = (from.min(line), self.list.logical_scroll_top());
         // What follows the caret is what followed the edit.
         match was.checked_sub(now - 1 - line).filter(|end| *end >= first) {
             Some(end) => self.list.splice(first..end, line + 1 - first),
             None => self.list.reset(now),
         }
-        // The new lines have no height yet: they are under the one before
-        // them, a row each at least.
-        let (top, view) = (self.list.logical_scroll_top(), self.list.viewport_bounds());
-        let above = match first.checked_sub(1) {
-            Some(above) if first > top.item_ix => self.list.bounds_for_item(above).map(|row| row.bottom()),
-            _ => (first == top.item_ix).then_some(view.top()),
-        };
-        let bottom = above.map(|above| above + px(theme::LH_DIFF) * (line + 1 - first) as f32);
-        if !bottom.is_some_and(|bottom| bottom > view.top() && bottom <= view.bottom()) {
-            self.reveal_line(line);
+        // The splice puts a line it replaced at its top.
+        if top.item_ix == first {
+            self.list.scroll_to(top);
         }
     }
 
@@ -657,7 +691,6 @@ impl Editor {
         } else {
             self.offset_in_part_shown(to)
         };
-        // The view is where the page put it: nothing to reveal.
         self.text.place_caret(at);
         cx.notify();
     }
@@ -1031,6 +1064,19 @@ impl Editor {
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity();
+        // Only what this frame draws has a place in it.
+        self.layouts.borrow_mut().clear();
+        if self.revealing.get().is_some() {
+            let editor = this.clone();
+            // Once the frame is drawn.
+            cx.defer(move |cx| {
+                editor.update(cx, |editor, cx| {
+                    if editor.settle_reveal() {
+                        cx.notify();
+                    }
+                })
+            });
+        }
         let root = div()
             .debug_selector(|| "editor".into())
             .key_context(ferrite_ui::keymap::FILE_EDITOR)
