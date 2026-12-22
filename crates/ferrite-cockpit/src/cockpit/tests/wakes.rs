@@ -587,7 +587,7 @@ fn tab_on_usage_reaches_sign_in_again(cx: &mut TestAppContext) {
             accounts: vec![WireAccountState {
                 account: WireAccount::Cli,
                 label: Default::default(),
-                limits: Vec::new(),
+                limits: Default::default(),
                 reading: false,
                 sign_in_expired: true,
             }],
