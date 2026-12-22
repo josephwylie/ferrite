@@ -868,6 +868,7 @@ impl Store {
             pending_flush: None,
             full_sync_interval: self.full_sync_interval,
             fully_synced: std::time::Instant::now(),
+            written: tail.written,
             facts: tail.facts,
             len: tail.len,
             last_mark: tail.last_mark,
@@ -1136,6 +1137,7 @@ impl Store {
         let tail = Tail {
             facts: header.facts(),
             len: written.len() as u64,
+            written: SystemTime::now(),
             last_mark: None,
             mark_len: 0,
             summary: Some(Summary::default()),
@@ -1972,7 +1974,7 @@ impl Store {
         }
         self.repair_tail(id, from, &tail, readable)?;
         let file = OpenOptions::new().append(true).open(self.log_path(id))?;
-        let len = file.metadata()?.len();
+        let meta = file.metadata()?;
         let (last_mark, mark_len, base) = match mark {
             Some((at, mark_len, _, _, base)) => (Some(at), mark_len as usize, base),
             None => (None, 0, None),
@@ -1982,7 +1984,8 @@ impl Store {
             file,
             Tail {
                 facts,
-                len,
+                len: meta.len(),
+                written: meta.modified()?,
                 last_mark,
                 mark_len,
                 summary,
@@ -2036,6 +2039,7 @@ impl Store {
             Tail {
                 facts,
                 len,
+                written: SystemTime::now(),
                 last_mark: Some(len - marked.len() as u64),
                 mark_len: marked.len(),
                 summary: Some(summary),
@@ -3063,6 +3067,18 @@ impl ThreadWriter {
         self.lock().failure.clone()
     }
 
+    /// When the Thread was last written to, marks and amendments aside:
+    /// the log's modification time (`Store::last_used`), known without
+    /// asking the disk, which on Windows waits for a running sync.
+    pub fn written(&self) -> SystemTime {
+        self.lock().written
+    }
+
+    /// Fixtures only: the log was last written at `at`.
+    pub fn fixture_written(&self, at: SystemTime) {
+        self.lock().written = at;
+    }
+
     /// The Thread is parked: hand the writer to the worker, which removes
     /// the open marker, ends the log in a mark and syncs it through the
     /// drive's cache. Returns at once; everything buffered must already be
@@ -3145,6 +3161,8 @@ struct WriterState {
     facts: Facts,
     /// The log's length, as far as this writer has written it.
     len: u64,
+    /// When the Thread was last written to (`ThreadWriter::written`).
+    written: SystemTime,
     /// Where the newest mark starts, and how long it is.
     last_mark: Option<u64>,
     mark_len: usize,
@@ -3176,6 +3194,7 @@ struct WriterState {
 struct Tail {
     facts: Facts,
     len: u64,
+    written: SystemTime,
     last_mark: Option<u64>,
     mark_len: usize,
     summary: Option<Summary>,
@@ -3392,9 +3411,8 @@ impl WriterState {
         drop(writing);
         self.buffered_since = None;
         if wrote {
-            #[cfg(any(test, feature = "test-support"))]
-            let _disk = ferrite_core::disk::slow::call(ferrite_core::disk::slow::Call::Look);
-            self.len = self.file.metadata()?.len();
+            self.len = at;
+            self.written = SystemTime::now();
             self.shared.worker().poke();
         }
         Ok(())
@@ -3471,19 +3489,20 @@ impl WriterState {
     }
 
     /// Run `write`, an append of Ferrite's own (a mark, an amendment), and
-    /// give the log back its modification time: the log's mtime is the time
-    /// of the Thread's last real write, which a reader (the bell, the nav's
-    /// ages, `Store::last_used`) takes for when it was used.
+    /// give the log the time of the Thread's last real write: a reader (the
+    /// bell, the nav's ages, `Store::last_used`) takes its modification time
+    /// for when the Thread was used. That time is the writer's own: on
+    /// Windows, once a time is set through a handle, writes through it no
+    /// longer move the file's.
     fn keeping_modified<R>(
         &mut self,
         write: impl FnOnce(&mut Self) -> io::Result<R>,
     ) -> io::Result<R> {
-        let before = self.file.metadata().and_then(|meta| meta.modified()).ok();
-        let written = write(self);
-        if let Some(at) = before {
-            let _ = self.file.set_modified(at);
-        }
-        written
+        let before = self.written;
+        let result = write(self);
+        self.written = before;
+        let _ = self.file.set_modified(before);
+        result
     }
 
     /// Append one record now, outside the buffer: an amendment or a handover
@@ -3553,6 +3572,7 @@ impl WriterState {
             return Err(error);
         }
         self.len = before + bytes.len() as u64;
+        self.written = SystemTime::now();
         Ok(())
     }
 
@@ -3848,7 +3868,8 @@ mod tests {
         let store = Store::open(&dir).unwrap();
         let (id, mut writer) = store.create(Provider::Claude, None, main_choice()).unwrap();
         writer.record_prompt("hello").unwrap();
-        writer.flush().unwrap();
+        writer.flush_fully().unwrap();
+        drop(writer);
         let path = dir.join(id.to_string()).join("log.jsonl");
         let past = SystemTime::now() - std::time::Duration::from_secs(20 * 86_400);
         OpenOptions::new()
@@ -3857,6 +3878,7 @@ mod tests {
             .unwrap()
             .set_modified(past)
             .unwrap();
+        let mut writer = store.writer(id).unwrap();
 
         store
             .set_title(id, "A title".into(), Some(&mut writer))

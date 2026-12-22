@@ -5015,11 +5015,15 @@ fn a_digest_refolds_four_times_a_second_and_a_decision_at_once() {
 
 /// A digest says when its Server last wrote the Thread's log: what a
 /// window reads for a working Thread's order and its last use, which it
-/// once read off the log itself (ADR 0049).
+/// once read off the log itself (ADR 0049). A rename is not the Thread's
+/// own work, and hides none that follows it.
 #[test]
 fn a_digest_says_when_its_log_was_last_written() {
     let (spawner, providers) = spawn();
     let (mut engine, thread, agent, _clock) = at_rest("digest-written", spawner, &providers);
+    engine.rename_thread(thread, "Release notes").unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    let began = std::time::SystemTime::now();
     agent.send(text("All done")).unwrap();
     agent
         .send(SessionEvent::TurnEnded {
@@ -5040,13 +5044,35 @@ fn a_digest_says_when_its_log_was_last_written() {
             _ => None,
         })
         .last();
-    let log = engine
-        .browser_store()
-        .last_used(thread)
-        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|since| since.as_millis() as i64);
-    assert!(log.is_some(), "the log is on disk");
-    assert_eq!(written, log, "the turn's end is written, then folded");
+    let ms = |at: std::time::SystemTime| {
+        at.duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64
+    };
+    let written = written.expect("the digest says it");
+    assert!(
+        (ms(began)..=ms(std::time::SystemTime::now())).contains(&written),
+        "the turn's end is written, then folded"
+    );
+}
+
+/// A Thread an earlier Server wrote says when, before this one writes to it.
+#[test]
+fn a_digest_says_when_an_earlier_server_last_wrote_its_log() {
+    let (store, threads) = left_open("digest-earlier", 1);
+    let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+    std::fs::File::options()
+        .write(true)
+        .open(store.join(threads[0].to_string()).join("log.jsonl"))
+        .unwrap()
+        .set_modified(hour_ago)
+        .unwrap();
+
+    let (spawner, _agents) = spawn();
+    let mut engine = engine(&store, spawner);
+    revive_launch(&mut engine, threads);
+
+    let digests = engine.snapshot().digests.unwrap_or_default();
+    let ms = hour_ago.duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    assert_eq!(digests[0].digest.written_ms, Some(ms));
 }
 
 /// A window mirrors the settled Threads it draws at Transcript level (ADR

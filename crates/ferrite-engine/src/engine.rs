@@ -5061,10 +5061,12 @@ impl Engine {
         self.hold(thread);
     }
 
-    /// Fixtures only (the mockups): fold `thread`'s digest again at the
-    /// next pump, as a world that stamped its log's time behind the
-    /// Engine's back needs it to say that time (`Digest::written_ms`).
-    pub fn fixture_refold_digest(&mut self, thread: ThreadId) {
+    /// Fixtures only (the mockups): `thread`'s log was last written at
+    /// `at`, as its digest says from the next pump (`Digest::written_ms`).
+    pub fn fixture_written(&mut self, thread: ThreadId, at: std::time::SystemTime) {
+        if let Some(state) = self.threads.get(&thread) {
+            state.writer.fixture_written(at);
+        }
         if let Some(published) = self.published.get_mut(&thread) {
             published.digest = None;
         }
@@ -5727,10 +5729,11 @@ impl Engine {
                 delegated_from: thread.delegated_from.clone(),
                 branch: thread.branch.clone(),
                 model: model.map(str::to_string),
-                written_ms: self
-                    .store
-                    .last_used(id)
-                    .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+                written_ms: thread
+                    .writer
+                    .written()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()
                     .map(|since| since.as_millis() as i64),
                 ..Digest::of(id, activity, shown, self.boot)
             };

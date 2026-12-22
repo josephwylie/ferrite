@@ -87,6 +87,16 @@ fn a_window_waits_for_the_disk_only_where_the_table_says() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// The operator prompts again and the answer streams while the drive is
+/// still busy with the turn before: a window types on.
+#[test]
+fn a_keystroke_is_answered_while_words_stream_and_the_disk_takes_5_s() {
+    let waited = measure("disk-typing-words", SLOW, words_behind_a_sync);
+    assert!(waited.worst < Duration::from_secs(1), "{waited:?}");
+}
+
+const SLOW: Duration = Duration::from_secs(5);
+
 #[derive(Debug)]
 struct Waited {
     /// The longest another window's keystroke went unanswered.
@@ -239,18 +249,31 @@ fn words(mut stage: Stage) {
 
 /// Wait for the Store's worker to begin a sync, unless it is too quick to
 /// be seen.
-fn a_sync_runs() {
+fn a_sync_runs(delay: Duration) {
     let began = Instant::now();
     while !slow::syncing() && began.elapsed() < Duration::from_millis(200) {
         std::thread::sleep(Duration::from_micros(200));
     }
+    assert!(slow::syncing() || delay.is_zero(), "the worker syncs what the turn wrote");
+}
+
+fn words_behind_a_sync(mut stage: Stage) {
+    stage.go();
+    stage.end_turn();
+    a_sync_runs(stage.delay);
+    stage.prompt("go on", None);
+    for _ in 0..40 {
+        stage.say(" word");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    stage.rest();
 }
 
 /// What it said is written before it waits on the operator.
 fn ask_behind_a_sync(mut stage: Stage) {
     stage.go();
     stage.end_turn();
-    a_sync_runs();
+    a_sync_runs(stage.delay);
     stage.say("may I?");
     stage.provider.send(decision()).unwrap();
     stage.rest();
@@ -486,7 +509,7 @@ fn a_slow_disk_holds_a_launch_and_a_stop() {
         stage.rest();
         slow::delay(delay);
         stage.end_turn();
-        a_sync_runs();
+        a_sync_runs(delay);
         stage.say("the last words");
         std::thread::sleep(Duration::from_millis(20));
         let Stage { harness, mut window, .. } = stage;

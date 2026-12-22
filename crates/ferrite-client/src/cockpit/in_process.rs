@@ -876,10 +876,11 @@ impl Cockpit {
         self.receive_from(thread.machine());
     }
 
-    /// A fixture world's `thread` folds its digest again, at the next pump.
-    pub fn fixture_refold_digest(&mut self, thread: ThreadKey) {
+    /// A fixture world's open `thread` was last written at `at`, as its
+    /// digest says from the next pump.
+    pub fn fixture_written(&mut self, thread: ThreadKey, at: std::time::SystemTime) {
         self.in_process_of(thread)
-            .fixture_refold_digest(thread.thread());
+            .fixture_written(thread.thread(), at);
     }
 
     pub fn fixture_backdate_notices(&mut self, thread: ThreadKey, at: std::time::SystemTime) {
