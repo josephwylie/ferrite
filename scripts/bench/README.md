@@ -16,7 +16,6 @@ target/release/ferrite-bench.exe switch         # suspect 2
 target/release/ferrite-bench.exe server-start   # suspect 3
 target/release/ferrite-bench.exe nav-parked     # suspect 4
 target/release/ferrite-bench.exe idle           # suspect 5
-target/release/ferrite-bench.exe stamp          # suspect 5
 ```
 
 Run it with no arguments for the metrics and their cases (`METRICS` in
@@ -45,14 +44,12 @@ together with its `ferrited`.
 | `server-start` | `n20` and `n1` open Threads, about 2 MB logs each. `big1`: one, with `child180mb`'s log | From spawning `ferrited server` to the window welcome and to the first API answer (`thread.list`). Then the same start in this process, timed in parts: Store opened, Engine made, each Thread revived. |
 | `nav-parked` | `parked500` and `parked0` parked Threads | The `stream-delta` measurement on the easy transcript. Work done once at window start is timed apart, as `settle_ms`; `settle_git_starts` counts the git processes the window started by then. |
 | `idle` | `files100k` and `files10` tracked files in the checkout | 10 s of a window nobody touches, one Thread's details card open: the window's busy time (its background tasks run on the same thread here), its longest step, its steps over 50 ms and the git processes it started. Then how long a file written in the checkout takes to change the card's Changes row (`edit_to_drawn_ms`). |
-| `stamp` | `files100k` and `files10` tracked files | One `git_read::checkout_stamp` on a warm cache. `git status` is timed alongside it for scale. |
 
 How each metric checks that the work really ran:
 - `stream-delta` and `nav-parked`: every delta must be drawn (read from the frame's text).
 - `switch`: the last answer must be absent before the click and drawn after it. In a cold case the Server must open the Thread after the click, not before.
 - `server-start`: the API must list N Threads.
 - `idle`: the card must show its Changes row, and the edit must change it.
-- `stamp`: moving a file's mtime back must change the stamp.
 
 A miss counts as an error.
 

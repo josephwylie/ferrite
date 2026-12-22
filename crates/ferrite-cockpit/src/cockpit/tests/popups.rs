@@ -600,15 +600,12 @@ fn the_second_panes_cell_asks_for_itself(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     tick(cx);
 
+    cx.simulate_keystrokes("cmd-shift-b");
+    tick(cx);
     view.update(cx, |view, cx| {
-        let on = ferrite_core::checkout::BranchStatus {
-            branch: Some("feat/details".into()),
-            ..Default::default()
-        };
-        view.facts.set_branches(vec![(thread, Some(on))]);
+        view.facts.set_branches(vec![(thread, Some("feat/details".into()))]);
         cx.notify();
     });
-    cx.simulate_keystrokes("cmd-shift-b");
     tick(cx);
     let card = cx.debug_bounds("details-card").expect("its details card");
     right(card.center(), cx);

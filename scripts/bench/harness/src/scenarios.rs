@@ -579,33 +579,3 @@ pub fn idle(files: usize) -> Sample {
     sample.work = format!("{IDLE:?} idle on {files} tracked files, then {before:?} became {after:?}");
     sample
 }
-
-pub fn stamp(files: usize) -> Sample {
-    let dir = repo(files);
-    ferrite_core::git_read::checkout_stamp(&dir, &[]);
-    let mut sample = Sample::default();
-    let started = Instant::now();
-    let stamp = ferrite_core::git_read::checkout_stamp(&dir, &[]);
-    sample.set("stamp_ms", ms(started.elapsed()));
-    let started = Instant::now();
-    let status = Command::new("git")
-        .args(["status", "--porcelain"])
-        .current_dir(&dir)
-        .stdout(Stdio::null())
-        .status();
-    sample.set("git_status_ms_for_scale", ms(started.elapsed()));
-    if stamp.is_none() || !status.is_ok_and(|status| status.success()) {
-        sample.errors += 1;
-    }
-    let file = dir.join("src/m0000/f000.rs");
-    let then = std::fs::metadata(&file).and_then(|meta| meta.modified()).unwrap();
-    let handle = std::fs::File::options().write(true).open(&file).unwrap();
-    handle.set_modified(then - Duration::from_secs(3_600)).unwrap();
-    if ferrite_core::git_read::checkout_stamp(&dir, &[]) == stamp {
-        eprintln!("bench: the stamp did not move with a file");
-        sample.errors += 1;
-    }
-    handle.set_modified(then).unwrap();
-    sample.work = format!("{files} tracked files walked per stamp");
-    sample
-}

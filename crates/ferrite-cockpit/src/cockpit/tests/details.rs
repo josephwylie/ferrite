@@ -337,7 +337,7 @@ fn the_card_leaves_with_its_exit_and_snaps_when_motion_is_reduced(cx: &mut TestA
 /// and Context reads the window as `27% used · 109.9k / 400k`.
 #[gpui::test]
 fn the_card_draws_its_groups_in_the_prototypes_order(cx: &mut TestAppContext) {
-    use ferrite_core::checkout::{BranchDiff, BranchStatus, DiffBase};
+    use ferrite_core::checkout::{BranchDiff, DiffBase};
     use ferrite_core::settings::ContextCardItem;
     let (view, thread, fake, cx) = solo_with_fake("details-groups", 1440., cx);
     fake.streams.borrow()[0]
@@ -351,22 +351,24 @@ fn the_card_draws_its_groups_in_the_prototypes_order(cx: &mut TestAppContext) {
             |settings| settings.context_card_preferences.set(ContextCardItem::Context, true),
             cx,
         );
-        view.facts.set_branches(vec![(
-            thread,
-            Some(BranchStatus {
-                branch: Some("feat/one-token-set".into()),
-                changes: Some(BranchDiff {
-                    against: DiffBase::Uncommitted,
-                    added: 212,
-                    removed: 340,
-                }),
-                ..BranchStatus::default()
-            }),
-        )]);
         cx.notify();
     });
     tick(cx);
     cx.simulate_keystrokes("cmd-shift-b");
+    tick(cx);
+    // Once the card's own read of its checkout has landed.
+    view.update(cx, |view, cx| {
+        view.facts.set_branches(vec![(thread, Some("feat/one-token-set".into()))]);
+        view.facts.set_work(vec![(
+            thread,
+            Some(BranchDiff {
+                against: DiffBase::Uncommitted,
+                added: 212,
+                removed: 340,
+            }),
+        )]);
+        cx.notify();
+    });
     tick(cx);
     let card = cx.debug_bounds("details-card").expect("the card");
     assert_eq!(card.size.width, px(ferrite_ui::theme::DETAILS_W));

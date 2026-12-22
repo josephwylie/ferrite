@@ -160,9 +160,13 @@ from 60 to 32.
   engine's, and it moved with `ThreadSummary` and `LoadError` to a new
   module, `header`.
 - `git_read`, new: the git reads a window makes of a checkout and its repo
-  (`head_of`, `checkout_stamp`, `tracked_ignored`, `branch_status`,
+  (`head_of`, `CheckoutWatch`, `worktree_names`, `branch_diff`,
   `checkout_branch`, `default_branch`, `worktree_paths`, `repo_listing`),
-  what they call, `canonical`, and the `git` runner under them.
+  what they call, `canonical`, and the `git` runner under them. A branch
+  is read from `HEAD`'s file. Whether a checkout's work moved is heard
+  from the file system (`CheckoutWatch`), only while a Details card shows
+  it; a network or WSL folder, which sends no dependable events, is asked
+  about again every 10 s.
   `workspace` keeps making and removing worktrees, with that runner.
 - `memory`, new: `rss_bytes` and the watchdog's `Restart`. `prompt_queue`
   took `Admission`, `session_file` the import scan (`default_roots`,

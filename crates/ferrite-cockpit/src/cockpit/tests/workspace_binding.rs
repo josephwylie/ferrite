@@ -922,39 +922,24 @@ fn the_workspace_chip_never_asks_git_on_the_ui_thread(cx: &mut TestAppContext) {
         "a named checkout is asked about again"
     );
     cx.run_until_parked();
-    assert_eq!(spawned() - before, 1, "the change asked git once");
+    assert_eq!(spawned() - before, 0, "a branch HEAD names started git");
 }
 
-/// Every file of `dir` dated an hour back, so no stamp of it is racy
-/// (`git_read::checkout_stamp`). Git's read-only objects keep their time.
-fn settle(dir: &std::path::Path) {
-    let then = std::time::SystemTime::now() - Duration::from_secs(3600);
-    for entry in std::fs::read_dir(dir).unwrap().flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            settle(&path);
-        } else if let Ok(file) = std::fs::File::options().write(true).open(&path) {
-            file.set_modified(then).unwrap();
-        }
-    }
-}
-
-/// An idle window starts no git: each sweep reads every Thread's checkout
-/// from its files, and runs git only for one that moved, such as a file
-/// the operator wrote by hand, or one git tracks under an ignored folder.
+/// An idle window starts no git: with no Details card open a sweep reads
+/// each checkout's branch from its files and counts nothing, and with one
+/// open git counts its work again only once it moved, by a file the
+/// operator wrote by hand or one git tracks under an ignored folder.
 #[gpui::test]
 fn an_idle_window_runs_no_git_until_its_checkout_moves(cx: &mut TestAppContext) {
     let spawned = ferrite_core::git_read::git_spawns_on_this_thread;
     let base = scratch("idle-git");
     let repo = repo_in(&base);
-    // Force-added under an ignored folder: no walk of the work tree meets it.
     let forced = repo.join("target").join("forced.txt");
     std::fs::create_dir_all(repo.join("target")).unwrap();
     std::fs::write(repo.join(".gitignore"), "target/\n").unwrap();
     std::fs::write(&forced, "built\n").unwrap();
     git_in(&repo, &["add", "-f", ".gitignore", "target/forced.txt"]);
     git_in(&repo, &["commit", "-q", "-m", "forced"]);
-    settle(&repo);
     let store = Store::open(base.join("threads")).unwrap();
     let mut core = Cockpit::new(store, Box::new(Fake::default()));
     let thread = core
@@ -966,39 +951,50 @@ fn an_idle_window_runs_no_git_until_its_checkout_moves(cx: &mut TestAppContext) 
             },
         )
         .unwrap();
+    bind_band_keys(cx);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     let sweep = |cx: &mut gpui::VisualTestContext| {
         cx.executor().advance_clock(sweep::SWEEP_INTERVAL);
         cx.run_until_parked();
     };
-    let dirty = |view: &gpui::Entity<CockpitView>, cx: &mut gpui::VisualTestContext| {
+    let added = |view: &gpui::Entity<CockpitView>, cx: &mut gpui::VisualTestContext| {
         view.read_with(cx, |view, _| {
-            view.facts
-                .get(thread)
-                .and_then(|facts| facts.status.as_ref())
-                .map(|status| status.dirty)
+            let work = view.facts.get(thread).and_then(|facts| facts.work.as_ref());
+            work.map(|work| work.added)
         })
     };
-    // The first sweep reads the checkout and lists the forced file; the
-    // next stamps that file too.
+    let idle = |cx: &mut gpui::VisualTestContext| {
+        let before = spawned();
+        for _ in 0..3 {
+            sweep(cx);
+        }
+        spawned() - before
+    };
+    // An event reaches the window in its own time, so a sweep may miss it.
+    let sweep_until = |lines: u32, view: &gpui::Entity<CockpitView>, cx: &mut gpui::VisualTestContext| {
+        let started = std::time::Instant::now();
+        while added(view, cx) != Some(lines) {
+            assert!(started.elapsed() < Duration::from_secs(20), "the card never showed the edit");
+            std::thread::sleep(Duration::from_millis(5));
+            sweep(cx);
+        }
+    };
     sweep(cx);
-    sweep(cx);
-    assert_eq!(dirty(&view, cx), Some(0), "the first sweeps read the checkout");
+    assert_eq!(idle(cx), 0, "a sweep ran git with no card open");
+    std::fs::write(repo.join("unseen.txt"), "edited\n").unwrap();
+    assert_eq!(idle(cx), 0, "an edit no card shows ran git");
+    assert_eq!(added(&view, cx), None, "nothing counted what nothing shows");
 
-    let before = spawned();
-    for _ in 0..3 {
-        sweep(cx);
-    }
-    assert_eq!(spawned() - before, 0, "a sweep ran git for a checkout that did not move");
+    view.update_in(cx, |view, window, cx| view.toggle_details_now(window, cx));
+    cx.run_until_parked();
+    assert_eq!(added(&view, cx), Some(1), "the card opens on its count, no sweep later");
+    sweep(cx);
+    assert_eq!(idle(cx), 0, "a sweep ran git for a checkout that did not move");
 
     std::fs::write(&forced, "built again\n").unwrap();
-    sweep(cx);
-    assert!(spawned() > before, "the moved checkout was read again");
-    assert_eq!(dirty(&view, cx), Some(1), "the forced file's edit shows");
-
+    sweep_until(2, &view, cx);
     std::fs::write(repo.join("by-hand.txt"), "edited\n").unwrap();
-    sweep(cx);
-    assert_eq!(dirty(&view, cx), Some(2), "the file written by hand shows");
+    sweep_until(3, &view, cx);
 }
 
 /// A Main turn ending is a moment the checkout may have moved (#29) —

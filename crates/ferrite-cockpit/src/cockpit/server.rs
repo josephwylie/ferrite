@@ -106,7 +106,8 @@ impl CockpitView {
     /// Whether a machine's Server state moved since the pump last looked:
     /// an attach that fails or succeeds streams nothing, and the bands and
     /// the nav's glyph are drawn from the state alone.
-    /// A restart that times out moves no state but its own.
+    /// A restart that times out moves no state but its own. A Server that
+    /// started over is told its Threads' worktrees again.
     pub(super) fn server_moved(&mut self, cx: &gpui::App) -> bool {
         let cockpit = self.cockpit.read(cx);
         let now: Vec<_> = cockpit
@@ -117,6 +118,7 @@ impl CockpitView {
             return false;
         }
         self.server_bands.seen = now;
+        self.branch_reads.relist();
         true
     }
 
