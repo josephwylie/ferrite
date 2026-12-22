@@ -101,6 +101,12 @@ fn kept(op: &Op) -> bool {
     matches!(op, Op::Send { .. } | Op::Queue { .. } | Op::Answer { .. })
 }
 
+/// Whether the reply to `op` carries the operator's own words, which leave
+/// the Server with it: given up as late, they would be lost.
+fn hands_back(op: &Op) -> bool {
+    matches!(op, Op::TakeRecovered { .. } | Op::Unqueue { .. })
+}
+
 /// Whether a Server takes `op` a second time as the first: an answer
 /// always (its Decision's handle answers once; a second reads already
 /// answered, which the window takes as no news), a prompt by its id where
@@ -1444,7 +1450,8 @@ impl Link for Remote {
 
     /// An ask whose answer is all of the Server's reply, a refusal's code
     /// included (ADR 0041): sent now, and answered as it comes or, without
-    /// a reply in `REPLY_WAIT`, that the Server did not answer in time. It
+    /// a reply in `REPLY_WAIT`, that the Server did not answer in time,
+    /// unless the reply `hands_back` the operator's words. It
     /// never waits: a send that cannot go is answered at once.
     /// A prompt, a queued prompt or a Decision's answer made while the
     /// Server is away for a restart is held instead, looking sent, and goes
@@ -1468,13 +1475,14 @@ impl Link for Remote {
                 return;
             }
         }
+        let by = (!hands_back(&op)).then(|| ferrite_core::clock::instant() + REPLY_WAIT);
         match self.send_command(op) {
             Ok(id) => {
                 self.answers.insert(
                     id,
                     Waiting {
                         answer,
-                        by: Some(ferrite_core::clock::instant() + REPLY_WAIT),
+                        by,
                         act: None,
                     },
                 );

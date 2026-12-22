@@ -1534,6 +1534,32 @@ fn a_prompt_in_flight_across_a_plain_disconnect_is_not_held() {
     let _ = std::fs::remove_dir_all(&store);
 }
 
+/// Words given back leave the Server with its reply, so a reply that is
+/// late is still waited for: past `REPLY_WAIT`, giving it up would lose them.
+#[test]
+fn words_given_back_by_a_slow_server_still_arrive() {
+    let slow: Answers = |op| {
+        std::thread::sleep(Duration::from_millis(200));
+        Some(Ok(match op {
+            Op::TakeRecovered { .. } => Done::Recovered { text: "do it again".into(), prepend: false },
+            _ => Done::Text { text: "do it again".into() },
+        }))
+    };
+    let store = scratch("slow-give-back");
+    let _taken = server_answering(&store, usize::MAX, slow);
+    let mut remote = remote(&store);
+    let clock = ferrite_core::clock::ThreadFixture::install(ferrite_core::clock::now());
+    let thread = ThreadId::new(4);
+    for op in [Op::TakeRecovered { thread }, Op::Unqueue { thread }] {
+        let (answer, answered) = answered();
+        remote.ask_act(op, answer);
+        clock.advance(REPLY_WAIT * 2);
+        let words = answer_of(&mut remote, &answered).expect("its words, however late");
+        assert!(matches!(words, Some(Done::Recovered { text, .. } | Done::Text { text }) if text == "do it again"));
+    }
+    let _ = std::fs::remove_dir_all(store);
+}
+
 fn connected(op: &Op) -> bool {
     matches!(op, Op::Accounts { step: protocol::AccountsStep::Connect { .. } })
 }
