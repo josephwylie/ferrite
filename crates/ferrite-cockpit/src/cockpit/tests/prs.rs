@@ -231,6 +231,23 @@ fn the_footer_opens_the_prs_from_an_empty_board(cx: &mut TestAppContext) {
     });
 }
 
+/// Usage opened over the PRs gives them back on Escape, and then the PRs
+/// give back the board.
+#[gpui::test]
+fn escape_on_usage_goes_back_to_the_prs_it_opened_over(cx: &mut TestAppContext) {
+    let (_world, cx) = world("prs-under-usage", 0, two_rows(), false, cx);
+    click(cx, "nav-pull-requests");
+    lands(cx, "prs-row-7");
+    click(cx, "nav-usage");
+    assert!(shows(cx, "usage-page") && !shows(cx, "prs-board"));
+    cx.simulate_keystrokes("escape");
+    tick(cx);
+    assert!(shows(cx, "prs-row-7") && !shows(cx, "usage-page"));
+    cx.simulate_keystrokes("escape");
+    tick(cx);
+    assert!(!shows(cx, "prs-board"));
+}
+
 /// A focused Thread whose branch has no PR no longer leaves the button
 /// dead: it opens the list, on the Thread's Project.
 #[gpui::test]

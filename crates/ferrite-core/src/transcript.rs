@@ -8,7 +8,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::progress::{Phase, Progress, ProgressEvent};
-use crate::{Hunk, RateLimitWindow, SessionEvent, ToolResult, TurnOutcome};
+use crate::{Hunk, RateLimits, SessionEvent, ToolResult, TurnOutcome};
 
 mod highlight;
 mod markdown;
@@ -990,15 +990,6 @@ pub struct Usage {
     pub context_window: Option<u64>,
 }
 
-/// Latest live account windows. These are deliberately not restored from the
-/// transcript log: a persisted percentage becomes misleading as soon as its
-/// rolling window resets.
-#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct RateLimits {
-    pub five_hour: Option<RateLimitWindow>,
-    pub weekly: Option<RateLimitWindow>,
-}
-
 /// What the Session is doing, as the transcript last saw it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Status {
@@ -1040,6 +1031,8 @@ pub struct Transcript {
     context_details: Option<crate::ContextDetails>,
     mcp_servers: Vec<crate::McpServer>,
     mcp_authorizations: std::collections::BTreeMap<String, String>,
+    /// Deliberately not restored from the transcript log: a persisted
+    /// percentage becomes misleading as soon as its rolling window resets.
     rate_limits: RateLimits,
     /// The account's plan, as the provider names it (`SessionEvent::AccountLabel`).
     plan: Option<String>,
@@ -1521,7 +1514,7 @@ impl Transcript {
             context_details: self.context_details.clone(),
             mcp_servers: self.mcp_servers.clone(),
             mcp_authorizations: self.mcp_authorizations.clone(),
-            rate_limits: self.rate_limits,
+            rate_limits: self.rate_limits.clone(),
             plan: self.plan.clone(),
         }
     }
@@ -1636,8 +1629,8 @@ impl Transcript {
         &self.mcp_authorizations
     }
 
-    pub fn rate_limits(&self) -> RateLimits {
-        self.rate_limits
+    pub fn rate_limits(&self) -> &RateLimits {
+        &self.rate_limits
     }
 
     /// The account's plan (`Max`), when the provider named it.
@@ -2308,8 +2301,8 @@ impl Transcript {
                 self.usage_details = Some(details);
                 Update::default()
             }
-            Input::Event(SessionEvent::RateLimits { five_hour, weekly }) => {
-                self.rate_limits = RateLimits { five_hour, weekly };
+            Input::Event(SessionEvent::RateLimits(limits)) => {
+                self.rate_limits = limits;
                 Update::default()
             }
             Input::Event(SessionEvent::AccountLabel(label)) => {
@@ -5225,26 +5218,13 @@ mod tests {
     #[test]
     fn live_rate_limits_are_kept_separately_from_persisted_token_usage() {
         let mut transcript = Transcript::default();
-        let five_hour = RateLimitWindow {
-            used_fraction: 0.52,
-            resets_at: Some(11),
-        };
-        let weekly = RateLimitWindow {
-            used_fraction: 0.08,
-            resets_at: Some(22),
-        };
-        transcript.apply(Input::Event(SessionEvent::RateLimits {
-            five_hour: Some(five_hour),
-            weekly: Some(weekly),
-        }));
+        let limits = RateLimits::from([
+            crate::RateLimitWindow::new(crate::LimitWindow::five_hour(), 0.52, Some(11)),
+            crate::RateLimitWindow::new(crate::LimitWindow::weekly().of("Opus"), 0.08, Some(22)),
+        ]);
+        transcript.apply(Input::Event(SessionEvent::RateLimits(limits.clone())));
 
-        assert_eq!(
-            transcript.rate_limits(),
-            RateLimits {
-                five_hour: Some(five_hour),
-                weekly: Some(weekly),
-            }
-        );
+        assert_eq!(transcript.rate_limits(), &limits);
         assert_eq!(transcript.usage(), None, "limits do not invent token usage");
     }
 

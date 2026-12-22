@@ -22,8 +22,8 @@ use ferrite_core::progress::{Phase, ProgressEvent};
 use ferrite_core::provider::Provider;
 use ferrite_engine::providers::{applied, Session, SettingAck};
 use ferrite_core::{
-    Decision, DecisionAnswer, DecisionChoice, DecisionKind, Hunk, ModelInfo, PermissionModeChoice,
-    QueueEvent, QueuedPrompt, RateLimitWindow, SessionEvent, ThreadId, ThreadKey, ToolResult, TurnOutcome,
+    Decision, DecisionAnswer, DecisionChoice, DecisionKind, Hunk, LimitWindow, ModelInfo, PermissionModeChoice,
+    QueueEvent, QueuedPrompt, RateLimitWindow, RateLimits, SessionEvent, ThreadId, ThreadKey, ToolResult, TurnOutcome,
     UsageDetails, UsageScope,
 };
 
@@ -541,16 +541,10 @@ pub(crate) fn tokens(total: u64, input: u64, output: u64, window: u64) -> [Sessi
 }
 
 pub(crate) fn limits(five_hour: f32, weekly: f32) -> SessionEvent {
-    let window = |used_fraction| {
-        Some(RateLimitWindow {
-            used_fraction,
-            resets_at: None,
-        })
-    };
-    SessionEvent::RateLimits {
-        five_hour: window(five_hour),
-        weekly: window(weekly),
-    }
+    SessionEvent::RateLimits(RateLimits::from([
+        RateLimitWindow::new(LimitWindow::five_hour(), five_hour, None),
+        RateLimitWindow::new(LimitWindow::weekly(), weekly, None),
+    ]))
 }
 
 pub(crate) fn phase(detail: &str) -> SessionEvent {

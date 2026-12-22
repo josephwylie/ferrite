@@ -76,6 +76,13 @@ Usage windows and their warnings are a subscription's, not a Thread's
 (ADR 0055).
 _Avoid_: login, profile, user; sign-in (how a CLI keeps its credential).
 
+**Usage**
+The page, in the board's place, with every Account's windows: how much of
+each is used and when it resets. A window is named by its length and, where
+it meters some models alone, by those (`Weekly · Opus`). The **pace mark** on
+its bar stands where even spending would be now.
+_Avoid_: limits, quota (a provider's own words); plan usage.
+
 **Endpoint**
 A model server the operator hosts, held as an Account of Claude: a name,
 an address and a key where a subscription has a token. A model it serves

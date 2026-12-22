@@ -790,6 +790,7 @@ impl CockpitView {
             Command::Settings,
         );
         add(true, "Pull requests".into(), "", None, Command::PullRequests);
+        add(true, "Usage".into(), "", bound_chord("cockpit::OpenUsage"), Command::Usage);
         add(
             true,
             "Toggle sidebar".into(),
@@ -1062,6 +1063,7 @@ impl CockpitView {
             Command::EditProject(project) => self.open_project_editor(project, cx),
             Command::Settings => self.open_settings(&OpenSettings, window, cx),
             Command::PullRequests => self.open_prs(None, cx),
+            Command::Usage => self.toggle_usage(cx),
             Command::ToggleSidebar => self.toggle_nav_now(cx),
             Command::TogglePanel => self.toggle_panel_now(cx),
             Command::ToggleDetails => self.toggle_details_now(window, cx),

@@ -1,7 +1,10 @@
-//! What stands in the board's place: a Project's Factory, or the PRs.
+//! What stands in the board's place: a Project's Factory, the PRs, or
+//! Usage.
 
 use super::*;
 use ferrite_factory::board::FactoryView;
+use ferrite_settings::usage::{UsageEvent, UsageView};
+use ferrite_ui::source::Source;
 
 /// A destination over the board, and the Pane focused when it opened:
 /// focus moving to another of the operator's own leaves it.
@@ -17,6 +20,9 @@ pub(crate) enum Shows {
     /// The PRs list. What it holds lives on `PrsView`, kept for the next
     /// visit.
     Prs,
+    /// Every account's usage, made anew at each visit, and the destination
+    /// it opened over, which it gives back.
+    Usage(Entity<UsageView>, Option<Box<Destination>>),
 }
 
 impl CockpitView {
@@ -24,7 +30,7 @@ impl CockpitView {
     pub(super) fn factory(&self) -> Option<&Entity<FactoryView>> {
         match &self.destination.as_ref()?.shows {
             Shows::Factory(_, view) => Some(view),
-            Shows::Prs => None,
+            Shows::Prs | Shows::Usage(..) => None,
         }
     }
 
@@ -32,7 +38,7 @@ impl CockpitView {
     pub(super) fn factory_project(&self) -> Option<ProjectKey> {
         match &self.destination.as_ref()?.shows {
             Shows::Factory(project, _) => Some(*project),
-            Shows::Prs => None,
+            Shows::Prs | Shows::Usage(..) => None,
         }
     }
 
@@ -56,7 +62,78 @@ impl CockpitView {
         )
     }
 
-    /// A destination (the Factory, the PRs) stands in the board's place.
+    /// Whether Usage stands in the board's place.
+    pub(super) fn usage_shown(&self) -> bool {
+        matches!(
+            &self.destination,
+            Some(Destination {
+                shows: Shows::Usage(..),
+                ..
+            })
+        )
+    }
+
+    /// Show Usage in the board's place, or give back what it opened over.
+    /// Opening it asks every machine for each account's reading anew, and
+    /// whether its CLIs are signed in.
+    pub(super) fn toggle_usage(&mut self, cx: &mut Context<Self>) {
+        if self.usage_shown() {
+            return self.leave_usage(cx);
+        }
+        let inputs = Source::of(&cx.entity(), |root: &Self, _: &(), cx| {
+            Some(root.accounts_inputs(cx))
+        });
+        let view = cx.new(|cx| UsageView::new(inputs, cx));
+        cx.subscribe(&view, |root, _, UsageEvent::Leave, cx| root.leave_usage(cx))
+            .detach();
+        let over = self.destination.take().map(Box::new);
+        self.destination = Some(Destination {
+            shows: Shows::Usage(view, over),
+            focus_at_open: self.cockpit.read(cx).roster().focused(),
+        });
+        self.cockpit
+            .update(cx, |cockpit, _| cockpit.refresh_usage());
+        self.probe_sign_ins(cx);
+    }
+
+    /// Usage gives back what it opened over: the board, the PRs or a
+    /// Factory.
+    fn leave_usage(&mut self, cx: &mut Context<Self>) {
+        if let Some(Destination {
+            shows: Shows::Usage(_, over),
+            ..
+        }) = self.destination.take()
+        {
+            self.destination = over.map(|over| *over);
+        }
+        cx.notify();
+    }
+
+    /// Where the keyboard rests while a destination shows; none for the
+    /// PRs and Usage while a Thread is being renamed.
+    pub(super) fn destination_focus(&self, window: &Window, cx: &gpui::App) -> Option<FocusHandle> {
+        match &self.destination.as_ref()?.shows {
+            Shows::Factory(..) => self.factory_focus(window, cx),
+            _ if self.rename.is_open() => None,
+            Shows::Prs => Some(self.prs.read(cx).focus().clone()),
+            Shows::Usage(view, _) => Some(view.read(cx).focus().clone()),
+        }
+    }
+
+    /// The destination shown, drawn.
+    pub(super) fn destination_element(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        Some(match &self.destination.as_ref()?.shows {
+            Shows::Factory(..) => self.factory_board(window, cx).into_any_element(),
+            Shows::Prs => self.prs.clone().into_any_element(),
+            Shows::Usage(view, _) => view.clone().into_any_element(),
+        })
+    }
+
+    /// A destination (the Factory, the PRs, Usage) stands in the board's place.
     pub(super) fn destination_shown(&self) -> bool {
         self.destination.is_some()
     }
@@ -65,8 +142,11 @@ impl CockpitView {
     /// Factory's surface tabs and buttons, the PRs' filters.
     pub(super) fn destination_tools(&self, cx: &mut gpui::App) -> Option<gpui::Div> {
         match &self.destination.as_ref()?.shows {
-            Shows::Factory(_, view) => Some(view.clone().update(cx, |view, cx| view.head_tools(cx))),
+            Shows::Factory(_, view) => {
+                Some(view.clone().update(cx, |view, cx| view.head_tools(cx)))
+            }
             Shows::Prs => self.prs.clone().update(cx, |prs, cx| prs.head_tools(cx)),
+            Shows::Usage(..) => None,
         }
     }
 

@@ -2983,7 +2983,7 @@ fn reports(input: &Input) -> bool {
                 | SessionEvent::UsageDetails { .. }
                 | SessionEvent::ContextUsage { .. }
                 | SessionEvent::ContextDetails { .. }
-                | SessionEvent::RateLimits { .. }
+                | SessionEvent::RateLimits(_)
                 | SessionEvent::ThinkingTokens { .. }
                 | SessionEvent::AccountLabel(_)
                 | SessionEvent::Handshake { .. }
