@@ -1281,9 +1281,7 @@ impl CockpitView {
     /// Thread it steps back through that one's controls, as ⇥ steps on.
     pub(super) fn cycle_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.thread_covered(cx) {
-            if !self.sheet_float_open() {
-                window.focus_prev(cx);
-            }
+            self.walk_cover(true, window, cx);
             return;
         }
         if let Some((draft, next)) = self.panes.get(self.focused(cx)).and_then(|pane| {

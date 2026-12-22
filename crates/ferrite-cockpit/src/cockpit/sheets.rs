@@ -250,6 +250,20 @@ impl CockpitView {
         self.sheets.read(cx).up().is_some()
     }
 
+    /// Take the keyboard back to the sheet up, unless one of its fields or
+    /// controls has it.
+    pub(super) fn keep_focus_in_sheet(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sheet) = self.sheets.read(cx).up().cloned() else {
+            return;
+        };
+        let connection_focused = self
+            .connections(cx)
+            .is_some_and(|connections| connections.read(cx).holds_focus(window, cx));
+        if !sheet.holds_focus(window, cx) && !connection_focused {
+            window.focus(&sheet.focus(cx), cx);
+        }
+    }
+
     /// Put `sheet` up in place of whatever was. The popup up goes too, as
     /// do the board's menus and the ring on a draft's band: the keyboard is
     /// the sheet's.

@@ -179,6 +179,20 @@ impl CockpitView {
                     .is_none_or(|drawn| self.focused_thread(cx) != Some(drawn))
     }
 
+    /// ⇥ and ⇧⇥ with the Thread covered: a step through what covers it, never
+    /// out of a sheet. A float walks its own.
+    pub(super) fn walk_cover(&self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sheet_float_open() {
+            return;
+        }
+        if back {
+            window.focus_prev(cx);
+        } else {
+            window.focus_next(cx);
+        }
+        self.keep_focus_in_sheet(window, cx);
+    }
+
     /// What the destination shown puts at the view head's end: the
     /// Factory's surface tabs and buttons, the PRs' filters, what Usage shows.
     pub(super) fn destination_tools(&self, cx: &mut gpui::App) -> Option<gpui::Div> {
