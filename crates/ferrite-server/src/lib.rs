@@ -805,8 +805,8 @@ impl Server {
             self.serve_delegates();
             self.serve_subagents();
             self.serve_wakes();
-            self.keep_awake
-                .step(self.engine.agents_at_work() || self.subagents.hosted_at_work());
+            let at_work = self.at_work();
+            self.keep_awake.step(at_work);
             self.warn_expiring();
             self.places.rest();
             self.tell_resting();

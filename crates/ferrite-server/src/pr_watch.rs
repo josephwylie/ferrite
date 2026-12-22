@@ -42,6 +42,14 @@ const QUIET_REREAD_MS: i64 = 10 * 60_000;
 /// edits to review-thread comments.
 const FINGERPRINT_REREAD_MS: i64 = 30 * 60_000;
 
+/// How old the last good read of a PR may be for its running checks to keep
+/// the computer awake: several sweeps, so one lost read is nothing and
+/// GitHub out of reach is.
+pub(super) const CHECKS_SEEN_MS: i64 = 10 * 60_000;
+/// How long one head's checks keep the computer awake. Most end well within
+/// it; one still pending then waits for a person or for nothing.
+pub(super) const CHECKS_HOLD_MS: i64 = 2 * 60 * 60_000;
+
 /// A PR as its watches are grouped: `owner/name` lowercased, and its
 /// number. The Server reads every PR as its own `gh` account, so one read
 /// serves every Thread watching it.
@@ -59,6 +67,9 @@ pub(super) struct Watcher {
     asked: VecDeque<Ask>,
     pass: Option<Pass>,
     last_reads: HashMap<Key, LastRead>,
+    /// The PRs whose checks ran at the last good read. A watch's cursor may
+    /// be behind it, while its news waits.
+    running: HashMap<Key, Running>,
     /// Failed reads in a row.
     failures: HashMap<Key, u32>,
     /// Each open Thread's merge and close commands.
@@ -118,12 +129,37 @@ struct LastRead {
     remarks: Option<String>,
 }
 
+/// Checks running on a PR.
+struct Running {
+    head: Option<String>,
+    /// When a read first saw them, and last did.
+    since_ms: i64,
+    seen_ms: i64,
+}
+
+impl Watcher {
+    /// What a good read at `now_ms` says of the PR's checks.
+    fn note_checks(&mut self, key: &Key, head: &Option<String>, running: bool, now_ms: i64) {
+        if !running {
+            self.running.remove(key);
+            return;
+        }
+        let since_ms = match self.running.get(key) {
+            Some(before) if before.head == *head => before.since_ms,
+            _ => now_ms,
+        };
+        let head = head.clone();
+        let seen = Running { head, since_ms, seen_ms: now_ms };
+        self.running.insert(key.clone(), seen);
+    }
+}
+
 /// A group read's outcome.
 enum Read {
     /// Rate limited: the watch waits for the next pass.
     Paused,
     /// Nothing changed that a read would see.
-    Quiet,
+    Quiet { now_ms: i64 },
     Failed(ReadError),
     Done {
         reading: Reading,
@@ -571,6 +607,7 @@ impl Server {
         if sweep {
             watcher.last_reads.retain(|key, _| groups.contains_key(key));
             watcher.failures.retain(|key, _| groups.contains_key(key));
+            watcher.running.retain(|key, _| groups.contains_key(key));
         }
         if ask.fresh {
             for key in groups.keys() {
@@ -652,7 +689,13 @@ impl Server {
     fn weigh(&mut self, group: Group, read: Read) {
         let key = group.key;
         let (reading, activity, fingerprint, now_ms) = match read {
-            Read::Paused | Read::Quiet => return,
+            Read::Paused => return,
+            Read::Quiet { now_ms } => {
+                if let Some(running) = self.watcher.running.get_mut(&key) {
+                    running.seen_ms = now_ms;
+                }
+                return;
+            }
             Read::Failed(error) => return self.read_failed(key, group.watches, error),
             Read::Done {
                 reading,
@@ -664,6 +707,7 @@ impl Server {
         self.watcher.failures.remove(&key);
         if reading.state != PrState::Open {
             self.watcher.last_reads.remove(&key);
+            self.watcher.running.remove(&key);
             for watched in group.watches {
                 self.finished(&key, watched, &reading, now_ms);
             }
@@ -689,8 +733,10 @@ impl Server {
             remarks: fingerprint.map(|print| print.remarks),
         };
         self.watcher.last_reads.insert(key.clone(), seen);
+        let mut running = false;
         for watched in group.watches {
             let report = pr_watch::evaluate(&watched.watch.cursor, &reading, now_ms);
+            running |= report.next.checks_pending;
             if report.changes.is_empty() {
                 if report.next != watched.watch.cursor {
                     self.save(watched.thread, &watched.watch, Commit::Advance(report.next));
@@ -718,6 +764,26 @@ impl Server {
                 remarks,
             });
         }
+        self.watcher.note_checks(&key, &reading.head, running, now_ms);
+    }
+
+    /// Whether a watch waits on checks that run, as far as is known: read
+    /// lately, on a head new enough. One whose Thread has a Decision
+    /// waiting does not: its news could not wake the agent
+    /// ([`Self::send_news`]).
+    pub(super) fn awaits_checks(&self) -> bool {
+        if self.watcher.running.is_empty() {
+            return false;
+        }
+        let now = (self.clock)();
+        let run = |watch: &Watch| {
+            self.watcher.running.get(&key_of(watch)).is_some_and(|checks| {
+                now - checks.seen_ms < CHECKS_SEEN_MS && now - checks.since_ms < CHECKS_HOLD_MS
+            })
+        };
+        self.engine
+            .pr_watches()
+            .any(|(thread, fact)| fact.on.iter().any(run) && !self.engine.decision_pending(thread))
     }
 
     /// A read that failed: a rate limit waits, a lost connection is tried
@@ -912,7 +978,7 @@ fn read_group(
     let now_ms = clock();
     let plan = plan(group, last, fingerprint.as_ref(), now_ms);
     if !plan.detail {
-        return Read::Quiet;
+        return Read::Quiet { now_ms };
     }
     match github.pr_reading(repository, number, plan.activity) {
         Ok(reading) => Read::Done {

@@ -1,12 +1,12 @@
 //! Keeping this computer awake while its agents work (ADR 0025): one hold
-//! on the system's idle sleep, taken while [`Engine::agents_at_work`] and
-//! let go [`GRACE`] after. The screen may still turn off, and closing a
-//! laptop's lid still sleeps it.
-//!
-//! [`Engine::agents_at_work`]: ferrite_engine::engine::Engine::agents_at_work
+//! on the system's idle sleep, taken while [`Server::at_work`] and let go
+//! [`GRACE`] after. The screen may still turn off, and closing a laptop's
+//! lid still sleeps it.
 
 use std::io;
 use std::time::{Duration, Instant};
+
+use super::Server;
 
 /// How long the hold outlasts the work, so a computer long idle does not
 /// sleep between one turn and the next.
@@ -28,6 +28,8 @@ pub(super) type Take = dyn Fn() -> io::Result<Box<dyn Hold>>;
 pub(super) struct KeepAwake {
     /// The operator's setting.
     pub on: bool,
+    /// [`GRACE`], or a test's.
+    pub grace: Duration,
     take: Box<Take>,
     held: Option<Box<dyn Hold>>,
     worked_at: Option<Instant>,
@@ -39,10 +41,20 @@ struct Refused {
     wait: Duration,
 }
 
+impl Server {
+    /// Whether anything goes on here with nobody needed: an agent at work,
+    /// a Subagent hosted for another machine, or a PR watch whose checks
+    /// run.
+    pub(super) fn at_work(&self) -> bool {
+        self.engine.agents_at_work() || self.subagents.hosted_at_work() || self.awaits_checks()
+    }
+}
+
 impl KeepAwake {
     pub fn new(take: Box<Take>) -> Self {
         Self {
             on: true,
+            grace: GRACE,
             take,
             held: None,
             worked_at: None,
@@ -59,7 +71,7 @@ impl KeepAwake {
         let wanted = self.on
             && self
                 .worked_at
-                .is_some_and(|at| now.saturating_duration_since(at) < GRACE);
+                .is_some_and(|at| now.saturating_duration_since(at) < self.grace);
         if !wanted {
             self.let_go();
             return;

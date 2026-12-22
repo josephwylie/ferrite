@@ -4,7 +4,9 @@
 
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
+use super::keep_awake::System;
 use super::*;
+use crate::pr_watch::{CHECKS_HOLD_MS, CHECKS_SEEN_MS};
 use ferrite_core::factory_board::{GitHubQuery, GitHubRead};
 use ferrite_engine::pr_watch::{
     Check, CheckStatus, Fingerprint, Mergeable, ReadError, Reading, Remark,
@@ -141,6 +143,25 @@ fn configured(clock: &Arc<AtomicI64>, forge: &Arc<Forge>) -> Configure {
 }
 
 fn world(name: &str) -> World {
+    world_with(name, Box::new(|_| {}))
+}
+
+/// A world whose computer `System` plays, held awake no longer than the
+/// work.
+fn held_awake(name: &str) -> (World, Arc<System>) {
+    let system = Arc::new(System::default());
+    let held = Arc::clone(&system);
+    let world = world_with(
+        name,
+        Box::new(move |server| {
+            server.keep_awake = held.keeper();
+            server.keep_awake.grace = Duration::from_millis(1);
+        }),
+    );
+    (world, system)
+}
+
+fn world_with(name: &str, more: Configure) -> World {
     let clock = Arc::new(AtomicI64::new(NOON));
     let forge = Arc::new(Forge::default());
     forge.is(open_pr(CheckStatus::Pending));
@@ -148,7 +169,13 @@ fn world(name: &str) -> World {
         scratch(name),
         None,
         Tuning::default(),
-        configured(&clock, &forge),
+        Box::new({
+            let configured = configured(&clock, &forge);
+            move |server: &mut Server| {
+                configured(server);
+                more(server);
+            }
+        }),
     );
     let mut window = attach(&harness.address);
     let (thread, agent) = open(&mut window, &harness);
@@ -349,6 +376,63 @@ fn a_pending_decision_holds_the_news() {
     world.sweep();
     let (note, _) = world.woken(1);
     assert_eq!(note.summary, "#7: checks failed");
+}
+
+/// A watch holds the computer awake while its checks run, and not while a
+/// Decision waits: whatever it reads then could not wake the agent.
+#[test]
+fn a_watch_keeps_the_computer_awake_while_checks_run_and_no_decision_waits() {
+    let (mut world, system) = held_awake("prw-awake");
+    world.watch();
+    system.until_standing(1);
+    world.forge.is(open_pr(CheckStatus::Success));
+    world.sweep();
+    world.woken(1);
+    turn_ends(&world.agent);
+    system.until_standing(0);
+
+    world.forge.is(open_pr(CheckStatus::Pending));
+    world.sweep();
+    system.until_standing(1);
+    world.agent.send(decision()).unwrap();
+    let handle = pending_handle(&mut world.window, world.thread, None);
+    system.until_standing(0);
+    world.forge.is(open_pr(CheckStatus::Failure));
+    world.sweep();
+    assert_eq!(system.standing(), 0);
+    let thread = world.thread;
+    world.window.command(91, allow(thread, &handle));
+    turn_ends(&world.agent);
+    world.sweep();
+    world.woken(2);
+    turn_ends(&world.agent);
+    system.until_standing(0);
+}
+
+/// Checks that never end, and reads that never succeed, let the computer
+/// sleep; a new head starts over.
+#[test]
+fn a_watch_lets_the_computer_sleep_in_the_end() {
+    let (world, system) = held_awake("prw-awake-end");
+    world.watch();
+    let mut held = 0;
+    while held < CHECKS_HOLD_MS {
+        system.until_standing(1);
+        world.sweep();
+        held += 3 * MINUTE;
+    }
+    system.until_standing(0);
+
+    let mut pushed = open_pr(CheckStatus::Pending);
+    pushed.head = Some("fff5678abc".into());
+    world.forge.is(pushed);
+    world.sweep();
+    system.until_standing(1);
+    world.forge.fails(ReadError::RateLimited);
+    world.sweep();
+    system.until_standing(1);
+    world.clock.fetch_add(CHECKS_SEEN_MS, Ordering::SeqCst);
+    system.until_standing(0);
 }
 
 /// AC: news for an agent mid-turn waits for the turn to end, then goes on
