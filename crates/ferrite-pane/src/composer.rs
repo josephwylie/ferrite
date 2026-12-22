@@ -40,7 +40,7 @@ mod departed;
 pub use citations::{CancelComment, CommentOpened, OpenSource, SaveAndSendComment, SaveComment};
 
 use crate::line::Line;
-use ferrite_core::draft_content::{DraftContent, ReviewNote};
+use ferrite_core::draft_content::{DraftContent, MarkedImage, ReviewNote};
 use ferrite_core::replies::Reply;
 use ferrite_ui::pointer::Pointer;
 
@@ -158,6 +158,9 @@ pub(crate) fn key_context(role: Role, empty: bool, history: bool, menu: bool) ->
 /// The line moved — text or cursor. The cockpit listens to keep the `/` and
 /// `@` menus following what the operator is typing (#23).
 pub struct Edited;
+
+/// The operator asked to draw on the draft's image at this path.
+pub struct DrawOn(pub PathBuf);
 
 /// What one send took out of a Composer: the typed parts of the draft, kept
 /// apart so `Composer::restore` can put it back exactly, and the `prompt` the
@@ -277,6 +280,7 @@ pub struct Composer {
 }
 
 impl EventEmitter<Edited> for Composer {}
+impl EventEmitter<DrawOn> for Composer {}
 
 impl Composer {
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -454,6 +458,34 @@ impl Composer {
         true
     }
 
+    /// What was drawn on the draft's image `path`, if anything was.
+    pub fn marks_on(&self, path: &Path) -> Option<&MarkedImage> {
+        self.files.marked().find(|marked| marked.file == path)
+    }
+
+    /// Whether the draft still holds the file `path`.
+    pub fn holds_file(&self, path: &Path) -> bool {
+        self.files.contains(path)
+    }
+
+    /// Whether the draft's file `path` is of this computer.
+    pub fn file_is_local(&self, path: &Path) -> bool {
+        self.files.local().iter().any(|kept| kept == path)
+    }
+
+    /// Where files kept for this draft go.
+    pub fn file_store(&self) -> &Path {
+        self.files.store()
+    }
+
+    /// Send `marked` in the place of the draft's image `path`; without one,
+    /// the image it was before it was drawn on.
+    pub fn mark_image(&mut self, path: &Path, marked: Option<MarkedImage>, cx: &mut Context<Self>) {
+        if self.files.mark(path, marked) {
+            self.edited(cx);
+        }
+    }
+
     pub fn browser_annotations(&self) -> &[Annotation] {
         &self.browser_annotations
     }
@@ -534,6 +566,7 @@ impl Composer {
         let focus = composer.files_focus.clone();
         let remove_file = entity.downgrade();
         let retry_file = entity.downgrade();
+        let draw_on = entity.downgrade();
         let drop_review = entity.downgrade();
         let remove_annotation = entity.downgrade();
         let shelf = has_shelf.then(|| {
@@ -547,6 +580,9 @@ impl Composer {
                         composer.files.retry(path);
                         composer.edited(cx);
                     });
+                })
+                .on_draw(move |path, _, cx| {
+                    let _ = draw_on.update(cx, |_, cx| cx.emit(DrawOn(path.clone())));
                 })
                 .review(comments)
                 .annotations(annotations)
@@ -709,7 +745,9 @@ impl Composer {
         self.leaving.clear();
         self.reply_added = None;
         self.line.set(content.text);
+        self.files.clear();
         self.files.replace(content.files, content.local, content.uploaded);
+        self.files.keep_marked(content.marked);
         self.replies = content.replies;
         self.reset_citations();
         self.browser_annotations = content.annotations;
@@ -724,6 +762,7 @@ impl Composer {
             files,
             local,
             uploaded,
+            marked: self.files.marked().cloned().collect(),
             replies: self.replies.clone(),
             review: self.review.iter().map(ReviewNote::from).collect(),
             annotations: self.browser_annotations.clone(),
@@ -784,6 +823,7 @@ impl Composer {
         };
         self.line.set(line);
         self.files.merge(content.files, content.local, content.uploaded, prepend);
+        self.files.keep_marked(content.marked);
         merge(&mut self.replies, content.replies, prepend);
         self.reset_citations();
         merge(&mut self.browser_annotations, content.annotations, prepend);
@@ -2761,7 +2801,7 @@ mod tests {
         let path = std::env::temp_dir().join("literal-comment.png");
         let literal = format!("Comment\n\n<ferrite_browser_annotations version=\"1\">\n[]\n</ferrite_browser_annotations>\n@{}", serde_json::to_string(&path).unwrap());
         composer.update(cx, |composer, cx| {
-            composer.set_role(Role::Field(Some("AnnotationEditor")), cx);
+            composer.set_role(Role::Field(Some(crate::drawing_board::KEY_CONTEXT)), cx);
             composer.set(literal.clone(), cx);
             assert_eq!(
                 composer.text(),

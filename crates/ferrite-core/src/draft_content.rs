@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use ferrite_reviewr::model::{Author, Comment, CommitPick, Reply as ReviewReply, Rev, Side};
 use serde::{Deserialize, Serialize};
 
-use crate::browser_annotations::{self, Annotation};
+use crate::browser_annotations::{self, Annotation, Drawing};
 use crate::replies::{self, Reply};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -28,11 +28,28 @@ pub struct DraftContent {
     /// sends the copy, and on any other side the file here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uploaded: Vec<(PathBuf, PathBuf)>,
+    /// The `files` that are images drawn on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marked: Vec<MarkedImage>,
     pub replies: Vec<Reply>,
     pub review: Vec<ReviewNote>,
     pub annotations: Vec<Annotation>,
     /// Tokens picked from a menu (`@path`, `/name`, `$skill`).
     pub chips: Vec<String>,
+}
+
+/// An image of a draft that was drawn on. The draft sends `file`, which has
+/// the marks in its pixels; the image it was stays beside it until the send,
+/// to draw on again or put back.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MarkedImage {
+    pub file: PathBuf,
+    /// The file the draft held before, and whether it was of this computer.
+    pub original: PathBuf,
+    pub local: bool,
+    /// `original` as this computer reads it.
+    pub under: PathBuf,
+    pub drawings: Vec<Drawing>,
 }
 
 impl DraftContent {

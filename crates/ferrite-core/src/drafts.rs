@@ -208,7 +208,9 @@ fn this_computers(thread: ThreadId) -> SavedThread {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::browser_annotations::{Drawing, Ink, Point};
     use crate::draft::{DraftBinding, DraftTarget};
+    use crate::draft_content::MarkedImage;
     use crate::project::ProjectId;
     use crate::provider::{Provider, ProviderChoice};
     use crate::replies::Reply;
@@ -249,6 +251,17 @@ mod tests {
             chips: vec!["@src/lib.rs".into(), "/review".into()],
             local: Vec::new(),
             uploaded: Vec::new(),
+            marked: vec![MarkedImage {
+                file: "/tmp/a b.png".into(),
+                original: "/repo/a b.png".into(),
+                local: false,
+                under: "/tmp/fetched.png".into(),
+                drawings: vec![Drawing::Text {
+                    at: Point { x: 4., y: 2. },
+                    text: "here".into(),
+                    ink: Ink { color: "#ff0000".into(), width: 3. },
+                }],
+            }],
         }
     }
 
