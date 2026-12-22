@@ -1310,24 +1310,25 @@ impl Store {
     /// conversation event.
     pub fn mark_open(&self, id: ThreadId) -> io::Result<()> {
         self.writable()?;
-        self.shared.sync(
-            &File::create(self.dir.join(OPEN_STATE_MARKER))?,
-            SyncLevel::Barrier,
-        )?;
-        self.shared.sync(
-            &File::create(self.dir.join(id.to_string()).join(OPEN_MARKER))?,
-            SyncLevel::Barrier,
-        )
+        self.place_marker(&self.dir.join(OPEN_STATE_MARKER))?;
+        self.place_marker(&self.dir.join(id.to_string()).join(OPEN_MARKER))
+    }
+
+    /// Put an empty file at `path`, synced. One already there says all it
+    /// can: nothing is written or synced for it.
+    fn place_marker(&self, path: &Path) -> io::Result<()> {
+        match File::create_new(path) {
+            Ok(marker) => self.shared.sync(&marker, SyncLevel::Barrier),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 
     /// Remember an explicit park. Missing markers are also the legacy format,
     /// in which Threads were all considered parked on startup.
     pub fn mark_parked(&self, id: ThreadId) -> io::Result<()> {
         self.writable()?;
-        self.shared.sync(
-            &File::create(self.dir.join(OPEN_STATE_MARKER))?,
-            SyncLevel::Barrier,
-        )?;
+        self.place_marker(&self.dir.join(OPEN_STATE_MARKER))?;
         match fs::remove_file(self.dir.join(id.to_string()).join(OPEN_MARKER)) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),

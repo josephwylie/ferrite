@@ -67,6 +67,26 @@ fn a_second_process_reads_the_store_but_never_writes_it() {
     store.writer(id).unwrap();
 }
 
+/// A launch marks every Thread it reopens open, and each one is already.
+#[test]
+fn a_thread_marked_open_twice_is_synced_once() {
+    let store = Store::open(scratch("marked-twice")).unwrap();
+    let (id, _writer) = store.create(Provider::Claude, None, main()).unwrap();
+    let (before, _) = store.syncs();
+    store.mark_open(id).unwrap();
+    let (marked, _) = store.syncs();
+    assert!(marked > before);
+
+    store.mark_open(id).unwrap();
+    assert_eq!(store.syncs().0, marked);
+    assert_eq!(store.open_threads().unwrap(), [id]);
+
+    store.mark_parked(id).unwrap();
+    assert_eq!(store.open_threads().unwrap(), []);
+    store.mark_open(id).unwrap();
+    assert_eq!(store.open_threads().unwrap(), [id], "a park is undone");
+}
+
 /// An open that may wait takes a claim another process lets go within its
 /// wait; one that may not finds it taken.
 #[test]

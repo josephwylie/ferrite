@@ -45,10 +45,10 @@ const ROWS: &[Row] = &[
     Row { action: "a prompt, the agent idle", syncs: 0, act: idle_prompt },
     Row { action: "a prompt steers the running turn", syncs: 3, act: steer },
     Row { action: "a prompt waits for the turn's end", syncs: 2, act: queued },
-    Row { action: "first send, known Project", syncs: 6, act: first_send },
-    Row { action: "first send, new Project", syncs: 6, act: first_send_elsewhere },
-    Row { action: "a parked Thread opens", syncs: 2, act: revive },
-    Row { action: "a Thread parks and opens again", syncs: 2, act: park_and_revive },
+    Row { action: "first send, known Project", syncs: 4, act: first_send },
+    Row { action: "first send, new Project", syncs: 5, act: first_send_elsewhere },
+    Row { action: "a parked Thread opens", syncs: 1, act: revive },
+    Row { action: "a Thread parks and opens again", syncs: 1, act: park_and_revive },
     Row { action: "a Thread parks", syncs: 0, act: park },
     Row { action: "a rewind", syncs: 2, act: rewind },
     Row { action: "a Thread is renamed", syncs: 0, act: rename },
@@ -56,7 +56,7 @@ const ROWS: &[Row] = &[
     Row { action: "a Project is renamed", syncs: 1, act: rename_project },
     Row { action: "this machine's defaults change", syncs: 1, act: defaults },
     Row { action: "the active account changes", syncs: 1, act: account },
-    Row { action: "a Factory Task starts", syncs: 11, act: task },
+    Row { action: "a Factory Task starts", syncs: 9, act: task },
     Row { action: "a window attaches and watches", syncs: 0, act: attaches },
 ];
 
@@ -481,6 +481,7 @@ fn attaches(mut stage: Stage) {
 fn a_slow_disk_holds_a_launch_and_a_stop() {
     let delays = std::env::var("FERRITE_DISK_DELAY_MS").unwrap_or_else(|_| "0".into());
     for delay in delays.split(',').map(|ms| Duration::from_millis(ms.trim().parse().unwrap())) {
+        let mut synced = Vec::new();
         for open in [1, 4] {
             let (store, _) = left_open(&format!("disk-launch-{}-{open}", delay.as_millis()), open);
             Store::open(&store).unwrap().settle_all();
@@ -500,8 +501,9 @@ fn a_slow_disk_holds_a_launch_and_a_stop() {
                 delay.as_millis(),
                 took.as_secs_f64() * 1e3,
             );
-            assert!(took >= delay * 2, "each Thread is marked open with two syncs, side by side");
+            synced.push(syncs);
         }
+        assert_eq!(synced[0], synced[1], "a Thread left open costs the launch no sync");
 
         let (ready, _staged) = mpsc::channel();
         let (_probing, probed) = mpsc::channel();
