@@ -304,6 +304,11 @@ impl Link for InProcess {
         }
     }
 
+    /// Only a Server counts it.
+    fn usage_history(&mut self) -> Ask<ferrite_core::usage_history::UsageHistory> {
+        Ask::answered(Ok(Default::default()))
+    }
+
     /// What its Spawner lists; one that lists none says so, as a Server's
     /// does, rather than claim nothing is installed.
     fn list_commands(&mut self, provider: Provider, cwd: &Path) -> Ask<Vec<ferrite_core::SessionCommand>> {

@@ -451,7 +451,11 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
         ("down".into(), "pull_requests::Next", Some("PullRequests")),
         ("enter".into(), "pull_requests::Open", Some("PullRequests")),
         ("escape".into(), "pull_requests::Back", Some("PullRequests")),
-        // The Usage destination closes on esc.
+        // The Usage destination: a letter for each thing it shows, and esc
+        // closes it.
+        ("c".into(), "usage::ShowCost", Some("Usage")),
+        ("t".into(), "usage::ShowTokens", Some("Usage")),
+        ("l".into(), "usage::ShowLimits", Some("Usage")),
         ("escape".into(), "usage::Back", Some("Usage")),
         // The floats' own keys, each in its float's context, deeper than the
         // Cockpit's: the palette (↑↓ or ⇥ select, ⏎ open, esc), the notifications list (↑↓ select, ⏎

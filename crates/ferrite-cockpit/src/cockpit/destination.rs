@@ -85,8 +85,9 @@ impl CockpitView {
             Some(root.accounts_inputs(cx))
         });
         let view = cx.new(|cx| UsageView::new(inputs, cx));
-        cx.subscribe(&view, |root, _, event, cx| match event {
+        cx.subscribe(&view, |root, view, event, cx| match event {
             UsageEvent::Leave => root.leave_usage(cx),
+            UsageEvent::Count => root.count_usage(&view, cx),
             UsageEvent::SignIn(account) => {
                 let settings = root.show_settings(cx);
                 settings.update(cx, |settings, cx| settings.show(PageKey::Accounts, cx));
@@ -116,6 +117,25 @@ impl CockpitView {
             self.destination = over.map(|over| *over);
         }
         cx.notify();
+    }
+
+    /// Ask this computer's Server what its CLIs spent, for `view`.
+    fn count_usage(&mut self, view: &Entity<UsageView>, cx: &mut Context<Self>) {
+        let asked = self.cockpit.update(cx, |cockpit, _| {
+            let here = cockpit.this_computer()?;
+            Some(cockpit.usage_history(here))
+        });
+        if let Some(asked) = asked {
+            view.update(cx, |view, _| view.listen(asked));
+            self.poll_usage(cx);
+        }
+    }
+
+    /// Hand the page the count it asked for, once it came.
+    pub(super) fn poll_usage(&self, cx: &mut Context<Self>) {
+        if let Some(Destination { shows: Shows::Usage(view, _), .. }) = &self.destination {
+            view.clone().update(cx, |view, cx| view.poll(cx));
+        }
     }
 
     /// Where the keyboard rests while a destination shows; none for the
@@ -160,14 +180,14 @@ impl CockpitView {
     }
 
     /// What the destination shown puts at the view head's end: the
-    /// Factory's surface tabs and buttons, the PRs' filters.
+    /// Factory's surface tabs and buttons, the PRs' filters, what Usage shows.
     pub(super) fn destination_tools(&self, cx: &mut gpui::App) -> Option<gpui::Div> {
         match &self.destination.as_ref()?.shows {
             Shows::Factory(_, view) => {
                 Some(view.clone().update(cx, |view, cx| view.head_tools(cx)))
             }
             Shows::Prs => self.prs.clone().update(cx, |prs, cx| prs.head_tools(cx)),
-            Shows::Usage(..) => None,
+            Shows::Usage(view, _) => Some(view.clone().update(cx, |view, cx| view.head_tools(cx))),
         }
     }
 

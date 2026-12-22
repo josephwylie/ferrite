@@ -282,7 +282,7 @@ pub fn reset_label(limit: &RateLimitWindow, now: SystemTime) -> Option<SharedStr
 }
 
 /// A token count as the Overview reads it: only as precise as it needs to
-/// be — `640`, `1.5k`, `64k`, `109.9k`, `1.2M`.
+/// be — `640`, `1.5k`, `64k`, `109.9k`, `1.2M`, `3.4B`.
 pub fn compact_count(count: u64) -> String {
     fn trimmed(value: f64) -> String {
         let text = format!("{value:.1}");
@@ -291,7 +291,8 @@ pub fn compact_count(count: u64) -> String {
     match count {
         0..=999 => count.to_string(),
         1_000..=999_999 => format!("{}k", trimmed(count as f64 / 1_000.)),
-        _ => format!("{}M", trimmed(count as f64 / 1_000_000.)),
+        1_000_000..=999_999_999 => format!("{}M", trimmed(count as f64 / 1_000_000.)),
+        _ => format!("{}B", trimmed(count as f64 / 1_000_000_000.)),
     }
 }
 

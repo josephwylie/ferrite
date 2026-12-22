@@ -3117,6 +3117,7 @@ mod tests {
     fn card_counts_read_compactly() {
         assert_eq!(compact_count(640), "640");
         assert_eq!(compact_count(1_500), "1.5k");
+        assert_eq!(compact_count(3_400_000_000), "3.4B");
         assert_eq!(compact_count(2_000), "2k");
         assert_eq!(compact_count(64_000), "64k");
         assert_eq!(compact_count(109_900), "109.9k");

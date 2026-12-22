@@ -31,6 +31,8 @@ mod tests {
             ("sheet.rs", include_str!("sheet.rs")),
             ("sign_in.rs", include_str!("sign_in.rs")),
             ("usage.rs", include_str!("usage.rs")),
+            ("usage/limits.rs", include_str!("usage/limits.rs")),
+            ("usage/spend.rs", include_str!("usage/spend.rs")),
         ]);
     }
 }
