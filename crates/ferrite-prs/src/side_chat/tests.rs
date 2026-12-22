@@ -50,7 +50,7 @@ fn asked(event: &SideChatEvent) -> Asked {
         SideChatEvent::Pressed { owner } => Asked::Pressed { owner: *owner },
         SideChatEvent::BringBack { owner, fork } => Asked::BringBack {
             owner: *owner,
-            fork: *fork,
+            fork: fork.clone(),
         },
         SideChatEvent::Trash { owner, tab } => Asked::Trash {
             owner: *owner,
@@ -147,7 +147,7 @@ fn a_fork_settles_once_its_history_is_held(cx: &mut TestAppContext) {
     let id = open(&host, &chat, None, cx);
     let fork = Fork {
         thread: fork_thread(),
-        inherited: None,
+        began: None,
     };
     assert_eq!(chat.update(cx, |chat, cx| chat.bind(owner(), fork, cx)), Some(true), "the tab took it");
     chat.read_with(cx, |chat, _| {
@@ -155,11 +155,36 @@ fn a_fork_settles_once_its_history_is_held(cx: &mut TestAppContext) {
         assert!(chat.settled().is_empty());
         assert_eq!(chat.composer_of(fork_thread()), chat.composer(owner(), id));
     });
-    chat.update(cx, |chat, cx| chat.settle(fork_thread(), 3, cx));
+    chat.update(cx, |chat, cx| chat.settle(fork_thread(), Began::after(&[]), cx));
     chat.read_with(cx, |chat, _| {
         assert_eq!(chat.settled(), [fork_thread()]);
-        assert_eq!(chat.inherited(fork_thread()), Some(3));
+        assert!(chat.began(fork_thread()).is_some());
     });
+}
+
+/// Where a side chat begins holds as its transcript drops its oldest
+/// blocks, and with prompts sent in one second.
+#[test]
+fn a_side_chat_begins_after_the_threads_last_prompt() {
+    use ferrite_core::transcript::{Input, Transcript};
+    let mut transcript = Transcript::default();
+    let mut prompt = |text: &str| {
+        transcript.apply(Input::Prompt(text.into()));
+        transcript.apply(Input::PromptObservation {
+            sent_at: "2026-12-22T10:00:00+11:00".into(),
+            prompt_id: None,
+        });
+        transcript.blocks().to_vec()
+    };
+    prompt("one");
+    let held = prompt("two");
+    let began = Began::after(&held);
+    assert_eq!(began.inherited(&held), held.len(), "nothing of its own yet");
+    let blocks = prompt("aside");
+    assert_eq!(began.inherited(&blocks), held.len());
+    let later = Began::after(&blocks);
+    assert_eq!(later.inherited(&blocks), blocks.len());
+    assert_eq!(Began::after(&[]).inherited(&blocks), 0, "a Thread with no prompt");
 }
 
 /// Bring back asks the window for the shown tab's fork, with where its
@@ -170,7 +195,7 @@ fn bring_back_asks_for_the_tabs_fork(cx: &mut TestAppContext) {
     open(&host, &chat, None, cx);
     let first = Fork {
         thread: fork_thread(),
-        inherited: Some(3),
+        began: None,
     };
     chat.update(cx, |chat, cx| chat.bind(owner(), first, cx));
     open(&host, &chat, None, cx);
@@ -179,9 +204,9 @@ fn bring_back_asks_for_the_tabs_fork(cx: &mut TestAppContext) {
     assert_eq!(heard.take(), [], "no fork yet");
     let second = Fork {
         thread: other_fork(),
-        inherited: Some(5),
+        began: Some(Began::after(&[])),
     };
-    chat.update(cx, |chat, cx| chat.bind(owner(), second, cx));
+    chat.update(cx, |chat, cx| chat.bind(owner(), second.clone(), cx));
     click(cx, "side-chat-bring-back");
     assert_eq!(
         heard.take(),

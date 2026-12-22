@@ -465,7 +465,7 @@ impl CockpitView {
             .parked()
             .iter()
             .copied()
-            .filter(|thread| !open_threads.contains(thread))
+            .filter(|thread| !open_threads.contains(thread) && !self.panel.side_chat.read(cx).owns(*thread))
             .filter(|thread| {
                 self.facts.last_used(*thread).is_some_and(|at| {
                     recent
@@ -637,7 +637,7 @@ impl CockpitView {
             .panes
             .get(self.board_pane(cx))
             .is_some_and(|pane| pane.read(cx).draft().is_some());
-        let parked = !self.parked_threads_all().is_empty();
+        let parked = !self.parked_threads_all(cx).is_empty();
         let supports =
             |kind: ferrite_core::ControlKind| open.is_some_and(|open| open.supports_control(kind));
         let has_prompt = open.is_some_and(|open| {
@@ -1024,12 +1024,12 @@ impl CockpitView {
 
     /// Every parked Thread, whatever the nav's filter admits (the palette
     /// is not filtered).
-    pub(super) fn parked_threads_all(&self) -> Vec<ThreadKey> {
+    pub(super) fn parked_threads_all(&self, cx: &gpui::App) -> Vec<ThreadKey> {
         self.facts
             .parked()
             .iter()
             .copied()
-            .filter(|thread| self.pane_for(*thread).is_none())
+            .filter(|thread| self.pane_for(*thread).is_none() && !self.panel.side_chat.read(cx).owns(*thread))
             .collect()
     }
 

@@ -94,10 +94,11 @@ What each Surface puts there and shows under it:
 - **Pull request** acts through `gh` itself, not through the agent, with
   the merge method chosen and the forge's own error shown.
 - **Side chat** has the Pane's Composer, shows what the agent asks, and
-  has Stop. Closing its tab keeps the chat while the window lives: the
-  `+` menu's Side chat and Reopen bring it back, and Delete, in its row,
-  ends it. `Ask in side chat`, beside Cite, puts the selected passage in
-  its Composer.
+  has Stop. Closing its tab keeps the chat: the `+` menu's Side chat and
+  Reopen bring it back, and Delete, in its row, ends it. A restart keeps
+  it too: `panel.json` names each side chat's fork and where in the fork
+  it begins, on its Thread's Panel. `Ask in side chat`, beside Cite, puts
+  the selected passage in its Composer.
 
 A row names a file, never its full path, as everywhere in Ferrite
 (`docs/design/look/README.md`).

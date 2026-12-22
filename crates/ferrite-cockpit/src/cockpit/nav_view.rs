@@ -603,13 +603,13 @@ impl CockpitView {
 
     /// The Threads the Parked shelf lists and counts: every parked
     /// Thread the Project filter admits; a parked Thread on screen is still
-    /// a parked Thread.
+    /// a parked Thread, and a side chat's fork is its Thread's.
     pub(super) fn parked_threads(&self, cx: &gpui::App) -> Vec<ThreadKey> {
         self.facts
             .parked()
             .iter()
             .copied()
-            .filter(|thread| self.admitted(*thread, cx))
+            .filter(|thread| self.admitted(*thread, cx) && !self.panel.side_chat.read(cx).owns(*thread))
             .collect()
     }
 

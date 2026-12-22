@@ -15,11 +15,11 @@
 use ferrite_core::checkout::WorkspaceBinding;
 use ferrite_core::replies::Reply;
 use ferrite_core::ThreadKey;
-use ferrite_prs::side_chat::{Fork, Forks, SideChatEvent, SideChatInputs, SideChatView};
+use ferrite_prs::side_chat::{Began, Fork, Forks, SideChatEvent, SideChatInputs, SideChatView};
 use ferrite_ui::source::Source;
 
 use super::*;
-use crate::cockpit::surfaces::SurfaceId;
+use crate::cockpit::surfaces::{SurfaceAction, SurfaceId};
 
 impl CockpitView {
     /// The Panel's `+` Side chat: the one whose tab was closed last comes
@@ -132,7 +132,7 @@ impl CockpitView {
     ) -> bool {
         let fork = Fork {
             thread,
-            inherited: self.held_history(thread, cx),
+            began: self.held_history(thread, cx),
         };
         let Some(taken) = self.panel.side_chat.update(cx, |chat, cx| chat.bind(owner, fork, cx)) else {
             return false;
@@ -140,6 +140,7 @@ impl CockpitView {
         // The fork joined the roster as any open Thread does: it leaves it.
         self.cockpit.update(cx, |cockpit, _| cockpit.set_aside(thread));
         self.sync_panes(cx);
+        self.save_side_chats(owner, cx);
         if !taken {
             // Deleted while the agent worked: nothing wants it.
             self.retire(thread, cx);
@@ -148,21 +149,61 @@ impl CockpitView {
         true
     }
 
-    /// How many blocks `fork` holds, once the window holds its history.
-    fn held_history(&self, fork: ThreadKey, cx: &gpui::App) -> Option<usize> {
+    /// Where a side chat on `fork` begins, once the window holds the
+    /// fork's history.
+    fn held_history(&self, fork: ThreadKey, cx: &gpui::App) -> Option<Began> {
         let open = self.cockpit.read(cx).thread(fork)?;
-        open.history_loaded().then(|| open.transcript().blocks().len())
+        open.history_loaded().then(|| Began::after(open.transcript().blocks()))
     }
 
-    /// Each fork whose history has landed since its tab took it counts
-    /// what it inherited, before its tab shows or asks anything.
+    /// Each fork whose history has landed since its tab took it says where
+    /// the side chat begins, before its tab shows or asks anything.
     pub(super) fn settle_side_forks(&mut self, cx: &mut Context<Self>) {
         let unsettled = self.panel.side_chat.read(cx).unsettled();
         for fork in unsettled {
-            if let Some(inherited) = self.held_history(fork, cx) {
-                self.panel.side_chat.update(cx, |chat, cx| chat.settle(fork, inherited, cx));
+            if let Some(began) = self.held_history(fork, cx) {
+                self.panel.side_chat.update(cx, |chat, cx| chat.settle(fork, began, cx));
+                if let Some((owner, _)) = self.panel.side_chat.read(cx).tab_of(fork) {
+                    self.save_side_chats(owner, cx);
+                }
             }
         }
+    }
+
+    /// `owner`'s Panel keeps its side chats as they are now, for the next
+    /// window. A Thread deleted has no Panel to keep them.
+    fn save_side_chats(&mut self, owner: ThreadKey, cx: &gpui::App) {
+        if self.panel.surfaces.get(owner).is_some() {
+            let saved = self.panel.side_chat.read(cx).saved(owner);
+            self.apply_surface(owner, SurfaceAction::KeepSideChats(saved));
+        }
+    }
+
+    /// The side chat the Panel shows has its fork, parked when its Server
+    /// restarted, back: open, but never on the board.
+    pub(super) fn revive_shown_side_chat(&mut self, cx: &mut Context<Self>) {
+        let Some((owner, tab)) = self.side_chat_shown(cx) else {
+            return;
+        };
+        let fork = self.panel.side_chat.read(cx).fork(owner, tab);
+        let parked = fork.is_some_and(|fork| self.cockpit.read(cx).thread(fork.thread).is_none());
+        if !parked || self.machine_lost(owner.machine(), cx) {
+            return;
+        }
+        let Some(fork) = self.panel.side_chat.update(cx, |chat, _| chat.revive(owner, tab)) else {
+            return;
+        };
+        let asked = self.cockpit.update(cx, |cockpit, _| cockpit.reopen_aside(fork));
+        self.when_answered(
+            asked,
+            move |view, answer, cx| {
+                if let Err(why) = answer {
+                    let why = format!("This side chat did not come back: {why}");
+                    view.panel.side_chat.update(cx, |chat, cx| chat.refused(owner, tab, why.into(), cx));
+                }
+            },
+            cx,
+        );
     }
 
     /// `thread` is a side chat's fork, or its side chat waits on the
@@ -233,6 +274,7 @@ impl CockpitView {
             self.sync_panes(cx);
             self.retire(fork, cx);
         }
+        self.save_side_chats(owner, cx);
         cx.notify();
     }
 
@@ -296,7 +338,7 @@ impl CockpitView {
                 self.panel.side_chat_keys = Some(*owner);
                 cx.notify();
             }
-            SideChatEvent::BringBack { owner, fork } => self.bring_back(*owner, *fork, window, cx),
+            SideChatEvent::BringBack { owner, fork } => self.bring_back(*owner, fork, window, cx),
             SideChatEvent::Trash { owner, tab } => self.delete_side_chat(*owner, *tab, cx),
         }
     }
@@ -337,7 +379,7 @@ impl CockpitView {
     /// its fork's Pane (`forks`, the view's own, by tab).
     fn side_chat_inputs(&self, forks: &Forks, cx: &gpui::App) -> Option<SideChatInputs> {
         let (owner, tab) = self.side_chat_shown(cx)?;
-        let fork = forks.of(tab);
+        let fork = forks.of(owner, tab);
         let pane = fork.and_then(|fork| self.pane_for(fork.thread));
         Some(SideChatInputs {
             owner,
@@ -351,7 +393,7 @@ impl CockpitView {
     /// Why Bring back cannot run for `owner`'s side chat now (T3's
     /// reasons), or None: the main Thread must be idle, and the side chat's
     /// `fork` must hold a finished reply.
-    pub(super) fn bring_back_blocked(&self, owner: ThreadKey, fork: Option<Fork>, cx: &gpui::App) -> Option<&'static str> {
+    pub(super) fn bring_back_blocked(&self, owner: ThreadKey, fork: Option<&Fork>, cx: &gpui::App) -> Option<&'static str> {
         use ferrite_core::transcript::Status;
         let busy = |thread: ThreadKey| {
             self.cockpit
@@ -370,14 +412,15 @@ impl CockpitView {
 
     /// `fork`'s latest run, its question and the reply, as plain text: None
     /// while the fork is answering or has not answered.
-    fn side_run(&self, fork: Fork, cx: &gpui::App) -> Option<String> {
+    fn side_run(&self, fork: &Fork, cx: &gpui::App) -> Option<String> {
         use ferrite_core::transcript::{Body, Status};
         let open = self.cockpit.read(cx).thread(fork.thread)?;
         let transcript = open.transcript();
         if transcript.status() != Status::Idle {
             return None;
         }
-        let blocks = transcript.blocks().get(fork.inherited?..)?;
+        let blocks = transcript.blocks();
+        let blocks = &blocks[fork.began.as_ref()?.inherited(blocks)..];
         let asked = blocks.iter().rposition(|block| matches!(block.body, Body::Prompt(_)))?;
         let run = &blocks[asked..];
         if run.len() < 2 {
@@ -389,7 +432,7 @@ impl CockpitView {
     /// Bring back: `fork`'s latest run goes into the main Thread's next
     /// message, quoted in its composer (T3's merge-back, which adds the
     /// side chat to that message). Nothing while it cannot run.
-    fn bring_back(&mut self, owner: ThreadKey, fork: Fork, window: &mut Window, cx: &mut Context<Self>) {
+    fn bring_back(&mut self, owner: ThreadKey, fork: &Fork, window: &mut Window, cx: &mut Context<Self>) {
         use gpui::component::{notification::Notification, WindowExt};
         if self.bring_back_blocked(owner, Some(fork), cx).is_some() {
             return;

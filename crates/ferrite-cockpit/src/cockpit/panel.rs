@@ -153,6 +153,14 @@ impl Panel {
         reheld
     }
 
+    /// The side chats the held Panels were saved with are their Threads'
+    /// again; one the window has already stays.
+    pub(crate) fn restore_side_chats(&self, cx: &mut gpui::App) {
+        for (owner, saved) in self.surfaces.side_chats() {
+            self.side_chat.update(cx, |side_chat, cx| side_chat.restore(owner, saved, cx));
+        }
+    }
+
     /// Every Thread `keep` refuses takes what the Panel kept of it: its
     /// Overview and its row's remembered stop.
     fn forget(&mut self, keep: impl Fn(ThreadKey) -> bool + Copy, cx: &mut gpui::App) {

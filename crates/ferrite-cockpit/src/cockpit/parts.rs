@@ -541,10 +541,12 @@ impl CockpitView {
     /// What `thread`'s cell reads of the window.
     fn thread_inputs(&self, thread: ferrite_core::ThreadKey, cx: &gpui::App) -> ThreadInputs {
         let open = self.cockpit.read(cx).thread(thread);
-        let inherited = self.panel.side_chat.read(cx).inherited(thread);
+        let began = self.panel.side_chat.read(cx).began(thread);
         ThreadInputs {
-            side_chat_empty: inherited
-                .is_some_and(|held| open.is_some_and(|open| open.transcript().blocks().len() <= held)),
+            side_chat_empty: began.zip(open).is_some_and(|(began, open)| {
+                let blocks = open.transcript().blocks();
+                open.history_loaded() && began.inherited(blocks) == blocks.len()
+            }),
             facts: self
                 .facts
                 .get(thread)

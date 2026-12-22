@@ -11,7 +11,7 @@ agent alone.
 - `side-chat-decision` an approval shows in the tab, and its buttons and keys answer it.
 - `side-chat-escape` Escape stops the side chat's agent, never the Thread's.
 - `side-chat-composer` its Composer is the Thread's: model, mode, attachments, `/` menu, Stop.
-- `side-chat-kept` closing its tab keeps the chat; `+` `s` brings the last one closed back. Delete ends it.
+- `side-chat-kept` closing its tab keeps the chat; `+` `s` brings the last one closed back. Delete ends it. A restart keeps the chats and their tabs.
 - `side-chat-aside` `Ask in side chat`, beside Cite on selected text, puts the passage in its Composer.
 - `side-chat-hidden` while its tab is hidden, a request marks the Thread's nav row; the row, `cmd-d` and the alert open the tab.
 

@@ -134,7 +134,7 @@ fn side_pane(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> us
 
 fn bring_back_blocked(view: &CockpitView, owner: ThreadKey, id: u64, cx: &gpui::App) -> Option<&'static str> {
     let owner = owner;
-    view.bring_back_blocked(owner, view.panel.side_chat.read(cx).fork(owner, id), cx)
+    view.bring_back_blocked(owner, view.panel.side_chat.read(cx).fork(owner, id).as_ref(), cx)
 }
 
 /// Presses side chat `id`'s tab, the strip's chevrons first bringing it
@@ -1057,6 +1057,78 @@ fn the_decision_keys_in_a_side_chat_answer_its_own_request(cx: &mut TestAppConte
         ),
         "{answers:?}"
     );
+}
+
+/// A window made again on the same Threads has the side chats the last one
+/// had: the same tabs, on the same forks, which show their own words alone
+/// and are listed nowhere as Threads. One whose tab was closed comes back
+/// from the `+` menu.
+#[gpui::test]
+fn a_side_chat_comes_back_after_a_restart(cx: &mut TestAppContext) {
+    let (core, fake) = cockpit("side-chat-restart", 1);
+    *fake.native_controls.borrow_mut() = true;
+    let store = std::env::temp_dir().join(format!("ferrite-view-{}-side-chat-restart", std::process::id()));
+    let dir = super::scratch("side-chat-restart-prefs");
+    let prefs = || Preferences {
+        dir: dir.clone(),
+        ..Preferences::ephemeral()
+    };
+    bind_production_keys(cx);
+    let ids = {
+        let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new_with_settings(core, Provider::Claude, prefs(), cx));
+        cx.simulate_resize(gpui::size(px(1600.), px(700.)));
+        tick(cx);
+        let say = |at: usize, text: &str| {
+            let stream = fake.streams.borrow()[at].clone();
+            stream.send(SessionEvent::TextDelta { text: format!("{text}\n\n") }).unwrap();
+            let ended = SessionEvent::TurnEnded { outcome: ferrite_core::TurnOutcome::Completed, cost_usd: None };
+            stream.send(ended).unwrap();
+        };
+        cx.simulate_input("the main question");
+        cx.simulate_keystrokes("enter");
+        tick(cx);
+        say(0, "the main answer");
+        tick(cx);
+        open_chat(&view, cx);
+        cx.simulate_input("the side question");
+        cx.simulate_keystrokes("enter");
+        tick(cx);
+        say(1, "the side answer");
+        tick(cx);
+        let owner = owner(&view, cx);
+        view.update(cx, |view, cx| view.close_surface(owner, &SurfaceId::Overview, cx));
+        tick(cx);
+        side_tabs(&view, owner, cx)
+    };
+    cx.quit();
+
+    let fake = Fake::default();
+    *fake.native_controls.borrow_mut() = true;
+    let mut core = Cockpit::new(Store::open(&store).unwrap(), Box::new(fake.clone()));
+    let mut parked = core.parked().unwrap();
+    parked.sort();
+    assert_eq!(parked.len(), 2, "the Thread and its fork");
+    let _ = core.reopen(parked[0]);
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new_with_settings(core, Provider::Claude, prefs(), cx));
+    cx.simulate_resize(gpui::size(px(1600.), px(700.)));
+    for _ in 0..4 {
+        tick(cx);
+    }
+    let owner = owner(&view, cx);
+    assert_eq!(owner, parked[0], "the fork is not on the board");
+    assert_eq!(side_tabs(&view, owner, cx), ids);
+    view.read_with(cx, |view, cx| {
+        assert_eq!(shown_fork(view, owner, cx), Some(parked[1]));
+        assert!(view.parked_threads(cx).is_empty() && view.parked_threads_all(cx).is_empty());
+        let drawn = |text: &str| view.selection.registered(parked[1].thread()).into_iter().any(|(_, _, _, drawn)| drawn.contains(text));
+        assert!(drawn("the side question") && drawn("the side answer"), "its own words");
+        assert!(!drawn("the main"), "none of the Thread's");
+    });
+    let chat = cx.debug_bounds("side-chat").unwrap();
+    assert!(chat.contains(&bounds(cx, format!("model-picker-{}", parked[1].thread().get())).center()));
+    super::close_tab(&format!("panel-tab-SideChat-{}", ids[0]), cx);
+    open_chat(&view, cx);
+    assert_eq!(side_tabs(&view, owner, cx), ids, "the closed chat, not a new one");
 }
 
 /// A question the side chat's agent asks is answered in its tab.

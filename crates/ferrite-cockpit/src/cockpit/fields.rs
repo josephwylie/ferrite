@@ -37,7 +37,9 @@ impl CockpitView {
     pub(super) fn wanted_panes<'a>(&'a self, cx: &'a gpui::App) -> impl Iterator<Item = PaneIdentity> + 'a {
         let forks = self.panel.side_chat.read(cx).settled();
         let roster = self.cockpit.read(cx).roster().panes().iter().copied();
-        roster.chain(forks.into_iter().map(PaneIdentity::Thread))
+        // One parked when its Server restarted has none until it is back.
+        let open = forks.into_iter().filter(|fork| self.cockpit.read(cx).thread(*fork).is_some());
+        roster.chain(open.map(PaneIdentity::Thread))
     }
 
     /// The Pane the operator types in, whose Composer, requests and turn

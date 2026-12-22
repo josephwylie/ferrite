@@ -24,6 +24,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use ferrite_core::{MachineId, MachineKey, Rehold, SavedThread, ThreadId, ThreadKey};
+use ferrite_prs::side_chat::SavedSideChat;
 use ferrite_prs::PrTab;
 use ferrite_ui::theme::SIDE_PANEL_DEFAULT_W;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -109,8 +110,7 @@ impl SurfaceId {
             Self::File(_) => Lifecycle::new(Close::Release, Restart::Restore),
             Self::Browser => Lifecycle::new(Close::End("page"), Restart::Ends),
             Self::Terminal(_) => Lifecycle::new(Close::End("shell"), Restart::Ends),
-            // Its chat is kept while the window lives.
-            Self::SideChat(_) => Lifecycle::new(Close::Hide, Restart::Ends),
+            Self::SideChat(_) => Lifecycle::new(Close::Hide, Restart::Restore),
         }
     }
 }
@@ -125,6 +125,9 @@ pub(crate) struct ThreadSurfaces {
     /// Each pull request's chosen view, by number: what its Surface
     /// remembers (Summary when unset).
     pub(crate) pr_tabs: BTreeMap<u64, PrTab>,
+    /// The Thread's side chats, as the side chat last said they are, their
+    /// tabs shown or closed: for the next window.
+    side_chats: Vec<SavedSideChat>,
     /// Bumped by every operator action: what `reveal` checks.
     revision: u64,
     /// Closed tabs that can come back, the last closed at the end.
@@ -141,6 +144,7 @@ impl ThreadSurfaces {
             tabs: vec![SurfaceId::Overview],
             maximized: false,
             pr_tabs: BTreeMap::new(),
+            side_chats: Vec::new(),
             revision: 0,
             closed: Vec::new(),
         }
@@ -342,6 +346,7 @@ pub(crate) enum SurfaceAction {
     Resize(f32),
     Move { id: SurfaceId, index: usize },
     SelectPrTab { number: u64, tab: PrTab },
+    KeepSideChats(Vec<SavedSideChat>),
 }
 
 /// Every Thread's Panel. Mutations keep their persistence revision here.
@@ -430,6 +435,11 @@ impl Surfaces {
         self.let_go.insert(saved_as, machine);
     }
 
+    /// Every held Thread's side chats, as saved.
+    pub(crate) fn side_chats(&self) -> impl Iterator<Item = (ThreadKey, &[SavedSideChat])> {
+        self.threads.iter().map(|(thread, state)| (*thread, &state.side_chats[..]))
+    }
+
     /// The machines whose Panels are held.
     pub(crate) fn machines(&self) -> impl Iterator<Item = MachineId> + '_ {
         self.held.keys().copied()
@@ -484,6 +494,7 @@ impl Surfaces {
             SurfaceAction::SelectPrTab { number, tab } => {
                 state.pr_tabs.insert(number, tab);
             }
+            SurfaceAction::KeepSideChats(chats) => state.side_chats = chats,
         }
         if !existed || PersistedThread::of(saved, state) != before || width != self.width {
             self.width = width;
@@ -535,6 +546,8 @@ struct PersistedThread {
     own_width: f32,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pr_tabs: BTreeMap<u64, PrTab>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    side_chats: Vec<SavedSideChat>,
 }
 
 /// A Panel saved before Threads were saved with their machine names its
@@ -575,6 +588,7 @@ impl PersistedThread {
             maximized: surfaces.maximized,
             own_width: 0.,
             pr_tabs: surfaces.pr_tabs.clone(),
+            side_chats: surfaces.side_chats.clone(),
         }
     }
 }
@@ -676,21 +690,26 @@ fn restored(stored: PersistedThread, resolves: impl Fn(&SurfaceId) -> bool) -> T
         let StoredTab::Known(id) = tab else {
             continue;
         };
-        if resolves(&id) && !tabs.contains(&id) {
+        // One whose fork had not landed has no chat to come back to.
+        let lost = matches!(id, SurfaceId::SideChat(tab) if !stored.side_chats.iter().any(|chat| chat.tab == tab));
+        if !lost && resolves(&id) && !tabs.contains(&id) {
             tabs.push(id);
         }
     }
     let active = shown_at.and_then(|at| tabs.get(at.min(tabs.len().saturating_sub(1))).cloned());
     let mut pr_tabs = stored.pr_tabs;
     pr_tabs.retain(|number, _| tabs.contains(&SurfaceId::PullRequest(*number)));
+    let side_chats = stored.side_chats;
+    let closed = side_chats.iter().map(|chat| SurfaceId::SideChat(chat.tab)).filter(|id| !tabs.contains(id));
     ThreadSurfaces {
         open: stored.open,
         active,
+        closed: closed.collect(),
         tabs,
         maximized: stored.maximized,
         pr_tabs,
+        side_chats,
         revision: 0,
-        closed: Vec::new(),
     }
 }
 

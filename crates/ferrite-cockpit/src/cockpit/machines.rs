@@ -246,6 +246,7 @@ impl CockpitView {
             self.tools.terminals.update(cx, |terminals, cx| terminals.held_again(*rehold, cx));
             self.panel.side_chat.update(cx, |chat, cx| chat.held_again(*rehold, cx));
         }
+        self.panel.restore_side_chats(cx);
         if !reheld.is_empty() {
             self.reopen_put_away_drafts(cx);
         }

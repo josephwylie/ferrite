@@ -2792,6 +2792,11 @@ impl Cockpit {
         self.ask_on_then(thread, |thread| Op::Revive { thread }, done, Follow::Reopened(thread))
     }
 
+    /// Revive a parked Thread that no Pane of the board is for (`set_aside`).
+    pub fn reopen_aside(&mut self, thread: ThreadKey) -> Ask<()> {
+        self.ask_on(thread, |thread| Op::Revive { thread }, done)
+    }
+
     /// `reopen`, waited for: an import's, which still waits for each of
     /// its acts.
     fn reopen_and_wait(&mut self, thread: ThreadKey) -> io::Result<()> {

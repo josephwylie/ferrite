@@ -591,6 +591,7 @@ impl CockpitView {
         let _ = panel.hold(&cockpit);
         ferrite_pane::pane::init_components(cx);
         decision::init(cx);
+        panel.restore_side_chats(cx);
         cockpit.settings_changed(&prefs.settings);
         // This window says what it draws from its first frame on, so no
         // Thread streams to it before it is drawn (ADR 0032).
@@ -1572,6 +1573,7 @@ impl CockpitView {
         let maximized = window.is_maximized();
         self.leave_destination_if_moved(cx);
         self.leave_hidden_side_chat(cx);
+        self.revive_shown_side_chat(cx);
         let drawn = self.transcripts_drawn(cx);
         self.cockpit.update(cx, |cockpit, _| cockpit.draws_transcripts(drawn));
 

@@ -560,9 +560,9 @@ impl CockpitView {
         // transcript's update below.
         // A side chat shows none of the Thread's history its fork began
         // with, and what only the Thread's own Pane can act on is left out.
-        let inherited = self.panel.side_chat.read(cx).inherited(thread);
+        let began = self.panel.side_chat.read(cx).began(thread).cloned();
         let earlier = Self::earlier_history(subject_view.transcript(), self.panes[index].read(cx).is_main())
-            .filter(|_| inherited.is_none());
+            .filter(|_| began.is_none());
         let delegates = self.delegate_faces(thread, subject_view.transcript(), cx);
         let parent = self.delegator_link(index, cx);
         let tail = self.transcript_tail(index, cx);
@@ -616,14 +616,14 @@ impl CockpitView {
                 focused,
                 reduce_motion,
             });
-            let mut agents = match inherited {
+            let mut agents = match began {
                 Some(_) => Default::default(),
                 None => transcript_glue::agent_faces(open.activity()),
             };
             for (call, face) in delegates {
                 agents.insert(call, face);
             }
-            let rewind = transcript_glue::rewind_gate(&open).filter(|_| inherited.is_none());
+            let rewind = transcript_glue::rewind_gate(&open).filter(|_| began.is_none());
             // A subagent's tab draws no Composer to quote into.
             let quotes = pane.read(cx).is_main();
             let unread = match quotes {
@@ -669,7 +669,8 @@ impl CockpitView {
                     move || {
                         let blocks = pane::rendered_window(transcript.blocks());
                         let before = transcript.blocks().len() - blocks.len();
-                        let hidden = inherited.unwrap_or(0).saturating_sub(before).min(blocks.len());
+                        let inherited = began.map_or(0, |began| began.inherited(transcript.blocks()));
+                        let hidden = inherited.saturating_sub(before);
                         ferrite_pane::transcript::TranscriptBody {
                             blocks: blocks[hidden..].to_vec(),
                             preview,
