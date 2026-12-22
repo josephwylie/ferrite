@@ -29,6 +29,10 @@ Preconditions:
 - **Windows.** `fv text usage-claude-0` reads the account, its plan and its windows. A
   window's line is `usage-<provider>-<n>-<name>`, such as `usage-claude-0-weekly`; its
   mark ends in `-pace` and its time in `-resets`. A window with no reset has neither.
+- **Expired sign-in.** With a CLI sign-in the provider refuses (Codex says
+  `token_expired` or `token_revoked`), its account has `usage-codex-0-sign-in`, "Sign in
+  again", which opens it in Settings > Accounts: "Expired" for that computer, with
+  `account-sign-in-<n>`.
 - **Narrow.** `fv resize 760 700`: the windows stand under the account's name.
 
 ## Gotchas
