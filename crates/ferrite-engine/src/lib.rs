@@ -20,4 +20,5 @@ pub mod spawner;
 pub mod store;
 pub mod suggest;
 pub mod titler;
+pub mod usage_history;
 pub mod workspace;

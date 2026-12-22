@@ -306,6 +306,7 @@ impl Engine {
             | Op::Repositories
             | Op::ListCommands { .. }
             | Op::ListSessions { .. }
+            | Op::UsageHistory
             | Op::ReviewDiff { .. }
             | Op::ReviewRead { .. }
             | Op::ReviewPullRequestDiff { .. }

@@ -41,6 +41,7 @@ use ferrite_core::server::{settings_dir, store_dir, ServerId};
 use ferrite_core::settings::{ServerDefaults, SessionDefaults, Settings};
 use ferrite_engine::spawner::{ProcessRss, Spawn, RSS_LIMIT};
 use ferrite_engine::store::Store;
+use ferrite_engine::usage_history;
 use ferrite_core::ThreadId;
 
 mod accounts;
@@ -559,6 +560,7 @@ struct Server {
     /// starts one that listens.
     deaf: bool,
     attachments: HashMap<ClientId, Arc<Mutex<ferrite_core::attachment_transfer::Session>>>,
+    usage_history: usage_history::History,
     trees: HashMap<ClientId, tree::Lane>,
     api_reads: Vec<ApiRead>,
     /// First sends still starting, by the tag the Engine knows them by:
@@ -678,6 +680,7 @@ impl Server {
         let browser_disk = browser::Disk::new(engine.browser_store().clone());
         let factory = factory::load(engine.browser_store().dir());
         let tools = Tools::new(heard.clone());
+        let usage_history = usage_history::History::new(engine.browser_store().dir(), usage_history::roots());
         // A machine run for a test keeps no token in the operator's
         // credential store: `run` gives the system's.
         let held = Arc::new(accounts::Accounts::open(&settings_dir, accounts::Vault::Files, id.clone()));
@@ -708,6 +711,7 @@ impl Server {
             heard,
             deaf: false,
             attachments: HashMap::new(),
+            usage_history,
             trees: HashMap::new(),
             api_reads: Vec::new(),
             starting: HashMap::new(),
@@ -1207,6 +1211,7 @@ impl Server {
                     None => Err(failed("this server lists no sessions")),
                 }
             }
+            Op::UsageHistory => Ok(Some(Done::UsageHistory { history: self.usage_history.count() })),
             Op::Attachment { request: operation } => {
                 if !self.attachments.contains_key(&id) && self.attachments.len() >= 16 {
                     self.reply(id, request, Err(failed("Too many attachment transfers are active. Retry shortly.")));

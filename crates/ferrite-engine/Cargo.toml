@@ -19,6 +19,11 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 base64 = "0.22"
 chrono = { version = "0.4.45", features = ["serde"] }
+# The lines of a provider's history files that name usage, told from the
+# rest unparsed, and the keys their requests are counted by
+# (`usage_history`).
+memchr = "2"
+sha2 = "0.10"
 ureq = { version = "3", features = ["platform-verifier"] }
 # The API's JSON Schema, generated from its one declaration of each
 # operation (`api::schema`).
