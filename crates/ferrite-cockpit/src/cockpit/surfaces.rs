@@ -522,9 +522,9 @@ struct PersistedThread {
     tabs: Vec<StoredTab>,
     active: Option<StoredTab>,
     maximized: bool,
-    /// Read only: a file from before the one width kept one a Thread, 0
-    /// for never dragged.
-    #[serde(default, rename = "width", skip_serializing)]
+    /// A build from before the one width keeps one a Thread, 0 for never
+    /// dragged, and refuses a file without it: written as the one width.
+    #[serde(default, rename = "width")]
     own_width: f32,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pr_tabs: BTreeMap<u64, PrTab>,
@@ -615,6 +615,9 @@ impl Surfaces {
             .map(|(saved, surfaces)| PersistedThread::of(saved.clone(), surfaces));
         let mut threads: Vec<PersistedThread> = here.chain(elsewhere).collect();
         threads.sort_by(|a, b| a.thread.cmp(&b.thread));
+        for thread in &mut threads {
+            thread.own_width = self.width.unwrap_or(0.);
+        }
         Persisted {
             version: SCHEMA_VERSION,
             width: self.width,
@@ -926,6 +929,8 @@ mod tests {
         surfaces.apply(here(ThreadId::new(2)), true, SurfaceAction::Resize(480.));
         surfaces.save(&dir).unwrap();
         assert_eq!(held(&dir).width(), 480., "the last drag, whoever's");
+        let written: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join(FILE_NAME)).unwrap()).unwrap();
+        assert_eq!(written["threads"][0]["width"], 480., "a build from before refuses a Thread without one");
     }
 
     /// A file from before the one width: the widest a Thread kept, never
