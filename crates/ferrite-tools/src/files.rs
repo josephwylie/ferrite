@@ -56,7 +56,7 @@ use ferrite_ui::stop::Semantics;
 use ferrite_ui::tab_scroll::TabScroll;
 use ferrite_ui::theme;
 use gpui::{
-    AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable as _, Pixels, ScrollHandle,
+    AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable as _, ListState, Pixels, ScrollHandle,
     Window,
 };
 
@@ -1103,6 +1103,18 @@ impl FilesView {
     pub fn shown_editor(&self, thread: ThreadKey) -> Option<Entity<Editor>> {
         let files = self.files_ref(thread)?;
         files.tabs[files.active?].shown_editor().cloned()
+    }
+
+    /// The list the shown tab scrolls, unless it reads rendered: its
+    /// source's lines, its table's rows or its PDF's pages.
+    pub fn shown_list(&self, thread: ThreadKey, cx: &gpui::App) -> Option<ListState> {
+        let files = self.files_ref(thread)?;
+        let tab = &files.tabs[files.active?];
+        match (&tab.body, &tab.reading) {
+            (_, Reading::Table(table)) => Some(table.list.clone()),
+            (TabBody::Pdf(pdf), _) => Some(pdf.read(cx).list.clone()),
+            _ => tab.shown_editor().map(|editor| editor.read(cx).list.clone()),
+        }
     }
 
     /// The shown tab's rendered face's scroll, while it reads rendered.

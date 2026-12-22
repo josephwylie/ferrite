@@ -745,8 +745,9 @@ fn command_arrows_go_to_the_ends_of_a_prose_file(cx: &mut TestAppContext) {
     assert_eq!(offset(&view, cx), px(0.), "⌘↑ goes back to the start");
 }
 
-/// The paging keys, with the keyboard on the Panel's controls, move the
-/// table a CSV file reads as and the pages of a PDF, as they do the source.
+/// The paging keys move the table a CSV file reads as and the pages of a
+/// PDF, as they do the source: all four once it is pressed, and PageUp and
+/// PageDown from the Panel's tabs too, where Home and End are the tabs' own.
 #[gpui::test]
 fn the_paging_keys_move_a_table_and_a_pdf(cx: &mut TestAppContext) {
     let (view, thread, file, cx) = with_marked_file("focus-page-files", cx);
@@ -762,9 +763,10 @@ fn the_paging_keys_move_a_table_and_a_pdf(cx: &mut TestAppContext) {
         view.update(cx, |view, cx| view.open_in_files(thread, root.join(name), None, true, cx));
         tick(cx);
         tick(cx);
-        press("f6", cx);
+        let body = cx.debug_bounds("files-editor").unwrap();
+        cx.simulate_click(body.center(), gpui::Modifiers::none());
+        tick(cx);
         let view_of = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
-            let body = cx.debug_bounds("files-editor").unwrap();
             cx.debug_bounds(selector).filter(|row| row.intersects(&body)).map(|row| row.top())
         };
         let start = view_of(first, cx).expect("it opens at its start");
@@ -777,6 +779,9 @@ fn the_paging_keys_move_a_table_and_a_pdf(cx: &mut TestAppContext) {
         assert!(view_of(last, cx).is_some(), "{name}: End");
         press("home", cx);
         assert_eq!(view_of(first, cx), Some(start), "{name}: Home");
+        press("f6", cx);
+        press("pagedown", cx);
+        assert_eq!(view_of(first, cx), None, "{name}: PageDown from the tabs");
     }
 }
 

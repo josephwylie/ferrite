@@ -73,8 +73,8 @@ impl Tools {
 gpui::actions!(cockpit, [ToggleTerminal, ToggleChanges, ToggleFiles, ToggleFileTree, GoToFile]);
 
 #[cfg(test)]
-pub(crate) use ferrite_tools::files::{FileSaveState as SaveState, FileStatus, AUTO_SAVE_AFTER};
-pub(crate) use ferrite_tools::files::{Editor, FilesView, Sub as FilesSub, Verb as FilesVerb, WorkingSets};
+pub(crate) use ferrite_tools::files::{Editor, FileSaveState as SaveState, FileStatus, AUTO_SAVE_AFTER};
+pub(crate) use ferrite_tools::files::{FilesView, Sub as FilesSub, Verb as FilesVerb, WorkingSets};
 
 impl CockpitView {
     /// What the agents of the Threads that worked since the last call may

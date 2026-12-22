@@ -29,7 +29,6 @@ use std::time::Duration;
 
 use ferrite_pane::composer as keys;
 use ferrite_pane::line::Line;
-use ferrite_pane::transcript::Page;
 use ferrite_ui::pointer::Pointer;
 use ferrite_ui::theme;
 use gpui::prelude::*;
@@ -106,7 +105,7 @@ pub struct Editor {
     /// The tab is to close once its text is on disk.
     closing: bool,
     focus: FocusHandle,
-    list: ListState,
+    pub(super) list: ListState,
     /// Each painted line's shaped text, for a press to read its column from.
     layouts: Rc<RefCell<HashMap<usize, TextLayout>>>,
     /// The column ↑ and ↓ keep aiming at, in characters.
@@ -527,19 +526,6 @@ impl Editor {
                 item_ix: line.saturating_sub(REVEAL_CONTEXT),
                 offset_in_item: px(0.),
             });
-        }
-    }
-
-    /// Move the view alone, as the paging keys do when the caret is not
-    /// the reader's.
-    pub fn scroll_page(&self, page: Page) {
-        match page {
-            Page::Top => self.list.scroll_to(ListOffset::default()),
-            Page::Bottom => self.list.scroll_to_end(),
-            Page::Up => self
-                .list
-                .scroll_by(-self.list.viewport_bounds().size.height),
-            Page::Down => self.list.scroll_by(self.list.viewport_bounds().size.height),
         }
     }
 
