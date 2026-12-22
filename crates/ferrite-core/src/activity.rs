@@ -461,6 +461,9 @@ struct SubjectState {
     status: AgentStatus,
     fresh: bool,
     busy: bool,
+    /// It has said more since `status` was last told. Live that makes it
+    /// work again; a replay leaves the status as told.
+    went_on: bool,
     coverage: TranscriptCoverage,
     last_outcome: Option<TurnOutcome>,
     /// What is said now happened before all this, and leaves how the Subject
@@ -495,6 +498,7 @@ impl SubjectState {
             status: AgentStatus::Unknown,
             fresh: false,
             busy: false,
+            went_on: false,
             coverage: TranscriptCoverage::Unavailable,
             last_outcome: None,
             past: false,
@@ -519,6 +523,15 @@ impl SubjectState {
         true
     }
 
+    /// It goes on: its turn, if settled, runs again.
+    fn goes_on(&mut self, status: AgentStatus, live: bool) {
+        self.went_on = true;
+        if live {
+            self.status = status;
+            self.busy = true;
+        }
+    }
+
     fn bookkeeping(&mut self, input: &Input, at: Instant, live: bool) {
         match input {
             Input::Prompt(_)
@@ -529,34 +542,23 @@ impl SubjectState {
             | Input::Event(SessionEvent::ReasoningSummaryPart {
                 snapshot: false, ..
             })
-            | Input::Answered { .. } => {
-                if live {
-                    self.status = AgentStatus::Working;
-                    self.busy = true;
-                }
-            }
+            | Input::Answered { .. } => self.goes_on(AgentStatus::Working, live),
             Input::Event(SessionEvent::ToolOutputDelta { id, .. }) => {
                 // Background work's output is not the agent working.
-                if live && !self.in_background(id) && self.transcript.tool(id).is_some_and(|tool| tool.state == transcript::ToolState::Running) {
-                    self.status = AgentStatus::Working;
-                    self.busy = true;
+                if !self.in_background(id) && self.transcript.tool(id).is_some_and(|tool| tool.state == transcript::ToolState::Running) {
+                    self.goes_on(AgentStatus::Working, live);
                 }
             }
             Input::Event(SessionEvent::Progress { event: crate::progress::ProgressEvent::Phase { phase, .. } }) => {
-                if live {
-                    self.status = if *phase == crate::progress::Phase::Waiting { AgentStatus::Waiting } else { AgentStatus::Working };
-                    self.busy = true;
-                }
+                let waits = *phase == crate::progress::Phase::Waiting;
+                self.goes_on(if waits { AgentStatus::Waiting } else { AgentStatus::Working }, live);
             }
             Input::Event(SessionEvent::ToolStarted { id, .. }) => {
-                if live {
-                    self.status = AgentStatus::Working;
-                    self.busy = true;
-                    if self.retained {
-                        self.timings
-                            .entry(id.clone())
-                            .or_insert(ToolTiming::Running(at));
-                    }
+                self.goes_on(AgentStatus::Working, live);
+                if live && self.retained {
+                    self.timings
+                        .entry(id.clone())
+                        .or_insert(ToolTiming::Running(at));
                 }
             }
             // A launch into the background: its clock runs on to the handback.
@@ -581,6 +583,7 @@ impl SubjectState {
                 }
             }
             Input::Event(SessionEvent::TurnEnded { outcome, .. }) => {
+                self.went_on = false;
                 self.status = match outcome {
                     TurnOutcome::Completed => AgentStatus::Idle,
                     TurnOutcome::Interrupted => AgentStatus::Interrupted,
@@ -591,6 +594,7 @@ impl SubjectState {
                 self.stop_timings(at, Timings::Foreground);
             }
             Input::Event(SessionEvent::RunState { state }) => {
+                self.went_on = false;
                 self.status = match state {
                     crate::RunState::Running => AgentStatus::Working,
                     crate::RunState::RequiresAction => AgentStatus::Waiting,
@@ -605,6 +609,7 @@ impl SubjectState {
             }
             Input::Event(SessionEvent::Closed { .. }) => {
                 self.status = AgentStatus::Unknown;
+                self.went_on = false;
                 self.fresh = false;
                 self.busy = false;
                 self.stop_timings(at, Timings::All);
@@ -1156,6 +1161,8 @@ struct RuntimeState {
     status: AgentStatus,
     fresh: bool,
     busy: bool,
+    #[serde(default)]
+    went_on: bool,
     outcome: Option<TurnOutcome>,
     timings: HashMap<String, ToolTiming>,
 }
@@ -1166,6 +1173,7 @@ impl RuntimeState {
             status: state.status,
             fresh: state.fresh,
             busy: state.busy,
+            went_on: state.went_on,
             outcome: state.last_outcome.clone(),
             timings: state.timings.clone(),
         }
@@ -1175,6 +1183,7 @@ impl RuntimeState {
         state.status = self.status;
         state.fresh = self.fresh;
         state.busy = self.busy;
+        state.went_on = self.went_on;
         state.last_outcome = self.outcome;
         state.timings = self.timings;
     }
@@ -1721,8 +1730,9 @@ impl Activity {
                 }
                 let subject = Subject::Subagent(key.clone());
                 let agent = self.agents.get_mut(&key).expect("ensured child");
-                let previous = agent.state.status;
+                let settled = agent.state.status == *state && !agent.state.went_on;
                 agent.state.status = *state;
+                agent.state.went_on = false;
                 agent.state.fresh = live && *state != AgentStatus::NotLoaded;
                 agent.state.busy =
                     live && matches!(state, AgentStatus::Working | AgentStatus::Pending);
@@ -1740,7 +1750,7 @@ impl Activity {
                             },
                         }));
                 }
-                if previous != *state {
+                if !settled {
                     if let Some(outcome) = state.turn_outcome() {
                         let blocks = agent.state.append(
                             Input::Event(SessionEvent::TurnEnded {

@@ -588,6 +588,51 @@ fn a_join_of_silent_names_says_nothing_of_a_third() {
     assert_eq!(steers(joined), steers(vec![introduced(&b)]));
 }
 
+/// A Subagent that fails, says more and fails again ended two turns. Told
+/// twice of one failure, it ended one.
+#[test]
+fn each_turn_a_subagent_fails_ends_with_a_row_live_replayed_and_rebuilt() {
+    use crate::thread_log::LogRecord;
+    let key = AgentKey::new(Provider::Claude, "root", "a");
+    let say = |id: &str, event| ActivityEvent::Content {
+        key: key.clone(),
+        id: Some(id.into()),
+        event,
+    };
+    let text = |text: &str| text.to_owned();
+    let failed = ActivityEvent::Status {
+        key: key.clone(),
+        state: AgentStatus::Failed,
+    };
+    let (mut live, mut replayed) = (Activity::default(), Activity::default());
+    live.apply(ActivityInput::Connect { generation: 1 });
+    let mut hear = |event: ActivityEvent| {
+        live.apply(ActivityInput::Observe {
+            generation: 1,
+            event: event.clone(),
+            at: Instant::now(),
+        });
+        let line = LogRecord::of(&Input::Event(SessionEvent::Activity(event)), None);
+        replayed.apply(ActivityInput::Replay(line.unwrap().input().unwrap()));
+        [&live, &replayed].map(|activity| -> Vec<_> {
+            let view = activity.view();
+            let subject = view.subject(&Subject::Subagent(key.clone())).unwrap();
+            let blocks = subject.transcript().blocks().iter();
+            blocks
+                .map(|block| matches!(block.body, Body::TurnEnd(_)))
+                .collect()
+        })
+    };
+    hear(say("one", ExecutionEvent::TextDelta { text: text("a") }));
+    hear(failed.clone());
+    assert_eq!(hear(failed.clone()), [[false, true], [false, true]]);
+    hear(say("two", ExecutionEvent::TextDelta { text: text("b") }));
+    let twice = [false, true, false, true];
+    assert_eq!(hear(failed), [twice, twice]);
+    let snapshot = ExecutionEvent::TextSnapshot { text: text("c") };
+    assert_eq!(hear(say("two", snapshot)), [twice, twice], "rebuilt");
+}
+
 /// Two names of one Subagent join, and the prompt that began its turn falls
 /// away. The steer sent under one name is there once, and still a steer.
 #[test]
