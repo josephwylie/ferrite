@@ -273,6 +273,41 @@ fn find_looks_in_the_page_steps_and_ends_with_it(cx: &mut TestAppContext) {
     until(cx, |_| keys_given(&engine) == ["z", "q"]);
 }
 
+/// Its line also tells of keys that land together, a moved caret and ⌘F
+/// selecting it again: the page stays on its first match.
+#[gpui::test]
+fn only_a_changed_find_or_a_step_moves_the_match(cx: &mut TestAppContext) {
+    let (engine, _view, _thread, cx) = browser_window(cx, "bk-find-once");
+    let asked_for = |engine: &FakeEngine| {
+        asked(
+            engine,
+            Call::Input(Input::Find {
+                text: "needle".into(),
+                match_case: false,
+                forward: true,
+            }),
+        )
+    };
+    focus_page(cx);
+    cx.simulate_keystrokes("cmd-f");
+    tick(cx);
+    cx.update(|window, cx| {
+        for letter in ["n", "e", "e", "d", "l", "e"] {
+            window.dispatch_keystroke(gpui::Keystroke::parse(letter).unwrap(), cx);
+        }
+    });
+    until(cx, |cx| cx.debug_bounds("find-count").is_some());
+    tick(cx);
+    assert_eq!(asked_for(&engine), 1, "the letters");
+    for keys in ["left", "cmd-f"] {
+        cx.simulate_keystrokes(keys);
+        tick(cx);
+        assert_eq!(asked_for(&engine), 1, "{keys}");
+    }
+    cx.simulate_keystrokes("enter");
+    until(cx, |_| asked_for(&engine) == 2);
+}
+
 #[gpui::test]
 fn zoom_shows_while_it_is_not_whole_and_a_press_resets_it(cx: &mut TestAppContext) {
     let (engine, _view, _thread, cx) = browser_window(cx, "bk-zoom");
