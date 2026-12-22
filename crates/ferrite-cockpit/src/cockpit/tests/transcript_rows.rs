@@ -1625,6 +1625,8 @@ fn a_long_prompt_clamps_under_show_full_message(cx: &mut TestAppContext) {
         bubble.size.height,
         px(ferrite_ui::theme::PROMPT_CLAMP_H + 2. * ferrite_ui::theme::S4)
     );
+    let fade = cx.debug_bounds("transcript-prompt-fade").expect("its last line fades");
+    assert_eq!(fade.bottom(), clamped.bottom(), "down to where the words are cut");
     let toggle = cx.debug_bounds("prompt-clamp-toggle").expect("Show full message");
     assert_eq!(
         toggle.top() - bubble.bottom(),

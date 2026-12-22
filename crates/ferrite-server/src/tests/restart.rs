@@ -528,9 +528,36 @@ fn a_steer_not_read_when_the_server_dies_comes_back() {
     dead.pump();
     drop(dead);
 
+    // The next Server dies too, with no window there to take them.
+    drop(reopened(&store, thread));
+    assert_eq!(given_back(&mut reopened(&store, thread), thread), ["now this", "wait for it"]);
+    assert_eq!(given_back(&mut reopened(&store, thread), thread), [""; 0], "given back once");
+}
+
+/// A prompt sent while its agent still starts is in no log and no queue of
+/// a provider's: the Server that dies then gives it back too.
+#[test]
+fn a_prompt_held_for_a_starting_agent_comes_back_when_the_server_dies() {
+    let dir = scratch("starting-crash");
+    let store = dir.join("threads");
+    let (_shut, opens) = std::sync::mpsc::channel();
+    let (spawner, _providers) = Spawn::new(Some(Arc::new(Mutex::new(opens))));
+    let mut dead = engine(&store, Box::new(spawner));
+    let thread = open_in(&mut dead, &dir);
+    assert_eq!(dead.send(thread, "say hi".into()), ferrite_core::prompt_queue::Admission::Held);
+    dead.pump();
+    drop(dead);
+
+    assert_eq!(given_back(&mut reopened(&store, thread), thread), ["say hi"]);
+}
+
+fn reopened(store: &Path, thread: ThreadId) -> Engine {
     let (spawner, _providers) = spawn();
-    let mut next = engine(&store, spawner);
-    next.revive_unwatched(thread).unwrap();
-    let back: Vec<_> = std::iter::from_fn(|| next.take_retrieved_prompt(thread)).collect();
-    assert_eq!(back, ["now this", "wait for it"].map(|text| (text.to_string(), false)));
+    let mut engine = engine(store, spawner);
+    engine.revive_unwatched(thread).unwrap();
+    engine
+}
+
+fn given_back(engine: &mut Engine, thread: ThreadId) -> Vec<String> {
+    std::iter::from_fn(|| engine.take_retrieved_prompt(thread)).map(|(text, _)| text).collect()
 }

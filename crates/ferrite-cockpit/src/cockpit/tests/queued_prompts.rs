@@ -325,6 +325,33 @@ fn a_steer_is_in_the_chat_at_once_until_and_after_it_is_read(cx: &mut TestAppCon
     assert!(cx.debug_bounds("prompt-steer").is_some(), "still marked as a steer");
 }
 
+fn composed(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> String {
+    view.read_with(cx, |view, cx| view.panes[0].read(cx).composer.read(cx).text().to_string())
+}
+
+/// Closing a Thread ends its agent with messages it has not read. Each is
+/// in the Composer once when the Thread is opened again, in the order they
+/// would have gone: the same words sent twice are two messages.
+#[gpui::test]
+fn a_closed_threads_unread_messages_come_back_once_each(cx: &mut TestAppContext) {
+    let (view, _fake, _thread, cx) = steerable("steer-parked", cx);
+    for (text, key) in [("same", "enter"), ("later", "cmd-enter"), ("same", "enter")] {
+        cx.simulate_input(text);
+        cx.simulate_keystrokes(key);
+        tick(cx);
+    }
+    cx.simulate_input("not sent");
+    cx.simulate_keystrokes("cmd-w");
+    tick(cx);
+    assert!(view.read_with(cx, |view, _| view.panes.is_empty()), "closed");
+    cx.simulate_keystrokes("cmd-o");
+    tick(cx);
+    tick(cx);
+    assert_eq!(composed(&view, cx), "not sent\n\nsame\n\nsame\n\nlater");
+    tick(cx);
+    assert_eq!(composed(&view, cx), "not sent\n\nsame\n\nsame\n\nlater", "and no more after");
+}
+
 /// A long unread message clamps as the prompt it becomes: cut under its
 /// fade with `Show full message`, which opens it whole.
 #[gpui::test]
