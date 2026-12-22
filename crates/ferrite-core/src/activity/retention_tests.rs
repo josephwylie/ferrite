@@ -576,14 +576,14 @@ fn joined_names_read_the_same_live_replayed_and_rebuilt() {
             input: serde_json::json!({ "command": "make" }),
         },
     );
-    let finished = |result| {
+    let finished = |is_error, result| {
         say(
             &a,
             None,
             ExecutionEvent::ToolCompleted {
                 id: "call".into(),
                 output: "done".into(),
-                is_error: false,
+                is_error,
                 result,
             },
         )
@@ -600,15 +600,19 @@ fn joined_names_read_the_same_live_replayed_and_rebuilt() {
         let tool = subject.transcript().tool("call").unwrap();
         (tool.state.clone(), tool.background.is_some())
     };
-    let done = finished(ToolResult::Opaque);
-    let launched = finished(ToolResult::Background { task: "b-1".into() });
+    let done = finished(false, ToolResult::Opaque);
+    let failed = finished(true, ToolResult::Opaque);
+    let launched = finished(false, ToolResult::Background { task: "b-1".into() });
     let cases = [
         // The end comes first in the order both names share.
         (vec![done.clone()], vec![], ToolState::Stopped),
-        (vec![launched], vec![], ToolState::Running),
-        // Only a call still running outlives it.
-        (vec![], vec![], ToolState::Running),
+        // The Subagent was interrupted, so what it still ran reads as
+        // stopped, until its own result says how it ended.
+        (vec![launched.clone()], vec![], ToolState::Stopped),
+        (vec![launched], vec![done.clone()], ToolState::Ok),
+        (vec![], vec![], ToolState::Stopped),
         (vec![], vec![done], ToolState::Ok),
+        (vec![], vec![failed], ToolState::Failed("done".into())),
     ];
     for (before, after, state) in cases {
         for (from, to) in [(&a, &b), (&b, &a)] {
@@ -714,8 +718,12 @@ fn a_join_keeps_what_a_running_call_has_printed() {
             both(prints("o\nthr"));
             let before = both(prompt("quickly"));
             let joined = both(ActivityEvent::Alias { from: from.clone(), to: to.clone() });
+            if state == AgentStatus::Interrupted {
+                assert_eq!(joined.1, shows(ToolState::Stopped, "one\ntwo\nthr", "thr"), "{case}");
+                continue;
+            }
             assert_eq!(joined.1, shows(ToolState::Running, "one\ntwo\nthr", "thr"), "{case}");
-            if !matches!(state, AgentStatus::Idle | AgentStatus::Interrupted) {
+            if state != AgentStatus::Idle {
                 assert_eq!(joined, before, "{case}");
             }
             let printed = both(prints("ee"));

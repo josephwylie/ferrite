@@ -935,7 +935,7 @@ impl SubjectState {
     }
 
     /// Nothing this Subject ran runs any more. Kept even when nothing did:
-    /// another name's records may yet join these (`Record::spares`).
+    /// another name's records may yet join these (`Input::Joined`).
     fn retire(&mut self, sequence: u64) -> transcript::Update {
         let update = self.transcript.apply(Input::Retired);
         if self.retained {
@@ -2405,6 +2405,7 @@ impl Activity {
                 records.sort_by_key(|record| record.sequence);
                 target.state.records = records.into();
                 target.state.bytes = target.state.records.iter().map(|record| record.bytes).sum();
+                target.state.record(Input::Joined, self.sequence, None);
                 target.state.trim(self.limits);
                 let blocks = target.state.rebuild(self.limits);
                 for (id, timing) in source.state.timings {
