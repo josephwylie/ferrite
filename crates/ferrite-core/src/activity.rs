@@ -412,6 +412,7 @@ pub struct ActivityUpdate {
     pub redirects: Vec<(AgentKey, AgentKey)>,
 }
 
+#[derive(Clone)]
 struct Record {
     sequence: u64,
     /// This prompt joined a turn that had one.
@@ -772,7 +773,6 @@ impl SubjectState {
         let update = self.transcript.apply(input.clone());
         if !update.evicted.is_empty() {
             self.truncated = true;
-            self.older = None;
         }
         if matches!(input, Input::Highlighted { .. } | Input::Revived) {
             return update;
@@ -903,6 +903,7 @@ impl SubjectState {
     }
 
     fn trim(&mut self, limits: ActivityLimits) -> Trimmed {
+        let limits = self.limited(limits);
         let max_records = limits.blocks_per_subject.saturating_mul(8).max(1);
         let mut trimmed = Trimmed::Nothing;
         while self.records.len() > 1
@@ -1083,18 +1084,19 @@ impl SubjectState {
         let prompted = self.transcript.prompted();
         let (lexer, highlights) = Lexer::new();
         let mut start = self.start.clone();
-        let settled = start.is_some().then(|| self.transcript.settled().to_vec());
-        let mut settled = settled.unwrap_or_default();
+        let limits = self.limited(limits);
         self.transcript = Transcript::with_capacity(Arc::new(lexer), limits.blocks_per_subject);
         if self.shows == Shows::Nothing {
             self.transcript.hide_all();
         }
+        // What comes after an older page is all here, to be drawn again.
+        self.truncated &= self.older.is_none();
         self.highlights = highlights; // drops answers for the old content revision
         self.authors.clear();
         for at in 0..self.records.len() {
             let sequence = self.records[at].sequence;
             if let Some(start) = start.take_if(|start| start.at <= sequence) {
-                self.transcript.hide(std::mem::take(&mut settled));
+                self.transcript.hide();
                 self.transcript.stand(start.standing.transcript);
             }
             let serial = at as u64;
@@ -1130,7 +1132,7 @@ impl SubjectState {
             }
         }
         if let Some(start) = start {
-            self.transcript.hide(settled);
+            self.transcript.hide();
             self.transcript.stand(start.standing.transcript);
         }
         self.serials = self.records.len() as u64;

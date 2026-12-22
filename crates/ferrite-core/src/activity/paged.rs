@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     call_of, Activity, ActivityLimits, ActivityUpdate, AgentInfo, AgentKey, AgentRan, AgentState,
-    RuntimeState, Standing, Start, Subject, SubjectState, ToolTiming, TranscriptCoverage,
+    Record, RuntimeState, Standing, Start, Subject, SubjectState, ToolTiming, TranscriptCoverage,
 };
 use crate::thread_log::page::{shared, Line, Names, Opening, Page, PageAt, Place, Stretch};
 use crate::transcript::{self, Input};
@@ -23,8 +23,11 @@ pub(super) enum Shows {
     /// None: what it hears is folded unseen, until its newest page brings
     /// that too.
     Nothing,
-    /// Its live end, and the older pages loaded.
+    /// Its live end. The oldest rows fall away to the limits.
     LiveEnd,
+    /// Older pages too. Nothing falls away: what did would leave a gap, or
+    /// take a row the reader is at.
+    ScrolledBack,
 }
 
 /// What a Subject's log says before what is held of it.
@@ -202,6 +205,7 @@ impl Activity {
         };
         match state.shows {
             Shows::Nothing => Some(PageAt::Newest),
+            _ if state.truncated => None,
             _ => state.older.map(PageAt::Before),
         }
     }
@@ -289,6 +293,8 @@ pub(super) struct Folded {
     pub state: SubjectState,
     /// How many Blocks its own lines draw.
     shown: usize,
+    /// What a rebuild of those takes, where later lines landed on them too.
+    records: Option<VecDeque<Record>>,
     /// The last line folded.
     read: u64,
 }
@@ -316,7 +322,7 @@ impl Folded {
             state.status = standing.status;
             state.went_on = standing.went_on;
             state.older = Some(start);
-            state.transcript.hide(Vec::new());
+            state.transcript.hide();
             state.transcript.stand(standing.transcript.clone());
             state.start = Some(Start {
                 at: start.offset(),
@@ -329,6 +335,7 @@ impl Folded {
         let state = alone.state_mut(known_as)?;
         let shown = state.transcript.blocks().len();
         state.transcript.forget_phase();
+        let records = (!owed.is_empty()).then(|| state.records.clone());
         for line in owed {
             alone.line(line);
         }
@@ -337,7 +344,12 @@ impl Folded {
             Subject::Main => alone.main,
             Subject::Subagent(key) => alone.agents.remove(&key)?.state,
         };
-        Some(Self { state, shown, read })
+        Some(Self {
+            state,
+            shown,
+            records,
+            read,
+        })
     }
 }
 
@@ -383,6 +395,17 @@ impl SubjectState {
         began && !self.transcript.holds(call)
     }
 
+    /// What the limits are while all this shows.
+    pub(super) fn limited(&self, limits: ActivityLimits) -> ActivityLimits {
+        match self.shows {
+            Shows::ScrolledBack => ActivityLimits {
+                dedup_ids_per_subject: limits.dedup_ids_per_subject,
+                ..ActivityLimits::NONE
+            },
+            _ => limits,
+        }
+    }
+
     /// Whether some of its history is not here, and its log has it.
     pub(super) fn parted(&self) -> bool {
         self.shows == Shows::Nothing || self.older.is_some()
@@ -420,7 +443,6 @@ impl SubjectState {
         let evicted = self.transcript.keep_at_most(limits.blocks_per_subject);
         if !evicted.is_empty() {
             self.truncated = true;
-            self.older = None;
         }
         self.keep_to(limits, Default::default());
         self.transcript
@@ -440,13 +462,28 @@ impl SubjectState {
         // A row still held has heard more; any other timing came with a page
         // that only carried part of the call.
         for (call, timing) in page.state.timings {
-            if !self.transcript.draws(&call) {
-                self.timings.insert(call, timing);
+            let held = self.timings.entry(call);
+            if self.transcript.draws(held.key()) {
+                held.or_insert(timing);
+            } else {
+                held.insert_entry(timing);
             }
         }
         self.timings_revision = self.timings_revision.saturating_add(1);
+        let (update, ids) = self.transcript.prepend(page.state.transcript, page.shown);
+        // The page has the lines of the rows held until now.
+        let start = self.start.as_ref().map_or(0, |start| start.at);
+        self.records.retain(|record| record.sequence >= start);
+        let mut records = page.records.unwrap_or(page.state.records);
+        for record in &mut records {
+            record.reach = record.reach.and_then(|row| ids.get(&row).copied());
+        }
+        records.append(&mut self.records);
+        self.records = records;
+        self.bytes = self.records.iter().map(|record| record.bytes).sum();
+        self.start = page.state.start;
         self.older = page.state.older;
-        let update = self.transcript.prepend(page.state.transcript, page.shown);
+        self.shows = Shows::ScrolledBack;
         self.transcript.set_earlier_dropped(self.older.is_some());
         update
     }

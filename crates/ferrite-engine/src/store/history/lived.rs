@@ -566,6 +566,44 @@ fn named(agent: &str) -> AgentKey {
 }
 
 #[test]
+fn rows_loaded_by_scrolling_back_stay_after_the_next_event() {
+    Story::new()
+        .turns(20)
+        .then([Step::Open, Step::Connect])
+        .then((0..15).map(|_| Step::Load(0)))
+        .says("live")
+        .then((0..2).map(|_| Step::Load(0)))
+        .lives();
+}
+
+#[test]
+fn rows_loaded_by_scrolling_back_stay_as_code_gets_its_colours() {
+    let text = "```rust\nlet x = 1;\n```\n".to_owned();
+    Story::new()
+        .prompt("ask for code")
+        .main(Some("code"), ExecutionEvent::TextDelta { text })
+        .turns(10)
+        .then([Step::Open, Step::Connect])
+        .then((0..15).map(|_| Step::Load(0)))
+        .lives();
+}
+
+#[test]
+fn a_rewind_to_a_prompt_loaded_by_scrolling_back_leaves_what_came_before_it() {
+    let text = "whole".to_owned();
+    let prompt = "ask 2".to_owned();
+    Story::new()
+        .turns(5)
+        .then([Step::Open, Step::Connect])
+        .then((0..4).map(|_| Step::Load(0)))
+        .input(Input::Rewind { prompt, dropped: 3 })
+        .prompt("again")
+        .says("part")
+        .main(Some("part"), ExecutionEvent::TextSnapshot { text })
+        .lives();
+}
+
+#[test]
 fn a_subagent_goes_on_while_no_page_of_it_is_loaded() {
     let (outcome, cost_usd) = (TurnOutcome::Completed, None);
     Story::new()

@@ -2067,9 +2067,8 @@ impl Transcript {
             .collect()
     }
 
-    /// Everything folded so far belongs to an older page: hold it unseen,
-    /// and show `settled`, the older pages' Blocks already loaded.
-    pub(crate) fn hide(&mut self, settled: Vec<Block>) {
+    /// Everything folded so far belongs to an older page: hold it unseen.
+    pub(crate) fn hide(&mut self) {
         if self.unseen {
             return;
         }
@@ -2079,7 +2078,6 @@ impl Transcript {
         if let Some(last) = self.blocks.last_mut() {
             last.markdown_run = None;
         }
-        self.load(settled);
     }
 
     /// Show `settled`, what comes just before the Blocks shown now. A held
@@ -2120,23 +2118,23 @@ impl Transcript {
         self.blocks.extend(shown);
     }
 
-    /// The Blocks older pages brought (`prepend`), which no record of the
-    /// owner's rebuilds.
-    pub(crate) fn settled(&self) -> &[Block] {
-        let shown = self.blocks();
-        &shown[..shown.partition_point(|block| block.id <= SETTLED_THROUGH)]
-    }
-
     /// Put the first `shown` Blocks of `page`, folded alone, before
-    /// everything shown here.
-    pub(crate) fn prepend(&mut self, mut page: Transcript, shown: usize) -> Update {
+    /// everything shown here, which keeps every row from now on. Answers the
+    /// id each has here, by the one it had.
+    pub(crate) fn prepend(
+        &mut self,
+        mut page: Transcript,
+        shown: usize,
+    ) -> (Update, std::collections::HashMap<BlockId, BlockId>) {
+        self.capacity = usize::MAX;
         let mut settled = page.blocks.split_off(page.hidden);
         settled.truncate(shown);
-        let first = self
-            .settled()
+        let next = BlockId(SETTLED_THROUGH.0 + 1);
+        let next = self
+            .blocks()
             .first()
-            .map_or(SETTLED_THROUGH.0 + 1, |block| block.id.0)
-            - settled.len() as u64;
+            .map_or(next, |block| block.id.min(next));
+        let first = next.0 - settled.len() as u64;
         let ids: std::collections::HashMap<BlockId, BlockId> = settled
             .iter()
             .zip(first..)
@@ -2157,10 +2155,11 @@ impl Transcript {
             self.ask_to_highlight(*id);
         }
         self.advance_revision();
-        Update {
+        let update = Update {
             dirty,
             ..Update::default()
-        }
+        };
+        (update, ids)
     }
 
     /// The Block a reasoning summary part streams into, while it lives.
