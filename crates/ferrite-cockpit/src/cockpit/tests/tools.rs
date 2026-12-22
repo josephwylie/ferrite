@@ -65,8 +65,8 @@ fn the_title_bar_holds_only_the_panel_toggle(cx: &mut TestAppContext) {
 
 /// A tab keeps its width under the pointer, and closes on its × or a middle
 /// click. Another tab's × leaves the shown one shown. A double click only
-/// shows a tab, wherever on it the × then comes up; quick clicks on a × each
-/// close one.
+/// shows a tab, wherever on it the × then comes up, and on a × closes that
+/// tab alone, whichever slides under the pointer.
 #[gpui::test]
 fn a_tab_closes_on_its_x_or_a_middle_click(cx: &mut TestAppContext) {
     let (view, thread, cx) = solo("surfaces-tab-close", cx);
@@ -89,11 +89,11 @@ fn a_tab_closes_on_its_x_or_a_middle_click(cx: &mut TestAppContext) {
     let files = cx.debug_bounds("panel-tab-Files").unwrap();
     let mut under_x = 0;
     // From past the icon, whose place this tab's own × takes under the pointer.
-    let past_icon = (S2 + ferrite_ui::theme::CTL_XS) as usize / 4 + 1;
-    for step in past_icon..=files.size.width.as_f32() as usize / 4 {
+    let past_icon = (S2 + ferrite_ui::theme::CTL_XS) as usize + 1;
+    for step in past_icon..files.size.width.as_f32() as usize {
         view.update(cx, |view, cx| view.activate_surface(thread, &SurfaceId::Changes, cx));
         tick(cx);
-        let at = gpui::point(files.left() + px(4. * step as f32), files.center().y);
+        let at = gpui::point(files.left() + px(step as f32), files.center().y);
         press(at, 1, cx);
         let x = super::bounds(cx, "panel-tab-close-1".to_owned());
         under_x += usize::from(x.contains(&at));
@@ -112,15 +112,29 @@ fn a_tab_closes_on_its_x_or_a_middle_click(cx: &mut TestAppContext) {
         tick(cx);
         panel_tabs(&view, thread, cx)
     };
+    let title = files.left() + px(S2 + ferrite_ui::theme::CTL_XS);
+    view.update(cx, |view, cx| view.activate_surface(thread, &SurfaceId::Changes, cx));
+    tick(cx);
+    cx.simulate_mouse_move(files.center(), None, gpui::Modifiers::none());
+    tick(cx);
+    let x = cx.debug_bounds("panel-tab-close-1").expect("its ×");
+    assert_eq!(title - x.right(), px(S1), "the × stands clear of the title");
     let (tabs, shown) = close("panel-tab-Files", "panel-tab-close-1", cx);
     assert_eq!(tabs, [SurfaceId::Overview, SurfaceId::Changes]);
     assert_eq!(shown, Some(SurfaceId::Changes));
     let (tabs, shown) = close("panel-tab-Changes", "panel-tab-close-1", cx);
     assert_eq!((tabs, shown), (vec![SurfaceId::Overview], Some(SurfaceId::Overview)));
     upsert(&view, thread, SurfaceId::Changes, cx);
+    upsert(&view, thread, SurfaceId::Files, cx);
+    view.update(cx, |view, cx| view.activate_surface(thread, &SurfaceId::Overview, cx));
+    tick(cx);
+    let changes = cx.debug_bounds("panel-tab-Changes").unwrap();
+    cx.simulate_mouse_move(changes.center(), None, gpui::Modifiers::none());
+    tick(cx);
     let x = cx.debug_bounds("panel-tab-close-1").unwrap().center();
+    press(x, 1, cx);
     press(x, 2, cx);
-    assert_eq!(panel_tabs(&view, thread, cx).0, [SurfaceId::Overview], "a quick click on a × closes");
+    assert_eq!(panel_tabs(&view, thread, cx).0, [SurfaceId::Overview, SurfaceId::Files], "one gesture, one tab");
 }
 
 #[gpui::test]
@@ -352,7 +366,7 @@ fn the_tabs_survive_a_restart(cx: &mut TestAppContext) {
 fn overflowing_tabs_show_chevrons_that_scroll_the_strip(cx: &mut TestAppContext) {
     let (view, thread, cx) = solo("surfaces-overflow", cx);
     assert!(cx.debug_bounds("panel-tabs-right").is_none(), "no overflow, no chevron");
-    for at in 0..12 {
+    for at in 0..24 {
         upsert(&view, thread, SurfaceId::File(format!("/tmp/overflowing-tab-{at}.rs").into()), cx);
     }
     // Every preview opened, so none comes in after the pick to take its
@@ -460,7 +474,7 @@ fn the_shown_tab_scrolls_into_view(cx: &mut TestAppContext) {
         (SurfaceId::Background, "panel-tab-Background".to_string()),
         (SurfaceId::Changes, "panel-tab-Changes".to_string()),
     ];
-    opened.extend((0..6).map(|at| {
+    opened.extend((0..12).map(|at| {
         let id = SurfaceId::File(format!("/tmp/shown-tab-{at}.rs").into());
         (id, format!("panel-tab-File-shown-tab-{at}.rs"))
     }));

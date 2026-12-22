@@ -81,6 +81,31 @@ fn back_to_overview(cx: &mut gpui::VisualTestContext) {
     leap(cx, Duration::from_secs(1));
 }
 
+/// Never dragged, the Panel gives way before it folds the nav, and takes its
+/// full default back with room for it. As dragged, it gives way to nothing.
+#[gpui::test]
+fn an_undragged_panel_leaves_the_nav_its_room(cx: &mut TestAppContext) {
+    let small = 1200. + CAPTION_ALLOWANCE;
+    let (view, _, cx) = window("panel-width-yields", small, cx);
+    let nav = |cx: &mut gpui::VisualTestContext| cx.debug_bounds("nav-column").is_some();
+    let yielded = drawn(cx);
+    assert!(yielded >= least_w() && yielded < SIDE_PANEL_DEFAULT_W, "{yielded}");
+    assert!(nav(cx), "the nav stands");
+    view.update(cx, |view, cx| view.set_nav_collapsed(true, cx));
+    leap(cx, Duration::from_secs(1));
+    assert_eq!((nav(cx), drawn(cx)), (false, yielded), "folding the nav moves no edge of the Panel");
+    view.update(cx, |view, cx| view.set_nav_collapsed(false, cx));
+    leap(cx, Duration::from_secs(1));
+    cx.simulate_resize(gpui::size(px(1600.), px(900.)));
+    leap(cx, Duration::from_secs(1));
+    assert_eq!((nav(cx), drawn(cx)), (true, SIDE_PANEL_DEFAULT_W));
+    let to = 520. + CAPTION_ALLOWANCE;
+    drag_to(to, 1600., cx);
+    cx.simulate_resize(gpui::size(px(small), px(900.)));
+    leap(cx, Duration::from_secs(1));
+    assert_eq!((nav(cx), drawn(cx)), (false, to), "the operator's own width stays");
+}
+
 /// A drag made on any tab is the width every tab draws at: Files at it,
 /// and Overview after.
 #[gpui::test]
