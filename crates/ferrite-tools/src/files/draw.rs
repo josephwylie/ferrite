@@ -80,8 +80,7 @@ impl FilesView {
         };
         let mut head = surface_head("files-head");
         if let Some((at, tab)) = files.active.map(|at| (at, &files.tabs[at])) {
-            let relative = tab.path.strip_prefix(files.tree.root()).unwrap_or(&tab.path);
-            let relative = relative.to_string_lossy().into_owned();
+            let relative = files.relative(&tab.path);
             head = head.loading(matches!(tab.body, TabBody::Unshown(Unshown::Loading))).lead(
                 div()
                     .id("files-name")

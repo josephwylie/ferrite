@@ -414,14 +414,15 @@ fn a_changed_files_tab_offers_show_changes(cx: &mut TestAppContext) {
         let out = std::process::Command::new("git").args(args).current_dir(&checkout).output().unwrap();
         assert!(out.status.success(), "git {args:?}: {out:?}");
     }
-    std::fs::write(checkout.join("fresh.rs"), "new\n").unwrap();
+    let fresh = checkout.join("src").join("fresh.rs");
+    std::fs::write(&fresh, "new\n").unwrap();
     view.update(cx, |view, cx| view.run_opener(thread, Opener::Changes, cx));
     until(cx, |cx| {
         view.read_with(cx, |view, cx| view.tools.changes.read(cx).files_read(Diff::Changes(thread)).is_some())
     });
     open(&view, thread, &checkout.join("src/lib.rs"), true, cx);
     assert!(cx.debug_bounds("files-show-changes").is_none(), "unchanged");
-    open(&view, thread, &checkout.join("fresh.rs"), true, cx);
+    open(&view, thread, &fresh, true, cx);
     let link = cx.debug_bounds("files-show-changes").expect("a changed file");
     view.update(cx, |view, cx| view.close_surface(thread, &SurfaceId::Changes, cx));
     tick(cx);

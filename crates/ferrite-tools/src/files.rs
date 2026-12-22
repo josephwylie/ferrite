@@ -153,6 +153,14 @@ impl Files {
         self.active.map(|at| self.tabs[at].path.as_path())
     }
 
+    /// `path` in the checkout as git and the agent write it, with `/` on
+    /// every platform.
+    fn relative(&self, path: &Path) -> String {
+        let inside = path.strip_prefix(self.tree.root()).unwrap_or(path);
+        let relative = inside.to_string_lossy();
+        if cfg!(windows) { relative.replace('\\', "/") } else { relative.into_owned() }
+    }
+
     /// Whether a buffer holds text the disk does not have yet.
     fn holds_edits(&self, cx: &gpui::App) -> bool {
         self.tabs.iter().any(|tab| match &tab.body {
