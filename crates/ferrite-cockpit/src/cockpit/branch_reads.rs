@@ -27,8 +27,6 @@ pub(super) struct BranchReads {
     queued: bool,
     /// The worktree lists are wanted again whatever the files say.
     relist: bool,
-    /// The work on show is wanted again whatever its watcher heard.
-    recount: bool,
     /// What the last read saw; away with the read under way.
     seen: Seen,
 }
@@ -58,7 +56,6 @@ pub(super) struct Target {
 pub(super) struct Read {
     targets: Vec<Target>,
     listing_wanted: bool,
-    recount: bool,
     seen: Seen,
 }
 
@@ -77,11 +74,10 @@ impl BranchReads {
         self.reading
     }
 
-    /// A read that must not be skipped, and that counts the work on show
-    /// again: while one is under way it is queued behind it, and true is
-    /// returned; otherwise the caller reads now.
+    /// A read that must not be skipped: while one is under way it is
+    /// queued behind it, and true is returned; otherwise the caller reads
+    /// now.
     pub(super) fn queue_behind_read(&mut self) -> bool {
-        self.recount = true;
         if self.reading {
             self.queued = true;
         }
@@ -114,7 +110,6 @@ impl BranchReads {
         Some(Read {
             targets,
             listing_wanted: std::mem::take(&mut self.relist) || listing_wanted,
-            recount: std::mem::take(&mut self.recount),
             seen: std::mem::take(&mut self.seen),
         })
     }
@@ -134,7 +129,6 @@ impl Read {
         let Read {
             targets,
             listing_wanted,
-            recount,
             seen: mut last,
         } = self;
         let mut seen = Seen::default();
@@ -173,7 +167,7 @@ impl Read {
             let Some((mut watch, mut work)) = known.or_else(|| Some((CheckoutWatch::open(cwd)?, None))) else {
                 continue;
             };
-            if watch.moved() || recount {
+            if watch.moved() {
                 work = git_read::branch_diff(cwd);
             }
             seen.work.insert(cwd.clone(), (watch, work));

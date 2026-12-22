@@ -908,8 +908,7 @@ impl CockpitView {
 
     /// `refresh_branches`, but never skipped: a refresh already under way
     /// may have read git before the moment that asks, so one more follows
-    /// it as soon as it lands. It counts the work on show whatever its
-    /// watcher heard, which may have lost an edit.
+    /// it as soon as it lands.
     pub(super) fn refresh_branches_soon(&mut self, cx: &mut Context<Self>) {
         if !self.branch_reads.queue_behind_read() {
             self.refresh_branches(cx);
