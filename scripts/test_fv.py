@@ -3,6 +3,7 @@ import importlib.machinery
 import importlib.util
 import io
 import os
+import socket
 import subprocess
 import sys
 import time
@@ -43,6 +44,41 @@ class SafetyTests(unittest.TestCase):
         self.assertFalse({"CODEX_HOME", "CLAUDE_CONFIG_DIR"} & set(env))
         self.assertEqual((env["CARGO_HOME"], env["RUSTUP_HOME"]), ("/opt/cargo", rustup))
         self.assertEqual((signed_in["HOME"], signed_in["CODEX_HOME"]), ("/home/me", "/home/me/codex"))
+
+    def test_a_linked_machine_has_a_store_of_its_own_inside_the_run(self):
+        run = fv.Run("unit")
+        stores = {role: Path(run.env(role)["FERRITE_STORE"]) for role in fv.ROLES}
+        self.assertEqual(stores["window"], stores["server"])
+        machine = {stores[role] for role in fv.ROLES if role.startswith("machine_")}
+        self.assertEqual(machine, {run.root / "machine" / "threads"})
+
+    def test_the_slow_wire_holds_what_is_sent_to_its_rate(self):
+        with socket.create_server(("127.0.0.1", 0)) as far:
+            port = fv.free_port()
+            wire = subprocess.Popen([sys.executable, str(FV.with_name("slow_link.py")),
+                                     str(port), str(far.getsockname()[1]), "64"])
+            try:
+                deadline = time.monotonic() + 20
+                while True:
+                    try:
+                        near = socket.create_connection(("127.0.0.1", port))
+                        break
+                    except OSError:
+                        self.assertLess(time.monotonic(), deadline)
+                        time.sleep(0.05)
+                began = time.monotonic()
+                near.sendall(b"x" * 64 * 1024)
+                near.shutdown(socket.SHUT_WR)
+                there, _ = far.accept()
+                with near, there:
+                    got = 0
+                    while data := there.recv(65536):
+                        got += len(data)
+                self.assertEqual(got, 64 * 1024)
+                self.assertGreater(time.monotonic() - began, 0.7)
+            finally:
+                wire.kill()
+                wire.wait()
 
     def test_a_process_not_running_this_checkouts_binary_is_never_ours(self):
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
