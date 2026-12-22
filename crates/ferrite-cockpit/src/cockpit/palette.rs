@@ -1277,8 +1277,15 @@ impl CockpitView {
     /// ⇧⇥ (FL-9): the focused Thread's next permission mode, through the
     /// Session's own control; the mode segment follows its announcement. A
     /// Session that offers no modes keeps ⇧⇥'s old step: back through the
-    /// Pane's files, tool calls and code actions.
+    /// Pane's files, tool calls and code actions. With something over the
+    /// Thread it steps back through that one's controls, as ⇥ steps on.
     pub(super) fn cycle_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.thread_covered(cx) {
+            if !self.sheet_float_open() {
+                window.focus_prev(cx);
+            }
+            return;
+        }
         if let Some((draft, next)) = self.panes.get(self.focused(cx)).and_then(|pane| {
             let id = pane.identity.draft()?;
             let draft = pane.read(cx).draft()?;

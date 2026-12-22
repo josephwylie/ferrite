@@ -355,6 +355,38 @@ fn shift_tab_cycles_the_permission_mode(cx: &mut TestAppContext) {
         }));
 }
 
+/// With a page, a sheet or a float over the Thread, ⇧⇥ leaves its mode alone.
+#[gpui::test]
+fn shift_tab_leaves_a_covered_threads_mode_alone(cx: &mut TestAppContext) {
+    let (core, fake) = cockpit("mode-cycle-covered", 1);
+    *fake.native_controls.borrow_mut() = true;
+    bind_production_keys(cx);
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    hold_nav_open(&view, cx);
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    tick(cx);
+    let mut reached = Vec::new();
+    for over in ["nav-pull-requests", "nav-usage", "cmd-,", "cmd-k", "cmd-/"] {
+        if over.starts_with("nav") {
+            let button = cx.debug_bounds(over).unwrap();
+            cx.simulate_click(button.center(), gpui::Modifiers::none());
+        } else {
+            cx.simulate_keystrokes(over);
+        }
+        tick(cx);
+        assert!(view.read_with(cx, |view, cx| view.thread_covered(cx)), "{over} covers the Thread");
+        cx.simulate_keystrokes("shift-tab");
+        tick(cx);
+        if !std::mem::take(&mut *fake.controls.borrow_mut()).is_empty() {
+            reached.push(over);
+        }
+        cx.simulate_keystrokes("escape");
+        tick(cx);
+        assert!(!view.read_with(cx, |view, cx| view.thread_covered(cx)), "{over} is gone");
+    }
+    assert!(reached.is_empty(), "⇧⇥ changed the mode under {reached:?}");
+}
+
 /// FL-16 / FL-17, ADR 0040: the Inbox is the nav's list, requests
 /// first; ⌘I hands it the keys on its first card, ↑↓ walk it and stop at
 /// its ends, Esc gives the keys back without interrupting; the unread

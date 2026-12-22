@@ -451,11 +451,8 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
         ("down".into(), "pull_requests::Next", Some("PullRequests")),
         ("enter".into(), "pull_requests::Open", Some("PullRequests")),
         ("escape".into(), "pull_requests::Back", Some("PullRequests")),
-        // The Usage destination closes on esc, and ⇥ walks its controls, not
-        // the Composer behind it.
+        // The Usage destination closes on esc.
         ("escape".into(), "usage::Back", Some("Usage")),
-        ("tab".into(), "root::Tab", Some("Usage")),
-        ("shift-tab".into(), "root::TabPrev", Some("Usage")),
         // The floats' own keys, each in its float's context, deeper than the
         // Cockpit's: the palette (↑↓ or ⇥ select, ⏎ open, esc), the notifications list (↑↓ select, ⏎
         // open, ⌫ dismiss, esc) and the shortcuts sheet (↑↓ scroll, esc).
