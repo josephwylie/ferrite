@@ -654,6 +654,12 @@ impl BackgroundView {
         cx.notify();
     }
 
+    /// `thread`'s line opens on its tree, or stays open.
+    pub(super) fn open_line(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
+        self.opened.entry(thread).or_default();
+        cx.notify();
+    }
+
     /// Whether `thread`'s line is open on its tree.
     fn is_open(&self, thread: ThreadKey) -> bool {
         self.opened.contains_key(&thread)

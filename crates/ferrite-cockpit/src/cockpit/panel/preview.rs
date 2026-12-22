@@ -875,6 +875,10 @@ impl CockpitView {
             let Some(thread) = self.panes[index].thread() else {
                 continue;
             };
+            // A Panel saved for one, by a build that opened its links there.
+            if self.panel.side_chat.read(cx).owns(thread) {
+                continue;
+            }
             let wanted = match self.active_surface(thread) {
                 Some(SurfaceId::File(path)) => path,
                 Some(SurfaceId::Browser) => PathBuf::from(BROWSER_PATH),

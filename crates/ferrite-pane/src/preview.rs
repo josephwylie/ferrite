@@ -690,6 +690,29 @@ impl Preview {
         state.opened += 1;
     }
 
+    /// What was opened here for a Panel (a document, web pages, files of
+    /// another machine, annotations) opens in `to` instead, as if it had
+    /// been opened there. The lightbox stays: it is over the window, not in
+    /// a Panel.
+    pub fn hand_to(&self, to: &Preview) {
+        let mut from = self.state.lock().unwrap();
+        let document = from.document.take();
+        let files = std::mem::take(&mut from.file_requests);
+        let urls = std::mem::take(&mut from.browser_urls);
+        let requests = std::mem::take(&mut from.annotation_requests);
+        let edits = std::mem::take(&mut from.annotation_edits);
+        drop(from);
+        let mut state = to.state.lock().unwrap();
+        state.file_requests.extend(files);
+        state.browser_urls.extend(urls);
+        state.annotation_requests.extend(requests);
+        state.annotation_edits.extend(edits);
+        drop(state);
+        if let Some(document) = document {
+            to.set(document);
+        }
+    }
+
     /// Close the preview (esc in it, its ×, ⌘W while it holds focus).
     pub fn close(&self) {
         let mut state = self.state.lock().unwrap();
