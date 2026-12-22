@@ -71,7 +71,8 @@ exactly four H2s in order: `Sub-features`, `How to get to it (user POV)`,
 - [Projects](./projects.md): register, list, rename and park a Project.
 - [Worktrees](./worktrees.md): create a worktree, start a Thread in it, remove it.
 - [Toasts](./toasts.md): `notification show` puts a toast in every window.
-- [Sheets](./sheets.md): the five full-window dialogs, one at a time, and a cheap Factory Task.
+- [Background work](./background.md): the line under a transcript, its list, and how ended work reads.
+- [Sheets](./sheets.md): the full-window dialogs, one at a time, and a cheap Factory Task.
 - [Popups](./popups.md): the five menus and cards in one slot, the keyboard and Escape.
 - [Usage](./usage.md): every account's windows on one page, from the nav's foot.
 - [Files](./files.md): file tabs, moved along, shown and closed with the keyboard.
