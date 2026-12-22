@@ -57,9 +57,12 @@ fn drawn(cx: &mut gpui::VisualTestContext, selector: &str) -> String {
 fn details_lists_the_work_under_the_line_until_hide(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("background-tree", 1);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    running(&fake, &[("task:1", "cargo test"), ("task:2", "npm run dev")]);
+    let long = format!("cargo test {}", "--package ferrite ".repeat(12));
+    running(&fake, &[("task:1", &long), ("task:2", "npm run dev")]);
     tick(cx);
     assert!(debug_bounds(cx, "background-tree".into()).is_none());
+    let title = drawn(cx, "background-work-title");
+    assert!(title.ends_with("2 commands"), "the labels give way first: {title}");
     assert!(
         debug_bounds(cx, "background-work-detail".into()).is_some(),
         "several tasks list their labels after the title"
@@ -68,6 +71,7 @@ fn details_lists_the_work_under_the_line_until_hide(cx: &mut TestAppContext) {
     press_details(cx);
     assert!(!view.read_with(cx, |view, cx| view.sheet_up(cx)), "nothing covers the window");
     assert_eq!(drawn(cx, "background-details"), "Hide");
+    assert!(debug_bounds(cx, "background-work-detail".into()).is_none(), "the list has the labels");
     let line = bounds(cx, "background-work-line".into());
     let first = bounds(cx, "background-tree-task:1".into());
     let second = bounds(cx, "background-tree-task:2".into());

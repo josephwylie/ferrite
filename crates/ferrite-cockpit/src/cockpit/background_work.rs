@@ -446,13 +446,17 @@ impl BackgroundView {
         let work = inputs.line_work();
         let waiting = inputs.waiting(&work);
         let tasks: Vec<BackgroundTask> = work.iter().map(|work| work.task.clone()).collect();
-        let presented = pane::present_background_work(&tasks, waiting)?;
+        let mut presented = pane::present_background_work(&tasks, waiting)?;
         let stop = self.stop_control(inputs, &work);
+        let open = self.opened.get(&thread).cloned();
+        // The tree says what each piece is doing, and for how long.
+        if open.is_some() {
+            presented.description = None;
+        }
         let single = match work.as_slice() {
-            [only] => only.task.launched,
+            [only] if open.is_none() => only.task.launched,
             _ => None,
         };
-        let open = self.opened.get(&thread).cloned();
         let branches = if open.is_some() { branches(inputs, &work) } else { Vec::new() };
         let clock_widths: Vec<usize> = clocks(&work, open.is_some())
             .map(|launched| clock_reading(launched).len())

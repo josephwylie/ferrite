@@ -358,7 +358,7 @@ pub struct NowLine {
 
 /// One line (T3's `ThreadNowLine`): icon, title and description in 12px
 /// muted words that give way to the actions at the right (so `Stop` stays
-/// reachable), fading in over `motion::LINE_IN`, named `{name}-line`.
+/// reachable), the title only once the description has, fading in over `motion::LINE_IN`, named `{name}-line`.
 /// `actions` are inline buttons or a clock; `details` stand right under it.
 pub fn now_line(
     name: &'static str,
@@ -400,11 +400,19 @@ pub fn now_line(
                 .flex()
                 .min_w_0()
                 .gap(px(theme::S2))
-                .child(div().min_w_0().truncate().child(SharedString::from(title)))
+                .child(
+                    div()
+                        .debug_selector(move || format!("{name}-title"))
+                        .flex_shrink_0()
+                        .max_w_full()
+                        .truncate()
+                        .child(SharedString::from(title)),
+                )
                 .children(description.map(|description| {
                     div()
                         .flex()
                         .min_w_0()
+                        .overflow_x_hidden()
                         .opacity(theme::BACKGROUND_LINE_DETAIL_OPACITY)
                         .child(description)
                 })),
@@ -547,5 +555,47 @@ mod tests {
             several.description.as_deref(),
             Some("Run sleep command: Running python")
         );
+    }
+
+    /// A line whose description is links, as the Delegates one's is.
+    struct Line(&'static str);
+
+    impl Render for Line {
+        fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            let names = div().flex().min_w_0().children((0..3).map(|at| {
+                div().flex().whitespace_nowrap().child(inline_action(
+                    ("name", at as usize),
+                    "A delegate with a long title of its own",
+                    TEXT_2,
+                    cx,
+                ))
+            }));
+            let action = div().debug_selector(|| "action".into()).child("Open approval");
+            let line = NowLine {
+                icon: icons::CIRCLE_DASHED,
+                needs_you: true,
+                title: self.0.into(),
+                description: Some(names.into_any_element()),
+            };
+            now_line("test", 1, line, vec![action.into_any_element()], None)
+        }
+    }
+
+    /// The description gives way before the title does, and both before the
+    /// action.
+    #[gpui::test]
+    fn the_title_is_cut_only_when_it_alone_does_not_fit(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui::component::init);
+        for (title, cut) in [
+            ("3 delegates need your approval", false),
+            ("Many delegates on many machines need your approval before they can go on", true),
+        ] {
+            let (_, cx) = cx.add_window_view(|_, _| Line(title));
+            cx.simulate_resize(gpui::size(px(400.), px(200.)));
+            let drawn = cx.update(|window, _| window.debug_text("test-title")).unwrap();
+            assert_eq!(drawn[0].ends_with('\u{2026}'), cut, "{drawn:?}");
+            let (title, action) = (cx.debug_bounds("test-title").unwrap(), cx.debug_bounds("action").unwrap());
+            assert!(title.right() <= action.left() && action.right() <= px(400.));
+        }
     }
 }
