@@ -21,28 +21,38 @@ use super::*;
 use crate::cockpit::surfaces::SurfaceId;
 
 impl CockpitView {
-    /// Tell `pane`'s transcript what `subject` of `thread` holds after its
-    /// first `skip` blocks. The compact, read-only twin of
-    /// `sync_transcript`, for the side chat's tabs: no subagents, rewinds,
-    /// Reply or Decisions, as they have no Pane's Composer to reply into.
-    pub(super) fn sync_compact_transcript(
+    /// Tell `pane`'s transcript what its fork `thread` holds after its
+    /// first `skip` blocks, and what it asks of the operator. The compact
+    /// twin of `sync_transcript`, for the side chat's tabs: no subagents,
+    /// rewinds or Reply.
+    fn sync_compact_transcript(
         &self,
         thread: ThreadKey,
-        subject: &Subject,
-        pane: &PaneView,
+        pane: &Entity<PaneView>,
         skip: usize,
         cx: &mut gpui::App,
     ) {
         let reduce_motion = cx.reduce_motion();
+        let tail = self.decision_tail(pane, cx);
+        let pane = pane.clone();
         // The model is lent, not written: the transcript copies what it
         // borrows of it under its own update.
         self.cockpit.update(cx, |model, cx| {
             let Some(open) = model.thread(thread) else {
                 return;
             };
-            let Some(subject_view) = open.activity().subject(subject) else {
+            let Some(subject_view) = open.activity().subject(&Subject::Main) else {
                 return;
             };
+            let pane = pane.read(cx);
+            // The gated call hides while its request waits as the tail row.
+            let pending_call = tail
+                .as_ref()
+                .and_then(|_| open.pending())
+                .map(|decision| decision.tool_use_id.clone())
+                .filter(|call| !call.is_empty());
+            let disclosure = pane.transcript_disclosure_snapshot();
+            let preview = pane.preview.clone();
             let namespace = pane.text_namespace();
             let revision = subject_view.presentation_revision();
             let status = pane::transcript_status(subject_view.status(), subject_view.fresh());
@@ -72,8 +82,8 @@ impl CockpitView {
                 signal_status: Some(status),
                 reading_size,
                 working,
-                tail: None,
-                pending_call: None,
+                tail,
+                pending_call,
                 workspace,
                 solo: false,
                 agents: Default::default(),
@@ -100,10 +110,9 @@ impl CockpitView {
                             pane::rendered_window(transcript.blocks()).to_vec();
                         let first = transcript.blocks().len() - blocks.len();
                         blocks.drain(..skip.saturating_sub(first).min(blocks.len()));
-                        let disclosure = pane.transcript_disclosure_snapshot();
                         ferrite_pane::transcript::TranscriptBody {
                             blocks,
-                            preview: pane.preview.clone(),
+                            preview,
                             expanded: disclosure.0,
                             target: disclosure.1,
                         }
@@ -225,6 +234,39 @@ impl CockpitView {
         }
     }
 
+    /// `thread` is a side chat's fork, or its side chat waits on the
+    /// operator and it does not itself: the operator lands on the side
+    /// chat's Thread with its tab shown, as a fork has no Pane. False for
+    /// any other.
+    pub(super) fn land_on_side_chat(&mut self, thread: ThreadKey, cx: &mut Context<Self>) -> bool {
+        let asks_itself =
+            self.cockpit.read(cx).thread(thread).is_some_and(|open| !open.pending_decisions().is_empty());
+        let fork = self.waiting_side_chat(thread, cx).filter(|_| !asks_itself).unwrap_or(thread);
+        let Some((owner, tab)) = self.panel.side_chat.read(cx).tab_of(fork) else {
+            return false;
+        };
+        if self.pane_for(owner).is_some() {
+            self.focus_thread(owner, cx);
+        } else {
+            self.revive_thread(owner, cx);
+        }
+        self.upsert_surface(owner, SurfaceId::SideChat(tab), cx);
+        self.panel.side_chat.update(cx, |chat, _| chat.want_focus());
+        true
+    }
+
+    /// The side chat of `owner` that waits on the operator. It has no nav
+    /// row, so its owner's says so.
+    pub(super) fn waiting_side_chat(&self, owner: ThreadKey, cx: &gpui::App) -> Option<ThreadKey> {
+        let chat = self.panel.side_chat.read(cx);
+        chat.forks_held().find(|fork| {
+            chat.tab_of(*fork).is_some_and(|(of, _)| of == owner)
+                && self.cockpit.read(cx).thread(*fork).is_some_and(|open| {
+                    open.pending_decisions().iter().any(|request| request.decision.blocks_execution())
+                })
+        })
+    }
+
     /// Put a fork away with its tab. Deleted, so it leaves no Thread
     /// behind — but a fork that works in a legacy worktree would take the
     /// operator's checkout with it, so that one is only parked.
@@ -261,12 +303,47 @@ impl CockpitView {
         }
     }
 
-    /// Whether the shown side chat's field holds the keyboard, so ⌘W
-    /// closes its tab (`close_panel_in_focus`).
+    /// Whether the keyboard is in the shown side chat, its line or a
+    /// request's card: its keys are then the side chat's, never those of
+    /// the Thread beside it.
     pub(super) fn side_chat_holds_focus(&self, window: &Window, cx: &gpui::App) -> bool {
-        self.focused_thread(cx).is_some_and(|owner| {
-            self.panel.side_chat.read(cx).holds_focus(owner, window, cx)
-        })
+        self.side_chat_shown(cx).is_some() && self.panel.side_chat.read(cx).holds_focus(window, cx)
+    }
+
+    /// ↵ the side chat's line did not take, or ⌘↵: what is on the line
+    /// goes to its fork; an empty one sends the question it has answered.
+    pub(super) fn submit_side_chat(&mut self, cx: &mut Context<Self>) {
+        let Some((_, tab)) = self.side_chat_shown(cx) else {
+            return;
+        };
+        if self.panel.side_chat.update(cx, |chat, cx| chat.ask(tab, cx)) {
+            return;
+        }
+        let shown = self.side_chat_drawn(cx).and_then(|fork| self.conversation(fork, cx));
+        if let Some(pane) = shown {
+            self.send_ready_question(&pane, cx);
+        }
+    }
+
+    /// Escape in the side chat: a request's open menu or note closes, else
+    /// its own agent stops while it runs.
+    pub(super) fn interrupt_side_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(fork) = self.side_chat_drawn(cx) else {
+            return;
+        };
+        let asked = self
+            .conversation(fork, cx)
+            .and_then(|pane| Some((self.shown_request(&pane, cx)?, pane)));
+        if asked.is_some_and(|(request, pane)| self.close_decision_note(&pane, &request.handle, window, cx)) {
+            return;
+        }
+        if !self.machine_lost(fork.machine(), cx)
+            && self.cockpit.read(cx).thread(fork).is_some_and(|open| turn_running(&open))
+        {
+            self.cockpit.update(cx, |cockpit, _| cockpit.interrupt(fork));
+            self.facts.acted(self.cockpit.read(cx), fork);
+        }
+        cx.notify();
     }
 
     pub(super) fn on_side_chat_event(
@@ -338,7 +415,7 @@ impl CockpitView {
         let inputs = Source::of(&cx.entity(), |root: &Self, forks: &Forks, cx| {
             root.side_chat_inputs(forks, cx)
         });
-        cx.new(|_| SideChatView::new(inputs))
+        cx.new(|cx| SideChatView::new(inputs, cx))
     }
 
     /// The Thread whose Panel shows a side chat this frame, and its tab.
@@ -357,13 +434,14 @@ impl CockpitView {
         let Some((owner, tab)) = self.side_chat_shown(cx) else {
             return;
         };
-        self.panel.side_chat.update(cx, |chat, cx| {
-            if let Some((Fork { thread, inherited: Some(inherited) }, pane)) =
-                chat.shown_conversation(owner, tab)
-            {
-                self.sync_compact_transcript(thread, &Subject::Main, pane, inherited, cx);
-            }
-        });
+        let Some(Fork { thread, inherited: Some(inherited) }) =
+            self.panel.side_chat.read(cx).fork(owner, tab)
+        else {
+            return;
+        };
+        if let Some(pane) = self.conversation(thread, cx) {
+            self.sync_compact_transcript(thread, &pane, inherited, cx);
+        }
     }
 
     /// Everything the side chat draws from: the tab the Panel shows, and
@@ -384,6 +462,9 @@ impl CockpitView {
             tab,
             shown: self.panel_thread(cx) == Some(owner),
             answered,
+            asking: fork
+                .and_then(|fork| self.cockpit.read(cx).thread(fork.thread))
+                .is_some_and(|open| !open.pending_decisions().is_empty()),
             blocked: self.bring_back_blocked(owner, fork, cx),
             confirm_delete: self.prefs.settings.confirm_delete,
         })

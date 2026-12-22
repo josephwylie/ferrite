@@ -16,6 +16,24 @@ use gpui::App;
 use ferrite_core::ThreadKey;
 
 impl CockpitView {
+    /// What draws `thread`'s conversation, where its requests are asked and
+    /// answered: its Pane, else the side chat tab whose fork it is.
+    pub(super) fn conversation(&self, thread: ThreadKey, cx: &App) -> Option<Entity<PaneView>> {
+        match self.pane_for(thread) {
+            Some(index) => Some(Entity::clone(&self.panes[index])),
+            None => self.panel.side_chat.read(cx).conversation(thread),
+        }
+    }
+
+    /// The conversation the keyboard is in: the side chat's while it is
+    /// there, else the focused Pane's.
+    fn keyed_conversation(&self, window: &Window, cx: &App) -> Option<Entity<PaneView>> {
+        if self.side_chat_holds_focus(window, cx) {
+            return self.conversation(self.side_chat_drawn(cx)?, cx);
+        }
+        self.panes.get(self.focused(cx)).map(|pane| Entity::clone(pane))
+    }
+
     pub(super) fn on_decision_event(
         &mut self,
         _: &Entity<DecisionsView>,
@@ -62,14 +80,10 @@ impl CockpitView {
                 self.send_decision_note(*thread, handle, window, cx)
             }
             DecisionEvent::CloseNote { thread, handle } => {
-                let Some(index) = self.pane_for(*thread) else {
+                let Some(pane) = self.conversation(*thread, cx) else {
                     return;
                 };
-                let pane = self.panes[index].identity;
-                let back = self.note_back(index, cx);
-                self.decisions.update(cx, |decisions, cx| {
-                    decisions.close_note(pane, handle, &back, window, cx)
-                });
+                self.close_decision_note(&pane, handle, window, cx);
             }
             DecisionEvent::Answered {
                 thread,
@@ -87,6 +101,23 @@ impl CockpitView {
                 cx.notify();
             }
         }
+        self.side_chat_answered(event, window, cx);
+    }
+
+    /// A side chat's card goes once it is answered, and the keyboard may
+    /// have been in it: it goes to that side chat's line, never the
+    /// Thread's.
+    fn side_chat_answered(&mut self, event: &DecisionEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let (thread, handle) = event.request();
+        if self.side_chat_drawn(cx) != Some(thread)
+            || !self.side_chat_holds_focus(window, cx)
+            || self.still_waiting(thread, handle, cx)
+        {
+            return;
+        }
+        if let Some(pane) = self.conversation(thread, cx) {
+            window.focus(&self.note_back(&pane, cx), cx);
+        }
     }
 }
 
@@ -103,18 +134,18 @@ fn card_tail(cards: Cards) -> ferrite_pane::transcript::TranscriptTail {
 }
 
 impl CockpitView {
-    /// The Decision row(s) this Pane's transcript draws after its last row
+    /// The Decision row(s) `pane`'s transcript draws after its last row
     /// (`TranscriptPresentation.tail`): every request its selected Subject shows,
     /// as one transcript row each. `key` changes whenever what they draw
     /// does — a request, its sending state, the cursor, a note, a pick, an
     /// error, the head's words.
     pub(crate) fn decision_tail(
         &self,
-        index: usize,
+        pane: &Entity<PaneView>,
         cx: &App,
     ) -> Option<ferrite_pane::transcript::TranscriptTail> {
-        let cards = self.decision_cards(index, cx)?;
-        let kept_in = Some(self.panes[index].read(cx).geometry.clone());
+        let cards = self.decision_cards(pane, cx)?;
+        let kept_in = Some(pane.read(cx).geometry.clone());
         Some(card_tail(Cards { kept_in, ..cards }))
     }
 
@@ -325,38 +356,40 @@ impl CockpitView {
     }
 
     fn decision_key(&mut self, key: DecisionKey, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.decision_key_taken(self.focused(cx), key, window, cx) {
+        let taken = self
+            .keyed_conversation(window, cx)
+            .is_some_and(|pane| self.decision_key_taken(&pane, key, window, cx));
+        if !taken {
             cx.propagate();
         }
     }
 
-    /// `key` on the request Pane `index` shows, answered by the Decisions'
+    /// `key` on the request `pane` shows, answered by the Decisions'
     /// view; false when nothing there takes it.
     pub(super) fn decision_key_taken(
         &mut self,
-        index: usize,
+        pane: &Entity<PaneView>,
         key: DecisionKey,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(target) = self.key_target(index, None, cx) else {
+        let Some(target) = self.key_target(pane, None, cx) else {
             return false;
         };
         self.decisions
             .update(cx, |decisions, cx| decisions.key(key, &target, window, cx))
     }
 
-    /// What a Decision key on Pane `index` acts on: `request`, else the
-    /// first request it shows.
+    /// What a Decision key on `pane` acts on: `request`, else the first
+    /// request it shows.
     fn key_target(
         &self,
-        index: usize,
+        pane: &Entity<PaneView>,
         request: Option<PendingDecision>,
         cx: &App,
     ) -> Option<KeyTarget> {
-        let pane = self.panes.get(index)?;
-        let thread = pane.thread()?;
-        let request = request.or_else(|| self.shown_request(index, cx))?;
+        let thread = pane.read(cx).thread()?;
+        let request = request.or_else(|| self.shown_request(pane, cx))?;
         let approval = pane::questions_of(&request.decision).is_none()
             && matches!(request.decision.kind, ferrite_core::DecisionKind::Approval);
         let approval_rows = if approval {
@@ -370,11 +403,11 @@ impl CockpitView {
             Vec::new()
         };
         Some(KeyTarget {
-            pane: pane.identity,
+            pane: pane.read(cx).identity,
             thread,
             request,
             approval_rows,
-            back: self.note_back(index, cx),
+            back: self.note_back(pane, cx),
         })
     }
 
@@ -395,9 +428,24 @@ impl CockpitView {
         handle: &DecisionHandle,
         cx: &mut Context<Self>,
     ) -> Option<String> {
-        let pane = self.panes[self.pane_for(thread)?].identity;
+        let pane = self.conversation(thread, cx)?.read(cx).identity;
         self.decisions
             .update(cx, |decisions, cx| decisions.take_note(pane, handle, cx))
+    }
+
+    /// esc on `pane`'s request `handle`: the split button's open menu
+    /// closes, else its open note. Whether either was open.
+    pub(super) fn close_decision_note(
+        &mut self,
+        pane: &Entity<PaneView>,
+        handle: &DecisionHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let back = self.note_back(pane, cx);
+        let pane = pane.read(cx).identity;
+        self.decisions
+            .update(cx, |decisions, cx| decisions.close_note(pane, handle, &back, window, cx))
     }
 
     /// ⏎ in the note: the cursor's option goes with the note.
@@ -408,7 +456,7 @@ impl CockpitView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(index) = self.pane_for(thread) else {
+        let Some(pane) = self.conversation(thread, cx) else {
             return;
         };
         let request = self.cockpit.read(cx).thread(thread).and_then(|open| {
@@ -417,21 +465,22 @@ impl CockpitView {
                 .find(|request| &request.handle == handle)
                 .cloned()
         });
-        if let Some(target) = request.and_then(|request| self.key_target(index, Some(request), cx)) {
+        if let Some(target) = request.and_then(|request| self.key_target(&pane, Some(request), cx)) {
             self.decisions.update(cx, |decisions, cx| {
                 decisions.key(DecisionKey::Confirm, &target, window, cx)
             });
         }
-        window.focus(&self.note_back(index, cx), cx);
+        window.focus(&self.note_back(&pane, cx), cx);
     }
 
-    /// Where the keyboard goes as Pane `index`'s note closes: its Composer
-    /// on Main, else its transcript.
-    fn note_back(&self, index: usize, cx: &App) -> FocusHandle {
-        if self.panes[index].read(cx).is_main() {
-            self.panes[index].read(cx).composer.read(cx).focus_handle(cx)
+    /// Where the keyboard goes as `pane`'s note closes: its Composer on
+    /// Main, else its transcript.
+    fn note_back(&self, pane: &Entity<PaneView>, cx: &App) -> FocusHandle {
+        let pane = pane.read(cx);
+        if pane.is_main() {
+            pane.composer.read(cx).focus_handle(cx)
         } else {
-            self.panes[index].read(cx).transcript_focus.clone()
+            pane.transcript_focus.clone()
         }
     }
 
@@ -439,7 +488,7 @@ impl CockpitView {
     /// keyboard while it is open (the render's focus snap asks).
     pub(super) fn decision_note_focus(&self, cx: &App) -> Option<FocusHandle> {
         let pane = self.panes.get(self.focused(cx))?;
-        let request = self.shown_request(self.focused(cx), cx)?;
+        let request = self.shown_request(pane, cx)?;
         self.decisions
             .read(cx)
             .note_focus(pane.identity, &request.handle, cx)
@@ -467,10 +516,14 @@ impl CockpitView {
     }
 
     /// ⌘⏎ / ⇧⌘⏎, the approval buttons' chords: they answer whether or not
-    /// text is on the line, a Subagent's approval as Main's.
+    /// text is on the line, a Subagent's or a side chat's approval as
+    /// Main's.
     pub(super) fn answer_chorded(&mut self, answer: Answer, window: &mut Window, cx: &mut Context<Self>) {
-        if self.panes.get(self.focused(cx)).is_some_and(|pane| !pane.read(cx).is_main()) {
-            self.answer_subject(answer, cx);
+        let keyed = self.keyed_conversation(window, cx);
+        if self.side_chat_holds_focus(window, cx) || keyed.as_ref().is_some_and(|pane| !pane.read(cx).is_main()) {
+            if let Some(pane) = keyed {
+                self.answer_shown(&pane, answer, cx);
+            }
         } else {
             self.answer(answer, window, cx);
         }
@@ -538,38 +591,35 @@ impl CockpitView {
 
     /// Jump to the next Thread waiting on the operator.
     pub(super) fn next_decision(&mut self, _: &NextDecision, window: &mut Window, cx: &mut Context<Self>) {
-        let focused = self.focused(cx);
         let mut requests = Vec::new();
         // The answer order (`Cockpit::needs_you`): ⌘D walks the answer
         // queue top to bottom, so its first press lands on the answer target.
         let queue = self.cockpit.read(cx).needs_you();
-        let mut panes: Vec<&CockpitPane> = self.panes.iter().collect();
-        panes.sort_by_key(|pane| {
-            pane.thread()
-                .and_then(|thread| queue.iter().position(|queued| *queued == thread))
-                .unwrap_or(usize::MAX)
-        });
-        for pane in panes {
-            if let Some(thread) = pane.thread() {
-                if let Some(open) = self.cockpit.read(cx).thread(thread) {
-                    for request in open.pending_decisions() {
-                        requests.push((
-                            thread,
-                            request
-                                .subject
-                                .clone()
-                                .unwrap_or(ferrite_core::activity::Subject::Main),
-                        ));
-                    }
-                }
+        // An owned Thread's come last: the queue leaves them out.
+        let owned = self.panes.iter().filter_map(|pane| pane.thread());
+        let owned: Vec<_> = owned.filter(|thread| !queue.contains(thread)).collect();
+        for thread in queue.into_iter().chain(owned) {
+            let side_chat = self.panel.side_chat.read(cx).owns(thread);
+            if !side_chat && self.pane_for(thread).is_none() {
+                continue;
+            }
+            let Some(open) = self.cockpit.read(cx).thread(thread) else {
+                continue;
+            };
+            for request in open.pending_decisions() {
+                // A side chat shows its subagents' requests with its own.
+                let subject = request.subject.clone().filter(|_| !side_chat);
+                requests.push((thread, subject.unwrap_or(ferrite_core::activity::Subject::Main)));
             }
         }
-        let current = self
-            .panes
-            .get(focused)
-            .and_then(|pane| pane.thread().map(|thread| (thread, pane.read(cx).selected.clone())));
+        let current = self.keyed_conversation(window, cx).and_then(|pane| {
+            let pane = pane.read(cx);
+            Some((pane.thread()?, pane.selected.clone()))
+        });
         if let Some((thread, subject)) = subagents::next_request(requests, current.as_ref()) {
-            self.select_subject(thread, subject, window, cx);
+            if !self.land_on_side_chat(thread, cx) {
+                self.select_subject(thread, subject, window, cx);
+            }
         }
     }
 
@@ -647,21 +697,14 @@ impl CockpitView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let index = self.focused(cx);
-        let typing = self
-            .panes
-            .get(index)
-            .is_some_and(|pane| pane.read(cx).is_main() && !pane.read(cx).composer.read(cx).is_empty());
-        if !typing
-            && !self.unread(window, cx)
-            && self.decision_key_taken(index, decisions::DecisionKey::Pick(option), window, cx)
-        {
+        let Some(pane) = self.keyed_conversation(window, cx) else {
+            return;
+        };
+        let composer = pane.read(cx).composer.clone();
+        let typing = pane.read(cx).is_main() && !composer.read(cx).is_empty();
+        if !typing && !self.unread(window, cx) && self.decision_key_taken(&pane, DecisionKey::Pick(option), window, cx) {
             return;
         }
-        if let Some(pane) = self.panes.get(index) {
-            pane.read(cx).composer
-                .clone()
-                .update(cx, |composer, cx| composer.insert(digit, cx));
-        }
+        composer.update(cx, |composer, cx| composer.insert(digit, cx));
     }
 }

@@ -92,7 +92,7 @@ impl CockpitView {
             None => len - 1,
         };
         let thread = order[next as usize];
-        self.switch_thread(window, cx, |view, _, cx| view.focus_thread(thread, cx));
+        self.switch_thread(window, cx, |view, _, cx| view.land_on_thread(thread, cx));
     }
 
     /// The Thread below the shown one in the sidebar, wrapping, that takes a
@@ -116,17 +116,7 @@ impl CockpitView {
             .checked_sub(1)
             .and_then(|at| self.thread_order(cx).get(at).copied());
         if let Some(thread) = thread {
-            self.switch_thread(window, cx, |view, _, cx| view.focus_thread(thread, cx));
-        }
-    }
-
-    /// A Thread row's press, and ⏎ on it: an open Thread takes the screen;
-    /// a parked one revives.
-    pub(super) fn open_nav_row(&mut self, key: ThreadKey, cx: &mut Context<Self>) {
-        if self.pane_for(key).is_some() {
-            self.focus_thread(key, cx);
-        } else {
-            self.revive_thread(key, cx);
+            self.switch_thread(window, cx, |view, _, cx| view.land_on_thread(thread, cx));
         }
     }
 }

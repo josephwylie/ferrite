@@ -1,0 +1,36 @@
+# Side chat
+
+A tab of the Panel that asks a fork of the Thread's agent quick questions and leaves the
+Thread as it is. What its agent asks (an approval, a question) shows in the tab and is
+answered there. While the keyboard is in the side chat, its keys act on the side chat's
+agent alone.
+
+## Sub-features
+
+- `side-chat-ask` a question goes to the fork; the Thread's chat does not change.
+- `side-chat-decision` an approval shows in the tab, and its buttons and keys answer it.
+- `side-chat-escape` Escape stops the side chat's agent, never the Thread's.
+- `side-chat-hidden` while its tab is hidden, a request marks the Thread's nav row; the row, `cmd-d` and the alert open the tab.
+
+## How to get to it (user POV)
+
+- The Panel's `+` menu, then `Side chat` (`s`).
+- In its line: `enter` or `cmd-enter` sends, `escape` stops its agent, `cmd-w` closes it.
+- On a waiting request: `Allow once` and `Deny`, `1` to `3`, `cmd-enter`, `cmd-.`.
+
+## Driving it with fv
+
+Preconditions: a run launched with `--operator-home` where `claude` is signed in there,
+and Thread `1` with one finished turn (the core recipe in `SKILL.md`): an agent with no
+turn has nothing to fork.
+
+- **Open.** Show the Panel (`fv key cmd-alt-b`), `fv click --selector panel-plus`, `fv key s`. `fv find side-chat-composer` answers; `fv focus` names `SideChat`.
+- **Decision.** `fv type "Use the Bash tool to run: touch side.txt . Do nothing else."`, `fv key enter`, then wait until `fv cli -- thread get 2` says `blocked` (the fork is Thread `2` in a fresh run). `fv find decision-head` lies inside `fv find side-chat`. `fv shot side-chat-approval`. `fv key 1`: the card goes and `repo/side.txt` exists.
+- **Hidden.** Ask for another tool, then hide the Panel (`fv key cmd-alt-b`). `fv shot side-chat-hidden`: the Thread's nav row has the amber dot. `fv key cmd-d`, or a press on the row, brings the Panel back on the side chat with its card. So does the row from another tab, and from another Thread.
+- **Menu.** On a waiting card, `fv click --selector request-more-2-<serial>`: `fv find decision-allow-menu` ends inside the window, at the Panel's default width and dragged to its least.
+- **Escape.** Have the Thread run `sleep 45 && touch main.txt` (`fv cli -- agent prompt 1 "…"`) and the side chat `sleep 60 && touch side-late.txt`, and allow both (`fv cli -- decision answer`). With the keyboard in the side chat, `fv key escape`: `thread get 2` says `interrupted` and `thread get 1` still `working`. `main.txt` comes, `side-late.txt` never does.
+
+## Gotchas
+
+- The fork is a Thread of the Server that no window lists: `decision list` names it by its own id, not by the Thread's.
+- Give the side chat a command for a long turn, not a long text: a debug build draws a reply of thousands of lines so slowly that `fv` times out.
