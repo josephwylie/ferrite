@@ -13,8 +13,8 @@ use ferrite_ui::source::Source;
 use ferrite_ui::theme::*;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, Div, EventEmitter, FocusHandle, ScrollHandle, SharedString, Task, Window,
-    actions, div, px, rgb,
+    AnyElement, Context, Div, EventEmitter, FocusHandle, Pixels, ScrollHandle, SharedString, Task,
+    TextStyle, Window, actions, div, px, rgb,
 };
 
 use crate::accounts::{AccountUsage, AccountsInputs, percent, read_ago, tight, usages};
@@ -28,8 +28,9 @@ const KEY_CONTEXT: &str = "Usage";
 const ACCOUNT_W: f32 = SIDEBAR_W;
 const WINDOWS_W: f32 = TX_W;
 const WINDOWS_MIN_W: f32 = DOCK_THREAD_MIN_W;
-/// A window's name, share and reset time.
-const NAME_W: f32 = SETTINGS_ASIDE_W;
+/// The least a window's meter gives way to its name; its share and reset
+/// time.
+const METER_MIN_W: f32 = MODEL_PICKER_RAIL_W;
 const SHARE_W: f32 = AGE_W + S4;
 const RESET_W: f32 = MODEL_PICKER_RAIL_W;
 /// How often the reset times and pace marks are drawn again.
@@ -73,13 +74,14 @@ impl UsageView {
 }
 
 impl Render for UsageView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = ferrite_core::clock::system_time();
         let accounts = self
             .inputs
             .read(&(), cx)
             .map(|inputs| usages(&inputs, now))
             .unwrap_or_default();
+        let names_w = names_width(&accounts, window);
         div()
             .id("usage-page")
             .debug_selector(|| "usage-page".into())
@@ -106,15 +108,40 @@ impl Render for UsageView {
                     .children(
                         Provider::ALL
                             .into_iter()
-                            .filter_map(|provider| section(provider, &accounts, now)),
+                            .filter_map(|provider| section(provider, &accounts, names_w, now)),
                     ),
             )
     }
 }
 
+/// What the longest window name on the page takes, so every meter starts at
+/// one edge and no name is cut while there is room.
+fn names_width(accounts: &[AccountUsage], window: &Window) -> Pixels {
+    let style = TextStyle {
+        font_family: FONT_UI.into(),
+        ..window.text_style()
+    };
+    let width = |name: String| {
+        let run = style.to_run(name.len());
+        let text = window.text_system();
+        text.shape_line(name.into(), px(T_SM), &[run], None).width
+    };
+    accounts
+        .iter()
+        .flat_map(|account| account.limits.iter())
+        .map(|limit| width(limit.window.name()))
+        .fold(px(0.), Pixels::max)
+        .ceil()
+}
+
 /// A provider's accounts under its name, with their count past one; none
 /// where it has none.
-fn section(provider: Provider, accounts: &[AccountUsage], now: SystemTime) -> Option<Div> {
+fn section(
+    provider: Provider,
+    accounts: &[AccountUsage],
+    names_w: Pixels,
+    now: SystemTime,
+) -> Option<Div> {
     let accounts: Vec<_> = accounts
         .iter()
         .filter(|account| account.provider == provider)
@@ -147,7 +174,7 @@ fn section(provider: Provider, accounts: &[AccountUsage], now: SystemTime) -> Op
             accounts
                 .into_iter()
                 .enumerate()
-                .map(|(at, usage)| account(format!("usage-{word}-{at}"), usage, now)),
+                .map(|(at, usage)| account(format!("usage-{word}-{at}"), usage, names_w, now)),
         ),
     )
 }
@@ -155,7 +182,7 @@ fn section(provider: Provider, accounts: &[AccountUsage], now: SystemTime) -> Op
 /// An account: its name, which says under the pointer when it was read,
 /// its plan, and a line for each window; the lines go under the name where
 /// the page is narrow.
-fn account(id: String, usage: &AccountUsage, now: SystemTime) -> Div {
+fn account(id: String, usage: &AccountUsage, names_w: Pixels, now: SystemTime) -> Div {
     let selector = id.clone();
     let name = div()
         .id(SharedString::from(format!("{id}-name")))
@@ -178,7 +205,7 @@ fn account(id: String, usage: &AccountUsage, now: SystemTime) -> Div {
         usage
             .limits
             .iter()
-            .map(|limit| window(&id, limit, now).into_any_element())
+            .map(|limit| window(&id, limit, names_w, now).into_any_element())
             .collect()
     };
     div()
@@ -216,7 +243,7 @@ fn account(id: String, usage: &AccountUsage, now: SystemTime) -> Div {
 
 /// A window's line. Its reset time says under the pointer the date and how
 /// long is left.
-fn window(account: &str, limit: &RateLimitWindow, now: SystemTime) -> Div {
+fn window(account: &str, limit: &RateLimitWindow, names_w: Pixels, now: SystemTime) -> Div {
     let name = limit.window.name();
     let id = format!("{account}-{}", name.to_lowercase());
     let ink = if tight(limit.used_fraction) {
@@ -225,6 +252,7 @@ fn window(account: &str, limit: &RateLimitWindow, now: SystemTime) -> Div {
         TEXT_2
     };
     let mark = SharedString::from(format!("{id}-pace"));
+    let (named, meter) = (format!("{id}-name"), format!("{id}-meter"));
     let resets = limit.remaining(now).map(|left| {
         let at = now + left;
         let selector = format!("{id}-resets");
@@ -244,9 +272,10 @@ fn window(account: &str, limit: &RateLimitWindow, now: SystemTime) -> Div {
         .gap(px(S5))
         .child(
             div()
-                .id(SharedString::from(format!("{account}-{name}-name")))
-                .w(px(NAME_W))
-                .flex_shrink_0()
+                .id(SharedString::from(named.clone()))
+                .debug_selector(move || named)
+                .w(names_w)
+                .min_w_0()
                 .truncate()
                 .text_color(rgb(TEXT_2))
                 .when(limit.window.scope.is_some(), |scoped| {
@@ -254,13 +283,19 @@ fn window(account: &str, limit: &RateLimitWindow, now: SystemTime) -> Div {
                 })
                 .child(name),
         )
-        .child(div().flex_1().min_w_0().child(paced_meter(
-            mark,
-            limit.used_fraction,
-            ink,
-            limit.pace(now),
-            SURFACE,
-        )))
+        .child(
+            div()
+                .debug_selector(move || meter)
+                .flex_1()
+                .min_w(px(METER_MIN_W))
+                .child(paced_meter(
+                    mark,
+                    limit.used_fraction,
+                    ink,
+                    limit.pace(now),
+                    SURFACE,
+                )),
+        )
         .child(tabular(
             div()
                 .w(px(SHARE_W))
@@ -304,7 +339,7 @@ mod tests {
     use ferrite_core::account::{Account, AccountLabel};
     use ferrite_core::{LimitWindow, MachineId, RateLimits};
     use ferrite_ui::testing::{mount, record, shows};
-    use gpui::{Bounds, Modifiers, Pixels, TestAppContext, VisualTestContext, point, size};
+    use gpui::{Bounds, Modifiers, TestAppContext, VisualTestContext, point, size};
 
     use crate::accounts::{MachineFacts, SignIn};
 
@@ -417,12 +452,55 @@ mod tests {
         ]);
         let (_view, cx) = open(vec![machine("here", limits)], cx);
         assert!(!shows(cx, "usage-claude-0-5-hour-pace"));
-        let line = bounds(cx, "usage-claude-0-weekly");
+        let meter = bounds(cx, "usage-claude-0-weekly-meter");
         let mark = bounds(cx, "usage-claude-0-weekly-pace").center().x;
-        let start = line.left() + px(NAME_W + S5);
-        let end = line.right() - px(SHARE_W + RESET_W + 2. * S5);
-        let share = (mark - start) / (end - start);
+        let share = (mark - meter.left()) / meter.size.width;
         assert!((share - 0.75).abs() < 0.01, "{share}");
+    }
+
+    /// The longest name on the page is drawn whole and every meter starts
+    /// at one edge; a name gives way only to a meter at its least, and is
+    /// then whole under the pointer.
+    #[gpui::test]
+    fn a_window_name_is_cut_only_when_the_meter_is_at_its_least(cx: &mut TestAppContext) {
+        let group = "Claude and GPT and every other model there is";
+        let limits = RateLimits::from([
+            read(LimitWindow::weekly(), 0.41, 3 * DAY, 60),
+            read(LimitWindow::weekly().of(group), 0.86, 3 * DAY, 60),
+        ]);
+        let (_view, cx) = open(vec![machine("here", limits)], cx);
+        let long = format!("usage-claude-0-weekly \u{b7} {}", group.to_lowercase());
+        let whole = cx.update(|window, _| {
+            let name = LimitWindow::weekly().of(group).name();
+            let style = gpui::TextStyle {
+                font_family: FONT_UI.into(),
+                ..window.text_style()
+            };
+            let run = style.to_run(name.len());
+            let text = window.text_system();
+            text.shape_line(name.into(), px(T_SM), &[run], None).width
+        });
+        assert!(bounds(cx, &format!("{long}-name")).size.width >= whole);
+        assert_eq!(
+            bounds(cx, &format!("{long}-meter")).left(),
+            bounds(cx, "usage-claude-0-weekly-meter").left()
+        );
+
+        cx.simulate_resize(size(px(520.), px(700.)));
+        cx.run_until_parked();
+        let name = bounds(cx, &format!("{long}-name"));
+        assert!(name.size.width < whole);
+        let meter = bounds(cx, &format!("{long}-meter"));
+        assert_eq!(meter.size.width, px(METER_MIN_W));
+        cx.simulate_mouse_move(name.center(), None, Modifiers::none());
+        cx.simulate_mouse_move(
+            name.center() + point(px(1.), px(0.)),
+            None,
+            Modifiers::none(),
+        );
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(text(cx, "tooltip").contains(group));
     }
 
     /// The mark says its share under the pointer, and the reset time its
