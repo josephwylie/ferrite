@@ -38,6 +38,7 @@ among them.
 | --- | --- | --- | --- |
 | launch, doctor, stop, `cli` | yes | yes | yes |
 | `key`, `type`, `click`, `find`, `text`, `focus`, `resize`, `drag` (headless) | yes | yes | yes |
+| `machine`: a second, linked Server (headless) | yes | yes | yes |
 | `shot` | yes, 2880x1800 | fails: `screenshots need macOS for now` | yes, 2880x1800 |
 | `launch --window` (the visible window) | yes | refused | refused |
 
@@ -63,7 +64,7 @@ through ps, lsof or /proc:
   give `--cwd` that Windows path. The binary is `target\debug\ferrite.exe`.
 - **Whose process.** Windows lends no process's argv or environment cheaply, so
   `doctor` and `stop` trust a pid only while it runs `ferrite.exe` of this checkout and
-  has the creation time `launch` kept (`SERVER_STARTED`, `WINDOW_STARTED` in `run.env`).
+  has the creation time `launch` kept (`SERVER_STARTED`, `WINDOW_STARTED` and so on in `run.env`).
   A reused pid has another creation time.
 - **The API is a named pipe**, `\\.\pipe\ferrite-server-<user SID>-<hash of
   <store>\api.sock>`. Doctor's `server owns …\api.sock` line asks the pipe for its
@@ -86,7 +87,7 @@ through ps, lsof or /proc:
   outside `fv` to "fix" it.
 
 `fv_windows.py` uses `fv`'s names `BINARY`, `TEMP`, `disowned`, `listens_on`, `start`,
-`Run` and `COMMANDS`. After renaming any of them in `fv`, run a Windows launch and doctor.
+`keep_logs`, `Run` and `COMMANDS`. After renaming any of them in `fv`, run a Windows launch and doctor.
 
 ## Launch
 
@@ -118,6 +119,21 @@ export FV_RUN=<id>         # launch prints this line; every other command needs 
 Ready means launch printed `export FV_RUN=…` and `$FV doctor` is all `ok`. Runs coexist:
 each has its own Store, sockets and window. `--headless` refuses a Store outside the temp
 directory, and `fv` refuses a run id that would put its Store anywhere but `/tmp/fv-<id>`.
+
+### A linked machine
+
+```sh
+$FV machine                # a second Server on this computer, linked to the run
+$FV machine 256            # the same, taking at most 256 KiB/s from the window
+```
+
+It starts a second Server and its gateway on a Store of their own in
+`<run>/machine/`, on free ports, pairs it through Settings, Connections, and prints the
+machine's name and repo. `fv cli -- --machine <name> …` asks it. One per run; `doctor`
+and `stop` cover it. The recipe is [`features/machines.md`](features/machines.md).
+
+A headless run keeps its credentials in `<run>/threads/credentials/`, never in the
+operator's credential store, and they go with the run.
 
 ## Doctor
 
@@ -260,7 +276,7 @@ $FV stop
 ```
 
 Sends SIGTERM to the run's window, then its Server (which ends the agent CLIs it
-spawned), each only after checking the pid still runs this checkout's binary on this
+spawned), then its linked machine's processes, each only after checking the pid still runs this checkout's binary on this
 run's Store. Copies the logs into the evidence dir, then deletes `/tmp/fv-<id>/`. If a
 pid does not exit, `stop` keeps the directory and says so: inspect the pid before
 anything harsher. Run `stop` after every failed launch too.

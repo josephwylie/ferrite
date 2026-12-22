@@ -78,6 +78,8 @@ fn nav_screen(view: &CockpitView, model: &Cockpit, cx: &gpui::App) -> Option<Nav
         Some(NavScreen::Factory)
     } else if view.prs_shown() {
         Some(NavScreen::PullRequests)
+    } else if view.usage_shown() {
+        Some(NavScreen::Usage)
     } else if matches!(model.roster().focused(), Some(PaneIdentity::Draft(_))) {
         Some(NavScreen::Draft)
     } else {
@@ -277,22 +279,6 @@ fn nav_inputs(
         })
         .collect();
     let shown = view.focused_thread(cx);
-    let shown_thread = shown.and_then(|key| model.thread(key));
-    let provider = shown_thread
-        .as_ref()
-        .map(|open| open.provider())
-        .unwrap_or(view.launch.provider());
-    // The foot's limits are the shown Thread's account's on its machine,
-    // else this computer's active account's.
-    let machine = shown.map(|key| key.machine()).or(model.this_computer());
-    let account = match &shown_thread {
-        Some(thread) => thread.account().cloned(),
-        None => machine.map(|machine| model.active_account(machine, provider)),
-    };
-    let limits = machine
-        .zip(account)
-        .map(|(machine, account)| model.account_limits(machine, provider, &account))
-        .unwrap_or_default();
     let update = match view.ferrite_update.state() {
         State::Ready { version, .. } => Some(format!("Restart to update to {version}").into()),
         State::HandedOver { version } => Some(format!("Install Ferrite {version}").into()),
@@ -321,7 +307,6 @@ fn nav_inputs(
             Some((RenameTarget::Thread(thread), editor)) => Some((thread, editor.clone())),
             _ => None,
         },
-        limits,
         free_disk: view.sweep.free_disk(),
         update,
         state,
@@ -486,9 +471,7 @@ impl CockpitView {
         cx: &mut Context<Self>,
     ) {
         match event.clone() {
-            NavEvent::Open(key) => {
-                self.open_nav_row(key, cx);
-            }
+            NavEvent::Open(key) => self.land_on_thread(key, cx),
             NavEvent::OpenResult(key) => {
                 // A search result that opened ends the search.
                 let opened = |view: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
@@ -496,7 +479,7 @@ impl CockpitView {
                     window.blur(cx);
                 };
                 if self.pane_for(key).is_some() {
-                    self.focus_thread(key, cx);
+                    self.land_on_thread(key, cx);
                     opened(self, window, cx);
                 } else {
                     self.revive_thread_in(
@@ -557,6 +540,7 @@ impl CockpitView {
             NavEvent::NewThread => window.dispatch_action(Box::new(NewThread), cx),
             NavEvent::Settings => self.toggle_settings(cx),
             NavEvent::PullRequests => self.open_prs_from_foot(window, cx),
+            NavEvent::Usage => self.toggle_usage(cx),
             NavEvent::Update => self.press_ferrite_update(window, cx),
         }
     }
@@ -809,7 +793,12 @@ impl CockpitView {
             .attention(key.thread());
         let status = match open {
             None => nav::ThreadState::Parked,
-            Some(open) => nav::ThreadState::of(open, unread),
+            Some(open) => {
+                let asking = self
+                    .waiting_side_chat(key, cx)
+                    .and_then(|fork| self.cockpit.read(cx).thread(fork));
+                nav::ThreadState::of(asking.unwrap_or(open), unread)
+            }
         };
         let row = nav::ThreadRow {
             key,
@@ -912,7 +901,7 @@ impl CockpitView {
     /// shown stays put.
     pub(super) fn show_thread(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
         if self.focused_thread(cx) != Some(thread) || self.destination_shown() {
-            self.open_nav_row(thread, cx);
+            self.land_on_thread(thread, cx);
         }
     }
 
@@ -1050,7 +1039,13 @@ impl CockpitView {
         .detach();
     }
 
+    /// The operator goes to `thread`, by its row, a key, the palette or an
+    /// alert: its side chat's card when that is what waits, its Factory
+    /// when that owns it, else its Pane, revived if it is parked.
     pub(super) fn land_on_thread(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
+        if self.land_on_side_chat(thread, cx) {
+            return;
+        }
         if let Some(owner) = self.cockpit.read(cx).owner(thread) {
             self.land_on_owned(thread, owner, cx);
             return;

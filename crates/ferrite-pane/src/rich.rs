@@ -1502,6 +1502,9 @@ pub mod testing {
 }
 
 #[cfg(test)]
+pub(crate) use file_link_tests::WideCode;
+
+#[cfg(test)]
 mod file_link_tests {
     use super::*;
     use gpui::{div, Context, Modifiers, Render, TestAppContext, VisualTestContext};
@@ -2217,14 +2220,21 @@ let count = 2;
     }
 
     /// The test platform's text system with the code face half again as
-    /// wide as the prose's, as Geist Mono is wider than the UI face.
-    struct WideCode;
+    /// wide as the prose's, as Geist Mono is wider than the UI face, and
+    /// the UI face's `1` half as wide as its other digits without `tnum`.
+    pub(crate) struct WideCode;
 
     impl WideCode {
         const CODE: gpui::FontId = gpui::FontId(2);
+        const TABULAR: gpui::FontId = gpui::FontId(3);
 
         fn scale(font_id: gpui::FontId) -> f32 {
             if font_id == Self::CODE { 1.5 } else { 1. }
+        }
+
+        fn char_scale(font_id: gpui::FontId, ch: char) -> f32 {
+            let narrow = ch == '1' && font_id != Self::CODE && font_id != Self::TABULAR;
+            if narrow { 0.5 } else { Self::scale(font_id) }
         }
     }
 
@@ -2238,6 +2248,8 @@ let count = 2;
         fn font_id(&self, font: &gpui::Font) -> gpui::Result<gpui::FontId> {
             Ok(if font.family.as_ref() == theme::FONT_CODE {
                 Self::CODE
+            } else if font.features.tag_value_list().contains(&("tnum".into(), 1)) {
+                Self::TABULAR
             } else {
                 gpui::FontId(1)
             })
@@ -2298,7 +2310,7 @@ let count = 2;
                                 index: start + ix,
                                 is_emoji: false,
                             };
-                            x += em * Self::scale(run.font_id);
+                            x += em * Self::char_scale(run.font_id, ch);
                             glyph
                         })
                         .collect();

@@ -259,6 +259,69 @@ fn a_subagents_decision_stops_a_turn_only_in_the_foreground() {
     assert!(engine.decision_pending(thread) && engine.agents_at_work());
 }
 
+/// A Decision waiting beside a command of Main's that runs is work until the
+/// command ends. A call sent beside it but not yet said to run is not: the
+/// provider keeps it back until the operator answers.
+#[test]
+fn a_command_running_beside_a_decision_is_work() {
+    let child = AgentKey::new(Provider::Claude, "claude-1", "child");
+    for (name, waiting, gated, subject) in [
+        ("subagents", "Agent", "its-own", Some(Subject::Subagent(child.clone()))),
+        ("mains", "Write", "waiting", None),
+    ] {
+        let (spawner, providers) = spawn();
+        let (mut engine, thread, agent, _clock) =
+            at_rest(&format!("awake-beside-{name}"), spawner, &providers);
+        let mut info = AgentInfo::new(child.clone());
+        info.parent = Some(Subject::Main);
+        let started = |id: &str, name: &str| SessionEvent::ToolStarted {
+            id: id.into(),
+            name: name.into(),
+            input: serde_json::json!({}),
+        };
+        let runs = |id: &str| SessionEvent::Progress {
+            event: ProgressEvent::Tool {
+                id: id.into(),
+                message: String::new(),
+                elapsed_ms: Some(30_000),
+            },
+        };
+        let SessionEvent::DecisionRequested { mut decision } = decision() else {
+            unreachable!()
+        };
+        decision.tool_use_id = gated.into();
+        let _ = engine.send(thread, "go".into());
+        agent
+            .send(SessionEvent::Activity(ActivityEvent::Discovered(info)))
+            .unwrap();
+        agent.send(started("waiting", waiting)).unwrap();
+        agent.send(started("shell", "Bash")).unwrap();
+        agent
+            .send(SessionEvent::Activity(ActivityEvent::Decision { subject, decision }))
+            .unwrap();
+        // The call that waits may be timed as well.
+        agent.send(runs("waiting")).unwrap();
+        pump_engine_until(&mut engine, "nothing is said to run", |engine| {
+            engine.decision_pending(thread) && !engine.agents_at_work()
+        });
+
+        agent.send(runs("shell")).unwrap();
+        pump_engine_until(&mut engine, "the command runs", Engine::agents_at_work);
+        agent
+            .send(SessionEvent::ToolCompleted {
+                id: "shell".into(),
+                is_error: false,
+                output: String::new(),
+                result: ferrite_core::ToolResult::Opaque,
+            })
+            .unwrap();
+        pump_engine_until(&mut engine, "only the Decision is left", |engine| {
+            !engine.agents_at_work()
+        });
+        assert!(engine.decision_pending(thread));
+    }
+}
+
 /// The Server holds the computer awake through a turn, lets go before its
 /// successor holds it, and lets go as it stops.
 #[test]

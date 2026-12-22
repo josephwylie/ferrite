@@ -471,7 +471,7 @@ fn a_requests_toast_opens_the_request_to_answer_there(cx: &mut TestAppContext) {
     let serial = view.read_with(cx, |view, cx| {
         assert_eq!(view.focused_thread(cx), Some(off), "it landed on the request's Thread");
         assert!(view.toasts.read(cx).inbox().toasts().is_empty(), "the toast went");
-        view.shown_request(view.focused(cx), cx).expect("the request shows").handle.serial
+        view.shown_request(&view.panes[view.focused(cx)], cx).expect("the request shows").handle.serial
     });
     let allow = bounds(cx, format!("request-allow-{}-{serial}", off.thread().get()));
     cx.simulate_click(allow.center(), gpui::Modifiers::none());

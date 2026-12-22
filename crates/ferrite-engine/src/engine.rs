@@ -1244,18 +1244,34 @@ impl Thread {
     }
 
     /// Whether a Decision stops Main: its own, or a Subagent's that Main
-    /// waits for. One behind Main asks alone beside a turn of Main's; with
-    /// no turn, Main reads as busy only because its Session waits on it.
+    /// waits for, and no other call of Main's runs meanwhile. One behind
+    /// Main asks alone beside a turn of Main's; with no turn, Main reads as
+    /// busy only because its Session waits on it.
     fn main_stopped(&self) -> bool {
+        use ferrite_core::transcript::{tools::awaits_subagent, Body, ToolState};
         let view = self.activity.view();
-        let awaits_subagent = || {
-            view.main().transcript().blocks().iter().any(|block| match &block.body {
-                ferrite_core::transcript::Body::Tool(tool) => {
-                    tool.state == ferrite_core::transcript::ToolState::Running
-                        && !tool.in_background()
-                        && ferrite_core::transcript::tools::awaits_subagent(&tool.name)
-                }
-                _ => false,
+        let transcript = view.main().transcript();
+        let calls = || {
+            transcript.blocks().iter().filter_map(|block| match &block.body {
+                Body::Tool(tool) if tool.state == ToolState::Running && !tool.in_background() => Some(tool),
+                _ => None,
+            })
+        };
+        let awaits_subagent_now = || calls().any(|tool| awaits_subagent(&tool.name));
+        // Claude keeps a call back behind one that asks, and it reads as
+        // running all the same: only its progress says it runs. An MCP
+        // server's question names no call, so it may be any.
+        let asks = |call: &str| {
+            view.decisions().iter().any(|pending| {
+                let asking = &pending.decision.tool_use_id;
+                pending.decision.blocks_execution() && (asking.is_empty() || asking == call)
+            })
+        };
+        let runs_a_call = || {
+            calls().any(|tool| {
+                transcript.progress().tool(&tool.call).is_some()
+                    && !awaits_subagent(&tool.name)
+                    && !asks(&tool.call)
             })
         };
         let has_turn = view.main_operator_turn() || view.main().status() == ferrite_core::activity::AgentStatus::Working;
@@ -1263,8 +1279,8 @@ impl Thread {
             pending.decision.blocks_execution()
                 && (!matches!(pending.subject, Some(Subject::Subagent(_)))
                     || !has_turn
-                    || awaits_subagent())
-        })
+                    || awaits_subagent_now())
+        }) && !runs_a_call()
     }
 
     fn has_active_managed_subagents(&self) -> bool {
@@ -2569,10 +2585,7 @@ impl Engine {
                     state.apply(Input::Notice(format!("model changed to {label}")));
                 }
                 if state.effort != effort {
-                    state.apply(Input::Notice(format!(
-                        "effort changed to {}",
-                        effort.as_deref().unwrap_or("default")
-                    )));
+                    state.apply(Input::Notice(ferrite_core::models::effort_notice(effort.as_deref())));
                 }
             }
         }
@@ -3451,6 +3464,25 @@ impl Engine {
             .is_some_and(Thread::sync_server_holds)
         {
             self.published.entry(thread).or_default().digest_owed = true;
+        }
+    }
+
+    /// Whose servers `thread`'s are, to be read away from here: a system
+    /// can take a while to list them.
+    pub fn local_servers(&self, thread: ThreadId) -> crate::providers::local_servers::Owner {
+        let session = self
+            .threads
+            .get(&thread)
+            .and_then(|state| state.session.as_ref())
+            .and_then(SessionLifecycle::session);
+        crate::providers::local_servers::Owner {
+            cli: session.and_then(|session| session.pid()),
+            #[cfg(windows)]
+            job: session.and_then(|session| session.job()),
+            #[cfg(not(windows))]
+            thread,
+            #[cfg(not(windows))]
+            socket: ferrite_core::link::api_address(self.store.dir()),
         }
     }
 
@@ -4572,7 +4604,7 @@ impl Engine {
         &self,
         provider: Provider,
         account: &Account,
-    ) -> ferrite_core::transcript::RateLimits {
+    ) -> ferrite_core::RateLimits {
         self.limit_cache.get(provider, account)
     }
 
@@ -4813,10 +4845,7 @@ impl Engine {
                     state.announced.models()
                 )
             ),
-            Tune::Effort(_) => format!(
-                "effort changed to {}",
-                effort.as_deref().unwrap_or("default")
-            ),
+            Tune::Effort(_) => ferrite_core::models::effort_notice(effort.as_deref()),
         };
         state.apply(Input::Notice(notice));
         state.model = model;
@@ -5205,7 +5234,7 @@ impl Engine {
                 provider,
                 live_sessions: self.live_sessions(provider),
                 models: self.listed_models(provider),
-                limits: Some(self.account_limits(provider, &Account::Cli).into()),
+                limits: Some(self.account_limits(provider, &Account::Cli)),
                 accounts: self.account_states(provider),
             })
             .collect()
@@ -5260,7 +5289,7 @@ impl Engine {
             servers: transcript.mcp_servers().iter().map(Into::into).collect(),
         }));
         live.push(WireInput::Live(Live::RateLimits {
-            limits: transcript.rate_limits().into(),
+            limits: transcript.rate_limits().clone(),
         }));
         if let Some(name) = transcript.plan() {
             live.push(WireInput::Live(Live::AccountPlan { name: name.into() }));
@@ -5453,11 +5482,13 @@ impl Engine {
             });
         }
         for warning in self.allowance_warnings.drain(..) {
+            let (window, other) = protocol::WireLimitWindow::of(&warning.window);
             self.outbox.push(ServerMessage::AllowanceWarning {
                 provider: warning.provider,
                 account: (&warning.account).into(),
                 name: warning.name,
-                window: warning.window.into(),
+                window,
+                other,
                 threshold: warning.threshold,
                 used_fraction: warning.used_fraction,
             });

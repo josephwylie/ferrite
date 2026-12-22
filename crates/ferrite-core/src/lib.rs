@@ -39,6 +39,7 @@ pub mod git_read;
 pub mod header;
 pub mod layout;
 pub mod link;
+pub mod local_server;
 pub mod login_shell;
 pub mod machine;
 pub mod memory;
@@ -82,12 +83,13 @@ pub mod window_frame;
 
 mod session_event;
 mod thread;
+pub use allowance::{LimitWindow, RateLimitWindow, RateLimits};
 pub use attention::Attention;
 pub use session_event::{
     validate_form, CommandSource, ContextCategory, ContextDetails, ContextItem, ControlKind,
     Decision, DecisionAnswer, DecisionChoice, DecisionDelivery, DecisionKind, DecisionPolicy,
     Discovery, FileEdit, FormChoice, FormField, FormFieldKind, Hunk, McpServer, McpStatus,
-    ModelInfo, PermissionModeChoice, QueueEvent, QueuedPrompt, RateLimitWindow, RunState,
+    ModelInfo, PermissionModeChoice, QueueEvent, QueuedPrompt, RunState,
     SessionCommand, SessionControl, SessionEvent, ToolResult, TurnOutcome, UsageDetails,
     UsageScope,
 };

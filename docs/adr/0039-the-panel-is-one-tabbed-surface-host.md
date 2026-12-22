@@ -79,6 +79,10 @@ What each Surface puts there and shows under it:
 - **Overview** leads with what needs the operator: changes, the pull
   request, local servers, and background work with Stop. MCP servers are
   one line. What the details card shows is not repeated.
+  A local server is a listening socket of something the Thread's agent
+  started, read on the Thread's machine while the Overview shows
+  (`Op::LocalServers`). It opens in the Browser, which runs on this
+  computer, so one on another machine is named and not opened.
 - **Changes** is one diff view, shared with the Review: line numbers,
   syntax colour, three lines of context that expand, unified or split,
   and comments on lines sent to the agent. Its scopes add the last turn

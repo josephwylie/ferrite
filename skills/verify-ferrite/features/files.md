@@ -17,7 +17,12 @@ one.
 - `files-tab-keep` closing a tab that is not the shown one leaves the shown file shown,
   whichever side the closed tab was on.
 - `files-search` `?words` in the filter lists the lines of the Thread's folder that
-  match, as `name:line` and the line. A click or enter opens the file at that line.
+  match, as `name:line` and the line. A click or enter opens the file at that line, and
+  only that match's row is highlighted.
+- `files-no-match` a filter or a search that finds nothing says `No matches` in the tree.
+- `files-tab-row` the shown file's tab stays whole in its row, with a whole tab at the
+  row's start, however the row's width changes: the window, the Panel's edge, the tree,
+  maximize and back. The Panel's own tabs do the same.
 - `files-tree-width` the tree's right edge drags its width, one width for every Thread,
   kept in `files.json`. A double click puts it back.
 - `files-head` the open file's name and, as buttons, Show changes, source or rendered,
@@ -76,6 +81,9 @@ Preconditions:
   and escape empties it.
 - **Search.** `fv key ctrl-p`, `fv type "?println"`: `files-row-0` reads
   `a.rs:<line>` and the line from just before the match, the match in bold. `fv key enter` opens `a.rs` with the caret on that line.
+- **No match.** `fv type "zzzz"` in the filter: `fv text files-tree-note` reads `No matches`.
+- **The tab row.** Open ten files, show the last, then narrow the window or press
+  `files-toggle-tree`: `fv find files-tab-9` stays inside the bounds of `files-tabs`.
 - **Drag the tree.** `fv drag --from-selector files-tree-edge --to-x 1200 --to-y 400`:
   `fv find files-tree-column` answers the new width.
 - **The row.** `fv click --selector files-wrap`, `files-copy`, `files-toggle-tree`,
