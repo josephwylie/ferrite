@@ -1383,8 +1383,10 @@ fn a_side_chats_toast_names_its_thread(cx: &mut TestAppContext) {
     use ferrite_nav::notifications::{Alert, RowTarget};
     let (view, fake, cx) = answered("side-chat-toast", cx);
     let owner = owner(&view, cx);
-    let renamed = view.update(cx, |view, cx| view.cockpit.update(cx, |cockpit, _| cockpit.rename_thread(owner, "Alpha")));
-    renamed.now().unwrap();
+    view.update(cx, |view, cx| {
+        view.cockpit.update(cx, |cockpit, _| cockpit.rename_thread(owner, "Alpha").now().unwrap());
+        view.facts.renamed(view.cockpit.read(cx), owner);
+    });
     let (fork, _) = asked_back(&view, &fake, super::decision_box::bash("ask", "ls"), cx);
     let title = view.read_with(cx, |view, cx| {
         let handle = view.cockpit.read(cx).thread(fork).unwrap().pending_decisions()[0].handle.clone();
