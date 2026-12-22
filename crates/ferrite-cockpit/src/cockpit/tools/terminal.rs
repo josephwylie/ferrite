@@ -93,9 +93,15 @@ impl CockpitView {
             .terminals
             .read(cx)
             .running(thread, number, Some(shell), cx);
+        // Its find field may hold the keyboard, and goes with it.
+        let held = self.terminal_holds_focus(window, cx);
         self.close_shells(running, window, cx, move |view, _, cx| {
             let last = view.tools.terminals.update(cx, |terminals, cx| {
-                terminals.end_shell(thread, number, shell, cx)
+                let last = terminals.end_shell(thread, number, shell, cx);
+                if held && !last {
+                    terminals.want_focus();
+                }
+                last
             });
             if last {
                 view.forget_surface(thread, &SurfaceId::Terminal(number));

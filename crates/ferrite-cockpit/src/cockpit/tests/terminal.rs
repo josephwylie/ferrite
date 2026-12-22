@@ -706,6 +706,19 @@ fn a_split_shell_takes_the_keyboard_and_closes_alone(cx: &mut TestAppContext) {
         "the split closed, the tab stays"
     );
     assert!(focused(&first, cx), "and its neighbour has the keyboard");
+
+    // The same from its find field.
+    press("terminal-split-right", cx);
+    tick(cx);
+    cx.simulate_keystrokes("cmd-f");
+    tick(cx);
+    assert!(cx.debug_bounds("find-bar").is_some());
+    assert!(!focused(&first, cx));
+    cx.simulate_keystrokes("cmd-w");
+    tick(cx);
+    tick(cx);
+    assert_eq!(shown_shell(&view, thread, cx), Some(first.clone()));
+    assert!(focused(&first, cx), "its neighbour has the keyboard");
     cx.simulate_keystrokes("cmd-w");
     tick(cx);
     assert!(numbers(&view, thread, cx).is_empty());
