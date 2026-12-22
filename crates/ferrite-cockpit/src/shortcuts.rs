@@ -124,6 +124,9 @@ pub(crate) fn label(action: &str, context: Option<&str>) -> Option<Entry> {
         "pull_requests::Next" => Row(Board, "Pull requests: next"),
         "pull_requests::Open" => Row(Board, "Pull requests: open"),
         "pull_requests::Back" => Row(Board, "Pull requests: back"),
+        "usage::ShowCost" => Row(Board, "Usage: cost"),
+        "usage::ShowTokens" => Row(Board, "Usage: tokens"),
+        "usage::ShowLimits" => Row(Board, "Usage: limits"),
         "usage::Back" => Row(Board, "Usage: back"),
         // A Decision row.
         "cockpit::Allow" => Row(Decision, "Allow, on a subagent's request"),

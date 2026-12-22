@@ -1543,6 +1543,17 @@ impl Link for Remote {
         }
     }
 
+    fn usage_history(&mut self) -> super::Ask<ferrite_core::usage_history::UsageHistory> {
+        let asked = self.ask(Op::UsageHistory, |done| match done {
+            Done::UsageHistory { history } => Some(history),
+            _ => None,
+        });
+        match asked {
+            Ok(answer) => super::Ask::of(answer),
+            Err(error) => super::Ask::answered(Err(error)),
+        }
+    }
+
     fn list_commands(
         &mut self,
         provider: ferrite_core::provider::Provider,

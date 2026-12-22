@@ -1068,6 +1068,15 @@ impl Cockpit {
         }
     }
 
+    /// What `machine`'s provider CLIs spent, as far as its Server has
+    /// counted. A Server from before the count answers with an error.
+    pub fn usage_history(&mut self, machine: MachineId) -> Ask<ferrite_core::usage_history::UsageHistory> {
+        match self.held_mut(machine) {
+            Ok(held) => held.link.usage_history(),
+            Err(error) => Ask::answered(Err(error)),
+        }
+    }
+
     /// The operator opened a Notice of `machine`'s — from a toast or the
     /// bell: it is read, and they land on its Thread's Pane in the view
     /// that shows it, reviving a parked one. The Thread landed on, with

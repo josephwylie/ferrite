@@ -496,6 +496,10 @@ pub(super) trait Link {
     /// found by its machine's Server (ADR 0049).
     fn list_sessions(&mut self, cap: usize) -> Ask<ferrite_core::session_file::Found>;
 
+    /// What its machine's provider CLIs spent, as far as its Server has
+    /// counted.
+    fn usage_history(&mut self) -> Ask<ferrite_core::usage_history::UsageHistory>;
+
     /// The commands `provider`'s CLI on its machine finds in `cwd` there.
     fn list_commands(
         &mut self,

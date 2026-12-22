@@ -567,6 +567,11 @@ pub enum Op {
     ListSessions {
         cap: usize,
     },
+    /// What the provider CLIs on the Server's computer spent, from their
+    /// history files there, as far as it has counted. Asking starts a read
+    /// of what is new, so a count with files `unread` is asked for again.
+    /// Replied `usage_history`.
+    UsageHistory,
     /// A review's git scope of the checkout at `path`, read by git on the
     /// Server's computer (ADR 0021). Replied `diff`: what a window from
     /// before `review_read` reviews with.
@@ -763,6 +768,7 @@ impl Op {
             | Op::Repositories
             | Op::ListCommands { .. }
             | Op::ListSessions { .. }
+            | Op::UsageHistory
             | Op::ReviewDiff { .. }
             | Op::ReviewRead { .. }
             | Op::ReviewPullRequestDiff { .. }
@@ -2222,6 +2228,10 @@ pub enum Done {
     Sessions {
         sessions: Vec<WireSession>,
         roots: Vec<PathBuf>,
+    },
+    /// A `usage_history`'s count so far.
+    UsageHistory {
+        history: crate::usage_history::UsageHistory,
     },
     /// A `review_diff`'s changes as a git-style unified diff.
     Diff {
