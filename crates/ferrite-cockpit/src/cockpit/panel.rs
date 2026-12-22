@@ -72,6 +72,9 @@ pub(crate) struct Panel {
     resizing: Option<ThreadKey>,
     /// The tab pressed, until the button goes up.
     tab_press: Option<TabPress>,
+    /// The latest click on a tab showed it, which moves the tabs: the same
+    /// gesture's later clicks close nothing.
+    tabs_moved: bool,
     /// "Open a surface"'s highlighted row (`Opener::ALL`'s index).
     pub(crate) empty_highlight: usize,
     /// The Panel's row of stops, shared with each view that draws one.
@@ -181,6 +184,7 @@ impl Panel {
             picked: None,
             resizing: None,
             tab_press: None,
+            tabs_moved: false,
             empty_highlight: 0,
             focus: Default::default(),
             overview: cx.new(|_| overview::OverviewView::default()),

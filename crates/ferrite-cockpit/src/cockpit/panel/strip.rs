@@ -482,7 +482,9 @@ impl CockpitView {
             .tip(title)
             .map(|tab| controls::button_stop(tab, &handle, &semantics))
             .child(self.panel.focus.measured(control))
-            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+            .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
+                let again = event.click_count() > 1 && view.panel.tabs_moved;
+                view.panel.tabs_moved = !active || again;
                 view.activate_surface(thread, &pressed, cx);
             }))
             .on_mouse_down(
@@ -517,7 +519,8 @@ impl CockpitView {
             .into_any_element()
     }
 
-    /// The × of tab `at`. A press on it neither shows the tab nor drags it.
+    /// The × of tab `at`. A press on it neither shows the tab nor drags it,
+    /// and a double click whose first press showed a tab closes none.
     fn surface_tab_close(
         &self,
         thread: ThreadKey,
@@ -537,8 +540,12 @@ impl CockpitView {
                     format!("Close {title}"),
                     cx,
                 )
-                .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
                     cx.stop_propagation();
+                    if event.click_count() > 1 && view.panel.tabs_moved {
+                        return;
+                    }
+                    view.panel.tabs_moved = false;
                     view.close_surface(thread, &closed, cx);
                 })),
             )

@@ -64,7 +64,9 @@ fn the_title_bar_holds_only_the_panel_toggle(cx: &mut TestAppContext) {
 }
 
 /// A tab keeps its width under the pointer, and closes on its × or a middle
-/// click. Another tab's × leaves the shown one shown.
+/// click. Another tab's × leaves the shown one shown. A double click only
+/// shows a tab, wherever on it the × then comes up; quick clicks on a × each
+/// close one.
 #[gpui::test]
 fn a_tab_closes_on_its_x_or_a_middle_click(cx: &mut TestAppContext) {
     let (view, thread, cx) = solo("surfaces-tab-close", cx);
@@ -78,6 +80,29 @@ fn a_tab_closes_on_its_x_or_a_middle_click(cx: &mut TestAppContext) {
 
     upsert(&view, thread, SurfaceId::Files, cx);
     upsert(&view, thread, SurfaceId::Changes, cx);
+    let press = |at: gpui::Point<Pixels>, click_count: usize, cx: &mut gpui::VisualTestContext| {
+        let (button, modifiers) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_event(gpui::MouseDownEvent { position: at, button, modifiers, click_count, first_mouse: false });
+        cx.simulate_event(gpui::MouseUpEvent { position: at, button, modifiers, click_count });
+        tick(cx);
+    };
+    let files = cx.debug_bounds("panel-tab-Files").unwrap();
+    let mut under_x = 0;
+    // From past the icon, whose place this tab's own × takes under the pointer.
+    let past_icon = (S2 + ferrite_ui::theme::CTL_XS) as usize / 4 + 1;
+    for step in past_icon..=files.size.width.as_f32() as usize / 4 {
+        view.update(cx, |view, cx| view.activate_surface(thread, &SurfaceId::Changes, cx));
+        tick(cx);
+        let at = gpui::point(files.left() + px(4. * step as f32), files.center().y);
+        press(at, 1, cx);
+        let x = super::bounds(cx, "panel-tab-close-1".to_owned());
+        under_x += usize::from(x.contains(&at));
+        press(at, 2, cx);
+        if panel_tabs(&view, thread, cx).0.len() < 3 {
+            panic!("a double click {step} steps in closed the tab");
+        }
+    }
+    assert!(under_x > 0, "the × does come up under the pointer");
     let close = |tab: &str, x: &'static str, cx: &mut gpui::VisualTestContext| {
         let tab = super::bounds(cx, tab.to_owned()).center();
         cx.simulate_mouse_move(tab, None, gpui::Modifiers::none());
@@ -92,6 +117,10 @@ fn a_tab_closes_on_its_x_or_a_middle_click(cx: &mut TestAppContext) {
     assert_eq!(shown, Some(SurfaceId::Changes));
     let (tabs, shown) = close("panel-tab-Changes", "panel-tab-close-1", cx);
     assert_eq!((tabs, shown), (vec![SurfaceId::Overview], Some(SurfaceId::Overview)));
+    upsert(&view, thread, SurfaceId::Changes, cx);
+    let x = cx.debug_bounds("panel-tab-close-1").unwrap().center();
+    press(x, 2, cx);
+    assert_eq!(panel_tabs(&view, thread, cx).0, [SurfaceId::Overview], "a quick click on a × closes");
 }
 
 #[gpui::test]
