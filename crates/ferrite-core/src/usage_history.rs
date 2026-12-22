@@ -110,4 +110,36 @@ pub struct UsageHistory {
     /// The files are being looked at now: a later ask may be told more.
     #[serde(default, skip_serializing_if = "is_default")]
     pub reading: bool,
+    /// The same for every Server that counts these files, so what two of
+    /// them say is counted once. 0 where it is not known.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub origin: u64,
+}
+
+/// `counts` without a second one of the same files; of two, the one that
+/// got further.
+pub fn distinct<'a>(counts: impl IntoIterator<Item = &'a UsageHistory>) -> Vec<&'a UsageHistory> {
+    let mut kept: Vec<&UsageHistory> = Vec::new();
+    for count in counts {
+        match kept.iter_mut().find(|other| count.origin != 0 && other.origin == count.origin) {
+            Some(other) if count.unread < other.unread => *other = count,
+            Some(_) => {}
+            None => kept.push(count),
+        }
+    }
+    kept
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_computers_files_are_counted_once_however_many_servers_count_them() {
+        let count = |origin, unread| UsageHistory { origin, unread, ..UsageHistory::default() };
+        let (halfway, whole, other) = (count(7, 3), count(7, 0), count(8, 0));
+        assert_eq!(distinct([&halfway, &other, &whole]), [&whole, &other]);
+        let unknown = count(0, 0);
+        assert_eq!(distinct([&unknown, &unknown]).len(), 2, "nothing says they are the same");
+    }
 }

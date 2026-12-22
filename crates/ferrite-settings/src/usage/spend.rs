@@ -6,6 +6,7 @@
 
 use ferrite_core::models::display_name;
 use ferrite_core::provider::Provider;
+use ferrite_core::usage_history::distinct;
 use ferrite_core::usage_history::prices::Cost;
 use ferrite_core::usage_history::totals::{Column, Model, Range, Sum};
 use ferrite_pane::pane::compact_count;
@@ -16,7 +17,7 @@ use ferrite_ui::theme::*;
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Div, SharedString, div, px, relative, rgb};
 
-use super::{Shown, UsageView, tab};
+use super::{Count, Shown, UsageView, tab};
 use crate::accounts::percent;
 
 /// The bars stand as high as this many of the table's rows.
@@ -54,23 +55,27 @@ fn side(column: &Column, provider: Provider) -> &Sum {
 impl UsageView {
     pub(super) fn spend(&self, cx: &mut Context<Self>) -> Div {
         let nothing = self.totals.all.tokens.total() == 0;
-        let Some(count) = self.count.as_ref().filter(|_| !nothing) else {
-            let word = match (&self.failure, &self.count) {
-                (Some(_), _) => "Not reported",
-                (None, Some(count)) if count.unread == 0 => "No history",
-                (None, _) => "Reading\u{2026}",
+        let unread = distinct(self.histories()).iter().map(|count| count.unread).sum();
+        if nothing {
+            let failure = self.counts.iter().find_map(|count| count.failure.clone());
+            let waiting = self.counts.is_empty()
+                || self.counts.iter().any(|count| count.history.is_none() && count.failure.is_none());
+            let word = match &failure {
+                _ if waiting || unread > 0 => "Reading\u{2026}",
+                Some(_) => "Not reported",
+                None => "No history",
             };
             let word = div().id("usage-nothing").debug_selector(|| "usage-nothing".into()).child(word);
-            let word = match &self.failure {
-                Some(failure) => word.tip(failure.clone()),
+            let word = match failure {
+                Some(failure) => word.tip(failure),
                 None => word,
             };
             return div().text_color(rgb(TEXT_3)).child(word);
-        };
+        }
         div()
             .flex()
             .flex_col()
-            .child(self.stats(count.unread))
+            .child(self.stats(unread))
             .child(self.chart())
             .child(self.table_tabs(cx))
             .child(match self.by {
@@ -160,6 +165,7 @@ impl UsageView {
                                 .child(format!("Reading {unread} {files}\u{2026}")),
                         ))
                     })
+                    .children(self.missing())
                     .children(legend.map(|provider| {
                         let (_, ink) = ferrite_ui::provider::mark(provider);
                         div()
@@ -170,6 +176,23 @@ impl UsageView {
                             .child(ferrite_ui::provider::title(provider))
                     })),
             )
+    }
+
+    /// The computers the total is without, and under the pointer why.
+    fn missing(&self) -> Option<AnyElement> {
+        let missing: Vec<&Count> = self.counts.iter().filter(|count| count.history.is_none()).collect();
+        let (first, rest) = missing.split_first()?;
+        let word = match rest.len() {
+            0 => format!("Without {}", first.name),
+            more => format!("Without {} and {more} more", first.name),
+        };
+        let why = missing.iter().map(|count| {
+            let why = count.failure.as_deref().unwrap_or("Reading\u{2026}");
+            format!("{}: {why}", count.name)
+        });
+        let why = why.collect::<Vec<_>>().join("\n");
+        let word = div().id("usage-missing").debug_selector(|| "usage-missing".into()).child(word);
+        Some(word.text_color(rgb(TEXT_3)).tip(why).into_any_element())
     }
 
     /// The range's hours or days, each a bar of what every provider spent

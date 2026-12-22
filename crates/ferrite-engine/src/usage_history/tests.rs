@@ -333,6 +333,16 @@ fn new_work_is_counted_a_minute_after_the_last_ask() {
     assert_eq!(whole(), 20);
 }
 
+/// Two Servers that count the same folders say so; another's are another's.
+#[test]
+fn a_count_says_whose_files_it_is_of() {
+    let (home, other) = (Home::new("origin"), Home::new("origin-other"));
+    assert_ne!(origin(&home.roots()), 0);
+    assert_eq!(origin(&home.roots()), origin(&home.roots()));
+    assert_ne!(origin(&home.roots()), origin(&other.roots()));
+    assert_eq!(origin(&[(Provider::Claude, home.dir.join("never-made"))]), 0);
+}
+
 /// A page asking while the first read runs gets what there is at once.
 #[test]
 fn a_count_is_answered_before_the_files_are_read() {
