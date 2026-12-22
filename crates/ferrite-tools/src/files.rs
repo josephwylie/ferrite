@@ -16,6 +16,8 @@
 //!   go to opens the source. An image opens in the Pane's lightbox, as one
 //!   in the conversation does; any other file that is no text names its
 //!   kind and offers its own app.
+//! - **Cite** (`cite`): a selection in the open file offers the Cite pill,
+//!   which quotes it, its file and lines named, into the Composer.
 //! - **Tabs:** with two files open or more, a strip over the editor (a
 //!   preview tab, one a press opened and the next press replaces, reads in
 //!   italic; typing or a second press keeps it). It scrolls sideways when
@@ -65,6 +67,7 @@ use tab::{file_kind, Reading, Rendered, Tab, TabBody, Unshown};
 use tree::FileTree;
 use working_set::{OpenFile, WorkingSet};
 
+mod cite;
 mod draw;
 pub mod editor;
 #[cfg(any(test, feature = "test-support"))]
@@ -218,6 +221,8 @@ pub struct FilesView {
     orphaned: Vec<(ThreadKey, Files)>,
     /// How wide the tree is drawn, whichever Thread's.
     tree_w: f32,
+    /// The Cite pill on offer over the open file.
+    cite: Option<cite::Offer>,
 }
 
 /// What Files draws from, as the window has it this frame.
@@ -246,6 +251,9 @@ pub enum FilesEvent {
     /// `Attach as context`: the file in the Thread's Composer, or on a
     /// machine a line naming it.
     Attach { thread: ThreadKey, path: PathBuf, remote: bool },
+    /// The Cite pill, or its key: the selection, its file and lines named,
+    /// as a quote in the Thread's Composer.
+    Cite { thread: ThreadKey, quote: String },
     /// A right-click on a tree row: its menu, at the press.
     Menu { thread: ThreadKey, at: gpui::Point<Pixels> },
     /// The head's `⋯`: the Files menu (`more_rows`), under its button.
@@ -270,6 +278,7 @@ impl FilesView {
             threads: HashMap::new(),
             orphaned: Vec::new(),
             tree_w: theme::FILES_TREE_W,
+            cite: None,
         }
     }
 

@@ -558,6 +558,44 @@ fn the_head_names_the_file_and_holds_its_verbs(cx: &mut TestAppContext) {
     assert_eq!(asked.take(), [true]);
 }
 
+/// Text dragged over in the open file offers Cite, which quotes it under
+/// its file and lines; the key does the same, and neither has anything to
+/// cite without a selection.
+#[gpui::test]
+fn a_selection_in_the_file_is_cited_with_its_lines(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("cite", 1200., cx);
+    let file = root.join("src").join("lib.rs");
+    std::fs::write(&file, "one\n    two\nthree\nfour\n").unwrap();
+    open(&view, &file, true, cx);
+    let heard = record(cx, &view, |event: &FilesEvent| match event {
+        FilesEvent::Cite { quote, .. } => Some(quote.clone()),
+        _ => None,
+    });
+    let key = |cx: &mut VisualTestContext| {
+        view.update_in(cx, |view, window, cx| view.cite_selection(thread(), window, cx))
+    };
+    click(cx, "editor");
+    tick(cx);
+    assert!(!shows(cx, "files-cite"), "nothing is selected");
+    assert!(!key(cx));
+
+    let line = |cx: &mut VisualTestContext, at: usize| {
+        bounds(cx, Box::leak(format!("editor-line-{at}").into_boxed_str())).expect("a line")
+    };
+    let (from, to) = (line(cx, 1), line(cx, 2));
+    let (from, to) = (gpui::point(from.left() + px(1.), from.center().y), gpui::point(to.right() - px(1.), to.center().y));
+    cx.simulate_mouse_down(from, gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::none());
+    tick(cx);
+    let quote = "src/lib.rs:2-3\n    two\nthree".to_string();
+    click(cx, "files-cite");
+    assert_eq!(heard.take(), [Some(quote.clone())]);
+    assert!(!shows(cx, "files-cite"), "the pill goes with its press");
+    assert!(key(cx), "the selection still stands for the key");
+    assert_eq!(heard.take(), [Some(quote)]);
+}
+
 /// `?` and words ask the window what is inside the files. Its answer lists
 /// a row for each match, which asks for its file at that line; an answer to
 /// words since changed is dropped, and the last one stands until the next.

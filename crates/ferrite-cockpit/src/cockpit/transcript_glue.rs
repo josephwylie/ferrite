@@ -1137,6 +1137,9 @@ impl CockpitView {
 
     /// Cite the selection from the keyboard, as the button beside it does.
     pub(super) fn cite_selection(&mut self, _: &CiteSelection, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cite_open_file(window, cx) {
+            return;
+        }
         if let Some(transcript) = self.panes.get(self.focused(cx)).and_then(|pane| pane.read(cx).transcript()) {
             transcript.update(cx, |transcript, cx| transcript.cite_selection(window, cx));
         }

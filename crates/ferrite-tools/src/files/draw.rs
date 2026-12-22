@@ -18,7 +18,7 @@ use gpui::component::button::Button;
 use gpui::prelude::*;
 use gpui::{
     div, px, rgb, ClickEvent, Context, Div, DragMoveEvent, Entity, FocusHandle, MouseButton,
-    SharedString, Window,
+    MouseUpEvent, ScrollWheelEvent, SharedString, Window,
 };
 
 use super::save::SaveState;
@@ -414,7 +414,15 @@ impl FilesView {
                 .flex_col()
                 .flex_1()
                 .min_h_0()
-                .child(body),
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(move |view, event: &MouseUpEvent, window, cx| {
+                        view.offer_cite(thread, event.position, window, cx)
+                    }),
+                )
+                .on_scroll_wheel(cx.listener(|view, _: &ScrollWheelEvent, _, cx| view.withdraw_cite(cx)))
+                .child(body)
+                .children(self.cite_float(thread, cx)),
         )
     }
 

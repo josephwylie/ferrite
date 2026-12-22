@@ -778,6 +778,7 @@ impl Editor {
             )
             .child(
                 div()
+                    .debug_selector(move || format!("editor-line-{line}"))
                     .flex_1()
                     .min_w_0()
                     .pr(px(theme::READER_NUMBER_GAP))
@@ -1214,6 +1215,17 @@ impl Element for CodeLine {
 impl Editor {
     pub fn save_state(&self) -> &SaveState {
         &self.save
+    }
+
+    /// The selected text, and the lines it is on as `:12` or `:12-14`.
+    pub(super) fn selection(&self) -> Option<(String, String)> {
+        let text = self.text.selected_text()?.to_string();
+        let range = self.text.selection();
+        // A selection that ends at a line's start holds none of that line.
+        let end = range.end - usize::from(text.ends_with('\n'));
+        let (first, last) = (self.line_of(range.start) + 1, self.line_of(end) + 1);
+        let lines = if first == last { format!(":{first}") } else { format!(":{first}-{last}") };
+        Some((lines, text))
     }
 
     pub fn text(&self) -> &str {

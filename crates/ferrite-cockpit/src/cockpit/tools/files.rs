@@ -110,6 +110,17 @@ impl CockpitView {
             .update(cx, |files, cx| files.open_find(thread, held, window, cx))
     }
 
+    /// Cite what is selected in the shown file, with the keyboard in the
+    /// Panel. Whether there was a selection there.
+    pub(in crate::cockpit) fn cite_open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(thread) = self.panel_thread(cx) else {
+            return false;
+        };
+        self.active_surface(thread) == Some(SurfaceId::Files)
+            && self.panel_keys_held(window, cx)
+            && self.tools.files.update(cx, |files, cx| files.cite_selection(thread, window, cx))
+    }
+
     pub(in crate::cockpit) fn uses_remote_files(&self, thread: ThreadKey, cx: &gpui::App) -> bool {
         self.elsewhere(thread.machine(), cx) || self.tools.files.read(cx).is_remote(thread)
     }
@@ -218,6 +229,16 @@ impl CockpitView {
                             composer.add_files(&[path.clone()], cx);
                         }
                     });
+                }
+                cx.notify();
+            }
+            FilesEvent::Cite { thread, quote } => {
+                if let Some(index) = self.pane_for(*thread) {
+                    self.focus_pane(index, cx);
+                    let reply = ferrite_core::replies::Reply::new(quote.clone(), "");
+                    self.panes[index]
+                        .composer(cx)
+                        .update(cx, |composer, cx| composer.cite_with_comment(reply, None, cx));
                 }
                 cx.notify();
             }

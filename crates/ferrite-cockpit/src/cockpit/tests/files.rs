@@ -931,6 +931,26 @@ fn go_to_file_and_the_files_menu_reach_the_tree(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("files-tree-column").is_none(), "its row hides the tree");
 }
 
+/// What is cited in a file waits in the Thread's Composer as a quote that
+/// names the file and its lines.
+#[gpui::test]
+fn a_cited_selection_waits_in_the_composer(cx: &mut TestAppContext) {
+    let (view, thread, _file, editor, cx) = open_editor("files-cite", cx);
+    let at = cx.debug_bounds("editor").expect("the editor").center();
+    cx.simulate_click(at, gpui::Modifiers::none());
+    tick(cx);
+    super::panel_focus::press("cmd-a", cx);
+    super::panel_focus::press("cmd-shift-l", cx);
+    tick(cx);
+    let text = editor.read_with(cx, |editor, _| editor.text().trim_end().to_string());
+    let replies = view.read_with(cx, |view, cx| {
+        let pane = view.pane_for(thread).unwrap();
+        view.panes[pane].composer(cx).read(cx).replies().to_vec()
+    });
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].quote, format!("src/lib.rs:1\n{text}"));
+}
+
 /// The tree's width comes back with the window, for every Thread.
 #[gpui::test]
 fn the_trees_width_is_kept_in_files_json(cx: &mut TestAppContext) {
