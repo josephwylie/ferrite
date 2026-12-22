@@ -126,6 +126,13 @@ fn running_work(open: &ferrite_client::cockpit::ThreadView<'_>, facts: Option<&T
             }
         })
         .collect();
+    // As their calls stand in the transcript: the provider lists its tasks,
+    // and acknowledges launches made together, in no order.
+    let calls: Vec<&str> = transcript.background_calls().map(|call| call.call.as_str()).collect();
+    work.sort_by_key(|work| {
+        let call = work.call.as_deref();
+        calls.iter().position(|at| Some(*at) == call).unwrap_or(calls.len())
+    });
     for (names, agent) in open.activity().running_agents() {
         let stoppable = agent.status() != AgentStatus::Unknown;
         // While Main's turn runs, an agent it launched in the foreground is
@@ -884,7 +891,7 @@ struct BranchFace {
     call: Option<ToolBlock>,
 }
 
-/// The branches of `work`: by kind as the line counts it, then as started.
+/// The branches of `work`, in the order the line counts it by kind.
 fn branches(inputs: &BackgroundInputs, work: &[Work]) -> Vec<BranchFace> {
     let mut branches: Vec<BranchFace> = work
         .iter()
@@ -894,10 +901,7 @@ fn branches(inputs: &BackgroundInputs, work: &[Work]) -> Vec<BranchFace> {
             work: work.clone(),
         })
         .collect();
-    branches.sort_by_key(|branch| {
-        let BackgroundTask { kind, launched, .. } = branch.work.task;
-        (kind, launched.is_none(), launched)
-    });
+    branches.sort_by_key(|branch| branch.work.task.kind);
     branches
 }
 

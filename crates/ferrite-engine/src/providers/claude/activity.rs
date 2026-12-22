@@ -2278,7 +2278,10 @@ mod tests {
             .iter()
             .flat_map(|frame| decoder.decode(&frame.to_string()))
             .filter_map(|event| match event {
-                SessionEvent::ToolCompleted { output, is_error: true, result, .. } => Some((output, result)),
+                SessionEvent::Activity(ActivityEvent::MainContent {
+                    event: ExecutionEvent::ToolCompleted { output, is_error: true, result, .. },
+                    ..
+                }) => Some((output, result)),
                 _ => None,
             })
             .last()

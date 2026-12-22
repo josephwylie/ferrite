@@ -123,10 +123,7 @@ fn end_turn(fake: &Fake) {
 fn a_commands_branch_shows_its_command_and_live_output(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("background-tree-command", 1);
     let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    let held = hold_wall_clock();
     launch_command(&fake, "call", "cargo test --workspace", "Run the tests");
-    tick(cx);
-    held.advance(Duration::from_secs(1));
     launch_command(&fake, "later", "npm run dev", "Start the server");
     end_turn(&fake);
     running(&fake, &[("task:later", "Start the server"), ("task:call", "Run the tests")]);
