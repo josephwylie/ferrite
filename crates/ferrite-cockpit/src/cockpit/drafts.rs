@@ -70,6 +70,8 @@ pub(super) struct Unsent {
     /// The new Panes that went with a machine the window let go, kept to
     /// reopen once it holds that machine again (`put_away_drafts`).
     away: Vec<DraftId>,
+    /// The new Panes whose start failed behind another Pane, to say so.
+    failed_behind: Vec<DraftId>,
 }
 
 /// History hands back as text the draft it was given, so the typed parts of
@@ -89,6 +91,7 @@ impl Unsent {
             saving: false,
             walk: None,
             away: Vec::new(),
+            failed_behind: Vec::new(),
         }
     }
 
@@ -605,30 +608,30 @@ impl CockpitView {
     /// stays draft, the error shows where the band is, and the prompt stays
     /// in the Composer.
     /// Its files still on their way to the machine, it waits for them in the
-    /// Pane and goes by itself (`send_landed_draft`).
-    pub(super) fn bootstrap_draft(&mut self, index: usize, cx: &mut Context<Self>) {
+    /// Pane and goes by itself (`send_landed_draft`). Whether it is on its way.
+    pub(super) fn bootstrap_draft(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
         let Some(pane) = self.panes.get(index) else {
-            return;
+            return false;
         };
         let (Some(draft), Some(id)) = (pane.read(cx).draft(), pane.identity.draft()) else {
-            return;
+            return false;
         };
         let binding = draft.binding.clone();
         let composer = pane.read(cx).composer.clone();
         // A draft waiting on its copy runs where the copy goes, once it is in.
         if self.waited_on(index, cx).is_some() || !self.admit_files(index, cx) {
-            return;
+            return false;
         }
         let landing = composer.read(cx).has_landing_file().then(|| composer.read(cx).text().to_string());
         let waits = landing.is_some();
         self.panes[index].update_draft(cx, |draft| draft.landing = landing);
         if waits {
             cx.notify();
-            return;
+            return true;
         }
         let text = composer.read(cx).prompt().trim().to_string();
         if text.is_empty() {
-            return;
+            return false;
         }
         let provider = binding.provider().clone();
         let effort = binding.effort().map(str::to_owned);
@@ -658,8 +661,10 @@ impl CockpitView {
                 })
                 .map_err(|e| e.to_string())
         });
+        let started = opened.is_ok();
         self.finish_draft_start(id, &text, opened, cx);
         cx.notify();
+        started
     }
 
     /// An upload of `composer`'s ended: a first send that waited for its
@@ -750,7 +755,40 @@ impl CockpitView {
             }
             Err(message) => {
                 self.panes[index].update_draft(cx, |draft| draft.error = Some(SharedString::from(message)));
+                if index != self.focused(cx) {
+                    self.unsent.failed_behind.push(id);
+                }
             }
+        }
+    }
+
+    /// A Thread that did not start behind another Pane: a toast, left up,
+    /// whose press shows its draft, as it was sent, with why.
+    pub(super) fn present_failed_starts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui::component::notification::{Notification, NotificationType};
+        use gpui::component::WindowExt as _;
+        for id in std::mem::take(&mut self.unsent.failed_behind) {
+            let Some(pane) = self.panes.iter().find(|pane| pane.identity == PaneIdentity::Draft(id)) else {
+                continue;
+            };
+            let Some(why) = pane.read(cx).draft().and_then(|draft| draft.error.clone()) else {
+                continue;
+            };
+            let show = cx.listener(move |view, _, _, cx| {
+                view.cockpit.update(cx, |cockpit, _| cockpit.focus(PaneIdentity::Draft(id)));
+                view.leave_destination();
+                view.sync_panes(cx);
+                cx.notify();
+            });
+            window.push_notification(
+                Notification::new()
+                    .title("Thread not started")
+                    .message(why)
+                    .with_type(NotificationType::Error)
+                    .autohide(false)
+                    .on_click(show),
+                cx,
+            );
         }
     }
 

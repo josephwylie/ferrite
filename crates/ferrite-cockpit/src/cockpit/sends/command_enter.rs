@@ -10,8 +10,12 @@ pub(super) enum Stands {
     NextStep,
     /// On a Thread whose turn runs, or whose messages wait for one.
     Running,
-    /// Anywhere else: an idle Thread, a draft, a field that takes ⏎.
-    Resting,
+    /// On a Thread at rest.
+    Idle,
+    /// On a new Thread's draft.
+    Draft,
+    /// Anywhere else ⏎ acts.
+    Elsewhere,
 }
 
 /// What ⌘⏎ does there.
@@ -21,6 +25,10 @@ pub(super) enum Does {
     SendNextStep,
     /// ⏎'s act, but queues where ⏎ steers and steers where it queues.
     SendTheOtherWay,
+    /// ⏎'s act, then on to the next Thread.
+    SendAndOpenNext,
+    /// ⏎'s act, its Thread starting behind a fresh draft.
+    StartAndDraftAnother,
     /// ⏎'s act.
     Send,
 }
@@ -31,7 +39,9 @@ impl Stands {
             Self::Decision => Does::AllowOnce,
             Self::NextStep => Does::SendNextStep,
             Self::Running => Does::SendTheOtherWay,
-            Self::Resting => Does::Send,
+            Self::Idle => Does::SendAndOpenNext,
+            Self::Draft => Does::StartAndDraftAnother,
+            Self::Elsewhere => Does::Send,
         }
     }
 }
