@@ -7,7 +7,7 @@ use ferrite_core::roster::PaneIdentity;
 use ferrite_ui::theme;
 use std::time::{Duration, Instant};
 
-const UNREAD: Duration = Duration::from_millis(theme::UNREAD_MS);
+const UNREAD: Duration = Duration::from_millis(theme::DOUBLE_PRESS_MS);
 
 /// What a key acts on: the Pane on screen, the request it shows, and
 /// whether its line holds words.

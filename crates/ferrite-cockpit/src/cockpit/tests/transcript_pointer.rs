@@ -857,7 +857,7 @@ fn the_cite_button_stays_under_the_pointer_and_its_press_fires(cx: &mut TestAppC
     cx.simulate_mouse_up(word, gpui::MouseButton::Left, gpui::Modifiers::none());
     tick(cx);
     cx.executor().advance_clock(Duration::from_millis(
-        ferrite_ui::theme::SELECTION_CITE_MULTI_CLICK_MS + 50,
+        ferrite_ui::theme::DOUBLE_PRESS_MS + 50,
     ));
     tick(cx);
     assert!(offered(&view, cx), "a double-click's word offers the button");

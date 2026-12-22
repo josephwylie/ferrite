@@ -1064,7 +1064,8 @@ pub const LIGHTBOX_ASPECT: f32 = 0.62;
 pub const SELECTION_CITE_EDGE: f32 = S4;
 pub const SELECTION_CITE_NEAR: f32 = S4;
 pub const SELECTION_CITE_BELOW: f32 = S2;
-pub const SELECTION_CITE_MULTI_CLICK_MS: u64 = 500;
+/// The second press of a double one, by mouse or key, falls within this.
+pub const DOUBLE_PRESS_MS: u64 = 500;
 /// How long the cursor stays lit, then dark, while it blinks.
 pub const TERMINAL_BLINK_MS: u64 = 530;
 /// The terminal's 16 ANSI colours, normal then bright, on the base hues.
@@ -1546,9 +1547,6 @@ pub const MOTION_TOAST_OUT_SCALE: f32 = 0.85;
 /// The usage ring's arc and ink moving to a new reading.
 pub const MOTION_USAGE_ARC: Timing = Timing { ms: 300, ease: EASE_OUT };
 pub const MOTION_USAGE_INK: Timing = Timing { ms: 200, ease: EASE_OUT };
-/// What a key press opened stands this long before a key acts on it: longer
-/// than the second tap of a double press takes, shorter than reading it.
-pub const UNREAD_MS: u64 = 500;
 /// A scrollbar thumb holds this long after the last scroll frame, then
 /// fades out; it widens under the pointer over the same fade.
 pub const MOTION_SCROLLBAR_LINGER_MS: u64 = 1_400;
