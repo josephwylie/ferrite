@@ -414,6 +414,30 @@ fn keys_typed_after_the_door_opens_reach_the_shell(cx: &mut TestAppContext) {
     );
 }
 
+/// Where ctrl-c is also copy (Windows), it is the shell's with nothing
+/// selected.
+#[gpui::test]
+fn ctrl_c_reaches_the_shell_where_it_is_also_copy(cx: &mut TestAppContext) {
+    let (view, thread, cx) = window("terminal-ctrl-c", cx);
+    cx.update(|_, cx| {
+        let table = ferrite_ui::keymap::bindings(ferrite_ui::keymap::Platform::Windows);
+        let bindings = ferrite_frame::keys::load(table, cx);
+        cx.bind_keys(bindings);
+    });
+    opened(&view, cx);
+    let shell = shown_shell(&view, thread, cx).unwrap();
+    tick(cx);
+    cx.simulate_keystrokes("e c h o space k e y 4 enter");
+    assert!(typed_reaches(&shell, "\nkey4", cx), "the shell is up");
+    // The wait selected what is there.
+    let grid = cx.debug_bounds("terminal").unwrap();
+    cx.simulate_click(grid.center(), gpui::Modifiers::none());
+    assert_eq!(shell.read_with(cx, |shell, _| shell.selection()), None);
+    cx.simulate_keystrokes("n o p e ctrl-c");
+    cx.simulate_keystrokes("e c h o space d o n e 7 enter");
+    assert!(typed_reaches(&shell, "\ndone7", cx), "the half-typed line was left");
+}
+
 #[gpui::test]
 fn a_click_in_the_shell_takes_the_keyboard_back_from_the_composer(cx: &mut TestAppContext) {
     let (view, thread, cx) = window("terminal-click-focus", cx);

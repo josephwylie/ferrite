@@ -638,7 +638,7 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
     let editing: Vec<Binding> = table
         .iter()
         .filter(|(_, action, context)| {
-            *context == Some("Composer") && action.starts_with("composer::")
+            matches!(*context, Some("Composer" | COMPOSER_TEXT)) && action.starts_with("composer::")
         })
         .map(|(keystroke, action, _)| (keystroke.clone(), *action, Some(FILE_EDITOR)))
         .collect();
@@ -1007,6 +1007,20 @@ mod tests {
                 .collect()
         };
         assert_eq!(shape(Platform::Mac), shape(Platform::Windows));
+    }
+
+    /// The Files editor moves and edits by every key the Composer does.
+    #[test]
+    fn the_file_editor_takes_the_composers_caret_keys() {
+        for platform in [Platform::Mac, Platform::Windows] {
+            let table = bindings(platform);
+            for key in ["left", "right", "up", "down", "home", "end", "backspace", "delete"] {
+                assert!(
+                    table.iter().any(|(keys, _, context)| keys == key && *context == Some(FILE_EDITOR)),
+                    "{key} does nothing in an open file"
+                );
+            }
+        }
     }
 
     /// In a text field ctrl-a, ctrl-e and ctrl-w are the Emacs line keys
