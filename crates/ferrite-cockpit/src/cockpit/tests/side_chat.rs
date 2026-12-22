@@ -127,7 +127,7 @@ fn shown_pane<R>(
     cx: &gpui::App,
     read: impl FnOnce(&PaneView, &gpui::App) -> R,
 ) -> Option<R> {
-    Some(read(view.panel.side_chat.read(cx).pane(owner)?, cx))
+    Some(read(view.panel.side_chat.read(cx).pane(owner)?.read(cx), cx))
 }
 
 /// Opened, a side chat is a Panel tab (ADR 0039) at least its token wide,
@@ -636,7 +636,7 @@ fn a_side_chat_keeps_two_machines_threads_apart(cx: &mut TestAppContext) {
         assert_eq!(chat.shown_fork(elsewhere(owner)), None);
         assert!(owns(view, fork, cx));
         assert!(!chat.owns(elsewhere(fork)));
-        assert_eq!(chat.owner_of(elsewhere(fork)), None);
+        assert_eq!(chat.tab_of(elsewhere(fork)), None);
     });
 }
 

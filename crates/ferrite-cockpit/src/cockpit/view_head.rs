@@ -249,7 +249,7 @@ impl CockpitView {
             return Vec::new();
         };
         let mut crumbs: Vec<AnyElement> = self.head_project(thread, cx).into_iter().collect();
-        if let Some(parent) = self.panel.side_chat.read(cx).owner_of(thread) {
+        if let Some((parent, _)) = self.panel.side_chat.read(cx).tab_of(thread) {
             crumbs.push(self.head_parent(parent, cx));
         }
         match self.shown_agent(thread, cx) {

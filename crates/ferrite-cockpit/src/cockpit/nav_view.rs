@@ -1051,6 +1051,9 @@ impl CockpitView {
     }
 
     pub(super) fn land_on_thread(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
+        if self.land_on_side_chat(thread, cx) {
+            return;
+        }
         if let Some(owner) = self.cockpit.read(cx).owner(thread) {
             self.land_on_owned(thread, owner, cx);
             return;

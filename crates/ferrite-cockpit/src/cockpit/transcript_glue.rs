@@ -228,7 +228,7 @@ impl CockpitView {
     /// background-work line, under the line that says a Delegate waits on
     /// the operator (T3's `ThreadNow`: the line that needs you first).
     fn tail_row(&self, index: usize, cx: &Context<Self>) -> Option<TranscriptTail> {
-        if let Some(decision) = self.decision_tail(index, cx) {
+        if let Some(decision) = self.panes.get(index).and_then(|pane| self.decision_tail(pane, cx)) {
             return Some(decision);
         }
         let below = self
