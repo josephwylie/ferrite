@@ -37,6 +37,9 @@ Preconditions:
 - **A comment.** `fv click --selector diff-row-0-1`, then `diff-add-comment`. `fv type
   "keep this"`, `fv key enter`: `fv find diff-comment` finds it under its line, and the
   prompt shows a chip with one comment.
+- **A comment while the file changes.** Open the field on a line, type, and add lines above
+  it from a shell. Wait 6 s: the field stands under the same line, with its words. Fold a
+  file and edit it: it stays folded.
 - **A push.** Needs a pull request whose head you can move. Launch with a stand-in `gh`
   first on `PATH` that answers for one, with the repo's `origin` on github.com and its
   branch tracking the pull request's. Open Code, move the head the stand-in answers, wait
