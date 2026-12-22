@@ -978,6 +978,8 @@ impl ChangesView {
                 Some(
                     ferrite_ui::components::tabular(div())
                         .debug_selector(|| "changes-total".into())
+                        // Over the files' own counts, which end `S4` further in.
+                        .mr(px(S4))
                         .flex_shrink_0()
                         .text_size(px(T_SM))
                         .child(ferrite_pane::pane::trail_diff_stat(added as usize, removed as usize)),
