@@ -57,7 +57,7 @@ fn outside_any_repository_given(cwd: &Path, var: impl Fn(&str) -> Option<OsStrin
 }
 
 /// What the `HEAD` in git dir `admin` says.
-fn head_said(admin: &Path) -> Option<String> {
+pub(super) fn head_said(admin: &Path) -> Option<String> {
     let mut said = fs::read_to_string(admin.join("HEAD")).ok()?.trim().to_string();
     // A reftable repository's `HEAD` is a placeholder: its table list moves.
     if let Ok(tables) = fs::read_to_string(admin.join("reftable").join("tables.list")) {
@@ -94,6 +94,47 @@ pub(super) fn head_branch(cwd: &Path) -> Option<String> {
 pub(super) fn common_dir(admin: &Path) -> PathBuf {
     fs::read_to_string(admin.join("commondir"))
         .map_or_else(|_| admin.to_path_buf(), |dir| admin.join(dir.trim()))
+}
+
+/// A submodule's own checkout, all paths resolved.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Submodule {
+    pub(super) tree: PathBuf,
+    pub(super) admin: PathBuf,
+    pub(super) common: PathBuf,
+}
+
+/// The submodules checked out under `root`, those of a submodule included,
+/// by the `.gitmodules` of each.
+pub(super) fn submodules(root: &Path) -> Vec<Submodule> {
+    // Made absolute first: a drive that resolves no path keeps a `..`.
+    let resolved = |path: PathBuf| super::canonical(&std::path::absolute(&path).unwrap_or(path));
+    let mut found = Vec::new();
+    let mut unread = vec![root.to_path_buf()];
+    while let Some(outer) = unread.pop() {
+        let listed = fs::read_to_string(outer.join(".gitmodules")).unwrap_or_default();
+        let paths = listed
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("path")?.trim_start().strip_prefix('='));
+        for path in paths {
+            let tree = resolved(outer.join(path.trim().trim_matches('"')));
+            // Strictly inside, so the search ends whatever the file says.
+            if tree == outer || !tree.starts_with(&outer) || !tree.join(".git").exists() {
+                continue;
+            }
+            let Some((_, admin)) = checkout_dirs(&tree) else {
+                continue;
+            };
+            let admin = resolved(admin);
+            unread.push(tree.clone());
+            found.push(Submodule {
+                common: resolved(common_dir(&admin)),
+                tree,
+                admin,
+            });
+        }
+    }
+    found
 }
 
 /// The names git keeps `repo`'s linked worktrees under, in order: while
