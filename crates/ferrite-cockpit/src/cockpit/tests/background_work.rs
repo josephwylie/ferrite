@@ -357,7 +357,16 @@ fn a_finished_tasks_stop_is_forgotten(cx: &mut TestAppContext) {
 /// Main's `Agent` call `call`, in the background or awaited, and the agent
 /// it started.
 fn launch_agent(fake: &Fake, call: &str, background: bool) -> ferrite_core::activity::AgentKey {
-    let send = |event: SessionEvent| fake.streams.borrow()[0].send(event).unwrap();
+    launch_agent_in(fake, 0, call, background)
+}
+
+fn launch_agent_in(
+    fake: &Fake,
+    thread: usize,
+    call: &str,
+    background: bool,
+) -> ferrite_core::activity::AgentKey {
+    let send = |event: SessionEvent| fake.streams.borrow()[thread].send(event).unwrap();
     send(SessionEvent::ToolStarted {
         id: call.into(),
         name: "Agent".into(),
@@ -371,17 +380,26 @@ fn launch_agent(fake: &Fake, call: &str, background: bool) -> ferrite_core::acti
             result: ferrite_core::ToolResult::Background { task: format!("agent:{call}") },
         });
     }
-    working_agent(fake, call, call)
+    working_agent_in(fake, thread, call, call)
 }
 
 fn working_agent(fake: &Fake, native: &str, name: &str) -> ferrite_core::activity::AgentKey {
+    working_agent_in(fake, 0, native, name)
+}
+
+fn working_agent_in(
+    fake: &Fake,
+    thread: usize,
+    native: &str,
+    name: &str,
+) -> ferrite_core::activity::AgentKey {
     use ferrite_core::activity::{ActivityEvent, AgentInfo, AgentKey, AgentStatus, Subject, TranscriptCoverage};
     let key = AgentKey::new(Provider::Claude, "ui-fixture", native);
     let mut info = AgentInfo::new(key.clone());
     info.name = Some(name.into());
     info.parent = Some(Subject::Main);
     info.coverage = TranscriptCoverage::Live;
-    let stream = &fake.streams.borrow()[0];
+    let stream = &fake.streams.borrow()[thread];
     stream.send(SessionEvent::Activity(ActivityEvent::Discovered(info))).unwrap();
     stream
         .send(SessionEvent::Activity(ActivityEvent::Status {
@@ -750,11 +768,11 @@ fn details_opens_the_list_while_calls_still_arrive(cx: &mut TestAppContext) {
     assert!(debug_bounds(cx, "background-tree".into()).is_some());
 }
 
-/// A window that starts watching a Thread whose background command already
+/// A window that starts watching a Thread whose background work already
 /// runs (it restarted, or was on another Thread) reads it as running since
 /// its launch, not as cut off.
 #[gpui::test]
-fn a_window_that_comes_later_reads_a_running_command_as_running(cx: &mut TestAppContext) {
+fn a_window_that_comes_later_reads_running_work_as_running(cx: &mut TestAppContext) {
     let held = hold_wall_clock();
     let (core, fake) = cockpit("background-late-window", 2);
     let thread = core.threads()[1];
@@ -762,6 +780,7 @@ fn a_window_that_comes_later_reads_a_running_command_as_running(cx: &mut TestApp
     tick(cx);
     launch_command_in(&fake, 1, "call", "sleep 600", "Long bg");
     running_in(&fake, 1, &[("task:call", "Long bg")]);
+    launch_agent_in(&fake, 1, "toolu_agent", true);
     fake.streams.borrow()[1]
         .send(SessionEvent::TurnEnded {
             outcome: ferrite_core::TurnOutcome::Completed,
@@ -773,12 +792,13 @@ fn a_window_that_comes_later_reads_a_running_command_as_running(cx: &mut TestApp
     view.update(cx, |view, cx| view.show_thread(thread, cx));
     tick(cx);
     tick(cx);
-    assert_eq!(drawn(cx, "background-line-clock"), "1m 15s");
     press_details(cx);
+    let agent = drawn(cx, "background-tree-toolu_agent");
+    assert!(agent.contains("1m 15s"), "{agent}");
     let branch = drawn(cx, "background-tree-call");
     assert!(branch.contains("No output yet") && branch.contains("1m 15s"), "{branch}");
     open_background_tab(&view, cx);
-    let row = drawn(cx, "background-running-0");
+    let row = drawn(cx, "background-running-1");
     assert!(row.contains("Long bg") && row.contains("1m 15s"), "{row}");
     assert!(debug_bounds(cx, "background-finished-0".into()).is_none(), "it has not finished");
 }

@@ -252,7 +252,8 @@ impl Mirror {
             }
             ActivityInput::Main { .. }
             | ActivityInput::Replay(_)
-            | ActivityInput::ReplayEvent(_) => true,
+            | ActivityInput::ReplayEvent(_)
+            | ActivityInput::Running { .. } => true,
             _ => false,
         };
         if let ActivityInput::Connect { generation } = input {

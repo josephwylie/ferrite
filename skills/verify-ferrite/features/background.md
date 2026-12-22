@@ -9,6 +9,8 @@ and turns to `Hide`; `Stop` ends it.
 - `background-line` the line shows while work runs and goes when it ends.
 - `background-tree` Details lists each piece of work in place; Hide shuts the list.
 - `background-agent` an agent's branch opens its chat, and the list is still open on return.
+- `background-stands` an open list stands through Main's turns, and a restarted window
+  reads the work as running since its launch.
 - `background-stop` Stop ends the work the line lists.
 - `background-ended` the Panel's Background tab says how each piece of work ended.
 
@@ -32,6 +34,12 @@ Preconditions:
   Shoot twice a few seconds apart: the output and the clocks move.
 - **Agent.** Click the agent's branch (`background-tree-open-<call>`): the Pane shows its
   chat. `cmd-[` (`ctrl-[` on Windows) goes back; `background-tree` is still drawn.
+- **Turns.** With the list open on two agents, send any prompt: the list stays open with
+  both rows while the turn runs and after it. It goes with the last piece of work.
+- **Window restart.** With a `sleep 600` and an agent running and the list open, end only the
+  window's process and start `ferrite --headless` again on the run's Store. `thread focus`
+  it and press Details: both clocks carry on, the command reads `No output yet`, and the
+  Background tab has no Finished row.
 - **Hide.** Click `background-details` again: `nothing drawn` for `background-tree`.
 - **Stop.** Click `background-stop-all`: the line and its list go.
 - **Failed.** Ask for `echo oops; sleep 20; exit 3` in the background. In the Background tab
@@ -42,6 +50,8 @@ Preconditions:
 
 ## Gotchas
 
-- The list opens and shuts with its line. When the work ends while the list is open, both
-  go; the next line starts shut.
+- When the last piece of work ends while the list is open, the list and its line go; the
+  next line starts shut.
+- Shut, the line leaves subagents out while Main's turn runs: their rows are in the
+  transcript.
 - A foreground `sleep` is refused by the agent's harness; ask for the background flag.

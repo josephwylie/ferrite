@@ -24,10 +24,10 @@ use gpui::{App, WeakEntity};
 use super::panel::background::{label, output_block};
 use super::*;
 
-use ferrite_core::activity::AgentKey;
+use ferrite_core::activity::{AgentKey, ToolTiming};
 use crate::facts::ThreadFacts;
 use ferrite_core::transcript::tools::{policy, ToolKind};
-use ferrite_core::transcript::{ToolBlock, ToolState};
+use ferrite_core::transcript::{Body, ToolBlock, ToolState};
 use ferrite_core::ThreadKey;
 use ferrite_pane::pane::{BackgroundTask, WorkKind};
 use ferrite_pane::transcript::TranscriptTail;
@@ -91,10 +91,18 @@ impl Work {
 /// work into the background that nothing else accounts for, and what the
 /// Server holds of it as the Facts hold it, which the details card reads
 /// too: the PRs it watches and its open Delegates.
+///
+/// In the order every view lists it: by kind, then as the calls were made.
 fn running_work(open: &ferrite_client::cockpit::ThreadView<'_>, facts: Option<&ThreadFacts>) -> Vec<Work> {
     use ferrite_core::activity::AgentStatus;
     use ferrite_core::progress::TaskStatus;
     let transcript = open.transcript();
+    let timings = open.activity().main().timings();
+    // Since when a call's work runs, where Ferrite heard it start.
+    let since = |call: &str| match timings.get(call) {
+        Some(ToolTiming::Running(since)) => Some(*since),
+        _ => None,
+    };
     let mut work: Vec<Work> = transcript
         .progress()
         .background()
@@ -115,9 +123,7 @@ fn running_work(open: &ferrite_client::cockpit::ThreadView<'_>, facts: Option<&T
                     } else {
                         named.to_owned()
                     },
-                    launched: call
-                        .and_then(|call| call.background.as_ref())
-                        .map(|background| background.launched),
+                    launched: call.and_then(|call| since(&call.call)),
                     activity: None,
                 },
                 stop: Some(StopTarget::Command(task.id.clone())),
@@ -126,35 +132,20 @@ fn running_work(open: &ferrite_client::cockpit::ThreadView<'_>, facts: Option<&T
             }
         })
         .collect();
-    // As their calls stand in the transcript: the provider lists its tasks,
-    // and acknowledges launches made together, in no order.
-    let calls: Vec<&str> = transcript.background_calls().map(|call| call.call.as_str()).collect();
-    work.sort_by_key(|work| {
-        let call = work.call.as_deref();
-        calls.iter().position(|at| Some(*at) == call).unwrap_or(calls.len())
-    });
     for (names, agent) in open.activity().running_agents() {
         let stoppable = agent.status() != AgentStatus::Unknown;
-        // While Main's turn runs, an agent it launched in the foreground is
-        // work it waits on, not background work.
-        if open.busy() && !names.iter().any(|name| transcript.running_in_background(name)) {
-            continue;
-        }
         // The name the transcript holds a call by, for the label and the
         // drill-in.
-        let call = names
-            .iter()
-            .find(|name| transcript.tool(name).is_some())
-            .or(names.first())
-            .cloned();
+        let known = names.iter().find_map(|name| transcript.tool(name));
+        // While its call is open Main's turn waits on it: not background work.
+        if known.is_some_and(|call| call.state == ToolState::Running && !call.in_background()) {
+            continue;
+        }
+        let call = known.map(|call| &call.call).or(names.first()).cloned();
         work.push(Work {
             task: BackgroundTask {
                 kind: WorkKind::Subagent,
-                label: call
-                    .as_deref()
-                    .and_then(|call| transcript.tool(call))
-                    .map(|tool| label(tool).to_string())
-                    .unwrap_or_default(),
+                label: known.map(|call| label(call).to_string()).unwrap_or_default(),
                 launched: agent.transcript().turn_started(),
                 activity: Some(
                     agent.transcript().progress().detail.split_whitespace().collect::<Vec<_>>().join(" "),
@@ -178,7 +169,7 @@ fn running_work(open: &ferrite_client::cockpit::ThreadView<'_>, facts: Option<&T
             task: BackgroundTask {
                 kind: if agent { WorkKind::Subagent } else { WorkKind::Command },
                 label: label(call).to_string(),
-                launched: Some(background.launched),
+                launched: since(&call.call),
                 activity: None,
             },
             stop: (!agent).then(|| StopTarget::Command(background.task.clone())),
@@ -219,6 +210,21 @@ fn running_work(open: &ferrite_client::cockpit::ThreadView<'_>, facts: Option<&T
         call: None,
         holds: true,
     }));
+    // As their calls stand in the transcript: the provider lists its tasks,
+    // and acknowledges launches made together, in no order.
+    let calls: HashMap<&str, usize> = transcript
+        .blocks()
+        .iter()
+        .enumerate()
+        .filter_map(|(at, block)| match &block.body {
+            Body::Tool(call) => Some((call.call.as_str(), at)),
+            _ => None,
+        })
+        .collect();
+    work.sort_by_key(|work| {
+        let at = work.call.as_deref().and_then(|call| calls.get(call));
+        (work.task.kind, at.copied().unwrap_or(usize::MAX))
+    });
     work
 }
 
@@ -290,11 +296,12 @@ pub(crate) struct BackgroundInputs {
 }
 
 impl BackgroundInputs {
-    /// What the line under Main's transcript counts: while Main's turn runs
-    /// its agents are rows of the transcript, so they are not counted.
-    pub(super) fn line_work(&self) -> Vec<Work> {
+    /// What the line under Main's transcript speaks for: the list under it
+    /// while that is `open`, which is all that runs. Shut, while Main's turn
+    /// runs its agents are rows of the transcript, so they are not counted.
+    pub(super) fn line_work(&self, open: bool) -> Vec<Work> {
         let mut work = self.running.clone();
-        if self.busy {
+        if self.busy && !open {
             work.retain(|work| !matches!(work.task.kind, WorkKind::Subagent | WorkKind::Delegate));
         }
         work
@@ -428,7 +435,7 @@ pub(crate) struct BackgroundView {
     /// another's.
     sends: u64,
     /// The lines opened on their tree, with where each is scrolled to: open
-    /// until `Hide`, or until the line goes.
+    /// until `Hide`, or until nothing runs.
     opened: HashMap<ThreadKey, gpui::ScrollHandle>,
     /// The Background Surface's cards turned from how they start (running
     /// open, finished closed), by call.
@@ -451,12 +458,12 @@ impl BackgroundView {
     /// none while nothing runs in the background.
     pub(super) fn line(&self, this: WeakEntity<Self>, inputs: &BackgroundInputs) -> Option<TranscriptTail> {
         let thread = inputs.thread;
-        let work = inputs.line_work();
+        let open = self.opened.get(&thread).cloned();
+        let work = inputs.line_work(open.is_some());
         let waiting = inputs.waiting(&work);
         let tasks: Vec<BackgroundTask> = work.iter().map(|work| work.task.clone()).collect();
         let mut presented = pane::present_background_work(&tasks, waiting)?;
         let stop = self.stop_control(inputs, &work);
-        let open = self.opened.get(&thread).cloned();
         // The tree says what each piece is doing, and for how long.
         if open.is_some() {
             presented.description = None;
@@ -509,7 +516,9 @@ impl BackgroundView {
                         if open.is_some() { "Hide" } else { "Details" },
                     )
                     .debug_selector(|| "background-details".into())
-                    .on_click({
+                    // Down, not click: work that starts or ends moves the
+                    // line, and a click needs it still under the pointer.
+                    .on_mouse_down(gpui::MouseButton::Left, {
                         let this = this.clone();
                         move |_, _, cx| {
                             let _ = this.update(cx, |view, cx| view.toggle(thread, cx));
@@ -617,7 +626,7 @@ impl BackgroundView {
     }
 
     /// Forget the stops of work that has ended, or of a Session that has,
-    /// and shut the tree of a line that has gone. `inputs` is none for a
+    /// and shut the tree once nothing runs. `inputs` is none for a
     /// Thread not open.
     fn prune(&mut self, inputs: impl Fn(ThreadKey) -> Option<BackgroundInputs>) {
         let threads: HashSet<ThreadKey> =
@@ -631,7 +640,7 @@ impl BackgroundView {
                         .as_ref()
                         .is_some_and(|(current, targets)| current == generation && targets.contains(target))
             });
-            if inputs.is_none_or(|inputs| inputs.line_work().is_empty()) {
+            if inputs.is_none_or(|inputs| inputs.running.is_empty()) {
                 self.opened.remove(&thread);
             }
         }
@@ -745,7 +754,7 @@ impl CockpitView {
     #[cfg(test)]
     pub(super) fn background_work_title(&self, index: usize, cx: &App) -> Option<String> {
         let inputs = self.background_inputs(self.panes.get(index)?.thread()?, false, cx)?;
-        let work = inputs.line_work();
+        let work = inputs.line_work(self.background.read(cx).is_open(inputs.thread));
         let tasks: Vec<BackgroundTask> = work.iter().map(|work| work.task.clone()).collect();
         pane::present_background_work(&tasks, inputs.waiting(&work)).map(|presented| presented.title)
     }
@@ -795,7 +804,7 @@ impl CockpitView {
                 .find(|at| ferrite_core::progress::live_seconds(*at).len() != width)
                 .map(|at| at.saturating_sub(elapsed))
         };
-        let Some(since) = clocks(&inputs.line_work(), open).filter_map(widens).min() else {
+        let Some(since) = clocks(&inputs.line_work(open), open).filter_map(widens).min() else {
             return;
         };
         let at = cx.background_executor().now() + since;
@@ -823,7 +832,8 @@ impl CockpitView {
         let Some(inputs) = self.background_inputs(thread, false, cx) else {
             return;
         };
-        for target in inputs.targets(&inputs.line_work()) {
+        let work = inputs.line_work(self.background.read(cx).is_open(thread));
+        for target in inputs.targets(&work) {
             self.send_stop(inputs.thread, inputs.generation, target, cx);
         }
         cx.notify();
@@ -891,18 +901,16 @@ struct BranchFace {
     call: Option<ToolBlock>,
 }
 
-/// The branches of `work`, in the order the line counts it by kind.
+/// The branches of `work`, in its order.
 fn branches(inputs: &BackgroundInputs, work: &[Work]) -> Vec<BranchFace> {
-    let mut branches: Vec<BranchFace> = work
+    work
         .iter()
         .map(|work| BranchFace {
             waiting: !inputs.busy && work.holds,
             call: work.call.as_ref().and_then(|call| inputs.calls.get(call)).cloned(),
             work: work.clone(),
         })
-        .collect();
-    branches.sort_by_key(|branch| branch.work.task.kind);
-    branches
+        .collect()
 }
 
 impl BranchFace {

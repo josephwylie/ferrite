@@ -1582,8 +1582,9 @@ impl Decoder {
                 .filter(|path| !path.is_empty())
                 .and_then(super::shell_output::read_output)
                 .unwrap_or_default();
-            let (stdout, said) = exit_line(stdout);
-            let exit_code = exit_code(&summary).or(said);
+            let named = exit_code(&summary);
+            let (stdout, said) = exit_line(stdout, named.or((!is_error).then_some(0)));
+            let exit_code = named.or(said);
             let output = match exit_code {
                 // As a foreground Bash call reports it.
                 Some(code) if is_error => format!("Exit code {code}\n{stdout}"),
@@ -1680,13 +1681,15 @@ fn exit_code(summary: &str) -> Option<i64> {
 }
 
 /// A background command's output without the `[exited with code 7]` line
-/// the CLI may end it with, and that code.
-fn exit_line(stdout: String) -> (String, Option<i64>) {
+/// the CLI may end it with, and that code. Where `ended` says the code, a
+/// line that names another is the command's own.
+fn exit_line(stdout: String, ended: Option<i64>) -> (String, Option<i64>) {
     let printed = stdout.trim_end();
     let (before, last) = printed.rsplit_once('\n').unwrap_or(("", printed));
     match last
         .strip_prefix("[exited with code ")
         .and_then(|rest| rest.strip_suffix(']')?.parse().ok())
+        .filter(|code| ended.is_none_or(|ended| ended == *code))
     {
         Some(code) => (before.trim_end().to_owned(), Some(code)),
         None => (stdout, None),
