@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -19,8 +20,10 @@ use ferrite_core::transcript::{Input, Status};
 use ferrite_core::{SessionEvent, ThreadId, ToolResult, TurnOutcome};
 
 use super::check::{roster, Report};
+use super::tests::World;
 use super::{Cuts, History};
 use crate::store::compat_tests::scratch;
+use crate::store::revive_tests::Rng;
 use crate::store::Store;
 
 /// What happens to a Thread. One is opened where the first `Open` stands: the
@@ -483,6 +486,109 @@ fn live(steps: &[Step]) -> Result<(), Differs> {
         lives.compare(&format!("with every page of {subject:?}"))?;
     }
     Ok(())
+}
+
+/// `live`, with a panic as one more way to differ.
+fn outcome(steps: &[Step]) -> Option<Differs> {
+    catch_unwind(AssertUnwindSafe(|| live(steps)))
+        .unwrap_or_else(|panic| {
+            let text = panic.downcast_ref::<String>().cloned();
+            let text = text.or_else(|| panic.downcast_ref::<&str>().map(|it| it.to_string()));
+            let what = format!("panic: {}", text.unwrap_or_default());
+            let detail = String::new();
+            Err(Differs { what, detail })
+        })
+        .err()
+}
+
+/// The fewest of `steps` that still differ in `what`.
+fn shrink(mut steps: Vec<Step>, what: &str) -> Vec<Step> {
+    let mut size = steps.len() / 2;
+    while size > 0 {
+        let (mut at, before) = (1, steps.len());
+        while at < steps.len() {
+            let mut fewer = steps.clone();
+            fewer.drain(at..(at + size).min(steps.len()));
+            let opens = fewer.iter().any(|step| matches!(step, Step::Open));
+            if opens && outcome(&fewer).is_some_and(|it| it.what == what) {
+                steps = fewer;
+            } else {
+                at += size;
+            }
+        }
+        if size > 1 {
+            size /= 2;
+        } else if steps.len() == before {
+            size = 0;
+        }
+    }
+    steps
+}
+
+/// A made-up Thread of seed `seed`, opened somewhere in it.
+fn made_up(seed: u64) -> Vec<Step> {
+    let store = Store::open(scratch("made-up")).unwrap();
+    let id = World::write(&store, seed, 1 + seed as usize % 9);
+    let log = std::fs::read_to_string(store.log_path(id)).unwrap();
+    let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    let lines: Vec<&str> = log.split_inclusive('\n').collect();
+    let open = 1 + rng.below(lines.len() as u64 - 1) as usize;
+    let mut steps = Vec::new();
+    for (at, line) in lines.into_iter().enumerate() {
+        if at == open {
+            steps.push(Step::Open);
+            steps.extend((0..rng.below(4)).map(|_| Step::Load(rng.below(5) as usize)));
+            steps.push(Step::Connect);
+        }
+        steps.push(Step::Line(line.to_owned()));
+        if at >= open {
+            match rng.below(40) {
+                0..=3 => steps.push(Step::Load(rng.below(5) as usize)),
+                4 => steps.push(Step::Connect),
+                _ => {}
+            }
+        }
+    }
+    steps
+}
+
+/// Live through each seed's Thread. Each kind of difference is told once, by
+/// the fewest steps that still show it.
+fn every_seed_lives(seeds: std::ops::Range<u64>) {
+    let mut kinds: BTreeMap<String, (usize, u64)> = BTreeMap::new();
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    for seed in seeds {
+        if let Some(differs) = outcome(&made_up(seed)) {
+            kinds.entry(differs.what).or_insert((0, seed)).0 += 1;
+        }
+    }
+    let told: Vec<String> = kinds
+        .iter()
+        .map(|(what, (seeds, first))| {
+            let steps = shrink(made_up(*first), what);
+            let detail = outcome(&steps).map(|it| it.detail).unwrap_or_default();
+            let steps: Vec<_> = steps.iter().map(Step::to_string).collect();
+            format!(
+                "==== {what}: {seeds} seeds, the first {first}\n{}\n{detail}",
+                steps.join("\n")
+            )
+        })
+        .collect();
+    std::panic::set_hook(hook);
+    assert!(told.is_empty(), "{}", told.join("\n\n"));
+}
+
+#[test]
+fn a_thread_opened_from_pages_lives_as_one_replayed_whole() {
+    every_seed_lives(0..10);
+}
+
+/// The same property over more seeds, for rarer interleavings.
+#[test]
+#[ignore = "soak: the full seed sweep"]
+fn a_thread_opened_from_pages_lives_as_one_replayed_whole_across_many_seeds() {
+    every_seed_lives(0..500);
 }
 
 /// A Thread told step by step.
