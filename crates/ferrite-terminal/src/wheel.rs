@@ -3,6 +3,7 @@
 //! keys, and at the prompt the view goes through the scrollback.
 
 use alacritty_terminal::term::TermMode;
+use gpui::{Pixels, Point};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Wheel {
@@ -10,6 +11,16 @@ pub(crate) enum Wheel {
     Program(Vec<u8>),
     /// The scrollback, by this many lines; up is positive.
     Scrollback(i32),
+}
+
+/// How far up `delta` goes. The platform turns a mouse's wheel sideways
+/// under Shift, and nothing here scrolls sideways.
+pub(crate) fn upright(delta: Point<Pixels>, shift: bool) -> Pixels {
+    if shift && delta.y == Pixels::ZERO {
+        delta.x
+    } else {
+        delta.y
+    }
 }
 
 /// A turn of `lines` (up is positive) over the screen's cell `at` (column,
@@ -135,5 +146,10 @@ mod tests {
     fn shift_keeps_the_wheel_for_the_scrollback() {
         let mouse = TermMode::ALT_SCREEN | TermMode::MOUSE_MOTION | TermMode::SGR_MOUSE;
         assert_eq!(turn(3, true, (0, 0), true, mouse), Wheel::Scrollback(3));
+        let (three, none) = (gpui::px(3.), Pixels::ZERO);
+        for delta in [gpui::point(three, none), gpui::point(none, three)] {
+            assert_eq!(upright(delta, true), three, "turned sideways or not");
+        }
+        assert_eq!(upright(gpui::point(three, none), false), none);
     }
 }

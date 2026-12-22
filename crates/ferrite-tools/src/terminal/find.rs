@@ -35,18 +35,6 @@ impl TerminalsView {
         cx.notify();
     }
 
-    /// The bar over shell `id` takes the keyboard.
-    pub(super) fn focus_find(&mut self, id: ShellId, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(State::Running {
-            find: Some(find), ..
-        }) = self.shell_mut(id).map(|shell| &shell.state)
-        {
-            if !find.holds_focus(window, cx) {
-                find.focus(window, cx);
-            }
-        }
-    }
-
     /// Search shell `id` for what its bar holds, and go a match on (or
     /// back) with `step`.
     pub(super) fn search(&mut self, id: ShellId, step: Option<bool>, cx: &mut Context<Self>) {

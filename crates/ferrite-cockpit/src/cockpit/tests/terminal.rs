@@ -757,6 +757,21 @@ fn cmd_f_in_the_shell_finds_over_its_scrollback(cx: &mut TestAppContext) {
         Some(format!("{} of {matches}", matches - 1).as_str()),
         "up from it"
     );
+    // Its buttons are the bar's wherever the keyboard is.
+    press("composer-block", cx);
+    press("find-next", cx);
+    assert_eq!(
+        count(cx).as_deref(),
+        Some(format!("{matches} of {matches}").as_str()),
+        "down again"
+    );
+    press("composer-block", cx);
+    press("find-close", cx);
+    assert!(cx.debug_bounds("find-bar").is_none());
+    assert!(cx.update(|window, cx| shell.focus_handle(cx).is_focused(window)));
+    cx.simulate_keystrokes("cmd-f");
+    tick(cx);
+    assert!(cx.debug_bounds("find-bar").is_some());
     cx.simulate_keystrokes("escape");
     tick(cx);
     assert!(cx.debug_bounds("find-bar").is_none());

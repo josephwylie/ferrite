@@ -373,7 +373,8 @@ impl TerminalView {
 
     /// The wheel turned over the grid.
     fn wheel(&mut self, event: &ScrollWheelEvent, metrics: &Metrics, cx: &mut Context<Self>) {
-        self.scroll_rest += event.delta.pixel_delta(metrics.line_height).y;
+        let delta = event.delta.pixel_delta(metrics.line_height);
+        self.scroll_rest += wheel::upright(delta, event.modifiers.shift);
         let lines = (self.scroll_rest / metrics.line_height) as i32;
         if lines == 0 {
             return;

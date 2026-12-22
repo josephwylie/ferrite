@@ -7,7 +7,8 @@ right, Split down, New and the more menu. Its tab says what the shell names itse
 
 - `terminal-wheel` the wheel scrolls `less` and `vim`; at a prompt, or with Shift, it
   scrolls the scrollback.
-- `terminal-find` Find searches all the scrollback, from the newest match up.
+- `terminal-find` Find searches all the scrollback, from the newest match up. The bar's
+  buttons act on their own shell of a split, wherever the keyboard is.
 - `terminal-split` a tab holds up to four shells, side by side or stacked.
 - `terminal-title` the tab follows the title a shell or program sets, with no full path.
 - `terminal-close` closing asks first while a program runs in the shell, and not at a

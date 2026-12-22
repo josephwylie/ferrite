@@ -296,9 +296,17 @@ impl Find {
         use ferrite_ui::components::{self, icon_button, IconSize};
         use ferrite_ui::glass::{glass, Glass};
         use ferrite_ui::icons;
+        // An action acts where the keyboard is, so the bar takes it first:
+        // it may be in the Composer, or on another bar's text.
         let press = |id: &'static str, glyph, label: &'static str, action: Box<dyn gpui::Action>| {
-            icon_button(id, glyph, IconSize::Bar, label, cx)
-                .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+            let field = self.field.clone();
+            icon_button(id, glyph, IconSize::Bar, label, cx).on_click(move |_, window, cx| {
+                let focus = field.read(cx).focus_target(window, cx);
+                if !focus.contains_focused(window, cx) {
+                    window.focus(&focus, cx);
+                }
+                window.dispatch_action(action.boxed_clone(), cx)
+            })
         };
         let bar = glass(Glass::Menu)
             .debug_selector(|| "find-bar".into())

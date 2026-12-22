@@ -80,6 +80,27 @@ impl TerminalsView {
             cx.emit(TerminalsEvent::MoreButton { thread })
         });
         surface_head("terminal-head")
+            // First, so that nothing takes its place under the pointer as it
+            // goes: a second press would split again.
+            .when(tab.shells.len() > 1, |head| {
+                head.action(
+                    icon_button(
+                        "terminal-close-split",
+                        icons::CLOSE,
+                        IconSize::Standard,
+                        "Close split",
+                        cx,
+                    )
+                    .tip("Close split")
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        cx.emit(TerminalsEvent::Close {
+                            thread,
+                            number,
+                            shell: shown,
+                        })
+                    })),
+                )
+            })
             .action(
                 icon_button_as(
                     "terminal-find",
@@ -106,25 +127,6 @@ impl TerminalsView {
                 "Split down",
                 Axis::Vertical,
             ))
-            .when(tab.shells.len() > 1, |head| {
-                head.action(
-                    icon_button(
-                        "terminal-close-split",
-                        icons::CLOSE,
-                        IconSize::Standard,
-                        "Close split",
-                        cx,
-                    )
-                    .tip("Close split")
-                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        cx.emit(TerminalsEvent::Close {
-                            thread,
-                            number,
-                            shell: shown,
-                        })
-                    })),
-                )
-            })
             .action(
                 icon_button(
                     "terminal-new",
@@ -160,13 +162,7 @@ impl TerminalsView {
             State::Running { view, find } => div()
                 .size_full()
                 .child(view.clone())
-                .children(find.as_ref().map(|find| {
-                    // Its arrows act where the keyboard is, which may be
-                    // another shell of the split.
-                    find.bar(cx).capture_any_mouse_down(
-                        cx.listener(move |view, _, window, cx| view.focus_find(id, window, cx)),
-                    )
-                }))
+                .children(find.as_ref().map(|find| find.bar(cx)))
                 .on_action(
                     cx.listener(move |view, _: &Next, _, cx| view.search(id, Some(true), cx)),
                 )
