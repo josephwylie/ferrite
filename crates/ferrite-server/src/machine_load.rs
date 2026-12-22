@@ -317,7 +317,7 @@ impl Meter {
                 children.entry(parent.pid()).or_default().push(*pid);
             }
         }
-        let mut agents: Vec<Agent> = agents
+        let agents: Vec<Agent> = agents
             .into_iter()
             .map(|agent| {
                 let (mut memory, mut percent) = (0, 0.);
@@ -338,10 +338,15 @@ impl Meter {
             })
             .filter(|agent| agent.memory > 0)
             .collect();
-        agents.sort_by_key(|agent| std::cmp::Reverse(agent.memory));
-        agents.truncate(HEAVIEST);
-        agents
+        heaviest_of(&agents)
     }
+}
+
+fn heaviest_of(agents: &[Agent]) -> Vec<Agent> {
+    let mut agents = agents.to_vec();
+    agents.sort_by_key(|agent| std::cmp::Reverse(agent.memory));
+    agents.truncate(HEAVIEST);
+    agents
 }
 
 /// macOS judges its own memory: free memory says little there.
@@ -461,15 +466,20 @@ mod tests {
         assert_eq!([said(50), said(3), said(3)], [0, 0, 1], "it came again");
     }
 
-    /// The warning names the agents that take the most of what ran out.
-    #[test]
-    fn a_warning_names_the_heaviest_agents() {
-        let agent = |thread, title: Option<&str>, memory: u64, cores| Agent {
+    fn agent(thread: u64, title: Option<&str>, tenths_of_gb: u64, cores: f32) -> Agent {
+        Agent {
             thread: ThreadId::new(thread),
             title: title.map(Into::into),
-            memory: memory * MEMORY_GB,
+            memory: tenths_of_gb * MEMORY_GB / 10,
             cores,
-        };
+        }
+    }
+
+    /// Each warning names the three agents that take the most of what ran
+    /// out, however little they take of the other, and none that takes next
+    /// to nothing of it.
+    #[test]
+    fn a_warning_names_the_heaviest_agents() {
         let load = MachineLoad {
             commit: Some(Gauge {
                 used: 92 * MEMORY_GB,
@@ -481,7 +491,13 @@ mod tests {
                 work_per_core: 4.,
                 pressure: Pressure::Severe,
             }),
-            heaviest: vec![agent(3, Some("Build"), 40, 1.5), agent(4, None, 12, 6.)],
+            heaviest: heaviest_of(&[
+                agent(3, Some("Build"), 400, 1.5),
+                agent(4, None, 120, 0.),
+                agent(5, Some("Idle"), 90, 0.),
+                agent(6, Some("Chat"), 80, 0.),
+                agent(7, Some("Burn"), 3, 6.),
+            ]),
             ..Default::default()
         };
         let said: Vec<_> = parts(&load)
@@ -493,14 +509,53 @@ mod tests {
             [
                 (
                     "Memory is almost full".to_string(),
-                    "4.0 of 96 GB commit free · Build 40 GB · Thread 4 12 GB".to_string()
+                    "4.0 of 96 GB virtual memory free · Build 40 GB · Thread 4 12 GB · Idle 9.0 GB"
+                        .to_string()
                 ),
                 (
                     "CPU is overloaded".to_string(),
-                    "100% busy · Thread 4 6.0 cores · Build 1.5 cores".to_string()
+                    "100% busy · Burn 6.0 cores · Build 1.5 cores".to_string()
                 ),
             ]
         );
+    }
+
+    /// A meter whose last reading, `ago`, said 77 cores of work a core.
+    fn read_before(ago: Duration) -> Meter {
+        let mut meter = Meter::new();
+        let load = MachineLoad {
+            cpu: Some(Cpu {
+                percent: 1,
+                work_per_core: 77.,
+                pressure: Pressure::None,
+            }),
+            ..Default::default()
+        };
+        meter.last = Some((Instant::now() - ago, load));
+        meter
+    }
+
+    /// Those who ask less than a second apart do not keep one reading.
+    #[test]
+    fn a_reading_ages_while_it_is_asked_for() {
+        let mut meter = read_before(Duration::from_millis(500));
+        let mut was_kept = || {
+            let cpu = meter.read(Subject::default()).cpu;
+            cpu.is_some_and(|cpu| cpu.work_per_core == 77.)
+        };
+        assert!(was_kept(), "half a second old, it is answered again");
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(!was_kept(), "over a second old, it is not");
+    }
+
+    /// The CPU's share is of the last moments, not of all the time since
+    /// anybody last asked.
+    #[test]
+    fn the_cpu_is_sampled_afresh_once_the_last_reading_is_old() {
+        let mut meter = read_before(Duration::from_secs(30));
+        let asked = Instant::now();
+        meter.read(Subject::default());
+        assert!(asked.elapsed() >= sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
     }
 
     /// This computer has a CPU, memory and the disk its temp folder is on.

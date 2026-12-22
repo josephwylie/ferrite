@@ -504,7 +504,7 @@ fn machine_load_is_read_while_the_card_shows_it(cx: &mut TestAppContext) {
     tick(cx);
     tick(cx);
     assert_eq!(words("details-load-cpu", cx), ["CPU", "97%"]);
-    assert_eq!(words("details-load-memory", cx), ["Commit", "92 / 96 GB"]);
+    assert_eq!(words("details-load-memory", cx), ["Memory", "92 / 96 GB"]);
     assert_eq!(words("details-load-disk", cx), ["Disk C:", "927 / 931 GB"]);
     says(12, &view, cx);
     wait(cx);
