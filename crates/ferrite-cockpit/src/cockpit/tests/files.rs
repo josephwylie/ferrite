@@ -76,12 +76,12 @@ fn a_question_mark_searches_in_files_and_a_match_opens_at_its_line(cx: &mut Test
 }
 
 #[gpui::test]
-fn an_image_from_the_tree_opens_the_lightbox_and_a_pdf_names_its_kind(cx: &mut TestAppContext) {
+fn an_image_from_the_tree_opens_the_lightbox_and_an_archive_names_its_kind(cx: &mut TestAppContext) {
     let (view, thread, checkout, cx) = files_window("files-media", cx);
     image::RgbaImage::from_pixel(8, 8, image::Rgba([90, 140, 200, 255]))
         .save(checkout.join("a.png"))
         .unwrap();
-    std::fs::write(checkout.join("b.pdf"), [0x25, 0x50, 0x44, 0x46, 0xff, 0xfe, 0x00]).unwrap();
+    std::fs::write(checkout.join("b.zip"), [0x50, 0x4b, 0x03, 0x04, 0xff, 0xfe, 0x00]).unwrap();
     view.update(cx, |view, cx| view.run_opener(thread, Opener::Files, cx));
     tick(cx);
     let row = |name: &str, view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext| {
@@ -103,17 +103,17 @@ fn an_image_from_the_tree_opens_the_lightbox_and_a_pdf_names_its_kind(cx: &mut T
     });
     tick(cx);
     assert!(view.read_with(cx, |view, cx| view.panes[0].read(cx).preview.lightbox().is_none()), "closed");
-    let at = row("b.pdf", &view, cx);
+    let at = row("b.zip", &view, cx);
     cx.simulate_click(at, gpui::Modifiers::none());
     tick(cx);
     cx.simulate_click(at, gpui::Modifiers::none());
     tick(cx);
-    assert_eq!(tab_names(&view, thread, cx).len(), 1, "the pdf has a tab");
+    assert_eq!(tab_names(&view, thread, cx).len(), 1, "the archive has a tab");
     assert!(cx.debug_bounds("files-unshown").is_some());
     assert!(cx.debug_bounds("files-open-original").is_some(), "its own app is offered");
     assert_eq!(
         view.read_with(cx, |view, cx| view.tools.files.read(cx).unshown_note(thread)).as_deref(),
-        Some("PDF document")
+        Some("Archive")
     );
 }
 

@@ -1091,3 +1091,60 @@ fn a_gone_threads_edit_is_kept_until_the_disk_has_it(cx: &mut TestAppContext) {
     let elsewhere = ThreadKey::fixture(2, 7).machine();
     assert_eq!(view.read_with(cx, |view, cx| view.unsaved_at_leaving(elsewhere, cx)), None, "only by its own machine");
 }
+
+/// A CSV file reads as its table, follows the disk, and edits in its
+/// source, which is also what find searches.
+#[gpui::test]
+fn a_csv_reads_as_its_table(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("csv", 1200., cx);
+    let file = root.join("sizes.csv");
+    std::fs::write(&file, "name,lines\na.rs,10\n").unwrap();
+    open(&view, &file, false, cx);
+    assert!(shows(cx, "files-table-head") && shows(cx, "files-table-row-0"));
+    assert!(!shows(cx, "files-table-row-1"));
+
+    std::fs::write(&file, "name,lines\na.rs,10\nb.rs,20\n").unwrap();
+    view.update(cx, |view, cx| view.follow_disk(thread(), cx));
+    tick(cx);
+    assert!(shows(cx, "files-table-row-1"), "the row written since");
+
+    click(cx, "files-show-source");
+    assert!(!shows(cx, "files-table") && shows(cx, "editor-line-0"));
+    click(cx, "files-show-rendered");
+    assert!(shows(cx, "files-table"));
+    assert!(view.update_in(cx, |view, window, cx| view.open_find(thread(), true, window, cx)));
+    tick(cx);
+    assert!(!shows(cx, "files-table"), "find is the source's");
+}
+
+/// A PDF shows its pages in one column, those near the reader drawn, and
+/// follows the disk; one that cannot be read says so and still opens in
+/// the default app.
+#[cfg(any(windows, target_os = "macos"))]
+#[gpui::test]
+fn a_pdf_shows_its_pages(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("pdf", 1200., cx);
+    let file = root.join("plan.pdf");
+    std::fs::write(&file, pdf_pages::sample(200)).unwrap();
+    open(&view, &file, false, cx);
+    for _ in 0..4 {
+        tick(cx);
+    }
+    let (one, two) = (bounds(cx, "files-pdf-page-0").unwrap(), bounds(cx, "files-pdf-page-1").unwrap());
+    assert!((one.size.width / one.size.height - 2.).abs() < 0.02, "its own shape: {one:?}");
+    assert!(two.top() > one.bottom());
+    assert_eq!(view.read_with(cx, |view, cx| view.drawn_pdf_pages(thread(), cx)), 2);
+
+    std::fs::write(&file, pdf_pages::sample(400)).unwrap();
+    view.update(cx, |view, cx| view.follow_disk(thread(), cx));
+    for _ in 0..4 {
+        tick(cx);
+    }
+    let two = bounds(cx, "files-pdf-page-1").unwrap();
+    assert!((two.size.width / two.size.height - 4.).abs() < 0.04, "page two as it is now: {two:?}");
+
+    std::fs::write(&file, "half a file").unwrap();
+    view.update(cx, |view, cx| view.follow_disk(thread(), cx));
+    tick(cx);
+    assert!(!shows(cx, "files-pdf") && shows(cx, "files-open-original"));
+}

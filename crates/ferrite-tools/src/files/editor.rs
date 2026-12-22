@@ -50,7 +50,7 @@ actions!(editor, [Enter, Tab, PageUp, PageDown, Save]);
 /// How long after the last edit Auto save writes the file.
 pub const AUTO_SAVE_AFTER: Duration = Duration::from_millis(800);
 /// How far past the viewport the list lays out rows.
-const OVERDRAW: f32 = 400.0;
+pub(super) const OVERDRAW: f32 = 400.0;
 /// Lines kept above a line the view jumps to.
 const REVEAL_CONTEXT: usize = 3;
 

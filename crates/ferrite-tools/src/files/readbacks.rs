@@ -79,6 +79,15 @@ impl FilesView {
         }
     }
 
+    /// How many of the shown PDF's pages are drawn from the file as last read.
+    pub fn drawn_pdf_pages(&self, thread: ThreadKey, cx: &gpui::App) -> usize {
+        let shown = self.files_ref(thread).and_then(|files| Some(&files.tabs[files.active?].body));
+        match shown {
+            Some(TabBody::Pdf(pdf)) => pdf.read(cx).drawn_pages(),
+            _ => 0,
+        }
+    }
+
     /// The path of the shown tab.
     pub fn active_path(&self, thread: ThreadKey) -> Option<PathBuf> {
         self.files_ref(thread)?.active_path().map(Path::to_path_buf)
