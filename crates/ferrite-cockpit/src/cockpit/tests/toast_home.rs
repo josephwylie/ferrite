@@ -183,8 +183,8 @@ fn a_toast_stands_over_the_settings_sheet(cx: &mut TestAppContext) {
     view.read_with(cx, |view, cx| assert!(view.settings_sheet(cx).is_some(), "Settings stays up"));
 }
 
-/// A new Thread's Composer has its question right over it, so the toast
-/// stands in the board's corner there.
+/// A new Thread's Composer has its question right over it, and the toast
+/// stands over both.
 #[gpui::test]
 fn a_toast_leaves_a_drafts_question_clear(cx: &mut TestAppContext) {
     let (_, _, cx) = board("toast-home-draft", cx);
@@ -193,5 +193,6 @@ fn a_toast_leaves_a_drafts_question_clear(cx: &mut TestAppContext) {
     toast("Thread not started", cx);
     let (card, field) = toast_and_box(cx);
     let question = bounds(cx, "start-hero-words".into());
-    assert!(!card.intersects(&question) && !card.intersects(&field), "{card:?} over {question:?} or {field:?}");
+    assert!(card.bottom() <= question.top() && question.bottom() <= field.top(), "{card:?}, {question:?}, {field:?}");
+    assert_eq!(card.right(), field.right());
 }

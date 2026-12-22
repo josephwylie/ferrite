@@ -468,12 +468,13 @@ Windows window.
   it does not stop the copy. Toasts standing together (two copies under
   way) each show whole, one above the other. **Where toasts stand:** the
   kit's toasts stand over the Composer of the board's lower right Pane,
-  their right edge on its box's and their foot just over its stack. They
+  their right edge on its box's and their foot just over its stack, a
+  Draft's question included. They
   rise only when they would cover what the operator answers at the
   transcript's foot, a Decision's card or a failed turn's Retry, in view
   and with no sheet up: then their foot stands just over it, never over
   the Pane's head unless only that keeps Allow and Deny clear. With no
-  Composer there, or a Draft's, whose question stands right over it, they stand in the board's lower right corner
+  Composer there, they stand in the board's lower right corner
   (`toast_home`). A sheet holds the keys and the pointer, so the row
   under it waits and the toasts stay home rather than rise into its
   card. So they read

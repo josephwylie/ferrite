@@ -188,15 +188,16 @@ impl CockpitView {
     /// Where the kit's toasts stand, as their margins from the window's
     /// right edge and foot: over the Composer of the board's lower right
     /// Pane (`lower_right`), their right edge on its box's and their foot
-    /// `TOAST_GAP` over its stack, or over what the operator answers at its
+    /// `TOAST_GAP` over its stack, a draft's question included, or over what the
+    /// operator answers at its
     /// transcript's foot when they would cover it (`toast_foot`). With no
-    /// Composer there, a new Thread's, or the Factory or the pull requests in the board's
+    /// Composer there, or the Factory or the pull requests in the board's
     /// place, the board's lower right corner (`TOAST_FOOT`). A sheet up
     /// holds the keys and the pointer: the row under it waits, and the
     /// toasts stay home rather than rise into its card. So do they for a
     /// row scrolled out of sight, whose bounds are as it was last drawn.
     pub(super) fn toast_home(&self, window: &Window, cx: &gpui::App) -> (Pixels, Pixels) {
-        use ferrite_ui::theme::{HEAD, TOAST_BOX_RIGHT, TOAST_FOOT, TOAST_GAP};
+        use ferrite_ui::theme::{HEAD, LH_HOME_TITLE, S6, TOAST_BOX_RIGHT, TOAST_FOOT, TOAST_GAP};
         let viewport = window.viewport_size();
         // A Pane the board does not show keeps where it was last drawn.
         let panes_shown =
@@ -206,10 +207,6 @@ impl CockpitView {
         let tall = toasts_tall(window, cx);
         let over_composer = lower_right(panes).and_then(|(index, pane)| {
             let shown = &self.panes[index];
-            // A new Thread's question stands right over its Composer.
-            if shown.identity.draft().is_some() {
-                return None;
-            }
             let geometry = shown.read(cx).geometry.get();
             let (field, stack) = (geometry.composer?, geometry.stack?);
             let in_sight = || shown.read(cx).transcript().is_some_and(|transcript| transcript.read(cx).tail_in_view());
@@ -219,7 +216,8 @@ impl CockpitView {
                 .filter(|_| answerable && in_sight())
                 .map(|cards| (cards, answers.buttons.unwrap_or(cards)));
             let head = px(pane.y + HEAD + TOAST_GAP);
-            let foot = toast_foot(stack.top() - px(TOAST_GAP), field.right(), tall, head, answers);
+            let question = if shown.identity.draft().is_some() { LH_HOME_TITLE + S6 } else { 0. };
+            let foot = toast_foot(stack.top() - px(question + TOAST_GAP), field.right(), tall, head, answers);
             Some((field.right(), foot))
         });
         let (right, foot) = over_composer.unwrap_or_else(|| {
