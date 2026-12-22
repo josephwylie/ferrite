@@ -365,11 +365,16 @@ impl Driver {
     /// window draws only if something in it changed, as on screen. The
     /// executor catches up on all the real time since its last pass, the
     /// time spent drawing and shooting too, so a timer set for a clock's
-    /// next reading fires when the clock reads it.
+    /// next reading fires when the clock reads it. It gets there in one
+    /// step: a timer that came due many times over that time fires once, as
+    /// a screen drops the frames it missed. Fired once each, frames slower
+    /// than their timer put the clock further behind on every pass.
     pub fn pass(&mut self, ms: u64) {
         std::thread::sleep(Duration::from_millis(ms));
         let now = std::time::Instant::now();
-        self.cx.advance_clock(now - self.synced);
+        let dispatcher = self.cx.background_executor.dispatcher();
+        let test = dispatcher.as_test().expect("the headless app runs on the test dispatcher");
+        test.scheduler().clock().advance(now - self.synced);
         self.synced = now;
         self.cx.run_until_parked();
         self.cx
@@ -630,18 +635,28 @@ fn temp_root() -> PathBuf {
 /// and repos are never touched.
 pub(crate) fn throwaway(var: &str, default: &str) -> PathBuf {
     let path = PathBuf::from(std::env::var(var).unwrap_or_else(|_| default.to_string()));
-    let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
-    let allowed = [
-        temp_root(),
-        PathBuf::from("/private/tmp"),
-        PathBuf::from("/tmp"),
-    ];
-    if !allowed.iter().any(|root| canonical.starts_with(root)) {
+    if !is_throwaway(&path) {
         eprintln!(
             "ferrite: {var} must be a throwaway path under the temp directory, not {}",
             path.display()
         );
         std::process::exit(2);
     }
-    canonical
+    canonical(&path)
+}
+
+/// Whether `path` is under the temp directory, where a headless run and all
+/// it keeps must be. One not made yet has no canonical name to compare.
+pub fn is_throwaway(path: &Path) -> bool {
+    let allowed = [
+        temp_root(),
+        std::env::temp_dir(),
+        PathBuf::from("/private/tmp"),
+        PathBuf::from("/tmp"),
+    ];
+    allowed.iter().any(|root| canonical(path).starts_with(root))
+}
+
+fn canonical(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
