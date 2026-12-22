@@ -13,6 +13,8 @@ use std::sync::OnceLock;
 
 use gpui::{AnyElement, App, FocusHandle, Window};
 
+use ferrite_core::disk;
+
 use crate::keymap::Binding;
 
 pub mod settings;
@@ -58,26 +60,22 @@ pub fn board_top() -> f32 {
 
 // ------------------------------------------------------------ free disk
 
-/// Free space under which the nav's foot shows it, and under which it asks
-/// for attention (SPEC §5.7), in decimal bytes.
-const DISK_SHOWN_UNDER: u64 = 20 * GB;
-const DISK_LOW_UNDER: u64 = 5 * GB;
-const GB: u64 = 1_000_000_000;
 
 /// `7.5 GB free` and its ink, for `bytes` free on the Threads' volume:
 /// one decimal under ten gigabytes, whole ones from there. `None` from
-/// 20 GB up: the foot says nothing while space is plentiful.
+/// `disk::LOW` up: the foot says nothing while space is plentiful, and asks
+/// for attention under `disk::SHORT` (SPEC §5.7).
 pub fn free_disk_words(bytes: u64) -> Option<(String, u32)> {
-    if bytes >= DISK_SHOWN_UNDER {
+    if bytes >= disk::LOW {
         return None;
     }
-    let gb = bytes as f64 / GB as f64;
+    let gb = bytes as f64 / disk::GB as f64;
     let words = if gb < 9.95 {
         format!("{gb:.1} GB free")
     } else {
         format!("{gb:.0} GB free")
     };
-    let ink = if bytes < DISK_LOW_UNDER {
+    let ink = if bytes < disk::SHORT {
         crate::theme::WARN
     } else {
         crate::theme::TEXT_2
@@ -108,7 +106,7 @@ mod tests {
     /// 5 GB, one decimal under ten.
     #[test]
     fn free_disk_speaks_only_when_space_runs_low() {
-        assert_eq!(free_disk_words(20 * GB), None);
+        assert_eq!(free_disk_words(20 * disk::GB), None);
         assert_eq!(
             free_disk_words(19_600_000_000),
             Some(("20 GB free".into(), TEXT_2))
