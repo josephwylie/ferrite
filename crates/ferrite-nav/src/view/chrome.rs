@@ -5,9 +5,9 @@
 
 use ferrite_core::ThreadKey;
 use ferrite_pane::composer::{Composer, Edited, Role};
-use ferrite_ui::components::{icon_button, icon_button_as, icon_frame, IconSize, IconState};
+use ferrite_ui::components::{icon_button, icon_button_as, IconSize, IconState};
 use ferrite_ui::icons;
-use ferrite_ui::theme::{ICON, MOTION_UNDO_NOTICE, NAV_UNDO_SHOWN_MS, TEXT};
+use ferrite_ui::theme::{MOTION_UNDO_NOTICE, NAV_UNDO_SHOWN_MS};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, ClickEvent, Context, Div, Entity, Focusable, MouseButton, MouseDownEvent,
@@ -263,7 +263,7 @@ impl NavView {
     }
 
     /// The foot: Settings, Pull requests (the shown Thread's PR in the
-    /// Panel, else the destination), Usage (the shown Provider's plan),
+    /// Panel, else the destination), Usage (the destination),
     /// free disk and the update door.
     pub(super) fn foot(&self, inputs: &NavInputs, cx: &mut Context<Self>) -> Div {
         let pressed = |screen| IconState::Toggle(inputs.screen == Some(screen));
@@ -286,25 +286,19 @@ impl NavView {
                 cx.stop_propagation();
                 cx.emit(NavEvent::PullRequests);
             }));
-        let usage = ferrite_pane::pane::plan_usage_popover(
+        let usage = icon_button_as(
             "nav-usage",
-            // The popover opens it from the pointer only, so Tab passes it.
-            icon_frame(
-                "nav-usage",
-                IconSize::Standard,
-                "Usage",
-                IconState::Plain,
-                cx,
-                |ink| {
-                    icons::icon(icons::CHART_NO_AXES_COLUMN, ICON, TEXT)
-                        .text_color(ink)
-                        .into_any_element()
-                },
-            )
-            .tab_stop(false)
-            .nav_tooltip("Usage"),
-            inputs.limits.clone(),
-        );
+            icons::CHART_NO_AXES_COLUMN,
+            IconSize::Standard,
+            "Usage",
+            pressed(NavScreen::Usage),
+            cx,
+        )
+            .nav_action_tooltip("Usage", "cockpit::OpenUsage")
+            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                cx.emit(NavEvent::Usage);
+            }));
         let mut end = Vec::new();
         if let Some((words, ink)) = inputs.free_disk.and_then(ferrite_ui::frame::free_disk_words) {
             end.push(chrome::free_disk(words, ink).into_any_element());

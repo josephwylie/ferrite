@@ -197,11 +197,12 @@ impl HeldMachine {
             account,
             name,
             window,
+            other,
             threshold,
             used_fraction,
         } = &message
         {
-            if let (Ok(window), Ok(account)) = ((*window).try_into(), account.try_into()) {
+            if let (Some(window), Ok(account)) = (window.named(other.as_ref()), account.try_into()) {
                 said.allowance_warnings
                     .push(ferrite_core::allowance::AllowanceWarning {
                         provider: *provider,

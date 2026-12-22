@@ -181,7 +181,7 @@ impl CockpitView {
         cx: &mut Context<Self>,
     ) {
         match event {
-            FilesEvent::Open { thread, path, keep } => {
+            FilesEvent::Open { thread, path, line, keep } => {
                 // The tree's rows are buttons, which take no focus: the
                 // press still leaves the keyboard with Files.
                 if !self.panel.keys.contains_focused(window, cx) {
@@ -195,9 +195,10 @@ impl CockpitView {
                         self.panes[index].preview(cx).open(path.clone(), None, &[], None, window, cx);
                         cx.notify();
                     }
-                    _ => self.open_in_files(*thread, path.clone(), None, *keep, cx),
+                    _ => self.open_in_files(*thread, path.clone(), *line, *keep, cx),
                 }
             }
+            FilesEvent::Search { thread, query } => self.search_files(*thread, query.clone(), cx),
             FilesEvent::ShowChanges { thread, path } => self.show_changes_of(*thread, path, cx),
             FilesEvent::Attach { thread, path, remote } => {
                 if let Some(index) = self.pane_for(*thread) {
@@ -222,6 +223,22 @@ impl CockpitView {
             }
             FilesEvent::Closed { thread, path, at } => self.file_tab_closed(*thread, path, *at, window, cx),
         }
+    }
+
+    /// Search `thread`'s checkout for `query`, where the checkout is.
+    fn search_files(&mut self, thread: ThreadKey, query: String, cx: &mut Context<Self>) {
+        let Some(root) = self.thread_path(thread, cx) else {
+            return;
+        };
+        let asked = self
+            .cockpit
+            .update(cx, |cockpit, _| cockpit.search_repo(thread.machine(), &root, &query));
+        let files = self.tools.files.clone();
+        cx.spawn(async move |_, cx| {
+            let answer = ferrite_ui::answer::answered(asked, cx).await.map_err(|error| error.to_string());
+            files.update(cx, |files, cx| files.land_search(thread, &query, answer, cx));
+        })
+        .detach();
     }
 
     /// Everything Files draws from: the Thread whose Panel shows it.
