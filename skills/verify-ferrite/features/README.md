@@ -76,6 +76,7 @@ exactly four H2s in order: `Sub-features`, `How to get to it (user POV)`,
 - [Usage](./usage.md): every account's windows on one page, from the nav's foot.
 - [Files](./files.md): file tabs, moved along, shown and closed with the keyboard.
 - [Terminal](./terminal.md): the wheel, find, splits, titles and the question before a close.
+- [Machines](./machines.md): a second Server linked to the run, and a file uploading to it.
 - [Panel](./panel.md): its width, its tabs and their close, maximize, and the controls row.
 - [Side chat](./side-chat.md): a side question in the Panel, its requests and its Escape.
 - [Overview](./overview.md): changes, the pull request, local servers, background work with Stop, MCP servers.
