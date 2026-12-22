@@ -157,8 +157,15 @@ fn a_sheet_opening_over_the_bar_takes_the_keyboard(cx: &mut TestAppContext) {
     say(&fake, "Step one is a mark.\n\n");
     tick(cx);
     open(cx);
+    cx.simulate_input("mark");
+    settle(&view, cx);
+    let found = Some("1 of 1".into());
+    assert_eq!(state(&view, cx).unwrap().count, found);
+    // At once: a letter typed after the key is the sheet's.
     cx.simulate_keystrokes("cmd-,");
-    tick(cx);
+    cx.simulate_input("z");
+    settle(&view, cx);
+    assert_eq!(state(&view, cx).unwrap().count, found, "nothing typed in the bar behind");
     let sheet_has_keys = cx.update(|window, cx| {
         let view = view.read(cx);
         let focus = view.sheets.read(cx).up().expect("Settings is up").focus(cx);
