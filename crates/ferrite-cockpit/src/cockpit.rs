@@ -38,6 +38,7 @@ pub(crate) mod environment;
 pub(crate) mod factory;
 mod history;
 mod leaving;
+mod image_drawing;
 mod lightbox;
 mod mode_menu;
 mod model_picker;
@@ -705,8 +706,8 @@ impl CockpitView {
         ]);
         cx.bind_keys([
             gpui::KeyBinding::new("escape", browser::CancelAnnotation, Some("BrowserAnnotationCapture")),
-            gpui::KeyBinding::new("escape", ferrite_pane::annotation_editor::Cancel, Some("AnnotationEditor")),
         ]);
+        image_drawing::bind_keys(cx);
         let cockpit = cx.new(|_| cockpit);
         let setup_sync = cx.new(|_| {
             setup_sync::SetupSync::new(prefs.setup_home.clone(), prefs.dir.clone(), cockpit.clone())
@@ -919,6 +920,7 @@ impl CockpitView {
             pane.read(cx).preview.set_remote_files(self.elsewhere(thread.machine(), cx));
             self.aim_attachments(&pane.composer(cx), thread.machine(), cx);
             cx.subscribe(&pane.composer(cx), Self::composer_edited).detach();
+            cx.subscribe(&pane.composer(cx), Self::draw_on_image).detach();
             cx.subscribe(&pane.composer(cx), Self::composer_opens_source).detach();
             cx.subscribe(&pane.composer(cx), Self::composer_comment_opened).detach();
             self.restore_draft(thread, &pane.read(cx).composer.clone(), cx);
@@ -1796,9 +1798,9 @@ impl CockpitView {
             window.focus(&wanted, cx);
         }
         // So does a Panel body that reads its own keys: "Open a surface",
-        // pressed, or a Files editor or filter being typed in.
-        let panel_keys_held =
-            self.panel.keys.contains_focused(window, cx) || self.panel_control_focused(window, cx);
+        // pressed, or a Files editor or filter being typed in. Not under a sheet.
+        let panel_keys_held = !self.sheet_up(cx)
+            && (self.panel.keys.contains_focused(window, cx) || self.panel_control_focused(window, cx));
         let field_holds_keyboard = self.field_holds_keyboard(&wanted, window, cx);
         let dialog_took_focus = self.focus_shown_dialogs(window, cx);
         // Here, before focus is handed out: a page's dialog is modal and

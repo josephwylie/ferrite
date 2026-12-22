@@ -8,6 +8,8 @@
 use super::background_dialog_view::BackgroundDialogView;
 use ferrite_factory::direct::DirectView;
 use ferrite_factory::new_task::NewTaskView;
+use super::image_drawing::{self, ImageDrawingView};
+use ferrite_pane::composer::DrawOn;
 use super::placement_view::PlacementView;
 use ferrite_settings::project_editor::ProjectEditorView;
 use ferrite_settings::sheet::SettingsView;
@@ -34,6 +36,8 @@ pub(crate) enum Sheet {
     SignIn(Entity<SignInView>),
     /// A self-hosted server added (ADR 0056).
     Endpoint(Entity<EndpointView>),
+    /// The drawing tools over a draft's image.
+    ImageDrawing(Entity<ImageDrawingView>),
 }
 
 impl Sheet {
@@ -47,6 +51,7 @@ impl Sheet {
             Sheet::Placement(view) => view.read(cx).focus(cx),
             Sheet::SignIn(view) => view.read(cx).focus(cx),
             Sheet::Endpoint(view) => view.read(cx).focus(cx),
+            Sheet::ImageDrawing(view) => view.read(cx).focus(),
         }
     }
 
@@ -56,6 +61,7 @@ impl Sheet {
         match self {
             Sheet::Placement(view) => view.read(cx).holds_focus(window, cx),
             Sheet::Endpoint(view) => view.read(cx).holds_focus(window, cx),
+            Sheet::ImageDrawing(view) => view.read(cx).holds_focus(window, cx),
             sheet => sheet.focus(cx).contains_focused(window, cx),
         }
     }
@@ -72,6 +78,7 @@ impl Sheet {
             Sheet::Placement(_) => "placement-card-in",
             Sheet::SignIn(_) => "sign-in-card-in",
             Sheet::Endpoint(_) => "endpoint-card-in",
+            Sheet::ImageDrawing(_) => "image-drawing-card-in",
         }
     }
 
@@ -85,6 +92,7 @@ impl Sheet {
             Sheet::Placement(view) => view.update(cx, |view, cx| view.card(window, cx)),
             Sheet::SignIn(view) => view.update(cx, |view, cx| view.card(window, cx)),
             Sheet::Endpoint(view) => view.update(cx, |view, cx| view.card(window, cx)),
+            Sheet::ImageDrawing(view) => view.update(cx, |view, cx| view.card(window, cx)),
         }
     }
 }
@@ -167,6 +175,13 @@ impl Sheets {
     pub(super) fn endpoint(&self) -> Option<&Entity<EndpointView>> {
         match self.up() {
             Some(Sheet::Endpoint(view)) => Some(view),
+            _ => None,
+        }
+    }
+
+    pub(super) fn image_drawing(&self) -> Option<&Entity<ImageDrawingView>> {
+        match self.up() {
+            Some(Sheet::ImageDrawing(view)) => Some(view),
             _ => None,
         }
     }
@@ -318,7 +333,7 @@ impl CockpitView {
             Sheet::SignIn(sheet) => sheet.update(cx, |sheet, cx| sheet.gone(cx)),
             Sheet::Endpoint(sheet) => sheet.update(cx, |sheet, cx| sheet.gone(cx)),
             // A copy outlives its card: the window keeps it (`Copies`).
-            Sheet::Placement(_) | Sheet::ProjectEditor(_) | Sheet::BackgroundDialog(_) => {}
+            Sheet::Placement(_) | Sheet::ProjectEditor(_) | Sheet::BackgroundDialog(_) | Sheet::ImageDrawing(_) => {}
         }
     }
 
@@ -342,6 +357,7 @@ impl CockpitView {
                 let sheet = sheet.read(cx);
                 self.direct_inputs(sheet.project(), sheet.task(), cx).is_none()
             }
+            Some(Sheet::ImageDrawing(sheet)) => sheet.read(cx).orphaned(cx),
             // A card on a copy stays whatever became of its draft.
             Some(Sheet::Placement(sheet)) => {
                 let sheet = sheet.read(cx);
@@ -357,9 +373,36 @@ impl CockpitView {
         }
     }
 
+    /// The pencil on a draft's image: the drawing sheet over it.
+    pub(super) fn draw_on_image(
+        &mut self,
+        composer: Entity<Composer>,
+        DrawOn(path): &DrawOn,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(preview) = self
+            .panes
+            .iter()
+            .find(|pane| pane.composer(cx) == composer)
+            .map(|pane| pane.preview(cx))
+        else {
+            return;
+        };
+        let sheet = cx.new(|cx| ImageDrawingView::new(composer, path.clone(), &preview, cx));
+        cx.subscribe(&sheet, |view, _, _: &image_drawing::Closed, cx| {
+            view.hide_sheet(cx);
+        })
+        .detach();
+        self.show_sheet(Sheet::ImageDrawing(sheet), cx);
+    }
+
     /// A press outside the card closes the sheet; a copy it shows carries
-    /// on.
+    /// on, and marks not yet on the draft keep their sheet up.
     pub(super) fn on_sheets_event(&mut self, _: Entity<Sheets>, _: &Dismissed, cx: &mut Context<Self>) {
+        let drawing = self.sheets.read(cx).image_drawing();
+        if drawing.is_some_and(|sheet| sheet.read(cx).unsaved(cx)) {
+            return;
+        }
         match self.placement_sheet(cx) {
             Some(sheet) => self.placement_closed(&sheet, cx),
             None => {

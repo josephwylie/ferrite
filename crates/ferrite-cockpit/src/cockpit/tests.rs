@@ -35,6 +35,7 @@ mod palette_and_keys;
 mod forks;
 mod window_frame;
 mod hands;
+mod image_drawing;
 mod image_viewer;
 mod interaction_regressions;
 mod key_ownership;
