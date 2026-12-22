@@ -605,6 +605,20 @@ pub fn usage_read(provider: ferrite_core::provider::Provider) -> Option<UsageRea
     }
 }
 
+/// Which of the prompts handed over under `ids` conversation `session` shows
+/// its agent read, once its Session is gone. Only Claude keeps a file that
+/// says so and no queue of its own.
+pub(crate) fn prompts_read(
+    provider: ferrite_core::provider::Provider,
+    session: Option<&str>,
+    ids: &[String],
+) -> std::collections::HashSet<String> {
+    match (provider, session) {
+        (ferrite_core::provider::Provider::Claude, Some(session)) => claude::prompts_read(session, ids),
+        _ => Default::default(),
+    }
+}
+
 pub use claude::discovery::list as claude_sessions;
 /// What installs the plugins a setup sync turns on (ADR 0050).
 pub use plugins::installs as plugin_installs;

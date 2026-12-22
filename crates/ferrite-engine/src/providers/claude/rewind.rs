@@ -236,7 +236,7 @@ fn refusal(body: &Value) -> String {
 }
 
 /// Where Claude keeps its session files (`session_file::default_roots`).
-fn projects_root() -> PathBuf {
+pub(super) fn projects_root() -> PathBuf {
     ferrite_core::session_file::default_roots()
         .into_iter()
         .find(|(provider, _)| *provider == ferrite_core::provider::Provider::Claude)
@@ -244,17 +244,21 @@ fn projects_root() -> PathBuf {
         .unwrap_or_default()
 }
 
+/// Session `session`'s file under `root`.
+pub(super) fn session_file(root: &Path, session: &str) -> io::Result<PathBuf> {
+    let name = format!("{session}.jsonl");
+    std::fs::read_dir(root)?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path().join(&name))
+        .find(|path| path.is_file())
+        .ok_or_else(|| io::Error::other(format!("Claude's file for session {session} is gone")))
+}
+
 /// The entry before `uuid` in session `session`'s file under `root`
 /// (`<root>/<project>/<session>.jsonl`): its `parentUuid`, `None` when it
 /// is the conversation's first.
 pub(super) fn entry_parent(root: &Path, session: &str, uuid: &str) -> io::Result<Option<String>> {
-    let name = format!("{session}.jsonl");
-    let file = std::fs::read_dir(root)?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path().join(&name))
-        .find(|path| path.is_file())
-        .ok_or_else(|| io::Error::other(format!("Claude's file for session {session} is gone")))?;
-    let text = std::fs::read_to_string(file)?;
+    let text = std::fs::read_to_string(session_file(root, session)?)?;
     text.lines()
         .filter(|line| line.contains(uuid))
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())

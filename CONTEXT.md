@@ -259,7 +259,8 @@ A message sent while a turn runs that joins that turn: the agent reads it
 at its next tool round. It stands in the chat at once with a steer mark,
 `Not read yet` under it until the agent takes it, and can be edited or
 removed until then (Codex's cannot: its app-server has no way to take one
-back). Its opposite is a queued message, which waits in the strip over the
+back). One its Session died without reading goes back to the Composer, as
+a queued one does. Its opposite is a queued message, which waits in the strip over the
 Composer and opens the next turn. Settings picks which one Enter sends;
 Cmd+Enter (Ctrl+Enter) sends the other. Grok takes nothing mid-turn, so
 there both queue.

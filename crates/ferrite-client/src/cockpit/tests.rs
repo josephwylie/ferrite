@@ -2894,7 +2894,11 @@ fn replacing_a_claude_session_does_not_resubmit_native_pending_work() {
         .borrow()
         .iter()
         .any(|text| text.ends_with("pending text")));
-    assert!(cockpit.thread(thread).unwrap().transcript().blocks().iter().any(|block| matches!(&block.body, Body::Notice(text) if text.contains("delivery is uncertain"))));
+    assert_eq!(
+        cockpit.take_retrieved_prompt(thread).and_then(|ask| ask.now().unwrap()).map(|(text, _)| text),
+        Some("pending text".into()),
+        "it comes back to the Composer instead"
+    );
 }
 
 /// After a failed watchdog restart the Thread sits in the cockpit with

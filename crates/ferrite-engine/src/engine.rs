@@ -1372,12 +1372,7 @@ impl Thread {
     }
 
     fn replace_generation(&mut self) {
-        if let Some(notice) = self
-            .native_queue
-            .disconnect(self.provider == Provider::Codex)
-        {
-            self.apply(Input::Notice(notice));
-        }
+        self.queue_gone();
         if let Some(tuning) = self.tuning.take() {
             self.apply(Input::Notice(format!(
                 "{} unchanged: the session restarted before accepting it",

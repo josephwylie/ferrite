@@ -1,7 +1,8 @@
 //! Acknowledged native queue view and raw-input correlation; no dispatch logic.
 use ferrite_core::prompt_queue::{Delivery, QueueItem};
 use ferrite_core::{QueueEvent, QueuedPrompt};
-use std::collections::{HashMap, HashSet, VecDeque};
+use indexmap::IndexMap;
+use std::collections::{HashSet, VecDeque};
 use std::io::{self, Write};
 use std::path::PathBuf;
 
@@ -35,7 +36,9 @@ pub(super) struct Held {
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 struct Metadata {
-    pending: HashMap<String, String>,
+    /// Prompts handed to the provider and not seen read, by client id,
+    /// oldest first.
+    pending: IndexMap<String, String>,
     consumed: Vec<String>,
     /// Prompts for once the running turn ends, oldest first, which no
     /// provider has seen. Saved, so a Server that dies gives them back.
@@ -60,6 +63,10 @@ pub(super) struct Queue {
     /// Native ids Ferrite let go of itself (an interrupt's resend); their
     /// late cancellation receipts are not the operator's news.
     dropped: HashSet<String>,
+    /// What a provider that keeps its queue held when its Session went: its
+    /// next snapshot says which of them it still has.
+    #[serde(default)]
+    unsettled: Vec<String>,
     /// Why the saved queue could not be read, until said once: at the
     /// Thread's start, so never by the time a restart carries it.
     #[serde(skip)]
@@ -160,7 +167,7 @@ impl Queue {
     }
     pub fn refused(&mut self, id: &str) {
         self.admitting.retain(|admitting| admitting != id);
-        self.metadata.pending.remove(id);
+        self.metadata.pending.shift_remove(id);
         self.save_removal();
     }
     /// Every prompt not yet picked up, the last to go first: what waits for
@@ -233,7 +240,7 @@ impl Queue {
         self.cancel = None;
         let items = std::mem::take(&mut self.items);
         for item in &items {
-            self.metadata.pending.remove(&item.client_id);
+            self.metadata.pending.shift_remove(&item.client_id);
             self.consume(&item.client_id);
             self.dropped.insert(item.id.clone());
         }
@@ -254,31 +261,41 @@ impl Queue {
             self.metadata.consumed.remove(0);
         }
     }
-    /// The Session went, and the provider's queue with it. What waited for
-    /// its turn goes back to the Composer.
-    pub fn disconnect(&mut self, durable: bool) -> Option<String> {
+    /// The Session went, and with it the provider's queue, unless
+    /// `provider_keeps` it. What the agent had not read goes back to the
+    /// Composer. Answers what it did read before Ferrite heard so: `read`
+    /// picks those from what it is asked, by client id.
+    pub fn disconnect(
+        &mut self,
+        provider_keeps: bool,
+        read: impl FnOnce(&[String]) -> HashSet<String>,
+    ) -> Vec<String> {
         self.cancel = None;
         self.dropped.clear();
         self.admitting.clear();
         self.items.clear();
+        let handed_over: Vec<_> = self.metadata.pending.keys().cloned().collect();
+        let mut unheard = Vec::new();
+        if provider_keeps {
+            self.unsettled = handed_over;
+        } else if !handed_over.is_empty() {
+            let read = read(&handed_over);
+            for (id, text) in std::mem::take(&mut self.metadata.pending) {
+                if read.contains(&id) {
+                    self.consume(&id);
+                    unheard.push(text);
+                } else {
+                    self.recovered.push((text, false));
+                }
+            }
+            self.save_removal();
+        }
         let waited = std::mem::take(&mut self.metadata.after_turn);
         if !waited.is_empty() {
             self.recovered.extend(waited.into_iter().map(|held| (held.text, false)));
             self.save_removal();
         }
-        if durable || self.metadata.pending.is_empty() {
-            return None;
-        }
-        let texts = self
-            .metadata
-            .pending
-            .values()
-            .cloned()
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        self.metadata.pending.clear();
-        self.save_removal();
-        Some(format!("Claude Session ended with pending input; delivery is uncertain and was not retried:\n{texts}"))
+        unheard
     }
     fn raw(&self, item: &mut QueuedPrompt) {
         if let Some(text) = self.metadata.pending.get(&item.client_id) {
@@ -299,6 +316,14 @@ impl Queue {
                     self.raw(item);
                 }
                 self.items = items;
+                for id in std::mem::take(&mut self.unsettled) {
+                    if self.items.iter().any(|item| item.client_id == id) {
+                        continue;
+                    }
+                    if let Some(text) = self.metadata.pending.shift_remove(&id) {
+                        self.recovered.push((text, false));
+                    }
+                }
             }
             QueueEvent::Accepted(mut item) => {
                 self.admitting.retain(|id| *id != item.client_id);
@@ -326,7 +351,7 @@ impl Queue {
                     change.prompt = self
                         .metadata
                         .pending
-                        .remove(&client_id)
+                        .shift_remove(&client_id)
                         .or_else(|| {
                             self.items
                                 .iter()
@@ -341,7 +366,7 @@ impl Queue {
             QueueEvent::Removed { id } => {
                 // Cancellation lifecycle can precede its control response.
                 if let Some(item) = self.items.iter().find(|item| item.id == id) {
-                    self.metadata.pending.remove(&item.client_id);
+                    self.metadata.pending.shift_remove(&item.client_id);
                 }
                 self.items.retain(|item| item.id != id);
             }
@@ -363,7 +388,7 @@ impl Queue {
                             Then::Resend => self.resend.push(pending.text),
                         }
                         if let Some(item) = self.items.iter().find(|item| item.id == id) {
-                            self.metadata.pending.remove(&item.client_id);
+                            self.metadata.pending.shift_remove(&item.client_id);
                         }
                         self.items.retain(|item| item.id != id);
                     } else if pending.id != id {
@@ -374,7 +399,7 @@ impl Queue {
             }
             QueueEvent::Failed { client_id, error } => {
                 self.admitting.retain(|id| *id != client_id);
-                let text = self.metadata.pending.remove(&client_id).unwrap_or_default();
+                let text = self.metadata.pending.shift_remove(&client_id).unwrap_or_default();
                 self.items.retain(|item| item.client_id != client_id);
                 change.notice = Some(format!("native queue failed: {error}\n{text}"));
             }
@@ -492,11 +517,68 @@ mod tests {
         Queue::open(path.clone()).wait(held).unwrap();
         let mut reopened = Queue::open(path.clone());
         assert_eq!(reopened.listing(&VecDeque::new(), true)[0].delivery, Delivery::Queued);
-        reopened.disconnect(false);
+        assert!(reopened.disconnect(false, |_| HashSet::new()).is_empty());
         assert_eq!(reopened.recovered, [("then this".to_string(), false)]);
         assert!(!Queue::open(path.clone()).pending(), "given back once");
         let _ = std::fs::remove_file(path);
     }
+    /// What the provider was handed and its agent had not read comes back to
+    /// the Composer, in order, ahead of what waited for the turn; what it
+    /// had read is history, and comes back nowhere.
+    #[test]
+    fn a_dead_session_gives_back_what_its_agent_had_not_read() {
+        let path =
+            std::env::temp_dir().join(format!("ferrite-queue-dead-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut queue = Queue::open(path.clone());
+        queue.wait(Held { id: "waits".into(), text: "waits".into() }).unwrap();
+        for id in ["read", "z", "a"] {
+            queue.prepare(id, id).unwrap();
+        }
+        let mut reopened = Queue::open(path.clone());
+        let read = reopened.disconnect(false, |asked| {
+            assert_eq!(asked, ["read", "z", "a"]);
+            HashSet::from(["read".to_string()])
+        });
+        assert_eq!(read, ["read"]);
+        let back = ["z", "a", "waits"].map(|text| (text.to_string(), false));
+        assert_eq!(reopened.recovered, back);
+        assert!(!Queue::open(path.clone()).holds_unsent(), "given back once");
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// A provider that keeps its own queue says after a restart what it
+    /// still has. A steer it never read is in neither that nor its history.
+    #[test]
+    fn a_steer_its_provider_no_longer_has_comes_back() {
+        let path =
+            std::env::temp_dir().join(format!("ferrite-queue-kept-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut queue = Queue::open(path.clone());
+        for id in ["kept", "read", "lost"] {
+            queue.prepare(id, id).unwrap();
+        }
+        let mut reopened = Queue::open(path.clone());
+        assert!(reopened.disconnect(true, |_| unreachable!("its provider says")).is_empty());
+        reopened.observe(QueueEvent::Started {
+            historical: true,
+            client_id: "read".into(),
+            text: None,
+        });
+        let kept = || {
+            QueueEvent::Snapshot(vec![QueuedPrompt {
+                id: "native".into(),
+                client_id: "kept".into(),
+                text: "kept".into(),
+            }])
+        };
+        reopened.observe(kept());
+        assert_eq!(reopened.recovered, [("lost".to_string(), false)]);
+        reopened.observe(kept());
+        assert_eq!(reopened.recovered.len(), 1, "once");
+        let _ = std::fs::remove_file(path);
+    }
+
     /// A confirmed take-back becomes what was asked: dropped, back to the
     /// Composer, or out again at once.
     #[test]

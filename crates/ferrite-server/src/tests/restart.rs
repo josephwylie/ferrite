@@ -504,3 +504,33 @@ fn stop_now_still_ends_every_session() {
     assert!(harness.relaunched.try_recv().is_err(), "nothing was handed over");
     assert!(handoffs(&harness.dir).is_empty());
 }
+
+/// A Server that dies takes its agents with it. A steer no agent had read
+/// comes back to the Composer when the next one reopens the Thread, ahead of
+/// what waited for the turn.
+#[test]
+fn a_steer_not_read_when_the_server_dies_comes_back() {
+    use ferrite_core::prompt_queue::FollowUp;
+    let dir = scratch("steer-crash");
+    let store = dir.join("threads");
+    let (spawner, providers) = spawn();
+    let mut dead = engine(&store, spawner);
+    let thread = open_in(&mut dead, &dir);
+    let provider = providers.recv().unwrap();
+    let _ = dead.send(thread, "go".into());
+    provider.send(text("working")).unwrap();
+    pump_engine_until(&mut dead, "the turn never ran", |engine| {
+        engine.thread(thread).unwrap().busy()
+    });
+    for (text, follow_up) in [("wait for it", FollowUp::Queue), ("now this", FollowUp::Steer)] {
+        assert!(dead.queue_as(thread, text.into(), None, follow_up));
+    }
+    dead.pump();
+    drop(dead);
+
+    let (spawner, _providers) = spawn();
+    let mut next = engine(&store, spawner);
+    next.revive_unwatched(thread).unwrap();
+    let back: Vec<_> = std::iter::from_fn(|| next.take_retrieved_prompt(thread)).collect();
+    assert_eq!(back, ["now this", "wait for it"].map(|text| (text.to_string(), false)));
+}

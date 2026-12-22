@@ -11,6 +11,8 @@ use ferrite_core::{QueueEvent, QueuedPrompt, SessionEvent};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::io::{self, BufRead as _};
+use std::path::Path;
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -99,9 +101,53 @@ impl Queue {
     }
 }
 
+/// Which of the prompts handed over under `ids` session `session`'s file
+/// under `root` says the agent read: each is there as a turn's prompt, or as
+/// one folded into a running turn (`queued_command`), only once it was.
+/// Reads the whole file.
+pub(super) fn read_in(root: &Path, session: &str, ids: &[String]) -> io::Result<HashSet<String>> {
+    let file = io::BufReader::new(std::fs::File::open(super::rewind::session_file(root, session)?)?);
+    let mut read = HashSet::new();
+    for line in file.lines() {
+        let line = line?;
+        for id in ids.iter().filter(|id| line.contains(id.as_str())) {
+            let Ok(entry) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if entry["uuid"] == **id || entry["attachment"]["source_uuid"] == **id {
+                read.insert(id.clone());
+            }
+        }
+    }
+    Ok(read)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The shapes 2.1.354 writes of a prompt that waited: queued, it is
+    /// named by nothing; folded into the turn, by a `queued_command`; as a
+    /// turn of its own, by its entry.
+    #[test]
+    fn the_session_file_names_the_prompts_its_agent_read() {
+        let root = std::env::temp_dir().join(format!("ferrite-claude-read-{}", std::process::id()));
+        let project = root.join("C--repo");
+        std::fs::create_dir_all(&project).unwrap();
+        let lines = [
+            r#"{"type":"queue-operation","operation":"enqueue","sessionId":"sess"}"#,
+            r#"{"type":"attachment","uuid":"other","attachment":{"type":"queued_command","source_uuid":"folded","commandMode":"prompt"}}"#,
+            r#"{"type":"user","uuid":"turned","message":{"role":"user","content":[{"type":"text","text":"not unread"}]}}"#,
+            r#"{"type":"queue-operation","operation":"remove","reason":"cancelled","commandUuid":"unread"}"#,
+        ];
+        std::fs::write(project.join("sess.jsonl"), lines.join("\n")).unwrap();
+        let ids = ["folded", "turned", "unread"].map(String::from);
+        let read = read_in(&root, "sess", &ids).unwrap();
+        assert_eq!(read, HashSet::from(["folded".into(), "turned".into()]));
+        assert!(read_in(&root, "gone", &ids).is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     fn steer_frames() -> Vec<Value> {
         include_str!("../../../tests/fixtures/claude-steer-2.1.318.jsonl")
             .lines()
