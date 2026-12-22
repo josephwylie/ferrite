@@ -398,12 +398,29 @@ fn a_long_unread_message_clamps_as_a_prompt_does(cx: &mut TestAppContext) {
     let mark = cx.debug_bounds("prompt-steer").unwrap();
     let gap = cx.debug_bounds("transcript-unread").unwrap().left() - mark.right();
     assert_eq!(gap, px(ferrite_ui::theme::S3), "its mark stays at the bubble");
+    assert_eq!(veil_foot(cx, "transcript-unread-fade"), 1., "dimmed, its words still fade out whole");
     let toggle = cx.debug_bounds("prompt-clamp-toggle").expect("Show full message");
     cx.simulate_click(toggle.center(), gpui::Modifiers::none());
     tick(cx);
     assert!(cx.debug_bounds("transcript-unread-clamped").is_none(), "open, whole");
     let open = cx.debug_bounds("transcript-unread").unwrap();
     assert!(open.size.height > clamped.size.height);
+}
+
+/// How opaque the veil named `selector` is at its foot, as last painted.
+fn veil_foot(cx: &mut gpui::VisualTestContext, selector: &'static str) -> f32 {
+    let at = cx.debug_bounds(selector).expect("a veil");
+    cx.update(|window, _| {
+        let scale = window.scale_factor();
+        window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| at.scale(scale).contains(&quad.bounds.center()))
+            .filter(|quad| quad.background.as_solid().is_none())
+            .map(|quad| serde_json::to_value(quad.background).unwrap()["colors"][0]["color"].take())
+            .map(|color| serde_json::from_value::<gpui::Hsla>(color).unwrap().a)
+            .fold(0., f32::max)
+    })
 }
 
 /// A steer that is only a file has its mark beside the file, on its line.
