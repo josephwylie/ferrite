@@ -540,12 +540,13 @@ pub enum AccountMenu {
     Confirm { cancel: WindowAct, confirm: WindowAct },
 }
 
-/// One usage window: its name, the share used, its meter and when it
-/// resets.
+/// One usage window: its name, the share used, its meter, where even
+/// spending would stand on it and when it resets.
 #[derive(Clone)]
 pub struct UsageWindow {
-    pub name: &'static str,
+    pub name: SharedString,
     pub used: f32,
+    pub pace: Option<f32>,
     /// `93%`.
     pub percent: SharedString,
     pub tight: bool,
