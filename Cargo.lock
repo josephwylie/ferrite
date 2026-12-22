@@ -2553,6 +2553,7 @@ dependencies = [
  "ignore",
  "neo_frizbee",
  "process-wrap",
+ "serde",
  "serde_json",
  "similar",
  "syntect",

@@ -568,7 +568,7 @@ impl CockpitView {
     }
 
     /// Once per frame, before anything measures the board: tend the
-    /// previews (`tend_previews`), disarm a Merge no longer in view, read
+    /// previews (`tend_previews`), read
     /// the diff of the PRs' open PR once Code shows, give the shown
     /// Surface what it needs to draw (a PR tab on Code, its diff).
     pub(super) fn tend_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -577,8 +577,6 @@ impl CockpitView {
             self.tools.files
                 .update(cx, |files, _| files.tend_prose_find(thread, window));
         }
-        let shown = self.shown_pr(cx);
-        self.pull_request.update(cx, |reader, _| reader.disarm_unless(shown));
         let board = self.prs.read(cx).open();
         if let Some((target, PrTab::Code)) = board {
             self.ensure_diff(ferrite_tools::changes::Diff::PullRequest(target), cx);

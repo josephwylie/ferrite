@@ -1,8 +1,10 @@
-//! The window's half of a PR action: the copy, the composer and the
-//! hand-off to the Thread's agent are the window's, and the reader
-//! (`ferrite_prs::pull_request::action`) follows what each became.
+//! The window's half of a PR action: the copy, the composer, `gh` on the
+//! Thread's machine and the hand-off to its agent are the window's, and the
+//! reader (`ferrite_prs::pull_request::action`) follows what each became.
 
-use ferrite_core::pull_request::{PrSource, PrTarget};
+use ferrite_core::pull_request::{PrSource, PrTarget, PrWrite};
+#[cfg(feature = "visual-reference")]
+use ferrite_core::pull_request::MergeMethod;
 use ferrite_prs::pull_request::action::Stage;
 #[cfg(feature = "visual-reference")]
 use ferrite_prs::pull_request::action::{ActionState, Retry};
@@ -12,10 +14,17 @@ use gpui::ClipboardItem;
 use crate::cockpit::{CockpitView, Handoff};
 use gpui::Context;
 
+#[cfg(feature = "visual-reference")]
+const SQUASH: PrAction = PrAction::Merge {
+    method: MergeMethod::Squash,
+    auto: false,
+};
+
 impl CockpitView {
     /// A row of the `⋯`, the primary action or a view's button, on
-    /// `target`'s PR: copy, add it to the current composer, or ask the Thread's
-    /// agent, queued behind a running turn, and follow what comes of it.
+    /// `target`'s PR: copy, add it to the current composer, have `gh` do it,
+    /// or ask the Thread's agent, queued behind a running turn, and follow
+    /// what comes of it.
     pub(in crate::cockpit) fn run_pr_action(
         &mut self,
         target: PrTarget,
@@ -53,9 +62,12 @@ impl CockpitView {
             _ => {
                 if !self
                     .pull_request
-                    .update(cx, |reader, cx| reader.may_hand_off(target, action, &pr, cx))
+                    .update(cx, |reader, cx| reader.may_act(target, action, &pr, cx))
                 {
                     return;
+                }
+                if let Some(write) = action.write(&pr) {
+                    return self.write_pr(target, action, &pr.url, write, cx);
                 }
                 let (Some(prompt), Some(index)) = (action.prompt(&pr), self.pane_for(thread)) else {
                     let closed = Err("Its Thread is not open.".into());
@@ -85,6 +97,36 @@ impl CockpitView {
             }
         }
         cx.notify();
+    }
+
+    /// Have `gh` do `write` to `target`'s PR, the one at `url`, on the
+    /// machine its Thread runs on.
+    fn write_pr(
+        &mut self,
+        target: PrTarget,
+        action: PrAction,
+        url: &str,
+        write: PrWrite,
+        cx: &mut Context<Self>,
+    ) {
+        let answer = match self.pr_source_path(target.source, cx) {
+            Some(path) => self.cockpit.update(cx, |cockpit, _| {
+                cockpit.write_pull_request(target.source.machine(), &path, url, write)
+            }),
+            None => Err(std::io::Error::other("Its Thread has no checkout.")),
+        };
+        self.pull_request
+            .update(cx, |reader, cx| reader.writing(target, action, answer, cx));
+    }
+
+    /// `gh` answered: the PR is read again, whole and for the nav.
+    pub(super) fn pr_written(&mut self, target: PrTarget, cx: &mut Context<Self>) {
+        if let PrSource::Thread(thread) = target.source {
+            self.check_pr(thread, true, cx);
+        }
+        if !self.pull_request.read(cx).reading(target) {
+            self.read_pr_snapshot(target, true, cx);
+        }
     }
 
     /// `thread` streamed: its pending actions move on, and a turn that
@@ -122,15 +164,15 @@ impl CockpitView {
     ) {
         let target = PrTarget::thread(thread, number);
         let running = ActionState::Pending {
-            action: PrAction::MergeNow,
-            stage: Stage::Running,
-            prompt: "merge".into(),
+            action: SQUASH,
+            stage: Stage::Writing,
+            prompt: String::new(),
         };
         self.pull_request
             .update(cx, |reader, _| reader.hold_action(target, running));
     }
 
-    /// As [`Self::fixture_pr_merge_running`], after the PR stayed open.
+    /// As [`Self::fixture_pr_merge_running`], after `gh` refused it.
     #[cfg(feature = "visual-reference")]
     pub(crate) fn fixture_pr_merge_failed(
         &mut self,
@@ -139,31 +181,13 @@ impl CockpitView {
         cx: &mut Context<Self>,
     ) {
         let target = PrTarget::thread(thread, number);
-        let error = format!(
-            "#{number} is not merged after the agent finished. Its reply in the Thread says why."
-        );
+        let error = "GraphQL: At least 1 approving review is required by reviewers with write access. (mergePullRequest)".into();
         let failed = ActionState::Failed {
-            action: PrAction::MergeNow,
+            action: SQUASH,
             error,
             retry: Retry::Action,
         };
         self.pull_request
             .update(cx, |reader, _| reader.hold_action(target, failed));
-    }
-
-    /// As [`Self::fixture_pr_merge_running`], after the PR showed merged.
-    #[cfg(feature = "visual-reference")]
-    pub(crate) fn fixture_pr_merge_done(
-        &mut self,
-        thread: ferrite_core::ThreadKey,
-        number: u64,
-        cx: &mut Context<Self>,
-    ) {
-        let target = PrTarget::thread(thread, number);
-        let done = ActionState::Done {
-            action: PrAction::MergeNow,
-        };
-        self.pull_request
-            .update(cx, |reader, _| reader.hold_action(target, done));
     }
 }

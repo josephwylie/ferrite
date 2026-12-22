@@ -632,6 +632,17 @@ pub enum Op {
         /// the branch's own.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         number: Option<u64>,
+        /// That pull request's address, which names its repository: a
+        /// fork's clone has two.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+    },
+    /// `write` done once by `gh`, from the checkout at `path`, to the pull
+    /// request at `url`. Replied `changed`, or refused in `gh`'s words.
+    WritePullRequest {
+        path: PathBuf,
+        url: String,
+        write: crate::pull_request::PrWrite,
     },
     /// The pull requests of the repository the checkout at `path` belongs
     /// to, the newest first, as `filter` admits them. Replied
@@ -784,6 +795,7 @@ impl Op {
             | Op::SearchRepo { .. }
             | Op::ReadFile { .. }
             | Op::ReviewPullRequest { .. }
+            | Op::WritePullRequest { .. }
             | Op::ListPullRequests { .. }
             | Op::ListFiles { .. }
             | Op::ListBases { .. }
@@ -2379,8 +2391,8 @@ pub enum Done {
         token: Withheld,
     },
     /// A `pull_request`'s reading: `gh pr view`'s JSON as `gh` printed it
-    /// (`workspace::pr_view`), or none when `gh` had nothing to say — no
-    /// `gh`, not logged in, no PR for the branch.
+    /// (`workspace::pr_view`), or none for a branch without a PR. A read
+    /// that failed is an error; a Server from before says none for it.
     PullRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         json: Option<String>,

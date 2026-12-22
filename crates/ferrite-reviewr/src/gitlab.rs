@@ -580,6 +580,7 @@ fn build_snapshot(
         head_oid: mr["sha"].as_str().unwrap_or_default().to_string(),
         base_ref: mr["target_branch"].as_str().unwrap_or_default().to_string(),
         merge: derive_merge(mr),
+        merging: Default::default(),
         sync,
         checks,
         comments: merge_comments(rows, approvals),

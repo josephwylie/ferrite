@@ -352,7 +352,7 @@ impl CockpitView {
         let Some(workspace) = self.thread_path(thread, cx) else {
             return;
         };
-        let pr = self.cockpit.update(cx, |cockpit, _| cockpit.review_pull_request(thread.machine(), &workspace, None));
+        let pr = self.cockpit.update(cx, |cockpit, _| cockpit.review_pull_request(thread.machine(), &workspace, None, None));
         land(
             review,
             pr,

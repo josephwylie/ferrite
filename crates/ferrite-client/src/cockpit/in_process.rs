@@ -28,6 +28,7 @@ use ferrite_core::protocol::{
     ServerMessage, WirePrFilter,
 };
 use ferrite_core::provider::Provider;
+use ferrite_core::pull_request::PrWrite;
 use ferrite_core::roster::DraftId;
 use ferrite_engine::store::Store;
 use ferrite_core::transcript::Input;
@@ -70,6 +71,7 @@ pub(super) struct InProcess {
     /// (`fixture_hold_pr_reads`), and the reads waiting.
     forge_held: HashSet<PathBuf>,
     held_reads: Vec<HeldRead>,
+    held_writes: Vec<HeldWrite>,
     /// What its disk says is free (`fixture_free_disk`), in place of the
     /// volume.
     free_disk: Option<u64>,
@@ -100,6 +102,7 @@ impl InProcess {
             forge_lists: HashMap::new(),
             forge_held: HashSet::new(),
             held_reads: Vec::new(),
+            held_writes: Vec::new(),
             free_disk: None,
             machine_load: None,
             session_roots: Vec::new(),
@@ -480,11 +483,13 @@ impl Link for InProcess {
         &mut self,
         path: &Path,
         number: Option<u64>,
+        url: Option<&str>,
     ) -> io::Result<Receiver<io::Result<ReviewPullRequest>>> {
         if self.forge_held.contains(&checkout_key(path)) {
             let (answer, answered) = ferrite_core::doorbell::channel();
             self.held_reads.push(HeldRead {
                 path: path.to_path_buf(),
+                url: url.map(Into::into),
                 answer,
             });
             return Ok(answered);
@@ -503,14 +508,31 @@ impl Link for InProcess {
             };
             return Ok(read_here(move || Ok(ReviewPullRequest::of(view, "PR"))));
         }
-        let (path, forge) = (path.to_path_buf(), self.forge.clone());
+        let (path, forge, url) = (path.to_path_buf(), self.forge.clone(), url.map(String::from));
         Ok(read_here(move || {
             let (view, noun) = match number {
-                Some(number) => ferrite_reviewr::ferrite::pull_request_numbered(&path, &forge, number),
+                Some(number) => {
+                    ferrite_reviewr::ferrite::pull_request_numbered(&path, &forge, number, url.as_deref())
+                }
                 None => ferrite_reviewr::ferrite::pull_request(&path, &forge),
             };
             Ok(ReviewPullRequest::of(view, noun))
         }))
+    }
+
+    fn write_pull_request(
+        &mut self,
+        path: &Path,
+        url: &str,
+        write: PrWrite,
+    ) -> io::Result<Receiver<io::Result<()>>> {
+        if self.has_forge_fixture(path) {
+            let (answer, answered) = ferrite_core::doorbell::channel();
+            self.held_writes.push(HeldWrite { url: url.into(), write, answer });
+            return Ok(answered);
+        }
+        let (path, url) = (path.to_path_buf(), url.to_string());
+        Ok(read_here(move || write.run(&path, &url)))
     }
 
     fn list_pull_requests(
@@ -548,11 +570,14 @@ impl Link for InProcess {
         path: &Path,
     ) -> io::Result<Receiver<io::Result<Option<ferrite_core::pull_request::PullRequest>>>> {
         if let Some(view) = self.forge_fixture.get(&checkout_key(path)) {
-            let reading = ferrite_core::pull_request::PullRequest::of_view(view);
-            return Ok(read_here(move || Ok(reading)));
+            let reading = match view.retry_remedy() {
+                Some(why) => Err(why),
+                None => Ok(ferrite_core::pull_request::PullRequest::of_view(view)),
+            };
+            return Ok(read_here(move || reading));
         }
         let path = path.to_path_buf();
-        Ok(read_here(move || Ok(ferrite_engine::workspace::pull_request(&path))))
+        Ok(read_here(move || ferrite_engine::workspace::pull_request(&path)))
     }
 
     /// Only stopped here: a new watch is a Server's watcher's.
@@ -667,6 +692,7 @@ fn crossed<T: serde::Serialize + serde::de::DeserializeOwned>(message: T) -> T {
 /// the window waits on it until a test answers.
 pub struct HeldRead {
     pub path: PathBuf,
+    pub url: Option<String>,
     answer: ferrite_core::doorbell::Sender<io::Result<ferrite_core::protocol::ReviewPullRequest>>,
 }
 
@@ -677,6 +703,21 @@ impl HeldRead {
 
     pub fn fail(self, why: &str) {
         let _ = self.answer.send(Err(io::Error::other(why.to_string())));
+    }
+}
+
+/// A change to a pull request a fixture world's forge was asked for: the
+/// window waits on it until a test answers.
+pub struct HeldWrite {
+    pub url: String,
+    pub write: PrWrite,
+    answer: ferrite_core::doorbell::Sender<io::Result<()>>,
+}
+
+impl HeldWrite {
+    /// Done, or refused in the forge's words.
+    pub fn answer(self, done: Result<(), &str>) {
+        let _ = self.answer.send(done.map_err(|why| io::Error::other(why.to_string())));
     }
 }
 
@@ -963,6 +1004,12 @@ impl Cockpit {
     /// The whole-PR reads held since the last call, oldest first.
     pub fn take_held_reads(&mut self) -> Vec<HeldRead> {
         std::mem::take(&mut self.fixture().held_reads)
+    }
+
+    /// The changes to pull requests asked for since the last call, oldest
+    /// first.
+    pub fn take_held_writes(&mut self) -> Vec<HeldWrite> {
+        std::mem::take(&mut self.fixture().held_writes)
     }
 
     /// Whether a fixture world's forge answers for the checkout at `path`:

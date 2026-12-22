@@ -631,6 +631,7 @@ impl CockpitView {
             | MenuTarget::Terminal(_)
             | MenuTarget::SurfaceMenu(_)
             | MenuTarget::SurfaceTab { .. }
+            | MenuTarget::PrMerge(_)
             | MenuTarget::PrMore(_)
             | MenuTarget::PrLink(_)
             | MenuTarget::BrowserPage(_) => None,

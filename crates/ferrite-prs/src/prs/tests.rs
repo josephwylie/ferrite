@@ -94,9 +94,11 @@ fn full_pr() -> WirePr {
         deletions: None,
         state: WirePrState::Open,
         draft: false,
+        head_oid: None,
         head: "feature/7".into(),
         base: "main".into(),
         merge: WireMerge::Clean,
+        merging: Default::default(),
         sync: WireSync::Unknown,
         checks: vec![WireCheck {
             name: "fmt".into(),

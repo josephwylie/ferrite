@@ -447,6 +447,7 @@ fn build_snapshot(
         head_oid: source_tip(pr).to_string(),
         base_ref: bare_ref(pr["targetRefName"].as_str().unwrap_or_default()),
         merge: derive_merge(pr, evaluations),
+        merging: Default::default(),
         sync,
         checks,
         comments: merge_comments(rows, pr),
