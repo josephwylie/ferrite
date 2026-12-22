@@ -25,7 +25,7 @@ Preconditions:
 
 - **Opens and goes back.** `fv click --selector nav-usage`; `fv find usage-page` is drawn
   and `fv text view-head` reads "Usage". `escape`: `usage-page` is gone. `fv key
-  cmd-shift-u` twice does the same.
+  cmd-shift-u` twice does the same. Opened over Pull requests, `escape` goes back there.
 - **Windows.** `fv text usage-claude-0` reads the account, its plan and its windows. A
   window's line is `usage-<provider>-<n>-<name>`, such as `usage-claude-0-weekly`; its
   mark ends in `-pace` and its time in `-resets`. A window with no reset has neither.
@@ -33,6 +33,8 @@ Preconditions:
 
 ## Gotchas
 
-- Opening the page reads each account again when its last read is five minutes old, so a
-  share can change a few seconds after the page opens.
+- Opening the page reads each account again when its last try is five minutes old, whatever
+  that brought, so a share can change a few seconds after the page opens.
+- A stand-in `codex` first on `PATH` that answers `account/rateLimits/read` proves a window
+  reset without waiting a week.
 - Names and shares are the operator's own: keep these shots out of a pull request.

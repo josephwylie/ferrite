@@ -20,8 +20,9 @@ pub(crate) enum Shows {
     /// The PRs list. What it holds lives on `PrsView`, kept for the next
     /// visit.
     Prs,
-    /// Every account's usage, made anew at each visit.
-    Usage(Entity<UsageView>),
+    /// Every account's usage, made anew at each visit, and the destination
+    /// it opened over, which it gives back.
+    Usage(Entity<UsageView>, Option<Box<Destination>>),
 }
 
 impl CockpitView {
@@ -29,7 +30,7 @@ impl CockpitView {
     pub(super) fn factory(&self) -> Option<&Entity<FactoryView>> {
         match &self.destination.as_ref()?.shows {
             Shows::Factory(_, view) => Some(view),
-            Shows::Prs | Shows::Usage(_) => None,
+            Shows::Prs | Shows::Usage(..) => None,
         }
     }
 
@@ -37,7 +38,7 @@ impl CockpitView {
     pub(super) fn factory_project(&self) -> Option<ProjectKey> {
         match &self.destination.as_ref()?.shows {
             Shows::Factory(project, _) => Some(*project),
-            Shows::Prs | Shows::Usage(_) => None,
+            Shows::Prs | Shows::Usage(..) => None,
         }
     }
 
@@ -66,36 +67,46 @@ impl CockpitView {
         matches!(
             &self.destination,
             Some(Destination {
-                shows: Shows::Usage(_),
+                shows: Shows::Usage(..),
                 ..
             })
         )
     }
 
-    /// Show Usage in the board's place, or give the board back from it.
+    /// Show Usage in the board's place, or give back what it opened over.
     /// Opening it asks every machine for each account's reading anew, and
     /// whether its CLIs are signed in.
     pub(super) fn toggle_usage(&mut self, cx: &mut Context<Self>) {
         if self.usage_shown() {
-            self.leave_destination();
-            return cx.notify();
+            return self.leave_usage(cx);
         }
         let inputs = Source::of(&cx.entity(), |root: &Self, _: &(), cx| {
             Some(root.accounts_inputs(cx))
         });
         let view = cx.new(|cx| UsageView::new(inputs, cx));
-        cx.subscribe(&view, |root, _, UsageEvent::Leave, cx| {
-            root.leave_destination();
-            cx.notify();
-        })
-        .detach();
+        cx.subscribe(&view, |root, _, UsageEvent::Leave, cx| root.leave_usage(cx))
+            .detach();
+        let over = self.destination.take().map(Box::new);
         self.destination = Some(Destination {
-            shows: Shows::Usage(view),
+            shows: Shows::Usage(view, over),
             focus_at_open: self.cockpit.read(cx).roster().focused(),
         });
         self.cockpit
             .update(cx, |cockpit, _| cockpit.refresh_usage());
         self.probe_sign_ins(cx);
+    }
+
+    /// Usage gives back what it opened over: the board, the PRs or a
+    /// Factory.
+    fn leave_usage(&mut self, cx: &mut Context<Self>) {
+        if let Some(Destination {
+            shows: Shows::Usage(_, over),
+            ..
+        }) = self.destination.take()
+        {
+            self.destination = over.map(|over| *over);
+        }
+        cx.notify();
     }
 
     /// Where the keyboard rests while a destination shows; none for the
@@ -105,7 +116,7 @@ impl CockpitView {
             Shows::Factory(..) => self.factory_focus(window, cx),
             _ if self.rename.is_open() => None,
             Shows::Prs => Some(self.prs.read(cx).focus().clone()),
-            Shows::Usage(view) => Some(view.read(cx).focus().clone()),
+            Shows::Usage(view, _) => Some(view.read(cx).focus().clone()),
         }
     }
 
@@ -118,7 +129,7 @@ impl CockpitView {
         Some(match &self.destination.as_ref()?.shows {
             Shows::Factory(..) => self.factory_board(window, cx).into_any_element(),
             Shows::Prs => self.prs.clone().into_any_element(),
-            Shows::Usage(view) => view.clone().into_any_element(),
+            Shows::Usage(view, _) => view.clone().into_any_element(),
         })
     }
 
@@ -135,7 +146,7 @@ impl CockpitView {
                 Some(view.clone().update(cx, |view, cx| view.head_tools(cx)))
             }
             Shows::Prs => self.prs.clone().update(cx, |prs, cx| prs.head_tools(cx)),
-            Shows::Usage(_) => None,
+            Shows::Usage(..) => None,
         }
     }
 
