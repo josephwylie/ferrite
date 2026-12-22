@@ -354,9 +354,13 @@ impl DiffView {
         }
         let mut place = self.place_in_view();
         let mut picked = self.selection.and_then(|picked| Some([self.name(picked.anchor)?, self.name(picked.head)?]));
+        let mut found = self.found();
         let mut moved = Moved { was: &self.files, now: &files, sides: HashMap::new() };
         if let Some((name, _)) = &mut place {
             // With its line gone, the view keeps to its number.
+            moved.follow(name);
+        }
+        if let Some((name, _)) = &mut found {
             moved.follow(name);
         }
         picked = picked.and_then(|mut ends| ends.iter_mut().all(|end| moved.follow(end)).then_some(ends));
@@ -369,7 +373,8 @@ impl DiffView {
         self.files = files;
         self.rev = rev;
         self.follow_files(cx);
-        self.lay_out();
+        self.lay_out(cx);
+        self.stay_on(found);
         let line_of = |name: Name| self.line_named(&name).filter(|at| self.name(*at) == Some(name));
         self.selection = picked.and_then(|[anchor, head]| {
             Some(Selection { anchor: line_of(anchor)?, head: line_of(head)? })
@@ -387,7 +392,7 @@ impl DiffView {
         self.unfolded.clear();
         self.selection = None;
         self.sideways = 0.0;
-        self.lay_out();
+        self.lay_out(cx);
         self.scroll.scroll_to(ListOffset::default());
         cx.notify();
     }
@@ -443,8 +448,8 @@ impl DiffView {
     }
 
     /// Lay the files out as lines again: each file's row, and an open file's
-    /// rows (or its notice, or its Markdown) under it.
-    fn lay_out(&mut self) {
+    /// rows (or its notice, or its Markdown) under it, and searched again.
+    fn lay_out(&mut self, cx: &App) {
         let (mut number, mut longest) = (0, 0);
         let (mut lines, mut children, mut child_of, mut file_lines) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut line = |children: &mut Vec<Child>, it: Line| {
@@ -491,14 +496,16 @@ impl DiffView {
         self.scroll.reset_with_uniform_height(self.children.len(), px(self.grid.line));
         self.selection = self.selection.filter(|picked| picked.last() < self.lines.len());
         self.hung = comments::Hung::default();
+        self.search(cx);
     }
 
     /// Lay out again after a change to what is shown, in the same place,
     /// with nothing picked.
     fn relay(&mut self, cx: &mut Context<Self>) {
-        let place = self.place_in_view();
+        let (place, found) = (self.place_in_view(), self.found());
         self.selection = None;
-        self.lay_out();
+        self.lay_out(cx);
+        self.stay_on(found);
         self.keep_place(place);
         cx.notify();
     }
@@ -752,8 +759,20 @@ impl DiffView {
         cx.notify();
     }
 
-    /// Search the rows again for what the bar reads.
+    /// The words in the bar changed.
     fn refind(&mut self, cx: &mut Context<Self>) {
+        self.search(cx);
+        if let Some(hit) = self.find.as_ref().and_then(Find::active) {
+            self.scroll_to(hit.unit);
+        }
+        cx.notify();
+    }
+
+    /// Search the rows for what the bar reads.
+    fn search(&mut self, cx: &App) {
+        if self.find.is_none() {
+            return;
+        }
         let texts: Vec<String> = (0..self.lines.len())
             .map(|at| self.row_of(at).map(Row::text).unwrap_or_default())
             .collect();
@@ -762,10 +781,21 @@ impl DiffView {
             return;
         };
         find.search(texts.iter().map(String::as_str), from, cx);
-        if let Some(hit) = find.active().copied() {
-            self.scroll_to(hit.unit);
+    }
+
+    /// The occurrence the find is on: its line, and its place in it.
+    fn found(&self) -> Option<(Name, usize)> {
+        let hit = self.find.as_ref()?.active()?;
+        Some((self.name(hit.unit)?, hit.ordinal))
+    }
+
+    /// Put the find back on the occurrence it was on, now that the lines are
+    /// laid out anew.
+    fn stay_on(&mut self, found: Option<(Name, usize)>) {
+        let at = found.and_then(|(name, ordinal)| Some(find::Hit { unit: self.line_named(&name)?, ordinal }));
+        if let (Some(hit), Some(find)) = (at, &mut self.find) {
+            find.keep(hit);
         }
-        cx.notify();
     }
 
     pub fn step_find(&mut self, forward: bool, cx: &mut Context<Self>) {
