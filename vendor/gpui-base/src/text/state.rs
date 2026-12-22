@@ -132,6 +132,8 @@ pub struct TextViewState {
     pub(super) selection_adapter: TextViewSelectionAdapter,
 
     pub(super) parsed_content: ParsedContent,
+    /// The revision `parsed_content` holds.
+    parsed_revision: usize,
     /// Content format (markdown / html), used for bounded synchronous parsing
     /// of small full-replace updates.
     format: TextViewFormat,
@@ -177,6 +179,7 @@ impl TextViewState {
                         match parsed_update.result {
                             Ok(content) => {
                                 state.parsed_content = *content;
+                                state.parsed_revision = parsed_update.revision;
                                 state.parsed_error = None;
                                 state.compatible_layout_update = parsed_update.selection_compatible;
                             }
@@ -233,6 +236,7 @@ impl TextViewState {
             auto_scroll: AutoScroll::default(),
             selection_adapter,
             parsed_content: Default::default(),
+            parsed_revision: 0,
             format,
             parsed_error: None,
             text: text.to_string(),
@@ -335,11 +339,11 @@ impl TextViewState {
     /// it may continue. `None` while the background parser holds text this
     /// document has not caught up with.
     fn append_parse_len(&self, new_text: &str) -> Option<usize> {
-        let document = &self.parsed_content.document;
-        let parsed = document.source.len();
-        (parsed + new_text.len() == self.text.len()).then(|| {
+        (self.parsed_revision == self.revision).then(|| {
+            let document = &self.parsed_content.document;
+            let parsed = document.source.len();
             let open = document.blocks.last().and_then(|block| block.span());
-            self.text.len() - open.map_or(parsed, |span| span.start)
+            parsed - open.map_or(parsed, |span| span.start) + new_text.len()
         })
     }
 
@@ -414,15 +418,15 @@ impl TextViewState {
     }
 
     fn increment_update(&mut self, text: &str, append: bool, cx: &mut Context<Self>) {
-        self.revision += 1;
-        if !append {
-            self.selection_revision = self.selection_revision.wrapping_add(1);
-        }
         let parse_len = if append {
             self.append_parse_len(text)
         } else {
             Some(text.len())
         };
+        self.revision += 1;
+        if !append {
+            self.selection_revision = self.selection_revision.wrapping_add(1);
+        }
         let parse_synchronously = parse_len.is_some_and(|len| len <= MAX_SYNC_PARSE_BYTES);
         let update_options = UpdateOptions {
             revision: self.revision,
@@ -451,6 +455,7 @@ impl TextViewState {
             match parse_content(self.format, extended, &update_options) {
                 Ok(content) => {
                     self.parsed_content = content;
+                    self.parsed_revision = self.revision;
                     self.parsed_error = None;
                     if append {
                         self.compatible_layout_update = true;
@@ -1010,6 +1015,26 @@ mod tests {
         cx.run_until_parked();
 
         assert_eq!(notified.get(), 1, "the background parse asked for a second draw");
+    }
+
+    /// The old text is as long as the new one, so its length does not tell
+    /// that the replacement is still being parsed.
+    #[gpui::test]
+    fn append_waits_for_a_replacement_of_the_same_length(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let paragraphs = |word: &str| format!("{word}\n\n").repeat(MAX_SYNC_PARSE_BYTES / 5 + 1);
+        let state = cx.update(|cx| cx.new(|cx| TextViewState::markdown(&paragraphs("old"), cx)));
+        cx.run_until_parked();
+
+        state.update(cx, |state, cx| {
+            state.set_text(&paragraphs("new"), cx);
+            state.push_str("tail", cx);
+            assert!(state.source().as_str() == paragraphs("old"), "neither has been parsed");
+        });
+        cx.run_until_parked();
+        state.read_with(cx, |state, _| {
+            assert!(state.source().as_str() == paragraphs("new") + "tail");
+        });
     }
 
     #[gpui::test]
