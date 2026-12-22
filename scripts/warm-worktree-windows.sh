@@ -60,11 +60,9 @@ build_dir() {
 FROM="$(build_dir "$MAIN")"
 TO="$(build_dir "$HERE")"
 [ "$FROM" != "$TO" ] || exit 0
-# A profile cargo has built into holds `deps`. One without it (cargo makes
-# `debug/` for a build script alone) has nothing to give.
 profiles=()
 for profile in debug release; do
-  if [ -d "$FROM/$profile/deps" ] && [ ! -e "$TO/$profile" ]; then
+  if [ -d "$FROM/$profile" ] && [ ! -e "$TO/$profile" ]; then
     profiles+=("$profile")
   fi
 done
@@ -97,13 +95,27 @@ for file in untracked + listed("grep", "-lz", "CARGO_MANIFEST_DIR", "--", "crate
 STAMP
 
 # Copied beside its place and moved in, so a copy cut short is never taken
-# for a build directory. robocopy's exit codes below 8 are successes.
+# for a build directory. A build running in the main checkout holds files
+# open and removes others mid-copy: robocopy tries such a file once more and
+# leaves it out (exit code 8), and cargo builds it again here. Only a code
+# of 16 or more is a copy that failed. Its summary gives the bytes it
+# copied: a main checkout that has built next to nothing (cargo makes
+# `debug/` for a build script alone) copies fine and warms nothing, so the
+# size is said, and a small one is called cold.
 mkdir -p "$TO"
+total=0
+said=""
 for profile in "${profiles[@]}"; do
   rm -rf "$TO/$profile.warming"
-  MSYS_NO_PATHCONV=1 robocopy "$(cygpath -w "$FROM/$profile")" "$(cygpath -w "$TO/$profile.warming")" \
-    /E /COPY:DAT /DCOPY:T /MT:32 /NFL /NDL /NJH /NJS /NP >/dev/null || [ $? -lt 8 ]
+  summary="$(MSYS_NO_PATHCONV=1 robocopy "$(cygpath -w "$FROM/$profile")" "$(cygpath -w "$TO/$profile.warming")" \
+    /E /COPY:DAT /DCOPY:T /MT:32 /R:1 /W:1 /NFL /NDL /NJH /NP /BYTES)" || [ $? -lt 16 ]
   mv "$TO/$profile.warming" "$TO/$profile"
   touch "$TO/$profile/.warmed"
+  bytes="$(printf '%s\n' "$summary" | tr -d '\r' | awk '$1 == "Bytes" && $2 == ":" { print $3 }')"
+  total=$((total + ${bytes:-0}))
+  said="$said${said:+, }$profile $(awk -v b="${bytes:-0}" 'BEGIN { printf "%.1f GB", b / 2^30 }')"
 done
-echo "warm-worktree: ${profiles[*]} copied from $MAIN" >&2
+echo "warm-worktree: $said copied from $MAIN" >&2
+if [ "$total" -lt $((1 << 30)) ]; then
+  echo "warm-worktree: that is next to nothing, so the first build here starts cold; run scripts/warm-main.sh in $MAIN" >&2
+fi
