@@ -39,7 +39,10 @@ Preconditions:
 - **More.** Open Terminals (`+`, then `t`) until the
   chevrons come in: the shown tab lies whole inside `panel-tabs`, and the first tab in
   view starts at its left edge.
-- **Close.** `fv click --selector panel-tab-close-1` closes the second tab.
+- **Close.** `fv click --selector panel-tab-Files`, then `fv click --selector
+  panel-tab-close-1` closes it: only the shown tab's × is drawn away from the pointer.
+- **Double click.** `fv click --selector panel-tab-Terminal-1 --double` shows the Terminal
+  and closes nothing.
 - **Width.** `fv drag --from-selector panel-edge --to-x 800 --to-y 400`, start and focus
   a second Thread: `fv find panel` has the same width.
 - **Row.** `fv find changes-toolbar`, `browser-toolbar` or `pr-header`.
