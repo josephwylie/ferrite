@@ -414,6 +414,8 @@ impl FilesView {
                 .flex_col()
                 .flex_1()
                 .min_h_0()
+                // The Panel's own text does not wrap; a file's does.
+                .whitespace_normal()
                 .on_mouse_up(
                     MouseButton::Left,
                     cx.listener(move |view, event: &MouseUpEvent, window, cx| {

@@ -62,6 +62,15 @@ impl FilesView {
         }
     }
 
+    /// How far the shown rendered file scrolls.
+    pub fn prose_scrolls(&self, thread: ThreadKey) -> Option<Pixels> {
+        let files = self.files_ref(thread)?;
+        match &files.tabs[files.active?].reading {
+            Reading::Rendered(rendered) => Some(rendered.scroll.max_offset().y),
+            _ => None,
+        }
+    }
+
     pub fn unshown_note(&self, thread: ThreadKey) -> Option<String> {
         let files = self.files_ref(thread)?;
         match &files.tabs[files.active?].body {

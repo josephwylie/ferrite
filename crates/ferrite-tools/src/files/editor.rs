@@ -171,7 +171,7 @@ impl Editor {
     pub(crate) fn configure(&mut self, settings: Settings, cx: &mut Context<Self>) {
         if self.settings != settings {
             self.settings = settings;
-            self.list.reset(self.starts.len());
+            self.list.remeasure();
             if self.is_dirty() && settings.auto_save {
                 self.schedule_save(cx);
             }

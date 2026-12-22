@@ -990,3 +990,31 @@ fn a_deleted_threads_refused_edit_is_still_named_when_leaving(cx: &mut TestAppCo
     pause_and_settle(cx);
     assert_eq!(view.read_with(cx, |view, cx| view.tools.files.read(cx).unsaved_at_leaving(view.cockpit.read(cx).first_machine(), cx)), Some(1));
 }
+
+/// A rendered paragraph wraps in the Panel: a long one is taller than it.
+#[gpui::test]
+fn a_rendered_paragraph_wraps_in_the_panel(cx: &mut TestAppContext) {
+    let (view, thread, checkout, cx) = files_window("files-prose-wrap", cx);
+    let file = checkout.join("NOTES.md");
+    std::fs::write(&file, "word ".repeat(3000)).unwrap();
+    open(&view, thread, &file, true, cx);
+    let scrolls = view.read_with(cx, |view, cx| view.tools.files.read(cx).prose_scrolls(thread));
+    assert!(scrolls.is_some_and(|by| by > px(0.)), "{scrolls:?}");
+}
+
+/// Word wrap takes a long line to the next row inside the Panel, whose own
+/// text does not wrap, and the head row's button turns it off.
+#[gpui::test]
+fn a_long_line_wraps_in_the_panel_until_wrap_is_off(cx: &mut TestAppContext) {
+    let (view, thread, checkout, cx) = files_window("files-wrap", cx);
+    let file = checkout.join("src").join("lib.rs");
+    std::fs::write(&file, format!("{}\n", "word ".repeat(200))).unwrap();
+    open(&view, thread, &file, true, cx);
+    let height = |cx: &mut gpui::VisualTestContext| cx.debug_bounds("editor-line-0").unwrap().size.height;
+    let one = px(ferrite_ui::theme::LH_DIFF);
+    assert!(height(cx) > one * 2., "wrapped: {:?}", height(cx));
+    let wrap = cx.debug_bounds("files-wrap").unwrap().center();
+    cx.simulate_click(wrap, gpui::Modifiers::none());
+    tick(cx);
+    assert_eq!(height(cx), one);
+}
