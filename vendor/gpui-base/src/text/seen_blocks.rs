@@ -2,9 +2,9 @@
 //!
 //! A view as tall as its content stands whole inside its host's scroller, so
 //! most of a long answer is off screen. [`Blocks`] remembers each block it
-//! has painted: where the block's source is, how tall it stood, and what it
+//! has painted: where the block's source is, the size it stood at, and what it
 //! added to the counts that run through the document. A block that is
-//! unchanged and off screen then stands as that height and those counts. A
+//! unchanged and off screen then stands as that size and those counts. A
 //! block is built when it is new, was on screen in the last frame, or has
 //! come into view.
 
@@ -70,12 +70,12 @@ impl Counts {
 struct SeenBlock {
     span: Span,
     is_last: bool,
-    height: Pixels,
+    size: Size<Pixels>,
     on_screen: bool,
     counts: Counts,
 }
 
-/// Everything but the source that a block's height and counts depend on.
+/// Everything but the source that a block's size and counts depend on.
 #[derive(Clone, PartialEq)]
 pub(super) struct SeenAs {
     /// Changes when the text is replaced or restyled.
@@ -184,7 +184,7 @@ impl Element for Blocks {
             scale_factor: window.scale_factor(),
         };
         let ends = self.ends();
-        let standing: Vec<Option<Pixels>> = {
+        let standing: Vec<Option<Size<Pixels>>> = {
             let mut seen = self.seen.borrow_mut();
             if seen.setting.as_ref() != Some(&setting) {
                 seen.setting = Some(setting);
@@ -201,7 +201,7 @@ impl Element for Blocks {
                             && self.blocks[ix].span() == Some(block.span)
                             && block.is_last == (Some(ix) == ends.1)
                     })?;
-                    Some(block.height)
+                    Some(block.size)
                 })
                 .collect()
         };
@@ -210,15 +210,23 @@ impl Element for Blocks {
         let mut ix = 0;
         while ix < standing.len() {
             let start = ix;
-            let mut height = px(0.);
+            let mut stands = Size::<Pixels>::default();
             while let Some(Some(block)) = standing.get(ix) {
-                height += *block;
+                stands.width = stands.width.max(block.width);
+                stands.height += block.height;
                 ix += 1;
             }
             if ix > start {
+                // As words do, it asks a host that fits its text for the width
+                // it had, and takes less where there is less.
                 let layout =
-                    window.request_measured_layout(Style::default(), move |_, _, _, _| {
-                        size(px(0.), height)
+                    window.request_measured_layout(Style::default(), move |_, space, _, _| {
+                        let width = match space.width {
+                            AvailableSpace::Definite(width) => stands.width.min(width),
+                            AvailableSpace::MinContent => px(0.),
+                            AvailableSpace::MaxContent => stands.width,
+                        };
+                        size(width, stands.height)
                     });
                 pieces.push(Piece::Standing(start..ix, layout));
             } else {
@@ -262,13 +270,13 @@ impl Element for Blocks {
                 Piece::Built(ix, mut element, layout) => {
                     let at = window.unsnapped_layout_bounds(layout);
                     element.prepaint(window, cx);
-                    built.push((ix, element, at.size.height, on_screen(at.top(), at.size.height)));
+                    built.push((ix, element, at.size, on_screen(at.top(), at.size.height)));
                 }
                 Piece::Standing(range, layout) => {
                     moved |= own.size.width != self.seen.borrow().width;
                     let mut top = window.unsnapped_layout_bounds(layout).top();
                     for ix in range {
-                        let height = self.seen.borrow().blocks[ix].map_or(px(0.), |b| b.height);
+                        let height = self.seen.borrow().blocks[ix].map_or(px(0.), |b| b.size.height);
                         if on_screen(top, height) {
                             let mut element = self.build(ix, ends, window, cx);
                             let layout = element.request_layout(window, cx);
@@ -277,8 +285,8 @@ impl Element for Blocks {
                                 AvailableSpace::MinContent,
                             );
                             window.compute_layout(layout, space, cx);
-                            let stands = window.unsnapped_layout_bounds(layout).size.height;
-                            moved |= (stands - height).abs() > px(0.1);
+                            let stands = window.unsnapped_layout_bounds(layout).size;
+                            moved |= (stands.height - height).abs() > px(0.1);
                             element.prepaint_at(point(own.left(), top), window, cx);
                             built.push((ix, element, stands, true));
                         }
@@ -298,11 +306,11 @@ impl Element for Blocks {
         }
         built
             .into_iter()
-            .map(|(ix, element, height, on_screen)| {
+            .map(|(ix, element, size, on_screen)| {
                 seen.blocks[ix] = self.known_by(ix).map(|span| SeenBlock {
                     span,
                     is_last: Some(ix) == ends.1,
-                    height,
+                    size,
                     on_screen,
                     counts: Counts::default(),
                 });
@@ -345,7 +353,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::text::{TextView, TextViewState};
+    use crate::text::{TextFresh, TextView, TextViewState};
 
     const BLOCKS: usize = 40;
 
@@ -354,37 +362,88 @@ mod tests {
         width: Pixels,
         scrolled: Pixels,
         built: Arc<Mutex<Vec<usize>>>,
+        fresh: Option<TextFresh>,
     }
 
     impl Render for Scroller {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let built = self.built.clone();
             div().w(self.width).h(px(200.)).overflow_hidden().child(
-                div().mt(-self.scrolled).child(
-                    TextView::new(&self.text)
-                        .selectable(true)
-                        .code_block_actions(move |block, _, _| {
-                            built.lock().unwrap().push(block.code().trim().parse().unwrap());
-                            div()
-                        }),
+                // The text's host is as wide as its words, up to the width.
+                div().mt(-self.scrolled).flex().flex_col().items_start().child(
+                    div().max_w_full().child(
+                        TextView::new(&self.text)
+                            .selectable(true)
+                            .fresh(self.fresh.clone())
+                            .code_block_actions(move |block, _, _| {
+                                built.lock().unwrap().push(block.code().trim().parse().unwrap());
+                                div()
+                            }),
+                    ),
                 ),
             )
         }
+    }
+
+    fn scroller<'a>(
+        text: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<Scroller>, &'a mut VisualTestContext) {
+        cx.update(crate::init);
+        cx.add_window_view(|_, cx| Scroller {
+            text: cx.new(|cx| TextViewState::markdown(text, cx)),
+            width: px(400.),
+            scrolled: px(0.),
+            built: Arc::default(),
+            fresh: None,
+        })
     }
 
     fn numbered(blocks: Range<usize>) -> String {
         blocks.map(|ix| format!("```\n{ix}\n```\n\n")).collect()
     }
 
+    fn text_size(scroller: &Entity<Scroller>, cx: &mut VisualTestContext) -> Size<Pixels> {
+        scroller.read_with(cx, |scroller, cx| scroller.text.read(cx).bounds().size)
+    }
+
+    /// The blocks built since the last call, in order.
+    fn built(scroller: &Entity<Scroller>, cx: &mut VisualTestContext) -> Vec<usize> {
+        let built = scroller.read_with(cx, |scroller, _| scroller.built.clone());
+        let built = std::mem::take(&mut *built.lock().unwrap());
+        built
+    }
+
+    /// Changes `scroller`. The blocks built by the one frame that shows it.
+    fn change(
+        scroller: &Entity<Scroller>,
+        cx: &mut VisualTestContext,
+        change: impl FnOnce(&mut Scroller),
+    ) -> Vec<usize> {
+        built(scroller, cx);
+        let before = cx.update(|window, _| window.debug_draws());
+        scroller.update(cx, |scroller, cx| {
+            change(scroller);
+            cx.notify();
+        });
+        assert_eq!(cx.update(|window, _| window.debug_draws()), before + 1);
+        built(scroller, cx)
+    }
+
+    fn append(scroller: &Entity<Scroller>, text: &str, cx: &mut VisualTestContext) {
+        scroller.update(cx, |scroller, cx| {
+            scroller.text.update(cx, |state, cx| state.push_str(text, cx));
+        });
+    }
+
     /// Draws `scroller` again. The blocks built since the last call, in order.
     fn frame(scroller: &Entity<Scroller>, cx: &mut VisualTestContext) -> Vec<usize> {
         cx.run_until_parked();
-        let built = scroller.read_with(cx, |scroller, _| scroller.built.clone());
         cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
             window.refresh();
             let _ = window.draw(cx);
         });
-        let built = std::mem::take(&mut *built.lock().unwrap());
         scroller.read_with(cx, |scroller, cx| {
             let text = scroller.text.read(cx);
             assert_eq!(
@@ -393,60 +452,52 @@ mod tests {
                 "a run's ordinal counts the blocks that stand"
             );
         });
-        built
+        built(scroller, cx)
     }
 
     #[gpui::test]
     fn a_frame_builds_what_shows_and_what_changed(cx: &mut TestAppContext) {
-        cx.update(crate::init);
-        let (scroller, cx) = cx.add_window_view(|_, cx| Scroller {
-            text: cx.new(|cx| TextViewState::markdown(&numbered(0..BLOCKS), cx)),
-            width: px(400.),
-            scrolled: px(0.),
-            built: Arc::default(),
-        });
-        let height = |cx: &mut VisualTestContext| {
-            scroller.read_with(cx, |scroller, cx| scroller.text.read(cx).bounds().size.height)
-        };
+        let (scroller, cx) = scroller(&numbered(0..BLOCKS), cx);
         frame(&scroller, cx);
         let shown = frame(&scroller, cx);
         assert!(shown.len() < BLOCKS / 2 && shown[0] == 0, "{shown:?}");
-        let each = height(cx) / BLOCKS as f32;
+        let each = text_size(&scroller, cx).height / BLOCKS as f32;
 
         // Text that grows off screen builds the block it grew, once.
-        scroller.update(cx, |scroller, cx| {
-            let text = scroller.text.clone();
-            text.update(cx, |text, cx| text.push_str(&numbered(BLOCKS..BLOCKS + 1), cx));
-        });
+        append(&scroller, &numbered(BLOCKS..BLOCKS + 1), cx);
         let grown = frame(&scroller, cx);
         assert!(grown.contains(&BLOCKS), "{grown:?}");
-        assert!((height(cx) - each * (BLOCKS + 1) as f32).abs() < each / 2.);
+        assert!((text_size(&scroller, cx).height - each * (BLOCKS + 1) as f32).abs() < each / 2.);
         assert_eq!(frame(&scroller, cx), shown);
 
         // What scrolls into view is built in the frame that shows it.
-        scroller.update(cx, |scroller, cx| {
-            scroller.scrolled = each * 20.5;
-            cx.notify();
-        });
-        frame(&scroller, cx);
-        assert_eq!(frame(&scroller, cx)[0], 20);
-
-        // Another width can change every height.
-        scroller.update(cx, |scroller, cx| {
-            scroller.width = px(300.);
-            cx.notify();
-        });
-        cx.run_until_parked();
-        frame(&scroller, cx);
+        let scrolled = change(&scroller, cx, |scroller| scroller.scrolled = each * 20.5);
+        assert!(scrolled.contains(&20), "{scrolled:?}");
         frame(&scroller, cx);
         assert_eq!(frame(&scroller, cx)[0], 20);
 
         // A selection reads its text from every block.
         scroller.update(cx, |scroller, cx| {
-            let text = scroller.text.clone();
-            text.update(cx, |text, cx| text.select_all(cx));
+            scroller.text.update(cx, |text, cx| text.select_all(cx));
         });
         frame(&scroller, cx);
         assert_eq!(frame(&scroller, cx).len(), BLOCKS + 1);
+    }
+
+    /// A prompt's bubble is as wide as its words, on screen or not.
+    #[gpui::test]
+    fn a_host_that_fits_its_text_keeps_its_width(cx: &mut TestAppContext) {
+        let (scroller, cx) = scroller("a few words", cx);
+        frame(&scroller, cx);
+        let shown = text_size(&scroller, cx);
+        assert!(shown.width > px(0.) && shown.width < px(400.), "{shown:?}");
+
+        change(&scroller, cx, |scroller| scroller.scrolled = px(500.));
+        for _ in 0..4 {
+            frame(&scroller, cx);
+            assert_eq!(text_size(&scroller, cx), shown, "off screen");
+        }
+        change(&scroller, cx, |scroller| scroller.scrolled = px(0.));
+        assert_eq!(text_size(&scroller, cx), shown, "in the frame that shows it again");
     }
 }

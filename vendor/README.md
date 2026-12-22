@@ -23,7 +23,7 @@ selection calculation and copying of offscreen text remain unchanged.
 - `Blocks` (`text/seen_blocks.rs`) builds a view's top-level blocks only on
   screen. A view as tall as its content stands whole inside the transcript's
   list, and upstream builds, lays out and paints all of it each frame. An
-  unchanged block off screen stands as the height it last had, and adds to the
+  unchanged block off screen stands as the size it last had, and adds to the
   streamed text's count and the selection's run ordinals what it last added.
   A block with an image, a host's drawing or no source span is always built,
   and so is every block while there is a find or a selection, which read the
