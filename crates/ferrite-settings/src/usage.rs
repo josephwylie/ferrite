@@ -114,13 +114,15 @@ impl UsageView {
     }
 
     /// Ask for the count once `wait` is over, and each minute from then
-    /// until an answer says when to ask next.
+    /// until an answer says when to ask next. Limits needs no count: it asks
+    /// for the first, so Cost opens on one, and no more.
     fn ask_after(mut wait: Duration, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |view, cx| {
             loop {
                 cx.background_executor().timer(wait).await;
                 let asked = view.update(cx, |view, cx| {
-                    if view.asked.is_none() {
+                    let needed = view.shown != Shown::Limits || view.count.is_none();
+                    if needed && view.asked.is_none() {
                         cx.emit(UsageEvent::Count);
                     }
                 });
@@ -170,6 +172,9 @@ impl UsageView {
     }
 
     pub fn show(&mut self, shown: Shown, cx: &mut Context<Self>) {
+        if self.shown == Shown::Limits && shown != Shown::Limits {
+            self.next_ask = Self::ask_after(Duration::ZERO, cx);
+        }
         self.shown = shown;
         self.open = None;
         self.scroll.set_offset(Default::default());

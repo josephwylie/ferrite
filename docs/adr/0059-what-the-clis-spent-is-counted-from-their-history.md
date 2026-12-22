@@ -33,7 +33,7 @@ keeps 92 days.
 read on a thread of its own when the last began a minute ago. `unread` says
 how many files are left and `reading` that a read is under way: the window
 asks again in two seconds while there is either, else in a minute, so new
-work shows within about a minute. A read that finds every file as the last
+work shows within about a minute. Limits asks for the first count alone. A read that finds every file as the last
 one left it opens none, nor the ledger.
 Files are read a line at a time and only a line that names usage is parsed.
 

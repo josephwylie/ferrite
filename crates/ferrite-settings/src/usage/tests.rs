@@ -338,6 +338,22 @@ fn a_page_asks_again_as_the_count_says(cx: &mut TestAppContext) {
     asks_after(false, REDRAW_EVERY);
 }
 
+/// Limits shows no count, so once it has one it asks for no more; Cost asks
+/// as it opens.
+#[gpui::test]
+fn limits_asks_for_no_more_than_the_first_count(cx: &mut TestAppContext) {
+    let (view, cx) = counted(vec![spent("claude-opus-5-6", 1_000_000, 60)], 0, cx);
+    view.update(cx, |view, cx| view.show(Shown::Limits, cx));
+    let heard = record(cx, &view, |event: &UsageEvent| *event);
+    cx.executor().advance_clock(3 * REDRAW_EVERY);
+    cx.run_until_parked();
+    assert_eq!(heard.take(), []);
+    view.update(cx, |view, cx| view.show(Shown::Cost, cx));
+    cx.executor().advance_clock(Duration::from_millis(1));
+    cx.run_until_parked();
+    assert_eq!(heard.take(), [UsageEvent::Count]);
+}
+
 /// A page with nothing without a price says nothing of it.
 #[gpui::test]
 fn a_page_priced_whole_does_not_speak_of_prices(cx: &mut TestAppContext) {
