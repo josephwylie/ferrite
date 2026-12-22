@@ -12,7 +12,6 @@
 //! (`side_chat_inputs`, asked with the forks its tabs hold); what it asks
 //! it says as a `SideChatEvent`.
 
-use ferrite_core::checkout::WorkspaceBinding;
 use ferrite_core::replies::Reply;
 use ferrite_core::ThreadKey;
 use ferrite_prs::side_chat::{Began, Fork, Forks, SideChatEvent, SideChatInputs, SideChatView};
@@ -238,21 +237,11 @@ impl CockpitView {
         })
     }
 
-    /// Put a fork away with its chat. Deleted, so it leaves no Thread
-    /// behind — but a fork that works in a legacy worktree would take the
-    /// operator's checkout with it, so that one is only parked.
+    /// Delete a fork with its chat, so it leaves no Thread behind. The
+    /// checkout it shares with its Thread stays (`Engine::delete`).
     fn retire(&mut self, fork: ThreadKey, cx: &mut Context<Self>) {
-        let thread = fork;
-        let worktree = self.cockpit.read(cx).thread(thread).is_some_and(|open| {
-            matches!(open.workspace(), Some(WorkspaceBinding::Worktree { .. }))
-        });
-        if worktree {
-            // Nothing follows it: the fork has no Pane to close.
-            let _ = self.cockpit.update(cx, |cockpit, _| cockpit.park(thread));
-            return;
-        }
         self.delete_threads(
-            vec![thread],
+            vec![fork],
             |_, deleted, _| {
                 for (thread, deleted) in deleted {
                     if let Err(error) = deleted {
