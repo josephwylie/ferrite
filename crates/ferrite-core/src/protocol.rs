@@ -1275,8 +1275,8 @@ pub enum AccountsStep {
     Renew {
         id: crate::account::AccountId,
     },
-    /// Read the usage of each account that can run there and has no
-    /// reading, once in the Server's life: Settings › Accounts is open.
+    /// Read the usage of each account that can run there and whose last
+    /// try is five minutes old: Settings › Accounts or Usage opened.
     /// Replied `changed`: whether a read started. A Server before it
     /// answers `unsupported`.
     ReadUsage,

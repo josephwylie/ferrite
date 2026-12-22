@@ -428,12 +428,13 @@ When a read runs:
 - **Settings › Accounts or the Usage page opened.** The window asks each
   Machine `accounts {step: read_usage}`. That Server reads each account it
   can run: each held account it holds whose token has not expired, and each
-  provider's CLI sign-in. One with a reading is read again once its last
-  read is five minutes old, since a turn does not report every window, and
-  never by a turn of its own. One with none is tried once in the Server's
-  life. A Server before it answers `unsupported`.
+  provider's CLI sign-in. One is read again once its last try is five
+  minutes old, whatever that brought: a turn does not report every window,
+  every window may have reset, and a read that failed may work now. Only an
+  account's first try in the Server's life may run a turn, and only while
+  it has no reading. A Server before it answers `unsupported`.
 
-Nothing else starts a read: no retry, no timer. While a read runs, the
+Nothing else starts a read: no timer, and no retry but the next opening. While a read runs, the
 Server lists the account in `ProviderState.accounts` with `reading`, and
 Settings says "Reading…" in place of "Not reported", as a Machine's
 sign-in says "Checking…". A window before `reading` shows "Not reported"

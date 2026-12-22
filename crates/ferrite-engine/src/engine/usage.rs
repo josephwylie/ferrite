@@ -7,10 +7,11 @@
 //! reading. A read that finds nothing leaves the account as it was.
 //!
 //! Nothing here repeats by itself: a read runs when it is asked. A page
-//! that shows usage asks as it opens (`refresh_usage`). An account with a
-//! reading is read again then, for the windows a turn does not report, but
-//! never at the price of a turn; one the Engine has tried to read with
-//! nothing found is not tried again until it restarts.
+//! that shows usage asks as it opens (`refresh_usage`). An account is read
+//! again then once its last try is five minutes old, whatever that brought:
+//! a turn does not report every window, a window resets, a failed read may
+//! work now. Only an account's first try may cost a turn, and only while
+//! it has no reading.
 
 use std::collections::HashMap;
 use std::time::SystemTime;
@@ -20,7 +21,7 @@ use crate::providers::UsageRead;
 use ferrite_core::protocol::WireAccountState;
 use ferrite_core::RateLimits;
 
-/// How long an account's last read serves a page that opens.
+/// How long an account's last try serves a page that opens.
 const FRESH_FOR: Duration = Duration::from_secs(5 * 60);
 
 /// How long a read may take, a turn included, before it is given up.
@@ -107,9 +108,8 @@ impl Engine {
         self.start_usage_read(provider, account, true)
     }
 
-    /// Read the usage of each of `accounts` a page that opens should not
-    /// show as it is: one with no reading, once; one with a reading, when
-    /// its last read is no longer fresh. Whether any read started.
+    /// Read the usage of each of `accounts` whose last try is no longer
+    /// fresh, for a page that opens. Whether any read started.
     pub fn refresh_usage(
         &mut self,
         accounts: impl IntoIterator<Item = (Provider, Account)>,
@@ -118,11 +118,12 @@ impl Engine {
         let fresh = |at: &SystemTime| now.duration_since(*at).is_ok_and(|age| age < FRESH_FOR);
         let mut started = false;
         for (provider, account) in accounts {
-            let known = !self.limit_cache.get(provider, &account).is_empty();
             let tried = self.usage_reads.tried.get(&(provider, account.clone()));
-            if tried.is_none_or(|at| known && !fresh(at)) {
-                started |= self.start_usage_read(provider, account, !known);
+            if tried.is_some_and(fresh) {
+                continue;
             }
+            let turn = tried.is_none() && self.limit_cache.get(provider, &account).is_empty();
+            started |= self.start_usage_read(provider, account, turn);
         }
         started
     }

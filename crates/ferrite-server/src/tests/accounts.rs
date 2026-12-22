@@ -628,7 +628,7 @@ fn an_added_account_has_its_usage_read_with_no_thread() {
 
 /// A read that finds nothing tries one turn; a turn that reports nothing
 /// leaves the account added and unreported, and opening Settings ›
-/// Accounts does not read it again.
+/// Accounts just after does not read it again.
 #[test]
 fn a_read_that_finds_nothing_leaves_the_account_unreported() {
     let (harness, _) = accounts_world("accounts-read-nothing");
