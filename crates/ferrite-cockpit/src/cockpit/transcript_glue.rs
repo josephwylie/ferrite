@@ -918,9 +918,16 @@ impl CockpitView {
                 }
             }
             ferrite_pane::transcript::TranscriptEvent::OpenBackground => {
-                let index = self.panel_owner_of(index, cx);
-                self.focus_pane(index, cx);
-                if let Some(thread) = self.panes[index].thread() {
+                let Some(thread) = self.panes[index].thread() else {
+                    return;
+                };
+                // The Background tab lists its Thread's work, not a side
+                // chat's, whose own line does.
+                if self.panel.side_chat.read(cx).owns(thread) {
+                    self.background.update(cx, |background, cx| background.open_line(thread, cx));
+                    self.scroll_transcript_to_bottom(index, cx);
+                } else {
+                    self.focus_pane(index, cx);
                     self.open_background(thread, cx);
                 }
             }

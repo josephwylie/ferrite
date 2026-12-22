@@ -36,6 +36,17 @@ fn answered_among<'a>(
     cx: &'a mut TestAppContext,
 ) -> (Entity<CockpitView>, Fake, &'a mut gpui::VisualTestContext) {
     let (core, fake) = cockpit(name, threads);
+    let (view, cx) = answered_in(core, &fake, cx);
+    (view, fake, cx)
+}
+
+/// `core`'s first Thread, its agent one that can fork, holding a finished
+/// answer, shown.
+fn answered_in<'a>(
+    core: Cockpit,
+    fake: &Fake,
+    cx: &'a mut TestAppContext,
+) -> (Entity<CockpitView>, &'a mut gpui::VisualTestContext) {
     *fake.native_controls.borrow_mut() = true;
     bind_production_keys(cx);
     let (view, cx) = window(core, Preferences::ephemeral().dir, cx);
@@ -53,7 +64,7 @@ fn answered_among<'a>(
     tick(cx);
     view.update(cx, |view, cx| view.focus_thread(view.panes[0].thread().unwrap(), cx));
     tick(cx);
-    (view, fake, cx)
+    (view, cx)
 }
 
 fn open_chat(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) {
@@ -342,6 +353,80 @@ fn command_enter_in_the_side_chat_stays_there(cx: &mut TestAppContext) {
         assert_eq!(view.board_thread(cx), Some(owner));
         assert!(view.in_side_chat(cx), "the keyboard is still the side chat's");
     });
+}
+
+/// A drag selects in the chat it begins in alone, whichever had the
+/// keyboard, from beside its words too.
+#[gpui::test]
+fn a_drag_selects_in_the_chat_it_begins_in(cx: &mut TestAppContext) {
+    let (view, fake, cx) = answered("side-chat-drag", cx);
+    open_chat(&view, cx);
+    let side = side_pane(&view, cx);
+    cx.simulate_input("what is side?");
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    let lines = |word: &str| format!("{word} one\n\n{word} two\n\n{word} three\n\n");
+    for (stream, word) in [(0, "main"), (1, "side")] {
+        fake.streams.borrow()[stream].send(SessionEvent::TextDelta { text: lines(word) }).unwrap();
+    }
+    tick(cx);
+    tick(cx);
+    let last = |pane: usize, cx: &mut gpui::VisualTestContext| {
+        let blocks = view.read_with(cx, |view, cx| {
+            let thread = view.panes[pane].thread().unwrap();
+            view.cockpit.read(cx).thread(thread).unwrap().transcript().blocks().len()
+        });
+        [2, 1].map(|back| super::caret_in(pane, &view, cx, blocks - back, 0))
+    };
+    for (from, to, word) in [(0, side, "side"), (side, 0, "main")] {
+        press_composer(&view, from, cx);
+        let [two, three] = last(to, cx);
+        let beside = three + gpui::point(px(200.), px(0.));
+        for (start, end, wanted) in [(two, three, "two\n"), (beside, two, "two\nWORD three")] {
+            press_composer(&view, from, cx);
+            cx.simulate_mouse_down(start, gpui::MouseButton::Left, gpui::Modifiers::none());
+            cx.simulate_mouse_move(end, gpui::MouseButton::Left, gpui::Modifiers::none());
+            cx.simulate_mouse_up(end, gpui::MouseButton::Left, gpui::Modifiers::none());
+            tick(cx);
+            let selected = cx.update(|window, cx| gpui::base::TextSelection::selected_text(window, cx));
+            assert_eq!(selected.trim_end(), format!("{word} {}", wanted.replace("WORD", word)).trim_end());
+        }
+    }
+    // Let go over the other chat, it offers no button there: that would put
+    // these words in the other chat's prompt.
+    let ([_, from], [_, over]) = (last(side, cx), last(0, cx));
+    cx.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(over, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_up(over, gpui::MouseButton::Left, gpui::Modifiers::none());
+    tick(cx);
+    let selected = cx.update(|window, cx| gpui::base::TextSelection::selected_text(window, cx));
+    assert!(selected.contains("side") && !selected.contains("main"), "{selected:?}");
+    assert!(cx.debug_bounds("selection-reply").is_none());
+}
+
+/// A selection that scrolled out of sight says nothing of where the next one
+/// is, which the Cite button goes by.
+#[gpui::test]
+fn the_next_selection_is_only_where_it_is_painted(cx: &mut TestAppContext) {
+    let (view, fake, cx) = answered("side-chat-next-selection", cx);
+    super::transcript_pointer::drag(&view, cx, (0, 0), (0, 5));
+    let painted = |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| gpui::base::TextSelection::painted_bounds(window, cx));
+    assert_eq!(painted(cx).len(), 1);
+    // A step, so that what comes after it is another row and leaves the
+    // first none of the view.
+    let step = SessionEvent::ToolStarted { id: "step".into(), name: "Bash".into(), input: serde_json::json!({ "command": "echo hi" }) };
+    for event in [step, SessionEvent::TextDelta { text: "alpha beta\n\n".repeat(60) }] {
+        fake.streams.borrow()[0].send(event).unwrap();
+    }
+    tick(cx);
+    tick(cx);
+    let last = view.read_with(cx, |view, cx| {
+        view.cockpit.read(cx).thread(view.panes[0].thread().unwrap()).unwrap().transcript().blocks().len() - 2
+    });
+    super::transcript_pointer::drag(&view, cx, (last, 0), (last, 5));
+    let (painted, at) = (painted(cx), super::caret(&view, cx, last, 2));
+    assert_eq!(painted.len(), 1, "{painted:?}");
+    assert!(painted[0].contains(&at), "{painted:?} {at:?}");
 }
 
 /// While the agent makes the fork the side chat says so, and what is typed
@@ -1485,4 +1570,120 @@ fn the_next_decision_key_opens_a_waiting_side_chat(cx: &mut TestAppContext) {
         assert_eq!(view.shown_surface(0, cx), Some(SurfaceId::SideChat(id)));
     });
     assert!(cx.debug_bounds("question-island").is_some(), "its request shows");
+}
+
+/// Opens a side chat whose agent answers `answer` alone, and says where in
+/// its transcript the answer is: its Pane and its first block.
+fn answered_aside(
+    view: &Entity<CockpitView>,
+    fake: &Fake,
+    answer: &str,
+    cx: &mut gpui::VisualTestContext,
+) -> (usize, usize) {
+    open_chat(view, cx);
+    cx.simulate_input("where is it?");
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    let stream = fake.streams.borrow().last().unwrap().clone();
+    let pane = side_pane(view, cx);
+    let blocks = |view: &CockpitView, cx: &gpui::App| {
+        let fork = view.panes[pane].thread().unwrap();
+        view.cockpit.read(cx).thread(fork).unwrap().transcript().blocks().len()
+    };
+    let first = view.read_with(cx, blocks);
+    stream.send(SessionEvent::TextDelta { text: format!("{answer}\n\n") }).unwrap();
+    let ended = SessionEvent::TurnEnded { outcome: ferrite_core::TurnOutcome::Completed, cost_usd: None };
+    stream.send(ended).unwrap();
+    tick(cx);
+    tick(cx);
+    (pane, first)
+}
+
+/// Presses the answer's first link, which its text begins with.
+fn press_link(view: &Entity<CockpitView>, (pane, block): (usize, usize), cx: &mut gpui::VisualTestContext) {
+    let at = caret_in(pane, view, cx, block, 2);
+    cx.simulate_click(at, gpui::Modifiers::none());
+    settles(cx);
+}
+
+/// A web link in a side chat's answer opens in Browser on the Panel the
+/// side chat is drawn in, its Thread's. The side chat's tab stays beside
+/// it, and its link opens Browser again.
+#[gpui::test]
+fn a_web_link_in_a_side_chat_opens_browser_in_its_panel(cx: &mut TestAppContext) {
+    let (view, fake, cx) = answered("side-chat-web-link", cx);
+    let owner = owner(&view, cx);
+    let answer = answered_aside(&view, &fake, "[example](https://example.com/) is it.", cx);
+    let tab = side_tabs(&view, owner, cx)[0];
+    for _ in 0..2 {
+        press_link(&view, answer, cx);
+        assert_eq!(cx.opened_url(), None, "it stays in Ferrite");
+        assert_eq!(panel_tabs(&view, owner, cx).1, Some(SurfaceId::Browser));
+        assert!(cx.debug_bounds("browser-toolbar").is_some(), "Browser is on screen");
+        assert_eq!(side_tabs(&view, owner, cx), [tab]);
+        press_tab(cx, tab);
+        tick(cx);
+        assert!(cx.debug_bounds("side-chat").is_some(), "back in the side chat");
+    }
+}
+
+/// A file a side chat's answer names opens on the Panel the side chat is
+/// drawn in: in Files when it is of the Thread's checkout, else, as from a
+/// side chat that works in another folder, in a tab of its own.
+#[gpui::test]
+fn a_file_in_a_side_chats_answer_opens_in_its_panel(cx: &mut TestAppContext) {
+    let (core, fake, checkout) = bound_cockpit("side-chat-file-link", Provider::Claude);
+    let (view, cx) = answered_in(core, &fake, cx);
+    let owner = owner(&view, cx);
+    let answer = answered_aside(&view, &fake, "[README.md](README.md) says so.", cx);
+    press_link(&view, answer, cx);
+    assert_eq!(panel_tabs(&view, owner, cx).1, Some(SurfaceId::Files));
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.tools.files.read(cx).active_path(owner), Some(checkout.join("README.md")));
+    });
+
+    let elsewhere = checkout.with_file_name("elsewhere").join("notes.md");
+    std::fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
+    std::fs::write(&elsewhere, "words of another folder\n").unwrap();
+    let link = url::Url::from_file_path(&elsewhere).unwrap();
+    let answer = answered_aside(&view, &fake, &format!("[notes.md]({link}) says so."), cx);
+    press_link(&view, answer, cx);
+    assert_eq!(panel_tabs(&view, owner, cx).1, Some(SurfaceId::File(elsewhere)));
+    assert!(cx.debug_bounds("panel-preview").is_some(), "it is on screen");
+}
+
+/// What a Panel saved for a side chat's fork, from when its links opened
+/// there, holds stays out of its Thread's Panel.
+#[gpui::test]
+fn a_panel_kept_for_a_side_chats_fork_is_not_its_threads(cx: &mut TestAppContext) {
+    let (view, fake, cx) = answered("side-chat-stale-panel", cx);
+    let owner = owner(&view, cx);
+    answered_aside(&view, &fake, "It is here.", cx);
+    view.update(cx, |view, cx| {
+        let fork = shown_fork(view, owner, cx).unwrap();
+        view.panel.surfaces.apply(fork, true, crate::cockpit::surfaces::SurfaceAction::Open(SurfaceId::Browser));
+        cx.notify();
+    });
+    settles(cx);
+    assert!(cx.debug_bounds("side-chat").is_some(), "the side chat still shows");
+}
+
+/// `View live output` in a side chat opens the list under its own line: its
+/// Thread's Background tab lists the Thread's work alone.
+#[gpui::test]
+fn live_output_in_a_side_chat_opens_under_its_own_line(cx: &mut TestAppContext) {
+    let (view, fake, cx) = answered("side-chat-live-output", cx);
+    let owner = owner(&view, cx);
+    let (pane, _) = answered_aside(&view, &fake, "Running it.", cx);
+    super::background_work::launch_command_in(&fake, 1, "call", "npm run dev", "Start the server");
+    super::background_work::running_in(&fake, 1, &[("task:call", "Start the server")]);
+    tick(cx);
+    let transcript = view.read_with(cx, |view, cx| view.panes[pane].read(cx).transcript()).unwrap();
+    for _ in 0..2 {
+        transcript.update(cx, |_, cx| cx.emit(ferrite_pane::transcript::TranscriptEvent::OpenBackground));
+        tick(cx);
+        let chat = cx.debug_bounds("side-chat").expect("the side chat still shows");
+        assert!(chat.contains(&bounds(cx, "background-tree-command".into()).center()), "its command and output");
+    }
+    assert!(!panel_tabs(&view, owner, cx).0.contains(&SurfaceId::Background));
 }

@@ -328,11 +328,12 @@ impl CockpitView {
         self.panel.surfaces.apply(thread, self.prefs.settings.panel_shown, action)
     }
 
-    /// The one door (ADR 0039): show `id` in `thread`'s Panel, its tab
-    /// brought forward if it has one, added at the end otherwise, the Panel
-    /// opened. What the Surface needs (the Files tree, the Changes read) is
-    /// made as it opens.
+    /// The one door (ADR 0039): show `id` in `thread`'s Panel (a side
+    /// chat's is its Thread's), its tab brought forward if it has one, added
+    /// at the end otherwise, the Panel opened. What the Surface needs (the
+    /// Files tree, the Changes read) is made as it opens.
     pub(crate) fn upsert_surface(&mut self, thread: ThreadKey, id: SurfaceId, cx: &mut Context<Self>) {
+        let thread = self.panel_owner(thread, cx);
         match &id {
             SurfaceId::Files => {
                 if self.active_surface(thread) != Some(SurfaceId::Files) {
@@ -358,9 +359,12 @@ impl CockpitView {
     }
 
     /// An agent's open (a page it opened): `id` shows, unless the operator
-    /// has acted in the Panel since `seen`. Says whether it showed.
-    pub(super) fn reveal_surface(&mut self, thread: ThreadKey, id: SurfaceId, seen: u64) -> bool {
-        self.apply_surface(thread, SurfaceAction::Reveal { id, seen })
+    /// has acted in the Panel since `seen`. Says whether it showed. A side
+    /// chat's agent has pages of its own, which its Thread's Panel, showing
+    /// the Thread's, does not have.
+    pub(super) fn reveal_surface(&mut self, thread: ThreadKey, id: SurfaceId, seen: u64, cx: &gpui::App) -> bool {
+        !self.panel.side_chat.read(cx).owns(thread)
+            && self.apply_surface(thread, SurfaceAction::Reveal { id, seen })
     }
 
     /// A tab pressed: its Surface shows, Files read afresh as when it opens.

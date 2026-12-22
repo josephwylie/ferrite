@@ -69,10 +69,41 @@ impl TranscriptView {
         &mut self,
         event: &MouseDownEvent,
         _: &mut Window,
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
         if event.button == MouseButton::Left {
-            self.pressed_at = Some(event.position);
+            self.hold_selection(true, cx);
+        }
+    }
+
+    /// A left press anywhere else: a drag from there selects nothing here.
+    pub(super) fn pressed_elsewhere(
+        &mut self,
+        event: &MouseDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.button == MouseButton::Left {
+            self.hold_selection(false, cx);
+        }
+    }
+
+    /// Whether a drag selects this transcript's text. The press says, before
+    /// the drag it begins: the keyboard follows only a frame later, by when
+    /// the drag would have begun in the text that had it.
+    fn hold_selection(&mut self, holds: bool, cx: &mut Context<Self>) {
+        if self.holds_selection != holds {
+            self.holds_selection = holds;
+            self.document.set_scope(self.selection_scope(), cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn selection_scope(&self) -> gpui::base::TextSelectionScopeId {
+        if self.holds_selection {
+            gpui::base::TextSelectionScopeId::default()
+        } else {
+            self.input.presentation.selection_scope
         }
     }
 
@@ -84,8 +115,8 @@ impl TranscriptView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.pressed_at = None;
-        if !self.input.presentation.focused || !self.input.presentation.quotes {
+        // A drag that began in another chat selected that one's words.
+        if !self.holds_selection || !self.input.presentation.focused || !self.input.presentation.quotes {
             return;
         }
         let at = event.position;

@@ -1092,16 +1092,27 @@ fn caret(
     block: usize,
     byte: usize,
 ) -> gpui::Point<gpui::Pixels> {
+    caret_in(0, view, cx, block, byte)
+}
+
+/// `caret` in Pane `pane`.
+fn caret_in(
+    pane: usize,
+    view: &gpui::Entity<CockpitView>,
+    cx: &mut gpui::VisualTestContext,
+    block: usize,
+    byte: usize,
+) -> gpui::Point<gpui::Pixels> {
     cx.update(|window, cx| {
         let view = view.read(cx);
-        let thread = view.panes[0].thread().unwrap();
+        let thread = view.panes[pane].thread().unwrap();
         let blocks = view
             .cockpit
             .read(cx)
             .thread(thread)
             .unwrap()
             .activity()
-            .subject(&view.panes[0].read(cx).selected)
+            .subject(&view.panes[pane].read(cx).selected)
             .unwrap()
             .transcript()
             .blocks();
@@ -1122,7 +1133,7 @@ fn caret(
             (
                 format!(
                     "markdown-{}-{:?}",
-                    view.panes[0].read(cx).text_namespace(),
+                    view.panes[pane].read(cx).text_namespace(),
                     current.markdown_run.unwrap_or(blocks[start].id)
                 ),
                 block - start,
@@ -1143,7 +1154,7 @@ fn caret(
             (
                 format!(
                     "literal-{}-{:?}-0",
-                    view.panes[0].read(cx).text_namespace(),
+                    view.panes[pane].read(cx).text_namespace(),
                     current.id
                 ),
                 0,

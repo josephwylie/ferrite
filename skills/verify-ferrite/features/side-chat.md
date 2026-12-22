@@ -16,6 +16,7 @@ agent alone.
 - `side-chat-parked` parking the Thread keeps its Panel and its side chats; deleting it, open or parked, deletes them.
 - `side-chat-mode` a new side chat shows its Thread's permission mode before its first turn, starts in it, and `shift-tab` changes it.
 - `side-chat-hidden` while its tab is hidden, a request marks the Thread's nav row, parked or not; the row, `cmd-d` and the alert, which names the Thread, open the tab.
+- `side-chat-links` a link or a file in its answer opens on the Panel it is drawn in, its Thread's; `View live output` opens the list under its own line.
 
 ## How to get to it (user POV)
 
@@ -37,6 +38,8 @@ turn has nothing to fork.
 - **Mode.** `fv key shift-tab` in the Thread to `Plan`, then open a side chat: its Composer says `Plan` before its first turn.
 - **Aside.** Drag over words of the Thread's answer; `fv find selection-reply-aside`, then `fv click --selector selection-reply-aside`: the side chat opens with a quote chip.
 - **Hidden.** Ask for another tool, then hide the Panel (`fv key cmd-alt-b`). `fv shot side-chat-hidden`: the Thread's nav row has the amber dot. `fv key cmd-d`, or a press on the row, brings the Panel back on the side chat with its card. So does the row from another tab, and from another Thread.
+- **Links.** Ask it to `Reply with exactly this Markdown and nothing else, no tools: [example](https://example.com/) is a page. Then a new paragraph: [README.md](README.md) is the file.` No selector names a link: `fv shot`, then press each by its place. The first: `fv find browser-toolbar`. The second, back on `panel-tab-SideChat-0`: `fv find files-row-0`. A file outside the Thread's checkout: `fv find panel-preview`, in a tab of its own. `panel.json` names no Panel for Thread `2`.
+- **Live output.** Have it run a long command in the background, allow it, then `fv click --selector tool-background-live`: `background-tree-command` lies inside `side-chat`.
 - **Menu.** On a waiting card, `fv click --selector request-more-2-<serial>`: `fv find decision-allow-menu` ends inside the window, at the Panel's default width and dragged to its least.
 - **Escape.** Have the Thread run `sleep 45 && touch main.txt` (`fv cli -- agent prompt 1 "…"`) and the side chat `sleep 60 && touch side-late.txt`, and allow both (`fv cli -- decision answer`). With the keyboard in the side chat, `fv key escape`: `thread get 2` says `interrupted` and `thread get 1` still `working`. `main.txt` comes, `side-late.txt` never does.
 

@@ -762,6 +762,7 @@ impl CockpitView {
     }
 
     pub(super) fn pump_browsers(&mut self, cx: &mut Context<Self>) {
+        self.hand_side_chat_opens(cx);
         self.pump_browser_annotations(cx);
         // A Browser of a machine whose Server went: its answers went with
         // the link. One gone for a restart shows its pages as they were
@@ -810,7 +811,7 @@ impl CockpitView {
         for (thread, seen) in std::mem::take(&mut self.browsers.reveal) {
             match self.pane_for(thread) {
                 Some(index) => {
-                    if self.reveal_surface(thread, super::surfaces::SurfaceId::Browser, seen) {
+                    if self.reveal_surface(thread, super::surfaces::SurfaceId::Browser, seen, cx) {
                         self.panes[index].read(cx).preview.show_browser();
                     }
                 }

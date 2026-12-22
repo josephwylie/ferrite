@@ -170,6 +170,7 @@ impl CockpitView {
     /// conversation, `Open in Files`, a review's line). Pages, a command's
     /// output and what is no text stay with the preview.
     pub(in crate::cockpit) fn redirect_previews_to_files(&mut self, cx: &mut Context<Self>) {
+        self.hand_side_chat_opens(cx);
         let opened: Vec<(ThreadKey, PathBuf, Option<u32>)> = self
             .panes
             .iter()

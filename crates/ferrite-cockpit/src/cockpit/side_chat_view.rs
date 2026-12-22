@@ -307,11 +307,26 @@ impl CockpitView {
         self.pane_for(self.side_chat_drawn(cx)?)
     }
 
-    /// The Pane whose Panel what Pane `index` opens goes to: a side chat's
-    /// is its Thread's.
+    /// The Thread whose Panel `thread` is drawn with: itself, or for a side
+    /// chat's fork, which has no Panel, the Thread it is a side chat of.
+    pub(super) fn panel_owner(&self, thread: ThreadKey, cx: &gpui::App) -> ThreadKey {
+        self.panel.side_chat.read(cx).tab_of(thread).map_or(thread, |(owner, _)| owner)
+    }
+
+    /// The Pane of `panel_owner`, for Pane `index`.
     pub(super) fn panel_owner_of(&self, index: usize, cx: &gpui::App) -> usize {
-        let owner = self.panes[index].thread().and_then(|thread| self.panel.side_chat.read(cx).tab_of(thread));
-        owner.and_then(|(owner, _)| self.pane_for(owner)).unwrap_or(index)
+        let thread = self.panes[index].thread();
+        thread.and_then(|thread| self.pane_for(self.panel_owner(thread, cx))).unwrap_or(index)
+    }
+
+    /// Whatever a side chat opened for a Panel (a link, a file, a page)
+    /// opens in its Thread's, before anything reads what the Panes opened.
+    pub(super) fn hand_side_chat_opens(&self, cx: &gpui::App) {
+        for fork in self.panel.side_chat.read(cx).forks_held() {
+            if let Some((fork, owner)) = self.pane_for(fork).zip(self.pane_for(self.panel_owner(fork, cx))) {
+                self.panes[fork].preview(cx).hand_to(&self.panes[owner].preview(cx));
+            }
+        }
     }
 
     /// Where the keys go in a side chat whose fork has no Pane yet.

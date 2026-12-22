@@ -112,7 +112,8 @@ What each Surface puts there and shows under it:
   it too: `panel.json` names each side chat's fork and where in the fork
   it begins, on its Thread's Panel. `Ask in side chat`, beside Cite, puts
   the selected passage in its Composer. It starts in its Thread's
-  permission mode.
+  permission mode. Its fork has no Panel: a link or a file pressed in it
+  opens on its Thread's.
 
 Parking a Thread keeps all the window holds for it: its tabs, side
 chats, Files, diffs, browser, shells and pull request reads. Only a
