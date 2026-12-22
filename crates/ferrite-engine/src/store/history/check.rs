@@ -14,7 +14,7 @@ use ferrite_core::activity::{
     Activity, ActivityInput, ActivityLimits, Subject, SubjectView, ToolTiming,
 };
 use ferrite_core::header::LoadError;
-use ferrite_core::thread_log::page::{Outline, Page, Place};
+use ferrite_core::thread_log::page::PageAt;
 use ferrite_core::thread_log::Record;
 use ferrite_core::transcript::{Block, Body};
 use ferrite_core::ThreadId;
@@ -218,18 +218,6 @@ pub struct Difference {
     pub detail: String,
 }
 
-/// What the newest page costs to read, compact and fold.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct Opened {
-    pub read: Duration,
-    pub compacted: Duration,
-    pub folded: Duration,
-    pub lines: usize,
-    pub lines_kept: usize,
-    /// Lines from outside the page, which it needs to fold alone.
-    pub carried: usize,
-}
-
 /// What storing the index in the log's marks would come to.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Marks {
@@ -250,9 +238,9 @@ pub struct Report {
     pub blocks: usize,
     /// The most of its own Subject's log one piece holds.
     pub longest_piece: u64,
-    pub outline_lines: usize,
-    pub outline_took: Duration,
-    pub newest: Opened,
+    /// What opening the Thread costs, once it is indexed.
+    pub read: Duration,
+    pub folded: Duration,
     pub marks: Marks,
     pub differences: Vec<Difference>,
 }
@@ -291,23 +279,10 @@ impl fmt::Display for Report {
         writeln!(f, "log             {:.1} MB", mb(self.bytes))?;
         writeln!(
             f,
-            "outline         {} lines, {} turns, {:.1} ms",
-            self.outline_lines,
-            self.turns,
-            ms(self.outline_took)
-        )?;
-        let newest = &self.newest;
-        writeln!(
-            f,
-            "newest page     {} lines and {} carried, {} after compact",
-            newest.lines, newest.carried, newest.lines_kept
-        )?;
-        writeln!(
-            f,
-            "                read {:.1} ms, compact {:.1} ms, fold {:.1} ms",
-            ms(newest.read),
-            ms(newest.compacted),
-            ms(newest.folded)
+            "opening         read {:.1} ms, fold {:.1} ms, {} turns",
+            ms(self.read),
+            ms(self.folded),
+            self.turns
         )?;
         let marks = &self.marks;
         writeln!(
@@ -356,7 +331,7 @@ impl History {
             longest_piece: self.pieces().map(Piece::bytes).max().unwrap_or_default(),
             ..Report::default()
         };
-        self.compare(&mut report, true)?;
+        self.compare(&mut report)?;
         Ok(report)
     }
 
@@ -399,28 +374,15 @@ impl History {
         Ok(whole)
     }
 
-    pub(super) fn compare(&self, report: &mut Report, compact: bool) -> Result<(), LoadError> {
+    pub(super) fn compare(&self, report: &mut Report) -> Result<(), LoadError> {
         let whole = self.replay()?;
         let began = Instant::now();
-        let outline = self.outline()?;
-        report.outline_took = began.elapsed();
-        report.outline_lines = outline.agents.len();
-        report.turns = outline.turns.len();
-
-        let mut opened = Opened::default();
-        let newest = self.open_page(compact, &mut opened)?;
+        let opening = self.opening()?;
+        report.read = began.elapsed();
+        report.turns = opening.outline().turns.len();
         let began = Instant::now();
-        std::hint::black_box(Activity::open(
-            WHOLE,
-            Outline {
-                agents: Vec::new(),
-                turns: Vec::new(),
-            },
-            newest.clone(),
-        ));
-        opened.folded = began.elapsed();
-        report.newest = opened;
-        let mut paged = Activity::open(WHOLE, outline, newest);
+        let mut paged = Activity::open(WHOLE, opening);
+        report.folded = began.elapsed();
 
         report.states("roster", roster(&whole), roster(&paged));
         let mut subjects = vec![Subject::Main];
@@ -434,26 +396,9 @@ impl History {
         }
         report.subjects = subjects.len();
         for subject in &subjects {
-            self.subject(report, &whole, &mut paged, subject, compact)?;
+            self.subject(report, &whole, &mut paged, subject)?;
         }
         Ok(())
-    }
-
-    fn open_page(&self, compact: bool, opened: &mut Opened) -> Result<Page, LoadError> {
-        let began = Instant::now();
-        let mut page = self
-            .page(&Subject::Main, None)?
-            .expect("every log has Main");
-        opened.read = began.elapsed();
-        opened.lines = page.lines.len();
-        opened.carried = page.before.len() + page.owed.len();
-        if compact {
-            let began = Instant::now();
-            page.compact();
-            opened.compacted = began.elapsed();
-        }
-        opened.lines_kept = page.lines.len();
-        Ok(page)
     }
 
     fn subject(
@@ -462,7 +407,6 @@ impl History {
         whole: &Activity,
         paged: &mut Activity,
         subject: &Subject,
-        compact: bool,
     ) -> Result<(), LoadError> {
         let who = match subject {
             Subject::Main => "Main",
@@ -475,8 +419,8 @@ impl History {
         let blocks = expected.transcript().blocks();
         let mut left = blocks.len();
         let mut held = 0;
-        if *subject != Subject::Main {
-            paged.prepend(subject, self.read_page(subject, None, compact)?);
+        if paged.next_page(subject) == Some(PageAt::Newest) {
+            self.load(paged, subject, PageAt::Newest)?;
         }
         loop {
             let shown = paged.view().subject(subject).expect("known to the outline");
@@ -497,11 +441,10 @@ impl History {
                     }
                 }
             }
-            let Some(older) = paged.older(subject) else {
+            let Some(older) = paged.next_page(subject) else {
                 break;
             };
-            let page = self.read_page(subject, Some(older), compact)?;
-            paged.prepend(subject, page);
+            self.load(paged, subject, older)?;
         }
         if left > 0 {
             report.differ(format!("{who}: fewer Blocks than the log"), left, 0);
@@ -511,17 +454,10 @@ impl History {
         Ok(())
     }
 
-    fn read_page(
-        &self,
-        subject: &Subject,
-        older: Option<Place>,
-        compact: bool,
-    ) -> Result<Page, LoadError> {
-        let mut page = self.page(subject, older)?.expect("a Subject of this log");
-        if compact {
-            page.compact();
-        }
-        Ok(page)
+    fn load(&self, paged: &mut Activity, subject: &Subject, at: PageAt) -> Result<(), LoadError> {
+        let page = self.page(subject, at)?.expect("a page of this very log");
+        assert!(!paged.prepend(page).rejected, "the page asked for joins");
+        Ok(())
     }
 
     /// Index the log again as a writer would, sizing the mark it would leave

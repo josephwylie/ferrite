@@ -455,7 +455,7 @@ struct SubjectState {
     /// (`Activity::open`): records before it draw unseen rows, there for
     /// what lands on them. Zero otherwise, which no record comes before.
     page_start: u64,
-    /// The history before what is loaded (`Activity::older`).
+    /// The history before what is loaded (`Activity::next_page`).
     older: Option<Place>,
 }
 

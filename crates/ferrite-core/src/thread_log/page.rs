@@ -1,16 +1,20 @@
 //! A Thread's history in pieces a reader can take one at a time: the outline
 //! of its log, and pages of one Subject, newest first. The log's reader (the
 //! Store) makes them; an Activity folds them (`Activity::open`,
-//! `Activity::prepend`).
+//! `Activity::prepend`), and nothing between the two looks inside one.
 
 use serde::{Deserialize, Serialize};
+
+use crate::activity::Subject;
 
 use super::activity::{Execution, PersistedActivity};
 use super::{LogRecord, PersistedProgress, Record, StoredPhase};
 
 /// Where a line stands in its Thread's log. It orders lines, and names a
 /// Subject's history before it to the log's reader; it says nothing else.
-/// A log only grows, so a place stays good.
+/// Lines never move, but later ones can join the words on both sides of a
+/// place (a retraction, a snapshot) or drop them (a rewind). No page starts
+/// or ends there any more, and the reader says so.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Place(u64);
@@ -31,13 +35,31 @@ pub struct Line {
     pub record: LogRecord,
 }
 
+/// Which page of a Subject to read: what an Activity asks for
+/// (`Activity::next_page`), and the only page it then takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PageAt {
+    Newest,
+    /// The one that ends where a page already loaded starts.
+    Before(Place),
+}
+
 /// One stretch of a Subject's history that folds complete on its own: its
-/// Blocks are the ones a replay of the whole log draws for `lines`.
+/// Blocks are the ones a replay of the whole log draws for it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Page {
-    pub start: Place,
-    /// Where the next newer page starts, or the end of the log read.
-    pub end: Place,
+    /// By the name it had when the log was read.
+    pub(crate) subject: Subject,
+    pub(crate) at: PageAt,
+    pub(crate) start: Place,
+    pub(crate) stretch: Stretch,
+    /// Whether the conversation goes on before this page.
+    goes_on: bool,
+}
+
+/// The lines a page folds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Stretch {
     /// Earlier lines these ones need: the call a result here settles, the
     /// turn they run in. The newest page's hold the Subject's whole state.
     pub before: Vec<Line>,
@@ -45,14 +67,36 @@ pub struct Page {
     /// Later lines that land in these ones' Blocks: a late result, the end
     /// of the turn that stopped a call, a retraction.
     pub owed: Vec<Line>,
-    /// What to ask for the page before this one; `None` where the
-    /// conversation begins.
-    pub older: Option<Place>,
+}
+
+/// What opens a Thread (`Activity::open`): its outline and Main's newest
+/// page, from one read of its log.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Opening {
+    pub(crate) outline: Outline,
+    pub(crate) newest: Page,
+}
+
+impl Opening {
+    /// Both must come from one read.
+    pub fn new(outline: Outline, newest: Page) -> Self {
+        debug_assert_eq!(
+            (&newest.subject, newest.at),
+            (&Subject::Main, PageAt::Newest)
+        );
+        Self { outline, newest }
+    }
+
+    pub fn outline(&self) -> &Outline {
+        &self.outline
+    }
 }
 
 /// What opening a Thread needs that no page of Main holds.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Outline {
+    /// Where the log read ends.
+    pub end: Place,
     /// The lines that say who the Subagents are and how each stands.
     pub agents: Vec<Line>,
     /// Main's turns since the last conversation reset, oldest first.
@@ -68,9 +112,36 @@ pub struct Turn {
 }
 
 impl Page {
+    /// `start` is where `stretch.lines` begin; `goes_on`, whether anything
+    /// of the conversation comes before them.
+    pub fn new(
+        subject: Subject,
+        at: PageAt,
+        start: Place,
+        mut stretch: Stretch,
+        goes_on: bool,
+    ) -> Self {
+        stretch.compact();
+        Self {
+            subject,
+            at,
+            start,
+            stretch,
+            goes_on,
+        }
+    }
+
+    /// Where the page before this one ends; `None` where the conversation
+    /// begins.
+    pub(crate) fn older(&self) -> Option<Place> {
+        self.goes_on.then_some(self.start)
+    }
+}
+
+impl Stretch {
     /// Drop the reports that draw nothing and join each run of deltas into
     /// one line. The page folds to the same Blocks and the same state.
-    pub fn compact(&mut self) {
+    fn compact(&mut self) {
         let newest_report = self
             .lines
             .iter()
@@ -260,8 +331,8 @@ impl LogRecord {
 mod tests {
     use super::*;
 
-    fn page(lines: &[&str]) -> Page {
-        let lines: Vec<Line> = lines
+    fn compacted(lines: &[&str]) -> Vec<String> {
+        let lines = lines
             .iter()
             .zip(1..)
             .map(|(line, at)| Line {
@@ -269,18 +340,14 @@ mod tests {
                 record: serde_json::from_str(line).unwrap(),
             })
             .collect();
-        Page {
-            start: Place(1),
-            end: Place(99),
+        let mut stretch = Stretch {
             before: vec![],
             lines,
             owed: vec![],
-            older: None,
-        }
-    }
-
-    fn lines(page: &Page) -> Vec<String> {
-        page.lines
+        };
+        stretch.compact();
+        stretch
+            .lines
             .iter()
             .map(|line| serde_json::to_string(&line.record).unwrap())
             .collect()
@@ -299,17 +366,16 @@ mod tests {
             )
         };
         let (a, b, c) = (delta("a"), delta("b"), delta("c"));
-        let mut page = page(&[THINKING, &a, THINKING, &b, THINKING, &c]);
-        page.compact();
-        assert_eq!(lines(&page), [THINKING, &delta("ab"), THINKING, &c]);
+        assert_eq!(
+            compacted(&[THINKING, &a, THINKING, &b, THINKING, &c]),
+            [THINKING, &delta("ab"), THINKING, &c]
+        );
     }
 
     #[test]
     fn the_report_that_ends_a_wait_stays() {
-        let mut page = page(&[THINKING, THINKING, WAITING, THINKING, WAITING, THINKING]);
-        page.compact();
         assert_eq!(
-            lines(&page),
+            compacted(&[THINKING, THINKING, WAITING, THINKING, WAITING, THINKING]),
             [THINKING, WAITING, THINKING, WAITING, THINKING]
         );
     }

@@ -1,8 +1,8 @@
 //! A Thread's log read by what is on screen: one forward pass indexes where
 //! each Subject's lines lie, then any page of one Subject reads only its own
 //! lines and those it needs from elsewhere. This module alone knows the
-//! log's layout; a caller sees an `Outline`, `Page`s, and a `Place` to ask
-//! for the next older one by.
+//! log's layout; a caller sees an `Opening`, then the older `Page`s an
+//! `Activity` asks for.
 //!
 //! What a page draws is what a replay of the whole log draws there, however
 //! the log is cut: `ferrite_core::Activity::open` and `prepend` fold them.
@@ -15,7 +15,7 @@ use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use ferrite_core::activity::{self, Activity, ActivityInput, AgentKey};
 use ferrite_core::header::LoadError;
 use ferrite_core::thread_log::activity::PersistedActivity;
-use ferrite_core::thread_log::page::{Line, Outline, Page, Place, Turn};
+use ferrite_core::thread_log::page::{Line, Opening, Outline, Page, PageAt, Place, Stretch, Turn};
 use ferrite_core::thread_log::{Header, LogRecord, Record, SCHEMA_VERSION};
 use ferrite_core::transcript::Input;
 use ferrite_core::ThreadId;
@@ -123,9 +123,16 @@ impl History {
         })
     }
 
+    /// What opens the Thread.
+    pub fn opening(&self) -> io::Result<Opening> {
+        let newest = self.main.pieces.len();
+        let newest = self.page_of(activity::Subject::Main, &self.main, newest)?;
+        Ok(Opening::new(self.outline()?, newest))
+    }
+
     /// Who the Thread's Subagents are and where each stands, and Main's
     /// turns.
-    pub fn outline(&self) -> io::Result<Outline> {
+    fn outline(&self) -> io::Result<Outline> {
         let mut runs = self.identities.clone();
         let mut made = self.unintroduced.clone();
         for (key, agent) in &self.agents {
@@ -140,6 +147,7 @@ impl History {
             }
         }
         Ok(Outline {
+            end: Place::at(self.end),
             agents: self.lines(&runs, made)?,
             turns: self
                 .main
@@ -153,35 +161,50 @@ impl History {
         })
     }
 
-    /// The page of `subject` before `older`, or its newest; `None` when the
-    /// log names no such Subject.
-    pub fn page(
-        &self,
-        subject: &activity::Subject,
-        older: Option<Place>,
-    ) -> io::Result<Option<Page>> {
-        let (key, index) = match self.roster.view().canonical_subject(subject) {
-            activity::Subject::Main => (None, &self.main),
-            activity::Subject::Subagent(key) => match self.agents.get(&key) {
-                Some(agent) => (Some(key), agent),
+    /// The page of `subject` at `at`. `None` when there is none: the log
+    /// names no such Subject, or has grown since `at` was asked for and what
+    /// came joined the history on both sides of it, or dropped it. Then what
+    /// is loaded is out of date too, and the caller starts over from the
+    /// newest.
+    pub fn page(&self, subject: &activity::Subject, at: PageAt) -> io::Result<Option<Page>> {
+        let subject = self.roster.view().canonical_subject(subject);
+        let index = match &subject {
+            activity::Subject::Main => &self.main,
+            activity::Subject::Subagent(key) => match self.agents.get(key) {
+                Some(agent) => agent,
                 None => return Ok(None),
             },
         };
-        let last = match older {
-            Some(place) => index
+        let last = match at {
+            PageAt::Newest => Ok(index.pieces.len()),
+            PageAt::Before(place) => index
                 .pieces
-                .partition_point(|piece| piece.start < place.offset()),
-            None => index.pieces.len(),
+                .binary_search_by_key(&place.offset(), |piece| piece.start),
+        };
+        match last {
+            Ok(last) => self.page_of(subject, index, last).map(Some),
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// The page that ends with the piece before `last`.
+    fn page_of(
+        &self,
+        subject: activity::Subject,
+        index: &Subject,
+        last: usize,
+    ) -> io::Result<Page> {
+        let at = match index.pieces.get(last) {
+            Some(next) => PageAt::Before(Place::at(next.start)),
+            None => PageAt::Newest,
         };
         let Some(newest) = last.checked_sub(1) else {
-            return Ok(Some(Page {
-                start: Place::at(self.end),
-                end: Place::at(self.end),
+            let nothing = Stretch {
                 before: Vec::new(),
                 lines: Vec::new(),
                 owed: Vec::new(),
-                older: None,
-            }));
+            };
+            return Ok(Page::new(subject, at, Place::at(self.end), nothing, false));
         };
         let mut first = newest;
         let mut bytes = index.pieces[newest].bytes();
@@ -202,7 +225,7 @@ impl History {
             .copied()
             .collect();
         let mut made = Vec::new();
-        if older.is_none() {
+        if at == PageAt::Newest {
             before.extend(index.before_newest());
             let thought = index.thought_begins().filter(|(at, _)| *at < start);
             made.extend(thought.map(|(at, key)| (at, LogRecord::content_break(key))));
@@ -236,7 +259,7 @@ impl History {
                 .is_ok()
         };
         owed.retain(|run| !within(run));
-        if let Some(key) = &key {
+        if let activity::Subject::Subagent(key) = &subject {
             // A line names its Subagent as it was known then.
             for alias in self
                 .aliases
@@ -258,14 +281,13 @@ impl History {
             lines.sort_unstable();
         }
         let before: Vec<Run> = index.complete(before, start).into_iter().collect();
-        Ok(Some(Page {
-            start: Place::at(start),
-            end: Place::at(end),
+        let stretch = Stretch {
             before: self.lines(&before, made)?,
             lines: self.lines(&lines, Vec::new())?,
             owed: self.lines(&owed, Vec::new())?,
-            older: (first > 0).then_some(Place::at(start)),
-        }))
+        };
+        let start = Place::at(start);
+        Ok(Page::new(subject, at, start, stretch, first > 0))
     }
 
     fn resolve(&self, key: &AgentKey) -> AgentKey {

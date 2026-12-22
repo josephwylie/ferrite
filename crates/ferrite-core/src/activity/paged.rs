@@ -5,7 +5,7 @@ use super::{
     Activity, ActivityEvent, ActivityLimits, ActivityUpdate, AgentKey, Subject, SubjectState,
     ToolTiming,
 };
-use crate::thread_log::page::{Line, Outline, Page, Place};
+use crate::thread_log::page::{Line, Opening, Page, PageAt};
 use crate::transcript::Input;
 use crate::SessionEvent;
 
@@ -20,18 +20,15 @@ const WHOLE: ActivityLimits = ActivityLimits {
 impl Activity {
     /// The Thread as its log leaves it, showing Main's newest page. Every
     /// Subagent is known, and holds no content until `prepend` brings some.
-    pub fn open(limits: ActivityLimits, outline: Outline, page: Page) -> Self {
+    pub fn open(limits: ActivityLimits, opening: Opening) -> Self {
+        let Opening { outline, newest } = opening;
         let mut activity = Self::new(ActivityLimits {
             max_children: usize::MAX,
             ..limits
         });
-        let (end, older) = (page.end, page.older);
-        activity.fold(&Subject::Main, page);
-        activity.main.older = older;
-        activity
-            .main
-            .transcript
-            .set_earlier_dropped(older.is_some());
+        activity.fold(newest);
+        let earlier = activity.main.older.is_some();
+        activity.main.transcript.set_earlier_dropped(earlier);
         for line in outline.agents {
             activity.line(line);
         }
@@ -40,43 +37,54 @@ impl Activity {
             activity.evict(Subject::Subagent(key));
         }
         activity.limits = limits;
-        activity.sequence = end.offset();
+        activity.sequence = outline.end.offset();
         activity.settle_order();
         activity
     }
 
-    /// What to ask the log's reader for to load `subject`'s next older
-    /// page; `None` when what shows begins the conversation, or when Blocks
-    /// already fell away to the limits.
-    pub fn older(&self, subject: &Subject) -> Option<Place> {
-        match subject {
-            Subject::Main => self.main.older,
-            Subject::Subagent(key) => self.agents.get(&self.resolve(key))?.state.older,
+    /// The page to load next to show more of `subject`: its newest while it
+    /// holds no content, then the one before what it shows. `None` when what
+    /// shows begins the conversation, or when Blocks already fell away to
+    /// the limits.
+    pub fn next_page(&self, subject: &Subject) -> Option<PageAt> {
+        let state = match subject {
+            Subject::Main => &self.main,
+            Subject::Subagent(key) => &self.agents.get(&self.resolve(key))?.state,
+        };
+        if !state.retained {
+            return Some(PageAt::Newest);
         }
+        state.older.map(PageAt::Before)
     }
 
-    /// Put `page` before everything `subject` shows. A Subagent that holds
-    /// no content takes it as its newest.
-    pub fn prepend(&mut self, subject: &Subject, page: Page) -> ActivityUpdate {
-        let subject = self.resolve_subject(subject);
-        let older = page.older;
+    /// Put `page` before everything its Subject shows. Rejected unless it is
+    /// the page `next_page` asks for, so none lands twice or leaves a gap.
+    pub fn prepend(&mut self, page: Page) -> ActivityUpdate {
+        let rejected = ActivityUpdate {
+            rejected: true,
+            ..ActivityUpdate::default()
+        };
+        let subject = self.resolve_subject(&page.subject);
+        if self.next_page(&subject) != Some(page.at) {
+            return rejected;
+        }
         let mut alone = Self::new(WHOLE);
-        let shown = alone.fold(&subject, page);
-        let page = match &subject {
-            Subject::Main => Some(alone.main),
+        let page = match page.subject.clone() {
+            Subject::Main => {
+                let shown = alone.fold(page);
+                Some((alone.main, shown))
+            }
             Subject::Subagent(key) => {
-                let key = alone.resolve(key);
-                alone.agents.remove(&key).map(|agent| agent.state)
+                let shown = alone.fold(page);
+                let key = alone.resolve(&key);
+                let agent = alone.agents.remove(&key);
+                agent.map(|agent| (agent.state, shown))
             }
         };
         let limits = self.limits;
-        let (Some(mut page), Some(held)) = (page, self.state_mut(&subject)) else {
-            return ActivityUpdate {
-                rejected: true,
-                ..ActivityUpdate::default()
-            };
+        let (Some((page, shown)), Some(held)) = (page, self.state_mut(&subject)) else {
+            return rejected;
         };
-        page.older = older;
         let blocks = if held.retained {
             held.prepend(page, shown, limits)
         } else {
@@ -90,24 +98,35 @@ impl Activity {
     }
 
     /// Fold `page`, answering how many Blocks its own lines draw.
-    fn fold(&mut self, subject: &Subject, page: Page) -> usize {
-        for line in page.before {
+    fn fold(&mut self, page: Page) -> usize {
+        let older = page.older();
+        let Page {
+            subject,
+            start,
+            stretch,
+            ..
+        } = page;
+        let subject = &subject;
+        for line in stretch.before {
             self.line(line);
         }
-        self.sequence = page.start.offset();
+        self.sequence = start.offset();
         if let Some(state) = self.paged(subject) {
-            state.page_start = page.start.offset();
+            state.page_start = start.offset();
             state.transcript.hide(Vec::new());
         }
         self.part(subject);
-        for line in page.lines {
+        for line in stretch.lines {
             self.line(line);
         }
         let shown = self
             .paged(subject)
             .map_or(0, |state| state.transcript.blocks().len());
-        for line in page.owed {
+        for line in stretch.owed {
             self.line(line);
+        }
+        if let Some(state) = self.paged(subject).filter(|state| !state.truncated) {
+            state.older = older;
         }
         shown
     }

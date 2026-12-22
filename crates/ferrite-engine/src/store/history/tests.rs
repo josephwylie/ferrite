@@ -3,7 +3,7 @@
 //! whole log shows, in Blocks, in the Subagents and in state.
 
 use ferrite_core::activity::{
-    ActivityEvent, AgentInfo, AgentKey, AgentStatus, ExecutionEvent, Subject,
+    ActivityEvent, ActivityLimits, AgentInfo, AgentKey, AgentStatus, ExecutionEvent, Subject,
 };
 use ferrite_core::progress::{Phase, ProgressEvent};
 use ferrite_core::provider::Provider;
@@ -523,31 +523,32 @@ impl World {
     }
 }
 
-/// Cut one log several ways, and fold it as read and compacted.
+/// Cut one log several ways.
 fn check(store: &Store, id: ThreadId, seed: u64) -> usize {
     let mut pages = 0;
     for (piece, page) in [(1, 1), (300, 1), (300, 2_000), (2_000, 9_000)] {
-        for compact in [false, true] {
-            let file = File::open(store.log_path(id)).unwrap();
-            let history = History::read(id, file, Cuts { page, piece }).unwrap();
-            let mut report = Report::default();
-            history.compare(&mut report, compact).unwrap();
-            if let Some(first) = report.differences.first() {
-                panic!(
-                    "seed {seed}, pieces of {piece}, pages of {page}, compact {compact}: \
-                     {:?}, the first\n{}",
-                    report
-                        .differences
-                        .iter()
-                        .map(|it| &it.what)
-                        .collect::<Vec<_>>(),
-                    first.detail
-                );
-            }
-            pages += report.pages;
+        let mut report = Report::default();
+        read(store, id, Cuts { page, piece })
+            .compare(&mut report)
+            .unwrap();
+        if let Some(first) = report.differences.first() {
+            panic!(
+                "seed {seed}, pieces of {piece}, pages of {page}: {:?}, the first\n{}",
+                report
+                    .differences
+                    .iter()
+                    .map(|it| &it.what)
+                    .collect::<Vec<_>>(),
+                first.detail
+            );
         }
+        pages += report.pages;
     }
     pages
+}
+
+fn read(store: &Store, id: ThreadId, cuts: Cuts) -> History {
+    History::read(id, File::open(store.log_path(id)).unwrap(), cuts).unwrap()
 }
 
 fn pages_show_the_whole_log(seeds: std::ops::Range<u64>) {
@@ -574,4 +575,112 @@ fn pages_loaded_newest_first_show_what_a_full_replay_shows() {
 #[ignore = "soak: the full seed sweep"]
 fn pages_loaded_newest_first_show_what_a_full_replay_shows_across_many_seeds() {
     pages_show_the_whole_log(0..500);
+}
+
+/// A Thread that says each of `items` around a call, cut so that a page
+/// holds one of them.
+struct Told {
+    store: Store,
+    id: ThreadId,
+    writer: ThreadWriter,
+}
+
+impl Told {
+    fn new(name: &str, items: &[&str]) -> Self {
+        let store = Store::open(scratch(name)).unwrap();
+        let binding = WorkspaceBinding::Main {
+            checkout: "/fixture/repo".into(),
+        };
+        let (id, writer) = store.create(Provider::Claude, None, binding).unwrap();
+        let mut told = Self { store, id, writer };
+        for item in items {
+            told.main(
+                None,
+                ExecutionEvent::ToolStarted {
+                    id: format!("before {item}"),
+                    name: "Bash".into(),
+                    input: serde_json::json!({ "command": "ls" }),
+                },
+            );
+            let text = (*item).to_owned();
+            told.main(Some(item), ExecutionEvent::TextDelta { text });
+        }
+        told
+    }
+
+    fn main(&mut self, id: Option<&str>, event: ExecutionEvent) {
+        let id = id.map(str::to_owned);
+        let event = SessionEvent::Activity(ActivityEvent::MainContent { id, event });
+        self.writer.record_event(&event, None).unwrap();
+    }
+
+    fn history(&mut self) -> History {
+        self.writer.flush_fully().unwrap();
+        read(&self.store, self.id, Cuts { page: 1, piece: 1 })
+    }
+}
+
+/// What Main says, a line for each row that says something.
+fn said(activity: &Activity) -> Vec<String> {
+    let blocks = activity.view().main().transcript().blocks();
+    let said = blocks.iter().filter_map(|block| block.markdown.as_deref());
+    said.map(|text| text.trim().to_owned()).collect()
+}
+
+fn next(history: &History, activity: &Activity) -> Option<Page> {
+    let at = activity.next_page(&Subject::Main)?;
+    history.page(&Subject::Main, at).unwrap()
+}
+
+/// A log grows under an Activity that has asked for its next page, and a
+/// retraction joins what is on both sides of that page's end.
+#[test]
+fn a_place_that_later_lines_ran_across_has_no_page() {
+    let mut told = Told::new("history-grown", &["one", "two", "three"]);
+    let before = told.history();
+    let mut activity = Activity::open(ActivityLimits::default(), before.opening().unwrap());
+    assert_eq!(said(&activity), ["three"]);
+
+    let ids = vec!["two".into()];
+    told.main(None, ExecutionEvent::Retract { ids });
+    let grown = told.history();
+    assert_eq!(next(&grown, &activity), None);
+
+    // The log as it was read first still answers.
+    while let Some(page) = next(&before, &activity) {
+        assert!(!activity.prepend(page).rejected);
+    }
+    assert_eq!(said(&activity), ["one", "two", "three"]);
+
+    let mut afresh = Activity::open(ActivityLimits::default(), grown.opening().unwrap());
+    while let Some(page) = next(&grown, &afresh) {
+        assert!(!afresh.prepend(page).rejected);
+    }
+    assert_eq!(said(&afresh), ["one", "three"]);
+}
+
+#[test]
+fn an_activity_takes_only_the_page_it_asks_for() {
+    let mut told = Told::new("history-joins", &["one", "two", "three"]);
+    let history = told.history();
+    let mut activity = Activity::open(ActivityLimits::default(), history.opening().unwrap());
+    let mut older = Vec::new();
+    let mut ahead = Activity::open(ActivityLimits::default(), history.opening().unwrap());
+    while let Some(page) = next(&history, &ahead) {
+        older.push(page.clone());
+        ahead.prepend(page);
+    }
+
+    let gap = older.pop().unwrap();
+    assert!(activity.prepend(gap).rejected, "it leaves a gap");
+    let page = older.remove(0);
+    assert!(!activity.prepend(page.clone()).rejected);
+    let held = activity.view().main().transcript().blocks().to_vec();
+    assert!(activity.prepend(page).rejected, "it is here already");
+    let newest = history
+        .page(&Subject::Main, PageAt::Newest)
+        .unwrap()
+        .unwrap();
+    assert!(activity.prepend(newest).rejected, "Main shows its newest");
+    assert_eq!(activity.view().main().transcript().blocks(), held);
 }
