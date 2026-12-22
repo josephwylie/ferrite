@@ -6,7 +6,8 @@ width for every Thread, and a Surface's own controls stand in one row under the 
 
 ## Sub-features
 
-- `panel-width` the Panel opens 540 wide. Dragging its left edge sets the width for
+- `panel-width` the Panel opens 540 wide. In a small window it opens narrower, before the
+  nav folds, until it is dragged. Dragging its left edge sets the width for
   every Thread, and a restart keeps it.
 - `panel-tabs` four tabs stand in the strip at the default width with their titles, six
   or more as icons beside the shown one. The shown tab stays in view with more, and `+`
@@ -42,7 +43,9 @@ Preconditions:
 - **Close.** `fv click --selector panel-tab-Files`, then `fv click --selector
   panel-tab-close-1` closes it: only the shown tab's × is drawn away from the pointer.
 - **Double click.** `fv click --selector panel-tab-Terminal-1 --double` shows the Terminal
-  and closes nothing.
+  and closes nothing. On a × it closes one tab.
+- **Small window.** Before any drag, `fv resize 1280 800`: the nav stays, and `fv find
+  panel` is narrower than 540. At 1440 it is 540 again.
 - **Width.** `fv drag --from-selector panel-edge --to-x 800 --to-y 400`, start and focus
   a second Thread: `fv find panel` has the same width.
 - **Row.** `fv find changes-toolbar`, `browser-toolbar` or `pr-header`.
