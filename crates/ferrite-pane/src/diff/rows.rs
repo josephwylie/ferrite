@@ -109,12 +109,21 @@ impl DiffView {
                 .whitespace_nowrap()
                 .child(
                     div()
-                        .flex_shrink_0()
+                        .min_w_0()
+                        .truncate()
                         .when(reviewed, |name| name.text_color(rgb(TEXT_3)))
                         .child(SharedString::from(name.to_string())),
                 )
                 .children(previous.map(|previous| div().flex_shrink_0().text_color(rgb(TEXT_3)).child(previous)))
-                .child(div().min_w_0().truncate().text_color(rgb(TEXT_3)).child(SharedString::from(dir.to_string())))
+                .child(
+                    // The folder gives way before the name does.
+                    div()
+                        .flex_shrink(1_000.)
+                        .min_w_0()
+                        .truncate()
+                        .text_color(rgb(TEXT_3))
+                        .child(SharedString::from(dir.to_string())),
+                )
                 .into_any_element(),
         ];
         // A file opened whole counts nothing.
@@ -122,7 +131,9 @@ impl DiffView {
             let count = |ink: u32, count: String| {
                 components::tabular(div().flex_shrink_0().text_color(rgb(ink))).child(count).into_any_element()
             };
-            parts.push(count(OK, format!("+{}", file.additions)));
+            if file.additions > 0 {
+                parts.push(count(OK, format!("+{}", file.additions)));
+            }
             if file.deletions > 0 {
                 parts.push(count(DANGER, format!("\u{2212}{}", file.deletions)));
             }

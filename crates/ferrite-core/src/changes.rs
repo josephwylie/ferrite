@@ -150,7 +150,7 @@ pub fn execute(request: Request, watches: &Watches) -> Result<Reply, String> {
                     )
                 }
             };
-            let files = ferrite_reviewr::ferrite::review_against(&root, &read, base.as_deref())?;
+            let files = ferrite_reviewr::ferrite::review_against(&root, &read, base.as_deref()).map_err(plain)?;
             let branches = ferrite_reviewr::git::list_branches(&root)
                 .map_err(|error| error.to_string())?
                 .into_iter()
@@ -199,13 +199,24 @@ fn root_path(root: &Path) -> Result<PathBuf, String> {
         return Err("This folder is gone".into());
     }
     let root = dunce::canonicalize(root).map_err(|error| error.to_string())?;
-    let top = git(&root, &["rev-parse", "--show-toplevel"])?;
+    let top = git(&root, &["rev-parse", "--show-toplevel"]).map_err(|error| {
+        if error.contains("not a git repository") { "No git repository here".into() } else { error }
+    })?;
     let top = dunce::canonicalize(String::from_utf8_lossy(&top).trim())
         .map_err(|error| error.to_string())?;
     if top != root {
-        return Err("Changes must name the checkout root".into());
+        return Err("This Thread is in a folder inside a checkout. Changes shows only a whole checkout.".into());
     }
     Ok(root)
+}
+
+/// git's word on a checkout it cannot read, as a person would say it.
+fn plain(error: String) -> String {
+    if error.contains("index file") {
+        "Git can't read this checkout: its index file is damaged".into()
+    } else {
+        error
+    }
 }
 
 fn validate_path(root: &Path, path: &str) -> Result<(), String> {
@@ -378,6 +389,20 @@ mod tests {
         assert_eq!(main.files[0].sides.as_ref().unwrap().0, "first\n");
         assert_eq!(head.files[0].sides.as_ref().unwrap().0, "second\n");
         assert_eq!(std::fs::read(root.join(".git/config")).unwrap(), config);
+    }
+
+    #[test]
+    fn what_cannot_be_read_is_said_plainly() {
+        let root = repo("plain");
+        let read = |root: &Path| {
+            execute(Request::Read { root: root.to_path_buf(), scope: Scope::Uncommitted }).err().unwrap()
+        };
+        std::fs::create_dir(root.join("inner")).unwrap();
+        assert!(read(&root.join("inner")).starts_with("This Thread is in a folder inside a checkout"));
+        std::fs::write(root.join(".git/index"), "x").unwrap();
+        assert_eq!(read(&root), "Git can't read this checkout: its index file is damaged");
+        std::fs::remove_dir_all(root.join(".git")).unwrap();
+        assert_eq!(read(&root), "No git repository here");
     }
 
     #[test]

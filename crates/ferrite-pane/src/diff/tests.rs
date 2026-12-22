@@ -511,3 +511,20 @@ fn find_follows_the_lines_as_they_change(cx: &mut TestAppContext) {
     show(&diff, vec![sides("a.rs", "", "one\n")], cx);
     assert_eq!(count(cx), "no matches");
 }
+
+/// A file whose lines were not counted, or that has none, says no count.
+#[gpui::test]
+fn a_files_row_says_no_empty_count(cx: &mut TestAppContext) {
+    let (mut empty, mut binary) = (sides("empty.txt", "", ""), sides("logo.png", "", ""));
+    for file in [&mut empty, &mut binary] {
+        (file.file.additions, file.file.deletions) = (0, 0);
+    }
+    binary.sides = Err(ferrite_reviewr::diff::Notice::Binary);
+    let (_, cx) = open(vec![empty, binary, sides("a.rs", "a\n", "b\n")], cx);
+    let mut says = |row: &'static str| {
+        let text = cx.update(|window, _| window.debug_text(row)).expect("its row");
+        text.iter().map(ToString::to_string).collect::<String>()
+    };
+    assert!(!says("diff-file-0").contains('+') && !says("diff-file-1").contains('+'));
+    assert!(says("diff-file-2").contains("+1"));
+}
