@@ -1,7 +1,8 @@
 //! Whether a checkout's work may have moved since it was last counted
 //! (`branch_diff`), without walking the checkout: its work tree is heard
 //! from the file system, and its git dir, which may lie elsewhere, is a few
-//! file times read at each look.
+//! file times read at each look. A submodule's git dir is heard where it
+//! lies in the work tree's folder, and read at each look where it does not.
 
 use std::collections::HashSet;
 use std::fs;
@@ -15,7 +16,7 @@ use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ignore::WalkBuilder;
 use notify::{RecommendedWatcher, RecursiveMode, Watcher as _};
 
-use super::files::{checkout_dirs, common_dir, head_of};
+use super::files::{checkout_dirs, common_dir, head_of, head_said, submodules, Submodule};
 
 /// How often a checkout without a watcher is taken to have moved: a network
 /// or WSL folder sends no dependable events, so only asking git again finds
@@ -27,6 +28,9 @@ pub struct CheckoutWatch {
     root: PathBuf,
     admin: PathBuf,
     common: PathBuf,
+    /// The submodules whose git dirs the work tree's events leave out, as a
+    /// linked worktree's do.
+    unheard: Vec<Submodule>,
     /// The work tree's events; `None` where they cannot be had.
     files: Option<Files>,
     /// When the checkout's `.git` was made: another time is another
@@ -53,6 +57,7 @@ impl CheckoutWatch {
             root,
             admin,
             common,
+            unheard: Vec::new(),
             git_dir: None,
             moved_at: None,
         })
@@ -77,15 +82,24 @@ impl CheckoutWatch {
         let moved = heard || git_moved;
         if moved {
             self.moved_at = Some(now);
+            let mut submodules = submodules(&self.root);
             if let Some(files) = &self.files {
-                files.heard.learn(&self.root, &self.common);
+                files.heard.learn(&self.root, &self.common, &submodules);
+            }
+            submodules.retain(|sub| [&sub.admin, &sub.common].iter().any(|dir| !dir.starts_with(&self.root)));
+            if submodules != self.unheard {
+                self.unheard = submodules;
+                // Else the next look takes a submodule it learned of here
+                // for a move.
+                self.git_dir = Some(self.git_dir_stamp());
             }
         }
         moved
     }
 
     /// The times and sizes of what git's answer reads of its own: `HEAD`,
-    /// the index, refs, config and excludes.
+    /// the index, refs, config and excludes. Of an unheard submodule's refs
+    /// it reads the one its `HEAD` names, all a checkout says of it.
     fn git_dir_stamp(&self) -> u64 {
         let mut sum = hashed(head_of(&self.root));
         let mut add = |path: &Path, meta: Option<fs::Metadata>| {
@@ -94,12 +108,16 @@ impl CheckoutWatch {
                 .map(|meta| (meta.len(), meta.modified().ok()));
             sum = sum.wrapping_add(hashed((path, said)));
         };
-        for file in [
-            self.admin.join("index"),
-            self.common.join("config"),
-            self.common.join("packed-refs"),
-            self.common.join("info").join("exclude"),
-        ] {
+        let mut files = Vec::from(git_dir_files(&self.admin, &self.common));
+        let mut heads = Vec::new();
+        for sub in &self.unheard {
+            files.extend(git_dir_files(&sub.admin, &sub.common));
+            let head = head_said(&sub.admin);
+            let named = head.as_deref().and_then(|head| head.strip_prefix("ref: "));
+            files.extend(named.map(|name| sub.common.join(name)));
+            heads.push(head);
+        }
+        for file in files {
             add(&file, fs::metadata(&file).ok());
         }
         // A linked worktree keeps refs of its own, the base picked for it
@@ -111,8 +129,36 @@ impl CheckoutWatch {
                 add(entry.path(), entry.metadata().ok());
             }
         }
-        sum
+        sum.wrapping_add(hashed(heads))
     }
+}
+
+/// What git's answer reads of a git dir, but for `HEAD` and the refs.
+fn git_dir_files(admin: &Path, common: &Path) -> [PathBuf; 4] {
+    [
+        admin.join("index"),
+        common.join("config"),
+        common.join("packed-refs"),
+        common.join("info").join("exclude"),
+    ]
+}
+
+/// Whether an event at `path`, in the git dir `dir` or that dir itself, may
+/// change git's answer: not a lock, an object or a log. A folder says
+/// nothing of its own, only that something in it was written.
+fn answers(dir: &Path, path: &Path) -> bool {
+    let Ok(within) = path.strip_prefix(dir) else {
+        return false;
+    };
+    if within.extension().is_some_and(|extension| extension == "lock") {
+        return false;
+    }
+    let read = match within.iter().next().map(|part| part.to_string_lossy()).as_deref() {
+        None | Some("HEAD" | "index" | "config" | "packed-refs" | "refs" | "reftable") => true,
+        Some("info") => within.ends_with("exclude"),
+        _ => false,
+    };
+    read && !path.is_dir()
 }
 
 fn made(root: &Path) -> Option<SystemTime> {
@@ -142,6 +188,7 @@ impl Files {
             uncounted: Mutex::new(Uncounted {
                 ignored: ignored(root, common),
                 tracked: HashSet::new(),
+                git_dirs: HashSet::new(),
             }),
         });
         let (hears, top) = (heard.clone(), root.to_path_buf());
@@ -161,10 +208,13 @@ struct Heard {
 }
 
 /// What git leaves out of a checkout's work: the paths its top ignore file
-/// matches, but for those it tracks all the same (force-added).
+/// matches, but for those it tracks all the same (force-added, or a
+/// submodule, whose files have rules of their own).
 struct Uncounted {
     ignored: Gitignore,
     tracked: HashSet<PathBuf>,
+    /// The submodules' git dirs.
+    git_dirs: HashSet<PathBuf>,
 }
 
 impl Uncounted {
@@ -172,6 +222,9 @@ impl Uncounted {
     /// ignored decides, unless a `.gitignore` on the way there takes
     /// anything back, which leaves it to git.
     fn ignores(&self, root: &Path, within: &Path, is_dir: bool) -> bool {
+        if within.ancestors().any(|part| self.tracked.contains(part)) {
+            return false;
+        }
         let mut parts: Vec<_> = within.ancestors().filter(|part| !part.as_os_str().is_empty()).collect();
         parts.reverse();
         let ignored = |part: &&Path| self.ignored.matched(part, *part != within || is_dir).is_ignore();
@@ -203,23 +256,39 @@ impl Heard {
         let Ok(within) = path.strip_prefix(root) else {
             return true;
         };
-        if within.as_os_str().is_empty() || within.iter().any(|part| part == ".git") {
+        if within.as_os_str().is_empty() {
             return false;
         }
         let uncounted = self.uncounted.lock().unwrap_or_else(PoisonError::into_inner);
-        uncounted.tracked.contains(within)
-            || !uncounted.ignores(root, within, path.is_dir())
+        if let Some(dir) = path.ancestors().find(|dir| uncounted.git_dirs.contains(*dir)) {
+            return answers(dir, path);
+        }
+        // The topmost `.git` on the way: the checkout's own is read at each
+        // look, and one further down is a repository's git tracks or a
+        // submodule's just made.
+        let Some(dot_git) = within.ancestors().filter(|part| part.ends_with(".git")).last() else {
+            return !uncounted.ignores(root, within, path.is_dir());
+        };
+        let tree = dot_git.parent().filter(|tree| !tree.as_os_str().is_empty());
+        tree.is_some_and(|tree| answers(&root.join(dot_git), path) && !uncounted.ignores(root, tree, true))
     }
 
     /// Read the ignore rules, and what git tracks despite them, afresh: the
     /// move may have been theirs.
-    fn learn(&self, root: &Path, common: &Path) {
+    fn learn(&self, root: &Path, common: &Path, submodules: &[Submodule]) {
+        let trees = submodules.iter().filter_map(|sub| sub.tree.strip_prefix(root).ok());
         let tracked = ferrite_reviewr::git::tracked_ignored(root)
             .into_iter()
             .map(PathBuf::from)
+            .chain(trees.map(Path::to_path_buf))
             .collect();
-        let ignored = ignored(root, common);
-        *self.uncounted.lock().unwrap_or_else(PoisonError::into_inner) = Uncounted { ignored, tracked };
+        let git_dirs = submodules.iter().flat_map(|sub| [sub.admin.clone(), sub.common.clone()]).collect();
+        let learned = Uncounted {
+            ignored: ignored(root, common),
+            tracked,
+            git_dirs,
+        };
+        *self.uncounted.lock().unwrap_or_else(PoisonError::into_inner) = learned;
     }
 }
 
@@ -477,6 +546,144 @@ mod tests {
         assert!(moves(&mut card.watch), "the edit is heard");
         drop(card);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A checkout with the submodule `lib`, which has one of its own, `deep`.
+    /// Its folder and the two repositories they came from.
+    fn superproject(name: &str) -> (PathBuf, [PathBuf; 2]) {
+        let deep = checkout(&format!("{name}-deep"));
+        let lib = checkout(&format!("{name}-lib"));
+        let root = checkout(name);
+        for (into, from, at) in [(&lib, &deep, "deep"), (&root, &lib, "lib")] {
+            let from = from.to_string_lossy();
+            git(into, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", &from, at]).unwrap();
+            git(into, &["commit", "-q", "-m", "submodule"]).unwrap();
+        }
+        fill_submodules(&root);
+        (root, [lib, deep])
+    }
+
+    fn fill_submodules(root: &Path) {
+        let update = ["submodule", "update", "-q", "--init", "--recursive"];
+        git(root, &[&["-c", "protocol.file.allow=always"][..], &update].concat()).unwrap();
+    }
+
+    /// Commits what changed in the submodule at `tree`.
+    fn commit_in(tree: &Path) {
+        let by = ["-c", "user.name=operator", "-c", "user.email=operator@example.invalid"];
+        git(tree, &[&by[..], &["commit", "-q", "-a", "-m", "next"]].concat()).unwrap();
+    }
+
+    fn gone(roots: impl IntoIterator<Item = PathBuf>) {
+        for root in roots {
+            let _ = fs::remove_dir_all(root);
+        }
+    }
+
+    /// A card that shows a submodule's edit shows its commit in turn: the
+    /// pointer moved, one line for another.
+    #[test]
+    fn a_commit_in_a_submodule_is_counted() {
+        let _clock = stopped();
+        let (root, from) = superproject("sub-commit");
+        fs::write(root.join("lib").join("src").join("lib.rs"), "fn b() {}\n").unwrap();
+        let mut card = Card::on(&root);
+        assert_eq!(card.reads().added, 0, "edited, its commit as it was");
+        commit_in(&root.join("lib"));
+        assert!(moves(&mut card.watch), "the commit is heard");
+        card.work = branch_diff(&root);
+        assert_eq!(card.reads().added, 1);
+        rests(&mut card.watch);
+        drop(card);
+        gone(from.into_iter().chain([root]));
+    }
+
+    /// A submodule's branch switch and its own submodule's commit move the
+    /// checkout, and so does an edit there the checkout's own ignore rules
+    /// would leave out.
+    #[test]
+    fn what_moves_in_a_submodule_moves_its_checkout() {
+        let _clock = stopped();
+        let (root, from) = superproject("sub-moves");
+        let (lib, deep) = (root.join("lib"), root.join("lib").join("deep"));
+        let mut watch = CheckoutWatch::open(&root).expect("a checkout");
+        rests(&mut watch);
+        let changes: [(&str, &dyn Fn()); 4] = [
+            ("switched", &|| drop(git(&lib, &["switch", "-q", "-c", "next"]).unwrap())),
+            ("ignored outside it", &|| fs::write(lib.join("target").join("forced.txt"), "two\n").unwrap()),
+            ("edited in its own", &|| fs::write(deep.join("src").join("lib.rs"), "fn b() {}\n").unwrap()),
+            ("committed in its own", &|| commit_in(&deep)),
+        ];
+        let mut missed = Vec::new();
+        for (what, change) in changes {
+            change();
+            if !moves(&mut watch) {
+                missed.push(what);
+            }
+            rests(&mut watch);
+        }
+        assert!(missed.is_empty(), "{missed:?}");
+        drop(watch);
+        gone(from.into_iter().chain([root]));
+    }
+
+    /// A linked worktree keeps its submodules' git dirs in the repository's,
+    /// where no event of its folder comes from: each look reads them.
+    #[test]
+    fn a_commit_in_a_linked_worktrees_submodule_is_counted() {
+        let _clock = stopped();
+        let (root, from) = superproject("sub-linked");
+        let tree = root.with_extension("tree");
+        let _ = fs::remove_dir_all(&tree);
+        git(&root, &["worktree", "add", "-q", "-b", "side", &tree.to_string_lossy()]).unwrap();
+        fill_submodules(&tree);
+        let mut watch = CheckoutWatch::open(&tree).expect("a checkout");
+        // With the clock stopped, only what a look reads can move it.
+        watch.files = None;
+        assert!(watch.moved(), "the first look");
+        assert!(!watch.moved(), "its submodules are no news to the second");
+        let mut missed = Vec::new();
+        for sub in ["lib/deep", "lib"] {
+            fs::write(tree.join(sub).join("src").join("lib.rs"), "fn b() {}\n").unwrap();
+            commit_in(&tree.join(sub));
+            if !watch.moved() {
+                missed.push(sub);
+            }
+            assert!(!watch.moved(), "{sub}: counted once");
+        }
+        assert!(missed.is_empty(), "{missed:?}");
+        drop(watch);
+        gone(from.into_iter().chain([tree, root]));
+    }
+
+    /// An object or a lock git writes in a submodule's git dir asks for no
+    /// count; the commit after them does, so they were heard too.
+    #[test]
+    fn a_submodules_objects_and_locks_ask_for_no_count() {
+        let clock = stopped();
+        let (root, from) = superproject("sub-quiet");
+        fs::write(root.join("lib").join("src").join("lib.rs"), "fn b() {}\n").unwrap();
+        let mut card = Card::on(&root);
+        let git_dir = root.join(".git").join("modules").join("lib");
+        let objects = git_dir.join("objects").join("ab");
+        fs::create_dir_all(&objects).unwrap();
+        let locks = [git_dir.join("index.lock"), git_dir.join("refs").join("heads").join("main.lock")];
+        for file in locks.iter().chain([&objects.join("cdef")]) {
+            fs::write(file, "written").unwrap();
+            for _ in 0..20 {
+                assert!(!card.watch.moved(), "{}", file.display());
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            clock.advance(Duration::from_secs(11));
+        }
+        for lock in locks {
+            fs::remove_file(lock).unwrap();
+        }
+        rests(&mut card.watch);
+        commit_in(&root.join("lib"));
+        assert!(moves(&mut card.watch), "the commit is heard");
+        drop(card);
+        gone(from.into_iter().chain([root]));
     }
 
     /// A worktree goes while it is watched, and another made in its place
