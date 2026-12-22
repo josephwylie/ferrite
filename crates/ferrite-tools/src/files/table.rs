@@ -12,7 +12,7 @@ use gpui::prelude::*;
 use gpui::{div, list, px, rgb, AnyElement, ListAlignment, ListState, ScrollHandle, SharedString};
 use unicode_width::UnicodeWidthStr as _;
 
-use super::editor::OVERDRAW;
+use super::PAGE_OVERDRAW;
 
 /// The widest a column is drawn, in characters.
 const COLUMN_MAX: usize = 48;
@@ -48,7 +48,7 @@ impl Table {
                 *widest = cell.width().min(COLUMN_MAX).max(*widest);
             }
         }
-        let list = ListState::new(rows.len(), ListAlignment::Top, px(OVERDRAW));
+        let list = ListState::new(rows.len(), ListAlignment::Top, px(PAGE_OVERDRAW));
         Some(Self { head, rows: Rc::new(rows), columns: columns.into(), list, across: ScrollHandle::new() })
     }
 

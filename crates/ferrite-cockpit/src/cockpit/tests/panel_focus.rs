@@ -751,15 +751,19 @@ fn command_arrows_go_to_the_ends_of_a_prose_file(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_paging_keys_move_a_table_and_a_pdf(cx: &mut TestAppContext) {
     let (view, thread, file, cx) = with_marked_file("focus-page-files", cx);
+    // Taller than the lists measure ahead.
+    cx.simulate_resize(gpui::size(px(1400.), px(2000.)));
     let root = file.parent().unwrap().parent().unwrap();
     let rows: String = (0..500).map(|row| format!("{row},x\n")).collect();
     std::fs::write(root.join("rows.csv"), format!("id,x\n{rows}")).unwrap();
-    let mut files = vec![("rows.csv", ["files-table-row-0", "files-table-row-499"])];
+    let mut files = vec![("rows.csv", "files-table-row-", 500)];
     if cfg!(any(windows, target_os = "macos")) {
         std::fs::write(root.join("pages.pdf"), ferrite_tools::files::sample_pdf(&[(300, 400); 20])).unwrap();
-        files.push(("pages.pdf", ["files-pdf-page-0", "files-pdf-page-19"]));
+        files.push(("pages.pdf", "files-pdf-page-", 20));
     }
-    for (name, [first, last]) in files {
+    for (name, item, count) in files {
+        let item = |at: usize| -> &'static str { format!("{item}{at}").leak() };
+        let (first, last) = (item(0), item(count - 1));
         view.update(cx, |view, cx| view.open_in_files(thread, root.join(name), None, true, cx));
         tick(cx);
         tick(cx);
@@ -777,6 +781,14 @@ fn the_paging_keys_move_a_table_and_a_pdf(cx: &mut TestAppContext) {
         assert_eq!(view_of(first, cx), Some(start), "{name}: PageUp goes back");
         press("end", cx);
         assert!(view_of(last, cx).is_some(), "{name}: End");
+        let mut top = (0..count).find(|at| view_of(item(*at), cx).is_some()).unwrap();
+        for _ in 0..3 {
+            press("pageup", cx);
+            let shown: Vec<usize> = (0..count).filter(|at| view_of(item(*at), cx).is_some()).collect();
+            assert!(shown[0] < top, "{name}: PageUp moves up");
+            assert!(shown.last().unwrap() + 1 >= top, "{name}: PageUp passes over nothing: {shown:?} from {top}");
+            top = shown[0];
+        }
         press("home", cx);
         assert_eq!(view_of(first, cx), Some(start), "{name}: Home");
         press("f6", cx);

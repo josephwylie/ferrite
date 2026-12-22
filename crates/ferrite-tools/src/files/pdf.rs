@@ -19,7 +19,7 @@ use gpui::{
     WeakEntity, Window,
 };
 
-use super::editor::OVERDRAW;
+use super::PAGE_OVERDRAW;
 use super::pdf_pages::{self, Piece, Refused};
 use super::tab::Unshown;
 
@@ -99,7 +99,7 @@ impl Pdf {
             pieces: Vec::new(),
             unshown: Some(Unshown::Loading),
             read: 0,
-            list: ListState::new(0, ListAlignment::Top, px(OVERDRAW)),
+            list: ListState::new(0, ListAlignment::Top, px(PAGE_OVERDRAW)),
             images: HashMap::new(),
             laid: HashSet::new(),
             drawing: false,

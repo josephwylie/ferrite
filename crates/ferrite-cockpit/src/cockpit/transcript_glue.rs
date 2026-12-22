@@ -526,6 +526,23 @@ pub(super) enum Reader {
     List(ListState),
 }
 
+/// Move `list` up by `height`, or by as much of it as is measured: a row never
+/// laid out counts as no height, and `scroll_by` would pass over any number.
+fn page_up(list: &ListState, height: Pixels) {
+    let mut top = list.logical_scroll_top();
+    let mut left = height - top.offset_in_item;
+    while left > px(0.) && top.item_ix > 0 {
+        let above = ListOffset { item_ix: top.item_ix - 1, offset_in_item: px(0.) };
+        list.scroll_to(above);
+        let Some(row) = list.bounds_for_item(above.item_ix) else {
+            break;
+        };
+        top = above;
+        left -= row.size.height;
+    }
+    list.scroll_to(ListOffset { offset_in_item: (-left).max(px(0.)), ..top });
+}
+
 impl CockpitView {
     /// Compare a visible Subject's key every root render, and only then copy
     /// its bounded blocks and timings into its retained entity — with its
@@ -765,7 +782,7 @@ impl CockpitView {
                 return match page {
                     Page::Top => list.scroll_to(ListOffset::default()),
                     Page::Bottom => list.scroll_to_end(),
-                    Page::Up => list.scroll_by(-height),
+                    Page::Up => page_up(list, height),
                     Page::Down => list.scroll_by(height),
                 };
             }

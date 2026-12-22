@@ -100,6 +100,9 @@ pub const FILTER_CONTEXT: &str = "FilesFilter";
 
 /// The tab sizes the menu offers.
 const TAB_SIZES: [usize; 3] = [2, 4, 8];
+/// How far past the viewport a table's rows and a PDF's pages are measured: a
+/// tall window's height, for PageUp goes no farther than what is.
+const PAGE_OVERDRAW: f32 = 3. * editor::OVERDRAW;
 
 gpui::actions!(files, [OpenFirst, ClearFilter]);
 
