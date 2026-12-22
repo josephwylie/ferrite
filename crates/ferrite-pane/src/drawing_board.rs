@@ -124,6 +124,12 @@ impl Board {
             gpui::Focusable::focus_handle(typing.field.read(cx), cx).is_focused(window)
         })
     }
+    /// Whether a label being typed has words that are not on the picture yet.
+    pub fn half_typed(&self, cx: &App) -> bool {
+        self.typing
+            .as_ref()
+            .is_some_and(|typing| !typing.field.read(cx).text().trim().is_empty())
+    }
     pub fn picture_bounds(&self) -> Option<Bounds<Pixels>> {
         self.laid.get()
     }

@@ -106,9 +106,10 @@ impl ImageDrawingView {
 
     /// Whether closing now would lose marks.
     pub(super) fn unsaved(&self, cx: &App) -> bool {
-        self.board
-            .as_ref()
-            .is_ok_and(|board| board.read(cx).drawings() != self.before)
+        self.board.as_ref().is_ok_and(|board| {
+            let board = board.read(cx);
+            board.drawings() != self.before || board.half_typed(cx)
+        })
     }
 
     fn history(&self, turn: fn(&mut Board, &mut Context<Board>), cx: &mut Context<Self>) {

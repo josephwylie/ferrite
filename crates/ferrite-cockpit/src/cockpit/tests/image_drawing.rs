@@ -111,14 +111,21 @@ fn marks_drawn_on_a_drafts_image_are_in_the_file_it_sends(cx: &mut TestAppContex
 fn escape_gives_up_a_label_then_the_marks(cx: &mut TestAppContext) {
     let (view, images, cx) = drafted("draw-escape", cx);
     press("tray-image-0-draw", cx);
-    drag((0.3, 0.3), (0.6, 0.6), cx);
     press("annotation-tool-Text", cx);
     press("annotation-stage", cx);
     cx.simulate_input("never mind");
+    cx.simulate_click(gpui::point(px(2.), px(2.)), Modifiers::none());
+    tick(cx);
+    assert!(
+        view.read_with(cx, |view, cx| view.sheet_up(cx)),
+        "a press outside loses no label being typed"
+    );
     cx.simulate_keystrokes("escape");
     tick(cx);
     assert!(cx.debug_bounds("annotation-label").is_none());
     assert!(view.read_with(cx, |view, cx| view.sheet_up(cx)));
+    press("annotation-tool-Pen", cx);
+    drag((0.3, 0.3), (0.6, 0.6), cx);
     cx.simulate_click(gpui::point(px(2.), px(2.)), Modifiers::none());
     tick(cx);
     assert!(
