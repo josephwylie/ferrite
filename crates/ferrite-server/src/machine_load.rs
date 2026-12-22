@@ -179,6 +179,9 @@ fn parts(load: &MachineLoad) -> Vec<(String, Pressure, String)> {
     }
     if let Some((cpu, pressure)) = load.cpu.and_then(|cpu| Some((cpu, cpu.pressure?))) {
         let mut facts = format!("{}% busy", cpu.percent);
+        if let Some(tasks) = cpu.tasks_per_core {
+            facts += &format!(" · {tasks:.1} tasks per core");
+        }
         for agent in most(&load.heaviest, cores) {
             facts += &format!(" · {} {:.1} cores", called(agent), agent.cores);
         }
@@ -306,7 +309,7 @@ impl Meter {
                     .cpu
                     .and_then(|cpu| cpu.pressure)
                     .unwrap_or_default()
-                    .of_cpu(percent, tasks),
+                    .of_cpu(percent, tasks, cfg!(target_os = "linux")),
             }),
             memory: (total > 0).then(|| Gauge {
                 used: total - free,
@@ -564,7 +567,7 @@ mod tests {
                 ),
                 (
                     "CPU is overloaded".to_string(),
-                    "100% busy · Burn 6.0 cores · Build 1.5 cores".to_string()
+                    "100% busy · 4.0 tasks per core · Burn 6.0 cores · Build 1.5 cores".to_string()
                 ),
             ]
         );

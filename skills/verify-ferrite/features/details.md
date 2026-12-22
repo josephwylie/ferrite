@@ -38,6 +38,10 @@ Preconditions:
   minute `cpu` has no `tasks_per_core`.
 - **It is of now.** Leave the run alone for a minute, keep four cores busy, and within a
   few seconds `fv cli -- machine load`: `percent` has them, not the minute's average.
+- **CPU pressure is work that waits, not a busy CPU.** Have an agent run more busy threads
+  than twice the cores for two minutes: the CPU row turns red and one toast says
+  `CPU is overloaded`. On Windows `percent` may stay near half: a windowless agent's work is
+  kept on the efficiency cores.
 - **The warning.** On a machine under severe pressure, with a Thread's agent running and
   the window attached, wait 60 s: one toast (`C: is almost full`, `3.9 GB free`), and
   `server.log` in the run's `logs/` says it once. It does not come again while it lasts.

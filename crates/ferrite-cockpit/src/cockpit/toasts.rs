@@ -282,6 +282,9 @@ fn toast_foot(
     }
 }
 
+/// An asked toast that stays until dismissed, by its title.
+struct LeftUp;
+
 type FreshNotice = (NoticeId, ThreadKey, bool);
 type LiveRequest = (DecisionNoticeId, ThreadKey, bool);
 
@@ -365,10 +368,16 @@ impl CockpitView {
                     Some(machine) => format!("{machine} \u{203a} {title}"),
                     None => title,
                 };
+                let title = SharedString::from(title);
                 let mut toast = Notification::new()
-                    .title(title)
+                    .title(title.clone())
                     .with_type(NotificationType::Info)
                     .autohide(!important);
+                // One left up is what holds now: said again, it takes the
+                // place of the last.
+                if important {
+                    toast = toast.id1::<LeftUp>(title);
+                }
                 if let Some(body) = body {
                     toast = toast.message(body);
                 }

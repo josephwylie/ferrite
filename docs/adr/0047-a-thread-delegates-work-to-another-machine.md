@@ -382,13 +382,14 @@ its own computer's load (`MachineLoad`).
 - **What it does not know yet it leaves out.** Tasks per core are the last
   minute's. Windows keeps no such average, so the Server samples its
   processor queue every 5 s from its start. Until that is a minute old a CPU over 90% busy has no pressure
-  said of it, nor has the machine unless another part is pressed. A less
-  busy one is not pressed whatever its tasks.
+  said of it, nor has the machine unless another part is pressed.
 - **Its pressure** is T3 Code's `elevated` and `severe`. A disk under the
   less of 20 GB and 15%, then of 5 GB and 5% (`disk::LOW` and
   `disk::SHORT`, the nav foot's own). Memory under 10%, then 5% available;
-  macOS's own word for it there. A CPU over 90% busy with 1.5,
-  then 3 tasks a core. A pressure ends only once its reading is a quarter
+  macOS's own word for it there. A CPU with 1.5, then 3 tasks a core,
+  however busy: Windows keeps a windowless agent's work on its efficiency
+  cores, which queued 5.9 tasks a core with the CPU 56% busy. Linux counts a
+  wait on a disk as a task, so there the CPU must be over 90% busy too. A pressure ends only once its reading is a quarter
   back past its threshold, so it does not flap.
 - **The bars** are off until the card's menu shows them, and are asked for
   every 5 s by the card as it draws: a shut card or a window that draws

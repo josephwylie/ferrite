@@ -62,15 +62,23 @@ impl Pressure {
         self.of_free(free, at_most(disk::LOW, 0.15), at_most(disk::SHORT, 0.05))
     }
 
-    /// Of the CPU: one and a half tasks a core, and three. A busy CPU alone
-    /// is no pressure, so with its tasks not known yet nothing is said of
-    /// it; an idle one never is pressed, though Linux counts a wait on the
-    /// disk as a task.
-    pub fn of_cpu(self, percent: f64, tasks_per_core: Option<f64>) -> Option<Self> {
-        if percent < 90. {
-            return Some(Self::None);
+    /// Of the CPU: one and a half tasks a core, and three, however busy it
+    /// is: a system may crowd its tasks onto some of its cores and leave
+    /// the others idle. Only where a wait on a disk counts as a task
+    /// (`counts_disk_waits`) does it take a busy CPU too. A busy one alone
+    /// is no pressure, so with its tasks not known yet nothing is said of it.
+    pub fn of_cpu(
+        self,
+        percent: f64,
+        tasks_per_core: Option<f64>,
+        counts_disk_waits: bool,
+    ) -> Option<Self> {
+        let busy = percent >= 90.;
+        match tasks_per_core {
+            Some(tasks) if busy || !counts_disk_waits => Some(self.settle(tasks / 1.5, tasks / 3.)),
+            None if busy => None,
+            _ => Some(Self::None),
         }
-        tasks_per_core.map(|tasks| self.settle(tasks / 1.5, tasks / 3.))
     }
 }
 
@@ -248,16 +256,21 @@ mod tests {
     }
 
     /// A CPU a build keeps busy is not pressed until work queues for it.
+    /// One that keeps its queue on half its cores is, at half busy.
     #[test]
-    fn a_busy_cpu_is_pressed_only_by_work_that_waits() {
-        let of = |percent, tasks| None.of_cpu(percent, Some(tasks));
+    fn a_cpu_is_pressed_only_by_work_that_waits() {
+        let of = |percent, tasks| None.of_cpu(percent, Some(tasks), false);
         assert_eq!(
-            [of(100., 1.), of(100., 2.), of(100., 3.5)],
-            [Some(None), Some(Elevated), Some(Severe)]
+            [of(100., 1.), of(100., 2.), of(100., 3.5), of(56., 5.9)],
+            [Some(None), Some(Elevated), Some(Severe), Some(Severe)]
         );
-        let on_a_disk = of(20., 9.);
-        assert_eq!(on_a_disk, Some(None), "a wait on a disk is not the CPU's");
-        assert_eq!(Severe.of_cpu(20., Some(9.)), Some(None));
+        let on_a_disk = |percent| Severe.of_cpu(percent, Some(9.), true);
+        assert_eq!(
+            on_a_disk(20.),
+            Some(None),
+            "a wait on a disk is not the CPU's"
+        );
+        assert_eq!(on_a_disk(100.), Some(Severe));
     }
 
     /// A busy CPU whose tasks are not known yet leaves the machine's
@@ -269,7 +282,7 @@ mod tests {
                 cpu: Some(Cpu {
                     percent: percent as u8,
                     tasks_per_core: Option::None,
-                    pressure: None.of_cpu(percent, Option::None),
+                    pressure: None.of_cpu(percent, Option::None, false),
                 }),
                 memory: Some(Gauge {
                     used: 1,
