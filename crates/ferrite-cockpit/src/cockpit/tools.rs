@@ -77,17 +77,33 @@ pub(crate) use ferrite_tools::files::{FileSaveState as SaveState, FileStatus, AU
 pub(crate) use ferrite_tools::files::{Editor, FilesView, Sub as FilesSub, Verb as FilesVerb, WorkingSets};
 
 impl CockpitView {
-    /// What the agents of the Threads that worked since the last call may
-    /// have changed shows: the open Changes read again, and each Files
-    /// buffer that holds no edits of its own takes its file's new text.
+    /// What may have changed in a checkout since the last call shows: the
+    /// Changes in view, whoever changed it, and what the agents that worked
+    /// did in theirs. The Changes are read again only if the checkout moved
+    /// (`look_at_changes`; after each such work, from a Server that cannot
+    /// tell), and each Files buffer that holds no edits of its own takes its
+    /// file's new text.
     pub(super) fn follow_workspace(&mut self, cx: &mut Context<Self>) {
-        for thread in std::mem::take(&mut self.tools.worked) {
-            let diff = ferrite_tools::changes::Diff::Changes(thread);
-            if self.tools.changes.read(cx).holds(diff) {
+        let worked = std::mem::take(&mut self.tools.worked);
+        for thread in &worked {
+            let diff = ferrite_tools::changes::Diff::Changes(*thread);
+            let changes = self.tools.changes.read(cx);
+            if changes.holds(diff) && !changes.follows(diff) {
                 self.read_diff(diff, true, cx);
             }
-            self.tools.files.update(cx, |files, cx| files.follow_disk(thread, cx));
+            self.tools.files.update(cx, |files, cx| files.follow_disk(*thread, cx));
         }
+        let shown = self.shown_changes(cx).filter(|thread| !worked.contains(thread));
+        for thread in worked.into_iter().chain(shown) {
+            self.look_at_changes(thread, cx);
+        }
+    }
+
+    /// The Thread whose Changes the Panel shows.
+    fn shown_changes(&self, cx: &gpui::App) -> Option<ThreadKey> {
+        let index = self.panel_pane(cx)?;
+        let shown = self.shown_surface(index, cx)? == SurfaceId::Changes;
+        self.panes[index].thread().filter(|_| shown)
     }
 
     /// ⌘J: the focused Thread's last shell brought forward, or its first

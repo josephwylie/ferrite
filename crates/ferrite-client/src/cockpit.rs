@@ -1611,6 +1611,17 @@ impl Cockpit {
         self.held_mut(machine)?.link.set_file_staged(request)
     }
 
+    /// Where the checkout at `root` stands, to compare with the revision its
+    /// last `changes` said.
+    pub fn changes_revision(
+        &mut self,
+        machine: MachineId,
+        root: &Path,
+    ) -> io::Result<Receiver<io::Result<Option<String>>>> {
+        let request = ferrite_core::changes::Request::Revision { root: root.to_path_buf() };
+        self.held_mut(machine)?.link.changes_revision(request)
+    }
+
     /// Read or save Files content on the computer that owns the workspace.
     pub fn file_operation(
         &mut self,

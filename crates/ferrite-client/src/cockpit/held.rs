@@ -532,6 +532,11 @@ pub(super) trait Link {
 
     fn set_file_staged(&mut self, request: ferrite_core::changes::Request) -> io::Result<Receiver<io::Result<()>>>;
 
+    fn changes_revision(
+        &mut self,
+        request: ferrite_core::changes::Request,
+    ) -> io::Result<Receiver<io::Result<Option<String>>>>;
+
     fn file_operation(
         &mut self,
         request: ferrite_core::file_operations::Request,

@@ -39,6 +39,7 @@ mod sections;
 mod strip;
 pub(in crate::cockpit) mod controls;
 
+use ferrite_prs::pull_request::PrAsk;
 use ferrite_prs::PrTab;
 use super::surfaces::{Close, CloseSelection, Restart, SurfaceAction, SurfaceId, Surfaces, ThreadSurfaces};
 use ferrite_core::Rehold;
@@ -318,7 +319,7 @@ impl CockpitView {
             SurfaceId::Changes => self.ensure_diff(ferrite_tools::changes::Diff::Changes(thread), cx),
             SurfaceId::Overview => self.refresh_context(thread, cx),
             SurfaceId::PullRequest(number) => {
-                self.read_pr_snapshot(ferrite_core::pull_request::PrTarget::thread(thread, *number), true, cx)
+                self.read_pr_snapshot(ferrite_core::pull_request::PrTarget::thread(thread, *number), PrAsk::Again, cx)
             }
             _ => {}
         }
@@ -564,7 +565,7 @@ impl CockpitView {
                 Some(SurfaceId::Changes) => self.ensure_diff(ferrite_tools::changes::Diff::Changes(thread), cx),
                 Some(SurfaceId::PullRequest(number)) => {
                     let target = ferrite_core::pull_request::PrTarget::thread(thread, number);
-                    self.read_pr_snapshot(target, false, cx);
+                    self.read_pr_snapshot(target, PrAsk::Once, cx);
                     let tab = self.panel.surfaces.get(thread).map(|state| state.pr_tab(number));
                     if tab == Some(PrTab::Code) {
                         self.ensure_diff(ferrite_tools::changes::Diff::PullRequest(target), cx);

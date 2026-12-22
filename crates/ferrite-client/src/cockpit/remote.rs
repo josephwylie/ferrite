@@ -1660,6 +1660,16 @@ impl Link for Remote {
         })
     }
 
+    fn changes_revision(
+        &mut self,
+        request: ferrite_core::changes::Request,
+    ) -> io::Result<Receiver<io::Result<Option<String>>>> {
+        self.ask(Op::Changes { request }, |done| match done {
+            Done::Changes { reply: ferrite_core::changes::Reply::Revision { revision } } => Some(revision),
+            _ => None,
+        })
+    }
+
     fn file_operation(
         &mut self,
         request: ferrite_core::file_operations::Request,

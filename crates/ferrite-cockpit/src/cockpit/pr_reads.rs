@@ -1,12 +1,19 @@
 //! When the window asks `gh` for a Thread's PR on its own: as the Thread
-//! is focused, and each time its work may have moved its git or forge
-//! state (`Transcript::published`, HD27).
+//! is focused, each time its work may have moved its git or forge state
+//! (`Transcript::published`, HD27), and while a PR's Code is in view, whose
+//! head a push from anywhere moves.
 //!
 //! Only the root's pump writes what it remembers, and only the root asks,
 //! so it is a plain struct on the root (ADR 0041). The reading itself is
 //! the Facts' (`ask_pr`, `pr_answered`).
 
+use std::time::Instant;
+
+use ferrite_core::pull_request::PrTarget;
+use ferrite_prs::pull_request::PrAsk;
+
 use super::*;
+use crate::pr::AUTO_EVERY;
 
 #[derive(Default)]
 pub(super) struct PrReads {
@@ -16,6 +23,9 @@ pub(super) struct PrReads {
     /// Each Thread's `Transcript::published` as last seen: when it moves,
     /// its PR is read again at once.
     published: std::collections::HashMap<ThreadKey, u64>,
+    /// The PR whose Code is in view, and when it came there or was last read
+    /// for it.
+    code: Option<(PrTarget, Instant)>,
     /// The PR reads `check_pr` would have sent `gh`: (Thread, manual).
     #[cfg(test)]
     pub(crate) asked: Vec<(ThreadKey, bool)>,
@@ -40,6 +50,17 @@ impl PrReads {
             .is_some_and(|seen| seen != count)
     }
 
+    /// `shown` is the PR whose Code is in view at `now`: whether it is due
+    /// to be read again, `AUTO_EVERY` since it came there or was last due.
+    fn code_due(&mut self, shown: Option<PrTarget>, now: Instant) -> bool {
+        let since = self.code.filter(|(target, _)| Some(*target) == shown).map(|(_, at)| at);
+        let due = since.is_some_and(|at| now.saturating_duration_since(at) >= AUTO_EVERY);
+        if due || since.is_none() {
+            self.code = shown.map(|target| (target, now));
+        }
+        due
+    }
+
     /// Forget every Thread `keep` lets go.
     pub(super) fn retain_threads(&mut self, keep: impl Fn(ThreadKey) -> bool) {
         self.published.retain(|thread, _| keep(*thread));
@@ -54,11 +75,22 @@ impl PrReads {
 
 impl CockpitView {
     /// The pump's pacing: the Thread focused since the last frame, and each
-    /// whose work published since, have their PR read.
+    /// whose work published since, have their PR read, and the one whose
+    /// Code is in view now and then.
     pub(super) fn pace_pr_reads(&mut self, cx: &mut Context<Self>) {
         self.refresh_published(cx);
         if let Some(thread) = self.pr_reads.focus_moved(self.focused_thread(cx)) {
             self.check_pr(thread, false, cx);
+        }
+        self.poll_pr_code(cx.background_executor().now(), cx);
+    }
+
+    /// The PR whose Code is in view is read again now and then, so its diff
+    /// follows its head (`ensure_diff`).
+    fn poll_pr_code(&mut self, now: Instant, cx: &mut Context<Self>) {
+        let shown = self.shown_code(cx);
+        if let Some(target) = shown.filter(|_| self.pr_reads.code_due(shown, now)) {
+            self.read_pr_snapshot(target, PrAsk::Quietly, cx);
         }
     }
 

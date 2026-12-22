@@ -496,6 +496,9 @@ pub struct WirePr {
     pub state: WirePrState,
     #[serde(default)]
     pub draft: bool,
+    /// The commit its head is at, once the forge says one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_oid: Option<String>,
     /// Its head branch and the branch it merges into.
     pub head: String,
     pub base: String,
@@ -692,6 +695,7 @@ impl From<forge::PrSnapshot> for WirePr {
                 forge::PrState::Closed => WirePrState::Closed,
             },
             draft: pr.is_draft,
+            head_oid: (!pr.head_oid.is_empty()).then_some(pr.head_oid),
             head: pr.head_ref,
             base: pr.base_ref,
             merge: match pr.merge {

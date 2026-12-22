@@ -558,6 +558,7 @@ struct Server {
     deaf: bool,
     attachments: HashMap<ClientId, Arc<Mutex<ferrite_core::attachment_transfer::Session>>>,
     trees: HashMap<ClientId, tree::Lane>,
+    changes_watched: Arc<ferrite_core::changes::Watches>,
     api_reads: Vec<ApiRead>,
     /// First sends still starting, by the tag the Engine knows them by:
     /// who asked, in which command.
@@ -705,6 +706,7 @@ impl Server {
             deaf: false,
             attachments: HashMap::new(),
             trees: HashMap::new(),
+            changes_watched: Default::default(),
             api_reads: Vec::new(),
             starting: HashMap::new(),
             next_start: 0,
@@ -811,6 +813,7 @@ impl Server {
                 for uploads in self.attachments.values() {
                     if let Ok(mut uploads) = uploads.try_lock() { uploads.expire(); }
                 }
+                self.changes_watched.expire();
             }
             self.answer_bootstraps();
             self.answer_searches();
@@ -1226,9 +1229,9 @@ impl Server {
                 return;
             }
             Op::Changes { request: operation } => {
-                let operation = operation.clone();
+                let (operation, watched) = (operation.clone(), self.changes_watched.clone());
                 self.read_off_pump(id, request, move || {
-                    ferrite_core::changes::execute(operation)
+                    ferrite_core::changes::execute(operation, &watched)
                         .map(|reply| Some(Done::Changes { reply })).map_err(failed)
                 });
                 return;

@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 use gpui::SharedString;
 
-use ferrite_core::protocol::{WirePr, WirePrUnread};
+use ferrite_core::protocol::{WirePr, WirePrState, WirePrUnread};
 use ferrite_core::pull_request::PrTarget;
 
 /// Why the newest read brought no snapshot, and how to say it.
@@ -51,10 +51,26 @@ impl PrFailure {
     }
 }
 
+/// Why a PR is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrAsk {
+    /// It is shown: read unless it has been, or a read is out.
+    Once,
+    /// The operator asked, or it is known to have moved.
+    Again,
+    /// It may have moved: an open PR whose last read stands is read with
+    /// nothing said of it, and a failure leaves that read standing.
+    Quietly,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Status {
     /// A read is out; `request` is the one answer that may land.
     Reading {
+        request: u64,
+    },
+    /// As `Reading`, for a `PrAsk::Quietly`.
+    Looking {
         request: u64,
     },
     Settled,
@@ -107,17 +123,27 @@ impl PrReads {
         self.get(target)?.snapshot.as_ref()
     }
 
-    /// The request to make for `target`, or `None` when (unless `again`) one
-    /// is out already or it has been read before. `again` asks even with a
-    /// read out, which that read's answer then no longer matches. A new
-    /// request clears the failure the last one left: the retry shows at once.
-    pub(crate) fn begin(&mut self, target: PrTarget, again: bool) -> Option<u64> {
-        let read = self.reads.get(&target);
-        if !again && read.is_some() {
-            return None;
+    /// The request to make for `target`, or `None` when `ask` leaves it as it
+    /// is. `Again` asks even with a read out, which that read's answer then
+    /// no longer matches. A new request clears the failure the last one left:
+    /// the retry shows at once.
+    pub(crate) fn begin(&mut self, target: PrTarget, ask: PrAsk) -> Option<u64> {
+        let read = self.reads.get_mut(&target);
+        let request = self.issued + 1;
+        match (ask, read) {
+            (PrAsk::Once, Some(_)) => return None,
+            (PrAsk::Quietly, read) => {
+                let open = |pr: &WirePr| pr.state == WirePrState::Open;
+                let read = read.filter(|read| {
+                    read.status == Status::Settled && read.snapshot.as_ref().is_some_and(open)
+                })?;
+                read.status = Status::Looking { request };
+                self.issued = request;
+                return Some(request);
+            }
+            _ => {}
         }
-        self.issued += 1;
-        let request = self.issued;
+        self.issued = request;
         self.reads
             .entry(target)
             .and_modify(|read| read.status = Status::Reading { request })
@@ -134,10 +160,12 @@ impl PrReads {
         let Some(read) = self.reads.get_mut(&target) else {
             return false;
         };
-        if read.status != (Status::Reading { request }) {
+        let quiet = read.status == (Status::Looking { request });
+        if !quiet && read.status != (Status::Reading { request }) {
             return false;
         }
         match answer {
+            Answer::Failed(_) if quiet => read.status = Status::Settled,
             Answer::Read(pr) => {
                 read.snapshot = Some(*pr);
                 read.status = Status::Settled;
@@ -198,9 +226,10 @@ mod tests {
     #[test]
     fn a_passive_read_asks_once_and_an_explicit_one_supersedes() {
         let mut reads = PrReads::default();
-        let first = reads.begin(target(1), false).unwrap();
-        assert_eq!(reads.begin(target(1), false), None);
-        let second = reads.begin(target(1), true).unwrap();
+        let first = reads.begin(target(1), PrAsk::Once).unwrap();
+        assert_eq!(reads.begin(target(1), PrAsk::Once), None);
+        assert_eq!(reads.begin(target(1), PrAsk::Quietly), None, "one is out");
+        let second = reads.begin(target(1), PrAsk::Again).unwrap();
         assert!(!reads.finish(
             target(1),
             first,
@@ -216,7 +245,7 @@ mod tests {
     #[test]
     fn a_forgotten_target_takes_no_answer() {
         let mut reads = PrReads::default();
-        let request = reads.begin(target(1), false).unwrap();
+        let request = reads.begin(target(1), PrAsk::Once).unwrap();
         reads.forget(target(1));
         assert!(!reads.finish(
             target(1),

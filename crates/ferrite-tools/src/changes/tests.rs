@@ -1,7 +1,9 @@
 //! `ChangesView` in a window of its own: what it draws, what it asks of
 //! the window, and how it answers the window's calls.
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -185,7 +187,7 @@ fn two_files() -> Vec<FileSides> {
 }
 
 fn snapshot(files: Vec<FileSides>) -> std::io::Result<Snapshot> {
-    Ok(Snapshot { files, branches: Vec::new(), staged: Default::default() })
+    Ok(Snapshot { files, branches: Vec::new(), staged: Default::default(), revision: None })
 }
 
 /// Another Thread's Changes, read in a checkout of its own.
@@ -263,7 +265,7 @@ fn answered_at(
 ) {
     let (send, answer) = mpsc::channel();
     let branches = branches.iter().map(|branch| branch.to_string()).collect();
-    send.send(Ok(Snapshot { files, branches, staged: Default::default() })).unwrap();
+    send.send(Ok(Snapshot { files, branches, staged: Default::default(), revision: None })).unwrap();
     changes.update(cx, |changes, cx| {
         let (generation, _) = changes.begin_read(diff(), true, cx).expect("made");
         changes.wait_local(diff(), generation, Origin::new(root, None), Ok(answer), cx);
@@ -373,8 +375,10 @@ fn marking_reviewed_folds_the_file_and_a_press_on_its_head_opens_or_folds_it(cx:
     assert!(shows(cx, "panel-hunks-1"), "a press opens a folded file");
     press_head(1, cx);
     assert!(!shows(cx, "panel-hunks-1"), "and another folds it");
-    read(&changes, two_files(), cx);
-    assert!(shows(cx, "panel-hunks-1"), "a read with none open opens the first not reviewed");
+    let mut files = two_files();
+    files.push(sides("c.rs", "", "new\n"));
+    read(&changes, files, cx);
+    assert!(shows(cx, "panel-hunks-1"), "another diff with none open opens the first not reviewed");
     assert!(!shows(cx, "panel-hunks-0"), "the reviewed one stays folded");
 }
 
@@ -666,7 +670,7 @@ fn an_answer_from_elsewhere_or_from_an_older_read_is_dropped(cx: &mut TestAppCon
     answered_at(&changes, PathBuf::from("/work/moved"), two_files(), &[], cx);
     assert_eq!(files_read(&changes, cx), Some(2), "read where the window reads it now");
     let (send, older) = mpsc::channel();
-    send.send(Ok(Snapshot { files: Vec::new(), branches: Vec::new(), staged: Default::default() })).unwrap();
+    send.send(Ok(Snapshot { files: Vec::new(), branches: Vec::new(), staged: Default::default(), revision: None })).unwrap();
     changes.update(cx, |changes, cx| {
         let (generation, _) = changes.begin_read(diff(), true, cx).unwrap();
         changes.begin_read(diff(), true, cx).unwrap();
@@ -674,6 +678,57 @@ fn an_answer_from_elsewhere_or_from_an_older_read_is_dropped(cx: &mut TestAppCon
     });
     settle(cx);
     assert_eq!(files_read(&changes, cx), Some(2), "an older read's answer is dropped, the list kept");
+}
+
+/// A checkout that stands where the last read found it is not read again;
+/// one that moved is, once however often it is asked while the read is out.
+#[gpui::test]
+fn a_diff_is_read_again_only_when_its_checkout_moved(cx: &mut TestAppContext) {
+    let (_, changes, cx) = open(cx);
+    read(&changes, two_files(), cx);
+    assert!(!changes.read_with(cx, |changes, _| changes.follows(diff())), "a Server that says no revision");
+    let (send, answer) = mpsc::channel();
+    send.send(Ok(Snapshot { files: two_files(), branches: Vec::new(), staged: Default::default(), revision: Some("1".into()) })).unwrap();
+    changes.update(cx, |changes, cx| {
+        let (generation, _) = changes.begin_read(diff(), true, cx).unwrap();
+        assert!(!changes.wants_look(diff()), "a read is out");
+        changes.wait_local(diff(), generation, Origin::new(checkout(), None), Ok(answer), cx);
+    });
+    settle(cx);
+    let heard = record(cx, &changes, ChangesEvent::clone);
+    let look = |revision: &str, cx: &mut VisualTestContext| {
+        let (send, answer) = mpsc::channel();
+        send.send(Ok(Some(revision.to_string()))).unwrap();
+        changes.update(cx, |changes, cx| {
+            assert!(changes.wants_look(diff()));
+            changes.wait_look(diff(), Origin::new(checkout(), None), Ok(answer), cx);
+            assert!(!changes.wants_look(diff()), "one look at a time");
+        });
+        settle(cx);
+    };
+    look("1", cx);
+    assert_eq!(heard.take(), [], "nothing moved, nothing read");
+    look("2", cx);
+    assert_eq!(heard.take(), [ChangesEvent::Read { diff: diff(), keep_shown: true }]);
+}
+
+/// A checkout may answer that it moved with nothing changed in its diff.
+#[gpui::test]
+fn a_read_that_finds_the_same_diff_redraws_nothing(cx: &mut TestAppContext) {
+    let (_, changes, cx) = open(cx);
+    read(&changes, two_files(), cx);
+    changes.update(cx, |changes, cx| changes.run_verb(diff(), Verb::CollapseAll, cx));
+    settle(cx);
+    let redraws = Rc::new(Cell::new(0));
+    let _watch = cx.update(|_, cx| {
+        let redraws = redraws.clone();
+        cx.observe(&changes, move |_, _| redraws.set(redraws.get() + 1))
+    });
+    read(&changes, two_files(), cx);
+    assert_eq!(redraws.get(), 0);
+    assert!(!shows(cx, "panel-hunk-0-0"), "the files stay folded");
+    read(&changes, vec![sides("a.rs", "one\n", "three\n")], cx);
+    assert!(redraws.get() > 0, "another diff is drawn");
 }
 
 /// The window forgets the diffs of Threads it no longer keeps.

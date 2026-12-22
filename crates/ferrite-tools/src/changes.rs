@@ -15,8 +15,9 @@
 //!   the rest folded until the operator opens them.
 //!
 //! The diff is the Review core's (`ferrite_reviewr::ferrite::review_against`),
-//! read off the UI thread whenever the pane opens, the scope changes or
-//! Refresh is pressed.
+//! read off the UI thread when the pane opens, the scope changes or Refresh
+//! is pressed, and again whenever what it is of moves (`at`): the checkout,
+//! or the pull request's head.
 //!
 //! Every diff lives in one view of its own (ADR 0041), `ChangesView`: a
 //! Thread's Changes and each pull request's Code, which the root draws
@@ -186,6 +187,13 @@ impl File {
             staged,
         }
     }
+
+    fn same(&self, other: &File) -> bool {
+        self.path == other.path
+            && self.revision == other.revision
+            && self.staged == other.staged
+            && (self.added, self.removed) == (other.added, other.removed)
+    }
 }
 
 fn revision_of(hunks: &Shown) -> u64 {
@@ -227,7 +235,13 @@ pub struct Changes {
     /// The last stage or unstage git refused, until the next one replaces it
     /// or Refresh clears it.
     stage_failure: Option<StageFailure>,
-    refreshing: bool,
+    /// The newest read is not answered yet.
+    reading: bool,
+    /// What the last read was of: the checkout's revision, or the commit a
+    /// pull request's head was at. `None` from a Server that says none.
+    revision: Option<String>,
+    /// The checkout's revision is being asked for.
+    looking: bool,
     refresh_failure: Option<SharedString>,
 }
 
@@ -256,6 +270,17 @@ impl Changes {
             self.reviewed.remove(&path);
             self.open.insert(path);
         }
+    }
+
+    /// Whether a read found what is shown: the list then stands, its place
+    /// and folds with it, and nothing is drawn again.
+    fn shows(&self, files: &[File], branches: &[String]) -> bool {
+        let Load::Read(shown) = &self.load else {
+            return false;
+        };
+        self.branches == branches
+            && shown.len() == files.len()
+            && shown.iter().zip(files).all(|(shown, file)| shown.same(file))
     }
 
     /// A read landed: its files listed, a review of content since changed
@@ -315,7 +340,9 @@ impl Changes {
             generation: 0,
             stage_generation: 0,
             stage_failure: None,
-            refreshing: false,
+            reading: false,
+            revision: None,
+            looking: false,
             refresh_failure: None,
         }
     }
@@ -571,27 +598,103 @@ impl ChangesView {
     ) -> Option<(u64, ReadScope)> {
         let changes = self.diffs.get_mut(&diff)?;
         changes.generation += 1;
+        changes.reading = true;
         match diff {
             Diff::Changes(_) => {
                 if !(keep_shown && matches!(changes.load, Load::Read(_))) {
                     changes.load = Load::Reading;
+                    cx.notify();
                 }
             }
             Diff::PullRequest(_) => {
-                changes.refreshing = matches!(changes.load, Load::Read(_));
                 changes.refresh_failure = None;
-                if !changes.refreshing {
+                if !matches!(changes.load, Load::Read(_)) {
                     changes.load = Load::Reading;
                 }
+                cx.notify();
             }
         }
-        cx.notify();
         Some((changes.generation, changes.scope.read()))
     }
 
     /// Whether `origin` is still where `diff` is read.
     fn current(&self, diff: Diff, origin: &Origin, cx: &App) -> bool {
         self.origin.read(&diff, cx).as_ref() == Some(origin)
+    }
+
+    /// `diff`, whose read `generation` is answered. `None` for a late
+    /// answer, and for one read where the window no longer reads the diff:
+    /// that one is asked for again.
+    fn answered(
+        &mut self,
+        diff: Diff,
+        generation: u64,
+        origin: &Origin,
+        cx: &mut Context<Self>,
+    ) -> Option<&mut Changes> {
+        let current = self.current(diff, origin, cx);
+        let changes = self.diffs.get_mut(&diff).filter(|changes| changes.generation == generation)?;
+        changes.reading = false;
+        if !current {
+            cx.emit(ChangesEvent::Read { diff, keep_shown: true });
+            return None;
+        }
+        Some(changes)
+    }
+
+    /// What `diff` is of stands at `revision`: read again once the last read
+    /// was of another. While a read is out nothing is asked.
+    pub fn at(&mut self, diff: Diff, revision: &str, cx: &mut Context<Self>) {
+        let Some(changes) = self.diffs.get_mut(&diff) else {
+            return;
+        };
+        let moved = changes.revision.as_deref().is_some_and(|read| read != revision);
+        if moved && changes.reading {
+            return;
+        }
+        changes.revision = Some(revision.to_owned());
+        if moved {
+            cx.emit(ChangesEvent::Read { diff, keep_shown: true });
+        }
+    }
+
+    /// Whether the last read of `diff` said its revision, so that it can be
+    /// compared (`at`).
+    pub fn follows(&self, diff: Diff) -> bool {
+        self.diffs.get(&diff).is_some_and(|changes| changes.revision.is_some())
+    }
+
+    /// Whether the revision of `diff`'s checkout is to be asked for: neither
+    /// a read nor another ask is out.
+    pub fn wants_look(&self, diff: Diff) -> bool {
+        self.follows(diff) && self.diffs.get(&diff).is_some_and(|changes| !changes.reading && !changes.looking)
+    }
+
+    /// Wait on the `answer` to where a Thread's checkout stands.
+    pub fn wait_look(
+        &mut self,
+        diff: Diff,
+        origin: Origin,
+        answer: std::io::Result<std::sync::mpsc::Receiver<std::io::Result<Option<String>>>>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(changes) = self.diffs.get_mut(&diff) else {
+            return;
+        };
+        changes.looking = true;
+        cx.spawn(async move |view, cx| {
+            let revision = answered(answer, cx).await.ok().flatten();
+            view.update(cx, |view, cx| {
+                if let Some(changes) = view.diffs.get_mut(&diff) {
+                    changes.looking = false;
+                }
+                if let Some(revision) = revision.filter(|_| view.current(diff, &origin, cx)) {
+                    view.at(diff, &revision, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Wait on git's `answer` for a Thread's own diff.
@@ -614,24 +717,26 @@ impl ChangesView {
                         .iter()
                         .map(|sides| File::of(sides, snapshot.staged.contains(&sides.file.path)))
                         .collect::<Vec<_>>();
-                    (files, snapshot.branches.into_iter().take(BRANCHES_LISTED).collect())
+                    (files, snapshot.branches.into_iter().take(BRANCHES_LISTED).collect::<Vec<_>>(), snapshot.revision)
                 })
             }).await;
             view.update(cx, |view, cx| {
-                if !view.current(diff, &origin, cx) {
+                let Some(changes) = view.answered(diff, generation, &origin, cx) else {
                     return;
-                }
-                if let Some(changes) = view.diffs.get_mut(&diff).filter(|c| c.generation == generation) {
-                    match outcome {
-                        Ok((files, branches)) => {
-                            changes.branches = branches;
-                            changes.land(files);
+                };
+                match outcome {
+                    Ok((files, branches, revision)) => {
+                        changes.revision = revision;
+                        if changes.shows(&files, &branches) {
+                            return;
                         }
-                        Err(why) => changes.load = Load::Failed(why.to_string().into()),
+                        changes.branches = branches;
+                        changes.land(files);
                     }
-                    changes.relist();
-                    cx.notify();
+                    Err(why) => changes.load = Load::Failed(why.to_string().into()),
                 }
+                changes.relist();
+                cx.notify();
             }).ok();
         }).detach();
     }
@@ -656,27 +761,20 @@ impl ChangesView {
                 })
                 .await;
             view.update(cx, |view, cx| {
-                if !view.current(diff, &origin, cx) {
+                let Some(changes) = view.answered(diff, generation, &origin, cx) else {
                     return;
-                }
-                if let Some(changes) = view
-                    .diffs
-                    .get_mut(&diff)
-                    .filter(|changes| changes.generation == generation)
-                {
-                    changes.refreshing = false;
-                    match files {
-                        Ok(files) => {
-                            changes.land(files);
-                            changes.relist();
-                        }
-                        Err(error) if matches!(changes.load, Load::Read(_)) => {
-                            changes.refresh_failure = Some(error.to_string().into());
-                        }
-                        Err(error) => changes.load = Load::Failed(error.to_string().into()),
+                };
+                match files {
+                    Ok(files) => {
+                        changes.land(files);
+                        changes.relist();
                     }
-                    cx.notify();
+                    Err(error) if matches!(changes.load, Load::Read(_)) => {
+                        changes.refresh_failure = Some(error.to_string().into());
+                    }
+                    Err(error) => changes.load = Load::Failed(error.to_string().into()),
                 }
+                cx.notify();
             })
             .ok();
         })
@@ -716,6 +814,7 @@ impl ChangesView {
                         stage,
                         message: message.to_string().into(),
                     });
+                    cx.notify();
                 }
                 cx.emit(ChangesEvent::Read { diff, keep_shown: true });
             }).ok();
@@ -763,6 +862,7 @@ impl ChangesView {
                     _ => unreachable!(),
                 };
                 cx.emit(ChangesEvent::Read { diff, keep_shown: false });
+                cx.notify();
                 return;
             }
             Verb::CollapseAll => changes.open.clear(),
@@ -908,7 +1008,7 @@ impl ChangesView {
             .flex_1()
             .min_h_0()
             .child(Self::head(diff, changes, inputs, cx))
-            .when(changes.refreshing, |pane| {
+            .when(diff.local_thread().is_none() && changes.reading && matches!(changes.load, Load::Read(_)), |pane| {
                 pane.child(
                     div()
                         .debug_selector(|| "pr-code-refreshing".into())

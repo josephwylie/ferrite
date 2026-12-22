@@ -366,6 +366,7 @@ fn pull_request() -> ReviewPullRequest {
             deletions: Some(12),
             state: WirePrState::Open,
             draft: false,
+            head_oid: None,
             head: "fix/nav-jitter".into(),
             base: "main".into(),
             merge: WireMerge::Clean,

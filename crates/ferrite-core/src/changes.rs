@@ -1,9 +1,13 @@
 //! A workspace's diff and index operations, executed by its owning Server.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
 
+use crate::clock;
+use crate::git_read::CheckoutWatch;
 use crate::spawn::NoConsoleWindow;
 
 use ferrite_reviewr::ferrite::{FileSides, Read};
@@ -29,6 +33,11 @@ pub enum Request {
         path: String,
         staged: bool,
     },
+    /// Where the checkout stands, to compare with the last `Read`'s. Asked
+    /// only of a Server whose `Read` said one.
+    Revision {
+        root: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,8 +47,15 @@ pub enum Reply {
         files: Vec<crate::protocol::WireReviewFile>,
         branches: Vec<String>,
         staged: Vec<String>,
+        /// The checkout's revision before it was read; `None` from a Server
+        /// that keeps none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<String>,
     },
     Staged,
+    Revision {
+        revision: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -47,12 +63,65 @@ pub struct Snapshot {
     pub files: Vec<FileSides>,
     pub branches: Vec<String>,
     pub staged: HashSet<String>,
+    pub revision: Option<String>,
 }
 
-pub fn execute(request: Request) -> Result<Reply, String> {
+/// How long a checkout stays watched after a window last asked where it
+/// stands. One showing it asks every two seconds.
+const UNASKED: Duration = Duration::from_secs(30);
+
+/// The checkouts whose Changes a window shows, each watched once however
+/// many windows show it.
+#[derive(Default)]
+pub struct Watches {
+    held: Mutex<HashMap<PathBuf, Watched>>,
+}
+
+struct Watched {
+    watch: CheckoutWatch,
+    revision: String,
+    asked: Instant,
+}
+
+impl Watches {
+    /// A name for how the checkout at `root` stands: while it is the same,
+    /// git would answer the same. Taken before git reads, so a write during
+    /// the read moves the next one. `None` outside a checkout.
+    fn revision(&self, root: &Path) -> Option<String> {
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        if !held.contains_key(root) {
+            let watched = Watched {
+                watch: CheckoutWatch::open(root)?,
+                revision: String::new(),
+                asked: clock::instant(),
+            };
+            held.insert(root.to_path_buf(), watched);
+        }
+        let watched = held.get_mut(root)?;
+        watched.asked = clock::instant();
+        if watched.watch.moved() {
+            // The time names it, so no watch and no Server ever repeats one.
+            let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+            watched.revision = now.as_nanos().to_string();
+        }
+        Some(watched.revision.clone())
+    }
+
+    /// Let go of each checkout no window has asked about for `UNASKED`.
+    pub fn expire(&self) {
+        let now = clock::instant();
+        self.held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|_, watched| now.saturating_duration_since(watched.asked) < UNASKED);
+    }
+}
+
+pub fn execute(request: Request, watches: &Watches) -> Result<Reply, String> {
     match request {
         Request::Read { root, scope } => {
             let root = root_path(&root)?;
+            let revision = watches.revision(&root);
             let (read, base) = match scope {
                 Scope::All => (Read::Branch, None),
                 Scope::Uncommitted => (Read::Uncommitted, None),
@@ -90,6 +159,7 @@ pub fn execute(request: Request) -> Result<Reply, String> {
                 files: files.into_iter().map(Into::into).collect(),
                 branches,
                 staged,
+                revision,
             })
         }
         Request::SetStaged { root, path, staged } => {
@@ -104,6 +174,10 @@ pub fn execute(request: Request) -> Result<Reply, String> {
                 )?;
             }
             Ok(Reply::Staged)
+        }
+        Request::Revision { root } => {
+            let root = dunce::canonicalize(root).map_err(|error| error.to_string())?;
+            Ok(Reply::Revision { revision: watches.revision(&root) })
         }
     }
 }
@@ -173,12 +247,14 @@ impl Reply {
                 files,
                 branches,
                 staged,
+                revision,
             } => Some(Snapshot {
                 files: files.into_iter().map(Into::into).collect(),
                 branches,
                 staged: staged.into_iter().collect(),
+                revision,
             }),
-            Self::Staged => None,
+            Self::Staged | Self::Revision { .. } => None,
         }
     }
 }
@@ -186,6 +262,55 @@ impl Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clock::ThreadFixture;
+
+    fn execute(request: Request) -> Result<Reply, String> {
+        super::execute(request, &Watches::default())
+    }
+
+    /// The revision a read said stands until the checkout moves, for an
+    /// edit and for a commit; a checkout asked about no more is let go.
+    #[test]
+    fn a_checkouts_revision_moves_with_an_edit_and_a_commit() {
+        let root = repo("revision");
+        let watches = Watches::default();
+        let read = |scope| super::execute(Request::Read { root: root.clone(), scope }, &watches).unwrap().snapshot().unwrap().revision;
+        let stands = || match super::execute(Request::Revision { root: root.clone() }, &watches).unwrap() {
+            Reply::Revision { revision } => revision,
+            other => panic!("{other:?}"),
+        };
+        // The file watcher rings no bell.
+        let until = |lost: &str, look: &dyn Fn() -> bool| {
+            let started = Instant::now();
+            while !look() {
+                assert!(started.elapsed() < Duration::from_secs(60), "{lost}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let settled = || until("the checkout comes to rest", &|| {
+            let was = stands();
+            std::thread::sleep(Duration::from_millis(200));
+            stands() == was
+        });
+        let first = read(Scope::Uncommitted);
+        assert!(first.is_some());
+        settled();
+        let first = stands();
+        assert_eq!(read(Scope::Uncommitted), first, "nothing moved");
+        std::fs::write(root.join("a.txt"), "edited\n").unwrap();
+        until("the edit is heard", &|| stands() != first);
+        settled();
+        let edited = stands();
+        git(&root, &["commit", "-qam", "from a terminal"]).unwrap();
+        assert_ne!(stands(), edited, "a commit");
+
+        let clock = ThreadFixture::install(clock::now());
+        watches.expire();
+        assert_eq!(watches.held.lock().unwrap().len(), 1);
+        clock.advance(UNASKED);
+        watches.expire();
+        assert!(watches.held.lock().unwrap().is_empty(), "no window shows it");
+    }
 
     fn repo(name: &str) -> PathBuf {
         let root =

@@ -60,13 +60,13 @@ impl CockpitView {
         }
     }
 
-    /// Read `target`'s PR whole for its Surface, unless a read is out, or
-    /// (without `again`) it has been read. Tests and captures never run the
-    /// forge's CLI: only a fixture world's forge answers them.
+    /// Read `target`'s PR whole for its Surface, unless `ask` leaves it as
+    /// it is. Tests and captures never run the forge's CLI: only a fixture
+    /// world's forge answers them.
     pub(in crate::cockpit) fn read_pr_snapshot(
         &mut self,
         target: PrTarget,
-        again: bool,
+        ask: PrAsk,
         cx: &mut Context<Self>,
     ) {
         let Some(path) = self.pr_source_path(target.source, cx) else {
@@ -77,7 +77,7 @@ impl CockpitView {
         }
         let Some(request) = self
             .pull_request
-            .update(cx, |reader, _| reader.begin_read(target, again))
+            .update(cx, |reader, _| reader.begin_read(target, ask))
         else {
             return;
         };
@@ -119,7 +119,7 @@ impl CockpitView {
                 .any(|id| matches!(id, SurfaceId::PullRequest(_)))
         });
         if let Some(target) = self.pr_tab_target(thread).filter(|_| open) {
-            self.read_pr_snapshot(target, true, cx);
+            self.read_pr_snapshot(target, PrAsk::Again, cx);
         }
     }
 
@@ -145,6 +145,19 @@ impl CockpitView {
             (thread, SurfaceId::PullRequest(number)) => Some(PrTarget::thread(thread, number)),
             _ => None,
         }
+    }
+
+    /// The PR whose Code the window shows: the Panel's, or the PRs' open one.
+    pub(in crate::cockpit) fn shown_code(&self, cx: &gpui::App) -> Option<PrTarget> {
+        if self.prs_shown() {
+            return self.prs.read(cx).open().filter(|(_, tab)| *tab == PrTab::Code).map(|(target, _)| target);
+        }
+        let target = self.shown_pr(cx)?;
+        let PrSource::Thread(thread) = target.source else {
+            return None;
+        };
+        let tab = self.panel.surfaces.get(thread)?.pr_tab(target.number);
+        (tab == PrTab::Code).then_some(target)
     }
 
     /// The snapshot of `thread`'s PR, once read.
@@ -262,7 +275,7 @@ impl CockpitView {
         cx: &mut Context<Self>,
     ) {
         match *event {
-            PrEvent::Read(target) => self.read_pr_snapshot(target, true, cx),
+            PrEvent::Read(target) => self.read_pr_snapshot(target, PrAsk::Again, cx),
             PrEvent::SelectTab(target, tab) => {
                 if tab == PrTab::Code {
                     self.ensure_diff(ferrite_tools::changes::Diff::PullRequest(target), cx);

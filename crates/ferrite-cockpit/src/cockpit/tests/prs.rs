@@ -82,6 +82,7 @@ fn full_pr() -> WirePr {
         deletions: None,
         state: WirePrState::Open,
         draft: false,
+        head_oid: None,
         head: "feature/7".into(),
         base: "main".into(),
         merge: ferrite_core::protocol::WireMerge::Clean,
@@ -289,6 +290,12 @@ fn a_project_pr_opened_on_code_reads_its_diff(cx: &mut TestAppContext) {
         let files = ferrite_core::protocol::sides_of_unified("diff --git a/remote.rs b/remote.rs\n--- a/remote.rs\n+++ b/remote.rs\n@@ -1 +1 @@\n-old\n+remote\n");
         view.cockpit.update(cx, |cockpit, _| cockpit.fixture_forge_diff(world.path.clone(), 7, files));
         view.cockpit.update(cx, |cockpit, _| cockpit.fixture_forge_diff(world.path.clone(), 3, Vec::new()));
+        let pr = ReviewPullRequest {
+            noun: "PR".into(),
+            pr: Ok(WirePr { number: 3, ..full_pr() }),
+            unread: None,
+        };
+        view.cockpit.update(cx, |cockpit, _| cockpit.fixture_forge_numbered(world.path.clone(), 3, pr));
     });
     let read = |number: u64, cx: &mut gpui::VisualTestContext| {
         let diff = Diff::PullRequest(PrTarget::project(world.project, number));

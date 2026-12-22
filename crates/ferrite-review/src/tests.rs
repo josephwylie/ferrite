@@ -328,6 +328,7 @@ fn an_empty_approval_shows_its_verdict_in_the_slot(cx: &mut TestAppContext) {
                     deletions: None,
                     state: WirePrState::Open,
                     draft: false,
+                    head_oid: None,
                     head: "f".into(),
                     base: "main".into(),
                     merge: WireMerge::Clean,

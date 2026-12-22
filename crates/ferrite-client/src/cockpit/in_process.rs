@@ -76,6 +76,7 @@ pub(super) struct InProcess {
     browser_accepts: bool,
     /// Its Factory, answering Factory asks as a Server's would.
     factory: factory::FactoryFixture,
+    changes_watched: std::sync::Arc<ferrite_core::changes::Watches>,
     /// What its Server said besides its Engine, for the next `poll`.
     heard: Vec<ServerMessage>,
 }
@@ -96,6 +97,7 @@ impl InProcess {
             session_roots: Vec::new(),
             browser_accepts: false,
             factory: Default::default(),
+            changes_watched: Default::default(),
             heard: Vec::new(),
         }
     }
@@ -375,15 +377,28 @@ impl Link for InProcess {
         &mut self,
         request: ferrite_core::changes::Request,
     ) -> io::Result<Receiver<io::Result<ferrite_core::changes::Snapshot>>> {
+        let watched = self.changes_watched.clone();
         Ok(read_here(move || {
-            ferrite_core::changes::execute(request)?
+            ferrite_core::changes::execute(request, &watched)?
                 .snapshot()
                 .ok_or_else(|| "Missing Changes snapshot".into())
         }))
     }
 
     fn set_file_staged(&mut self, request: ferrite_core::changes::Request) -> io::Result<Receiver<io::Result<()>>> {
-        Ok(read_here(move || ferrite_core::changes::execute(request).map(|_| ())))
+        let watched = self.changes_watched.clone();
+        Ok(read_here(move || ferrite_core::changes::execute(request, &watched).map(|_| ())))
+    }
+
+    fn changes_revision(
+        &mut self,
+        request: ferrite_core::changes::Request,
+    ) -> io::Result<Receiver<io::Result<Option<String>>>> {
+        let watched = self.changes_watched.clone();
+        Ok(read_here(move || match ferrite_core::changes::execute(request, &watched)? {
+            ferrite_core::changes::Reply::Revision { revision } => Ok(revision),
+            _ => Err("Missing Changes revision".into()),
+        }))
     }
 
     fn file_operation(

@@ -58,6 +58,7 @@ use gpui::{
 
 use crate::PrTab;
 use action::{ActionState, PrActions, Stage};
+pub use read::PrAsk;
 use read::{stamp_age, Answer, PrFailure, PrRead, PrReads};
 
 pub mod action;
@@ -442,10 +443,10 @@ impl PullRequestView {
         self.reads.snapshot(target)
     }
 
-    /// A read of `target` asked for, unless one is out or (without
-    /// `again`) it has been read: the request to wait on.
-    pub fn begin_read(&mut self, target: PrTarget, again: bool) -> Option<u64> {
-        self.reads.begin(target, again)
+    /// A read of `target` asked for, unless `ask` leaves it as it is: the
+    /// request to wait on.
+    pub fn begin_read(&mut self, target: PrTarget, ask: PrAsk) -> Option<u64> {
+        self.reads.begin(target, ask)
     }
 
     /// `target` read as `pr`, as a fixture world has it.

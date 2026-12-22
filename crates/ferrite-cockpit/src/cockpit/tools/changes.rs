@@ -59,11 +59,39 @@ impl CockpitView {
         }
     }
 
-    /// `diff`, made and read the first time it is asked for.
+    /// `diff`, made and read the first time it is asked for. A pull
+    /// request's is read once its snapshot says where its head is, and again
+    /// each time that moves.
     pub(in crate::cockpit) fn ensure_diff(&mut self, diff: Diff, cx: &mut Context<Self>) {
+        let head = match diff {
+            Diff::Changes(_) => None,
+            Diff::PullRequest(target) => match self.pull_request.read(cx).snapshot(target) {
+                Some(pr) => pr.head_oid.clone(),
+                None => return,
+            },
+        };
         if self.tools.changes.update(cx, |changes, _| changes.make(diff)) {
             self.read_diff(diff, false, cx);
         }
+        if let Some(head) = head {
+            self.tools.changes.update(cx, |changes, cx| changes.at(diff, &head, cx));
+        }
+    }
+
+    /// Ask where `thread`'s checkout stands; its Changes are read again if
+    /// it moved since they were.
+    pub(in crate::cockpit) fn look_at_changes(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
+        let diff = Diff::Changes(thread);
+        if !self.tools.changes.read(cx).wants_look(diff) {
+            return;
+        }
+        let Some(origin) = self.changes_origin(diff, cx) else {
+            return;
+        };
+        let answer = self
+            .cockpit
+            .update(cx, |cockpit, _| cockpit.changes_revision(diff.machine(), origin.root()));
+        self.tools.changes.update(cx, |changes, cx| changes.wait_look(diff, origin, answer, cx));
     }
 
     /// Ask for `diff` in its scope, and hand the answer to the Changes.

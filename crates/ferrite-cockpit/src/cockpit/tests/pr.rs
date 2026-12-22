@@ -181,6 +181,7 @@ pub(super) fn snapshot(
         deletions: None,
         state,
         draft: false,
+        head_oid: None,
         head: "fix/nav".into(),
         base: "main".into(),
         merge: WireMerge::Clean,
@@ -475,13 +476,12 @@ fn a_thread_pr_restored_on_code_reads_its_diff(cx: &mut TestAppContext) {
     view.update(cx, |view, cx| {
         view.fixture_pr_snapshot(thread, snapshot(WirePrState::Open), cx)
     });
-    for _ in 0..5 {
-        tick(cx);
-    }
-    let read = view.read_with(cx, |view, cx| {
-        view.tools.changes.read(cx).files_read(Diff::PullRequest(PrTarget::thread(thread, 48)))
+    // The restored Code view reads its diff.
+    until(cx, |cx| {
+        view.read_with(cx, |view, cx| {
+            view.tools.changes.read(cx).files_read(Diff::PullRequest(PrTarget::thread(thread, 48))) == Some(1)
+        })
     });
-    assert_eq!(read, Some(1), "the restored Code view reads its diff");
 }
 
 /// Published Code keeps its own content and leaves local Changes as it was.

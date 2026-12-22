@@ -6,7 +6,7 @@ use ferrite_core::pull_request::{PrSource, PrTarget};
 use ferrite_prs::pull_request::action::Stage;
 #[cfg(feature = "visual-reference")]
 use ferrite_prs::pull_request::action::{ActionState, Retry};
-use ferrite_prs::pull_request::PrAction;
+use ferrite_prs::pull_request::{PrAction, PrAsk};
 use gpui::ClipboardItem;
 
 use crate::cockpit::{CockpitView, Handoff};
@@ -106,7 +106,7 @@ impl CockpitView {
             return;
         }
         for (target, _) in &checking {
-            self.read_pr_snapshot(*target, true, cx);
+            self.read_pr_snapshot(*target, PrAsk::Again, cx);
         }
         self.pull_request
             .update(cx, |reader, cx| reader.unread_are_done(&checking, cx));
