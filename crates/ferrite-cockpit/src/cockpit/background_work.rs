@@ -220,11 +220,11 @@ fn running_work(open: &ferrite_client::cockpit::ThreadView<'_>, facts: Option<&T
 type Stop = (ThreadKey, u64, StopTarget);
 
 /// How background work that runs no more came to its end.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Ended {
     Done,
-    /// The provider's reason.
-    Failed(String),
+    /// With the code it exited with, where the provider said.
+    Failed(Option<i64>),
     Stopped,
     /// Its Session ended first, so how it would have ended is not known.
     CutOff,
@@ -236,20 +236,21 @@ impl Ended {
         Some(match &call.state {
             ToolState::Running => return None,
             ToolState::Ok => Self::Done,
-            ToolState::Failed(reason) => Self::Failed(reason.clone()),
+            ToolState::Failed(_) => Self::Failed(pane::shell(call).exit),
             ToolState::Stopped => Self::Stopped,
             ToolState::Unavailable => Self::CutOff,
         })
     }
 
-    /// The last line of a command's output.
-    pub(super) fn line(self) -> SharedString {
-        match self {
+    /// The last line of a command's output; none for a failure without a
+    /// code, whose output is the reason.
+    pub(super) fn line(&self) -> Option<SharedString> {
+        Some(match self {
             Self::Done => "[exited with code 0]".into(),
-            Self::Failed(reason) => reason.into(),
+            Self::Failed(code) => format!("[exited with code {}]", (*code)?).into(),
             Self::Stopped => "[stopped]".into(),
             Self::CutOff => "[cut off when the session ended]".into(),
-        }
+        })
     }
 }
 
@@ -705,7 +706,7 @@ impl CockpitView {
             .map(|(call, ended)| Finished {
                 call: call.call.clone(),
                 title: label(call),
-                ended: ended.clone(),
+                ended: *ended,
                 took: timings
                     .get(&call.call)
                     .map(|timing| ferrite_core::progress::settled_duration_label(timing.elapsed())),
@@ -883,7 +884,7 @@ struct BranchFace {
     call: Option<ToolBlock>,
 }
 
-/// The branches of `work`, in the order the line counts it by kind.
+/// The branches of `work`: by kind as the line counts it, then as started.
 fn branches(inputs: &BackgroundInputs, work: &[Work]) -> Vec<BranchFace> {
     let mut branches: Vec<BranchFace> = work
         .iter()
@@ -893,7 +894,10 @@ fn branches(inputs: &BackgroundInputs, work: &[Work]) -> Vec<BranchFace> {
             work: work.clone(),
         })
         .collect();
-    branches.sort_by_key(|branch| branch.work.task.kind);
+    branches.sort_by_key(|branch| {
+        let BackgroundTask { kind, launched, .. } = branch.work.task;
+        (kind, launched.is_none(), launched)
+    });
     branches
 }
 

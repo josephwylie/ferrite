@@ -95,9 +95,9 @@ impl BackgroundView {
             list = list.child(group("background-finished", "Finished", count).children(
                 inputs.finished.iter().rev().enumerate().map(|(index, finished)| {
                     let call = inputs.calls.get(&finished.call);
-                    let (hue, sub) = match &finished.ended {
+                    let (hue, sub) = match finished.ended {
                         Ended::Done => (OK, None),
-                        Ended::Failed(reason) => (DANGER, Some(reason.clone())),
+                        Ended::Failed(_) => (DANGER, Some("Failed".into())),
                         Ended::Stopped => (TEXT_3, Some("Stopped".into())),
                         Ended::CutOff => (TEXT_3, Some("Cut off".into())),
                     };
@@ -226,14 +226,19 @@ pub(in crate::cockpit) fn output_block(call: &ToolBlock, command: bool) -> Div {
     if command && !agent && !call.summary.is_empty() {
         lines.push(format!("$ {}", call.summary).into());
     }
-    let text = call.output.as_ref().map(|output| output.text.as_str()).unwrap_or("");
+    let text = match ended {
+        // Less the code, which the last line says.
+        Some(Ended::Failed(_)) => pane::shell(call).output,
+        _ => call.output.as_ref().map(|output| output.text.as_str()),
+    }
+    .unwrap_or("");
     let shown: Vec<&str> = text.lines().collect();
     let tail = &shown[shown.len().saturating_sub(TAIL_LINES)..];
     if tail.is_empty() && ended.is_none() {
         lines.push("No output yet".into());
     }
     lines.extend(tail.iter().map(|line| SharedString::from(line.to_string())));
-    lines.extend(ended.filter(|_| !agent).map(Ended::line));
+    lines.extend(ended.filter(|_| !agent).and_then(|ended| ended.line()));
     div()
         .debug_selector(|| "background-output".into())
         .flex()

@@ -1582,12 +1582,14 @@ impl Decoder {
                 .filter(|path| !path.is_empty())
                 .and_then(super::shell_output::read_output)
                 .unwrap_or_default();
-            let exit_code = exit_code(&summary);
-            // A failure with nothing printed says why in the CLI's words.
-            let output = if stdout.is_empty() && is_error {
-                summary
-            } else {
-                stdout.clone()
+            let (stdout, said) = exit_line(stdout);
+            let exit_code = exit_code(&summary).or(said);
+            let output = match exit_code {
+                // As a foreground Bash call reports it.
+                Some(code) if is_error => format!("Exit code {code}\n{stdout}"),
+                // A failure with nothing printed says why in the CLI's words.
+                _ if stdout.is_empty() && is_error => summary,
+                _ => stdout.clone(),
             };
             (
                 output,
@@ -1675,6 +1677,20 @@ fn exit_code(summary: &str) -> Option<i64> {
         .take_while(|ch| ch.is_ascii_digit() || *ch == '-')
         .collect();
     digits.parse().ok()
+}
+
+/// A background command's output without the `[exited with code 7]` line
+/// the CLI may end it with, and that code.
+fn exit_line(stdout: String) -> (String, Option<i64>) {
+    let printed = stdout.trim_end();
+    let (before, last) = printed.rsplit_once('\n').unwrap_or(("", printed));
+    match last
+        .strip_prefix("[exited with code ")
+        .and_then(|rest| rest.strip_suffix(']')?.parse().ok())
+    {
+        Some(code) => (before.trim_end().to_owned(), Some(code)),
+        None => (stdout, None),
+    }
 }
 
 /// The identity of one part of a frame: its `uuid`. A frame with none gets
@@ -2236,6 +2252,49 @@ mod tests {
         assert_eq!(children[0].key(), &original);
         assert_eq!(children[0].status(), AgentStatus::Idle);
         assert_eq!(children[0].info().parent, Some(Subject::Main));
+    }
+
+    /// A failed background command hands back its code once, whether the
+    /// CLI's summary says it or the last line of its output, and what it
+    /// printed.
+    #[test]
+    fn a_failed_background_command_hands_back_its_code_and_output() {
+        let file = std::env::temp_dir().join(format!("ferrite-exit-{}.output", std::process::id()));
+        let handed_back = |printed: &str, summary: &str| {
+            std::fs::write(&file, printed).unwrap();
+            let mut decoder = Decoder::default();
+            [
+                json!({"type":"assistant","session_id":"s1","parent_tool_use_id":null,"uuid":"m1",
+                    "message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"call",
+                    "name":"Bash","input":{"command":"x","run_in_background":true}}]}}),
+                json!({"type":"user","session_id":"s1","parent_tool_use_id":null,"uuid":"m2",
+                    "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call",
+                    "content":"Command running in background with ID: b1."}]},
+                    "tool_use_result":{"backgroundTaskId":"b1"}}),
+                json!({"type":"system","subtype":"task_notification","session_id":"s1","uuid":"t1",
+                    "task_id":"b1","tool_use_id":"call","status":"failed",
+                    "output_file":file.to_str().unwrap(),"summary":summary}),
+            ]
+            .iter()
+            .flat_map(|frame| decoder.decode(&frame.to_string()))
+            .filter_map(|event| match event {
+                SessionEvent::ToolCompleted { output, is_error: true, result, .. } => Some((output, result)),
+                _ => None,
+            })
+            .last()
+            .expect("a handback")
+        };
+        let summary = "Background command \"x\" failed with exit code 3";
+        for (printed, summary, output) in [
+            ("oops\n", summary, "Exit code 3\noops\n"),
+            ("\n[exited with code 3]\n", summary, "Exit code 3\n"),
+            ("oops\n[exited with code 3]\n", "Background command \"x\" failed", "Exit code 3\noops"),
+        ] {
+            let (said, result) = handed_back(printed, summary);
+            assert_eq!(said, output);
+            assert!(matches!(result, ferrite_core::ToolResult::Command { exit_code: Some(3), .. }));
+        }
+        let _ = std::fs::remove_file(file);
     }
 
     /// A stop as the CLI sends it: the kill and the handback, then what the

@@ -91,34 +91,49 @@ fn details_lists_the_work_under_the_line_until_hide(cx: &mut TestAppContext) {
     assert_eq!(drawn(cx, "background-details"), "Details", "the next line starts shut");
 }
 
-/// Launch `command` into the background from a turn that then ends.
-fn launch_command(fake: &Fake, command: &str, title: &str) {
+/// Launch `command` into the background as `call`, the provider's task
+/// `task:<call>`.
+fn launch_command(fake: &Fake, call: &str, command: &str, title: &str) {
     let send = |event: SessionEvent| fake.streams.borrow()[0].send(event).unwrap();
     send(SessionEvent::ToolStarted {
-        id: "call".into(),
+        id: call.into(),
         name: "Bash".into(),
         input: serde_json::json!({"command": command, "description": title}),
     });
     send(SessionEvent::ToolCompleted {
-        id: "call".into(),
+        id: call.into(),
         output: "Command running in background with ID: b1.".into(),
         is_error: false,
-        result: ferrite_core::ToolResult::Background { task: "b1".into() },
-    });
-    send(SessionEvent::TurnEnded {
-        outcome: ferrite_core::TurnOutcome::Completed,
-        cost_usd: None,
+        result: ferrite_core::ToolResult::Background { task: format!("task:{call}") },
     });
 }
 
-/// A command's branch holds what it ran and prints as the command does.
+fn end_turn(fake: &Fake) {
+    fake.streams.borrow()[0]
+        .send(SessionEvent::TurnEnded {
+            outcome: ferrite_core::TurnOutcome::Completed,
+            cost_usd: None,
+        })
+        .unwrap();
+}
+
+/// A command's branch holds what it ran and prints as the command does; the
+/// commands stand in the order they started, whatever the provider's.
 #[gpui::test]
 fn a_commands_branch_shows_its_command_and_live_output(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("background-tree-command", 1);
     let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    launch_command(&fake, "cargo test --workspace", "Run the tests");
+    let held = hold_wall_clock();
+    launch_command(&fake, "call", "cargo test --workspace", "Run the tests");
+    tick(cx);
+    held.advance(Duration::from_secs(1));
+    launch_command(&fake, "later", "npm run dev", "Start the server");
+    end_turn(&fake);
+    running(&fake, &[("task:later", "Start the server"), ("task:call", "Run the tests")]);
     tick(cx);
     press_details(cx);
+    let (first, second) = (bounds(cx, "background-tree-call".into()), bounds(cx, "background-tree-later".into()));
+    assert!(first.top() < second.top(), "as started");
     let branch = drawn(cx, "background-tree-call");
     assert!(branch.contains("Run the tests") && branch.contains("cargo test --workspace"), "{branch}");
     fake.streams.borrow()[0]
@@ -579,39 +594,49 @@ fn the_lines_clock_widens_clear_of_details(cx: &mut TestAppContext) {
     assert!(wide.right() <= details.left(), "the clock stays clear of Details");
 }
 
-/// A command its Session's end cut off has no exit code: the Background tab
-/// says it was cut off, not that it exited.
+/// The Background tab says how a command ended once: a failure by its code
+/// under what it printed; a command its Session's end cut off by that, as
+/// it has no code.
 #[gpui::test]
-fn a_command_its_sessions_end_cut_off_does_not_read_as_exited(cx: &mut TestAppContext) {
-    let (core, fake) = cockpit("background-cut-off", 1);
+fn a_finished_command_says_once_how_it_ended(cx: &mut TestAppContext) {
+    let (core, fake) = cockpit("background-ended", 1);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     let send = |event: SessionEvent| fake.streams.borrow()[0].send(event).unwrap();
-    send(SessionEvent::ToolStarted {
-        id: "call".into(),
-        name: "Bash".into(),
-        input: serde_json::json!({"command": "npm run dev", "description": "Start the dev server"}),
-    });
+    launch_command(&fake, "failed", "echo oops; exit 3", "Fail");
+    launch_command(&fake, "cut", "npm run dev", "Start the dev server");
+    end_turn(&fake);
     send(SessionEvent::ToolCompleted {
-        id: "call".into(),
-        output: "Command running in background with ID: b1.".into(),
-        is_error: false,
-        result: ferrite_core::ToolResult::Background { task: "b1".into() },
-    });
-    send(SessionEvent::TurnEnded {
-        outcome: ferrite_core::TurnOutcome::Completed,
-        cost_usd: None,
+        id: "failed".into(),
+        output: "Exit code 3\noops\n".into(),
+        is_error: true,
+        result: ferrite_core::ToolResult::Command {
+            stdout: "oops\n".into(),
+            stderr: String::new(),
+            exit_code: Some(3),
+            duration_ms: None,
+        },
     });
     send(SessionEvent::Closed { reason: "the session ended".into() });
     tick(cx);
     open_background_tab(&view, cx);
-    let row = bounds(cx, "background-finished-0".into());
-    cx.simulate_click(row.center(), gpui::Modifiers::none());
-    tick(cx);
-    let text = |cx: &mut gpui::VisualTestContext, selector: &str| {
-        cx.update(|window, _| window.debug_text(selector)).unwrap_or_default().join(" ")
+    let mut opened = |row: &str, says: &str| {
+        assert!(drawn(cx, row).contains(says), "{}", drawn(cx, row));
+        let press = |cx: &mut gpui::VisualTestContext| {
+            let at = bounds(cx, row.to_owned()).center();
+            cx.simulate_click(at, gpui::Modifiers::none());
+            tick(cx);
+        };
+        press(cx);
+        let output = cx.update(|window, _| window.debug_text("background-output")).unwrap();
+        press(cx);
+        output
     };
-    assert!(text(cx, "background-finished-0").contains("Cut off"));
-    let output = text(cx, "background-output");
-    assert!(!output.contains("exited"), "{output}");
-    assert!(output.contains("cut off when the session ended"), "{output}");
+    assert_eq!(
+        opened("background-finished-0", "Cut off"),
+        ["$ npm run dev", "[cut off when the session ended]"]
+    );
+    assert_eq!(
+        opened("background-finished-1", "Failed"),
+        ["$ echo oops; exit 3", "oops", "[exited with code 3]"]
+    );
 }

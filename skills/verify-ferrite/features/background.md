@@ -34,6 +34,8 @@ Preconditions:
   chat. `cmd-[` (`ctrl-[` on Windows) goes back; `background-tree` is still drawn.
 - **Hide.** Click `background-details` again: `nothing drawn` for `background-tree`.
 - **Stop.** Click `background-stop-all`: the line and its list go.
+- **Failed.** Ask for `echo oops; sleep 20; exit 3` in the background. In the Background tab
+  its Finished row reads `Failed`; open, it prints `oops` once and ends `[exited with code 3]`.
 - **Cut off.** Start a background command again, then end the Session with
   `fv cli -- thread close <id>` and `thread revive <id>`. In the Background tab its Finished
   row reads `Cut off`, and its output ends `[cut off when the session ended]`.
