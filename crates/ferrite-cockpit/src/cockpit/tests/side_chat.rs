@@ -861,3 +861,35 @@ fn a_refused_fork_leaves_its_tab_waiting_for_none(cx: &mut TestAppContext) {
     let refused = view.read_with(cx, |view, cx| view.panel.side_chat.read(cx).fork(owner, tabs[1]));
     assert_eq!(refused, None, "the refused tab took no fork");
 }
+
+/// Escape in the side chat stops its own agent and never the Thread's.
+#[gpui::test]
+fn escape_in_the_side_chat_stops_only_its_own_agent(cx: &mut TestAppContext) {
+    let (view, fake, cx) = answered("side-chat-escape", cx);
+    open_chat(&view, cx);
+    let owner = owner(&view, cx);
+    view.update(cx, |view, cx| {
+        let _ = view.cockpit.update(cx, |cockpit, _| cockpit.send(owner, "keep working".into()));
+    });
+    let streams = |at: usize, event: SessionEvent| fake.streams.borrow()[at].send(event).unwrap();
+    streams(0, SessionEvent::TextDelta { text: "On it.\n\n".into() });
+    tick(cx);
+    cx.simulate_keystrokes("escape");
+    tick(cx);
+    assert_eq!(*fake.interrupts.borrow(), 0, "the Thread's agent works on");
+
+    streams(
+        0,
+        SessionEvent::TurnEnded {
+            outcome: ferrite_core::TurnOutcome::Completed,
+            cost_usd: None,
+        },
+    );
+    cx.simulate_input("what is alpha?");
+    cx.simulate_keystrokes("enter");
+    streams(1, SessionEvent::TextDelta { text: "Alpha is\n\n".into() });
+    tick(cx);
+    cx.simulate_keystrokes("escape");
+    tick(cx);
+    assert_eq!(*fake.interrupts.borrow(), 1, "the side chat's agent stops");
+}
