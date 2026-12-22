@@ -271,7 +271,7 @@ Composer and opens the next turn. Settings picks which one Enter sends;
 Cmd+Enter (Ctrl+Enter) sends the other. (At rest that key sends and goes on
 to the next open Thread that can take a reply, or from a Draft to a fresh
 one. Nothing it goes on to is sent or answered by a held key, or by a press in
-the first half second.) Grok takes nothing mid-turn, so
+the first half second, except words typed there since.) Grok takes nothing mid-turn, so
 there both queue.
 A message whose files are still uploading to its Machine stands in the
 chat the same way, `Uploading` under it, and its turn starts once they are

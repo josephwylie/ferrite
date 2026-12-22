@@ -134,6 +134,11 @@ fn words_the_key_lands_on_are_not_sent_unread(cx: &mut TestAppContext) {
     tick(cx);
     assert_eq!(*fake.sent.borrow(), ["answer", "half"]);
     assert_eq!(shown(&view, cx), Some(order[2]));
+
+    cx.simulate_input("ok");
+    cx.simulate_keystrokes("cmd-enter");
+    tick(cx);
+    assert_eq!(*fake.sent.borrow(), ["answer", "half", "ok"], "words typed there wait for nothing");
 }
 
 /// A working Thread takes no reply, so the key passes it with its shelf

@@ -764,9 +764,11 @@ impl CockpitView {
     /// What a key now sends or answers.
     fn shown_to_answer(&self, cx: &gpui::App) -> Option<Shown> {
         let index = self.focused(cx);
+        let pane = self.panes.get(index)?;
         Some(Shown {
-            pane: self.panes.get(index)?.identity,
+            pane: pane.identity,
             request: self.shown_request(index, cx).map(|request| request.handle),
+            words: !pane.read(cx).composer.read(cx).is_empty(),
         })
     }
 
