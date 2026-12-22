@@ -196,21 +196,25 @@ impl Sends {
         goes
     }
 
-    /// Every draft no Server was asked to take, by its Thread, oldest
-    /// first, and off its way: the window quits.
-    pub(super) fn take_all_landing(&mut self) -> Vec<(ThreadKey, Vec<SentDraft>)> {
-        self.on_the_way
-            .iter_mut()
-            .map(|(&thread, waiting)| {
-                let asked = waiting.iter().take_while(|outgoing| outgoing.asked).count();
-                let drafts = waiting.split_off(asked).into_iter();
-                let drafts = drafts.filter_map(|outgoing| match outgoing.from {
-                    Origin::Composer { draft, .. } => Some(draft),
-                    Origin::Replay(_) => None,
-                });
-                (thread, drafts.collect())
+    /// Every draft no Server has answered for, and every one that came back
+    /// with no Pane to show it: each Thread's oldest first.
+    pub(super) fn unsettled(&self) -> impl Iterator<Item = (ThreadKey, &SentDraft)> {
+        let back = self.held.iter().flat_map(|(&thread, held)| {
+            held.iter().filter(|held| held.lost).map(move |held| (thread, &held.draft))
+        });
+        back.chain(self.on_the_way.iter().flat_map(|(&thread, waiting)| {
+            waiting.iter().filter_map(move |outgoing| match &outgoing.from {
+                Origin::Composer { draft, .. } => Some((thread, draft)),
+                Origin::Replay(_) => None,
             })
-            .collect()
+        }))
+    }
+
+    /// The window let go of `gone`: what it had for their Threads is their
+    /// drafts' again (`Drafts::draft_unsettled`).
+    pub(super) fn let_go(&mut self, gone: &[ferrite_core::MachineId]) {
+        self.on_the_way.retain(|thread, _| !gone.contains(&thread.machine()));
+        self.held.retain(|thread, _| !gone.contains(&thread.machine()));
     }
 
     /// `thread`'s oldest prompt on its way, answered.
@@ -317,6 +321,10 @@ impl CockpitView {
         let landing = draft.landing();
         let from = Origin::Composer { draft, cited };
         self.send_in_turn(thread, Outgoing { text, follow_up, from, shown: None, asked: false }, cx);
+        if landing {
+            self.keep_draft(PaneIdentity::Thread(thread), cx);
+            self.save_drafts(cx);
+        }
         if let Some(index) = self.pane_sending(thread, cx).filter(|_| landing) {
             self.scroll_transcript_to_bottom(index, cx);
         }
@@ -387,6 +395,7 @@ impl CockpitView {
             (QueuedAct::Edit, Some(at)) => self.return_landing(thread, at, cx),
             (QueuedAct::Remove, Some(at)) => {
                 if self.sends.take_landing(thread, at).is_some() {
+                    self.save_drafts(cx);
                     self.follow_landing(thread, at, cx);
                 }
             }
@@ -480,6 +489,10 @@ impl CockpitView {
                 let handoff = self.replayed(thread, answered, cx);
                 then(self, handoff, cx);
             }
+        }
+        // A copy on disk of what the Server has now would come back as unsent.
+        if self.keep_unsettled(cx) {
+            self.save_drafts(cx);
         }
         self.ask_next_send(thread, cx);
     }

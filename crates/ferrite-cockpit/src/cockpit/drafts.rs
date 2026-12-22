@@ -351,6 +351,27 @@ impl CockpitView {
         }
     }
 
+    /// What was sent and no Server has taken, as the store holds it now.
+    /// Whether that changed anything.
+    pub(super) fn keep_unsettled(&mut self, cx: &gpui::App) -> bool {
+        let mut sent = std::collections::BTreeMap::<_, DraftContent>::new();
+        for (thread, draft) in self.sends.unsettled() {
+            if let Some(thread) = self.cockpit.read(cx).saved(thread) {
+                let earlier = sent.remove(&thread).unwrap_or_default();
+                sent.insert(thread, earlier.ahead_of(draft.content().clone()));
+            }
+        }
+        self.unsent.drafts.keep_unsettled(sent)
+    }
+
+    /// The window let go of `gone`: what was sent to their Threads and not
+    /// taken is their drafts again.
+    pub(super) fn draft_unsettled(&mut self, gone: &[ferrite_core::MachineId], cx: &gpui::App) {
+        self.sends.let_go(gone);
+        let cockpit = self.cockpit.read(cx);
+        self.unsent.drafts.draft_unsettled(|machine| cockpit.machine_saved_as(machine).is_some());
+    }
+
     /// Write the drafts now (the wait over, or the window quitting), the new
     /// Panes' choices as they stand.
     pub(super) fn save_drafts(&mut self, cx: &gpui::App) {
@@ -364,6 +385,7 @@ impl CockpitView {
         {
             self.snapshot_draft(identity, cx);
         }
+        self.keep_unsettled(cx);
         if let Err(error) = self.unsent.drafts.save(&self.prefs.dir) {
             ferrite_core::log!("drafts were not saved: {error}");
         }
@@ -661,23 +683,6 @@ impl CockpitView {
             self.bootstrap_draft(index, cx);
         }
         cx.notify();
-    }
-
-    /// The window quits: what was sent and still waits for its files goes
-    /// back ahead of its Thread's draft, and every draft is written.
-    pub(super) fn keep_landing(&mut self, cx: &gpui::App) {
-        for (thread, drafts) in self.sends.take_all_landing() {
-            let Some(saved) = self.cockpit.read(cx).saved(thread) else {
-                continue;
-            };
-            let kept = self.unsent.drafts.thread(&saved).cloned().unwrap_or_default();
-            let content = drafts
-                .iter()
-                .rev()
-                .fold(kept, |newer, draft| draft.content().clone().ahead_of(newer));
-            self.unsent.drafts.keep_thread(saved, content);
-        }
-        self.save_drafts(cx);
     }
 
     /// One frame of the draft starts: each finished start ends in its Pane,

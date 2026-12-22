@@ -240,6 +240,7 @@ impl CockpitView {
         for machine in &gone {
             self.tools.terminals.update(cx, |terminals, cx| terminals.let_go(*machine, cx));
         }
+        self.draft_unsettled(&gone, cx);
         self.forget_projects_of(&gone, cx);
         let reheld = self.panel.hold(self.cockpit.read(cx));
         for rehold in &reheld {
