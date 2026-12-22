@@ -189,6 +189,7 @@ actions!(
         CiteSelection,
         Paste,
         OpenSettings,
+        OpenUsage,
         ToggleNav,
         TogglePanel,
         ToggleDetails,
@@ -1751,10 +1752,8 @@ impl CockpitView {
             .unwrap_or_else(|| self.focus.clone());
         let wanted = if lost {
             self.focus.clone()
-        } else if let Some(focus) = self.factory_focus(window, cx) {
+        } else if let Some(focus) = self.destination_focus(window, cx) {
             focus
-        } else if !self.rename.is_open() && self.prs_shown() {
-            self.prs.read(cx).focus().clone()
         } else {
             wanted
         };
@@ -1844,11 +1843,8 @@ impl CockpitView {
         // New thread and the empty board stand over the magnet (`over_art`).
         let (grid, over_art) = if !self.cockpit.read(cx).environment_available() {
             (frame().flex().child(self.no_environment(cx)), false)
-        } else if self.factory().is_some() {
-            // A Project's Factory board stands in the board's place.
-            (frame().flex().child(self.factory_board(window, cx)), false)
-        } else if self.prs_shown() {
-            (frame().flex().child(self.prs.clone()), false)
+        } else if let Some(destination) = self.destination_element(window, cx) {
+            (frame().flex().child(destination), false)
         } else if visible.is_empty() {
             // Nothing open: the board says how to start instead of lying
             // blank.
@@ -2098,6 +2094,7 @@ impl CockpitView {
                 view.typing_leaves_control(&event.keystroke, window, cx);
             }))
             .on_action(cx.listener(Self::open_settings))
+            .on_action(cx.listener(|view, _: &OpenUsage, _, cx| view.toggle_usage(cx)))
             // The titlebar's drag strip lies under the head rows: a press
             // no control in a row takes falls through to it. The drag
             // region stands down while an overlay that may reach into the
