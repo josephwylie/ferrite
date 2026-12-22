@@ -147,6 +147,8 @@ pub(crate) fn label(action: &str, context: Option<&str>) -> Option<Entry> {
         "composer::Newline" => Row(Composer, "New line"),
         "cockpit::Interrupt" => Row(Composer, "Interrupt"),
         "status::CycleMode" => Row(Composer, "Cycle permission mode"),
+        "status::LowerEffort" => Row(Composer, "Lower effort"),
+        "status::RaiseEffort" => Row(Composer, "Raise effort"),
         "shortcuts::Toggle" => Row(Composer, "Shortcuts"),
         "cockpit::BandCycle" => Row(Composer, "Accept suggestion / next chip"),
         "cockpit::FocusNextArea" => Row(Board, "Next area (conversation, panel)"),
