@@ -391,11 +391,10 @@ impl CockpitView {
     }
 
     /// A window of a provider's account rising past one of the
-    /// operator's thresholds: one toast per crossing, left up — the
-    /// allowance is the account's, and every Thread on it draws it down.
-    /// It names the account where its CLI reported a name (ADR 0055).
+    /// operator's thresholds: one toast per crossing, left up. It names
+    /// the window, and the account where its CLI reported a name (ADR 0055).
     /// The prototype drew none: it is a request card's words in the
-    /// card's frame (`decision::notice`), which allowance in its `WARN`
+    /// card's frame (`decision::notice`), whose allowance in its `WARN`
     /// eyebrow, how much is used as its title.
     fn present_allowance_warnings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use ferrite_ui::theme::{FLOAT, HAIRLINE_W, LINE_2, R_CARD, S5};
@@ -757,17 +756,11 @@ impl CockpitView {
 
 /// What an allowance warning's toast says: its eyebrow, title and note.
 fn allowance_words(warning: &ferrite_core::allowance::AllowanceWarning) -> [String; 3] {
-    let provider = ferrite_ui::provider::title(warning.provider);
-    let span = warning.window.length().to_lowercase();
-    let scope = warning.window.scope.as_ref().map(|scope| format!(" {scope}")).unwrap_or_default();
-    let who = match &warning.name {
-        Some(name) => format!("Thread on {name}"),
-        None => format!("{provider} Thread"),
-    };
+    let account = warning.name.as_ref().map(|name| format!(" on {name}")).unwrap_or_default();
     [
-        format!("{provider} {span}{scope} allowance"),
+        format!("{} allowance", ferrite_ui::provider::title(warning.provider)),
         format!("{:.0}% used", warning.used_fraction * 100.0),
-        format!("Past your {}% warning. Every {who} draws on it.", warning.threshold),
+        format!("{}{account} is past your {}% warning.", warning.window.name(), warning.threshold),
     ]
 }
 

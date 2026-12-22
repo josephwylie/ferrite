@@ -68,9 +68,9 @@ ADR 0051 stays, as the fallback for every provider.
   cache keeps them by provider and account, each window with the time it
   was taken. A window shows the readings of the account its Thread runs
   on.
-- **Warnings.** A window rising past the operator's threshold names its
-  account when the account has a name: "Every Thread on
-  you@example.com draws on it."
+- **Warnings.** A window rising past the operator's threshold is named,
+  with its account when that has a name: "Weekly · Opus on
+  you@example.com is past your 80% warning."
 - **Turns.** Each turn's completion record in the Thread's log names the
   account it ran on.
 
