@@ -16,6 +16,7 @@ target/release/ferrite-bench.exe switch         # suspect 2
 target/release/ferrite-bench.exe server-start   # suspect 3
 target/release/ferrite-bench.exe nav-parked     # suspect 4
 target/release/ferrite-bench.exe stamp          # suspect 5
+target/release/ferrite-bench.exe pump-disk      # the Server pump and the disk
 ```
 
 Run it with no arguments for the metrics and their cases (`METRICS` in
@@ -44,12 +45,14 @@ together with its `ferrited`.
 | `server-start` | `n20` and `n1` open Threads, about 2 MB logs each. `big1`: one, with `child180mb`'s log | From spawning `ferrited server` to the window welcome and to the first API answer (`thread.list`). Then the same start in this process, timed in parts: Store opened, Engine made, each Thread revived. |
 | `nav-parked` | `parked500` and `parked0` parked Threads | The `stream-delta` measurement on the easy transcript. Work done once at window start is timed apart, as `settle_ms`. |
 | `stamp` | `files100k` and `files10` tracked files | One `git_read::checkout_stamp` on a warm cache. `git status` is timed alongside it for scale. |
+| `pump-disk` | `stream`: `stream-delta heavy`. `turns`: 50 prompts, each its own turn of 40 words, 25 ms apart. `steers`: the same prompts sent into one running turn | Each call the Server's pump makes into the disk (`sync`, `rename`, `create`, `log_write`, and `look`, a file asked its time or length): count, median, p95, worst, and how many passed 100 ms (`_stalls`). Also the disk's share of the pump's busy time and of the wall clock, and the longest pump pass. Each call also goes to stderr as `DISKCALL <pump or worker> <call> <ms> <whether a sync of the same log was running>`, and each pass over 100 ms as `SLOWPASS` with how much of it was disk. |
 
 How each metric checks that the work really ran:
 - `stream-delta` and `nav-parked`: every delta must be drawn (read from the frame's text).
 - `switch`: the last answer must be absent before the click and drawn after it. In a cold case the Server must open the Thread after the click, not before.
 - `server-start`: the API must list N Threads.
 - `stamp`: moving a file's mtime back must change the stamp.
+- `pump-disk`: every delta must be drawn (`stream`), or every prompt must be in the Thread's log at the end (`turns`, `steers`).
 
 A miss counts as an error.
 

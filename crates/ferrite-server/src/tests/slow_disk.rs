@@ -1,0 +1,503 @@
+//! What a slow disk costs a window: how long the Server leaves another
+//! window's keystroke unanswered while each thing the operator or an agent
+//! does is written down, and how many times its pump waited for the drive.
+//!
+//! The counts are what the test holds. The waits it prints, for a disk slowed
+//! by each of `FERRITE_DISK_DELAY_MS` (`0,100,5000`):
+//!
+//! ```sh
+//! FERRITE_DISK_DELAY_MS=0,100,5000 cargo nextest run -p ferrite-server \
+//!     --no-capture a_window_waits_for_the_disk
+//! ```
+
+use super::*;
+use ferrite_core::disk::slow::{self, Call};
+use ferrite_core::prompt_queue::FollowUp;
+use ferrite_core::protocol::{AccountsStep, ProjectAction, TaskAction, WireAccount};
+use ferrite_core::{QueueEvent, QueuedPrompt};
+
+/// A drive that takes 5 s to sync holds one action up for half a minute.
+const SLOW_PATIENCE: Duration = Duration::from_secs(240);
+
+/// What a row works on: one Thread, its turn running, and the window that
+/// acts on it.
+struct Stage {
+    harness: Harness,
+    window: Window,
+    thread: ThreadId,
+    provider: doorbell::Sender<SessionEvent>,
+    delay: Duration,
+    asked: u64,
+    ready: Sender<(PathBuf, std::thread::ThreadId, ThreadId)>,
+    probed: Receiver<()>,
+}
+
+struct Row {
+    action: &'static str,
+    /// How many syncs the pump runs itself for it.
+    syncs: usize,
+    act: fn(Stage),
+}
+
+const ROWS: &[Row] = &[
+    Row { action: "words stream", syncs: 0, act: words },
+    Row { action: "an agent asks, right after a turn ended", syncs: 0, act: ask_behind_a_sync },
+    Row { action: "a prompt, the agent idle", syncs: 0, act: idle_prompt },
+    Row { action: "a prompt steers the running turn", syncs: 3, act: steer },
+    Row { action: "a prompt waits for the turn's end", syncs: 2, act: queued },
+    Row { action: "first send, known Project", syncs: 6, act: first_send },
+    Row { action: "first send, new Project", syncs: 6, act: first_send_elsewhere },
+    Row { action: "a parked Thread opens", syncs: 2, act: revive },
+    Row { action: "a Thread parks and opens again", syncs: 2, act: park_and_revive },
+    Row { action: "a Thread parks", syncs: 0, act: park },
+    Row { action: "a rewind", syncs: 2, act: rewind },
+    Row { action: "a Thread is renamed", syncs: 0, act: rename },
+    Row { action: "an agent says its commands", syncs: 1, act: commands },
+    Row { action: "a Project is renamed", syncs: 1, act: rename_project },
+    Row { action: "this machine's defaults change", syncs: 1, act: defaults },
+    Row { action: "the active account changes", syncs: 1, act: account },
+    Row { action: "a Factory Task starts", syncs: 11, act: task },
+    Row { action: "a window attaches and watches", syncs: 0, act: attaches },
+];
+
+#[test]
+fn a_window_waits_for_the_disk_only_where_the_table_says() {
+    let delays = std::env::var("FERRITE_DISK_DELAY_MS").unwrap_or_else(|_| "0".into());
+    let mut wrong = Vec::new();
+    for delay in delays.split(',').map(|ms| Duration::from_millis(ms.trim().parse().unwrap())) {
+        for (nth, row) in ROWS.iter().enumerate() {
+            let waited = measure(&format!("disk-{}-{nth}", delay.as_millis()), delay, row.act);
+            println!(
+                "DISK {:>5} ms | {:<40} | {} syncs, {} renames, {} calls behind a sync | \
+                 worst {:>8.1} ms of {} answers, held {:>8.1} ms",
+                delay.as_millis(),
+                row.action,
+                waited.syncs,
+                waited.renames,
+                waited.behind,
+                waited.worst.as_secs_f64() * 1e3,
+                waited.answers,
+                waited.held.as_secs_f64() * 1e3,
+            );
+            if waited.syncs != row.syncs || waited.held < delay * row.syncs as u32 {
+                wrong.push(format!("{}: {waited:?}, expected {} syncs", row.action, row.syncs));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[derive(Debug)]
+struct Waited {
+    /// The longest another window's keystroke went unanswered.
+    worst: Duration,
+    answers: usize,
+    /// The pump's own calls into the drive.
+    syncs: usize,
+    renames: usize,
+    /// Log writes, and looks at a log, that waited for the worker's sync.
+    behind: usize,
+    /// How long the pump sat in the disk in all, over every wait.
+    held: Duration,
+}
+
+fn measure(name: &str, delay: Duration, act: fn(Stage)) -> Waited {
+    let (ready, staged) = mpsc::channel();
+    let (probing, probed) = mpsc::channel();
+    let name = name.to_string();
+    let acting = std::thread::spawn(move || act(Stage::set(&name, delay, ready, probed)));
+    let (address, pump, thread) = staged.recv_timeout(PATIENCE).unwrap();
+    let mut other = attach(&address);
+    let mut keystroke = 0;
+    let mut answered = |other: &mut Window| {
+        keystroke += 1;
+        let asked = Instant::now();
+        answer(other, keystroke, Op::Composing { thread, unsent: false });
+        asked.elapsed()
+    };
+    answered(&mut other);
+    slow::take();
+    slow::delay(delay);
+    probing.send(()).unwrap();
+    let mut waits = Vec::new();
+    while !acting.is_finished() {
+        waits.push(answered(&mut other));
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    slow::delay(Duration::ZERO);
+    acting.join().unwrap();
+    let calls: Vec<_> = slow::take().into_iter().filter(|took| took.thread == pump).collect();
+    let count = |call| calls.iter().filter(|took| took.call == call).count();
+    Waited {
+        worst: waits.iter().copied().max().unwrap_or_default(),
+        answers: waits.len(),
+        syncs: count(Call::Sync),
+        renames: count(Call::Rename),
+        behind: calls.iter().filter(|took| took.behind_sync).count(),
+        held: calls.iter().filter(|took| took.call != Call::Pass).map(|took| took.took).sum(),
+    }
+}
+
+/// Ask `op` as command `id`, and wait for its answer however slow the disk.
+fn answer(window: &mut Window, id: u64, op: Op) -> ServerMessage {
+    window.client.send(&ClientMessage::Command(Command { id, op })).unwrap();
+    let deadline = Instant::now() + SLOW_PATIENCE;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match window.client.messages.recv_timeout(left).expect("the Server answers") {
+            reply @ ServerMessage::Reply { id: got, .. } if got == id => return reply,
+            message => window.receive(message),
+        }
+    }
+}
+
+impl Stage {
+    fn set(
+        name: &str,
+        delay: Duration,
+        ready: Sender<(PathBuf, std::thread::ThreadId, ThreadId)>,
+        probed: Receiver<()>,
+    ) -> Self {
+        let harness = start(name);
+        let mut window = attach(&harness.address);
+        let (thread, provider) = open(&mut window, &harness);
+        let mut stage = Self { harness, window, thread, provider, delay, asked: 100, ready, probed };
+        stage.watch();
+        stage.prompt("go", None);
+        stage.say("working");
+        stage
+    }
+
+    /// The scene is set and at rest: the disk slows from here on, and the
+    /// other window types.
+    fn go(&mut self) {
+        self.rest();
+        let store = Store::open(self.harness.dir.join("threads")).unwrap();
+        store.settle_all();
+        self.rest();
+        let pump = self.harness.server.thread().id();
+        self.ready.send((self.harness.address.clone(), pump, self.thread)).unwrap();
+        self.probed.recv_timeout(PATIENCE).unwrap();
+    }
+
+    fn ask(&mut self, op: Op) -> ServerMessage {
+        self.asked += 1;
+        let reply = answer(&mut self.window, self.asked, op);
+        assert!(matches!(reply, ServerMessage::Reply { error: None, .. }), "{reply:?}");
+        reply
+    }
+
+    fn watch(&mut self) {
+        self.window.watch(self.thread, None);
+    }
+
+    fn prompt(&mut self, said: &str, prompt_id: Option<String>) {
+        self.ask(Op::Send { thread: self.thread, text: said.into(), prompt_id });
+    }
+
+    fn say(&self, said: &str) {
+        self.provider.send(text(said)).unwrap();
+    }
+
+    fn end_turn(&self) {
+        self.provider
+            .send(SessionEvent::TurnEnded {
+                outcome: ferrite_core::TurnOutcome::Completed,
+                cost_usd: None,
+            })
+            .unwrap();
+    }
+
+    /// The pump has finished what it was given.
+    fn rest(&mut self) {
+        let thread = self.thread;
+        for _ in 0..2 {
+            std::thread::sleep(Duration::from_millis(50));
+            self.ask(Op::Composing { thread, unsent: false });
+        }
+    }
+
+    fn project(&mut self) -> ferrite_core::project::ProjectId {
+        self.window.mirrors.view(self.thread).and_then(|view| view.project_id()).expect("its Project")
+    }
+}
+
+/// Long enough, on a slowed disk, for the words to be written twice.
+fn words(mut stage: Stage) {
+    stage.go();
+    let long = match stage.delay {
+        Duration::ZERO => Duration::from_millis(200),
+        delay => Duration::from_millis(5_400) + delay * 2,
+    };
+    let began = Instant::now();
+    while began.elapsed() < long {
+        stage.say(" word");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    stage.rest();
+}
+
+/// Wait for the Store's worker to begin a sync, unless it is too quick to
+/// be seen.
+fn a_sync_runs() {
+    let began = Instant::now();
+    while !slow::syncing() && began.elapsed() < Duration::from_millis(200) {
+        std::thread::sleep(Duration::from_micros(200));
+    }
+}
+
+/// What it said is written before it waits on the operator.
+fn ask_behind_a_sync(mut stage: Stage) {
+    stage.go();
+    stage.end_turn();
+    a_sync_runs();
+    stage.say("may I?");
+    stage.provider.send(decision()).unwrap();
+    stage.rest();
+}
+
+fn idle_prompt(mut stage: Stage) {
+    stage.end_turn();
+    stage.go();
+    stage.prompt("again", None);
+    stage.rest();
+}
+
+const PROMPT: &str = "0f8e2c1a-5b7d-4e3f-9a10-2c4b6d8e0f12";
+
+/// The agent takes the prompt into its queue, then starts it, as Claude
+/// does.
+fn steer(mut stage: Stage) {
+    stage.go();
+    let thread = stage.thread;
+    stage.ask(Op::Queue {
+        thread,
+        text: "and this".into(),
+        prompt_id: Some(PROMPT.into()),
+        follow_up: FollowUp::Steer,
+    });
+    for event in [
+        QueueEvent::Accepted(QueuedPrompt {
+            id: "native".into(),
+            client_id: PROMPT.into(),
+            text: "and this".into(),
+        }),
+        QueueEvent::Started {
+            historical: false,
+            client_id: PROMPT.into(),
+            text: Some("and this".into()),
+        },
+    ] {
+        stage.provider.send(SessionEvent::Queue(event)).unwrap();
+    }
+    stage.rest();
+}
+
+fn queued(mut stage: Stage) {
+    stage.go();
+    let thread = stage.thread;
+    stage.ask(Op::Queue {
+        thread,
+        text: "then this".into(),
+        prompt_id: Some(PROMPT.into()),
+        follow_up: FollowUp::Queue,
+    });
+    stage.end_turn();
+    stage.rest();
+}
+
+fn first_send_in(stage: &mut Stage, checkout: PathBuf) {
+    stage.ask(Op::Bootstrap {
+        provider: Provider::Claude,
+        model: None,
+        effort: None,
+        permission_mode: None,
+        account: None,
+        workspace: WireChoice::Main { checkout },
+        prompt: "begin".into(),
+        group: None,
+        new_group_with: None,
+    });
+    stage.rest();
+}
+
+fn first_send(mut stage: Stage) {
+    stage.go();
+    let checkout = stage.harness.dir.clone();
+    first_send_in(&mut stage, checkout);
+}
+
+fn first_send_elsewhere(mut stage: Stage) {
+    let elsewhere = stage.harness.dir.join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    stage.go();
+    first_send_in(&mut stage, elsewhere);
+}
+
+fn revive(mut stage: Stage) {
+    let thread = stage.thread;
+    stage.ask(Op::Park { thread });
+    stage.go();
+    stage.ask(Op::Revive { thread });
+    stage.rest();
+}
+
+/// The revive waits for what the park left the Store's worker.
+fn park_and_revive(mut stage: Stage) {
+    let thread = stage.thread;
+    stage.go();
+    stage.ask(Op::Park { thread });
+    stage.ask(Op::Revive { thread });
+    stage.rest();
+}
+
+fn park(mut stage: Stage) {
+    let thread = stage.thread;
+    stage.go();
+    stage.ask(Op::Park { thread });
+    stage.rest();
+}
+
+fn rewind(mut stage: Stage) {
+    let thread = stage.thread;
+    stage.end_turn();
+    stage.prompt("not this", Some(PROMPT.into()));
+    stage.end_turn();
+    stage.go();
+    stage.ask(Op::Rewind { thread, prompt: PROMPT.into(), files: false, edit: false });
+    stage.rest();
+}
+
+fn rename(mut stage: Stage) {
+    let thread = stage.thread;
+    stage.go();
+    stage.ask(Op::Rename { thread, title: "Renamed".into() });
+    stage.rest();
+}
+
+fn commands(mut stage: Stage) {
+    stage.go();
+    stage
+        .provider
+        .send(SessionEvent::Commands {
+            commands: vec![ferrite_core::SessionCommand {
+                name: "review".into(),
+                description: String::new(),
+                path: None,
+                source: None,
+            }],
+        })
+        .unwrap();
+    stage.rest();
+}
+
+fn rename_project(mut stage: Stage) {
+    let project = stage.project();
+    stage.go();
+    stage.ask(Op::Project { action: ProjectAction::Rename { project, title: "Renamed".into() } });
+    stage.rest();
+}
+
+fn defaults(mut stage: Stage) {
+    stage.go();
+    let set = ferrite_core::settings::ServerDefaults { auto_title: false, ..Default::default() };
+    stage.ask(Op::ServerDefaults { set: Some(set) });
+    stage.rest();
+}
+
+/// As a window carries it from another machine: the account need not be
+/// held here yet.
+fn account(mut stage: Stage) {
+    stage.go();
+    let id = ferrite_core::account::AccountId::new("work");
+    stage.ask(Op::Accounts {
+        step: AccountsStep::Activate {
+            provider: Provider::Claude,
+            account: WireAccount::Held { id },
+            set_ms: Some(1),
+        },
+    });
+    stage.rest();
+}
+
+/// Its Worker works in a worktree, which git makes on the pump.
+fn task(mut stage: Stage) {
+    // Not in the open Thread's Project, which would be the Task's.
+    let repo = repo_in(&scratch(&format!("disk-repo-{}", stage.delay.as_millis())));
+    let opened = call(&stage.harness).answer("p", "project.open", serde_json::json!({ "cwd": repo }));
+    let project = opened["result"]["project"]["id"].as_str().expect("the Project opens");
+    let project = serde_json::from_value(project.parse::<u64>().unwrap().into()).unwrap();
+    stage.go();
+    stage.ask(Op::Task {
+        action: TaskAction::Start {
+            project,
+            instructions: "Rename the config key".into(),
+            request: Some("ask".into()),
+            workflow: None,
+            pr: None,
+        },
+    });
+    if stage.harness.sessions.recv_timeout(PATIENCE + stage.delay * 20).is_err() {
+        panic!("no Worker: {}", call(&stage.harness).answer("t", "task.list", serde_json::json!({})));
+    }
+    stage.rest();
+}
+
+fn attaches(mut stage: Stage) {
+    stage.go();
+    let mut window = attach(&stage.harness.address);
+    let thread = stage.thread;
+    window.watch(thread, None);
+    window.until(|window| window.said(thread).iter().any(|said| said.contains("working")));
+    stage.rest();
+}
+
+/// The two waits no other window can ask through: a launch, before the
+/// Server serves, and a stop, its last act.
+#[test]
+fn a_slow_disk_holds_a_launch_and_a_stop() {
+    let delays = std::env::var("FERRITE_DISK_DELAY_MS").unwrap_or_else(|_| "0".into());
+    for delay in delays.split(',').map(|ms| Duration::from_millis(ms.trim().parse().unwrap())) {
+        for open in [1, 4] {
+            let (store, _) = left_open(&format!("disk-launch-{}-{open}", delay.as_millis()), open);
+            Store::open(&store).unwrap().settle_all();
+            server_id::open(&store).unwrap();
+            slow::take();
+            slow::delay(delay);
+            let began = Instant::now();
+            let harness = serve_in(store.parent().unwrap().to_path_buf(), None);
+            let _window = attach(&harness.address);
+            let took = began.elapsed();
+            slow::delay(Duration::ZERO);
+            let calls = slow::take();
+            let syncs = calls.iter().filter(|took| took.call == Call::Sync).count();
+            println!(
+                "DISK {:>5} ms | launch with {open} open | {syncs} syncs on every thread | \
+                 first answer after {:.1} ms",
+                delay.as_millis(),
+                took.as_secs_f64() * 1e3,
+            );
+            assert!(took >= delay * 2, "each Thread is marked open with two syncs, side by side");
+        }
+
+        let (ready, _staged) = mpsc::channel();
+        let (_probing, probed) = mpsc::channel();
+        let mut stage = Stage::set(&format!("disk-stop-{}", delay.as_millis()), delay, ready, probed);
+        stage.rest();
+        slow::delay(delay);
+        stage.end_turn();
+        a_sync_runs();
+        stage.say("the last words");
+        std::thread::sleep(Duration::from_millis(20));
+        let Stage { harness, mut window, .. } = stage;
+        let began = Instant::now();
+        answer(&mut window, 9_000, Op::Stop { when: When::Now });
+        assert_eq!(harness.server.join().unwrap(), 0);
+        println!(
+            "DISK {:>5} ms | the Server stops | gone after {:.1} ms",
+            delay.as_millis(),
+            began.elapsed().as_secs_f64() * 1e3,
+        );
+        slow::delay(Duration::ZERO);
+    }
+}

@@ -132,7 +132,11 @@ enum SyncLevel {
 /// earlier one.
 fn sync_file(file: &File, level: SyncLevel) -> io::Result<()> {
     match level {
-        SyncLevel::Full => file.sync_data(),
+        SyncLevel::Full => {
+            #[cfg(any(test, feature = "test-support"))]
+            let _disk = ferrite_core::disk::slow::sync(file);
+            file.sync_data()
+        }
         SyncLevel::Barrier => ferrite_core::disk::sync_ordered(file),
     }
 }
@@ -1356,9 +1360,10 @@ impl Store {
     /// replay. A log that cannot be stat'd has no time; a row with no time
     /// simply says nothing, and sorts last.
     pub fn last_used(&self, id: ThreadId) -> Option<SystemTime> {
-        fs::metadata(self.log_path(id))
-            .and_then(|meta| meta.modified())
-            .ok()
+        let log = self.log_path(id);
+        #[cfg(any(test, feature = "test-support"))]
+        let _disk = ferrite_core::disk::slow::open(&log);
+        fs::metadata(log).and_then(|meta| meta.modified()).ok()
     }
 
     /// When the Thread last did something its operator would care about: the
@@ -3369,6 +3374,8 @@ impl WriterState {
                 .as_ref()
                 .map_or(0, |append| append.bytes.len() as u64);
         let tracker = &mut self.tracker;
+        #[cfg(any(test, feature = "test-support"))]
+        let writing = wrote.then(|| ferrite_core::disk::slow::log(&self.file));
         flush_records(
             &mut self.file,
             &mut self.buffer,
@@ -3381,8 +3388,12 @@ impl WriterState {
                 at += len as u64;
             },
         )?;
+        #[cfg(any(test, feature = "test-support"))]
+        drop(writing);
         self.buffered_since = None;
         if wrote {
+            #[cfg(any(test, feature = "test-support"))]
+            let _disk = ferrite_core::disk::slow::call(ferrite_core::disk::slow::Call::Look);
             self.len = self.file.metadata()?.len();
             self.shared.worker().poke();
         }
@@ -3500,6 +3511,8 @@ impl WriterState {
     fn append_now(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.usable()?;
         let before = self.len;
+        #[cfg(any(test, feature = "test-support"))]
+        let writing = ferrite_core::disk::slow::log(&self.file);
         let written = (|| {
             self.file.write_all(bytes)?;
             #[cfg(any(test, feature = "test-support"))]
@@ -3513,6 +3526,8 @@ impl WriterState {
             }
             Ok(())
         })();
+        #[cfg(any(test, feature = "test-support"))]
+        drop(writing);
         if let Err(error) = written {
             let rolled_back = (|| {
                 #[cfg(any(test, feature = "test-support"))]

@@ -6244,6 +6244,8 @@ enum Enqueued {
 /// silent fallback to working in the binding.
 fn vanished_root_refusal(state: &Thread) -> Option<String> {
     let root = state.session_project_root.as_ref()?;
+    #[cfg(any(test, feature = "test-support"))]
+    let _disk = ferrite_core::disk::slow::call(ferrite_core::disk::slow::Call::Look);
     if root.exists() {
         return None;
     }

@@ -402,8 +402,12 @@ impl Queue {
     /// cache for every prompt queued (ADR 0009).
     fn save(&self) -> io::Result<()> {
         let temporary = self.path.with_extension("queue.tmp");
+        #[cfg(any(test, feature = "test-support"))]
+        let creating = ferrite_core::disk::slow::call(ferrite_core::disk::slow::Call::Create);
         let mut file = std::fs::File::create(&temporary)?;
         file.write_all(&serde_json::to_vec(&self.metadata)?)?;
+        #[cfg(any(test, feature = "test-support"))]
+        drop(creating);
         ferrite_core::disk::sync_ordered(&file)?;
         std::fs::rename(temporary, &self.path)
     }

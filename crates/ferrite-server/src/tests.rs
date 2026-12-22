@@ -44,6 +44,7 @@ mod progress;
 mod publish;
 mod setup_sync;
 mod sign_in;
+mod slow_disk;
 mod accounts;
 mod starts;
 mod stop;
@@ -209,6 +210,16 @@ impl Session for Scripted {
     fn control(&mut self, action: ferrite_core::SessionControl) -> io::Result<()> {
         self.controls.lock().unwrap().push(action);
         Ok(())
+    }
+    /// Cuts its conversation in place, as it is asked.
+    fn rewind(
+        &mut self,
+        _: ferrite_engine::providers::RewindRequest,
+    ) -> io::Result<ferrite_engine::providers::RewindAck> {
+        use ferrite_engine::providers::{Cut, Rewound};
+        let (done, ack) = mpsc::channel();
+        done.send(Ok(Rewound { cut: Cut::InPlace, files: None })).unwrap();
+        Ok(ack)
     }
     /// Finds the one file named exactly what was asked for.
     fn search_files(

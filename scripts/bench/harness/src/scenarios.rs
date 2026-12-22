@@ -11,7 +11,7 @@ use crate::fixture::{self, Built};
 use crate::window::{self, Served, ServerProcess, Window};
 use crate::{median, Sample};
 
-fn ms(duration: Duration) -> f64 {
+pub fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1_000.0
 }
 
@@ -115,6 +115,8 @@ pub fn stream(transcript: Transcript, parked: usize) -> Sample {
             text: "SEEDEND streaming".into(),
         },
     ));
+    // `pump-disk stream` counts from here.
+    ferrite_core::disk::slow::take();
     for event in events {
         Served::feed(&feeds, thread, event);
     }
@@ -197,7 +199,7 @@ pub fn stream(transcript: Transcript, parked: usize) -> Sample {
     sample
 }
 
-fn percentile(values: &[f64], at: f64) -> f64 {
+pub fn percentile(values: &[f64], at: f64) -> f64 {
     let mut sorted = values.to_vec();
     sorted.sort_by(|a, b| a.total_cmp(b));
     sorted[((sorted.len() - 1) as f64 * at).round() as usize]

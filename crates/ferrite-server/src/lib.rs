@@ -777,6 +777,8 @@ impl Server {
             let woken = bell.rang()
                 || match hear.recv_timeout(wait) {
                     Ok(heard) => {
+                        #[cfg(any(test, feature = "test-support"))]
+                        let _pass = ferrite_core::disk::slow::call(ferrite_core::disk::slow::Call::Pass);
                         self.hear(heard);
                         true
                     }
@@ -787,6 +789,8 @@ impl Server {
                     }
                 };
             bell.pass();
+            #[cfg(any(test, feature = "test-support"))]
+            let _pass = ferrite_core::disk::slow::call(ferrite_core::disk::slow::Call::Pass);
             #[cfg(test)]
             self.passes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             for _ in 1..INTAKE_BATCH {
