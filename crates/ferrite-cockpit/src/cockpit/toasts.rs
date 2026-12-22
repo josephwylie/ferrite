@@ -402,16 +402,7 @@ impl CockpitView {
         use gpui::component::notification::Notification;
         use gpui::component::WindowExt as _;
         for warning in self.cockpit.update(cx, |cockpit, _| cockpit.take_allowance_warnings()) {
-            let provider = ferrite_ui::provider::title(warning.provider);
-            let span = warning.window.length().to_lowercase();
-            let scope = warning.window.scope.map(|scope| format!(" {scope}")).unwrap_or_default();
-            let eyebrow = SharedString::from(format!("{provider} {span}{scope} allowance"));
-            let title = SharedString::from(format!("{:.0}% used", warning.used_fraction * 100.0));
-            let note = SharedString::from(allowance_note(
-                warning.threshold,
-                provider,
-                warning.name.as_deref(),
-            ));
+            let [eyebrow, title, note] = allowance_words(&warning).map(SharedString::from);
             window.push_notification(
                 Notification::new()
                     .content(move |_, _, _| {
@@ -764,14 +755,20 @@ impl CockpitView {
     }
 }
 
-/// What an allowance warning's toast says under its use: the threshold it
-/// passed, and who draws on the allowance.
-fn allowance_note(threshold: u8, provider: &str, account: Option<&str>) -> String {
-    let who = match account {
+/// What an allowance warning's toast says: its eyebrow, title and note.
+fn allowance_words(warning: &ferrite_core::allowance::AllowanceWarning) -> [String; 3] {
+    let provider = ferrite_ui::provider::title(warning.provider);
+    let span = warning.window.length().to_lowercase();
+    let scope = warning.window.scope.as_ref().map(|scope| format!(" {scope}")).unwrap_or_default();
+    let who = match &warning.name {
         Some(name) => format!("Thread on {name}"),
         None => format!("{provider} Thread"),
     };
-    format!("Past your {threshold}% warning. Every {who} draws on it.")
+    [
+        format!("{provider} {span}{scope} allowance"),
+        format!("{:.0}% used", warning.used_fraction * 100.0),
+        format!("Past your {}% warning. Every {who} draws on it.", warning.threshold),
+    ]
 }
 
 /// What an expiry toast says of the account and the machine it is on.
@@ -789,15 +786,32 @@ mod tests {
         layout::Rect { x, y, w, h }
     }
 
+    /// Its heading is short whatever the window is called; the note, which
+    /// wraps, names the window and the account.
     #[test]
-    fn a_warning_says_its_account_where_one_is_named() {
+    fn a_warning_names_its_window_and_its_account() {
+        use ferrite_core::allowance::{AllowanceWarning, LimitWindow};
+        let warning = |window: LimitWindow, name: Option<&str>| {
+            allowance_words(&AllowanceWarning {
+                provider: ferrite_core::provider::Provider::Codex,
+                account: ferrite_core::account::Account::Cli,
+                name: name.map(str::to_owned),
+                window,
+                threshold: 80,
+                used_fraction: 0.82,
+            })
+        };
         assert_eq!(
-            allowance_note(80, "Claude", Some("work@example.com")),
-            "Past your 80% warning. Every Thread on work@example.com draws on it."
+            warning(LimitWindow::weekly().of("GPT-5.3-Codex-Spark"), Some("work@example.com")),
+            [
+                "Codex allowance",
+                "82% used",
+                "Weekly \u{b7} GPT-5.3-Codex-Spark on work@example.com is past your 80% warning."
+            ]
         );
         assert_eq!(
-            allowance_note(80, "Claude", None),
-            "Past your 80% warning. Every Claude Thread draws on it."
+            warning(LimitWindow::five_hour(), None),
+            ["Codex allowance", "82% used", "5-hour is past your 80% warning."]
         );
     }
 
