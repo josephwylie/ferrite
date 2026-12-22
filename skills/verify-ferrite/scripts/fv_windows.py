@@ -51,7 +51,6 @@ for _name, _result, _args in (
 QUERY_LIMITED = 0x1000
 STILL_ACTIVE = 259
 INVALID_HANDLE = wintypes.HANDLE(-1).value
-CREATE_NEW_PROCESS_GROUP = 0x0000_0200
 CREATE_NO_WINDOW = 0x0800_0000
 
 
@@ -127,9 +126,12 @@ def listens_on(pid, socket):
 def start(run, role, log):
     out = open(run.root / log, "w")
     env = {**run.env(role), "TERM": "dumb"}
+    # What it starts takes ctrl-c, as from the desktop. A process group of its
+    # own would pass "ignore ctrl-c" on to every shell in the window.
+    kernel32.SetConsoleCtrlHandler(None, False)
     child = subprocess.Popen(run.argv(role), env=env, cwd=run.repo,
                              stdin=subprocess.DEVNULL, stdout=out, stderr=out,
-                             creationflags=CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
+                             creationflags=CREATE_NO_WINDOW)
     run.remember(f"{role.upper()}_PID", child.pid)
     run.remember(f"{role.upper()}_STARTED", facts(child.pid)[1])
     return child
