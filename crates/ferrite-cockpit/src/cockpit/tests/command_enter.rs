@@ -2,6 +2,7 @@
 //! it shows is sent or answered unread.
 use super::*;
 use super::nav_order::streaming;
+use super::sends::fail_start;
 use ferrite_core::provider::ProviderChoice;
 
 /// A window on `count` Threads with the app's keys, on the first the
@@ -162,15 +163,15 @@ fn a_working_thread_is_passed_with_its_shelf_open(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_failed_start_and_the_words_beside_it_stay_in_reach(cx: &mut TestAppContext) {
     let (view, fake, _, cx) = list("reply-next-failed", 1, cx);
-    let fail = |failing: bool| *fake.fail.borrow_mut() = failing;
+    let (gate, held) = ferrite_core::doorbell::channel();
+    *fake.start_gate.borrow_mut() = Some(held);
     cx.simulate_keystrokes("cmd-n");
-    fail(true);
     cx.simulate_input("first");
     cx.simulate_keystrokes("cmd-enter");
+    fail_start(&gate, "no git here", cx);
     settles(cx);
     assert_eq!((line(&view, cx), why(&view, cx)), (String::new(), None), "a fresh draft");
 
-    fail(false);
     cx.simulate_input("second");
     cx.simulate_keystrokes("cmd-enter");
     settles(cx);
@@ -183,7 +184,7 @@ fn a_failed_start_and_the_words_beside_it_stay_in_reach(cx: &mut TestAppContext)
     settles(cx);
     assert_eq!(line(&view, cx), "first");
     let reason = why(&view, cx);
-    assert!(reason.is_some(), "with why");
+    assert!(reason.as_ref().is_some_and(|why| why.contains("no git here")), "{reason:?}");
 
     cx.simulate_keystrokes("cmd-n");
     tick(cx);
@@ -197,29 +198,38 @@ fn a_failed_start_and_the_words_beside_it_stay_in_reach(cx: &mut TestAppContext)
 /// worktree that one took.
 #[gpui::test]
 fn the_draft_after_a_start_keeps_its_choices(cx: &mut TestAppContext) {
-    let (view, fake, _, cx) = list("reply-next-choices", 1, cx);
-    cx.simulate_keystrokes("cmd-n");
-    let folder = plain_folder("reply-next-choices");
+    let (view, _, _, cx) = list("reply-next-choices", 1, cx);
+    let base = scratch("reply-next-choices-repo");
+    let repo = repo_with_worktree_and_branches(&base);
+    view.update(cx, |view, cx| view.aim_launch(&repo, cx));
+    let project = view.read_with(cx, |view, _| view.launch.project().unwrap());
+    view.update(cx, |view, cx| view.open_draft_in_project(project, cx));
     view.update(cx, |view, cx| {
         view.update_focused_draft(cx, |draft| {
             let model = ProviderChoice { provider: Provider::Claude, model: Some("sonnet".into()) };
             draft.binding.choose_provider(model, &[]);
             draft.binding.choose_effort(Some("high".into()));
             draft.binding.choose_permission_mode(Some("plan".into()));
-            draft.binding.choose_target(DraftTarget::Existing { branch: "side".into(), path: folder });
+            draft.binding.choose_target(DraftTarget::Existing {
+                branch: "feature/wt".into(),
+                path: base.join("wt-feature"),
+            });
         });
     });
+    tick(cx);
     cx.simulate_input("first");
     cx.simulate_keystrokes("cmd-enter");
+    tick(cx);
     view.read_with(cx, |view, cx| {
         let pane = view.panes[view.focused(cx)].read(cx);
-        let draft = &pane.draft().expect("a fresh draft").binding;
-        assert!(pane.composer.read(cx).is_empty());
+        let draft = &pane.draft().expect("a fresh draft");
+        assert_eq!((pane.composer.read(cx).text(), &draft.error), ("", &None));
+        let draft = &draft.binding;
+        assert_eq!(draft.project(), project);
         assert_eq!(draft.provider().model.as_deref(), Some("sonnet"));
         assert_eq!((draft.effort(), draft.permission_mode()), (Some("high"), Some("plan")));
         assert_eq!(*draft.target(), DraftTarget::Main);
     });
-    drop(fake);
 }
 
 /// ⌘⏎ at rest answers the list down: it sends and shows the next open
