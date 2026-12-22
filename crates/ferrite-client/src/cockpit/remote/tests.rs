@@ -571,6 +571,7 @@ fn whether_the_server_names_fork_owners_is_learned_on_every_attach() {
     assert!(!remote.names_fork_owners(), "an older Server does not say it");
     assert!(!remote.starts_pinned(), "nor that it starts a draft on its pin");
     assert!(!remote.holds_endpoints(), "nor that it keeps self-hosted servers");
+    assert!(!remote.gives_back(), "nor that it gives back what no agent read");
 
     let _ = remote.execute(Op::Interrupt {
         thread: ThreadId::new(1),
@@ -578,10 +579,12 @@ fn whether_the_server_names_fork_owners_is_learned_on_every_attach() {
     assert!(taken.recv_timeout(Duration::from_secs(5)).is_ok());
     poll_until(&mut remote, |remote| remote.attachment.is_none());
     assert!(!remote.names_fork_owners(), "nor does a window with no Server");
+    assert!(remote.gives_back(), "with none, the next one may have the prompt");
     poll_until(&mut remote, |remote| remote.attachment.is_some());
     assert!(remote.names_fork_owners(), "the newer Server says it");
     assert!(remote.starts_pinned());
     assert!(remote.holds_endpoints());
+    assert!(remote.gives_back());
     let _ = std::fs::remove_dir_all(&store);
 }
 

@@ -158,6 +158,14 @@ impl CockpitView {
         }
     }
 
+    /// `thread`'s draft is `content`, on disk as this returns.
+    pub(super) fn keep_draft_now(&mut self, thread: ThreadKey, content: DraftContent, cx: &gpui::App) {
+        if let Some(thread) = self.cockpit.read(cx).saved(thread) {
+            self.unsent.drafts.keep_thread(thread, content);
+            self.save_drafts(cx);
+        }
+    }
+
     fn save_drafts_soon(&mut self, cx: &mut Context<Self>) {
         if self.unsent.saving {
             return;

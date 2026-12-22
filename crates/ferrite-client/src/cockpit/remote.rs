@@ -267,6 +267,8 @@ struct Attachment {
     starts_pinned: bool,
     /// The Server keeps Endpoints in its set (`Capability::Endpoints`).
     holds_endpoints: bool,
+    /// It welcomed this connection with `Capability::GivesBack`.
+    gives_back: bool,
 }
 
 pub(crate) struct Remote {
@@ -900,6 +902,7 @@ impl Remote {
             prompt_ids: capabilities.contains(&Capability::PromptIds),
             starts_pinned: capabilities.contains(&Capability::BootstrapAccount),
             holds_endpoints: capabilities.contains(&Capability::Endpoints),
+            gives_back: capabilities.contains(&Capability::GivesBack),
         });
         self.backoff = RETRY_FIRST;
         self.attention = None;
@@ -1379,6 +1382,15 @@ impl Link for Remote {
         self.attachment
             .as_ref()
             .is_some_and(|attachment| attachment.holds_endpoints)
+    }
+
+    /// Whether the Server attached now gives back what no agent read
+    /// (`Capability::GivesBack`); true while detached, for the next one to
+    /// say.
+    fn gives_back(&self) -> bool {
+        self.attachment
+            .as_ref()
+            .is_none_or(|attachment| attachment.gives_back)
     }
 
     /// One act: sent, and its reply waited for. What the Server said

@@ -352,6 +352,37 @@ fn a_closed_threads_unread_messages_come_back_once_each(cx: &mut TestAppContext)
     assert_eq!(composed(&view, cx), "not sent\n\nsame\n\nsame\n\nlater", "and no more after");
 }
 
+/// A Thread whose Pane goes while its message is on the way back keeps it
+/// for the next one.
+#[gpui::test]
+fn a_message_handed_back_with_no_composer_waits_in_the_threads_draft(cx: &mut TestAppContext) {
+    let (view, _fake, thread, cx) = steerable("steer-no-composer", cx);
+    cx.simulate_input("not sent");
+    cx.simulate_keystrokes("cmd-w");
+    tick(cx);
+    view.update(cx, |view, cx| view.put_handed_back(thread, "read me".into(), false, cx));
+    cx.simulate_keystrokes("cmd-o");
+    tick(cx);
+    assert_eq!(composed(&view, cx), "not sent\n\nread me");
+}
+
+/// A Server from before it gave these back answers nothing for them, so the
+/// window's own copy is the one that returns.
+#[gpui::test]
+fn an_older_servers_unread_message_comes_back_from_the_window(cx: &mut TestAppContext) {
+    let (view, _fake, _thread, cx) = steerable("steer-older-server", cx);
+    view.update(cx, |view, cx| view.cockpit.update(cx, |cockpit, _| cockpit.fixture_server_gives_nothing_back()));
+    cx.simulate_input("use the other file");
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    cx.simulate_keystrokes("cmd-w");
+    tick(cx);
+    cx.simulate_keystrokes("cmd-o");
+    tick(cx);
+    tick(cx);
+    assert_eq!(composed(&view, cx), "use the other file");
+}
+
 /// A long unread message clamps as the prompt it becomes: cut under its
 /// fade with `Show full message`, which opens it whole.
 #[gpui::test]

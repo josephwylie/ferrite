@@ -288,7 +288,7 @@ impl Engine {
         state.invalidate_suggestion();
         let text = pending.text.unwrap_or_default();
         if pending.edit {
-            state.native_queue.recovered.push((text.clone(), false));
+            state.native_queue.give_back(text.clone(), false);
         }
         let restored = files
             .map(|files| format!(" · {files} restored"))
@@ -336,7 +336,7 @@ impl Engine {
             .and_then(|fork| self.revive(fork).map(|()| fork));
         if let Ok(fork) = made {
             if let (Some(draft), Some(state)) = (draft, self.threads.get_mut(&fork)) {
-                state.native_queue.recovered.push((draft, false));
+                state.native_queue.give_back(draft, false);
             }
             self.ask_focus(fork, Some(thread));
         }
@@ -371,7 +371,7 @@ fn refusal(state: &Thread) -> Option<&'static str> {
     if state.busy() || state.activity.view().main_operator_turn() {
         return Some("a turn is running; stop it first");
     }
-    if state.native_queue.pending() || !state.awaiting.prompts.is_empty() {
+    if state.native_queue.pending() || !state.native_queue.awaiting().is_empty() {
         return Some("prompts are queued; send or take them back first");
     }
     if !state.activity.view().decisions().is_empty() {

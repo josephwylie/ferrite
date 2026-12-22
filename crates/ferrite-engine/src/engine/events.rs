@@ -76,7 +76,7 @@ impl Hearing<'_> {
             // release, as a turn or into the running one.
             for text in std::mem::take(&mut thread.native_queue.resend) {
                 let id = client_id(thread.generation);
-                thread.awaiting.prompts.push_front(queue::Held { id, text });
+                thread.native_queue.await_session_first(queue::Held { id, text });
             }
             update.activity_changed = true;
             return;

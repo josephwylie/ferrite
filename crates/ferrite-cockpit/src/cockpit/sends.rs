@@ -27,7 +27,7 @@ use ferrite_pane::composer::SentDraft;
 use ferrite_core::replies::Reply;
 use super::model_picker::Tuning;
 use super::returns::queued_to_take_back;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 /// How much of a prompt names it in a notice.
 const NAMED_CHARS: usize = 48;
@@ -48,8 +48,9 @@ struct Held {
     /// The Thread has been seen holding the prompt, so its absence from the
     /// queue means the Session took it.
     listed: bool,
-    /// The Thread closed with the prompt still held: the Engine let it go
-    /// with the Session, so the draft is all that is left of it.
+    /// No Server holds the prompt, so the draft is all that is left of it.
+    /// Only then does the window give it back by itself: a prompt a Server
+    /// took comes back from the Server alone (`take_handed_back`).
     lost: bool,
 }
 
@@ -121,19 +122,24 @@ impl Sends {
 
     /// Follow each held draft with its prompt: one the Session took is let
     /// go, one still waiting or handed back and not yet collected is kept,
-    /// and one whose Thread closed under it is marked lost. A deleted
-    /// Thread's go.
-    pub(super) fn settle_held(&mut self, cockpit: &Cockpit) {
+    /// and so is one whose Thread closed under it, until the Thread is open
+    /// again and says. A deleted Thread's go. `asked`: the Threads whose
+    /// handed-back prompt is on its way here.
+    pub(super) fn settle_held(&mut self, cockpit: &Cockpit, asked: &HashSet<ThreadKey>) {
         self.held.retain(|&thread, held| {
             let Some(view) = cockpit.thread(thread) else {
                 if cockpit.peek(thread).is_err() {
                     return false;
                 }
-                held.iter_mut().for_each(|held| held.lost = true);
+                let lost = !cockpit.gives_back(thread.machine());
+                for held in held {
+                    held.listed = true;
+                    held.lost |= lost;
+                }
                 return true;
             };
             let waiting = view.queue();
-            let handed_back = view.recovered().is_some();
+            let handed_back = view.recovered().is_some() || asked.contains(&thread);
             held.retain_mut(|held| {
                 let here = waiting
                     .iter()
@@ -145,7 +151,7 @@ impl Sends {
         });
     }
 
-    /// The drafts `thread` lost when it closed with a prompt held.
+    /// The drafts of `thread` that no Server holds.
     pub(super) fn take_lost(&mut self, thread: ThreadKey) -> Vec<SentDraft> {
         let Some(held) = self.held.get_mut(&thread) else {
             return Vec::new();

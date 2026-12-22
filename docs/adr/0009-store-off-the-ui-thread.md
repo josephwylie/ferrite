@@ -423,7 +423,12 @@ The durability contract this implies:
 - The log stays consistent in every case, because repair handles the cut.
 
 `queue.json` keeps its synchronous save, with its refusal contract. It uses
-a barrier before its rename. An unreadable `queue.json` now produces a
+a barrier before its rename. It holds every prompt of the operator's that
+no agent has read, wherever it waits: at the provider, for the turn's end,
+for a Session still starting, or for a Composer to take it back. A prompt
+leaves it when an agent reads it or a window takes it. It is the one place
+such a prompt comes back from (`Capability::GivesBack`): the window's own
+copy only gives it its files and quotes back. An unreadable `queue.json` now produces a
 Notice instead of silently starting empty.
 
 ### 5. Migration and rollback

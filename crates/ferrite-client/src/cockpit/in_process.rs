@@ -51,6 +51,9 @@ pub(super) struct InProcess {
     /// Its Server is one from before `Capability::ForkOf`
     /// (`fixture_server_before_fork_of`).
     before_fork_of: bool,
+    /// Its Server is one from before `Capability::GivesBack`
+    /// (`fixture_server_gives_nothing_back`).
+    gives_nothing_back: bool,
     /// The self-hosted forges a review's pull request is read from
     /// (`settings_changed`).
     forge: ferrite_reviewr::config::PluginConfig,
@@ -85,6 +88,7 @@ impl InProcess {
         Self {
             engine,
             before_fork_of: false,
+            gives_nothing_back: false,
             forge: Default::default(),
             forge_fixture: HashMap::new(),
             forge_numbered: HashMap::new(),
@@ -180,6 +184,12 @@ impl Link for InProcess {
     /// It is this build's, so it does.
     fn holds_endpoints(&self) -> bool {
         true
+    }
+
+    /// It is this build's, so it does, unless its fixture world's Server
+    /// is older.
+    fn gives_back(&self) -> bool {
+        !self.gives_nothing_back
     }
 
     fn answers_now(&self) -> bool {
@@ -866,6 +876,11 @@ impl Cockpit {
     /// its focus for a fork that opened names no `fork_of`.
     pub fn fixture_server_before_fork_of(&mut self) {
         self.fixture().before_fork_of = true;
+    }
+
+    /// A fixture world's Server is one from before `Capability::GivesBack`.
+    pub fn fixture_server_gives_nothing_back(&mut self) {
+        self.fixture().gives_nothing_back = true;
     }
 }
 

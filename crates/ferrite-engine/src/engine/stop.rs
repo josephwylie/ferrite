@@ -53,7 +53,7 @@ impl Thread {
     /// the provider's own queue is told to let each go, and what Ferrite
     /// held for the Session is never handed over.
     fn hold_queue(&mut self) {
-        let queued = self.native_queue.flush();
+        let queued = self.native_queue.give_back_queued();
         if let Some(session) = self
             .session
             .as_mut()
@@ -65,12 +65,6 @@ impl Thread {
                 let _ = session.cancel_queued(&item.id);
             }
         }
-        let waited = std::iter::from_fn(|| self.native_queue.turn_over());
-        let held: Vec<String> = self.awaiting.prompts.drain(..).chain(waited).map(|held| held.text).collect();
-        let texts = queued.into_iter().map(|item| item.text).chain(held);
-        self.native_queue
-            .recovered
-            .extend(texts.map(|text| (text, false)));
     }
 
     /// What runs behind Main and can be stopped: each Subagent whose

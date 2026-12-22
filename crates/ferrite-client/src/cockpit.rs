@@ -2653,6 +2653,14 @@ impl Cockpit {
             .is_some_and(|held| held.link.starts_pinned())
     }
 
+    /// Whether `machine`'s Server gives back the prompts of a parked Thread
+    /// that no agent read (`Capability::GivesBack`).
+    pub fn gives_back(&self, machine: MachineId) -> bool {
+        self.machines
+            .get(&machine)
+            .is_none_or(|held| held.link.gives_back())
+    }
+
     /// Whether `draft`'s first send is under way, on whichever machine it
     /// went to.
     pub fn draft_starting(&self, draft: DraftId) -> bool {

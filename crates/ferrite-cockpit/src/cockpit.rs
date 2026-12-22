@@ -1062,7 +1062,7 @@ impl CockpitView {
         self.poll_environment(cx);
         self.apply_thread_rules(&frame, cx);
         self.settle_asks(cx);
-        self.sends.settle_held(self.cockpit.read(cx));
+        self.sends.settle_held(self.cockpit.read(cx), &self.returning.handed_back);
         for index in 0..self.panes.len() {
             if let Some(thread) = self.panes[index].thread() {
                 for draft in self.sends.take_lost(thread) {
