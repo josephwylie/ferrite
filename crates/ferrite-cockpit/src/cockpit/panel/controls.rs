@@ -52,6 +52,9 @@ pub(crate) enum PanelControl {
     PrNumber,
     PrPrimary,
     PrMore,
+    /// The PR notice's Retry, and its Dismiss.
+    PrRetry,
+    PrDismiss,
     PrView(PrTab),
 }
 

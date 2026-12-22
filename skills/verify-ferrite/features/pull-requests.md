@@ -42,9 +42,12 @@ Steps:
   and click the row twice: still one merge call.
 - **Refused.** `fake_gh.py refuse <dir> merge "GraphQL: …"`, then merge: the words stand
   under the header, and Merge can be pressed again.
+- **No network.** `refuse <dir> merge "error connecting to api.github.com"` and the same for
+  `read`, then merge: the words show, and Merge and `⋯` keep their rows. `refuse <dir> read ""`
+  and Retry: the read's error goes.
 - **Auto-merge.** `fake_gh.py set <dir> 'mergeStateStatus="BLOCKED"'`, and
   `autoMergeAllowed` true in its `repository`: the button is Auto-merge.
-- **Close.** `⋯`, then Close twice. The pill is `Closed`; `⋯` has Reopen.
+- **Close.** `⋯`, then Close twice (a double click only arms it). The pill is `Closed`; `⋯` has Reopen.
 - **A fork's clone.** `git remote add upstream https://github.com/acme/rows.git` before the
   Thread starts: the tab shows the fork's PR, not `A stranger's`, and `calls` names its url.
 

@@ -216,6 +216,38 @@ fn a_merge_runs_once_and_is_done_when_the_pr_shows_it(cx: &mut TestAppContext) {
     assert_eq!(sent(&fake), 0, "the agent is not asked");
 }
 
+/// With no network neither the merge nor the reads after it get through.
+/// The PR that could not be read is still the branch's: Retry brings all
+/// that can be done to it back.
+#[gpui::test]
+fn a_pr_that_could_not_be_read_keeps_its_actions(cx: &mut TestAppContext) {
+    let (view, thread, _fake, cx) = on_pr("pr-act-offline", snapshot(WirePrState::Open), cx);
+    let offline = "error connecting to api.github.com";
+    let path = view.read_with(cx, |view, cx| view.thread_path(thread, cx).unwrap());
+    view.update(cx, |view, cx| {
+        let failed = PrView::Error(ferrite_reviewr::git::Forge::GitHub, offline.into());
+        view.cockpit.update(cx, |cockpit, _| cockpit.fixture_forge(path, failed));
+    });
+    merge(cx);
+    writes(&view, cx).remove(0).answer(Err(offline));
+    for _ in 0..10 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        tick(cx);
+        for read in reads(&view, cx) {
+            read.fail(offline);
+        }
+    }
+    tick(cx);
+    assert!(cx.debug_bounds("pr-retry").is_some(), "the read failed");
+    assert!(cx.debug_bounds("pr-primary").is_some(), "still the branch's PR");
+
+    click("pr-retry", cx);
+    answer(&view, snapshot(WirePrState::Open), cx);
+    assert!(cx.debug_bounds("pr-retry").is_none());
+    merge(cx);
+    assert_eq!(writes(&view, cx).len(), 1, "Merge is there again");
+}
+
 /// A fork's clone may hold two PRs of one number: `gh` is given the address
 /// of the branch's, to read it and to change it.
 #[gpui::test]
@@ -247,6 +279,19 @@ fn a_refused_merge_says_what_gh_said(cx: &mut TestAppContext) {
     assert_eq!(said(&view, cx).unwrap(), format!("Merging #48 failed. {why}"));
     assert!(cx.debug_bounds("pr-title").is_some(), "the PR's content stays");
     assert!(cx.debug_bounds("pr-action-retry").is_none(), "nothing merges without its method named");
+    {
+        use super::panel_focus::{activate, focused_control, press};
+        use crate::cockpit::panel::PanelControl;
+        press("f6", cx);
+        press("home", cx);
+        while focused_control(&view, cx) != Some(PanelControl::PrDismiss) {
+            let before = focused_control(&view, cx);
+            press("right", cx);
+            assert_ne!(focused_control(&view, cx), before, "Dismiss is on the row");
+        }
+        activate("enter", cx);
+        assert_eq!(said(&view, cx), None);
+    }
     merge(cx);
     assert_eq!(writes(&view, cx).len(), 1);
 }
@@ -281,7 +326,12 @@ fn a_blocked_pr_merges_by_itself_later(cx: &mut TestAppContext) {
     write.answer(Ok(()));
     tick(cx);
     answer(&view, blocked(Some(MergeMethod::Rebase)), cx);
-    assert_eq!(said(&view, cx).unwrap(), "Auto-merge is on. Rebase onto main when ready.");
+    let on = "Auto-merge is on. Rebase onto main when ready.";
+    assert_eq!(said(&view, cx).unwrap(), on);
+    let conflicting = WirePr { merge: WireMerge::Conflicting, ..blocked(Some(MergeMethod::Rebase)) };
+    view.update(cx, |view, cx| view.fixture_pr_snapshot(thread, conflicting, cx));
+    assert_eq!(said(&view, cx).unwrap(), format!("{on} Conflicts with main. Resolve them before merging."));
+    view.update(cx, |view, cx| view.fixture_pr_snapshot(thread, blocked(Some(MergeMethod::Rebase)), cx));
 
     click("pr-primary", cx);
     let write = writes(&view, cx).remove(0);
@@ -309,6 +359,11 @@ fn close_reopen_and_ready_are_ghs(cx: &mut TestAppContext) {
     click("pr-more", cx);
     press("Close #48 without merging", cx);
     assert!(writes(&view, cx).is_empty(), "the first press only arms");
+    let row = view.read_with(cx, |view, _| view.context_menu().unwrap().armed.unwrap());
+    let position = debug_bounds(cx, format!("context-menu-row-{row}")).unwrap().center();
+    cx.simulate_event(gpui::MouseDownEvent { position, click_count: 2, ..Default::default() });
+    tick(cx);
+    assert!(writes(&view, cx).is_empty(), "nor does a double click confirm");
     press("Close #48 without merging", cx);
     let write = writes(&view, cx).remove(0);
     assert_eq!(write.write, PrWrite::Close);

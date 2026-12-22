@@ -242,6 +242,8 @@ impl CockpitView {
                 PanelControl::PrNumber => Some(PrStop::Number),
                 PanelControl::PrPrimary => Some(PrStop::Primary),
                 PanelControl::PrMore => Some(PrStop::More),
+                PanelControl::PrRetry => Some(PrStop::Retry),
+                PanelControl::PrDismiss => Some(PrStop::Dismiss),
                 PanelControl::PrView(tab) => Some(PrStop::View(*tab)),
                 _ => None,
             }),
@@ -263,6 +265,8 @@ impl CockpitView {
                 PrStop::Number => PanelControl::PrNumber,
                 PrStop::Primary => PanelControl::PrPrimary,
                 PrStop::More => PanelControl::PrMore,
+                PrStop::Retry => PanelControl::PrRetry,
+                PrStop::Dismiss => PanelControl::PrDismiss,
                 PrStop::View(tab) => PanelControl::PrView(tab),
             };
             self.panel.focus.register(control, semantics, cx);

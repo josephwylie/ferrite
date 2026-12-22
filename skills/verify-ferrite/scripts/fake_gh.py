@@ -11,7 +11,8 @@ answers from a folder, so a run can press Merge, Close or Approve.
 
 `<dir>/pr.json` is the pull request, in GitHub's GraphQL names. A write the
 fake takes changes it, so the next read shows it. A VERB is `merge`, `close`,
-`reopen`, `ready`, `review`, `comment`, `log` or a mutation's name.
+`reopen`, `ready`, `review`, `comment`, `log`, a mutation's name, or `read`
+for every read; no words end it.
 
 `install --real <gh>` answers reads with that `gh` instead, for a public pull
 request. Writes still stop here, always.
@@ -165,16 +166,18 @@ def gh(folder, args):
     settings = folder.read("settings.json", {})
     time.sleep(settings.get("slow", 0))
     real = settings.get("real")
+    refusal = settings.get("refuse", {}).get(act or "read")
+    if act and real:
+        refusal = "this gh writes nothing"
+    if refusal and (act != "log" or not real):
+        print(refusal, file=sys.stderr)
+        return 1
     if act is None or (act == "log" and real):
         if real:
             env = {**os.environ, **settings["env"]}
             return subprocess.run([real, *args], env=env, stdin=subprocess.DEVNULL).returncode
         print(json.dumps(answer(folder, args)))
         return 0
-    refusal = "this gh writes nothing" if real else settings.get("refuse", {}).get(act)
-    if refusal:
-        print(refusal, file=sys.stderr)
-        return 1
     if act == "log":
         print(settings.get("log", "test\tRun tests\t2026-12-22T10:00:00Z error: rows moved"))
         return 0

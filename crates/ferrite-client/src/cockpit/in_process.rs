@@ -535,11 +535,14 @@ impl Link for InProcess {
         path: &Path,
     ) -> io::Result<Receiver<io::Result<Option<ferrite_core::pull_request::PullRequest>>>> {
         if let Some(view) = self.forge_fixture.get(&checkout_key(path)) {
-            let reading = ferrite_core::pull_request::PullRequest::of_view(view);
-            return Ok(read_here(move || Ok(reading)));
+            let reading = match view.retry_remedy() {
+                Some(why) => Err(why),
+                None => Ok(ferrite_core::pull_request::PullRequest::of_view(view)),
+            };
+            return Ok(read_here(move || reading));
         }
         let path = path.to_path_buf();
-        Ok(read_here(move || Ok(ferrite_engine::workspace::pull_request(&path))))
+        Ok(read_here(move || ferrite_engine::workspace::pull_request(&path)))
     }
 
     /// Only stopped here: a new watch is a Server's watcher's.

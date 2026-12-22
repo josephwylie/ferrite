@@ -1420,7 +1420,7 @@ impl Server {
                 let path = path.clone();
                 self.read_off_pump(id, request, move || {
                     Ok(Some(Done::PullRequest {
-                        json: ferrite_engine::workspace::pr_view(&path),
+                        json: ferrite_engine::workspace::pr_view(&path).map_err(failed)?,
                     }))
                 });
                 return;

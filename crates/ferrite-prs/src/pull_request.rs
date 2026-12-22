@@ -38,7 +38,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use ferrite_core::protocol::{
-    WireCheckStatus, WirePr, WirePrCommentKind, WirePrState, WirePrUnread,
+    WireCheckStatus, WireMerge, WirePr, WirePrCommentKind, WirePrState, WirePrUnread,
 };
 use ferrite_core::pull_request::{PrSource, PrState, PrTarget};
 use ferrite_core::ThreadKey;
@@ -260,7 +260,21 @@ pub enum PrStop {
     Number,
     Primary,
     More,
+    /// The notice's buttons: do it again, and leave it be.
+    Retry,
+    Dismiss,
     View(PrTab),
+}
+
+impl PrStop {
+    /// A notice's button is one or the other.
+    fn of_notice(retry: bool) -> Self {
+        if retry {
+            Self::Retry
+        } else {
+            Self::Dismiss
+        }
+    }
 }
 
 /// What the Panel's PR Surface draws from, as the Cockpit has it.
@@ -560,6 +574,10 @@ impl PullRequestView {
             stops.push((PrStop::Primary, Semantics::button(self.primary(target, tone).1)));
         }
         stops.push((PrStop::More, Semantics::button("More pull request actions")));
+        let buttons = self.pr_action_words(target).map_or_else(Vec::new, |(_, _, buttons)| buttons);
+        stops.extend(
+            buttons.into_iter().map(|(_, label, retry)| (PrStop::of_notice(retry), Semantics::button(label))),
+        );
         stops.extend(
             PrTab::ALL.map(|tab| (PrStop::View(tab), Semantics::tab(tab.label(), tab == shown.tab))),
         );
@@ -593,7 +611,7 @@ impl PullRequestView {
             .min_h_0()
             .text_size(px(T_SM))
             .child(self.pr_header(shown, reading, merge, more, &stops, cx))
-            .children(self.pr_action_notice(target, cx))
+            .children(self.pr_action_notice(target, &stops, cx))
             .child(self.pr_content(shown, code, &stops, &this, cx))
             .into_any_element()
     }
@@ -858,7 +876,11 @@ impl PullRequestView {
                     (format!("In the merge queue for {}.", pr.base), TEXT_2)
                 } else if let Some(method) = pr.merging.auto {
                     let merge = PrAction::Merge { method, auto: true };
-                    (format!("Auto-merge is on. {}.", merge.label(pr)), TEXT_2)
+                    let on = format!("Auto-merge is on. {}.", merge.label(pr));
+                    match merge_blocked(pr).filter(|_| pr.merge == WireMerge::Conflicting) {
+                        Some(why) => (format!("{on} {why}"), DANGER),
+                        None => (on, TEXT_2),
+                    }
                 } else {
                     (merge_blocked(pr).map(|why| format!("Merge unavailable. {why}"))?, DANGER)
                 };
@@ -869,7 +891,12 @@ impl PullRequestView {
     }
 
     /// `pr_action_words`, drawn.
-    fn pr_action_notice(&self, target: PrTarget, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn pr_action_notice(
+        &self,
+        target: PrTarget,
+        stops: &HashMap<PrStop, FocusHandle>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         use ferrite_ui::theme::*;
         let (said, ink, buttons) = self.pr_action_words(target)?;
         let buttons = buttons.into_iter().map(|(id, label, retry)| {
@@ -882,7 +909,11 @@ impl PullRequestView {
                     } else {
                         view.dismiss(target, cx);
                     }
-                }));
+                }))
+                .map(|chip| match stops.get(&PrStop::of_notice(retry)) {
+                    Some(handle) => stop::button_stop(chip, handle, &Semantics::button(label)),
+                    None => chip,
+                });
             // The leaving chip holds one width and the right edge, in
             // every state, so a second click on Retry never lands on the
             // Stop waiting that replaces it.

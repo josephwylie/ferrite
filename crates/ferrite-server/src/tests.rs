@@ -1101,21 +1101,6 @@ fn a_review_is_read_by_git_where_the_server_runs() {
     ]);
     std::fs::write(repo.join("notes.md"), "fresh\n").unwrap();
     let mut window = cockpit(&harness);
-    fn landed<T>(
-        window: &mut ferrite_client::cockpit::Cockpit,
-        answer: io::Result<Receiver<io::Result<T>>>,
-    ) -> io::Result<T> {
-        let answer = answer.unwrap();
-        let landed = std::cell::RefCell::new(None);
-        pump_until(window, |_| {
-            if let Ok(read) = answer.try_recv() {
-                *landed.borrow_mut() = Some(read);
-            }
-            landed.borrow().is_some()
-        });
-        landed.into_inner().unwrap()
-    }
-
     use ferrite_reviewr::ferrite::Read;
     let asked = window.review_diff(window.first_machine(), &repo, Read::Uncommitted);
     let uncommitted = landed(&mut window, asked).unwrap();
@@ -1170,24 +1155,32 @@ fn a_review_is_read_by_git_where_the_server_runs() {
     );
 }
 
-/// A Thread row's PR is read where the Server runs: a window asks for a
-/// checkout's PR and hears the Server's reading. A checkout `gh` cannot
-/// read has none to say, and that silence is an answer, not an error.
-#[test]
-fn a_pull_request_is_read_by_gh_where_the_server_runs() {
-    let harness = start("pull-request");
-    let mut window = cockpit(&harness);
-    let answer = window
-        .pull_request(window.first_machine(), &harness.dir.join("no-such-checkout"))
-        .unwrap();
+/// What the Server answers, waited for.
+fn landed<T>(
+    window: &mut ferrite_client::cockpit::Cockpit,
+    answer: io::Result<Receiver<io::Result<T>>>,
+) -> io::Result<T> {
+    let answer = answer.unwrap();
     let landed = std::cell::RefCell::new(None);
-    pump_until(&mut window, |_| {
+    pump_until(window, |_| {
         if let Ok(read) = answer.try_recv() {
             *landed.borrow_mut() = Some(read);
         }
         landed.borrow().is_some()
     });
-    assert_eq!(landed.into_inner().unwrap().unwrap(), None);
+    landed.into_inner().unwrap()
+}
+
+/// A Thread row's PR is read where the Server runs: a window asks for a
+/// checkout's PR and hears the Server's reading. One it cannot read is an
+/// error, never "this branch has no PR".
+#[test]
+fn a_pull_request_is_read_by_gh_where_the_server_runs() {
+    let harness = start("pull-request");
+    let mut window = cockpit(&harness);
+    let gone = harness.dir.join("no-such-checkout");
+    let asked = window.pull_request(window.first_machine(), &gone);
+    assert!(landed(&mut window, asked).is_err());
 }
 
 /// A request id is unique only within one provider process: an answer to

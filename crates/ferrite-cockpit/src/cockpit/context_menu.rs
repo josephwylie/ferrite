@@ -1274,8 +1274,14 @@ impl CockpitView {
                         }))
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(move |view, _: &MouseDownEvent, window, cx| {
+                            cx.listener(move |view, press: &MouseDownEvent, window, cx| {
                                 cx.stop_propagation();
+                                // A double click arms a row; it does not
+                                // also confirm it.
+                                let armed = view.context_menu().is_some_and(|open| open.armed == Some(index));
+                                if armed && press.click_count > 1 {
+                                    return;
+                                }
                                 view.press_menu_row(index, window, cx);
                             }),
                         );

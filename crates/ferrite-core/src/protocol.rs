@@ -2370,8 +2370,8 @@ pub enum Done {
         token: Withheld,
     },
     /// A `pull_request`'s reading: `gh pr view`'s JSON as `gh` printed it
-    /// (`workspace::pr_view`), or none when `gh` had nothing to say — no
-    /// `gh`, not logged in, no PR for the branch.
+    /// (`workspace::pr_view`), or none for a branch without a PR. A read
+    /// that failed is an error; a Server from before says none for it.
     PullRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         json: Option<String>,

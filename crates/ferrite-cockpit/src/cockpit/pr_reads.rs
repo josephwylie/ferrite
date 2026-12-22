@@ -93,10 +93,15 @@ impl CockpitView {
             .cockpit
             .update(cx, |cockpit, _| cockpit.pull_request(thread.machine(), &path));
         cx.spawn(async move |this, cx| {
-            // A read that failed is `gh` with nothing to say: no label.
-            let reading = ferrite_ui::answer::answered(answer, cx).await.ok().flatten();
-            this.update(cx, |view, cx| view.pr_landed(thread, reading, cx))
-                .ok();
+            let read = ferrite_ui::answer::answered(answer, cx).await;
+            this.update(cx, |view, cx| match read {
+                Ok(reading) => view.pr_landed(thread, reading, cx),
+                Err(_) => {
+                    view.facts.pr_unanswered(thread);
+                    view.notify_part(parts::Part::Nav, cx);
+                }
+            })
+            .ok();
         })
         .detach();
     }

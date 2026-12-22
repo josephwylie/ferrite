@@ -260,7 +260,14 @@ impl Facts {
 
     /// Adopt what `gh` said about the Thread's PR. Whether its label moved.
     pub fn pr_answered(&mut self, thread: ThreadKey, reading: Option<PullRequest>) -> bool {
-        self.threads.entry(thread).or_default().pr.answered(reading)
+        let facts = self.threads.entry(thread).or_default();
+        facts.pr.answered(reading, facts.branch.clone())
+    }
+
+    /// `gh` could not read the Thread's PR (`PrReading::unanswered`).
+    pub fn pr_unanswered(&mut self, thread: ThreadKey) {
+        let facts = self.threads.entry(thread).or_default();
+        facts.pr.unanswered(facts.branch.as_ref());
     }
 
     /// The Thread's last PR reading.
