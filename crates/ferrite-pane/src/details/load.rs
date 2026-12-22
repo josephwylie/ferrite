@@ -87,23 +87,23 @@ pub(super) fn rows(load: &MachineLoad) -> Vec<AnyElement> {
             "CPU".into(),
             format!("{}%", cpu.percent),
             f32::from(cpu.percent) / 100.,
-            cpu.pressure,
-            format!("Work for {:.1} cores a core", cpu.work_per_core),
+            cpu.pressure.unwrap_or_default(),
+            cpu.tasks_per_core
+                .map(|tasks| format!("{tasks:.1} tasks per core, last minute")),
         )
     });
-    let memory = load.tightest_memory().map(|(name, gauge)| {
-        let both = [("Memory", load.memory), ("Commit", load.commit)];
-        let facts: Vec<_> = both
-            .into_iter()
-            .filter_map(|(name, gauge)| Some(free(name, gauge?, MEMORY_GB)))
+    let memory = load.tightest_memory().map(|(_, gauge)| {
+        let facts: Vec<_> = load
+            .memories()
+            .map(|(name, gauge)| free(name, gauge, MEMORY_GB))
             .collect();
         row(
             "memory",
-            name.into(),
+            "Memory".into(),
             of(gauge, MEMORY_GB),
             gauge.share(),
             gauge.pressure,
-            facts.join(" \u{b7} "),
+            Some(facts.join(" \u{b7} ")),
         )
     });
     let disk = load.disks.first().map(|tightest| {
@@ -122,7 +122,7 @@ pub(super) fn rows(load: &MachineLoad) -> Vec<AnyElement> {
             of(tightest.space, disk::GB),
             tightest.space.share(),
             tightest.space.pressure,
-            facts.join(" \u{b7} "),
+            Some(facts.join(" \u{b7} ")),
         )
     });
     [cpu, memory, disk].into_iter().flatten().collect()
@@ -148,7 +148,7 @@ fn row(
     reading: String,
     share: f32,
     pressure: Pressure,
-    facts: String,
+    facts: Option<String>,
 ) -> AnyElement {
     let (ink, bar) = match pressure {
         Pressure::None => (TEXT_3, TEXT_2),
@@ -178,6 +178,6 @@ fn row(
                 ),
         )
         .child(meter(share, bar).mt(px(METER_TOP)))
-        .tip(facts)
+        .when_some(facts, |row, facts| row.tip(facts))
         .into_any_element()
 }

@@ -460,8 +460,8 @@ fn details_preferences_can_empty_and_restore_the_card(cx: &mut TestAppContext) {
 
 /// Machine load is off until the card's menu shows it. Then it reads the
 /// Thread's machine as the card opens and every 5 s, each part in the ink
-/// of its pressure and memory as the shorter of itself and commit; a shut
-/// card reads nothing.
+/// of its pressure and memory as the shorter of itself and virtual memory;
+/// a shut card reads nothing.
 #[gpui::test]
 fn machine_load_is_read_while_the_card_shows_it(cx: &mut TestAppContext) {
     use ferrite_core::machine_load::{Cpu, Disk, Gauge, MachineLoad, Pressure, MEMORY_GB};
@@ -470,9 +470,9 @@ fn machine_load_is_read_while_the_card_shows_it(cx: &mut TestAppContext) {
     let says = |percent: u8, view: &gpui::Entity<CockpitView>, cx: &mut gpui::VisualTestContext| {
         let gauge = |used, total, pressure| Some(Gauge { used: used * MEMORY_GB, total: total * MEMORY_GB, pressure });
         let load = MachineLoad {
-            cpu: Some(Cpu { percent, work_per_core: 1., pressure: Pressure::None }),
+            cpu: Some(Cpu { percent, tasks_per_core: Some(1.4), pressure: Some(Pressure::None) }),
             memory: gauge(58, 64, Pressure::Elevated),
-            commit: gauge(92, 96, Pressure::Severe),
+            virtual_memory: gauge(92, 96, Pressure::Severe),
             disks: vec![Disk {
                 name: Some("C:".into()),
                 space: Gauge { used: 927_000_000_000, total: 931_000_000_000, pressure: Pressure::Severe },
@@ -506,6 +506,15 @@ fn machine_load_is_read_while_the_card_shows_it(cx: &mut TestAppContext) {
     assert_eq!(words("details-load-cpu", cx), ["CPU", "97%"]);
     assert_eq!(words("details-load-memory", cx), ["Memory", "92 / 96 GB"]);
     assert_eq!(words("details-load-disk", cx), ["Disk C:", "927 / 931 GB"]);
+    let hovers = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        let row = cx.debug_bounds(selector).unwrap();
+        super::machines::tooltip_at(cx, row.center()).unwrap_or_default()
+    };
+    assert_eq!(hovers("details-load-cpu", cx), "1.4 tasks per core, last minute");
+    assert_eq!(
+        hovers("details-load-memory", cx),
+        "Memory 6.0 GB free \u{b7} Virtual memory 4.0 GB free"
+    );
     says(12, &view, cx);
     wait(cx);
     assert_eq!(words("details-load-cpu", cx), ["CPU", "12%"]);

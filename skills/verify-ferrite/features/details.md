@@ -28,19 +28,21 @@ Preconditions:
 - **Show it.** `fv click --selector details-choose`, then the "Machine load" row
   (`context-menu-row-5`, counted from 0). Within a second `fv text details-load-cpu`,
   `details-load-memory` and `details-load-disk` read the machine; again 5 s later and
-  the CPU has moved. Compare with Task Manager's Performance page (Windows: Memory's
-  "Committed" is what the row says once it reads `Commit`), Activity Monitor or `free`.
+  the CPU has moved. Compare with Task Manager's Performance page (Windows: the
+  row is Memory's "Committed" once that is the shorter), Activity Monitor or `free`.
 - **Its colours.** The disk row is amber under 20 GB (or 15%) free and red under 5 GB
   (or 5%): on a machine that full, `fv shot`.
 - **From a script.** `fv cli -- machine load`: the same numbers in bytes, `pressure`
-  over all, and `heaviest` only while there is pressure.
+  over all, and `heaviest` only while there is pressure. In a Windows Server's first
+  minute `cpu` has no `tasks_per_core`.
+- **It is of now.** Leave the run alone for a minute, keep four cores busy, and within a
+  few seconds `fv cli -- machine load`: `percent` has them, not the minute's average.
 - **The warning.** On a machine under severe pressure, with a Thread's agent running and
   the window attached, wait 60 s: one toast (`C: is almost full`, `3.9 GB free`), and
   `server.log` in the run's `logs/` says it once. It does not come again while it lasts.
 
 ## Gotchas
 
-- The CPU's first figure after a while covers the time since the last reading.
 - Without severe pressure there is no warning to see. Do not fill a disk to make one:
   the server's tests hold the rule.
 - `escape` shuts the card along with its menu: click `details-toggle` again before

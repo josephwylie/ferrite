@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use ferrite_core::disk;
 use ferrite_core::machine_load::{
-    gigabytes, Agent, Cpu, Disk, Gauge, MachineLoad, Pressure, MEMORY_GB,
+    gigabytes, Agent, Cpu, Disk, Gauge, MachineLoad, Pressure, MEMORY_GB, READ_EVERY,
 };
 use ferrite_core::ThreadId;
 use sysinfo::{MemoryRefreshKind, Pid, ProcessRefreshKind, ProcessesToUpdate, System};
@@ -20,7 +20,14 @@ use sysinfo::{MemoryRefreshKind, Pid, ProcessRefreshKind, ProcessesToUpdate, Sys
 const CHECK_EVERY: Duration = Duration::from_secs(30);
 /// How old a reading answers the next one who asks.
 const FRESH: Duration = Duration::from_secs(1);
+/// How long ago the last reading was for the CPU's share since to be no
+/// longer its share now: then it is measured over [`SAMPLE`].
+const STALE: Duration = Duration::from_secs(2 * READ_EVERY.as_secs());
+const SAMPLE: Duration = Duration::from_millis(500);
+/// How many agents a warning names, and the least one takes, in gigabytes
+/// or cores, to be a cause.
 const HEAVIEST: usize = 3;
+const A_CAUSE: f64 = 0.5;
 /// macOS runs with its memory pressed by design: agents holding less than
 /// this together are not why (T3 Code's floor).
 const MAC_AGENTS_HOLD: u64 = 8 * MEMORY_GB;
@@ -146,19 +153,19 @@ impl Warned {
 fn parts(load: &MachineLoad) -> Vec<(String, Pressure, String)> {
     let mut parts = Vec::new();
     if let Some((name, gauge)) = load.tightest_memory() {
-        let mine: u64 = load.heaviest.iter().map(|agent| agent.memory).sum();
+        let mine = load.agents_memory.unwrap_or_default();
         let pressure = if cfg!(target_os = "macos") && mine < MAC_AGENTS_HOLD {
             Pressure::None
         } else {
             gauge.pressure
         };
-        let of = if name == "Commit" { " commit" } else { "" };
         let mut facts = format!(
-            "{} of {} GB{of} free",
+            "{} of {} GB {} free",
             gigabytes(gauge.free(), MEMORY_GB),
-            gigabytes(gauge.total, MEMORY_GB)
+            gigabytes(gauge.total, MEMORY_GB),
+            name.to_lowercase()
         );
-        for agent in &load.heaviest {
+        for agent in most(&load.heaviest, memory) {
             facts += &format!(
                 " · {} {} GB",
                 called(agent),
@@ -167,14 +174,12 @@ fn parts(load: &MachineLoad) -> Vec<(String, Pressure, String)> {
         }
         parts.push(("Memory is almost full".into(), pressure, facts));
     }
-    if let Some(cpu) = load.cpu {
+    if let Some((cpu, pressure)) = load.cpu.and_then(|cpu| Some((cpu, cpu.pressure?))) {
         let mut facts = format!("{}% busy", cpu.percent);
-        let mut agents: Vec<_> = load.heaviest.iter().collect();
-        agents.sort_by(|a, b| b.cores.total_cmp(&a.cores));
-        for agent in agents {
+        for agent in most(&load.heaviest, cores) {
             facts += &format!(" · {} {:.1} cores", called(agent), agent.cores);
         }
-        parts.push(("CPU is overloaded".into(), cpu.pressure, facts));
+        parts.push(("CPU is overloaded".into(), pressure, facts));
     }
     for disk in &load.disks {
         let name = disk.name.as_deref().unwrap_or("Disk");
@@ -187,6 +192,37 @@ fn parts(load: &MachineLoad) -> Vec<(String, Pressure, String)> {
     parts
 }
 
+fn memory(agent: &Agent) -> f64 {
+    agent.memory as f64 / MEMORY_GB as f64
+}
+
+fn cores(agent: &Agent) -> f64 {
+    agent.cores.into()
+}
+
+/// The causes of a pressure among `agents`, by what each `takes`: the few
+/// that take the most, the most first.
+fn most(agents: &[Agent], takes: fn(&Agent) -> f64) -> Vec<&Agent> {
+    let mut most: Vec<_> = agents
+        .iter()
+        .filter(|agent| takes(agent) >= A_CAUSE)
+        .collect();
+    most.sort_by(|a, b| takes(b).total_cmp(&takes(a)));
+    most.truncate(HEAVIEST);
+    most
+}
+
+/// The causes of either pressure, each once.
+fn heaviest_of(agents: &[Agent]) -> Vec<Agent> {
+    let mut heaviest = most(agents, memory);
+    for agent in most(agents, cores) {
+        if heaviest.iter().all(|named| named.thread != agent.thread) {
+            heaviest.push(agent);
+        }
+    }
+    heaviest.into_iter().cloned().collect()
+}
+
 fn called(agent: &Agent) -> String {
     match &agent.title {
         Some(title) => title.clone(),
@@ -196,35 +232,50 @@ fn called(agent: &Agent) -> String {
 
 /// The system's own reading.
 pub(super) fn system() -> Read {
-    let mut meter: Option<Meter> = None;
-    Box::new(move |subject| meter.get_or_insert_with(Meter::new).read(subject))
+    // Windows' average starts now, not with the first to ask for it, who
+    // would be told nothing. It loads the performance counters: off this
+    // thread.
+    if cfg!(windows) {
+        std::thread::spawn(System::load_average);
+    }
+    let mut meter = Meter::new();
+    Box::new(move |subject| meter.read(subject))
 }
 
 struct Meter {
     system: System,
+    started: Instant,
+    /// The last reading, and when it was measured.
     last: Option<(Instant, MachineLoad)>,
 }
 
 impl Meter {
     fn new() -> Self {
-        let mut system = System::new();
-        // The CPU's share is over the time since it was last read.
-        system.refresh_cpu_usage();
-        std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
-        Self { system, last: None }
+        Self {
+            system: System::new(),
+            started: Instant::now(),
+            last: None,
+        }
     }
 
     fn read(&mut self, subject: Subject) -> MachineLoad {
-        let mut load = match self.last.take() {
-            Some((at, load)) if at.elapsed() < FRESH => load,
-            last => self.measure(
-                &subject.places,
-                last.map(|(_, load)| load).unwrap_or_default(),
-            ),
+        let (at, mut load) = match self.last.take() {
+            Some((at, load)) if at.elapsed() < FRESH => (at, load),
+            last => {
+                if last.as_ref().is_none_or(|(at, _)| at.elapsed() > STALE) {
+                    self.system.refresh_cpu_usage();
+                    std::thread::sleep(SAMPLE);
+                }
+                let was = last.map(|(_, load)| load).unwrap_or_default();
+                let load = self.measure(&subject.places, was);
+                (Instant::now(), load)
+            }
         };
-        self.last = Some((Instant::now(), load.clone()));
-        if load.pressure > Pressure::None && !subject.agents.is_empty() {
-            load.heaviest = self.heaviest(subject.agents);
+        self.last = Some((at, load.clone()));
+        if load.pressure > Some(Pressure::None) && !subject.agents.is_empty() {
+            let agents = self.agents(subject.agents);
+            load.agents_memory = Some(agents.iter().map(|agent| agent.memory).sum());
+            load.heaviest = heaviest_of(&agents);
         }
         load
     }
@@ -237,26 +288,27 @@ impl Meter {
         let percent = f64::from(self.system.global_cpu_usage()).clamp(0., 100.);
         // Windows counts only what waits for a core; the others what runs too.
         let running = if cfg!(windows) { percent / 100. } else { 0. };
-        let work = System::load_average().one / cores + running;
+        let tasks = last_minute(System::load_average().one, self.started.elapsed())
+            .map(|tasks| tasks / cores + running);
         let total = self.system.total_memory();
         let free = self.system.available_memory().min(total);
         let memory_was = was.memory.map(|gauge| gauge.pressure).unwrap_or_default();
         MachineLoad {
             cpu: Some(Cpu {
                 percent: percent.round() as u8,
-                work_per_core: work as f32,
+                tasks_per_core: tasks.map(|tasks| tasks as f32),
                 pressure: was
                     .cpu
-                    .map(|cpu| cpu.pressure)
+                    .and_then(|cpu| cpu.pressure)
                     .unwrap_or_default()
-                    .of_cpu(percent, work),
+                    .of_cpu(percent, tasks),
             }),
             memory: (total > 0).then(|| Gauge {
                 used: total - free,
                 total,
                 pressure: pressed().unwrap_or_else(|| memory_was.of_memory(free, total)),
             }),
-            commit: Self::commit(was.commit),
+            virtual_memory: Self::virtual_memory(was.virtual_memory),
             disks: disks(places, &was.disks),
             ..Default::default()
         }
@@ -266,7 +318,7 @@ impl Meter {
     /// Asked of Windows itself: `sysinfo` reads no commit until it passes
     /// the physical memory.
     #[cfg(windows)]
-    fn commit(was: Option<Gauge>) -> Option<Gauge> {
+    fn virtual_memory(was: Option<Gauge>) -> Option<Gauge> {
         use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
         let mut status = MEMORYSTATUSEX {
             dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
@@ -288,12 +340,12 @@ impl Meter {
     }
 
     #[cfg(not(windows))]
-    fn commit(_: Option<Gauge>) -> Option<Gauge> {
+    fn virtual_memory(_: Option<Gauge>) -> Option<Gauge> {
         None
     }
 
-    /// Each agent's process with all it started, the heaviest first.
-    fn heaviest(&mut self, agents: Vec<Process>) -> Vec<Agent> {
+    /// What each agent's process takes with all it started.
+    fn agents(&mut self, agents: Vec<Process>) -> Vec<Agent> {
         let what = ProcessRefreshKind::new().with_memory().with_cpu();
         self.system
             .refresh_processes_specifics(ProcessesToUpdate::All, what);
@@ -317,7 +369,7 @@ impl Meter {
                 children.entry(parent.pid()).or_default().push(*pid);
             }
         }
-        let agents: Vec<Agent> = agents
+        agents
             .into_iter()
             .map(|agent| {
                 let (mut memory, mut percent) = (0, 0.);
@@ -337,16 +389,20 @@ impl Meter {
                 }
             })
             .filter(|agent| agent.memory > 0)
-            .collect();
-        heaviest_of(&agents)
+            .collect()
     }
 }
 
-fn heaviest_of(agents: &[Agent]) -> Vec<Agent> {
-    let mut agents = agents.to_vec();
-    agents.sort_by_key(|agent| std::cmp::Reverse(agent.memory));
-    agents.truncate(HEAVIEST);
-    agents
+/// How many tasks ran or waited over the last minute, from the system's
+/// `average`. Windows keeps none: `sysinfo` begins one at zero and moves it
+/// a little every 5 s, so after `heard` it holds only part of what it
+/// heard. In its first minute it is not known.
+fn last_minute(average: f64, heard: Duration) -> Option<f64> {
+    if !cfg!(windows) {
+        return Some(average);
+    }
+    let minutes = heard.as_secs_f64() / 60.;
+    (minutes >= 1.).then(|| average / (1. - (-minutes).exp()))
 }
 
 /// macOS judges its own memory: free memory says little there.
@@ -481,16 +537,17 @@ mod tests {
     #[test]
     fn a_warning_names_the_heaviest_agents() {
         let load = MachineLoad {
-            commit: Some(Gauge {
+            virtual_memory: Some(Gauge {
                 used: 92 * MEMORY_GB,
                 total: 96 * MEMORY_GB,
                 pressure: Pressure::Severe,
             }),
             cpu: Some(Cpu {
                 percent: 100,
-                work_per_core: 4.,
-                pressure: Pressure::Severe,
+                tasks_per_core: Some(4.),
+                pressure: Some(Pressure::Severe),
             }),
+            agents_memory: Some(70 * MEMORY_GB),
             heaviest: heaviest_of(&[
                 agent(3, Some("Build"), 400, 1.5),
                 agent(4, None, 120, 0.),
@@ -520,14 +577,14 @@ mod tests {
         );
     }
 
-    /// A meter whose last reading, `ago`, said 77 cores of work a core.
+    /// A meter whose last reading, `ago`, said 77 tasks a core.
     fn read_before(ago: Duration) -> Meter {
         let mut meter = Meter::new();
         let load = MachineLoad {
             cpu: Some(Cpu {
                 percent: 1,
-                work_per_core: 77.,
-                pressure: Pressure::None,
+                tasks_per_core: Some(77.),
+                pressure: Some(Pressure::None),
             }),
             ..Default::default()
         };
@@ -541,7 +598,7 @@ mod tests {
         let mut meter = read_before(Duration::from_millis(500));
         let mut was_kept = || {
             let cpu = meter.read(Subject::default()).cpu;
-            cpu.is_some_and(|cpu| cpu.work_per_core == 77.)
+            cpu.is_some_and(|cpu| cpu.tasks_per_core == Some(77.))
         };
         assert!(was_kept(), "half a second old, it is answered again");
         std::thread::sleep(Duration::from_millis(600));
@@ -558,6 +615,25 @@ mod tests {
         assert!(asked.elapsed() >= sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
     }
 
+    /// Windows' average starts at zero with the Server: it says nothing of
+    /// its first minute, then what a steady load is, not the part of it the
+    /// average has reached. The other systems keep their own.
+    #[test]
+    fn an_average_just_begun_is_not_said_to_be_the_last_minutes() {
+        let after = |seconds: u64| {
+            let reached = 8. * (1. - (-(seconds as f64) / 60.).exp());
+            last_minute(reached, Duration::from_secs(seconds)).map(f64::round)
+        };
+        if cfg!(windows) {
+            assert_eq!(
+                [after(5), after(60), after(600)],
+                [None, Some(8.), Some(8.)]
+            );
+        } else {
+            assert_eq!(last_minute(8., Duration::from_secs(5)), Some(8.));
+        }
+    }
+
     /// This computer has a CPU, memory and the disk its temp folder is on.
     #[test]
     fn this_computer_is_read() {
@@ -567,7 +643,7 @@ mod tests {
             agents: Vec::new(),
         });
         assert!(load.cpu.is_some() && load.memory.is_some_and(|memory| memory.used > 0));
-        assert_eq!(load.commit.is_some(), cfg!(windows));
+        assert_eq!(load.virtual_memory.is_some(), cfg!(windows));
         assert_eq!(load.disks.len(), 1, "one volume, once: {load:?}");
     }
 }

@@ -22,6 +22,7 @@ fn pressed(subject: Subject) -> MachineLoad {
                 space: gauge(1, 100, Pressure::None),
             })
             .collect(),
+        agents_memory: Some(40 * MEMORY_GB),
         heaviest: subject
             .agents
             .into_iter()
@@ -64,7 +65,7 @@ fn a_window_and_a_script_read_the_load() {
     else {
         panic!("no load: {reply:?}");
     };
-    assert_eq!(load.pressure, Pressure::Severe);
+    assert_eq!(load.pressure, Some(Pressure::Severe));
     let volumes: Vec<_> = load
         .disks
         .iter()

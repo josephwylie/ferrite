@@ -369,16 +369,26 @@ its own computer's load (`MachineLoad`).
   through it the agents' `machine_list`, and the Server's own check. A
   Server from before it answers `unsupported`: the group stays away, and
   `machine_list` says `load: null`.
-- **What it reads.** The CPU's busy share and its queue, memory, and the
-  volumes of the Store, the temp folder and every open Thread's checkout.
-  On Windows commit too: an allocation fails once that is out, with
-  physical memory still free, so the shorter of the two is what is shown
-  and warned of.
+- **What it reads.** The CPU's busy share and its tasks per core, memory,
+  and the volumes of the Store, the temp folder and every open Thread's
+  checkout. On Windows its commit too, called virtual memory ("commit" is
+  git's word here): an allocation fails once that is out, with physical
+  memory still free, so the shorter of the two is what is shown and warned
+  of.
+- **What it says is of now.** The busy share is over the time since the
+  last reading, or over half a second once that is 10 s old. An answer is
+  given again for a second from when it was measured, however often it is
+  asked for.
+- **What it does not know yet it leaves out.** Tasks per core are the last
+  minute's. Windows keeps no such average, so the Server begins one as it
+  starts. Until that is a minute old a CPU over 90% busy has no pressure
+  said of it, nor has the machine unless another part is pressed. A less
+  busy one is not pressed whatever its tasks.
 - **Its pressure** is T3 Code's `elevated` and `severe`. A disk under the
   less of 20 GB and 15%, then of 5 GB and 5% (`disk::LOW` and
   `disk::SHORT`, the nav foot's own). Memory under 10%, then 5% available;
-  macOS's own word for it there. A CPU over 90% busy with work for 1.5,
-  then 3 cores a core. A pressure ends only once its reading is a quarter
+  macOS's own word for it there. A CPU over 90% busy with 1.5,
+  then 3 tasks a core. A pressure ends only once its reading is a quarter
   back past its threshold, so it does not flap.
 - **The bars** are off until the card's menu shows them, and are asked for
   every 5 s by the card as it draws: a shut card or a window that draws
@@ -387,8 +397,10 @@ its own computer's load (`MachineLoad`).
   attached and an agent runs, the Server reads the load; severe pressure
   that stands at two looks is said once in every window, left up, until
   that pressure has ended. Only under pressure does it walk the processes,
-  to name the three agents holding the most with all they started: 0.2 s
-  of CPU a look with 480 processes on Windows, under 1% of a core. The
+  to name the agents that take the most with all they started. Each warning
+  names at most three by what it warns of, memory or CPU, and none under
+  half a gigabyte or half a core; `heaviest` is both lists as one. The
+  walk takes 0.2 s of CPU a look with 480 processes on Windows, under 1% of a core. The
   memory watchdog's own reading is of one Session's process, not of the
   builds under it.
 - **Not taken from T3**: Linux's PSI, I/O pressure, and dismissing a

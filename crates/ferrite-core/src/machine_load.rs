@@ -62,14 +62,15 @@ impl Pressure {
         self.of_free(free, at_most(disk::LOW, 0.15), at_most(disk::SHORT, 0.05))
     }
 
-    /// Of the CPU: work for one and a half cores a core, and for three. A
-    /// busy CPU alone is no pressure, and an idle one never is, though
-    /// Linux counts a wait on the disk as work.
-    pub fn of_cpu(self, percent: f64, work_per_core: f64) -> Self {
+    /// Of the CPU: one and a half tasks a core, and three. A busy CPU alone
+    /// is no pressure, so with its tasks not known yet nothing is said of
+    /// it; an idle one never is pressed, though Linux counts a wait on the
+    /// disk as a task.
+    pub fn of_cpu(self, percent: f64, tasks_per_core: Option<f64>) -> Option<Self> {
         if percent < 90. {
-            return self.settle(0., 0.);
+            return Some(Self::None);
         }
-        self.settle(work_per_core / 1.5, work_per_core / 3.)
+        tasks_per_core.map(|tasks| self.settle(tasks / 1.5, tasks / 3.))
     }
 }
 
@@ -77,35 +78,44 @@ impl Pressure {
 /// system does not say it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MachineLoad {
-    /// The worst of its parts' pressure.
-    #[serde(default)]
-    pub pressure: Pressure,
+    /// The worst of its parts' pressure. Absent while the CPU's is not
+    /// known and nothing else is pressed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pressure: Option<Pressure>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu: Option<Cpu>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<Gauge>,
-    /// Windows: what the system has promised of its memory and page file.
-    /// An allocation fails once it is out, with memory still free.
+    /// Windows: what the system has promised (its commit) of its memory and
+    /// page file. An allocation fails once it is out, with memory still
+    /// free.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub commit: Option<Gauge>,
+    pub virtual_memory: Option<Gauge>,
     /// The volumes holding the Store, the temp folder and the Threads'
     /// checkouts, the most pressed first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disks: Vec<Disk>,
-    /// While pressed: the Threads whose agents take the most, with every
-    /// process they started.
+    /// While pressed: the Threads whose agents, with every process they
+    /// started, take the most memory, then those that take the most of the
+    /// CPU.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub heaviest: Vec<Agent>,
+    /// While pressed: the memory every Thread's agent holds, together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agents_memory: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Cpu {
-    /// How busy it was since the last reading.
+    /// How busy it was over the last moments.
     pub percent: u8,
-    /// Over the last minute, the work running and waiting, in cores of work
-    /// for each core there is.
-    pub work_per_core: f32,
-    pub pressure: Pressure,
+    /// Over the last minute, how many tasks ran or waited to, for each
+    /// core. Absent until there is a minute to say it of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tasks_per_core: Option<f32>,
+    /// Absent while the CPU is busy and its tasks are not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pressure: Option<Pressure>,
 }
 
 /// Bytes used of a total.
@@ -146,32 +156,39 @@ pub struct Agent {
 }
 
 impl MachineLoad {
-    /// Memory as it runs out first: commit once that is the shorter.
+    /// What there is of memory, by what to call it.
+    pub fn memories(&self) -> impl Iterator<Item = (&'static str, Gauge)> {
+        [
+            ("Memory", self.memory),
+            ("Virtual memory", self.virtual_memory),
+        ]
+        .into_iter()
+        .filter_map(|(name, gauge)| Some((name, gauge?)))
+    }
+
+    /// Memory as it runs out first: virtual memory once that is the shorter.
     pub fn tightest_memory(&self) -> Option<(&'static str, Gauge)> {
-        let named = [("Memory", self.memory), ("Commit", self.commit)];
-        named
-            .into_iter()
-            .filter_map(|(name, gauge)| Some((name, gauge?)))
-            .reduce(|a, b| {
-                let short = |gauge: Gauge| (gauge.pressure, gauge.share());
-                if short(b.1) > short(a.1) {
-                    b
-                } else {
-                    a
-                }
-            })
+        self.memories().reduce(|a, b| {
+            let short = |gauge: Gauge| (gauge.pressure, gauge.share());
+            if short(b.1) > short(a.1) {
+                b
+            } else {
+                a
+            }
+        })
     }
 
     /// `pressure` as the worst of its parts.
     pub fn judged(mut self) -> Self {
-        self.pressure = [&self.memory, &self.commit]
-            .into_iter()
-            .flatten()
-            .map(|gauge| gauge.pressure)
-            .chain(self.cpu.map(|cpu| cpu.pressure))
+        let known = self
+            .memories()
+            .map(|(_, gauge)| gauge.pressure)
+            .chain(self.cpu.and_then(|cpu| cpu.pressure))
             .chain(self.disks.iter().map(|disk| disk.space.pressure))
             .max()
             .unwrap_or_default();
+        let all_known = self.cpu.is_none_or(|cpu| cpu.pressure.is_some());
+        self.pressure = (all_known || known > Pressure::None).then_some(known);
         self
     }
 }
@@ -233,18 +250,45 @@ mod tests {
     /// A CPU a build keeps busy is not pressed until work queues for it.
     #[test]
     fn a_busy_cpu_is_pressed_only_by_work_that_waits() {
-        let of = |percent, work| None.of_cpu(percent, work);
+        let of = |percent, tasks| None.of_cpu(percent, Some(tasks));
         assert_eq!(
             [of(100., 1.), of(100., 2.), of(100., 3.5)],
-            [None, Elevated, Severe]
+            [Some(None), Some(Elevated), Some(Severe)]
         );
-        assert_eq!(of(20., 9.), None, "work waiting on a disk is not the CPU's");
-        assert_eq!(Severe.of_cpu(20., 9.), None);
+        let on_a_disk = of(20., 9.);
+        assert_eq!(on_a_disk, Some(None), "a wait on a disk is not the CPU's");
+        assert_eq!(Severe.of_cpu(20., Some(9.)), Some(None));
     }
 
-    /// With memory free and commit nearly out, commit is what is said.
+    /// A busy CPU whose tasks are not known yet leaves the machine's
+    /// pressure unsaid, unless another part is pressed anyway.
     #[test]
-    fn commit_is_said_once_it_is_the_shorter() {
+    fn a_pressure_not_known_yet_is_not_said_to_be_none() {
+        let load = |percent, memory| {
+            MachineLoad {
+                cpu: Some(Cpu {
+                    percent: percent as u8,
+                    tasks_per_core: Option::None,
+                    pressure: None.of_cpu(percent, Option::None),
+                }),
+                memory: Some(Gauge {
+                    used: 1,
+                    total: 2,
+                    pressure: memory,
+                }),
+                ..Default::default()
+            }
+            .judged()
+            .pressure
+        };
+        assert_eq!(load(97., None), Option::None);
+        assert_eq!(load(97., Elevated), Some(Elevated));
+        assert_eq!(load(20., None), Some(None), "it is not busy");
+    }
+
+    /// With memory free and virtual memory nearly out, that is what is said.
+    #[test]
+    fn virtual_memory_is_said_once_it_is_the_shorter() {
         let gauge = |used, total, pressure| {
             Some(Gauge {
                 used,
@@ -254,14 +298,15 @@ mod tests {
         };
         let load = MachineLoad {
             memory: gauge(58, 64, Elevated),
-            commit: gauge(92, 96, Severe),
+            virtual_memory: gauge(92, 96, Severe),
             ..Default::default()
         }
         .judged();
-        assert_eq!(load.tightest_memory().map(|(name, _)| name), Some("Commit"));
-        assert_eq!(load.pressure, Severe);
+        let shorter = load.tightest_memory().map(|(name, _)| name);
+        assert_eq!(shorter, Some("Virtual memory"));
+        assert_eq!(load.pressure, Some(Severe));
         let load = MachineLoad {
-            commit: gauge(20, 96, None),
+            virtual_memory: gauge(20, 96, None),
             ..load
         };
         assert_eq!(load.tightest_memory().map(|(name, _)| name), Some("Memory"));

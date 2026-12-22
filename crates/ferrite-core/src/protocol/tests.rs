@@ -162,11 +162,12 @@ fn machine_load() -> crate::machine_load::MachineLoad {
     use crate::machine_load::{Agent, Cpu, Disk, Gauge, MachineLoad, Pressure};
     let gauge = |used, total, pressure| Gauge { used, total, pressure };
     MachineLoad {
-        cpu: Some(Cpu { percent: 97, work_per_core: 1.75, pressure: Pressure::Elevated }),
+        cpu: Some(Cpu { percent: 97, tasks_per_core: Some(1.75), pressure: Some(Pressure::Elevated) }),
         memory: Some(gauge(58_000_000_000, 64_000_000_000, Pressure::Elevated)),
-        commit: Some(gauge(92_000_000_000, 96_000_000_000, Pressure::Severe)),
+        virtual_memory: Some(gauge(92_000_000_000, 96_000_000_000, Pressure::Severe)),
         disks: vec![Disk { name: Some("C:".into()), space: gauge(200, 1000, Pressure::None) }],
         heaviest: vec![Agent { thread: ThreadId::new(12), title: Some("Probe".into()), memory: 4_000_000_000, cores: 2.5 }],
+        agents_memory: Some(9_000_000_000),
         ..Default::default()
     }
     .judged()
