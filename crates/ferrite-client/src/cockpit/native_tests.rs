@@ -174,7 +174,8 @@ fn a_model_choice_tunes_the_native_conversation_in_place() {
         assert_eq!(calls.lock().unwrap().model, None);
         assert_eq!(calls.lock().unwrap().spawns, 1);
         drop(cockpit);
-        std::fs::remove_dir_all(path).unwrap();
+        // The Store may still be syncing what was just sent.
+        let _ = std::fs::remove_dir_all(path);
     }
 }
 

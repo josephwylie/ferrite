@@ -402,7 +402,7 @@ that is safe.
 
 | Moment | Sync |
 |---|---|
-| Boundaries: turn end, `closed`, `handover`, child terminal facts, amendments, the 5 s interval, and before every mark | Barrier: `fcntl(F_BARRIERFSYNC)` on macOS, `fdatasync` elsewhere on Unix |
+| Boundaries: a sent prompt, a Session's init, turn end, `closed`, `handover`, child terminal facts, amendments, the 5 s interval, and before every mark | Barrier: `fcntl(F_BARRIERFSYNC)` on macOS, `fdatasync` elsewhere on Unix |
 | Park, quit, upgrade, `create` | F_FULLFSYNC |
 | Any log written since its last full sync | F_FULLFSYNC every 30 s |
 
