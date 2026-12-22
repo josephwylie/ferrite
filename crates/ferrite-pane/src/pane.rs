@@ -25,8 +25,8 @@ mod work_row;
 pub(crate) use agents::{is_agent, render_agent, render_agent_steps, AgentStepsCx, AgentRowCx};
 pub use agents::{AgentClock, AgentFace, AgentFaces, AgentRun, Elsewhere};
 pub use background_work::{
-    background_work_line, inline_action, inline_button, now_line, present as present_background_work,
-    BackgroundTask, NowLine, WorkKind,
+    background_tree, background_work_line, inline_action, inline_button, now_line,
+    present as present_background_work, BackgroundTask, Branch, BranchPress, NowLine, WorkKind,
 };
 pub use block::{code, Grid};
 #[cfg(any(test, feature = "test-support"))]

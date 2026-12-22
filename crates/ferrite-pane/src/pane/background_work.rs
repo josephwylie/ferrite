@@ -4,12 +4,14 @@
 //! the background; over it, the one that needs you stands while a Delegate
 //! waits on the operator (T3's `childInputNowItem`). Each is a line of
 //! muted words, not a banner: an icon, the title (`Waiting on 2
-//! subagents`), what it reads, and its actions (`Details`, `Stop`).
+//! subagents`), what it reads, and its actions (`Details`, `Stop`). The
+//! background-work line's `Details` lists its work under it as a tree.
 use gpui::prelude::*;
-use gpui::{div, px, rgb, AnyElement, Div, ElementId, SharedString, Stateful};
+use gpui::{div, px, rgb, AnyElement, App, ClickEvent, Div, ElementId, ScrollHandle, SharedString, Stateful, Window};
 use std::time::Instant;
 
-use ferrite_ui::theme::{self, TEXT, TEXT_2};
+use ferrite_ui::components::{self, Tip};
+use ferrite_ui::theme::{self, TEXT, TEXT_2, TEXT_3};
 use ferrite_ui::{icons, motion};
 
 /// What a piece of background work is. Declaration order is display order
@@ -25,6 +27,16 @@ pub enum WorkKind {
 }
 
 impl WorkKind {
+    /// What names a piece of it that has no name of its own.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Subagent => "Subagent",
+            Self::Delegate => "Delegate",
+            Self::Command => "Command",
+            Self::Monitor => "Monitor",
+        }
+    }
+
     fn noun(self, count: usize) -> &'static str {
         match (self, count) {
             (Self::Subagent, 1) => "subagent",
@@ -126,11 +138,13 @@ fn activity(task: &BackgroundTask) -> Option<&str> {
     task.activity.as_deref().map(str::trim).filter(|doing| !doing.is_empty())
 }
 
-/// The background-work line ([`now_line`]), its description in words.
+/// The background-work line ([`now_line`]), its description in words, over
+/// `tree` while it is open.
 pub fn background_work_line(
     key: u64,
     presented: Presentation,
     actions: Vec<AnyElement>,
+    tree: Option<AnyElement>,
 ) -> impl IntoElement {
     let Presentation {
         icon,
@@ -154,7 +168,182 @@ pub fn background_work_line(
             }),
         },
         actions,
+        tree,
     )
+}
+
+/// What a press on a branch does.
+pub type BranchPress = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// One piece of work in the tree under the line.
+pub struct Branch {
+    /// Names the branch apart from the others.
+    pub handle: String,
+    pub title: SharedString,
+    /// What it is doing now, after its title.
+    pub activity: Option<SharedString>,
+    /// How it stands: its clock where Ferrite knows when it started.
+    pub launched: Option<Instant>,
+    pub waiting: bool,
+    /// A subagent's: its chat opens.
+    pub press: Option<BranchPress>,
+    /// What stands under the title.
+    pub body: Option<AnyElement>,
+}
+
+/// The line's work under it (T3's `BackgroundWorkDetails`): a branch each,
+/// joined to the line's icon by a spine and rounded elbows, scrolling in
+/// itself past `STEP_LIST_MAX_H`.
+pub fn background_tree(
+    key: u64,
+    scroll: &ScrollHandle,
+    branches: Vec<Branch>,
+    cx: &App,
+) -> AnyElement {
+    let last = branches.len().saturating_sub(1);
+    let tree = div()
+        .id(("background-tree", key))
+        .debug_selector(|| "background-tree".into())
+        .flex()
+        .flex_col()
+        .w_full()
+        .min_w_0()
+        .mb(px(theme::S4))
+        .max_h(px(theme::STEP_LIST_MAX_H))
+        .overflow_y_scroll()
+        .track_scroll(scroll)
+        .on_scroll_wheel({
+            let scroll = scroll.clone();
+            move |_, _, cx| {
+                if scroll.max_offset().y > px(0.) {
+                    cx.stop_propagation();
+                }
+            }
+        })
+        .font_family(theme::FONT_UI)
+        .text_size(px(theme::T_SM))
+        .line_height(px(theme::LH_SM))
+        .text_color(rgb(TEXT_2))
+        .children(
+            branches
+                .into_iter()
+                .enumerate()
+                .map(|(at, branch)| branch_row(branch, at == last, cx)),
+        );
+    motion::fade_in(("background-tree-in", key), tree, motion::LINE_IN, 1.0).into_any_element()
+}
+
+fn branch_row(branch: Branch, last: bool, cx: &App) -> Div {
+    let Branch {
+        handle,
+        title,
+        activity,
+        launched,
+        waiting,
+        press,
+        body,
+    } = branch;
+    let elbow_h = theme::CTL_XS / 2.;
+    let connector = div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(px(theme::S2 + theme::ICON / 2.))
+        .w(px(theme::S4))
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .w_full()
+                .h(px(elbow_h))
+                .border_l_1()
+                .border_b_1()
+                .rounded_bl(px(theme::R_CTL))
+                .border_color(theme::LINE_2),
+        )
+        .children((!last).then(|| {
+            // From where the elbow turns off, so the two never overlap.
+            div()
+                .absolute()
+                .top(px(elbow_h - theme::R_CTL))
+                .bottom_0()
+                .left_0()
+                .w(px(theme::HAIRLINE_W))
+                .bg(theme::LINE_2)
+        }));
+    let status = match launched {
+        Some(launched) => super::background_clock(launched).text_color(rgb(TEXT_3)),
+        None => div()
+            .flex_shrink_0()
+            .text_color(rgb(TEXT_3))
+            .child(if waiting { "Waiting" } else { "Running" }),
+    };
+    let words = div()
+        .flex()
+        .w_full()
+        .min_w_0()
+        .items_baseline()
+        .gap(px(theme::S3))
+        // Over the button's own size.
+        .text_size(px(theme::T_SM))
+        .line_height(px(theme::LH_SM))
+        .child(div().min_w_0().truncate().child(title))
+        .children(activity.map(|activity| {
+            div()
+                .min_w_0()
+                .truncate()
+                .opacity(theme::BACKGROUND_LINE_DETAIL_OPACITY)
+                .child(activity)
+        }))
+        .child(status.ml_auto());
+    let head = match press {
+        Some(press) => {
+            let selector = format!("background-tree-open-{handle}");
+            components::faded_button(
+                SharedString::from(selector.clone()),
+                theme::TRANSPARENT.into(),
+                theme::HOVER.into(),
+                theme::HOVER.into(),
+                rgb(TEXT_2).into(),
+                cx,
+            )
+            .debug_selector(move || selector)
+            .tip("Open agent")
+            .on_click(press)
+            .w_full()
+            .h(px(theme::CTL_XS))
+            .px(px(theme::S3))
+            .rounded(px(theme::R_CTL))
+            .font_weight(theme::W_BODY)
+            .child(words)
+            .into_any_element()
+        }
+        None => div()
+            .flex()
+            .items_center()
+            .h(px(theme::CTL_XS))
+            .px(px(theme::S3))
+            .child(words)
+            .into_any_element(),
+    };
+    div()
+        .debug_selector(move || format!("background-tree-{handle}"))
+        .relative()
+        .flex_shrink_0()
+        .w_full()
+        .min_w_0()
+        .pl(px(theme::S2 + theme::ICON + theme::S2))
+        .child(connector)
+        .child(head)
+        .children(body.map(|body| {
+            div()
+                .min_w_0()
+                .px(px(theme::S3))
+                .pt(px(theme::S1))
+                .pb(px(theme::S3))
+                .child(body)
+        }))
 }
 
 /// What one line at the transcript's foot says (T3's `ThreadNowItem`).
@@ -170,8 +359,14 @@ pub struct NowLine {
 /// One line (T3's `ThreadNowLine`): icon, title and description in 12px
 /// muted words that give way to the actions at the right (so `Stop` stays
 /// reachable), fading in over `motion::LINE_IN`, named `{name}-line`.
-/// `actions` are inline buttons or a clock.
-pub fn now_line(name: &'static str, key: u64, line: NowLine, actions: Vec<AnyElement>) -> impl IntoElement {
+/// `actions` are inline buttons or a clock; `details` stand right under it.
+pub fn now_line(
+    name: &'static str,
+    key: u64,
+    line: NowLine,
+    actions: Vec<AnyElement>,
+    details: Option<AnyElement>,
+) -> impl IntoElement {
     let NowLine {
         icon,
         needs_you,
@@ -188,7 +383,7 @@ pub fn now_line(name: &'static str, key: u64, line: NowLine, actions: Vec<AnyEle
         .w_full()
         .min_w_0()
         .px(px(theme::S2))
-        .pb(px(theme::S4))
+        .pb(px(if details.is_some() { theme::S1 } else { theme::S4 }))
         .font_family(theme::FONT_UI)
         .text_size(px(theme::T_SM))
         .line_height(px(theme::LH_SM))
@@ -223,12 +418,13 @@ pub fn now_line(name: &'static str, key: u64, line: NowLine, actions: Vec<AnyEle
                 .ml(px(theme::S3))
                 .children(actions),
         );
-    motion::fade_in(
+    let line = motion::fade_in(
         ElementId::Name(SharedString::from(format!("{name}-line-{key}"))),
         line,
         motion::LINE_IN,
         1.0,
-    )
+    );
+    div().flex().flex_col().w_full().min_w_0().child(line).children(details)
 }
 
 /// An inline action through the shared press (ADR 0044, T3's

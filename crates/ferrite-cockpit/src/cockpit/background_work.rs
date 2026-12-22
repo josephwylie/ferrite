@@ -1,18 +1,17 @@
 //! Background work at the transcript's foot (T3's `ThreadNowLine`, ADR
 //! 0038): while a Thread has work running in the background, the last row
 //! of its Main transcript says so (`Waiting on 2 subagents`), with
-//! `Details`, which opens the `Background work` dialog
-//! (`background_dialog_view.rs`), and `Stop`. The
-//! work itself lives in the rail's Background tasks section and the
-//! Background Surface (`panel::background`); the line and its dialog read
+//! `Details`, which lists the work under the line as a tree, and `Stop`.
+//! The work itself lives in the rail's Background tasks section and the
+//! Background Surface (`panel::background`); the line and its tree read
 //! the same calls (`Transcript::background_calls`).
 //!
 //! Its state is its own view's (ADR 0041), `BackgroundView`: the stops
-//! sent and where each stands, and the cards turned from how they start.
-//! It has no render of its own: the root draws it wherever it shows (the
-//! line, the Overview's section, the Surface) and the dialog reads its
-//! `Stop` from it, each with `BackgroundInputs`, which the root reads off
-//! the Thread. What the operator asks of it it says as a
+//! sent and where each stands, the lines opened on their tree and the
+//! cards turned from how they start. It has no render of its own: the root
+//! draws it wherever it shows (the line, the Overview's section, the
+//! Surface), each with `BackgroundInputs`, which the root reads off the
+//! Thread. What the operator asks of it it says as a
 //! `BackgroundEvent`. Sending a stop is a Server call, so the root sends
 //! it and tells the view; the view keeps the count of sends and the timer
 //! that offers `Retry`.
@@ -22,7 +21,7 @@ use std::hash::{Hash, Hasher};
 
 use gpui::{App, WeakEntity};
 
-use super::panel::background::label;
+use super::panel::background::{label, output_block};
 use super::*;
 
 use ferrite_core::activity::AgentKey;
@@ -338,7 +337,7 @@ fn stop_leaves(work: &[Work], targets: &[StopTarget]) -> Option<String> {
     (!parts.is_empty()).then(|| format!("{} left running", parts.join(" and ")))
 }
 
-/// The line's and the dialog's `Stop`, as they draw.
+/// A `Stop` as it draws.
 #[derive(Clone, Hash)]
 pub(super) struct StopControl {
     pub(super) leaves: Option<String>,
@@ -346,19 +345,17 @@ pub(super) struct StopControl {
     pub(super) refused: Option<String>,
 }
 
-/// The refusal, what stays running and the button itself; `prefix` names
-/// them apart in the line and in the dialog.
-pub(super) fn stop_elements(
+/// The line's `Stop`: the refusal, the button itself and what stays running.
+fn stop_elements(
     control: &StopControl,
     thread: ThreadKey,
-    prefix: &'static str,
     on_stop: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> Vec<AnyElement> {
     let mut elements: Vec<AnyElement> = Vec::new();
     if let Some(why) = &control.refused {
         elements.push(
             div()
-                .debug_selector(move || format!("{prefix}-stop-refused"))
+                .debug_selector(|| "background-stop-refused".into())
                 .text_color(rgb(ferrite_ui::theme::DANGER))
                 .child(SharedString::from(format!("Couldn\u{2019}t stop: {why}")))
                 .into_any_element(),
@@ -371,22 +368,22 @@ pub(super) fn stop_elements(
     } else {
         "Stop"
     };
-    let button = pane::inline_button(SharedString::from(format!("{prefix}-stop-all-{}", thread.thread().get())), label);
+    let button = pane::inline_button(("background-stop-all", thread.thread().get() as usize), label);
     let button = if control.stopping {
-        button.debug_selector(move || format!("{prefix}-stopping"))
+        button.debug_selector(|| "background-stopping".into())
     } else {
         button
-            .debug_selector(move || format!("{prefix}-stop-all"))
+            .debug_selector(|| "background-stop-all".into())
             .on_click(on_stop)
     };
     elements.push(
         div()
-            .debug_selector(move || format!("{prefix}-stop-says-{label}"))
+            .debug_selector(move || format!("background-stop-says-{label}"))
             .child(button)
             .into_any_element(),
     );
     if let Some(remains) = &control.leaves {
-        let selector = format!("{prefix}-stop-remains-{remains}");
+        let selector = format!("background-stop-remains-{remains}");
         elements.push(
             div()
                 .debug_selector(move || selector.clone())
@@ -401,12 +398,10 @@ pub(super) fn stop_elements(
 /// What the background work asks of the window.
 #[derive(Clone)]
 pub(crate) enum BackgroundEvent {
-    /// `Details` on the line: the `Background work` dialog on the Thread.
-    Details(ThreadKey),
     /// A row of the Overview's section: the Background Surface.
     Open(ThreadKey),
-    /// `Open` on an agent's card in the Background Surface: the agent the
-    /// call started.
+    /// An agent's branch under the line, or its row in the Background
+    /// Surface: the agent the call started.
     OpenAgent { thread: ThreadKey, call: String },
     /// The line's `Stop`, or `Retry`: every piece of work it lists that the
     /// Session can stop.
@@ -415,8 +410,8 @@ pub(crate) enum BackgroundEvent {
     Stop { thread: ThreadKey, generation: u64, target: StopTarget },
 }
 
-/// Every Thread's background work as the window keeps it: the stops sent
-/// and the cards turned.
+/// Every Thread's background work as the window keeps it: the stops sent,
+/// the lines opened and the cards turned.
 pub(crate) struct BackgroundView {
     /// The work a `Stop` was pressed for: the line reads `Stopping...`
     /// until it ends, or `Retry` once one refused.
@@ -424,6 +419,9 @@ pub(crate) struct BackgroundView {
     /// How many stops `stops` has taken, to tell one send's timer from
     /// another's.
     sends: u64,
+    /// The lines opened on their tree, with where each is scrolled to: open
+    /// until `Hide`, or until the line goes.
+    opened: HashMap<ThreadKey, gpui::ScrollHandle>,
     /// The Background Surface's cards turned from how they start (running
     /// open, finished closed), by call.
     turned: HashMap<ThreadKey, HashSet<String>>,
@@ -436,12 +434,13 @@ impl BackgroundView {
         Self {
             stops: HashMap::new(),
             sends: 0,
+            opened: HashMap::new(),
             turned: HashMap::new(),
         }
     }
 
-    /// The line under Main's transcript, none while nothing runs in the
-    /// background.
+    /// The line under Main's transcript, over its tree while it is open;
+    /// none while nothing runs in the background.
     pub(super) fn line(&self, this: WeakEntity<Self>, inputs: &BackgroundInputs) -> Option<TranscriptTail> {
         let thread = inputs.thread;
         let work = inputs.line_work();
@@ -453,7 +452,11 @@ impl BackgroundView {
             [only] => only.task.launched,
             _ => None,
         };
-        let clock_width = lone_launch(&work).map(|launched| clock_reading(launched).len());
+        let open = self.opened.get(&thread).cloned();
+        let branches = if open.is_some() { branches(inputs, &work) } else { Vec::new() };
+        let clock_widths: Vec<usize> = clocks(&work, open.is_some())
+            .map(|launched| clock_reading(launched).len())
+            .collect();
         let key = {
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             (
@@ -463,14 +466,16 @@ impl BackgroundView {
                 &presented.description,
                 &stop,
                 work.iter().map(|work| (&work.stop, &work.call)).collect::<Vec<_>>(),
-                clock_width,
+                clock_widths,
+                open.is_some(),
+                branches.iter().map(BranchFace::drawn).collect::<Vec<_>>(),
             )
                 .hash(&mut hasher);
             hasher.finish()
         };
         Some(TranscriptTail {
             key,
-            render: std::rc::Rc::new(move |_: &mut Window, _: &mut gpui::App| {
+            render: std::rc::Rc::new(move |_: &mut Window, cx: &mut gpui::App| {
                 let emit = |event: BackgroundEvent| {
                     let this = this.clone();
                     move |_: &ClickEvent, _: &mut Window, cx: &mut gpui::App| {
@@ -487,20 +492,37 @@ impl BackgroundView {
                     );
                 }
                 actions.push(
-                    pane::inline_button(("background-details", thread.thread().get() as usize), "Details")
-                        .debug_selector(|| "background-details".into())
-                        .on_click(emit(BackgroundEvent::Details(thread)))
-                        .into_any_element(),
+                    pane::inline_button(
+                        ("background-details", thread.thread().get() as usize),
+                        if open.is_some() { "Hide" } else { "Details" },
+                    )
+                    .debug_selector(|| "background-details".into())
+                    .on_click({
+                        let this = this.clone();
+                        move |_, _, cx| {
+                            let _ = this.update(cx, |view, cx| view.toggle(thread, cx));
+                        }
+                    })
+                    .into_any_element(),
                 );
                 if let Some(control) = &stop {
                     actions.extend(stop_elements(
                         control,
                         thread,
-                        "background",
                         emit(BackgroundEvent::StopLine(thread)),
                     ));
                 }
-                pane::background_work_line(key, presented.clone(), actions).into_any_element()
+                let line = thread.thread().get();
+                let tree = open.as_ref().map(|scroll| {
+                    let branches = branches
+                        .iter()
+                        .map(|branch| {
+                            branch.draw(|call| Box::new(emit(BackgroundEvent::OpenAgent { thread, call })))
+                        })
+                        .collect();
+                    pane::background_tree(line, scroll, branches, cx)
+                });
+                pane::background_work_line(line, presented.clone(), actions, tree).into_any_element()
             }),
         })
     }
@@ -582,20 +604,38 @@ impl BackgroundView {
         .detach();
     }
 
-    /// Forget the stops of work that has ended, or of a Session that has:
-    /// `running` is each Thread's Session generation and what `Stop` can
-    /// end in it, none for a Thread not open.
-    fn prune(&mut self, running: impl Fn(ThreadKey) -> Option<(u64, Vec<StopTarget>)>) {
-        if self.stops.is_empty() {
-            return;
+    /// Forget the stops of work that has ended, or of a Session that has,
+    /// and shut the tree of a line that has gone. `inputs` is none for a
+    /// Thread not open.
+    fn prune(&mut self, inputs: impl Fn(ThreadKey) -> Option<BackgroundInputs>) {
+        let threads: HashSet<ThreadKey> =
+            self.stops.keys().map(|(thread, _, _)| *thread).chain(self.opened.keys().copied()).collect();
+        for thread in threads {
+            let inputs = inputs(thread);
+            let targets = inputs.as_ref().map(|inputs| (inputs.generation, inputs.targets(&inputs.running)));
+            self.stops.retain(|(of, generation, target), _| {
+                *of != thread
+                    || targets
+                        .as_ref()
+                        .is_some_and(|(current, targets)| current == generation && targets.contains(target))
+            });
+            if inputs.is_none_or(|inputs| inputs.line_work().is_empty()) {
+                self.opened.remove(&thread);
+            }
         }
-        let mut seen: HashMap<ThreadKey, Option<(u64, Vec<StopTarget>)>> = HashMap::new();
-        self.stops.retain(|(thread, generation, target), _| {
-            seen.entry(*thread)
-                .or_insert_with(|| running(*thread))
-                .as_ref()
-                .is_some_and(|(current, targets)| current == generation && targets.contains(target))
-        });
+    }
+
+    /// `Details` or `Hide` on `thread`'s line.
+    fn toggle(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
+        if self.opened.remove(&thread).is_none() {
+            self.opened.insert(thread, gpui::ScrollHandle::new());
+        }
+        cx.notify();
+    }
+
+    /// Whether `thread`'s line is open on its tree.
+    fn is_open(&self, thread: ThreadKey) -> bool {
+        self.opened.contains_key(&thread)
     }
 
     /// A card's head pressed: it turns from how it starts, or back.
@@ -615,6 +655,7 @@ impl BackgroundView {
     /// Everything of a Thread `keep` refuses goes.
     pub(super) fn retain_threads(&mut self, keep: impl Fn(ThreadKey) -> bool) {
         self.stops.retain(|(thread, _, _), _| keep(*thread));
+        self.opened.retain(|thread, _| keep(*thread));
         self.turned.retain(|thread, _| keep(*thread));
     }
 }
@@ -629,6 +670,7 @@ impl BackgroundView {
     /// How much of `thread`'s background work is held.
     pub(super) fn held_for_test(&self, thread: ThreadKey) -> usize {
         self.stops.keys().filter(|(held, _, _)| *held == thread).count()
+            + usize::from(self.is_open(thread))
             + self.turned.get(&thread).map_or(0, HashSet::len)
     }
 }
@@ -709,37 +751,41 @@ impl CockpitView {
     /// The line under Pane `index`'s transcript, if it is a Main's.
     pub(super) fn background_work_tail(&self, index: usize, cx: &App) -> Option<TranscriptTail> {
         let pane = self.panes.get(index).filter(|pane| pane.read(cx).is_main())?;
-        let inputs = self.background_inputs(pane.thread()?, false, cx)?;
-        self.background.read(cx).line(self.background.downgrade(), &inputs)
+        let thread = pane.thread()?;
+        let background = self.background.read(cx);
+        let inputs = self.background_inputs(thread, background.is_open(thread), cx)?;
+        background.line(self.background.downgrade(), &inputs)
     }
 
-    /// Lay the line out again when its clock next changes width (`9s` to
-    /// `10s`, `59s` to `1m`): the overlay redraws the clock each second in
-    /// the box the last layout gave it, so a wider reading would run into
-    /// `Details`.
+    /// Lay the line out again when a clock of it or its tree next changes
+    /// width (`9s` to `10s`, `59s` to `1m`): the overlay redraws the clock
+    /// each second in the box the last layout gave it, so a wider reading
+    /// would run into `Details`.
     pub(super) fn wake_for_background_clock(&self, index: usize, cx: &mut Context<Self>) {
         if ferrite_ui::motion::reduced_motion(cx) {
             return;
         }
-        let Some(launched) = self
+        let Some(inputs) = self
             .panes
             .get(index)
             .filter(|pane| pane.read(cx).is_main())
             .and_then(|pane| pane.thread())
             .and_then(|thread| self.background_inputs(thread, false, cx))
-            .and_then(|inputs| lone_launch(&inputs.line_work()))
         else {
             return;
         };
-        let elapsed = ferrite_core::clock::instant().saturating_duration_since(launched).as_secs();
-        let width = clock_reading(launched).len();
-        let Some(change) = (elapsed + 1..=elapsed + 61).find(|secs| {
-            ferrite_core::progress::live_seconds(Duration::from_secs(*secs)).len() != width
-        }) else {
+        let open = self.background.read(cx).is_open(inputs.thread);
+        let widens = |launched: std::time::Instant| {
+            let elapsed = ferrite_core::clock::instant().saturating_duration_since(launched);
+            let width = clock_reading(launched).len();
+            (elapsed.as_secs() + 1..=elapsed.as_secs() + 61)
+                .map(Duration::from_secs)
+                .find(|at| ferrite_core::progress::live_seconds(*at).len() != width)
+                .map(|at| at.saturating_sub(elapsed))
+        };
+        let Some(since) = clocks(&inputs.line_work(), open).filter_map(widens).min() else {
             return;
         };
-        let since = Duration::from_secs(change)
-            .saturating_sub(ferrite_core::clock::instant().saturating_duration_since(launched));
         let at = cx.background_executor().now() + since;
         ferrite_ui::motion::wake_at(cx.entity_id(), at, cx);
     }
@@ -751,30 +797,21 @@ impl CockpitView {
         cx: &mut Context<Self>,
     ) {
         match event.clone() {
-            BackgroundEvent::Details(thread) => self.open_background_dialog(thread, cx),
             BackgroundEvent::Open(thread) => self.open_background(thread, cx),
             BackgroundEvent::OpenAgent { thread, call } => self.open_background_agent(thread, &call, cx),
-            BackgroundEvent::StopLine(thread) => {
-                self.stop_background_work(thread, BackgroundInputs::line_work, cx)
-            }
+            BackgroundEvent::StopLine(thread) => self.stop_line(thread, cx),
             BackgroundEvent::Stop { thread, generation, target } => {
                 self.send_stop(thread, generation, target, cx)
             }
         }
     }
 
-    /// `Stop` on the line or in the dialog: the work they list that this
-    /// Session can stop.
-    pub(super) fn stop_background_work(
-        &mut self,
-        thread: ThreadKey,
-        work_of: fn(&BackgroundInputs) -> Vec<Work>,
-        cx: &mut Context<Self>,
-    ) {
+    /// `Stop` on the line: the work it lists that this Session can stop.
+    fn stop_line(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
         let Some(inputs) = self.background_inputs(thread, false, cx) else {
             return;
         };
-        for target in inputs.targets(&work_of(&inputs)) {
+        for target in inputs.targets(&inputs.line_work()) {
             self.send_stop(inputs.thread, inputs.generation, target, cx);
         }
         cx.notify();
@@ -818,23 +855,15 @@ impl CockpitView {
         cx.notify();
     }
 
-    /// Forget the stops of work that has ended, or of a Session that has.
-    pub(super) fn prune_background_stops(&mut self, cx: &mut Context<Self>) {
-        self.background.update(cx, |background, cx| {
-            background.prune(|thread| {
-                let inputs = self.background_inputs(thread, false, cx)?;
-                Some((inputs.generation, inputs.targets(&inputs.running)))
-            })
-        });
+    /// Forget the stops and the open trees of work that has ended.
+    pub(super) fn prune_background_work(&mut self, cx: &mut Context<Self>) {
+        self.background
+            .update(cx, |background, cx| background.prune(|thread| self.background_inputs(thread, false, cx)));
     }
 
-    /// `Open subagent` in the dialog, or `Open` on an agent's card in the
-    /// Background Surface: the agent the call started, its full chat in the
-    /// Pane.
-    pub(super) fn open_background_agent(&mut self, thread: ThreadKey, call: &str, cx: &mut Context<Self>) {
-        if self.background_dialog(cx).is_some() {
-            self.hide_sheet(cx);
-        }
+    /// An agent's branch under the line, or its row in the Background
+    /// Surface: the agent the call started, its full chat in the Pane.
+    fn open_background_agent(&mut self, thread: ThreadKey, call: &str, cx: &mut Context<Self>) {
         if let Some(subject) = self.agent_of_call(thread, call, cx) {
             self.open_subagent(thread, subject, cx);
         }
@@ -842,12 +871,100 @@ impl CockpitView {
     }
 }
 
-/// When the line's one piece of work launched, the line's clock shows it.
-fn lone_launch(work: &[Work]) -> Option<std::time::Instant> {
-    match work {
-        [only] => only.task.launched,
-        _ => None,
+/// One piece of the line's work, as the tree under it lists it.
+struct BranchFace {
+    work: Work,
+    waiting: bool,
+    /// The call that launched it, where the transcript holds one.
+    call: Option<ToolBlock>,
+}
+
+/// The branches of `work`, in the order the line counts it by kind.
+fn branches(inputs: &BackgroundInputs, work: &[Work]) -> Vec<BranchFace> {
+    let mut branches: Vec<BranchFace> = work
+        .iter()
+        .map(|work| BranchFace {
+            waiting: !inputs.busy && work.holds,
+            call: work.call.as_ref().and_then(|call| inputs.calls.get(call)).cloned(),
+            work: work.clone(),
+        })
+        .collect();
+    branches.sort_by_key(|branch| branch.work.task.kind);
+    branches
+}
+
+impl BranchFace {
+    /// What it ran: a command's, where the transcript holds its call.
+    fn command(&self) -> Option<&str> {
+        let call = self.call.as_ref().filter(|_| self.work.task.kind == WorkKind::Command)?;
+        Some(call.summary.trim()).filter(|command| !command.is_empty())
     }
+
+    /// The provider's name for it, unless that is only what it ran.
+    fn title(&self) -> &str {
+        let label = self.work.task.label.trim();
+        if label.is_empty() || self.command() == Some(label) {
+            self.work.task.kind.title()
+        } else {
+            label
+        }
+    }
+
+    /// Everything of it that is drawn, for the row's key.
+    fn drawn(&self) -> impl Hash + '_ {
+        let output = self.call.as_ref().and_then(|call| call.output.as_ref());
+        (
+            self.work.handle(),
+            self.title(),
+            &self.work.task.activity,
+            self.work.task.launched.is_some(),
+            self.waiting,
+            self.command(),
+            output.map(|output| &output.text),
+        )
+    }
+
+    fn draw(&self, open: impl Fn(String) -> pane::BranchPress) -> pane::Branch {
+        use ferrite_ui::theme::*;
+        let task = &self.work.task;
+        let body = self.command().zip(self.call.as_ref()).map(|(command, call)| {
+            div()
+                .debug_selector(|| "background-tree-command".into())
+                .flex()
+                .flex_col()
+                .gap(px(S2))
+                .p(px(S4))
+                .rounded(px(R_CTL))
+                .bg(CODE_FILL)
+                .child(
+                    div()
+                        .font_family(FONT_CODE)
+                        .font_weight(W_CODE)
+                        .text_size(px(T_SM))
+                        .text_color(rgb(TEXT))
+                        .child(SharedString::from(command.to_owned())),
+                )
+                .child(output_block(call, false))
+                .into_any_element()
+        });
+        pane::Branch {
+            handle: self.work.handle(),
+            title: self.title().to_owned().into(),
+            activity: task.activity.clone().filter(|doing| !doing.is_empty()).map(Into::into),
+            launched: task.launched,
+            waiting: self.waiting,
+            press: self.work.call.clone().filter(|_| task.kind == WorkKind::Subagent).map(open),
+            body,
+        }
+    }
+}
+
+/// When the work whose clocks the line and its tree show launched: the
+/// line's for its one piece of work, the tree's for each.
+fn clocks(work: &[Work], open: bool) -> impl Iterator<Item = std::time::Instant> + '_ {
+    work.iter()
+        .filter(move |_| open || work.len() == 1)
+        .filter_map(|work| work.task.launched)
 }
 
 /// The line's clock as it reads now.

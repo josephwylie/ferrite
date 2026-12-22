@@ -40,34 +40,88 @@ fn background_work_is_the_transcripts_last_line(cx: &mut TestAppContext) {
     assert!(debug_bounds(cx, "background-work-line".into()).is_none());
 }
 
-/// `Details` opens the `Background work` dialog with a section per task.
-/// Once the last of the work ends the window leaves it up, saying there is
-/// none rather than drawing nothing under its title.
+fn press_details(cx: &mut gpui::VisualTestContext) {
+    let details = bounds(cx, "background-details".into());
+    cx.simulate_click(details.center(), gpui::Modifiers::none());
+    tick(cx);
+}
+
+fn drawn(cx: &mut gpui::VisualTestContext, selector: &str) -> String {
+    cx.update(|window, _| window.debug_text(selector)).unwrap_or_default().join(" ")
+}
+
+/// `Details` lists the work under the line, a branch each, and turns to
+/// `Hide`, which shuts it. A list whose work has all ended goes with its
+/// line, and the next work's line starts shut.
 #[gpui::test]
-fn details_opens_the_background_work_dialog_and_it_outlasts_the_work(cx: &mut TestAppContext) {
-    let (core, fake) = cockpit("background-dialog", 1);
-    let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+fn details_lists_the_work_under_the_line_until_hide(cx: &mut TestAppContext) {
+    let (core, fake) = cockpit("background-tree", 1);
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     running(&fake, &[("task:1", "cargo test"), ("task:2", "npm run dev")]);
     tick(cx);
-    assert!(debug_bounds(cx, "background-dialog".into()).is_none());
+    assert!(debug_bounds(cx, "background-tree".into()).is_none());
     assert!(
         debug_bounds(cx, "background-work-detail".into()).is_some(),
         "several tasks list their labels after the title"
     );
-    let details = bounds(cx, "background-details".into());
-    cx.simulate_click(details.center(), gpui::Modifiers::none());
-    tick(cx);
-    assert!(debug_bounds(cx, "background-dialog".into()).is_some());
-    assert!(debug_bounds(cx, "background-dialog-section".into()).is_some(), "work is listed");
+    assert_eq!(drawn(cx, "background-details"), "Details");
+    press_details(cx);
+    assert!(!view.read_with(cx, |view, cx| view.sheet_up(cx)), "nothing covers the window");
+    assert_eq!(drawn(cx, "background-details"), "Hide");
+    let line = bounds(cx, "background-work-line".into());
+    let first = bounds(cx, "background-tree-task:1".into());
+    let second = bounds(cx, "background-tree-task:2".into());
+    assert!(first.top() >= line.bottom(), "the list is under its line");
+    assert_eq!(second.top(), first.bottom(), "the branches join");
+    assert!(drawn(cx, "background-tree-task:1").contains("cargo test"));
 
+    press_details(cx);
+    assert!(debug_bounds(cx, "background-tree".into()).is_none());
+
+    press_details(cx);
     running(&fake, &[]);
     tick(cx);
-    assert!(debug_bounds(cx, "background-dialog".into()).is_some(), "the dialog stays up");
-    assert!(debug_bounds(cx, "background-dialog-section".into()).is_none());
-    assert!(
-        debug_bounds(cx, "background-dialog-empty".into()).is_some(),
-        "it says there is no background work"
-    );
+    assert!(debug_bounds(cx, "background-tree".into()).is_none());
+    running(&fake, &[("task:3", "cargo test")]);
+    tick(cx);
+    assert_eq!(drawn(cx, "background-details"), "Details", "the next line starts shut");
+}
+
+/// Launch `command` into the background from a turn that then ends.
+fn launch_command(fake: &Fake, command: &str, title: &str) {
+    let send = |event: SessionEvent| fake.streams.borrow()[0].send(event).unwrap();
+    send(SessionEvent::ToolStarted {
+        id: "call".into(),
+        name: "Bash".into(),
+        input: serde_json::json!({"command": command, "description": title}),
+    });
+    send(SessionEvent::ToolCompleted {
+        id: "call".into(),
+        output: "Command running in background with ID: b1.".into(),
+        is_error: false,
+        result: ferrite_core::ToolResult::Background { task: "b1".into() },
+    });
+    send(SessionEvent::TurnEnded {
+        outcome: ferrite_core::TurnOutcome::Completed,
+        cost_usd: None,
+    });
+}
+
+/// A command's branch holds what it ran and prints as the command does.
+#[gpui::test]
+fn a_commands_branch_shows_its_command_and_live_output(cx: &mut TestAppContext) {
+    let (core, fake) = cockpit("background-tree-command", 1);
+    let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    launch_command(&fake, "cargo test --workspace", "Run the tests");
+    tick(cx);
+    press_details(cx);
+    let branch = drawn(cx, "background-tree-call");
+    assert!(branch.contains("Run the tests") && branch.contains("cargo test --workspace"), "{branch}");
+    fake.streams.borrow()[0]
+        .send(SessionEvent::ToolOutputDelta { id: "call".into(), text: "running 3 tests\n".into() })
+        .unwrap();
+    tick(cx);
+    assert!(drawn(cx, "background-tree-call").contains("running 3 tests"));
 }
 
 /// One Claude subagent goes by three names (its `Agent` call, its task and
@@ -375,10 +429,10 @@ fn open_background_tab(view: &gpui::Entity<CockpitView>, cx: &mut gpui::VisualTe
     tick(cx);
 }
 
-/// The line, its dialog and the Background tab count the same work: an
+/// The line, its tree and the Background tab count the same work: an
 /// agent the Thread waits on is in all three.
 #[gpui::test]
-fn an_agent_waited_on_is_in_the_line_the_dialog_and_the_tab(cx: &mut TestAppContext) {
+fn an_agent_waited_on_is_in_the_line_the_tree_and_the_tab(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("background-inventory-agent", 1);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     working_agent(&fake, "toolu_a", "Read the docs");
@@ -386,14 +440,13 @@ fn an_agent_waited_on_is_in_the_line_the_dialog_and_the_tab(cx: &mut TestAppCont
     open_background_tab(&view, cx);
     assert!(debug_bounds(cx, "background-work-line".into()).is_some());
     assert!(debug_bounds(cx, "background-running-0".into()).is_some(), "the tab lists it");
-    let details = bounds(cx, "background-details".into());
-    cx.simulate_click(details.center(), gpui::Modifiers::none());
-    tick(cx);
-    assert!(debug_bounds(cx, "background-dialog-open-toolu_a".into()).is_some(), "the dialog lists it");
+    press_details(cx);
+    assert!(debug_bounds(cx, "background-tree-open-toolu_a".into()).is_some(), "the tree lists it");
 }
 
-/// A press on an agent's row in the Background tab, and `Open thread` in
-/// the dialog, give the Pane that agent's full chat.
+/// A press on an agent's row in the Background tab, and on its branch under
+/// the line, give the Pane that agent's full chat. The tree is still open
+/// on the way back.
 #[gpui::test]
 fn opening_a_background_agent_shows_its_full_chat(cx: &mut TestAppContext) {
     use ferrite_core::activity::Subject;
@@ -414,13 +467,16 @@ fn opening_a_background_agent_shows_its_full_chat(cx: &mut TestAppContext) {
         view.update(app, |view, cx| view.select_subject(view.panes[0].thread().unwrap(), Subject::Main, window, cx))
     });
     tick(cx);
-    let details = bounds(cx, "background-details".into());
-    cx.simulate_click(details.center(), gpui::Modifiers::none());
-    tick(cx);
-    let open = bounds(cx, "background-dialog-open-toolu_a".into());
+    press_details(cx);
+    let open = bounds(cx, "background-tree-open-toolu_a".into());
     cx.simulate_click(open.center(), gpui::Modifiers::none());
     tick(cx);
-    assert_eq!(selected(&view, cx), Subject::Subagent(key), "the dialog's Open thread");
+    assert_eq!(selected(&view, cx), Subject::Subagent(key), "its branch");
+    cx.update(|window, app| {
+        view.update(app, |view, cx| view.select_subject(view.panes[0].thread().unwrap(), Subject::Main, window, cx))
+    });
+    tick(cx);
+    assert!(debug_bounds(cx, "background-tree".into()).is_some());
 }
 
 /// While Main's turn runs its agents are rows of the transcript, so the line
