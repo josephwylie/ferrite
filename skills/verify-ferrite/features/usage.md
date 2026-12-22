@@ -35,7 +35,9 @@ Preconditions:
   change what shows. The run's home has no history, so write one first: a Claude session is
   `home/.claude/projects/x/a.jsonl` under the run, a line for each message as
   `crates/ferrite-engine/src/usage_history/tests.rs` (`claude`) builds it, stamped today. Within
-  a minute `fv text usage-stats` reads the total and `usage-reading` is gone. `usage-range-24h`
+  a minute `fv text usage-stats` reads the total and `usage-reading` is gone. A line added while the
+  page is open is in the total within about a minute. Tokens of a model `prices.rs` does not
+  list stand there as "No known price". `usage-range-24h`
   to `-90d` change how far back; `usage-by-model`, `-day` (`-hour` for 24h) and `-type` the table;
   a click on `usage-model-<id>` opens `usage-model-detail`.
 - **Narrow.** `fv resize 760 700`: the windows stand under the account's name.
