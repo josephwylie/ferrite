@@ -1028,6 +1028,8 @@ pub struct Transcript {
     /// page not loaded yet, held for what still lands on them (`hide`).
     blocks: Vec<Block>,
     hidden: usize,
+    /// None of it shows, nor what is folded next (`hide_all`).
+    unseen: bool,
     /// The held rows that changed (`landed`).
     landed: std::collections::BTreeSet<BlockId>,
     last_id: u64,
@@ -1407,6 +1409,7 @@ impl Transcript {
         Self {
             blocks: Vec::new(),
             hidden: 0,
+            unseen: false,
             landed: Default::default(),
             last_id: 0,
             revision: 0,
@@ -1897,7 +1900,9 @@ impl Transcript {
             Status::Idle => self.turn_started = None,
             _ => {}
         }
-        if self.hidden > 0 {
+        if self.unseen {
+            self.hidden = self.blocks.len();
+        } else if self.hidden > 0 {
             let held = update.dirty.iter().filter(|id| id.held());
             update.held = held.clone().max().copied();
             self.landed.extend(held);
@@ -2065,6 +2070,9 @@ impl Transcript {
     /// Everything folded so far belongs to an older page: hold it unseen,
     /// and show `settled`, the older pages' Blocks already loaded.
     pub(crate) fn hide(&mut self, settled: Vec<Block>) {
+        if self.unseen {
+            return;
+        }
         self.hidden = self.blocks.len();
         self.last_id = SETTLED_THROUGH.0;
         // Nothing shown goes on from words unseen.

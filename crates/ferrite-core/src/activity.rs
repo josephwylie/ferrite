@@ -15,7 +15,8 @@ use crate::{Decision, SessionEvent, ToolResult, TurnOutcome};
 mod paged;
 mod pass;
 
-pub use paged::Roster;
+use paged::{Before, Shows};
+pub use paged::{Rest, Roster};
 pub use pass::{Carried, Heard, Pass, Standing, Told};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
@@ -466,6 +467,23 @@ struct Start {
     standing: Standing,
 }
 
+impl Start {
+    /// Two Subjects are one.
+    fn join(one: Option<Self>, other: Option<Self>) -> Option<Self> {
+        let (Some(one), Some(other)) = (&one, &other) else {
+            return one.or(other);
+        };
+        let (last, first) = if one.at < other.at {
+            (other, one)
+        } else {
+            (one, other)
+        };
+        let mut last = last.clone();
+        last.standing.transcript.join(&first.standing.transcript);
+        Some(last)
+    }
+}
+
 struct SubjectState {
     transcript: Transcript,
     highlights: Receiver<Input>,
@@ -509,6 +527,10 @@ struct SubjectState {
     start: Option<Start>,
     /// The history before what is loaded (`Activity::next_page`).
     older: Option<Place>,
+    /// What its log names there, once for each of the names it had when they
+    /// joined. Empty unless this Activity was opened from pages.
+    before: Vec<Before>,
+    shows: Shows,
 }
 
 impl SubjectState {
@@ -540,6 +562,8 @@ impl SubjectState {
             truncated: false,
             start: None,
             older: None,
+            before: Vec::new(),
+            shows: Shows::LiveEnd,
         }
     }
 
@@ -719,6 +743,10 @@ impl SubjectState {
         live: bool,
         limits: ActivityLimits,
     ) -> transcript::Update {
+        if self.reaches_back(&input) {
+            self.bookkeeping(&input, at, live);
+            return transcript::Update::default();
+        }
         let separates_item = stream.as_ref().is_some_and(|stream| {
             self.records
                 .back()
@@ -815,8 +843,11 @@ impl SubjectState {
         record.reach = record.reach.max(reach);
         adopt_orphans(&mut self.records, at);
         self.bytes += bytes;
-        let update = self.keep_to(limits, update);
+        let mut update = self.keep_to(limits, update);
         self.prune_timings(limits);
+        if self.shows == Shows::Nothing {
+            update.dirty.clear();
+        }
         update
     }
 
@@ -903,16 +934,19 @@ impl SubjectState {
         }
         // Records that drew no row, or one that is only held, take nothing
         // away from what shows.
-        let shown = |row: BlockId| self.start.is_none() || !row.held();
+        let shown =
+            |row: BlockId| self.shows != Shows::Nothing && (self.start.is_none() || !row.held());
         let dropped = match trimmed {
             Trimmed::Nothing => false,
             Trimmed::Front { reach, .. } => reach.is_some_and(shown),
-            Trimmed::Oversized => true,
+            Trimmed::Oversized => self.shows != Shows::Nothing,
         };
         if dropped {
             self.truncated = true;
             self.older = None;
-            self.coverage = TranscriptCoverage::Partial;
+            if !self.opened() {
+                self.coverage = TranscriptCoverage::Partial;
+            }
         }
         trimmed
     }
@@ -1052,6 +1086,9 @@ impl SubjectState {
         let settled = start.is_some().then(|| self.transcript.settled().to_vec());
         let mut settled = settled.unwrap_or_default();
         self.transcript = Transcript::with_capacity(Arc::new(lexer), limits.blocks_per_subject);
+        if self.shows == Shows::Nothing {
+            self.transcript.hide_all();
+        }
         self.highlights = highlights; // drops answers for the old content revision
         self.authors.clear();
         for at in 0..self.records.len() {
@@ -1098,7 +1135,7 @@ impl SubjectState {
         }
         self.serials = self.records.len() as u64;
         self.transcript
-            .set_earlier_dropped(self.truncated || self.older.is_some());
+            .set_earlier_dropped(self.truncated || self.parted());
         self.transcript.restore_runtime(runtime);
         // Nothing lands on a held row by being drawn again.
         self.transcript.landed();
@@ -1138,6 +1175,18 @@ impl SubjectState {
             return transcript::Update::default();
         }
         let stream = id.clone().map(|id| (id, thinking));
+        let kind = if thinking { "thinking" } else { "text" };
+        if id.as_deref().is_some_and(|id| self.began_before(kind, id)) {
+            // Its place is on an older page, and what of it is here goes.
+            self.bookkeeping(&input, at, live);
+            let before = self.records.len();
+            self.records.retain(|record| record.stream != stream);
+            if self.records.len() == before {
+                return transcript::Update::default();
+            }
+            self.bytes = self.records.iter().map(|record| record.bytes).sum();
+            return self.rebuild(limits);
+        }
         if let Some(identity) = stream.as_ref() {
             if let Some(first) = self
                 .records
@@ -1204,7 +1253,8 @@ impl SubjectState {
     }
 
     fn prune_timings(&mut self, limits: ActivityLimits) {
-        if self.timings.len() <= limits.blocks_per_subject.max(1) {
+        // One the log does not tell is kept for its row to come back to.
+        if self.opened() || self.timings.len() <= limits.blocks_per_subject.max(1) {
             return;
         }
         let visible: BTreeSet<&str> = self
@@ -1311,6 +1361,8 @@ pub struct Activity {
     next_decision: u64,
     sequence: u64,
     connected: bool,
+    /// Made by `open`: the log has all that is not here.
+    opened: bool,
     limited: bool,
     main_operator_turn: bool,
     /// What the Server's PR watching holds of the Thread (ADR 0046): not
@@ -1344,6 +1396,7 @@ impl Activity {
             next_decision: 0,
             sequence: 0,
             connected: false,
+            opened: false,
             limited: false,
             main_operator_turn: false,
             watching: Default::default(),
@@ -1595,6 +1648,9 @@ impl Activity {
                 ..ActivityUpdate::default()
             };
         };
+        if self.opened {
+            return self.let_go(&Subject::Subagent(key));
+        }
         agent.state.records.clear();
         agent.state.bytes = 0;
         agent.state.seen.clear();
@@ -1730,6 +1786,7 @@ impl Activity {
         }
         let model = self.main.transcript.model().unwrap_or_default().to_owned();
         self.main = SubjectState::new(self.limits);
+        self.main.before.extend(self.opened.then(Before::default));
         let blocks = self.main.append(
             Input::Event(SessionEvent::Init { session_id, model }),
             None,
@@ -2254,15 +2311,18 @@ impl Activity {
         let retained = self
             .agents
             .values()
-            .filter(|agent| agent.state.retained)
+            .filter(|agent| agent.state.retained && agent.state.shows != Shows::Nothing)
             .count()
             < self.limits.max_children;
         let mut state = SubjectState::new(self.limits);
-        state.retained = retained;
-        if !retained {
+        state.before.extend(self.opened.then(Before::default));
+        state.retained = retained || self.opened;
+        if !state.retained {
             state.truncated = true;
             state.coverage = TranscriptCoverage::Partial;
             self.limited = true;
+        } else if !retained {
+            state.let_go();
         }
         self.agents.insert(
             key.clone(),
@@ -2498,8 +2558,14 @@ impl Activity {
                 target.state.retained |= source.state.retained;
                 target.state.rehydrated |= source.state.rehydrated;
                 target.state.truncated |= source.state.truncated;
-                target.state.start = target.state.start.take().or(source.state.start.take());
+                target.state.start =
+                    Start::join(target.state.start.take(), source.state.start.take());
+                if self.opened {
+                    // Which of its rows come first only the log says.
+                    target.state.shows = Shows::Nothing;
+                }
                 target.state.older = target.state.older.or(source.state.older);
+                target.state.before.append(&mut source.state.before);
                 target.state.transcript.share_turn(&source.state.transcript);
                 if target.state.coverage == TranscriptCoverage::Unavailable {
                     target.state.coverage = source.state.coverage;
@@ -3119,6 +3185,24 @@ fn adopt_orphans(records: &mut VecDeque<Record>, at: usize) {
             }
             _ => {}
         }
+    }
+}
+
+/// The call `input` is of.
+fn call_of(input: &Input) -> Option<&str> {
+    let Input::Event(event) = input else {
+        return None;
+    };
+    match event {
+        SessionEvent::ToolStarted { id, .. }
+        | SessionEvent::ToolOutputDelta { id, .. }
+        | SessionEvent::FileChanges { id, .. }
+        | SessionEvent::ToolCompleted { id, .. }
+        | SessionEvent::ToolDenied { id }
+        | SessionEvent::Progress {
+            event: crate::progress::ProgressEvent::Tool { id, .. },
+        } => Some(id),
+        _ => None,
     }
 }
 

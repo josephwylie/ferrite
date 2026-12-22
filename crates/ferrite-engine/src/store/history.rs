@@ -91,9 +91,10 @@ impl History {
             index.take(line, record)?;
             at = line.end();
         }
-        let (tracks, roster) = index.finish();
+        let end = Place::at(at);
+        let (tracks, roster) = index.finish(end)?;
         let outline = Outline {
-            end: Place::at(at),
+            end,
             roster,
             turns: tracks.main.turns().cloned().collect(),
         };
@@ -114,9 +115,8 @@ impl History {
 
     /// The page of `subject` at `at`. `None` when there is none: the log
     /// names no such Subject, or has grown since `at` was asked for and what
-    /// came joined the history on both sides of it, or dropped it. Then what
-    /// is loaded is out of date too, and the caller starts over from the
-    /// newest.
+    /// came joined the history on both sides of it, or dropped it. Then the
+    /// caller starts over from the newest (`Activity::let_go`).
     pub fn page(&self, subject: &Subject, at: PageAt) -> io::Result<Option<Page>> {
         let subject = match subject {
             Subject::Main => Subject::Main,

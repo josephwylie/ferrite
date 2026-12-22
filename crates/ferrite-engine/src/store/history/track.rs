@@ -3,10 +3,11 @@
 //! later line lands on (`Pass`). This keeps the answers.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use ferrite_core::activity::{Carried, Standing, Subject, Told};
 use ferrite_core::progress::ProgressEvent;
-use ferrite_core::thread_log::page::{Place, Turn};
+use ferrite_core::thread_log::page::{Names, Place, Turn};
 use ferrite_core::transcript::Input;
 use ferrite_core::{next_steps, visual, SessionEvent};
 
@@ -61,6 +62,8 @@ pub(super) struct Track {
     /// The line that last said how the Subject stands.
     stood: Option<Run>,
     turns: Vec<(u64, Turn)>,
+    /// What the log names of it, once it is read (`name`).
+    pub named: Arc<Names>,
 }
 
 impl Track {
@@ -73,7 +76,19 @@ impl Track {
             items: HashMap::new(),
             stood: None,
             turns: Vec::new(),
+            named: Arc::default(),
         }
+    }
+
+    /// The log is read: note where all that it names began.
+    pub fn name(&mut self) {
+        let mut names = std::mem::take(&mut self.items);
+        let calls = std::mem::take(&mut self.calls).into_iter();
+        names.extend(calls.map(|(id, call)| {
+            let kind = if call.tool { "tool" } else { "call" };
+            (Names::item(kind, &id), call.start.at)
+        }));
+        self.named = Arc::new(Names::new(names));
     }
 
     pub fn turns(&self) -> impl Iterator<Item = &Turn> {
@@ -98,15 +113,20 @@ impl Track {
         last.lines.push(line);
     }
 
-    /// Start a piece at `at`, before which the last one ends.
-    pub fn cut(&mut self, at: u64, carried: Carried) {
+    /// The lines that made the rows `carried` holds.
+    pub fn made(&self, carried: &Carried) -> Vec<Run> {
         let last = self.pieces.last().expect("never empty");
         let made = |line: &&Run| {
             let place = Place::at(line.at);
             carried.lines.iter().any(|made| made.contains(&place))
         };
         let lines = last.before.iter().chain(&last.lines);
-        let before = lines.filter(made).copied().collect();
+        lines.filter(made).copied().collect()
+    }
+
+    /// Start a piece at `at`, before which the last one ends.
+    pub fn cut(&mut self, at: u64, carried: Carried) {
+        let before = self.made(&carried);
         self.pieces.push(Piece {
             start: at,
             standing: carried.standing,

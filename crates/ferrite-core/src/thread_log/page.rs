@@ -3,6 +3,9 @@
 //! Store) makes them; an Activity folds them (`Activity::open`,
 //! `Activity::prepend`), and nothing between the two looks inside one.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 use crate::activity::{Roster, Standing, Subject};
@@ -35,6 +38,46 @@ pub struct Line {
     pub record: LogRecord,
 }
 
+/// Each thing a Subject's log names that a later line can name again, and
+/// where it began.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Names(HashMap<String, u64>);
+
+impl Names {
+    pub fn new(began: HashMap<String, u64>) -> Self {
+        Self(began)
+    }
+
+    /// How item `id` of kind `kind` is written here.
+    pub fn item(kind: &str, id: &str) -> String {
+        format!("{kind}:{id}")
+    }
+
+    /// How part `index` of reasoning summary `item` is.
+    pub fn part(item: &str, index: u64) -> String {
+        format!("part {index}:{item}")
+    }
+
+    pub(crate) fn place(&self, name: &str) -> Option<u64> {
+        self.0.get(name).copied()
+    }
+}
+
+/// `Names`, which every page of a Subject shares, written out.
+pub(crate) mod shared {
+    use super::*;
+    use serde::{Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(names: &Arc<Names>, to: S) -> Result<S::Ok, S::Error> {
+        names.as_ref().serialize(to)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Arc<Names>, D::Error> {
+        Names::deserialize(from).map(Arc::new)
+    }
+}
+
 /// Which page of a Subject to read: what an Activity asks for
 /// (`Activity::next_page`), and the only page it then takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +100,9 @@ pub struct Page {
     pub(crate) stretch: Stretch,
     /// Whether the conversation goes on before this page.
     goes_on: bool,
+    /// What the whole log names of the Subject.
+    #[serde(with = "shared")]
+    pub(crate) names: Arc<Names>,
 }
 
 /// The lines a page folds.
@@ -124,6 +170,7 @@ impl Page {
         start: Place,
         stretch: Stretch,
         goes_on: bool,
+        names: Arc<Names>,
     ) -> Self {
         Self {
             subject,
@@ -132,6 +179,7 @@ impl Page {
             start,
             stretch,
             goes_on,
+            names,
         }
     }
 

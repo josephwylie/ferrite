@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Block, BlockId, Body, Compacted, Input, Runtime, Status, ToolState, Transcript, TurnOutcome,
+    Block, BlockId, Body, Compacted, Input, Status, ToolState, Transcript, TurnOutcome,
     VISUAL_UNFINISHED,
 };
 use crate::progress::Phase;
@@ -30,6 +30,15 @@ pub(crate) struct Standing {
     unfinished: Vec<String>,
     /// Those that were stopped.
     stopped: Vec<String>,
+}
+
+impl Standing {
+    /// The Subject has rows open under another name, where `other` stood.
+    pub(crate) fn join(&mut self, other: &Self) {
+        self.compacting |= other.compacting;
+        self.unfinished.extend_from_slice(&other.unfinished);
+        self.stopped.extend_from_slice(&other.stopped);
+    }
 }
 
 /// What later lines still land on.
@@ -88,6 +97,7 @@ impl Transcript {
                 Body::Visual(visual) if standing.unfinished.contains(&visual.id) => {
                     visual.status = visual::Status::Failed(VISUAL_UNFINISHED.into());
                 }
+                Body::Tool(tool) if tool.state != ToolState::Running => {}
                 Body::Tool(tool) if standing.unfinished.contains(&tool.call) => {
                     tool.state = ToolState::Unavailable;
                 }
@@ -146,12 +156,20 @@ impl Transcript {
             open.rows.insert(block.id);
             open.calls.extend(call.cloned());
         }
+        // More of its words can still name what the agent thinks of now.
+        open.rows.extend(self.latest_reasoning_part);
         let early = self.orphan_results.iter().map(|(call, _)| call);
         let denied = self.denied.iter().filter(|call| !self.draws(call));
         open.early = early.chain(denied).cloned().collect();
         let held = self.pending_next_steps.iter();
         open.calls.extend(held.map(|steps| steps.call.clone()));
         open
+    }
+
+    /// The thought that more thinking goes on.
+    pub(crate) fn thinking(&self) -> Option<BlockId> {
+        let last = self.blocks.last().filter(|_| self.thinking_open)?;
+        matches!(last.body, Body::Thinking(_)).then_some(last.id)
     }
 
     /// Whether call `id` has left its row here, or its next steps.
@@ -197,12 +215,12 @@ impl Transcript {
         self.blocks.clear();
         self.hidden = 0;
     }
-}
 
-impl Runtime {
-    /// Take the calls that run in `transcript` for those that do.
-    pub(crate) fn run_calls_of(&mut self, transcript: &Transcript) {
-        self.running_calls = transcript.runtime().running_calls;
+    /// Show nothing from here on, whatever is folded.
+    pub(crate) fn hide_all(&mut self) {
+        self.unseen = true;
+        self.hidden = self.blocks.len();
+        self.advance_revision();
     }
 }
 

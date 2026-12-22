@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{self, Seek, SeekFrom};
 
-use ferrite_core::activity::{ActivityEvent, AgentKey, Pass, Roster, Subject, Told};
+use ferrite_core::activity::{ActivityEvent, AgentKey, Pass, Rest, Roster, Subject, Told};
 use ferrite_core::thread_log::page::{Line, Page, PageAt, Place, Stretch};
 use ferrite_core::thread_log::LogRecord;
 use ferrite_core::transcript::Input;
@@ -79,35 +79,52 @@ impl Tracks {
         let mut owed = Vec::new();
         let landed = held.iter().flat_map(|piece| &piece.owed);
         // A line names its Subagent as it was known then.
-        let aliases = self.aliases.iter().filter(|(_, to)| match &subject {
-            Subject::Main => false,
-            Subject::Subagent(key) => resolve(to) == *key,
-        });
+        let aliases = match &subject {
+            Subject::Main => None,
+            Subject::Subagent(key) => Some(self.named(key, resolve)),
+        };
         // How the Subject stood is known where the page starts.
         let landed = landed.map(|owed| owed.line);
         let landed = landed.filter(|line| line.at >= first.start);
-        for line in landed.chain(aliases.map(|(line, _)| *line)) {
+        for line in landed.chain(aliases.into_iter().flatten()) {
             match line.at {
                 at if at < first.start => before.push(line),
                 at if at < end => lines.push(line),
                 _ => owed.push(line),
             }
         }
-        let read = |mut runs: Vec<Run>| -> io::Result<Vec<Line>> {
-            runs.sort_unstable();
-            runs.dedup();
-            read(file, &runs)
-        };
         let stretch = Stretch {
             standing: first.standing.clone(),
-            before: read(before)?,
-            lines: read(lines)?,
-            owed: read(owed)?,
+            before: in_order(file, before)?,
+            lines: in_order(file, lines)?,
+            owed: in_order(file, owed)?,
         };
         let known_as = track.known_as(first.start).clone();
         let start = Place::at(first.start);
-        Ok(Page::new(subject, known_as, at, start, stretch, goes_on))
+        let names = track.named.clone();
+        Ok(Page::new(
+            subject, known_as, at, start, stretch, goes_on, names,
+        ))
     }
+
+    /// The lines that gave the Subagent now called `key` a name.
+    fn named<'a>(
+        &'a self,
+        key: &'a AgentKey,
+        resolve: impl Fn(&AgentKey) -> AgentKey + 'a,
+    ) -> impl Iterator<Item = Run> + 'a {
+        let lines = self.aliases.iter();
+        lines
+            .filter(move |(_, to)| resolve(to) == *key)
+            .map(|(line, _)| *line)
+    }
+}
+
+/// Read `runs`, in no order yet.
+fn in_order(file: &File, mut runs: Vec<Run>) -> io::Result<Vec<Line>> {
+    runs.sort_unstable();
+    runs.dedup();
+    read(file, &runs)
 }
 
 /// The log so far, line by line.
@@ -130,16 +147,32 @@ impl<'a> Index<'a> {
         }
     }
 
-    /// Every Subject the fold knows has a history, if an empty one.
-    pub fn finish(mut self) -> (Tracks, Roster) {
-        let roster = self.pass.roster();
+    /// The log ends at `end`. Every Subject the fold knows has a history, if
+    /// an empty one.
+    pub fn finish(mut self, end: Place) -> io::Result<(Tracks, Roster)> {
+        let tracks = &mut self.tracks;
+        for track in tracks.agents.values_mut().chain([&mut tracks.main]) {
+            track.name();
+        }
+        let roster = self.pass.roster(end, |pass, subject, carried| {
+            let Some(track) = tracks.of(subject) else {
+                return Ok(Rest::default());
+            };
+            let mut open = track.made(carried);
+            if let (false, Subject::Subagent(key)) = (open.is_empty(), subject) {
+                open.extend(tracks.named(key, |key| pass.resolve(key)));
+            }
+            let open = in_order(self.file, open)?;
+            let names = track.named.clone();
+            io::Result::Ok(Rest { open, names })
+        })?;
         let mut told = std::mem::take(&mut self.tracks.agents);
         for key in roster.agents() {
             let track = told.remove(key);
             let track = track.unwrap_or_else(|| Track::new(Subject::Subagent(key.clone())));
             self.tracks.agents.insert(key.clone(), track);
         }
-        (self.tracks, roster)
+        Ok((self.tracks, roster))
     }
 
     pub fn take(&mut self, line: Run, record: LogRecord) -> io::Result<()> {

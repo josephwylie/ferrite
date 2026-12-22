@@ -6,12 +6,13 @@ use std::ops::RangeInclusive;
 
 use serde::{Deserialize, Serialize};
 
-use super::paged::Roster;
+use super::paged::{Folded, Rest, Roster};
 use super::{
-    Activity, ActivityEvent, ActivityLimits, AgentKey, AgentStatus, ExecutionEvent, Start, Subject,
-    SubjectState,
+    call_of, Activity, ActivityEvent, ActivityLimits, AgentKey, AgentStatus, ExecutionEvent, Start,
+    Subject, SubjectState,
 };
-use crate::thread_log::page::{Line, Page, Place};
+use crate::progress::ProgressEvent;
+use crate::thread_log::page::{Line, Names, Page, Place};
 use crate::transcript::{self, Input};
 use crate::SessionEvent;
 
@@ -48,7 +49,7 @@ impl Told {
                 item_id,
                 summary_index,
                 ..
-            }) => vec![format!("part {summary_index}:{item_id}")],
+            }) => vec![Names::part(item_id, *summary_index)],
             _ => Vec::new(),
         };
         Self {
@@ -139,11 +140,11 @@ impl Pass {
             | ActivityEvent::DecisionCancelled { .. }
             | ActivityEvent::Alias { .. } => return None,
         };
-        let item = |kind: &str| id.iter().map(|id| format!("{kind}:{id}")).collect();
+        let item = |kind: &str| id.iter().map(|id| Names::item(kind, id)).collect();
         let (adds, changes): (Vec<String>, Vec<String>) = match &event {
             ExecutionEvent::Retract { ids } => {
                 let kinds = ["text", "thinking", "other"];
-                let of = |id: &String| kinds.map(|kind| format!("{kind}:{id}"));
+                let of = |id: &String| kinds.map(|kind| Names::item(kind, id));
                 return Some(Told {
                     changes: ids.iter().flat_map(of).collect(),
                     ..Told::alone(subject, false)
@@ -218,23 +219,42 @@ impl Pass {
     /// Let go of all of `subject` that nothing after `at` touches.
     pub fn cut(&mut self, subject: &Subject, at: Place) -> Option<Carried> {
         let limits = self.0.limits;
-        Some(self.0.state_mut(subject)?.cut(at, limits))
+        Some(self.0.state_mut(subject)?.cut(at, limits, false))
     }
 
     /// Hold `page`, its Subject's newest, in place of what was held of it.
     pub fn resume(&mut self, page: Page) {
         let limits = self.0.limits;
         let subject = self.0.resolve_subject(&page.subject);
-        let page = Activity::alone(page);
-        if let (Some((page, _)), Some(held)) = (page, self.0.state_mut(&subject)) {
-            held.adopt(page, limits);
+        let page = Folded::alone(&page.known_as, page.older(), page.stretch);
+        if let (Some(page), Some(held)) = (page, self.0.state_mut(&subject)) {
+            held.adopt(page.state, limits);
             // The lines of the page landed when they were first heard.
             held.transcript.landed();
         }
     }
 
-    pub fn roster(&self) -> Roster {
-        Roster::of(&self.0)
+    /// Where every Subject stands at `end`, where the log does. `rest` reads
+    /// what the log's reader knows of each, given what it carries over.
+    pub fn roster<E>(
+        mut self,
+        end: Place,
+        mut rest: impl FnMut(&Self, &Subject, &Carried) -> Result<Rest, E>,
+    ) -> Result<Roster, E> {
+        let limits = self.0.limits;
+        let mut stands = |pass: &mut Self, subject| {
+            let state = pass.0.state_mut(&subject).expect("a Subject it knows");
+            let carried = state.cut(end, limits, true);
+            let rest = rest(pass, &subject, &carried)?;
+            Ok((carried.standing, rest))
+        };
+        let main = stands(&mut self, Subject::Main)?;
+        let agents: Vec<_> = self.0.agents.keys().cloned().collect();
+        let agents = agents.into_iter().map(Subject::Subagent);
+        let agents = agents
+            .map(|subject| stands(&mut self, subject))
+            .collect::<Result<_, _>>()?;
+        Ok(Roster::of(&self.0, main, agents))
     }
 }
 
@@ -252,8 +272,11 @@ impl SubjectState {
             .collect()
     }
 
-    fn cut(&mut self, at: Place, limits: ActivityLimits) -> Carried {
+    /// `thinking`: its thought may go on from here.
+    fn cut(&mut self, at: Place, limits: ActivityLimits, thinking: bool) -> Carried {
         let mut open = self.transcript.open();
+        let thought = self.transcript.thinking().filter(|_| thinking);
+        open.rows.extend(thought);
         let standing = Standing {
             status: self.status,
             went_on: self.went_on,
@@ -267,22 +290,28 @@ impl SubjectState {
         open.calls.append(&mut open.early);
         let (rows, authors) = (&open.rows, &self.authors);
         self.records.retain(|record| match &record.input {
-            Input::Event(
-                SessionEvent::ToolStarted { id, .. }
-                | SessionEvent::ToolOutputDelta { id, .. }
-                | SessionEvent::FileChanges { id, .. }
-                | SessionEvent::ToolCompleted { id, .. }
-                | SessionEvent::ToolDenied { id },
-            ) => open.calls.contains(id),
             Input::Event(SessionEvent::ToolSummary { ids, .. }) => {
                 let row = self.transcript.captioned(ids);
                 row.is_some_and(|row| rows.contains(&row))
             }
+            Input::Event(SessionEvent::ReasoningSummaryPart {
+                item_id,
+                summary_index,
+                ..
+            }) => {
+                let row = self.transcript.reasoning_part(item_id, *summary_index);
+                row.is_some_and(|row| rows.contains(&row))
+            }
+            Input::Event(
+                SessionEvent::ThinkingDelta { .. } | SessionEvent::ReasoningSummaryDelta { .. },
+            ) => record.reach.is_some_and(|row| rows.contains(&row)),
             // A compaction's row.
-            Input::Event(SessionEvent::Progress { .. }) => rows
+            Input::Event(SessionEvent::Progress {
+                event: ProgressEvent::Phase { .. } | ProgressEvent::Compacted(_),
+            }) => rows
                 .iter()
                 .any(|row| authors.get(row) == Some(&record.serial)),
-            _ => false,
+            input => call_of(input).is_some_and(|call| open.calls.contains(call)),
         });
         self.bytes = self.records.iter().map(|record| record.bytes).sum();
         self.timings.retain(|call, _| open.calls.contains(call));

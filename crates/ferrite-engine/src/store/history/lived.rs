@@ -91,7 +91,18 @@ impl Paged {
                     self.missing.insert(subject.clone(), usize::MAX);
                 }
             }
-            None => panic!("no page of {subject:?} at {at:?}"),
+            // What came since joined the history on both sides of the place.
+            None => {
+                self.activity.let_go(subject);
+                self.missing.remove(subject);
+                let newest = self.history.page(subject, PageAt::Newest).unwrap();
+                let newest = newest.unwrap_or_else(|| panic!("no page of {subject:?}"));
+                assert!(!self.activity.prepend(newest).rejected, "it starts over");
+                if let Some(at) = self.activity.next_page(subject) {
+                    let older = self.history.page(subject, at).unwrap();
+                    assert!(older.is_some(), "the log has {at:?}");
+                }
+            }
         }
         true
     }
@@ -462,6 +473,11 @@ fn live(steps: &[Step]) -> Result<(), Differs> {
     }
     for subject in lives.subjects() {
         for paged in &mut lives.paged {
+            let view = paged.activity.view().subject(&subject).expect("known");
+            if view.transcript().earlier_dropped() && paged.activity.next_page(&subject).is_none() {
+                paged.activity.let_go(&subject);
+                paged.missing.remove(&subject);
+            }
             while paged.load(&lives.log, &subject) {}
         }
         lives.compare(&format!("with every page of {subject:?}"))?;
@@ -550,6 +566,28 @@ fn named(agent: &str) -> AgentKey {
 }
 
 #[test]
+fn a_subagent_goes_on_while_no_page_of_it_is_loaded() {
+    let (outcome, cost_usd) = (TurnOutcome::Completed, None);
+    Story::new()
+        .prompt("ask")
+        .agent(
+            None,
+            ExecutionEvent::Prompt {
+                text: "look".into(),
+            },
+        )
+        .then([Step::Open, Step::Connect])
+        .agent(
+            Some("found"),
+            ExecutionEvent::TextDelta {
+                text: "found".into(),
+            },
+        )
+        .agent(None, ExecutionEvent::TurnEnded { outcome, cost_usd })
+        .lives();
+}
+
+#[test]
 fn a_message_sent_again_from_a_page_not_loaded_shows_once() {
     let text = ExecutionEvent::Text {
         text: "hello".into(),
@@ -560,6 +598,19 @@ fn a_message_sent_again_from_a_page_not_loaded_shows_once() {
         .prompt("ask more")
         .then([Step::Open, Step::Connect])
         .main(Some("hello"), text)
+        .then([Step::Load(0)])
+        .lives();
+}
+
+#[test]
+fn a_message_told_whole_from_a_page_not_loaded_shows_once() {
+    let text = "hello, all of it".to_owned();
+    Story::new()
+        .prompt("ask")
+        .says("hello")
+        .prompt("ask more")
+        .then([Step::Open, Step::Connect])
+        .main(Some("hello"), ExecutionEvent::TextSnapshot { text })
         .then([Step::Load(0)])
         .lives();
 }
