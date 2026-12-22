@@ -14,6 +14,7 @@ use super::*;
 use crate::activity::{ActivityInput, AgentKey, ExecutionEvent};
 use crate::prompt_queue::{Delivery, QueueItem};
 use crate::server::ServerId;
+use crate::usage_history::{Kind, Speed, Spent, Tokens, UsageHistory};
 
 fn fixtures(kind: &str) -> PathBuf {
     // Cargo runs a crate's tests in the crate's own directory.
@@ -1545,6 +1546,41 @@ fn samples() -> Vec<(&'static str, Sample)> {
             }),
         ),
         ("command_list_sessions", command(237, Op::ListSessions { cap: 200 })),
+        ("command_usage_history", command(239, Op::UsageHistory)),
+        (
+            "reply_usage_history",
+            Sample::Server(ServerMessage::Reply {
+                id: 239,
+                ok: Some(Done::UsageHistory {
+                    history: UsageHistory {
+                        spent: vec![
+                            Spent {
+                                at: 1_764_000_000,
+                                kind: Kind {
+                                    provider: Provider::Claude,
+                                    model: "claude-opus-5-6".into(),
+                                    speed: Speed::Standard,
+                                    long: false,
+                                },
+                                tokens: Tokens { input: 12, cached: 90_000, written: 400, written_long: 1_800, output: 640 },
+                            },
+                            Spent {
+                                at: 1_764_001_800,
+                                kind: Kind {
+                                    provider: Provider::Codex,
+                                    model: "gpt-6.3-astra".into(),
+                                    speed: Speed::Fast,
+                                    long: true,
+                                },
+                                tokens: Tokens { input: 300_000, output: 90, ..Default::default() },
+                            },
+                        ],
+                        unread: 3,
+                    },
+                }),
+                error: None,
+            }),
+        ),
         (
             "command_read_transcript",
             command(238, Op::ReadTranscript { thread: ThreadId::new(4) }),

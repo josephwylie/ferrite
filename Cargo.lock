@@ -2440,10 +2440,12 @@ dependencies = [
  "ferrite-core",
  "ferrite-reviewr",
  "libc",
+ "memchr",
  "portable-pty",
  "schemars",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "ureq",
  "windows-sys 0.61.2",
 ]
