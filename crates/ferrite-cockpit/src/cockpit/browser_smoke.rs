@@ -3,6 +3,7 @@
 use super::*;
 mod annotations;
 mod boundary;
+mod keys;
 use gpui::{point, App, Modifiers, PlatformInput};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -83,6 +84,8 @@ impl CockpitView {
             let mut history_stage = 0;
             let annotate = std::env::var("FERRITE_BROWSER_WINDOW_SCENARIO").ok().as_deref() == Some("annotations");
             let mut annotation = annotations::Scenario::default();
+            let keys = std::env::var("FERRITE_BROWSER_WINDOW_SCENARIO").ok().as_deref() == Some("keys");
+            let mut chords = keys::Scenario::default();
             let held_screenshot = std::env::var("FERRITE_BROWSER_WINDOW_SCENARIO").ok().as_deref() == Some("held-screenshot");
             let work_orders = std::env::var("FERRITE_BROWSER_WINDOW_SCENARIO").ok().as_deref() == Some("work-orders");
             let provider = std::env::var_os("FERRITE_BROWSER_WINDOW_PROVIDER").is_some();
@@ -240,6 +243,9 @@ impl CockpitView {
                         provider_started = true;
                         return Ok(false);
                     }
+                    if keys && !clicked && !chords.step(&view, scenario_thread.expect("scenario Thread"), &url, window, cx, &output)? {
+                        return Ok(false);
+                    }
                     let color = if clicked { [23, 173, 91] } else { [213, 37, 59] };
                     let mut count = 0u64;
                     let (mut x_sum, mut y_sum) = (0u64, 0u64);
@@ -305,19 +311,22 @@ impl CockpitView {
                     Err(error) => break Err(error.to_string()),
                     _ => {}
                 }
-                if started.elapsed() > Duration::from_secs(if work_orders { std::env::var("FERRITE_BROWSER_WINDOW_TASKS").ok().and_then(|value|value.parse::<u64>().ok()).unwrap_or(3).min(10)*180 } else if boundaries { 180 } else if annotate || history { 240 } else { 60 }) {
+                if started.elapsed() > Duration::from_secs(if work_orders { std::env::var("FERRITE_BROWSER_WINDOW_TASKS").ok().and_then(|value|value.parse::<u64>().ok()).unwrap_or(3).min(10)*180 } else if boundaries { 180 } else if keys { 330 } else if annotate || history { 240 } else { 60 }) {
                     break Err(format!("window fixture timed out: opened={opened}, clicked={clicked}, frames={frames}, last error={last_error}"));
                 }
             };
             phase(&output,"app-shutdown");
             // The external owner stops the Server after this window exits;
             // stopping here races the ordinary window's automatic reconnect.
-            let error = result.err();
+            let error = match (chords.failed(), result.err()) {
+                (Some(keys), Some(error)) => Some(format!("{keys}; {error}")),
+                (keys, error) => keys.or(error),
+            };
             let result = serde_json::json!({
                 "success": error.is_none(), "error": error,
                 "normal_native_window": true, "preview_operator_route": opened,
                 "window_pointer_input": clicked, "rendered_frames": frames,
-                "provider_requested": provider, "annotations": annotate, "boundaries": boundaries, "annotation_history": history, "held_screenshot": held_screenshot, "scenario_thread": scenario_thread.map(|thread| thread.thread()), "work_orders": work_orders, "provider_started": provider_started,
+                "provider_requested": provider, "annotations": annotate, "boundaries": boundaries, "keys": keys, "annotation_history": history, "held_screenshot": held_screenshot, "scenario_thread": scenario_thread.map(|thread| thread.thread()), "work_orders": work_orders, "provider_started": provider_started,
                 "elapsed_ms": started.elapsed().as_millis(),
                 "scope": if boundaries { "actual provider/manual/stale/uncertain/recovery boundaries with independent page oracle" } else if history { "restart and native history review of original annotation evidence with zero eager pages" } else if annotate { "in-page annotation editor stroke, element and region capture, review/remove/batch Composer send and native provider PNG delivery" } else if work_orders { "one prescribed work order through actual provider and owning Preview; annotations are not tested" } else if held_screenshot { "first provider Screenshot during a held operator gesture; no mutation receipt permitted" } else { "operator Preview and optional actual provider Observe/Click/Observe; annotations are not tested" },
             });

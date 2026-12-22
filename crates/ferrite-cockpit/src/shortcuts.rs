@@ -5,7 +5,7 @@
 //!
 //! The palette's field (the `search` icon, the filter, `esc`), the menus'
 //! headings by where a key acts — `Threads`, `Board`, `Composer`,
-//! `Decision`, `Transcript` — and their rows, the label at the left and
+//! `Decision`, `Transcript`, `Browser` — and their rows, the label at the left and
 //! the chord at the right as a `.kbd`. Typing keeps the rows whose label,
 //! section or chord match, as the palette filters. The floats' own keys
 //! (the palette's, the list's, this sheet's: arrows, ⏎ and esc) and the
@@ -37,6 +37,7 @@ pub(crate) enum Place {
     Composer,
     Decision,
     Transcript,
+    Browser,
     Review,
 }
 
@@ -48,6 +49,7 @@ impl Place {
             Place::Composer => "Composer",
             Place::Decision => "Decision",
             Place::Transcript => "Transcript",
+            Place::Browser => "Browser",
             Place::Review => "Review",
         }
     }
@@ -74,6 +76,9 @@ pub(crate) fn label(action: &str, context: Option<&str>) -> Option<Entry> {
         || matches!(action, "files::OpenFirst" | "files::ClearFilter")
     {
         return Some(Hidden);
+    }
+    if context == Some(ferrite_ui::keymap::BROWSER_SURFACE) {
+        return browser_label(action);
     }
     Some(match action {
         // Threads.
@@ -242,6 +247,8 @@ pub(crate) fn label(action: &str, context: Option<&str>) -> Option<Entry> {
         | "form_sheet::Submit"
         | "form_sheet::Next"
         | "form_sheet::Previous"
+        | "browser::NextControl"
+        | "browser::PreviousControl"
         | "nav::CloseView"
         | "nav::SelectNext"
         | "nav::SelectPrevious"
@@ -295,6 +302,25 @@ pub(crate) fn label(action: &str, context: Option<&str>) -> Option<Entry> {
         | "image_viewer::Previous" => Hidden,
         _ => return None,
     })
+}
+
+/// The Browser's keys: the find ones are the transcript's, on its page.
+fn browser_label(action: &str) -> Option<Entry> {
+    let label = match action {
+        "browser::Back" => "Back",
+        "browser::Forward" => "Forward",
+        "browser::Reload" => "Reload",
+        "browser::FocusAddress" => "Address",
+        "browser::NewTab" => "New tab",
+        "browser::CloseTab" => "Close tab",
+        "browser::ZoomIn" => "Zoom in",
+        "browser::ZoomOut" => "Zoom out",
+        "browser::ZoomReset" => "Reset zoom",
+        "browser::DevTools" => "Developer tools",
+        "find::Open" | "find::Next" | "find::Previous" | "zed::NoAction" => return Some(Entry::Hidden),
+        _ => return None,
+    };
+    Some(Entry::Row(Place::Browser, label))
 }
 
 /// One drawn row: where it acts, its label, its chord as `key_combo` draws

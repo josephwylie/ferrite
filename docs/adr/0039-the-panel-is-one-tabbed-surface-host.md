@@ -90,9 +90,10 @@ What each Surface puts there and shows under it:
 - **Files** is the tree, its width draggable and its filter always shown,
   beside the open file, whose name, wrap and copy are in the row. A
   selection can go to the agent. PDF and CSV files are drawn.
-- **Browser** has Back, Forward and Reload in its address row. While the
-  page has the keyboard, a browser's keys go to the page. With no page it
-  lists recent ones and local servers. Find, zoom and DevTools are its.
+- **Browser** has Back, Forward and Reload in its address row. While it
+  has the keyboard, a browser's keys are the page's or the Browser's and
+  never Ferrite's. With no page it lists recent ones and local servers.
+  Find, zoom and DevTools are its (ADR 0036, amendment of 2026-12-22).
 - **Terminal** has find, split and new in its row, and its tab carries
   the shell's own title. A tab splits right or down to four shells at
   most, and the one last pressed gives the title. The wheel, in a program

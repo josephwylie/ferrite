@@ -184,6 +184,12 @@ impl WebView {
         self.inner.browser.borrow().clone()
     }
 
+    /// Act on the page as the operator, on the way every key and click on
+    /// it takes.
+    pub fn act(&self, input: Input) {
+        self.inner.input(input);
+    }
+
     /// Whether the browser host is currently painted in a window.
     pub fn browser_visible(&self) -> bool {
         self.inner.browser.borrow().is_some() && self.inner.visible.get()
@@ -446,7 +452,7 @@ impl Inner {
     fn leave(&self, why: Leaving, window: Option<&Window>) {
         #[cfg(feature = "browser-smoke")]
         if self.browser.borrow().is_some() {
-            crate::visual::hold_trace::record(serde_json::json!({
+            crate::visual::smoke_trace::hold(serde_json::json!({
                 "kind": "leave",
                 "source": format!("{why:?}"),
                 "pressed": self.pressed.get(),

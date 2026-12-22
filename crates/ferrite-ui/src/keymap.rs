@@ -35,6 +35,10 @@ const MAC_EMACS: [(&str, &str); 3] = [
     ("ctrl-w", "composer::DeleteWordLeft"),
 ];
 
+/// Alt with an arrow goes back and forward in every Windows browser. On
+/// macOS it steps a word, in a page as in any field.
+const WINDOWS_HISTORY: [(&str, &str); 2] = [("alt-left", "browser::Back"), ("alt-right", "browser::Forward")];
+
 /// Which convention the primary modifier follows. Linux, when it arrives,
 /// sits on the ctrl side.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -635,6 +639,7 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
         // A shell's find starts at the newest match, so ⏎ goes up from it.
         ("enter".into(), "find::Previous", Some(TERMINAL_FIND)),
         ("shift-enter".into(), "find::Next", Some(TERMINAL_FIND)),
+        ("escape".into(), "find::Close", Some("FindBar")),
         ("escape".into(), "cockpit::CloseDetails", Some("ThreadDetails")),
     ];
     // The file editor edits as the Composer does: every key of the
@@ -673,16 +678,38 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
         // key handler under them gets the keystroke. Last, so these win
         // every same-depth tie.
         ("enter".into(), NO_ACTION, Some(PANEL_EMPTY)),
-        ("enter".into(), NO_ACTION, Some(BROWSER)),
-        ("tab".into(), NO_ACTION, Some(BROWSER)),
-        ("shift-tab".into(), NO_ACTION, Some(BROWSER)),
-        ("escape".into(), NO_ACTION, Some(BROWSER)),
-        (with_primary("c"), NO_ACTION, Some(BROWSER)),
-        (with_primary("v"), NO_ACTION, Some(BROWSER)),
-        (with_primary("x"), NO_ACTION, Some(BROWSER)),
-        (with_primary("a"), NO_ACTION, Some(BROWSER)),
-        (with_primary("up"), NO_ACTION, Some(BROWSER)),
-        (with_primary("down"), NO_ACTION, Some(BROWSER)),
+        // The Browser's page reads its own, and what holds the keyboard
+        // around it, a field's own keys aside, has nothing in the rest of
+        // the window: ⌘⏎ sends no draft and ⇧⇥ changes no mode.
+        // The Browser's own keys, on its page, its address and its find bar
+        // alike. Every other chord the window binds stays the window's: F6
+        // leaves the page, ⌘K and ⌘1–⌘9 act as they do anywhere.
+        (with_primary("["), "browser::Back", Some(BROWSER_SURFACE)),
+        (with_primary("]"), "browser::Forward", Some(BROWSER_SURFACE)),
+        (with_primary("r"), "browser::Reload", Some(BROWSER_SURFACE)),
+        ("f5".into(), "browser::Reload", Some(BROWSER_SURFACE)),
+        (with_primary("l"), "browser::FocusAddress", Some(BROWSER_SURFACE)),
+        (with_primary("t"), "browser::NewTab", Some(BROWSER_SURFACE)),
+        (with_primary("w"), "browser::CloseTab", Some(BROWSER_SURFACE)),
+        (with_primary("f"), "find::Open", Some(BROWSER_SURFACE)),
+        (with_primary("g"), "find::Next", Some(BROWSER_SURFACE)),
+        (with_primary("shift-g"), "find::Previous", Some(BROWSER_SURFACE)),
+        (with_primary("="), "browser::ZoomIn", Some(BROWSER_SURFACE)),
+        (with_primary("+"), "browser::ZoomIn", Some(BROWSER_SURFACE)),
+        (with_primary("-"), "browser::ZoomOut", Some(BROWSER_SURFACE)),
+        (with_primary("0"), "browser::ZoomReset", Some(BROWSER_SURFACE)),
+        (
+            match platform {
+                Platform::Mac => "cmd-alt-i".into(),
+                Platform::Windows => "ctrl-shift-i".into(),
+            },
+            "browser::DevTools",
+            Some(BROWSER_SURFACE),
+        ),
+        ("f12".into(), "browser::DevTools", Some(BROWSER_SURFACE)),
+        // ⇥ walks the row to the page, which has its own.
+        ("tab".into(), "browser::NextControl", Some(BROWSER_BODY)),
+        ("shift-tab".into(), "browser::PreviousControl", Some(BROWSER_BODY)),
         // A Panel control (a tab, `+`, maximize, a pull request's number or
         // segment) is one stop of a roving row: ←→ ⇱ ⇲ move between stops,
         // ⏎ presses (the button's own key-up click, so ⏎ stands down), ⌫ or
@@ -727,6 +754,19 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
             }
         }
     }
+    for keys in ["enter", "escape", "pageup", "pagedown", "home", "end"] {
+        table.extend([BROWSER, BROWSER_BODY].map(|context| (keys.into(), NO_ACTION, Some(context))));
+    }
+    for keys in ["c", "v", "x", "a", "up", "down", "enter"] {
+        table.extend([BROWSER, BROWSER_BODY].map(|context| (with_primary(keys), NO_ACTION, Some(context))));
+    }
+    // The window's in every context, a field's too.
+    for keys in ["b", "i", "u"] {
+        table.push((with_primary(keys), NO_ACTION, Some(BROWSER_SURFACE)));
+    }
+    for keys in ["tab", "shift-tab"] {
+        table.push((keys.into(), NO_ACTION, Some(BROWSER)));
+    }
     if platform == Platform::Mac {
         table.extend([
             ("cmd-h".into(), MAC_ONLY[0], None),
@@ -735,6 +775,10 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
         ]);
         table.extend(
             MAC_EMACS.map(|(keys, action)| (keys.to_string(), action, Some("Composer"))),
+        );
+    } else {
+        table.extend(
+            WINDOWS_HISTORY.map(|(keys, action)| (keys.to_string(), action, Some(BROWSER_SURFACE))),
         );
     }
     table
@@ -761,6 +805,14 @@ pub const READER: &str = "Reader";
 /// The embedded browser's page (`ferrite-pane`'s `WebView`): it forwards
 /// raw keys to the page, so the host's own bindings on them stand down.
 pub const BROWSER: &str = "Browser";
+/// Anywhere in the Browser's body: its page, its controls row, its find
+/// bar. It names the deepest context inside `BrowserSurface`, since a row
+/// with no context ranks as deep as the deepest and a shallower one here
+/// would lose to it.
+pub const BROWSER_SURFACE: &str = "BrowserSurface || (BrowserSurface > !Popup)";
+/// The Browser's body itself, under every field in it: a row here outranks
+/// the window's own (`COCKPIT`) and gives way to a field's.
+pub const BROWSER_BODY: &str = "BrowserSurface";
 /// A Subagent tab's body while its request pends. It has no Composer, so the
 /// bare answer letters bind there unless one of its cards' fields types.
 pub const SUBAGENT_DECISION: &str = "SubagentDecision && !Input && !Composer";
@@ -807,7 +859,8 @@ const NO_ACTION: &str = "zed::NoAction";
 /// Windows, one keystroke given to two actions, a key that `types` for an
 /// action bound anywhere a text field may hold the keyboard, and a key
 /// another action holds where one of the two is bound with no context —
-/// the other would act there instead, or lose its key unsaid.
+/// the other would act there instead, or lose its key unsaid. The
+/// Browser's keys are its own under any of the window's.
 pub fn with_user_keys(
     platform: Platform,
     keys: &BTreeMap<String, Option<String>>,
@@ -874,6 +927,8 @@ pub fn with_user_keys(
             *bound != action
                 && *bound != NO_ACTION
                 && !contexts.contains(context)
+                && *context != Some(BROWSER_SURFACE)
+                && !contexts.contains(&Some(BROWSER_SURFACE))
                 && (context.is_none() || contexts.contains(&None))
                 && parse(spelled, platform).ok().as_ref() == Some(&strokes)
         });
@@ -1043,8 +1098,10 @@ mod tests {
             bindings(platform)
                 .into_iter()
                 .filter(|(keys, action, context)| {
+                    let row = (keys.as_str(), *action);
                     !MAC_ONLY.contains(action)
-                        && !MAC_EMACS.contains(&(keys.as_str(), *action))
+                        && !MAC_EMACS.contains(&row)
+                        && !WINDOWS_HISTORY.contains(&row)
                         && !matches!(*context, Some(TERMINAL | TERMINAL_FIND))
                 })
                 .map(|(_, action, context)| (action, context))
@@ -1580,6 +1637,23 @@ mod tests {
                 .any(|(_, action, _)| *action == "palette::Toggle"),
             "the palette gave cmd-k up"
         );
+    }
+
+    /// The Browser's own keys act only in it, so a key given to an action
+    /// everywhere may be one of them.
+    #[test]
+    fn a_users_key_may_be_one_of_the_browsers() {
+        for keys in ["cmd-r", "cmd-l"] {
+            let (table, refused) = with_user_keys(
+                Platform::Mac,
+                &user_keys(&[("cockpit::ToggleNav", Some(keys))]),
+            );
+            assert_eq!(refused, Vec::<String>::new());
+            assert!(table.contains(&(keys.into(), "cockpit::ToggleNav", None)));
+            assert!(table
+                .iter()
+                .any(|(bound, _, context)| bound == keys && *context == Some(BROWSER_SURFACE)));
+        }
     }
 
     /// A key another action holds where one of the two acts everywhere is

@@ -284,8 +284,9 @@ that happened to touch it, and nothing in the code said whose a field was.
 - **The Browser's chrome is the seventeenth, and the Browser's first
   slice.** `BrowserChromeView` (`cockpit/browser/chrome.rs`) owns what each
   Thread's Browser keeps above its page: the address field, the page
-  address it last took from the Server, which tells an edit from it, and
-  whether a new tab is being entered, while no page's controls apply. One
+  address it last took from the Server, which tells an edit from it,
+  whether a new tab is being entered, while no page's controls apply, and
+  the find bar over the page. One
   view for the window, by Thread, with no render of its own: the root has
   it draw the tab strip and the address row above the page
   (`browser_body`), reading the Thread's tabs, the active one, whether a
@@ -686,9 +687,10 @@ A page's right-click menu is the third. What it keeps on the root's
 the pump writes as it reads the engine (`serve_page_requests`), and where
 the pointer was (`pointer`), a cell the page area's mouse-down sets
 without reaching either view. The menu is a context menu in the popup
-slot (ADR 0043), whose rows and verbs the root builds and runs
-(`cockpit/browser/page_menu.rs`). No listener writes its state, so a view
-would add an event for a popup the root opens anyway.
+slot (ADR 0043), whose rows the root builds and whose verbs it runs with
+the Browser's keys and its row's buttons (`cockpit/browser/verbs.rs`). No
+listener writes its state, so a view would add an event for a popup the
+root opens anyway.
 
 The provider's control of the Browser's pages is the fourth. `Controls`
 (`cockpit/browser/controls.rs`) keeps the controls the Server asked for and
@@ -725,12 +727,15 @@ said (`state`), which owner it said they are for (`owner`), the live pages
 realized in the engine (`pages`), the tabs the engine refused (`failed`),
 the pages that pause together (`native_peers`), the notice (`error`), the
 Browsers to reveal (`reveal`), the revisions sent for an echo (`sent`) and
-what the pages said since the last frame (`events`). The pump writes
+what the pages said since the last frame (`events`). Each Browser also
+keeps where the keyboard is in it (`keyboard`, `cockpit/browser/keyboard.rs`),
+since only the root sees every page, field and popup. The pump writes
 nearly all of it as it reads the Server and the engine. The rest comes
 from `browser_action`, which a press reaches through the chrome's events
 and which is a Server call that ends in revealing a Surface. A view would
 pass that through events and still need the root for the Server, the
-Surfaces and the Panes. A gone Thread's Browser goes in
+Surfaces and the Panes. The recent pages an empty tab lists are a view's
+(`BrowserStartView`, `cockpit/browser/start.rs`), one for the window. A gone Thread's Browser goes in
 `forget_gone_threads`.
 
 The Review beside a Pane is the seventh. What the Review keeps is its

@@ -12,6 +12,7 @@ use ferrite_core::drive::{
     Action, Answer, Click, Drag, Find, Focused, Keys, Press, Resize, Scroll, Shot, Target, Text,
 };
 use ferrite_core::settings::Settings;
+use ferrite_pane::visual::web::fake::FakeEngine;
 use ferrite_ui::keymap::{self, Binding};
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, HeadlessAppContext, KeyDownEvent,
@@ -56,6 +57,7 @@ pub fn run(http: Arc<dyn gpui::http_client::HttpClient>, installs: Arc<ferrite_c
         // it, a question can be read in a shot and answered by a click.
         cx.set_prompt_builder(gpui::fallback_prompt_renderer);
     });
+    let pages = pages(&mut cx);
     let mut machines = Machines::new(
         Reach {
             settings_dir: settings_dir.clone(),
@@ -66,6 +68,7 @@ pub fn run(http: Arc<dyn gpui::http_client::HttpClient>, installs: Arc<ferrite_c
                 version: env!("CARGO_PKG_VERSION").into(),
             },
             renderer: None,
+            browser: pages.is_some(),
             driven: true,
             bridge: ferrite_core::machine::Bridge::for_machine,
         },
@@ -98,8 +101,12 @@ pub fn run(http: Arc<dyn gpui::http_client::HttpClient>, installs: Arc<ferrite_c
         std::process::id(),
         store.display()
     );
+    let mut told = 0;
     loop {
         driver.pass(TICK_MS);
+        if let Some((engine, log)) = &pages {
+            told = tell(engine, told, log);
+        }
         let source = driver.current_view();
         let requests = driver.cx.update(|cx| {
             source.update(cx, |view, cx| view.cockpit.update(cx, |cockpit, _| cockpit.take_drives()))
@@ -113,6 +120,35 @@ pub fn run(http: Arc<dyn gpui::http_client::HttpClient>, installs: Arc<ferrite_c
             });
         }
     }
+}
+
+/// `FERRITE_HEADLESS_PAGES=<file>`: the window has Browsers, their pages
+/// stand-ins that load at once and draw no website, and what each page is
+/// given is written to the file, a line each.
+fn pages(cx: &mut HeadlessAppContext) -> Option<(std::rc::Rc<FakeEngine>, PathBuf)> {
+    let log = PathBuf::from(std::env::var_os("FERRITE_HEADLESS_PAGES")?);
+    let engine = std::rc::Rc::new(FakeEngine::new());
+    cx.update(|cx| ferrite_pane::visual::engine::Visuals::install(engine.clone(), cx));
+    Some((engine, log))
+}
+
+/// Write what the pages were given since the `told` first calls, and
+/// answer how many there are now.
+fn tell(engine: &FakeEngine, told: usize, log: &Path) -> usize {
+    use std::io::Write as _;
+    let calls = engine.journal();
+    if calls.len() > told {
+        let lines: String = calls[told..].iter().map(|call| format!("{call:?}\n")).collect();
+        let written = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+            .and_then(|mut file| file.write_all(lines.as_bytes()));
+        if let Err(error) = written {
+            eprintln!("ferrite --headless: {}: {error}", log.display());
+        }
+    }
+    calls.len()
 }
 
 /// The point a target names: a selector's centre as the last frame drew

@@ -43,3 +43,41 @@ tells.
 - **A Server that does not answer leaves the window drawing.** The
   Browser's notice says why once the ask's time is up, or that the
   Browser disconnected.
+
+## Amendment (2026-12-22): the operator's keys on a page
+
+- **Three owners, by who has the keyboard.** On the page, the page gets
+  all typing, its editing and formatting chords (⌘C ⌘V ⌘X ⌘A ⌘Z ⌘B ⌘I ⌘U
+  ⌘↵), Tab, Escape and the scrolling keys. On the page, its address or its
+  find bar, the Browser has ⌘[ ⌘] ⌘R ⌘L ⌘T ⌘W ⌘F ⌘G ⌘= ⌘- ⌘0 and the
+  developer tools' key (`keymap::BROWSER_SURFACE`), with F5 and, on
+  Windows, Alt and the arrows. Ferrite keeps the rest: the palette, the
+  Panel's and the Threads' keys.
+- **F6 is the way out**, as from every other Surface. A page can take any
+  other key for itself, Escape and Tab first. The address hands the
+  keyboard to its page on Enter, and on Escape once it has nothing to undo.
+- **The keyboard stays in the Browser until the operator takes it out.**
+  When what has it goes (a button, the find bar, the page shown for
+  another), it goes on to the page shown, or to the address where there is
+  none, by one rule (`cockpit/browser/keyboard.rs`). While the Server has
+  still to answer what page that is, it waits in the Browser and types
+  nowhere. A page's dialog and an annotation's review take it by
+  themselves and leave it where they found it.
+- **Every one of these is operator input to the agent.** Back, Forward and
+  Reload are the Server's actions on the document shown. Find, zoom and
+  opening the developer tools are inputs, so the agent pauses for them and
+  must read the page again. What is changed inside the developer tools is
+  not seen as input.
+- **The Browser's fields keep the window's keys too.** From its address, its
+  find bar and an empty tab, ⌘⏎, ⌘B, ⌘I and ⌘U do nothing and ⇥ ⇧⇥ walk the
+  Browser's own controls to its page (`keymap::BROWSER_BODY`): the window's
+  would send a draft or change a mode the operator is not looking at.
+- **⌘W ends at the Browser.** It closes the page, then the new tab being
+  entered, then the Surface, and never the Thread behind it.
+- **The developer tools are a window of Chromium's own.** They are a web
+  page with their own size and keys, and close with the page. A page they
+  are open on is not reclaimed.
+- **Recent pages stay on this computer.** The window keeps the last 50
+  addresses and titles in `recent-pages.json` beside `settings.json`,
+  without sign-ins or fragments. No Server and no setup sync reads it, and
+  the agent's pages are among them, since the tabs are shared.

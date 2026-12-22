@@ -315,6 +315,7 @@ pub fn launch() {
                             version: env!("CARGO_PKG_VERSION").into(),
                         },
                         renderer: Some(renderer),
+                        browser: cfg!(feature = "cef"),
                         driven: false,
                         bridge: ferrite_core::machine::Bridge::for_machine,
                     },

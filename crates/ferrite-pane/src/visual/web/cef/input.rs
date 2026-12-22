@@ -110,6 +110,25 @@ pub(super) fn key_events(
     events
 }
 
+/// AppKit's Edit menu gives a Mac page its editing chords; a windowless
+/// browser has no menu, and Blink binds none of them to keys there.
+#[cfg(target_os = "macos")]
+pub(super) fn edit(frame: &cef::Frame, key: &str, modifiers: Modifiers) {
+    use cef::ImplFrame;
+    if !modifiers.command || modifiers.control || modifiers.alt {
+        return;
+    }
+    match (key, modifiers.shift) {
+        ("a", false) => frame.select_all(),
+        ("c", false) => frame.copy(),
+        ("v", false) => frame.paste(),
+        ("x", false) => frame.cut(),
+        ("z", false) => frame.undo(),
+        ("z", true) => frame.redo(),
+        _ => {}
+    }
+}
+
 fn first_utf16(text: &str) -> u16 {
     if text.chars().count() != 1 {
         return 0;

@@ -352,6 +352,7 @@ fn reach(name: &str, bridge: fn(&Machine, &std::path::Path) -> Bridge) -> Reach 
             version: "0".into(),
         },
         renderer: None,
+        browser: false,
         driven: false,
         bridge,
     }
@@ -2934,7 +2935,7 @@ fn conversation_browser_shares_the_live_preview_and_new_tab_opens_separately(cx:
     // until then Enter would open a third.
     super::browser_chrome::page_shown_at(&view, thread, "http://localhost:5173/second", cx);
     engine.defer_browser_navigation(true);
-    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_keystrokes("cmd-l");
     cx.simulate_input("http://localhost:5173/delayed");
     cx.simulate_keystrokes("enter");
     until(cx, |_| engine.journal().contains(&Call::BrowserNavigate("http://localhost:5173/delayed".into())));
@@ -2951,7 +2952,7 @@ fn conversation_browser_shares_the_live_preview_and_new_tab_opens_separately(cx:
     engine.defer_browser_navigation(false);
     // And on the page it went to once the window has that one.
     super::browser_chrome::page_shown_at(&view, thread, "http://localhost:5173/delayed", cx);
-    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_keystrokes("cmd-l");
     cx.simulate_input("http://localhost:5173/delayed#section");
     cx.simulate_keystrokes("enter");
     until(cx, |cx| view.update(cx, |view, cx| {

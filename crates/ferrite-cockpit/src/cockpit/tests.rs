@@ -15,6 +15,8 @@ mod browser_asks;
 mod tells;
 mod toast_home;
 mod browser_chrome;
+mod browser_focus;
+mod browser_keys;
 mod composer_controls;
 mod composer_menus;
 mod transcript_reading;

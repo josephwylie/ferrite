@@ -1,9 +1,10 @@
 //! The Overview's Servers group: what the Thread's agent has listening on
-//! its machine (`Cockpit::local_servers`), read while the Overview shows.
+//! its machine (`Cockpit::local_servers`), read while the Overview or the
+//! Browser's empty tab shows them.
 //! A press opens one in the Thread's Browser. That Browser runs on this
 //! computer, so a server on another machine is named and not opened.
 
-use super::overview::{OverviewEvent, OverviewInputs, OverviewView};
+use super::overview::{OverviewEvent, OverviewView};
 use super::*;
 use ferrite_client::cockpit::Cockpit;
 use ferrite_core::local_server::LocalServer;
@@ -11,12 +12,11 @@ use ferrite_ui::components::Tip as _;
 use ferrite_ui::group::{group, group_row};
 use ferrite_ui::status_mark::Mark;
 
-/// How often they are read while the Overview shows (T3's
-/// `POLL_INTERVAL`).
+/// How often they are read while they show (T3's `POLL_INTERVAL`).
 const EVERY: std::time::Duration = std::time::Duration::from_secs(3);
 
 impl OverviewView {
-    /// Keep reading `thread`'s servers, or none's while no Overview shows.
+    /// Keep reading `thread`'s servers, or none's while nothing shows them.
     pub(super) fn read_servers(&mut self, thread: Option<ThreadKey>, cockpit: &Entity<Cockpit>, cx: &mut Context<Self>) {
         if self.reading.as_ref().map(|(reading, _)| *reading) == thread {
             return;
@@ -47,11 +47,16 @@ impl OverviewView {
     }
 
     /// The Servers group: none while nothing listens.
-    pub(super) fn servers_section(&self, inputs: &OverviewInputs, cx: &mut Context<Self>) -> Option<Div> {
-        let thread = inputs.thread;
+    /// `elsewhere` is the other machine `thread` runs on, when it does.
+    pub(in crate::cockpit) fn servers_section(
+        &self,
+        thread: ThreadKey,
+        elsewhere: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         let servers = self.servers.get(&thread).filter(|servers| !servers.is_empty())?;
         let rows = servers.iter().map(|server| {
-            let under = match inputs.elsewhere {
+            let under = match elsewhere {
                 None => server.process.clone(),
                 Some(machine) if server.process.is_empty() => format!("on {machine}"),
                 Some(machine) => format!("{} on {machine}", server.process),
@@ -63,7 +68,7 @@ impl OverviewView {
                 under,
                 cx,
             );
-            if inputs.elsewhere.is_some() {
+            if elsewhere.is_some() {
                 return row;
             }
             let url = server.url();
