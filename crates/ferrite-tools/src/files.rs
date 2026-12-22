@@ -87,6 +87,8 @@ mod tests;
 #[cfg(any(test, feature = "test-support"))]
 pub use editor::AUTO_SAVE_AFTER;
 #[cfg(any(test, feature = "test-support"))]
+pub use pdf_pages::sample as sample_pdf;
+#[cfg(any(test, feature = "test-support"))]
 pub use save::SaveState as FileSaveState;
 #[cfg(any(test, feature = "test-support"))]
 pub use tree::Status as FileStatus;

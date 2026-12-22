@@ -179,18 +179,20 @@ mod platform {
     }
 }
 
-/// A two-page PDF: page one is 200 by 100 points with a blue block at its
-/// lower left, page two is `second` points wide.
-#[cfg(test)]
-pub(super) fn sample(second: u32) -> Vec<u8> {
+/// A PDF of `pages`, each so many points wide and high, with a blue block
+/// 100 by 50 points at its lower left.
+#[cfg(any(test, feature = "test-support"))]
+pub fn sample(pages: &[(u32, u32)]) -> Vec<u8> {
     let block = "0 0 1 rg 0 0 100 50 re f";
-    let objects = [
+    let kids: String = (0..pages.len()).map(|at| format!("{} 0 R ", at + 4)).collect();
+    let mut objects = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
-        "<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>".into(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << >> >>".into(),
+        format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", pages.len()),
         format!("<< /Length {} >>\nstream\n{block}\nendstream", block.len()),
-        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {second} 100] /Resources << >> >>"),
     ];
+    objects.extend(pages.iter().map(|(across, down)| {
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {across} {down}] /Contents 3 0 R /Resources << >> >>")
+    }));
     let mut file = String::from("%PDF-1.4\n");
     let mut table = String::new();
     for (at, object) in objects.iter().enumerate() {
@@ -211,7 +213,7 @@ mod tests {
 
     #[test]
     fn a_page_is_drawn_upright_on_white_at_the_width_asked_for() {
-        let file = sample(300);
+        let file = sample(&[(200, 100), (300, 100)]);
         let shapes: Vec<f32> = sizes(&file).unwrap().iter().map(|(across, down)| (across / down * 100.).round()).collect();
         assert_eq!(shapes, [200., 300.]);
         // At twice its size, to show it is drawn at the width asked for.

@@ -745,6 +745,41 @@ fn command_arrows_go_to_the_ends_of_a_prose_file(cx: &mut TestAppContext) {
     assert_eq!(offset(&view, cx), px(0.), "⌘↑ goes back to the start");
 }
 
+/// The paging keys, with the keyboard on the Panel's controls, move the
+/// table a CSV file reads as and the pages of a PDF, as they do the source.
+#[gpui::test]
+fn the_paging_keys_move_a_table_and_a_pdf(cx: &mut TestAppContext) {
+    let (view, thread, file, cx) = with_marked_file("focus-page-files", cx);
+    let root = file.parent().unwrap().parent().unwrap();
+    let rows: String = (0..500).map(|row| format!("{row},x\n")).collect();
+    std::fs::write(root.join("rows.csv"), format!("id,x\n{rows}")).unwrap();
+    let mut files = vec![("rows.csv", ["files-table-row-0", "files-table-row-499"])];
+    if cfg!(any(windows, target_os = "macos")) {
+        std::fs::write(root.join("pages.pdf"), ferrite_tools::files::sample_pdf(&[(300, 400); 20])).unwrap();
+        files.push(("pages.pdf", ["files-pdf-page-0", "files-pdf-page-19"]));
+    }
+    for (name, [first, last]) in files {
+        view.update(cx, |view, cx| view.open_in_files(thread, root.join(name), None, true, cx));
+        tick(cx);
+        tick(cx);
+        press("f6", cx);
+        let view_of = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+            let body = cx.debug_bounds("files-editor").unwrap();
+            cx.debug_bounds(selector).filter(|row| row.intersects(&body)).map(|row| row.top())
+        };
+        let start = view_of(first, cx).expect("it opens at its start");
+        press("pagedown", cx);
+        assert_eq!(view_of(first, cx), None, "{name}: PageDown leaves the start behind");
+        assert_eq!(view_of(last, cx), None, "{name}: by a page, not to the end");
+        press("pageup", cx);
+        assert_eq!(view_of(first, cx), Some(start), "{name}: PageUp goes back");
+        press("end", cx);
+        assert!(view_of(last, cx).is_some(), "{name}: End");
+        press("home", cx);
+        assert_eq!(view_of(first, cx), Some(start), "{name}: Home");
+    }
+}
+
 /// ⌘↓ and ⌘↑ in the open Markdown preview read it to its end and back, and
 /// PageDown pages it: the same paging keys the transcript answers.
 #[gpui::test]

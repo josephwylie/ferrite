@@ -79,13 +79,16 @@ impl FilesView {
         }
     }
 
-    /// How many of the shown PDF's pages are drawn from the file as last read.
-    pub fn drawn_pdf_pages(&self, thread: ThreadKey, cx: &gpui::App) -> usize {
-        let shown = self.files_ref(thread).and_then(|files| Some(&files.tabs[files.active?].body));
-        match shown {
-            Some(TabBody::Pdf(pdf)) => pdf.read(cx).drawn_pages(),
-            _ => 0,
-        }
+    /// The width and height of every image the open PDFs hold, of their
+    /// files as last read.
+    pub fn pdf_images(&self, thread: ThreadKey, cx: &gpui::App) -> Vec<(i32, i32)> {
+        let tabs = self.files_ref(thread).map_or(&[][..], |files| &files.tabs);
+        tabs.iter()
+            .flat_map(|tab| match &tab.body {
+                TabBody::Pdf(pdf) => pdf.read(cx).drawn(),
+                _ => Vec::new(),
+            })
+            .collect()
     }
 
     /// The path of the shown tab.

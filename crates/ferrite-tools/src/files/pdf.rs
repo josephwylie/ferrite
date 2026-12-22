@@ -194,8 +194,9 @@ impl Pdf {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn drawn_pages(&self) -> usize {
-        self.images.values().filter(|drawn| drawn.image.is_some() && drawn.read == self.read).count()
+    pub(super) fn drawn(&self) -> Vec<(i32, i32)> {
+        let images = self.images.values().filter(|drawn| drawn.read == self.read);
+        images.filter_map(|drawn| drawn.image.as_ref()).map(|image| image.size(0)).map(|size| (size.width.0, size.height.0)).collect()
     }
 }
 

@@ -1177,7 +1177,7 @@ fn a_csv_reads_as_its_table(cx: &mut TestAppContext) {
 fn a_pdf_shows_its_pages(cx: &mut TestAppContext) {
     let (view, _kept, root, cx) = files_window("pdf", 1200., cx);
     let file = root.join("plan.pdf");
-    std::fs::write(&file, pdf_pages::sample(200)).unwrap();
+    std::fs::write(&file, pdf_pages::sample(&[(200, 100), (200, 100)])).unwrap();
     open(&view, &file, false, cx);
     for _ in 0..4 {
         tick(cx);
@@ -1185,9 +1185,9 @@ fn a_pdf_shows_its_pages(cx: &mut TestAppContext) {
     let (one, two) = (bounds(cx, "files-pdf-page-0").unwrap(), bounds(cx, "files-pdf-page-1").unwrap());
     assert!((one.size.width / one.size.height - 2.).abs() < 0.02, "its own shape: {one:?}");
     assert!(two.top() > one.bottom());
-    assert_eq!(view.read_with(cx, |view, cx| view.drawn_pdf_pages(thread(), cx)), 2);
+    assert_eq!(view.read_with(cx, |view, cx| view.pdf_images(thread(), cx).len()), 2);
 
-    std::fs::write(&file, pdf_pages::sample(400)).unwrap();
+    std::fs::write(&file, pdf_pages::sample(&[(200, 100), (400, 100)])).unwrap();
     view.update(cx, |view, cx| view.follow_disk(thread(), cx));
     for _ in 0..4 {
         tick(cx);
@@ -1199,4 +1199,77 @@ fn a_pdf_shows_its_pages(cx: &mut TestAppContext) {
     view.update(cx, |view, cx| view.follow_disk(thread(), cx));
     tick(cx);
     assert!(!shows(cx, "files-pdf") && shows(cx, "files-open-original"));
+}
+
+/// A column is as wide as its widest cell, wherever in the file that is. A
+/// cell longer than the widest column reads on in lines of its own.
+#[gpui::test]
+fn every_cell_of_a_table_reads_in_full(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("csv-cells", 1200., cx);
+    cx.simulate_resize(size(px(1200.), px(9000.)));
+    let file = root.join("ids.csv");
+    let long = "a sentence that goes on, ".repeat(12);
+    let rows: String = (1..=250).map(|id| format!("{id},{id}\n")).collect();
+    std::fs::write(&file, format!("id,note\n{rows}1000000,\"{long}\"\n1,東京都千代田区\n")).unwrap();
+    open(&view, &file, false, cx);
+    let row = |at: usize, cx: &mut VisualTestContext| {
+        let selector = format!("files-table-row-{at}");
+        let height = cx.update(|window, _| window.debug_bounds(&selector)).unwrap().size.height;
+        (cx.update(|window, _| window.debug_text(&selector)).unwrap().concat(), height)
+    };
+    let (short, one_line) = row(0, cx);
+    assert_eq!(short, "11");
+    let (text, lines) = row(250, cx);
+    assert_eq!(text, format!("1000000{long}"));
+    assert!(lines > one_line * 3., "{lines}");
+    assert_eq!(row(251, cx), ("1東京都千代田区".into(), one_line));
+}
+
+/// Every page shows, whatever its shape: no image of it is larger than a
+/// graphics card takes (16,384 a side), and each is as sharp as the screen.
+#[cfg(any(windows, target_os = "macos"))]
+#[gpui::test]
+fn a_page_far_taller_than_wide_shows_sharp(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("pdf-tall", 1200., cx);
+    let file = root.join("tall.pdf");
+    std::fs::write(&file, pdf_pages::sample(&[(200, 14000)])).unwrap();
+    open(&view, &file, false, cx);
+    rest(cx);
+    let width = bounds(cx, "files-pdf-page-0").unwrap().size.width * cx.update(|window, _| window.scale_factor());
+    let images = view.read_with(cx, |view, cx| view.pdf_images(thread(), cx));
+    assert!(!images.is_empty());
+    for (across, down) in images {
+        assert!(down <= 16_384, "{across} by {down}");
+        assert_eq!(px(across as f32), width.round());
+    }
+}
+
+/// A PDF turned away from lets its pages' images go.
+#[cfg(any(windows, target_os = "macos"))]
+#[gpui::test]
+fn only_the_pdf_last_drawn_holds_its_pages(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("pdf-held", 1200., cx);
+    let held = |cx: &mut VisualTestContext| view.read_with(cx, |view, cx| view.pdf_images(thread(), cx).len());
+    for (name, pages) in [("a.pdf", 3), ("b.pdf", 2), ("a.pdf", 3)] {
+        let file = root.join(name);
+        std::fs::write(&file, pdf_pages::sample(&vec![(300, 100); pages])).unwrap();
+        open(&view, &file, true, cx);
+        rest(cx);
+        assert_eq!(held(cx), pages, "{name}");
+    }
+}
+
+/// A PDF that wants a password is not called broken.
+#[cfg(any(windows, target_os = "macos"))]
+#[gpui::test]
+fn a_pdf_with_a_password_says_so(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("pdf-locked", 1200., cx);
+    let note = |name: &str, bytes: &[u8], cx: &mut VisualTestContext| {
+        let file = root.join(name);
+        std::fs::write(&file, bytes).unwrap();
+        open(&view, &file, false, cx);
+        cx.update(|window, _| window.debug_text("files-unshown")).unwrap()[0].clone()
+    };
+    assert_eq!(note("locked.pdf", include_bytes!("locked.pdf"), cx), "This PDF needs a password");
+    assert_eq!(note("broken.pdf", b"%PDF-1.4\n", cx), "This PDF could not be read");
 }
