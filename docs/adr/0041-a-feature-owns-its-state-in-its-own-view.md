@@ -85,7 +85,9 @@ that happened to touch it, and nothing in the code said whose a field was.
   `PrsEvent`: the root asks the forge for a list and hands the answer to the
   view to wait on, reads an opened PR, gives the board back, or opens the
   Project card. Whether the PRs stand in the board's place stays the root's
-  `destination`, shared with the Factory. An open PR's body is the PR
+  `destination`, shared with the Factory and Usage
+  (`ferrite_settings::usage`, made anew at each visit; it reads what
+  Settings › Accounts reads and emits only its leaving). An open PR's body is the PR
   reader's (the eighth, below), which the view holds as its child and
   draws.
 - **The Side chat is the sixth.** `SideChatView` (`ferrite_prs::side_chat`
@@ -105,7 +107,11 @@ that happened to touch it, and nothing in the code said whose a field was.
   It emits `SideChatEvent`: a question for a fork, Bring back, Trash.
   The fork is a Thread of the engine, so asking for it, binding it when
   it lands and retiring it with its tab stay the root's, as does which
-  Surface the Panel shows.
+  Surface the Panel shows. What the fork asks of the operator shows in its
+  tab and is answered there, through the same cards and forms as a Pane's
+  (`CockpitView::conversation`). While the keyboard is in the side chat the
+  Decision keys, Escape and ⌘⏎ act on its fork, never on the Thread beside
+  it. The fork has no nav row, so its owner's row says that it waits.
 - **The Terminal is the seventh.** `TerminalsView`
   (`cockpit/tools/terminal.rs`) owns every Thread's shells in one view:
   each tab's number and its shell or why it would not start, what the

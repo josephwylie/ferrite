@@ -32,7 +32,7 @@ use ferrite_core::provider::Provider;
 use ferrite_core::spawn::{AgentEnvironment, NoConsoleWindow};
 use ferrite_core::{
     ControlKind, DecisionAnswer, ModelInfo, PermissionModeChoice, QueueEvent, QueuedPrompt,
-    RateLimitWindow, RunState, SessionControl, SessionEvent, TurnOutcome,
+    RateLimits, RunState, SessionControl, SessionEvent, TurnOutcome,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -92,7 +92,7 @@ pub(crate) struct Dialect {
     pub tunes_session: bool,
     /// Optional out-of-band account quota reader (`<cli> usage --json`),
     /// run off the UI thread.
-    pub fetch_limits: Option<fn(&str) -> Option<(Option<RateLimitWindow>, Option<RateLimitWindow>)>>,
+    pub fetch_limits: Option<fn(&str) -> Option<RateLimits>>,
     /// Whether a completed subagent-spawn tool call only launches an async
     /// child whose completion comes from `start_subagent_watcher`.
     pub deferred_subagent_watcher: bool,
@@ -699,6 +699,11 @@ impl AcpSession {
         Some(self.process.id())
     }
 
+    #[cfg(windows)]
+    pub fn job(&self) -> Option<std::os::windows::io::OwnedHandle> {
+        self.process.own_job()
+    }
+
     fn ack(&self, method: &str, params: Value) -> io::Result<SettingAck> {
         let rx = call(&self.wire, method, params)?;
         let (tx, ack) = sync_channel(1);
@@ -934,7 +939,7 @@ fn carriable(wire: &Mutex<Wire>, limits: Option<&LimitsPoll>) -> io::Result<()> 
 #[derive(Clone)]
 struct LimitsPoll {
     program: String,
-    fetch: fn(&str) -> Option<(Option<RateLimitWindow>, Option<RateLimitWindow>)>,
+    fetch: fn(&str) -> Option<RateLimits>,
     /// Until its answer is sent.
     in_flight: Arc<AtomicBool>,
 }
@@ -954,8 +959,8 @@ impl LimitsPoll {
         let spawned = thread::Builder::new()
             .name("ferrite-acp-limits".into())
             .spawn(move || {
-                if let Some((five_hour, weekly)) = fetch(&program) {
-                    let _ = events.send(SessionEvent::RateLimits { five_hour, weekly });
+                if let Some(limits) = fetch(&program) {
+                    let _ = events.send(SessionEvent::RateLimits(limits));
                 }
                 in_flight.store(false, Ordering::Release);
             });
@@ -974,8 +979,8 @@ impl LimitsPoll {
         thread::Builder::new()
             .name("ferrite-acp-usage".into())
             .spawn(move || {
-                let (five_hour, weekly) = fetch(&program).unwrap_or_default();
-                let _ = events.send(SessionEvent::RateLimits { five_hour, weekly });
+                let limits = fetch(&program).unwrap_or_default();
+                let _ = events.send(SessionEvent::RateLimits(limits));
             })
             .map(drop)
     }

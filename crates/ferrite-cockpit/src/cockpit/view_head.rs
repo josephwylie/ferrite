@@ -30,6 +30,8 @@ impl CockpitView {
             self.factory_crumbs(cx)
         } else if self.prs_shown() {
             self.prs_crumbs(cx)
+        } else if self.usage_shown() {
+            vec![current_crumb("Usage".into()).debug_selector(|| "view-head-usage".into()).into_any_element()]
         } else if self.empty_board_shown(cx) {
             Vec::new()
         } else {
@@ -249,7 +251,7 @@ impl CockpitView {
             return Vec::new();
         };
         let mut crumbs: Vec<AnyElement> = self.head_project(thread, cx).into_iter().collect();
-        if let Some(parent) = self.panel.side_chat.read(cx).owner_of(thread) {
+        if let Some((parent, _)) = self.panel.side_chat.read(cx).tab_of(thread) {
             crumbs.push(self.head_parent(parent, cx));
         }
         match self.shown_agent(thread, cx) {

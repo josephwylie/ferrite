@@ -23,7 +23,7 @@ use crate::providers::readers::Owing;
 use ferrite_core::file_change::parse_file_change;
 use ferrite_core::progress::{Phase, PlanStep, ProgressEvent, StepStatus};
 use ferrite_core::{
-    Decision, DecisionChoice, DecisionPolicy, FileEdit, ModelInfo, RateLimitWindow, SessionCommand,
+    Decision, DecisionChoice, DecisionPolicy, FileEdit, LimitWindow, ModelInfo, RateLimitWindow, SessionCommand,
     SessionEvent, ToolResult, TurnOutcome, UsageDetails, UsageScope,
 };
 
@@ -685,32 +685,34 @@ pub(super) fn parse_events(line: &str) -> Vec<SessionEvent> {
 }
 
 /// `rateLimits`, as `account/rateLimits/updated` sends it and
-/// `account/rateLimits/read` answers it (0.171.0's schema).
+/// `account/rateLimits/read` answers it, with the answer's other limits by
+/// id (0.171.0's schema). A window is named by its length: `primary` and
+/// `secondary` are places, not lengths. A limit other than the plan's own
+/// (`codex`) goes by its `limitName`, and with none is not shown.
 pub(super) fn parse_rate_limits(params: &Value) -> Option<SessionEvent> {
-    let limits = params.get("rateLimits")?;
-    let mut five_hour = None;
-    let mut weekly = None;
-    for window in [limits.get("primary"), limits.get("secondary")]
-        .into_iter()
-        .flatten()
-    {
-        let Some(minutes) = window.get("windowDurationMins").and_then(Value::as_u64) else {
-            continue;
+    let plan = params.get("rateLimits")?;
+    let others = params["rateLimitsByLimitId"].as_object();
+    let others = others.into_iter().flat_map(|limits| limits.values());
+    let limits = others.chain([plan]).flat_map(|limit| {
+        let scope = match limit["limitId"].as_str() {
+            None | Some("codex") => Some(None),
+            Some(_) => limit["limitName"].as_str().map(Some),
         };
-        let Some(used_percent) = window.get("usedPercent").and_then(Value::as_f64) else {
-            continue;
-        };
-        let limit = RateLimitWindow {
-            used_fraction: (used_percent / 100.0) as f32,
-            resets_at: window.get("resetsAt").and_then(Value::as_u64),
-        };
-        match minutes {
-            300 => five_hour = Some(limit),
-            10_080 => weekly = Some(limit),
-            _ => {}
-        }
-    }
-    Some(SessionEvent::RateLimits { five_hour, weekly })
+        ["primary", "secondary"].into_iter().filter_map(move |place| {
+            let window = &limit[place];
+            let minutes = window["windowDurationMins"].as_u64()?;
+            let length = LimitWindow::lasting(u32::try_from(minutes).ok().filter(|minutes| *minutes > 0)?);
+            Some(RateLimitWindow::new(
+                match scope? {
+                    Some(name) => length.of(name),
+                    None => length,
+                },
+                (window["usedPercent"].as_f64()? / 100.0) as f32,
+                window["resetsAt"].as_u64(),
+            ))
+        })
+    });
+    Some(SessionEvent::RateLimits(limits.collect()))
 }
 
 /// A tool run, as the server reports one: the item announces itself when the
@@ -1486,7 +1488,7 @@ mod tests {
             SessionEvent::ToolCompleted { .. } => "ToolCompleted",
             SessionEvent::DecisionRequested { .. } => "DecisionRequested",
             SessionEvent::TokenUsage { .. } => "TokenUsage",
-            SessionEvent::RateLimits { .. } => "RateLimits",
+            SessionEvent::RateLimits(_) => "RateLimits",
             SessionEvent::TurnEnded { .. } => "TurnEnded",
             // Claude's concept: Codex names no calls a summary belongs to.
             SessionEvent::ToolSummary { .. } => return None,
@@ -1591,16 +1593,7 @@ mod tests {
         let event = parse_line(r#"{"method":"account/rateLimits/updated","params":{"rateLimits":{"primary":{"usedPercent":14,"windowDurationMins":10080,"resetsAt":22},"secondary":{"usedPercent":52,"windowDurationMins":300,"resetsAt":11}}}}"#).unwrap();
         assert_eq!(
             event,
-            SessionEvent::RateLimits {
-                five_hour: Some(RateLimitWindow {
-                    used_fraction: 0.52,
-                    resets_at: Some(11),
-                }),
-                weekly: Some(RateLimitWindow {
-                    used_fraction: 0.14,
-                    resets_at: Some(22),
-                }),
-            }
+            SessionEvent::RateLimits(ferrite_core::RateLimits::from([ferrite_core::RateLimitWindow::new(ferrite_core::LimitWindow::five_hour(), 0.52, Some(11)), ferrite_core::RateLimitWindow::new(ferrite_core::LimitWindow::weekly(), 0.14, Some(22))]))
         );
     }
 

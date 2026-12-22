@@ -1827,6 +1827,16 @@ impl Cockpit {
         asked
     }
 
+    /// The servers `key`'s agent has listening on its machine, read there
+    /// now. A Server from before the ask refuses it.
+    pub fn local_servers(
+        &mut self,
+        key: ThreadKey,
+    ) -> io::Result<Receiver<io::Result<Vec<ferrite_core::local_server::LocalServer>>>> {
+        let (machine, thread) = self.at_mut(key).ok_or_else(|| io::Error::from(gone()))?;
+        machine.link.local_servers(thread)
+    }
+
     /// What a GitHub start's picker lists, read by `gh` where the Server
     /// runs (or here, when this window runs its agents itself).
     pub fn github_names(
@@ -2308,7 +2318,7 @@ impl Cockpit {
         machine: MachineId,
         provider: Provider,
         account: &ferrite_core::account::Account,
-    ) -> ferrite_core::transcript::RateLimits {
+    ) -> ferrite_core::RateLimits {
         self.shared(machine).account_limits(provider, account)
     }
 
@@ -2318,28 +2328,6 @@ impl Cockpit {
         machine: MachineId,
     ) -> impl Iterator<Item = (Provider, &ferrite_core::protocol::WireAccountState)> {
         self.shared(machine).accounts()
-    }
-
-    /// Every Machine's usage windows and accounts as one string, which
-    /// changes when any of them does: what a window compares to know its
-    /// meters need drawing again.
-    pub fn usage_fingerprint(&self) -> String {
-        let cli = ferrite_core::account::Account::Cli;
-        let limits: Vec<_> = self
-            .machines()
-            .flat_map(|machine| {
-                Provider::ALL.map(|provider| self.account_limits(machine, provider, &cli))
-            })
-            .collect();
-        let accounts: Vec<_> = self
-            .machines()
-            .flat_map(|machine| self.accounts(machine))
-            .collect();
-        let active: Vec<_> = self
-            .machines()
-            .map(|machine| self.shared(machine).account_set())
-            .collect();
-        format!("{limits:?} {accounts:?} {active:?}")
     }
 
     /// Whether a Server said anything since the last ask: a message, a
@@ -2362,6 +2350,14 @@ impl Cockpit {
     pub fn take_models_changed(&mut self) -> bool {
         self.machines.values_mut().fold(false, |changed, machine| {
             machine.shared.take_models_changed() | machine.mirrors.take_models_changed() | changed
+        })
+    }
+
+    /// Whether any account a window lists or meters changed since the last
+    /// ask, on any Machine: its readings, or how it is held.
+    pub fn take_accounts_changed(&mut self) -> bool {
+        self.machines.values_mut().fold(false, |changed, machine| {
+            machine.shared.take_accounts_changed() | changed
         })
     }
 

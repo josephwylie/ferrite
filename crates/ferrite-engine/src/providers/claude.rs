@@ -1192,6 +1192,11 @@ impl ClaudeSession {
         Some(lock(&self.shared.process).watchdog_pid())
     }
 
+    #[cfg(windows)]
+    pub fn job(&self) -> Option<std::os::windows::io::OwnedHandle> {
+        lock(&self.shared.process).own_job()
+    }
+
     /// The bounded event stream. Poll with `try_recv`/`try_iter`; the UI
     /// drains this per frame.
     pub fn events(&self) -> &Receiver<SessionEvent> {
@@ -1347,7 +1352,7 @@ impl Reader {
                 if limits.as_deref().is_some_and(|id| response["request_id"].as_str() == Some(id)) {
                     *limits = None;
                     drop(limits);
-                    return send(sender, wire::parse_account_usage(response));
+                    return send(sender, SessionEvent::RateLimits(wire::parse_account_usage(response)));
                 }
             }
             if let Some(reply) = setting {

@@ -98,6 +98,7 @@ pub(crate) fn label(action: &str, context: Option<&str>) -> Option<Entry> {
         "cockpit::ToggleNotifications" => Row(Threads, "Inbox"),
         "nav::Focus" => Row(Threads, "Focus sidebar"),
         "cockpit::OpenSettings" => Row(Threads, "Settings"),
+        "cockpit::OpenUsage" => Row(Threads, "Usage"),
         "cockpit::RefreshPrStatus" => Row(Threads, "Refresh PR status"),
         "cockpit::OpenPrInBrowser" => Row(Threads, "Open PR in browser"),
         "ferrite::Quit" => Row(Threads, "Quit"),
@@ -123,6 +124,7 @@ pub(crate) fn label(action: &str, context: Option<&str>) -> Option<Entry> {
         "pull_requests::Next" => Row(Board, "Pull requests: next"),
         "pull_requests::Open" => Row(Board, "Pull requests: open"),
         "pull_requests::Back" => Row(Board, "Pull requests: back"),
+        "usage::Back" => Row(Board, "Usage: back"),
         // A Decision row.
         "cockpit::Allow" => Row(Decision, "Allow, on a subagent's request"),
         "cockpit::Deny" => Row(Decision, "Deny, on a subagent's request"),

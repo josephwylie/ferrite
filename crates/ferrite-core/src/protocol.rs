@@ -669,6 +669,11 @@ pub enum Op {
         thread: ThreadId,
         delegate: crate::delegate::DelegateId,
     },
+    /// The servers `thread`'s agent has listening on the Server's
+    /// computer, read now. Replied `local_servers`.
+    LocalServers {
+        thread: ThreadId,
+    },
     Restart {
         when: When,
     },
@@ -727,6 +732,7 @@ impl Op {
             | Op::SearchFiles { thread, .. }
             | Op::WatchPr { thread, .. }
             | Op::CancelDelegate { thread, .. }
+            | Op::LocalServers { thread }
             | Op::Composing { thread, .. } => Some(*thread),
             Op::Open { .. }
             | Op::Bootstrap { .. }
@@ -1275,8 +1281,8 @@ pub enum AccountsStep {
     Renew {
         id: crate::account::AccountId,
     },
-    /// Read the usage of each account that can run there and has no
-    /// reading, once in the Server's life: Settings › Accounts is open.
+    /// Read the usage of each account that can run there and whose last
+    /// try is five minutes old: Settings › Accounts or Usage opened.
     /// Replied `changed`: whether a read started. A Server before it
     /// answers `unsupported`.
     ReadUsage,
@@ -1834,6 +1840,9 @@ pub enum ServerMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
         window: WireLimitWindow,
+        /// Which window, where `window` has no word for it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        other: Option<crate::LimitWindow>,
         /// The highest threshold crossed, in percent.
         threshold: u8,
         used_fraction: f32,
@@ -2359,6 +2368,11 @@ pub enum Done {
     PrWatch {
         watching: bool,
     },
+    /// A `local_servers`' reading, by port.
+    LocalServers {
+        #[serde(default)]
+        servers: Vec<crate::local_server::LocalServer>,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -2449,6 +2463,8 @@ pub struct WireDissolved {
     pub survivor: ThreadId,
 }
 
+/// Which window a warning is of, as every Server says it. A window before
+/// named ones shows no warning of an `Unknown`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WireLimitWindow {
@@ -2456,6 +2472,27 @@ pub enum WireLimitWindow {
     Weekly,
     #[serde(other)]
     Unknown,
+}
+
+impl WireLimitWindow {
+    pub fn of(window: &crate::LimitWindow) -> (Self, Option<crate::LimitWindow>) {
+        if *window == crate::LimitWindow::five_hour() {
+            (Self::FiveHour, None)
+        } else if *window == crate::LimitWindow::weekly() {
+            (Self::Weekly, None)
+        } else {
+            (Self::Unknown, Some(window.clone()))
+        }
+    }
+
+    /// The window meant, `None` for one a newer Server says another way.
+    pub fn named(self, other: Option<&crate::LimitWindow>) -> Option<crate::LimitWindow> {
+        match self {
+            Self::FiveHour => Some(crate::LimitWindow::five_hour()),
+            Self::Weekly => Some(crate::LimitWindow::weekly()),
+            Self::Unknown => other.cloned(),
+        }
+    }
 }
 
 /// Whose credential a Session runs on (`crate::account::Account`), as the
@@ -2485,7 +2522,7 @@ pub struct WireAccountState {
     pub account: WireAccount,
     #[serde(default)]
     pub label: crate::account::AccountLabel,
-    pub limits: WireRateLimits,
+    pub limits: crate::RateLimits,
     /// Its usage is being read now, with no Thread (`read_usage`). A
     /// Server before it sends none.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -2802,7 +2839,7 @@ pub struct ProviderState {
     /// The CLI sign-in's limits, for a window before accounts. A Server
     /// before accounts sends only these.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub limits: Option<WireRateLimits>,
+    pub limits: Option<crate::RateLimits>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accounts: Vec<WireAccountState>,
 }
@@ -2810,14 +2847,14 @@ pub struct ProviderState {
 impl ProviderState {
     /// The limits a window shows for `account`: its own, or for the CLI
     /// sign-in from a Server before accounts, the provider's.
-    pub fn limits_of(&self, account: &crate::account::Account) -> Option<WireRateLimits> {
+    pub fn limits_of(&self, account: &crate::account::Account) -> Option<&crate::RateLimits> {
         if self.accounts.is_empty() {
-            return self.limits.filter(|_| *account == crate::account::Account::Cli);
+            return self.limits.as_ref().filter(|_| *account == crate::account::Account::Cli);
         }
         self.accounts
             .iter()
             .find(|state| crate::account::Account::try_from(&state.account).as_ref() == Ok(account))
-            .map(|state| state.limits)
+            .map(|state| &state.limits)
     }
 }
 
@@ -2911,7 +2948,7 @@ pub enum Live {
         models: Vec<crate::ModelInfo>,
     },
     RateLimits {
-        limits: WireRateLimits,
+        limits: crate::RateLimits,
     },
     McpServers {
         servers: Vec<WireMcpServer>,
@@ -3147,25 +3184,6 @@ pub struct WireQuestionAnswer {
     pub other: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct WireRateLimits {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub five_hour: Option<WireRateWindow>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub weekly: Option<WireRateWindow>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct WireRateWindow {
-    pub used_fraction: f32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resets_at: Option<u64>,
-    /// When the Server took the reading, in unix seconds. Absent from a
-    /// Session's own report and from a Server before accounts.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub saved_at: Option<u64>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WireMcpServer {
     pub name: String,
@@ -3396,11 +3414,8 @@ fn main_outgoing(input: &Input, duration: Option<Duration>) -> Outgoing {
         Input::Event(SessionEvent::Models { models }) => Live::Models {
             models: models.clone(),
         },
-        Input::Event(SessionEvent::RateLimits { five_hour, weekly }) => Live::RateLimits {
-            limits: WireRateLimits::from(crate::transcript::RateLimits {
-                five_hour: *five_hour,
-                weekly: *weekly,
-            }),
+        Input::Event(SessionEvent::RateLimits(limits)) => Live::RateLimits {
+            limits: limits.clone(),
         },
         Input::Event(SessionEvent::McpServers { servers }) => Live::McpServers {
             servers: servers.iter().map(Into::into).collect(),
@@ -3575,10 +3590,7 @@ pub fn incoming(
                 Live::Models { models } => main(SessionEvent::Models {
                     models: models.clone(),
                 }),
-                Live::RateLimits { limits } => main(SessionEvent::RateLimits {
-                    five_hour: limits.five_hour.map(Into::into),
-                    weekly: limits.weekly.map(Into::into),
-                }),
+                Live::RateLimits { limits } => main(SessionEvent::RateLimits(limits.clone())),
                 Live::McpServers { servers } => main(SessionEvent::McpServers {
                     servers: servers.iter().map(Into::into).collect(),
                 }),
@@ -4057,43 +4069,6 @@ impl From<WireSession> for crate::session_file::Candidate {
     }
 }
 
-impl From<crate::transcript::RateLimits> for WireRateLimits {
-    fn from(limits: crate::transcript::RateLimits) -> Self {
-        Self {
-            five_hour: limits.five_hour.map(Into::into),
-            weekly: limits.weekly.map(Into::into),
-        }
-    }
-}
-
-impl From<WireRateLimits> for crate::transcript::RateLimits {
-    fn from(limits: WireRateLimits) -> Self {
-        Self {
-            five_hour: limits.five_hour.map(Into::into),
-            weekly: limits.weekly.map(Into::into),
-        }
-    }
-}
-
-impl From<crate::RateLimitWindow> for WireRateWindow {
-    fn from(window: crate::RateLimitWindow) -> Self {
-        Self {
-            used_fraction: window.used_fraction,
-            resets_at: window.resets_at,
-            saved_at: None,
-        }
-    }
-}
-
-impl From<WireRateWindow> for crate::RateLimitWindow {
-    fn from(window: WireRateWindow) -> Self {
-        Self {
-            used_fraction: window.used_fraction,
-            resets_at: window.resets_at,
-        }
-    }
-}
-
 impl From<&crate::McpServer> for WireMcpServer {
     fn from(server: &crate::McpServer) -> Self {
         use crate::McpStatus as Status;
@@ -4295,27 +4270,6 @@ impl TryFrom<&WireBinding> for WorkspaceBinding {
                 path: path.clone(),
             },
             WireBinding::Unknown => return Err(Unknown),
-        })
-    }
-}
-
-impl From<crate::allowance::LimitWindow> for WireLimitWindow {
-    fn from(window: crate::allowance::LimitWindow) -> Self {
-        use crate::allowance::LimitWindow;
-        match window {
-            LimitWindow::FiveHour => Self::FiveHour,
-            LimitWindow::Weekly => Self::Weekly,
-        }
-    }
-}
-
-impl TryFrom<WireLimitWindow> for crate::allowance::LimitWindow {
-    type Error = Unknown;
-    fn try_from(window: WireLimitWindow) -> Result<Self, Unknown> {
-        Ok(match window {
-            WireLimitWindow::FiveHour => Self::FiveHour,
-            WireLimitWindow::Weekly => Self::Weekly,
-            WireLimitWindow::Unknown => return Err(Unknown),
         })
     }
 }
