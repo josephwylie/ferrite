@@ -894,6 +894,21 @@ fn escape_in_the_side_chat_stops_only_its_own_agent(cx: &mut TestAppContext) {
     assert_eq!(*fake.interrupts.borrow(), 1, "the side chat's agent stops");
 }
 
+/// The Composer's chord in the side chat sends the side chat's line, and
+/// leaves the Thread's as it was typed.
+#[gpui::test]
+fn the_send_chord_in_the_side_chat_sends_its_own_line(cx: &mut TestAppContext) {
+    let (view, fake, cx) = answered("side-chat-chord", cx);
+    let line = view.read_with(cx, |view, cx| view.panes[0].read(cx).composer.clone());
+    line.update(cx, |line, cx| line.insert("for the Thread", cx));
+    open_chat(&view, cx);
+    cx.simulate_input("what is alpha?");
+    cx.dispatch_action(crate::cockpit::sends::CommandEnter);
+    tick(cx);
+    assert_eq!(fake.sent.borrow().last().map(String::as_str), Some("what is alpha?"));
+    assert!(!line.read_with(cx, |line, _| line.is_empty()), "the Thread's line stays");
+}
+
 /// The side chat's agent, asked a question, asks `decision` of the
 /// operator: its fork, and the request's serial.
 fn asked_back(
