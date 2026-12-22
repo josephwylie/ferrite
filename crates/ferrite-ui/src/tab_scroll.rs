@@ -120,13 +120,15 @@ impl TabScroll {
     /// the last frame drew.
     pub fn settle(&self, cx: &gpui::App) {
         let slots = if self.slotted.get() { 2. * CHEVRON.side() } else { 0. };
-        self.slotted.set(self.most() > slots + 0.5);
+        let slotted = self.most() > slots + 0.5;
+        let resized = self.slotted.replace(slotted) != slotted;
         match self.revealing.take() {
             Some(reveal) if reveal.stage == Stage::Asked => {
                 self.revealing.set(Some(Reveal { stage: Stage::Drawn, ..reveal }));
             }
-            // The last frame drew the row other than the aim read it.
-            Some(reveal) if self.handle.bounds() != reveal.aimed => {
+            // The last frame drew the row other than the aim read it, or this
+            // one narrows or widens it by the slots.
+            Some(reveal) if resized || self.handle.bounds() != reveal.aimed => {
                 self.aim(reveal.ix, Stage::Drawn);
             }
             _ => {}

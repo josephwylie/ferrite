@@ -44,7 +44,7 @@ fn browser_chrome_keeps_its_geometry_through_loading_empty_and_failure(cx: &mut 
         "one page needs no second tab row"
     );
     assert!(
-        cx.debug_bounds("browser-progress").is_none()
+        cx.debug_bounds("browser-toolbar-loading").is_none()
             && cx.debug_bounds("browser-notice").is_none()
     );
 
@@ -59,7 +59,7 @@ fn browser_chrome_keeps_its_geometry_through_loading_empty_and_failure(cx: &mut 
             .journal()
             .contains(&Call::BrowserNavigate("http://localhost:5173/slow".into()))
     });
-    until(cx, |cx| cx.debug_bounds("browser-progress").is_some());
+    until(cx, |cx| cx.debug_bounds("browser-toolbar-loading").is_some());
     assert_eq!(
         controls(cx),
         ready,
@@ -73,7 +73,7 @@ fn browser_chrome_keeps_its_geometry_through_loading_empty_and_failure(cx: &mut 
         "Annotate waits for a settled page"
     );
     engine.finish_browser_navigations();
-    until(cx, |cx| cx.debug_bounds("browser-progress").is_none());
+    until(cx, |cx| cx.debug_bounds("browser-toolbar-loading").is_none());
     assert_eq!(controls(cx), ready, "finishing the load moves nothing");
 
     cx.simulate_click(ready[1].center(), gpui::Modifiers::none());

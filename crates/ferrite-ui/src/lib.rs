@@ -38,6 +38,7 @@ pub mod sheet;
 pub mod source;
 pub mod status_mark;
 pub mod stop;
+pub mod surface_head;
 pub mod tab_scroll;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;

@@ -8,6 +8,7 @@
 //! Forward, Reload, New tab, Close tab and Open in system browser are the
 //! page's menu (`page_menu`).
 use super::*;
+use ferrite_ui::surface_head::surface_head;
 
 /// What the address field acts on when submitted. A new tab acts on no
 /// existing page, so while one is pending no page's controls apply.
@@ -320,13 +321,9 @@ impl BrowserChromeView {
         // this frame acts on no page.
         let active_document = active_tab.map(Tab::document);
         let cancel_url = active_tab.map(|tab| tab.url.clone());
-        let toolbar = div()
-            .flex()
-            .items_center()
-            .gap(px(S4))
-            .px(px(S4))
-            .pb(px(S4))
-            .child(
+        let toolbar = surface_head("browser-toolbar")
+            .loading(loading)
+            .lead(
                 div()
                     .debug_selector(|| "browser-address".into())
                     .relative()
@@ -360,7 +357,7 @@ impl BrowserChromeView {
                         }
                     })),
             )
-            .child(
+            .action(
                 icon_button_as(
                     "browser-annotate",
                     icons::PEN_LINE,
@@ -382,25 +379,7 @@ impl BrowserChromeView {
                         begin: !annotating,
                     })
                 })),
-            );
-        // The progress line sits on the row's lower edge, so it moves no
-        // control.
-        let toolbar = div()
-            .relative()
-            .flex_shrink_0()
-            .child(toolbar)
-            .when(loading, |bar| {
-                bar.child(
-                    div()
-                        .debug_selector(|| "browser-progress".into())
-                        .absolute()
-                        .bottom_0()
-                        .left_0()
-                        .right_0()
-                        .h(px(2.))
-                        .bg(rgb(TEXT)),
-                )
-            })
+            )
             .into_any_element();
         ChromeParts { strip, toolbar }
     }
