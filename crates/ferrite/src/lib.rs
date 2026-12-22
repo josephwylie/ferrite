@@ -46,6 +46,8 @@ mod demo {
 mod entry;
 mod github_images;
 mod menus;
+#[cfg(any(feature = "headless", test))]
+mod run_credentials;
 #[cfg(all(windows, feature = "cef"))]
 mod windows_bootstrap;
 
