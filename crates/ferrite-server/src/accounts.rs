@@ -1115,7 +1115,7 @@ impl Server {
                     .filter(|held| held.status != WireHeldStatus::Expired)
                     .map(|held| (held.provider, Account::Held(held.id)));
                 let cli = Provider::ALL.into_iter().map(|provider| (provider, Account::Cli));
-                let changed = self.engine.read_missing_usage(held.chain(cli));
+                let changed = self.engine.refresh_usage(held.chain(cli));
                 Ok(Some(Done::Changed { changed }))
             }
             AccountsStep::Whose { address } => match Address::parse(address) {

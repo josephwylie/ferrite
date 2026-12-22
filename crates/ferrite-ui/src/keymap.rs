@@ -296,6 +296,8 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
         (with_primary("shift-b"), "cockpit::ToggleDetails", None),
         // The platform's own Settings chord.
         (with_primary(","), "cockpit::OpenSettings", None),
+        // Usage. ⌘U attaches files, so T3 Code's chord takes a shift here.
+        (with_primary("shift-u"), "cockpit::OpenUsage", None),
         // The Inbox: what finished while the operator looked elsewhere.
         (with_primary("i"), "cockpit::ToggleNotifications", None),
         // The nav tree takes the keys (VS Code's explorer chord): ↑↓ walk
@@ -449,6 +451,8 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
         ("down".into(), "pull_requests::Next", Some("PullRequests")),
         ("enter".into(), "pull_requests::Open", Some("PullRequests")),
         ("escape".into(), "pull_requests::Back", Some("PullRequests")),
+        // The Usage destination closes on esc.
+        ("escape".into(), "usage::Back", Some("Usage")),
         // The floats' own keys, each in its float's context, deeper than the
         // Cockpit's: the palette (↑↓ or ⇥ select, ⏎ open, esc), the notifications list (↑↓ select, ⏎
         // open, ⌫ dismiss, esc) and the shortcuts sheet (↑↓ scroll, esc).
@@ -953,6 +957,7 @@ mod tests {
             ("cockpit::TogglePanel", "alt-b"),
             ("cockpit::ToggleDetails", "shift-b"),
             ("cockpit::OpenSettings", ","),
+            ("cockpit::OpenUsage", "shift-u"),
             ("cockpit::NewWorktreeThread", "shift-n"),
             ("palette::Toggle", "k"),
             ("palette::ShowParked", "shift-p"),

@@ -2,7 +2,6 @@
 #[allow(unused_imports)]
 use super::*;
 use ferrite_core::account::{Account, AccountId, AccountLabel, AccountSet, Held, Record, Token};
-use ferrite_core::protocol::{WireRateLimits, WireRateWindow};
 use ferrite_settings::accounts::{AccountsInputs, MachineFacts, SignIn};
 
 /// The details card's Context reads the Session's reported context
@@ -51,16 +50,7 @@ fn the_details_card_reads_the_window_and_the_ring_the_plan(cx: &mut TestAppConte
         .unwrap()
         .as_secs();
     fake.streams.borrow()[0]
-        .send(SessionEvent::RateLimits {
-            five_hour: Some(ferrite_core::RateLimitWindow {
-                used_fraction: 0.52,
-                resets_at: Some(now + 3_600),
-            }),
-            weekly: Some(ferrite_core::RateLimitWindow {
-                used_fraction: 0.08,
-                resets_at: Some(now + 2 * 86_400),
-            }),
-        })
+        .send(SessionEvent::RateLimits(ferrite_core::RateLimits::from([ferrite_core::RateLimitWindow::new(ferrite_core::LimitWindow::five_hour(), 0.52, Some(now + 3_600)), ferrite_core::RateLimitWindow::new(ferrite_core::LimitWindow::weekly(), 0.08, Some(now + 2 * 86_400))])))
         .unwrap();
     fake.streams.borrow()[0]
         .send(usage(124_000, Some(200_000)))
@@ -192,10 +182,7 @@ fn a_thread_on_a_served_model_wears_the_server_glyph_and_draws_on_no_plan(cx: &m
         view.accounts_shown = Some(three_accounts(thread.machine()));
     });
     fake.streams.borrow().last().unwrap()
-        .send(SessionEvent::RateLimits {
-            five_hour: Some(ferrite_core::RateLimitWindow { used_fraction: 0.52, resets_at: None }),
-            weekly: None,
-        })
+        .send(SessionEvent::RateLimits(ferrite_core::RateLimits::from([ferrite_core::RateLimitWindow::new(ferrite_core::LimitWindow::five_hour(), 0.52, None)])))
         .unwrap();
     tick(cx);
     assert!(mark_holds_the_glyph(cx), "a served model wears the server glyph");
@@ -229,22 +216,12 @@ fn three_accounts(machine: MachineId) -> AccountsInputs {
         plan: Some(plan.into()),
     };
     let read = |five_hour: f32, weekly: f32| {
-        let window = |used_fraction| {
-            Some(WireRateWindow {
-                used_fraction,
-                resets_at: None,
-                saved_at: Some(1),
-            })
-        };
-        WireRateLimits {
-            five_hour: window(five_hour),
-            weekly: window(weekly),
-        }
+        ferrite_core::RateLimits::from([
+            ferrite_core::RateLimitWindow::new(ferrite_core::LimitWindow::five_hour(), five_hour, None),
+            ferrite_core::RateLimitWindow::new(ferrite_core::LimitWindow::weekly(), weekly, None),
+        ])
     };
-    let unread = WireRateLimits {
-        five_hour: None,
-        weekly: None,
-    };
+    let unread = ferrite_core::RateLimits::default();
     AccountsInputs {
         set,
         machines: vec![MachineFacts {

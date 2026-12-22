@@ -1669,6 +1669,45 @@ pub fn meter(fraction: f32, ink: u32) -> Div {
         )
 }
 
+/// `meter` with its pace mark, as T3 Code draws one: a tick where even
+/// spending would stand now (`pace`), in a gap cut from the bar in
+/// `ground`, the surface it lies on. The tick says its share under the
+/// pointer. With no `pace`, the bar alone.
+pub fn paced_meter(id: impl Into<SharedString>, fraction: f32, ink: u32, pace: Option<f32>, ground: u32) -> Div {
+    let id = id.into();
+    let selector = id.to_string();
+    let mark = pace.map(|pace| {
+        let share = (pace.clamp(0., 1.) * 100.).round() as u32;
+        div()
+            .id(id)
+            .debug_selector(move || selector)
+            .absolute()
+            .left(gpui::relative(pace.clamp(0., 1.)))
+            .ml(px(-theme::S2))
+            .w(px(2. * theme::S2))
+            .h_full()
+            .flex()
+            .justify_center()
+            .tip(format!("Even spend {share}%"))
+            .child(
+                div()
+                    .h_full()
+                    .px(px(theme::S1))
+                    .bg(rgb(ground))
+                    .child(div().w(px(theme::S1)).h_full().bg(rgb(theme::TEXT))),
+            )
+    });
+    div().relative().w_full().child(meter(fraction, ink)).children(mark.map(|mark| {
+        div()
+            .absolute()
+            .top(px(-theme::S1))
+            .bottom(px(-theme::S1))
+            .left(px(theme::S1))
+            .right(px(theme::S1))
+            .child(mark)
+    }))
+}
+
 /// How far something has come, as a bar across what holds it: the kit's
 /// `Progress` at one size, the one bar Ferrite draws. A toast that follows
 /// something draws the same control through the kit's own slot

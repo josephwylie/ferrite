@@ -49,7 +49,7 @@ pub(crate) use text::{
 pub use turn_end::{failure_strip, strip_button};
 pub use usage::{
     account_section, compact_count, context_window, plan_usage_card, plan_usage_fraction,
-    plan_usage_popover, plan_usage_ring, reset_label, usage_ink, AccountChoice, AccountChoices, PlanUsage,
+    plan_usage_ring, reset_label, usage_ink, AccountChoice, AccountChoices, PlanUsage,
 };
 pub(crate) use work_row::{StepControl, StepPress};
 pub(crate) use working::{starting_line, turn_fold, FoldFace, TurnHeading};
@@ -80,7 +80,7 @@ use gpui::{
     HighlightStyle, SharedString, Stateful, Styled, StyledText,
 };
 use std::collections::{HashMap, HashSet};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use crate::composer::Composer;
 use crate::decision;
@@ -1496,6 +1496,7 @@ pub fn init_components(cx: &mut gpui::App) {
 mod tests {
     use super::*;
     use super::output::{diff_rows, hunk_rows, DiffRow};
+    use std::time::UNIX_EPOCH;
     use ferrite_core::docview::Instruments;
     use ferrite_core::prompt_queue::FollowUp;
     use ferrite_core::provider::Provider;
@@ -3077,9 +3078,10 @@ mod tests {
     fn rate_limit_resets_read_as_wall_times_inside_their_window() {
         let now = UNIX_EPOCH + Duration::from_secs(1_000_000);
         let after = |seconds: u64| Some(1_000_000 + seconds);
-        let week = Duration::from_secs(7 * 86_400);
-
-        let label = |at| reset_label(at, week, now).map(|label| label.to_string());
+        let label = |at| {
+            let week = ferrite_core::RateLimitWindow::new(ferrite_core::LimitWindow::weekly(), 0.5, at);
+            reset_label(&week, now).map(|label| label.to_string())
+        };
         assert_eq!(label(None), None, "an unreported reset reads nothing");
         assert_eq!(label(after(0)), None, "a reset due now is already past");
         let at = UNIX_EPOCH + Duration::from_secs(1_000_000 + 4 * 86_400);
@@ -3197,28 +3199,12 @@ mod tests {
     /// the provider reports none.
     #[test]
     fn the_usage_ring_reads_the_fullest_plan_window() {
-        use ferrite_core::transcript::RateLimits;
-        use ferrite_core::RateLimitWindow;
-        let window = |used_fraction| RateLimitWindow {
-            used_fraction,
-            resets_at: None,
-        };
-        assert_eq!(plan_usage_fraction(RateLimits::default()), None);
-        assert_eq!(
-            plan_usage_fraction(RateLimits {
-                five_hour: Some(window(0.2)),
-                weekly: Some(window(0.6)),
-            }),
-            Some(0.6)
-        );
-        assert_eq!(
-            plan_usage_fraction(RateLimits {
-                five_hour: Some(window(1.4)),
-                weekly: None,
-            }),
-            Some(1.0),
-            "clamped"
-        );
+        use ferrite_core::{LimitWindow, RateLimitWindow, RateLimits};
+        let five_hour = |used| RateLimitWindow::new(LimitWindow::five_hour(), used, None);
+        let opus = |used| RateLimitWindow::new(LimitWindow::weekly().of("Opus"), used, None);
+        assert_eq!(plan_usage_fraction(&RateLimits::default()), None);
+        assert_eq!(plan_usage_fraction(&RateLimits::from([five_hour(0.2), opus(0.6)])), Some(0.6));
+        assert_eq!(plan_usage_fraction(&RateLimits::from([five_hour(1.4)])), Some(1.0), "clamped");
     }
 
     /// Claude's three placeholders: the first prompt (a draft's, an empty

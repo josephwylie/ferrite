@@ -223,16 +223,9 @@ impl Feed {
         }
         let resets =
             ferrite_core::clock::system_time() + std::time::Duration::from_secs(4 * 86_400);
-        self.ev(SessionEvent::RateLimits {
-            five_hour: None,
-            weekly: Some(ferrite_core::RateLimitWindow {
-                used_fraction: 0.18,
-                resets_at: resets
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .ok()
-                    .map(|at| at.as_secs()),
-            }),
-        })
+        let resets = resets.duration_since(std::time::UNIX_EPOCH).ok().map(|at| at.as_secs());
+        let week = ferrite_core::RateLimitWindow::new(ferrite_core::LimitWindow::weekly(), 0.18, resets);
+        self.ev(SessionEvent::RateLimits(ferrite_core::RateLimits::from([week])))
     }
     fn text(&self, text: &str) -> &Self {
         self.ev(SessionEvent::TextDelta { text: text.into() })
