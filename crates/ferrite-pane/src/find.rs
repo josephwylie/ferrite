@@ -205,6 +205,11 @@ impl Find {
         }
     }
 
+    /// Put the bar on the last hit.
+    pub fn go_to_last(&mut self) {
+        self.active = self.hits.len().checked_sub(1);
+    }
+
     /// Search `units` (in reading order) for what the line holds. A new
     /// query starts on its first hit in unit `from` or after (the first in
     /// view), wrapping to the first; the same query keeps its index as the
@@ -243,7 +248,7 @@ impl Find {
 
     /// Stay on `hit` when it is still found: the text moved under the
     /// same query.
-    pub(crate) fn keep(&mut self, hit: Hit) {
+    pub fn keep(&mut self, hit: Hit) {
         if let Some(at) = self.hits.iter().position(|found| *found == hit) {
             self.active = Some(at);
         }

@@ -7,6 +7,7 @@
 
 use std::fs::File;
 use std::io::{self, Read};
+use std::os::fd::AsRawFd as _;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -39,6 +40,11 @@ impl Hangup {
             shell: pty.child().id(),
             master: pty.file().try_clone()?,
         })
+    }
+
+    /// What the shell runs beside itself.
+    pub(super) fn jobs(&self) -> Vec<String> {
+        super::jobs::of(self.shell as libc::pid_t, self.master.as_raw_fd())
     }
 
     /// End the shell off this thread, once `io`, the loop told to shut

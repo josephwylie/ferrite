@@ -1091,7 +1091,8 @@ impl CockpitView {
     }
 
     /// ⌘F: find in the focused Pane's transcript — or in its preview, when
-    /// the preview took the last press or holds the keyboard
+    /// the preview took the last press or holds the keyboard, or in the
+    /// Panel's Files or Terminal with the keyboard there
     /// (`ferrite_pane::find`).
     pub(super) fn open_find(
         &mut self,
@@ -1101,7 +1102,9 @@ impl CockpitView {
     ) {
         if let Some(thread) = self.panel_thread(cx) {
             let on_controls = self.panel_control_focused(window, cx);
-            if self.open_files_find(thread, on_controls, window, cx) {
+            if self.open_files_find(thread, on_controls, window, cx)
+                || self.open_terminal_find(thread, on_controls, window, cx)
+            {
                 return;
             }
         }

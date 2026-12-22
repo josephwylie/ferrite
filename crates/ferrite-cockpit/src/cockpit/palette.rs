@@ -1186,7 +1186,7 @@ impl CockpitView {
                 if let Some((thread, id)) =
                     thread.and_then(|thread| Some((thread, self.active_surface(thread)?)))
                 {
-                    self.close_surface(thread, &id, cx);
+                    self.request_close(thread, surfaces::CloseSelection::One(id), window, cx);
                 }
             }
             Command::ReopenSurface => {

@@ -259,6 +259,23 @@ impl ThreadSurfaces {
         self.remember_all(gone);
     }
 
+    /// The tabs `close` takes away.
+    pub(crate) fn closing(&self, close: &CloseSelection) -> Vec<SurfaceId> {
+        let after = |id: &SurfaceId| {
+            let at = self.tabs.iter().position(|tab| tab == id);
+            at.map_or(&[][..], |at| &self.tabs[at + 1..]).to_vec()
+        };
+        match close {
+            CloseSelection::One(id) => self.tabs.iter().filter(|tab| *tab == id).cloned().collect(),
+            CloseSelection::Others(id) if self.tabs.contains(id) => {
+                self.tabs.iter().filter(|tab| *tab != id).cloned().collect()
+            }
+            CloseSelection::Others(_) => Vec::new(),
+            CloseSelection::Right(id) => after(id),
+            CloseSelection::All => self.tabs.clone(),
+        }
+    }
+
     /// Drag reorder: `id` to `index` (clamped); the shown tab stays shown.
     pub(crate) fn move_to(&mut self, id: &SurfaceId, index: usize) {
         let Some(from) = self.tabs.iter().position(|tab| tab == id) else {

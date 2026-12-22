@@ -35,7 +35,12 @@ fn open(kept: Kept, cx: &mut TestAppContext) -> (Entity<TerminalsView>, Entity<K
     let kept = cx.new(|_| kept);
     let inputs = Source::of(&kept, |kept: &Kept, _: &(), _| {
         let (thread, number) = kept.shown?;
-        Some(TerminalInputs { thread, number, focused: kept.focused })
+        Some(TerminalInputs {
+            thread,
+            number,
+            focused: kept.focused,
+            more: MenuDoor::new(false, |_, _, _| {}),
+        })
     });
     let (view, cx) = mount(cx, |_, _| TerminalsView::new(inputs));
     (view, kept, cx)
@@ -86,17 +91,21 @@ fn a_remote_terminal_never_falls_back_to_a_local_shell() {
     assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
 }
 
-/// The shell the Panel shows is drawn: its grid, with no row over it.
+/// The shell the Panel shows is drawn: its row, and its grid under that.
 /// With none shown, or the window gone, nothing is.
 #[gpui::test]
-fn the_shown_shell_is_its_grid(cx: &mut TestAppContext) {
+fn the_shown_shell_is_its_row_and_grid(cx: &mut TestAppContext) {
     let (view, kept, cx) = shell_shown(cx);
     for drawn in ["terminal-pane", "terminal"] {
         assert!(shows(cx, drawn), "{drawn}");
     }
-    let pane = cx.update(|window, _| window.debug_bounds("terminal-pane")).unwrap();
-    let grid = cx.update(|window, _| window.debug_bounds("terminal")).unwrap();
-    assert_eq!(grid.top(), pane.top(), "no row over the grid");
+    let head = cx
+        .update(|window, _| window.debug_bounds("terminal-head"))
+        .unwrap();
+    let grid = cx
+        .update(|window, _| window.debug_bounds("terminal"))
+        .unwrap();
+    assert!(grid.top() >= head.bottom(), "the grid under its row");
     assert!(!shows(cx, "terminal-failed"));
     kept.update(cx, |kept, cx| {
         kept.shown = None;
@@ -128,8 +137,15 @@ fn a_shell_that_cannot_start_says_so_and_asks_to_retry(cx: &mut TestAppContext) 
     assert!(shows(cx, "terminal-failed"), "the tab says it could not start");
     assert!(!shows(cx, "terminal"), "no grid");
     click(cx, "terminal-retry");
-    assert_eq!(heard.take(), [TerminalsEvent::Retry { thread: thread(), number: 1 }]);
-    view.update(cx, |view, cx| view.retry(thread(), 1, &folder(), None, cx));
+    let [TerminalsEvent::Retry {
+        thread: asked,
+        shell,
+    }] = heard.take()[..]
+    else {
+        panic!("one ask to try again");
+    };
+    assert_eq!(asked, thread());
+    view.update(cx, |view, cx| view.retry(shell, &folder(), None, cx));
     tick(cx);
     assert!(!shows(cx, "terminal-failed"));
     assert!(shows(cx, "terminal"), "the retry started the shell");
@@ -259,8 +275,129 @@ fn a_local_shell_with_a_failed_exit_ends_its_tab(cx: &mut TestAppContext) {
         std::thread::sleep(Duration::from_millis(20));
         tick(cx);
     }
-    assert_eq!(heard.take(), [TerminalsEvent::Ended { thread: thread(), number: 1 }]);
+    let mut heard = heard.take();
+    heard.retain(|event| *event != TerminalsEvent::Titled);
+    assert_eq!(heard, [TerminalsEvent::Ended { thread: thread(), number: 1 }]);
     assert!(!shows(cx, "terminal-failed"));
+}
+
+/// The row's buttons ask the window for a shell beside or under the shown
+/// one, or for a new tab. Four fill a tab, and each closes alone.
+#[gpui::test]
+fn a_tab_splits_to_four_shells_and_each_closes_alone(cx: &mut TestAppContext) {
+    let (view, _kept, cx) = shell_shown(cx);
+    let heard = record(cx, &view, TerminalsEvent::clone);
+    assert!(
+        !shows(cx, "terminal-close-split"),
+        "one shell closes with its tab"
+    );
+    click(cx, "terminal-new");
+    assert_eq!(heard.take(), [TerminalsEvent::New { thread: thread() }]);
+    for (button, axis) in [
+        ("terminal-split-right", Axis::Horizontal),
+        ("terminal-split-down", Axis::Vertical),
+        ("terminal-split-down", Axis::Vertical),
+    ] {
+        click(cx, button);
+        assert_eq!(
+            heard.take(),
+            [TerminalsEvent::Split {
+                thread: thread(),
+                number: 1,
+                axis
+            }]
+        );
+        view.update(cx, |view, cx| {
+            view.split(thread(), 1, axis, &folder(), None, cx)
+        });
+        tick(cx);
+        heard.take();
+    }
+    let at = |cx: &mut VisualTestContext, selector: &str| {
+        cx.update(|window, _| window.debug_bounds(selector))
+            .unwrap()
+    };
+    let (first, last) = (at(cx, "terminal-shell-0"), at(cx, "terminal-shell-3"));
+    assert_eq!(
+        first.left(),
+        last.left(),
+        "all along the last axis asked for"
+    );
+    assert!(last.top() > first.bottom());
+    click(cx, "terminal-split-down");
+    assert_eq!(heard.take(), [], "a full tab splits no more");
+
+    click(cx, "terminal-close-split");
+    let [TerminalsEvent::Close { shell, .. }] = heard.take()[..] else {
+        panic!("one ask to close");
+    };
+    assert_eq!(
+        view.read_with(cx, |view, _| view.split_shown(thread(), 1)),
+        Some(shell)
+    );
+    assert!(
+        !view.update(cx, |view, cx| view.end_shell(thread(), 1, shell, cx)),
+        "not the last"
+    );
+    tick(cx);
+    assert!(!shows(cx, "terminal-shell-3") && shows(cx, "terminal-shell-2"));
+    assert_eq!(
+        view.read_with(cx, |view, _| view.numbers(thread())),
+        [1],
+        "the tab stays"
+    );
+}
+
+/// A tab says what its shown shell names itself: the shell last pressed.
+#[gpui::test]
+fn a_tab_is_titled_by_the_shell_last_pressed(cx: &mut TestAppContext) {
+    let (view, _kept, cx) = shell_shown(cx);
+    let named = |view: &Entity<TerminalsView>, title: &str, cx: &mut VisualTestContext| {
+        let shell = view
+            .read_with(cx, |view, _| view.shell(thread(), 1))
+            .unwrap();
+        shell.update(cx, |_, cx| {
+            cx.emit(TerminalEvent::Title(Some(title.into())))
+        });
+    };
+    let title = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.title(thread(), 1));
+    // Read at once: the shells are real and name themselves as they start.
+    named(&view, "notes.txt (~/dev/app) - VIM", cx);
+    assert_eq!(title(cx), "notes.txt (app) - VIM");
+    let first = view.read_with(cx, |view, _| view.shell(thread(), 1));
+    view.update(cx, |view, cx| {
+        view.split(thread(), 1, Axis::Horizontal, &folder(), None, cx)
+    });
+    named(&view, "npm run dev", cx);
+    assert_eq!(title(cx), "npm run dev");
+    tick(cx);
+    click(cx, "terminal-shell-0");
+    assert_eq!(view.read_with(cx, |view, _| view.shell(thread(), 1)), first);
+    named(&view, "less notes.txt", cx);
+    assert_eq!(title(cx), "less notes.txt");
+}
+
+#[test]
+fn a_warning_names_each_program_once() {
+    let running = |programs: &[&str], unseen| Running {
+        programs: programs.iter().map(|name| name.to_string()).collect(),
+        unseen,
+    };
+    assert_eq!(running(&[], false).warning(), None);
+    assert_eq!(
+        running(&["vim"], false).warning().unwrap(),
+        "vim is still running and would stop."
+    );
+    assert_eq!(
+        running(&["node", "vim", "node", "less"], true)
+            .warning()
+            .unwrap(),
+        "node, vim and less are still running and would stop."
+    );
+    assert!(running(&[], true)
+        .warning()
+        .unwrap()
+        .contains("another machine"));
 }
 
 /// The shown shell takes the keyboard once it is drawn, when its Thread is

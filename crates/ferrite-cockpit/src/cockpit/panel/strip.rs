@@ -261,6 +261,7 @@ impl CockpitView {
         thread: ThreadKey,
         at: usize,
         verb: MenuVerb,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(id) = self
@@ -272,17 +273,12 @@ impl CockpitView {
         else {
             return;
         };
+        let mut close = |close| self.request_close(thread, close, window, cx);
         match verb {
-            MenuVerb::CloseSurface => self.close_surface(thread, &id, cx),
-            MenuVerb::CloseOtherSurfaces => {
-                self.close_surfaces(thread, CloseSelection::Others(id), cx)
-            }
-            MenuVerb::CloseSurfacesRight => {
-                self.close_surfaces(thread, CloseSelection::Right(id), cx)
-            }
-            MenuVerb::CloseAllSurfaces => {
-                self.close_surfaces(thread, CloseSelection::All, cx)
-            }
+            MenuVerb::CloseSurface => close(CloseSelection::One(id)),
+            MenuVerb::CloseOtherSurfaces => close(CloseSelection::Others(id)),
+            MenuVerb::CloseSurfacesRight => close(CloseSelection::Right(id)),
+            MenuVerb::CloseAllSurfaces => close(CloseSelection::All),
             MenuVerb::TogglePanelMaximized => self.toggle_panel_maximized(thread, cx),
             MenuVerb::CopyPath => {
                 if let SurfaceId::File(path) = &id {
@@ -294,8 +290,8 @@ impl CockpitView {
     }
 
     /// A tab's title (T3's `surfaceTitle`): the singletons' names, a file's
-    /// name (a command's own), the first shell's `Terminal` and the later
-    /// ones' `Terminal N`, the side chat's title.
+    /// name (a command's own), what a terminal's shell names itself, the side
+    /// chat's title.
     fn surface_title(&self, thread: ThreadKey, id: &SurfaceId, cx: &gpui::App) -> SharedString {
         match id {
             SurfaceId::Overview => "Overview".into(),
@@ -304,8 +300,7 @@ impl CockpitView {
             SurfaceId::Background => "Background".into(),
             SurfaceId::Browser => "Browser".into(),
             SurfaceId::File(path) => self.file_surface_title(thread, path, cx),
-            SurfaceId::Terminal(1) => "Terminal".into(),
-            SurfaceId::Terminal(number) => format!("Terminal {number}").into(),
+            SurfaceId::Terminal(number) => self.tools.terminals.read(cx).title(thread, *number),
             SurfaceId::SideChat(tab) => self.panel.side_chat.read(cx).title(thread, *tab),
             SurfaceId::PullRequest(number) => format!("#{number}").into(),
         }
@@ -506,9 +501,9 @@ impl CockpitView {
             )
             .on_mouse_down(
                 MouseButton::Middle,
-                cx.listener(move |view, _: &MouseDownEvent, _, cx| {
+                cx.listener(move |view, _: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    view.close_surface(thread, &middle, cx);
+                    view.request_close(thread, CloseSelection::One(middle.clone()), window, cx);
                 }),
             )
             .context_press(move |position, _, cx| {
@@ -540,11 +535,11 @@ impl CockpitView {
                     format!("Close {title}"),
                     cx,
                 )
-                .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
+                .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
                     cx.stop_propagation();
                     // Its first click may have put this × under the pointer.
                     if event.click_count() == 1 {
-                        view.close_surface(thread, &closed, cx);
+                        view.request_close(thread, CloseSelection::One(closed.clone()), window, cx);
                     }
                 })),
             )

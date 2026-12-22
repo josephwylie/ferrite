@@ -599,3 +599,166 @@ fn cmd_click_opens_what_the_shell_printed(cx: &mut TestAppContext) {
     assert_eq!(text[..caret].matches('\n').count(), 2, "the caret is on line 3");
 }
 
+fn press(selector: &'static str, cx: &mut gpui::VisualTestContext) {
+    let at = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is drawn"));
+    cx.simulate_click(at.center(), gpui::Modifiers::none());
+    tick(cx);
+}
+
+fn running(
+    view: &Entity<CockpitView>,
+    thread: ThreadKey,
+    cx: &mut gpui::VisualTestContext,
+) -> ferrite_tools::terminal::Running {
+    view.read_with(cx, |view, cx| {
+        view.tools.terminals.read(cx).running(thread, 1, None, cx)
+    })
+}
+
+/// A × on a shell at its prompt closes it at once. With a program running
+/// in it the operator is asked first, as they are on leaving Ferrite:
+/// Cancel keeps it, Close ends it.
+#[gpui::test]
+fn closing_a_terminal_asks_first_only_while_a_program_runs_in_it(cx: &mut TestAppContext) {
+    let (view, thread, cx) = window("terminal-close-asks", cx);
+    let tab = |cx: &mut gpui::VisualTestContext| {
+        cx.debug_bounds("panel-tab-Terminal-1").expect("its tab")
+    };
+    let middle_click = |cx: &mut gpui::VisualTestContext| {
+        let at = tab(cx).center();
+        cx.simulate_mouse_down(at, gpui::MouseButton::Middle, gpui::Modifiers::none());
+        cx.simulate_mouse_up(at, gpui::MouseButton::Middle, gpui::Modifiers::none());
+        tick(cx);
+    };
+    opened(&view, cx);
+    let shell = shown_shell(&view, thread, cx).unwrap();
+    run(&view, thread, b"echo at-its-prompt\r", cx);
+    assert!(typed_reaches(&shell, "\nat-its-prompt", cx));
+    let (command, program): (&[u8], _) = if cfg!(windows) {
+        (b"ping -n 120 127.0.0.1\r", "PING")
+    } else {
+        (b"sleep 120\r", "sleep")
+    };
+    run(&view, thread, command, cx);
+    let until = std::time::Instant::now() + SHELL_LOST_AFTER;
+    while running(&view, thread, cx).programs.is_empty() {
+        assert!(
+            std::time::Instant::now() < until,
+            "the program never started"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        tick(cx);
+    }
+    let warning = view
+        .read_with(cx, |view, cx| view.leaving_warning(cx))
+        .expect("leaving stops it");
+    assert!(
+        warning.eq_ignore_ascii_case(&format!(
+            "{program} is still running in a terminal and would stop."
+        )),
+        "{warning}"
+    );
+
+    middle_click(cx);
+    assert!(cx.has_pending_prompt(), "closing asks first");
+    cx.simulate_prompt_answer("Cancel");
+    tick(cx);
+    assert_eq!(numbers(&view, thread, cx), [1], "Cancel keeps it");
+
+    middle_click(cx);
+    cx.simulate_prompt_answer("Close");
+    tick(cx);
+    assert!(numbers(&view, thread, cx).is_empty(), "Close ends it");
+
+    opened(&view, cx);
+    let shell = shown_shell(&view, thread, cx).unwrap();
+    run(&view, thread, b"echo at-its-prompt\r", cx);
+    assert!(typed_reaches(&shell, "\nat-its-prompt", cx));
+    middle_click(cx);
+    assert!(!cx.has_pending_prompt(), "nothing to stop, nothing asked");
+    assert!(numbers(&view, thread, cx).is_empty());
+}
+
+/// The row's Split adds a shell to the tab, which takes the keyboard, and
+/// ⌘W then closes that shell alone; the next ⌘W closes the tab.
+#[gpui::test]
+fn a_split_shell_takes_the_keyboard_and_closes_alone(cx: &mut TestAppContext) {
+    let (view, thread, cx) = window("terminal-split", cx);
+    opened(&view, cx);
+    let first = shown_shell(&view, thread, cx).unwrap();
+    press("terminal-split-right", cx);
+    tick(cx);
+    let second = shown_shell(&view, thread, cx).unwrap();
+    assert_ne!(first, second);
+    let focused = |shell: &Entity<ferrite_terminal::TerminalView>,
+                   cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| shell.focus_handle(cx).is_focused(window))
+    };
+    assert!(focused(&second, cx), "the new shell has the keyboard");
+    cx.simulate_keystrokes("cmd-w");
+    tick(cx);
+    tick(cx);
+    assert_eq!(
+        shown_shell(&view, thread, cx),
+        Some(first.clone()),
+        "the split closed, the tab stays"
+    );
+    assert!(focused(&first, cx), "and its neighbour has the keyboard");
+    cx.simulate_keystrokes("cmd-w");
+    tick(cx);
+    assert!(numbers(&view, thread, cx).is_empty());
+}
+
+/// ⌘F in the shell finds over all its scrollback, from the newest match
+/// up, and escape gives the shell the keyboard back.
+#[gpui::test]
+fn cmd_f_in_the_shell_finds_over_its_scrollback(cx: &mut TestAppContext) {
+    let (view, thread, cx) = window("terminal-find", cx);
+    opened(&view, cx);
+    let shell = shown_shell(&view, thread, cx).unwrap();
+    let print: &[u8] = if cfg!(windows) {
+        b"echo need1e; 1..200; echo 'need1e all-out'\r"
+    } else {
+        b"echo need1e; seq 200; echo 'need1e all-out'\r"
+    };
+    run(&view, thread, print, cx);
+    assert!(typed_reaches(&shell, "\nneed1e all-out", cx));
+    shell.update(cx, |shell, cx| shell.select_all(cx));
+    let matches = shell
+        .read_with(cx, |shell, _| shell.selection())
+        .unwrap()
+        .matches("need1e")
+        .count();
+    cx.simulate_keystrokes("cmd-f");
+    tick(cx);
+    assert!(
+        cx.debug_bounds("find-bar").is_some(),
+        "the bar over the shell"
+    );
+    for letter in "NEED1E".chars() {
+        cx.simulate_keystrokes(&letter.to_lowercase().to_string());
+    }
+    tick(cx);
+    let count = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, _| window.debug_text("find-count"))
+            .map(|text| text.join(""))
+    };
+    assert_eq!(
+        count(cx).as_deref(),
+        Some(format!("{matches} of {matches}").as_str()),
+        "from the newest"
+    );
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    assert_eq!(
+        count(cx).as_deref(),
+        Some(format!("{} of {matches}", matches - 1).as_str()),
+        "up from it"
+    );
+    cx.simulate_keystrokes("escape");
+    tick(cx);
+    assert!(cx.debug_bounds("find-bar").is_none());
+    assert!(cx.update(|window, cx| shell.focus_handle(cx).is_focused(window)));
+}

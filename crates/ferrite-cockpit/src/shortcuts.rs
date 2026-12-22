@@ -70,6 +70,7 @@ pub(crate) fn label(action: &str, context: Option<&str>) -> Option<Entry> {
     // rows, not new ones.
     if context == Some(ferrite_ui::keymap::FILE_EDITOR)
         || context == Some(ferrite_ui::keymap::TERMINAL)
+        || context == Some(ferrite_ui::keymap::TERMINAL_FIND)
         || action == "files::OpenFirst"
     {
         return Some(Hidden);

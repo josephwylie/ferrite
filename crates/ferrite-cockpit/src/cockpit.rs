@@ -405,10 +405,9 @@ pub struct CockpitView {
     /// The operator's commands running, and what they and the keys have
     /// still to say.
     user_commands: user_commands::UserCommands,
-    /// Whether "Quit Ferrite?" is on screen (`leaving`).
-    leave_asked: bool,
-    /// What the last nav act has to say (a failed Park, a refused
-    /// rename).
+    /// Whether a question is on screen (`ask_first`).
+    asking: bool,
+    /// What the last nav act has to say (a failed Park or rename).
     nav_notice: nav_view::Notice,
     /// The chimes that would have played (`chime`).
     #[cfg(test)]
@@ -808,7 +807,7 @@ impl CockpitView {
             copies,
             unreadable_told: false,
             user_commands: Default::default(),
-            leave_asked: false,
+            asking: false,
             nav_notice: Default::default(),
             #[cfg(test)]
             chimed: Vec::new(),
@@ -1394,6 +1393,7 @@ impl CockpitView {
             cx.subscribe_in(&self.nav_view, window, Self::on_nav_event),
             cx.subscribe_in(&self.panel.side_chat, window, Self::on_side_chat_event),
             cx.subscribe_in(&self.tools.files, window, Self::on_files_event),
+            cx.subscribe_in(&self.tools.terminals, window, Self::on_terminals_event),
             cx.subscribe_in(&self.panel.overview, window, Self::on_overview_event),
             cx.subscribe_in(&self.toasts, window, Self::on_toast_event),
             cx.subscribe_in(&self.panel.file_surface, window, Self::on_file_surface_event),
