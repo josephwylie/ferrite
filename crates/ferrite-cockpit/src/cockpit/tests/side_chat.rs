@@ -339,6 +339,45 @@ fn a_press_on_either_composer_takes_the_keys(cx: &mut TestAppContext) {
     assert_eq!(fake.sent.borrow().last().map(String::as_str), Some("what is alpha?"));
 }
 
+/// A drag selects in the chat it begins in alone, whichever had the
+/// keyboard, from beside its words too.
+#[gpui::test]
+fn a_drag_selects_in_the_chat_it_begins_in(cx: &mut TestAppContext) {
+    let (view, fake, cx) = answered("side-chat-drag", cx);
+    open_chat(&view, cx);
+    let side = side_pane(&view, cx);
+    cx.simulate_input("what is side?");
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    let lines = |word: &str| format!("{word} one\n\n{word} two\n\n{word} three\n\n");
+    for (stream, word) in [(0, "main"), (1, "side")] {
+        fake.streams.borrow()[stream].send(SessionEvent::TextDelta { text: lines(word) }).unwrap();
+    }
+    tick(cx);
+    tick(cx);
+    let last = |pane: usize, cx: &mut gpui::VisualTestContext| {
+        let blocks = view.read_with(cx, |view, cx| {
+            let thread = view.panes[pane].thread().unwrap();
+            view.cockpit.read(cx).thread(thread).unwrap().transcript().blocks().len()
+        });
+        [2, 1].map(|back| super::caret_in(pane, &view, cx, blocks - back, 0))
+    };
+    for (from, to, word) in [(0, side, "side"), (side, 0, "main")] {
+        press_composer(&view, from, cx);
+        let [two, three] = last(to, cx);
+        let beside = three + gpui::point(px(200.), px(0.));
+        for (start, end, wanted) in [(two, three, "two\n"), (beside, two, "two\nWORD three")] {
+            press_composer(&view, from, cx);
+            cx.simulate_mouse_down(start, gpui::MouseButton::Left, gpui::Modifiers::none());
+            cx.simulate_mouse_move(end, gpui::MouseButton::Left, gpui::Modifiers::none());
+            cx.simulate_mouse_up(end, gpui::MouseButton::Left, gpui::Modifiers::none());
+            tick(cx);
+            let selected = cx.update(|window, cx| gpui::base::TextSelection::selected_text(window, cx));
+            assert_eq!(selected.trim_end(), format!("{word} {}", wanted.replace("WORD", word)).trim_end());
+        }
+    }
+}
+
 /// While the agent makes the fork the side chat says so, and what is typed
 /// is on its line once it starts: none of it the Thread's, and ⏎ meanwhile
 /// sends nothing.

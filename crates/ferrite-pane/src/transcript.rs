@@ -455,6 +455,8 @@ pub struct TranscriptView {
     /// the left press that may be selecting landed.
     reply: Option<reply::SelectionReply>,
     pressed_at: Option<gpui::Point<gpui::Pixels>>,
+    /// The last left press was in here (`hold_selection`).
+    holds_selection: bool,
     /// A message's or a link's menu, while open (`message_menu`).
     message_menu: Option<message_menu::MessageMenu>,
     /// The answers pinned as chapters (`message_menu`), by last block.
@@ -544,11 +546,7 @@ impl TranscriptView {
         );
         let scroll = TranscriptScroll::new(rows.len());
         scroll.scroll_to_bottom();
-        let scope = if input.presentation.focused {
-            gpui::base::TextSelectionScopeId::default()
-        } else {
-            input.presentation.selection_scope
-        };
+        let scope = input.presentation.selection_scope;
         let linked = LinkedProse::new(target_context(&input));
         let times = answer_times(&input.body.blocks);
         // Chromium came up (the first visual asked for it): draw the
@@ -594,6 +592,7 @@ impl TranscriptView {
             find: None,
             reply: None,
             pressed_at: None,
+            holds_selection: false,
             message_menu: None,
             pinned: HashSet::new(),
         };
@@ -773,12 +772,7 @@ impl TranscriptView {
             if disclosure_changed || reading_changed || working_toggled {
                 self.scroll.remeasure_all();
             }
-            let scope = if self.input.presentation.focused {
-                gpui::base::TextSelectionScopeId::default()
-            } else {
-                self.input.presentation.selection_scope
-            };
-            self.document.set_scope(scope, cx);
+            self.document.set_scope(self.selection_scope(), cx);
             if content_changed || disclosure_changed || shape_changed || workspace_changed {
                 self.sync_members(cx);
             }
@@ -1696,11 +1690,8 @@ impl Render for TranscriptView {
                     .id("transcript-controls-end")
                     .track_focus(&self.controls_end),
             )
-            .text_selection_scope(if self.input.presentation.focused {
-                gpui::base::TextSelectionScopeId::default()
-            } else {
-                self.input.presentation.selection_scope
-            });
+            .on_mouse_down_out(cx.listener(Self::pressed_elsewhere))
+            .text_selection_scope(self.selection_scope());
         let latest = self.scroll_to_end_pill(cx);
         if crate::file_links::take_fading() {
             cx.notify();
