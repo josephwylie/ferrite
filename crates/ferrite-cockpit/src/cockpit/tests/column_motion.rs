@@ -162,7 +162,7 @@ fn a_panel_sliding_out_takes_no_input(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("column-veil").is_some(), "sliding out");
     drag_edge(1000., cx);
     let width = view.read_with(cx, |view, _| view.panel.surfaces.width());
-    assert_eq!(width, SIDE_PANEL_DEFAULT_W, "no width was taken from a deaf panel");
+    assert_eq!(width, None, "no width was taken from a deaf panel");
 }
 
 /// The nav column rides the same slide: its edge and the board's left
@@ -284,7 +284,7 @@ fn a_dragged_width_is_every_tabs_and_survives_a_restart(cx: &mut TestAppContext)
     // writer has not yet saved.
     view.update(cx, |view, cx| view.flush_panel_persistence(cx));
     let dir = view.read_with(cx, |view, _| view.prefs.dir.clone());
-    assert_eq!(Surfaces::load(&dir, |_| true).unwrap().width(), 480.0);
+    assert_eq!(Surfaces::load(&dir, |_| true).unwrap().width(), Some(480.0));
 }
 
 /// The keyboard inside a Panel that slides shut is taken back at once: what

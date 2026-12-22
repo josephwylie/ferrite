@@ -19,8 +19,8 @@
 //! empty board has none. There are no other size rules: hidden, the board
 //! takes its width; shown, the board gives it up, however narrow.
 //!
-//! Its width is one for every Thread and tab: `SIDE_PANEL_DEFAULT_W`, or as
-//! the operator dragged the column's left edge, saved as dragged, never
+//! Its width is one for every Thread and tab: `SIDE_PANEL_DEFAULT_W`, less
+//! where the nav would fold for it (`undragged_w`), or as the operator dragged the column's left edge, saved as dragged, never
 //! under `SIDE_PANEL_W`; maximized, it takes all the content area but
 //! `DOCK_THREAD_MIN_W` of the board. It slides open and shut
 //! (`columns.rs`); a drag and a maximize snap.
@@ -72,9 +72,6 @@ pub(crate) struct Panel {
     resizing: Option<ThreadKey>,
     /// The tab pressed, until the button goes up.
     tab_press: Option<TabPress>,
-    /// The latest click on a tab showed it, which moves the tabs: the same
-    /// gesture's later clicks close nothing.
-    tabs_moved: bool,
     /// "Open a surface"'s highlighted row (`Opener::ALL`'s index).
     pub(crate) empty_highlight: usize,
     /// The Panel's row of stops, shared with each view that draws one.
@@ -184,7 +181,6 @@ impl Panel {
             picked: None,
             resizing: None,
             tab_press: None,
-            tabs_moved: false,
             empty_highlight: 0,
             focus: Default::default(),
             overview: cx.new(|_| overview::OverviewView::default()),
@@ -241,6 +237,17 @@ fn panel_w(width: f32, maximized: bool, window: f32, nav: f32) -> f32 {
     } else {
         width.max(least_w()).min(most)
     }
+}
+
+/// How wide a Panel nobody dragged draws, beside a nav `nav` wide:
+/// `SIDE_PANEL_DEFAULT_W`, giving way to `SIDE_PANEL_W` before the board
+/// gets so narrow that the nav folds (`update_auto_fold`). A folded nav
+/// counts too, so folding one moves only the board.
+fn undragged_w(window: f32, nav: f32) -> f32 {
+    use ferrite_ui::theme::{NAV_AUTO_FOLD_BOARD_W, NAV_AUTO_FOLD_HYSTERESIS, SIDE_PANEL_DEFAULT_W, SIDE_PANEL_W};
+    // The slack too: short of it a nav once folded would not come back.
+    let board = NAV_AUTO_FOLD_BOARD_W + NAV_AUTO_FOLD_HYSTERESIS;
+    (window - nav - board).clamp(SIDE_PANEL_W, SIDE_PANEL_DEFAULT_W)
 }
 
 impl CockpitView {
@@ -616,7 +623,8 @@ impl CockpitView {
             .thread()
             .and_then(|thread| surfaces.get(thread))
             .is_some_and(|state| state.maximized);
-        panel_w(surfaces.width(), maximized, self.panel.window_w, self.nav_rest_w())
+        let width = surfaces.width().unwrap_or_else(|| undragged_w(self.panel.window_w, self.nav_expanded_width()));
+        panel_w(width, maximized, self.panel.window_w, self.nav_rest_w())
     }
 
     /// How wide the panel ends up: its rest width while it shows or opens,

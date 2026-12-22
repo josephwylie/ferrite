@@ -361,9 +361,9 @@ impl Surfaces {
         self.threads.get(&thread)
     }
 
-    /// How wide every Thread's Panel is: as dragged, else the default.
-    pub(crate) fn width(&self) -> f32 {
-        self.width.unwrap_or(SIDE_PANEL_DEFAULT_W)
+    /// How wide the operator dragged every Thread's Panel, if they did.
+    pub(crate) fn width(&self) -> Option<f32> {
+        self.width
     }
 
     /// `thread`'s Panel, made with `open` as its first state.
@@ -645,15 +645,14 @@ impl Surfaces {
 }
 
 /// The one width out of the width each Thread kept before it: the widest
-/// the operator dragged, never under the default, which is wider than the
-/// one they dragged from. None if they dragged none.
+/// the operator dragged. None where that is no wider than today's default,
+/// itself wider than the one they dragged from.
 fn one_width(threads: &[PersistedThread]) -> Option<f32> {
     threads
         .iter()
         .map(|thread| thread.own_width)
-        .filter(|width| *width > 0.)
+        .filter(|width| *width > SIDE_PANEL_DEFAULT_W)
         .reduce(f32::max)
-        .map(|widest| widest.max(SIDE_PANEL_DEFAULT_W))
 }
 
 /// A stored Panel as it still resolves: a Surface `resolves` refuses is
@@ -923,18 +922,18 @@ mod tests {
     fn one_width_serves_every_thread_and_survives_a_restart() {
         let dir = scratch("one-width");
         let mut surfaces = Surfaces::default();
-        assert_eq!(surfaces.width(), SIDE_PANEL_DEFAULT_W);
+        assert_eq!(surfaces.width(), None);
         surfaces.apply(here(ThreadId::new(1)), true, SurfaceAction::Resize(700.));
-        assert_eq!(surfaces.width(), 700.);
+        assert_eq!(surfaces.width(), Some(700.));
         surfaces.apply(here(ThreadId::new(2)), true, SurfaceAction::Resize(480.));
         surfaces.save(&dir).unwrap();
-        assert_eq!(held(&dir).width(), 480., "the last drag, whoever's");
+        assert_eq!(held(&dir).width(), Some(480.), "the last drag, whoever's");
         let written: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join(FILE_NAME)).unwrap()).unwrap();
         assert_eq!(written["threads"][0]["width"], 480., "a build from before refuses a Thread without one");
     }
 
-    /// A file from before the one width: the widest a Thread kept, never
-    /// under the default; the default where none was dragged.
+    /// A file from before the one width: the widest a Thread kept, if it is
+    /// over the default.
     #[test]
     fn widths_kept_by_thread_become_one() {
         let read = |name: &str, widths: [f32; 2]| {
@@ -949,9 +948,9 @@ mod tests {
             assert_eq!(surfaces.get(here(ThreadId::new(2))).unwrap().tabs, [SurfaceId::Changes]);
             surfaces.width()
         };
-        assert_eq!(read("widths-wide", [620., 800.]), 800.);
-        assert_eq!(read("widths-narrow", [0., 420.]), SIDE_PANEL_DEFAULT_W);
-        assert_eq!(read("widths-none", [0., 0.]), SIDE_PANEL_DEFAULT_W);
+        assert_eq!(read("widths-wide", [620., 800.]), Some(800.));
+        assert_eq!(read("widths-narrow", [0., 420.]), None);
+        assert_eq!(read("widths-none", [0., 0.]), None);
     }
 
     #[test]

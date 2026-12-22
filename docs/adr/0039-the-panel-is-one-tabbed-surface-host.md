@@ -53,15 +53,20 @@ controls decide how it looks.
 
 - **One width.** Every Thread and every tab draws at one width: 540px
   (`SIDE_PANEL_DEFAULT_W`) until the operator drags the column's left
-  edge, then as dragged, kept across restarts in `panel.json`. A maximize
-  is still a Thread's own.
+  edge, then as dragged, kept across restarts in `panel.json`. Never
+  dragged, it gives way in a small window, down to 320 (`SIDE_PANEL_W`),
+  before the board gets so narrow that the nav folds: a default nobody
+  asked for costs nobody the nav. A dragged width is the operator's, and
+  stays. A maximize is still a Thread's own.
 - **A tab is an icon, a title and a close button.** The shown tab always
   shows its ×; another tab's comes up over its icon under the pointer. A
   middle click and the tab's menu close it too. Tabs give up title width
   before the row scrolls, and the shown one never gives up any. Once a cut
   title would say nothing, every tab but the shown one is its icon alone,
-  named by its tooltip, with no ×. A row that scrolls rests on a whole
-  tab. The `+` and maximize stand outside what scrolls.
+  named by its tooltip, with no ×. A double click closes at most one tab:
+  the tabs move under the pointer, and a shell must not go with them. A
+  row that scrolls rests on a whole tab. The `+` and maximize stand
+  outside what scrolls.
 - **Maximize is always visible.**
 - **A Surface's own controls are one row under the tabs.** `SurfaceHead`
   (`ferrite_ui::surface_head`) is that row for every Surface that has
@@ -128,6 +133,6 @@ Back, Forward and Reload in the page's menu). The Overview's Environment,
 Context and Connectors groups go with them.
 
 A `panel.json` from before holds a width for each Thread. The widest
-becomes the one width, never under the new default: the operator dragged
+becomes the one width if it is over the new default: the operator dragged
 each from a narrower default, so the widest is the most room they asked
-for.
+for, and the default is more than any other.

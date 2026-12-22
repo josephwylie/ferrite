@@ -47,7 +47,7 @@ fn faces(titles: &[f32], shown: Option<usize>, room: f32) -> Vec<Face> {
     let needs: f32 = titles
         .iter()
         .enumerate()
-        .map(|(at, title)| if shown == Some(at) { whole(title) + CTL_XS } else { least(title) })
+        .map(|(at, title)| if shown == Some(at) { whole(title) + S1 + CTL_XS } else { least(title) })
         .sum();
     let titled = needs + gaps <= room;
     titles.iter().map(|title| if titled { Face::Titled(least(title)) } else { Face::Icon }).collect()
@@ -454,7 +454,7 @@ impl CockpitView {
         let name = div().min_w_0().max_w(px(SURFACE_TAB_MAX_W)).truncate().child(title.clone());
         let label = div().flex().items_center().min_w_0();
         let label = if active {
-            label.child(icon.child(glyph.text_color(rgb(TEXT)))).child(name).child(close)
+            label.child(icon.child(glyph.text_color(rgb(TEXT)))).child(name).child(close.ml(px(S1)))
         } else if face == Face::Icon {
             // All of it shows the Surface: a × here would leave no place to
             // press for that.
@@ -462,7 +462,9 @@ impl CockpitView {
         } else {
             let close = div()
                 .absolute()
-                .inset_0()
+                .top_0()
+                // Its ground clear of the title.
+                .right(px(S1))
                 .invisible()
                 .group_hover(group.clone(), |close| close.visible())
                 .child(close);
@@ -482,9 +484,7 @@ impl CockpitView {
             .tip(title)
             .map(|tab| controls::button_stop(tab, &handle, &semantics))
             .child(self.panel.focus.measured(control))
-            .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
-                let again = event.click_count() > 1 && view.panel.tabs_moved;
-                view.panel.tabs_moved = !active || again;
+            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
                 view.activate_surface(thread, &pressed, cx);
             }))
             .on_mouse_down(
@@ -520,7 +520,7 @@ impl CockpitView {
     }
 
     /// The × of tab `at`. A press on it neither shows the tab nor drags it,
-    /// and a double click whose first press showed a tab closes none.
+    /// and one gesture closes at most one tab.
     fn surface_tab_close(
         &self,
         thread: ThreadKey,
@@ -542,11 +542,10 @@ impl CockpitView {
                 )
                 .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
                     cx.stop_propagation();
-                    if event.click_count() > 1 && view.panel.tabs_moved {
-                        return;
+                    // Its first click may have put this × under the pointer.
+                    if event.click_count() == 1 {
+                        view.close_surface(thread, &closed, cx);
                     }
-                    view.panel.tabs_moved = false;
-                    view.close_surface(thread, &closed, cx);
                 })),
             )
     }
@@ -705,7 +704,7 @@ mod tests {
         let titled = faces(&titles, Some(0), 1000.);
         assert_eq!(titled[..3], [Face::Titled(84.), Face::Titled(58.), Face::Titled(84.)]);
         // The shown tab whole with its ×, the others at their least, the gaps.
-        let least = 104. + 58. + 84. + 84. + 6.;
+        let least = 106. + 58. + 84. + 84. + 6.;
         assert_eq!(faces(&titles, Some(0), least), titled);
         assert_eq!(faces(&titles, Some(0), least - 1.), [Face::Icon; 4]);
     }

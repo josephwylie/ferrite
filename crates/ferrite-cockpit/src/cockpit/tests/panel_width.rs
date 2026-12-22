@@ -33,7 +33,7 @@ fn drawn(cx: &mut gpui::VisualTestContext) -> f32 {
     )
 }
 
-fn chosen(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> f32 {
+fn chosen(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> Option<f32> {
     view.read_with(cx, |view, _| view.panel.surfaces.width())
 }
 
@@ -115,7 +115,7 @@ fn a_drag_on_any_tab_is_every_tabs_width(cx: &mut TestAppContext) {
     assert_eq!(drawn(cx), SIDE_PANEL_DEFAULT_W, "Files at the Panel's width");
     let to = 380. + CAPTION_ALLOWANCE;
     drag_to(to, 1400., cx);
-    assert_eq!(chosen(&view, cx), to, "what the pointer chose");
+    assert_eq!(chosen(&view, cx), Some(to), "what the pointer chose");
     assert_eq!(drawn(cx), to, "Files follows the drag");
     show(&view, thread, SurfaceId::Overview, cx);
     assert_eq!(drawn(cx), to, "Overview is the width chosen");
@@ -133,7 +133,7 @@ fn every_tool_leaves_the_chosen_width_alone_at_any_window_width(cx: &mut TestApp
         let (view, thread, cx) = window(&format!("panel-width-{window_w}"), window_w, cx);
         drag_to(chosen_w, window_w, cx);
         let saved = chosen(&view, cx);
-        assert!(saved >= least_w());
+        assert!(saved >= Some(least_w()));
         let rest = drawn(cx);
         for id in [SurfaceId::Files, SurfaceId::Changes, SurfaceId::Browser] {
             show(&view, thread, id.clone(), cx);
