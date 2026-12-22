@@ -713,6 +713,17 @@ fn a_rendered_file_follows_the_disk(cx: &mut TestAppContext) {
     assert_eq!(count(cx).as_deref(), Some("1 of 2"), "the bar searches the new text");
 }
 
+/// Files brought forward again shows what changed while it was away: the
+/// open files' text, as well as the tree.
+#[gpui::test]
+fn files_brought_forward_reads_its_open_files_again(cx: &mut TestAppContext) {
+    let (view, _kept, file, editor, cx) = open_editor("forward", cx);
+    std::fs::write(&file, "from a terminal\n").unwrap();
+    view.update(cx, |view, cx| view.refresh(thread(), cx));
+    tick(cx);
+    assert_eq!(editor.read_with(cx, |editor, _| editor.text().to_string()), "from a terminal\n");
+}
+
 #[gpui::test]
 fn a_line_for_a_markdown_file_opens_its_source_there(cx: &mut TestAppContext) {
     let (view, _kept, root, cx) = files_window("prose-line", 1200., cx);
