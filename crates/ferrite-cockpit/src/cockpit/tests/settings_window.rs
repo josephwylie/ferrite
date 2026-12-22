@@ -696,6 +696,14 @@ fn settings_open_on_cmd_comma_and_every_change_saves(cx: &mut TestAppContext) {
     let chooser = cx.debug_bounds("settings-provider").unwrap().center();
     cx.simulate_click(chooser, gpui::Modifiers::none());
     cx.run_until_parked();
+    cx.simulate_keystrokes("tab");
+    tick(cx);
+    cx.simulate_keystrokes("escape");
+    tick(cx);
+    assert!(cx.debug_bounds("settings-provider-option-1").is_none(), "⇥ left the menu its keys: Escape closes it");
+    assert!(cx.debug_bounds("settings-card").is_some(), "and not Settings");
+    cx.simulate_click(chooser, gpui::Modifiers::none());
+    cx.run_until_parked();
     let codex = cx.debug_bounds("settings-provider-option-1").unwrap().center();
     cx.simulate_click(codex, gpui::Modifiers::none());
     cx.run_until_parked();
@@ -820,28 +828,4 @@ fn settings_open_on_cmd_comma_and_every_change_saves(cx: &mut TestAppContext) {
         assert!(view.cockpit.read(cx).thread(thread).is_none(), "gone on one press");
     });
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// A select's open menu has the keyboard whole: ⇥ leaves it up and in hand.
-#[gpui::test]
-fn tab_stays_in_a_selects_open_menu(cx: &mut TestAppContext) {
-    let (core, _fake) = cockpit("settings-select-tab", 1);
-    bind_production_keys(cx);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    cx.simulate_resize(gpui::size(px(1280.), px(900.)));
-    view.update(cx, |view, cx| view.toggle_settings(cx));
-    tick(cx);
-    for press in ["settings-page-new-threads", "settings-provider"] {
-        let at = cx.debug_bounds(press).expect(press).center();
-        cx.simulate_click(at, gpui::Modifiers::none());
-        tick(cx);
-    }
-    tick(cx);
-    cx.simulate_keystrokes("tab");
-    tick(cx);
-    assert!(cx.debug_bounds("settings-provider-option-1").is_some(), "the menu stays");
-    cx.simulate_keystrokes("escape");
-    tick(cx);
-    assert!(cx.debug_bounds("settings-provider-option-1").is_none(), "Escape closes the menu");
-    assert!(view.read_with(cx, |view, cx| view.settings_open(cx)), "and not Settings");
 }

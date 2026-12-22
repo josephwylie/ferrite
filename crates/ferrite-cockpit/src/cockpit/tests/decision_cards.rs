@@ -173,6 +173,8 @@ fn a_question_decision_is_answered_by_its_form(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("question-island").is_none());
 }
 
+/// The operator's own words answer it. Typing them stops at whatever opens
+/// over the Thread, where ⏎ and ⌘⏎ answer nothing, and goes on after.
 #[gpui::test]
 fn a_typed_line_answers_a_question_in_the_operators_words(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("question-typed", 1);
@@ -194,7 +196,21 @@ fn a_typed_line_answers_a_question_in_the_operators_words(cx: &mut TestAppContex
         .unwrap();
     cx.simulate_click(input.center(), gpui::Modifiers::none());
     cx.run_until_parked();
-    cx.simulate_input("neither, wait 2 dayss");
+    cx.simulate_input("neither,");
+    for (over, word) in [("cmd-,", " wait"), ("cmd-shift-u", " 2"), ("cmd-/", " dayss")] {
+        cx.simulate_keystrokes(over);
+        tick(cx);
+        assert!(view.read_with(cx, |view, cx| view.thread_covered(cx)), "{over} covers the Thread");
+        cx.simulate_input("x");
+        cx.simulate_keystrokes("enter cmd-enter");
+        tick(cx);
+        assert!(fake.answered.borrow().is_empty(), "{over}: answered unseen");
+        cx.simulate_keystrokes("escape");
+        tick(cx);
+        tick(cx);
+        assert!(!view.read_with(cx, |view, cx| view.thread_covered(cx)), "{over}: Escape closes it");
+        cx.simulate_input(word);
+    }
     cx.simulate_keystrokes("backspace");
     cx.run_until_parked();
     let submit = cx
@@ -348,47 +364,4 @@ fn the_option_in_hand_shows_its_preview(cx: &mut TestAppContext) {
         cx.debug_bounds("question-preview-0").is_none(),
         "an option with no preview shows none"
     );
-}
-
-/// Typing in a question's own answer stops at whatever opens over the
-/// Thread, ⏎ and ⌘⏎ answer nothing there, and goes on once it closes.
-#[gpui::test]
-fn what_opens_over_a_questions_field_takes_its_keyboard_and_gives_it_back(cx: &mut TestAppContext) {
-    let (core, fake) = cockpit("question-covered", 1);
-    bind_production_keys(cx);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    cx.simulate_resize(gpui::size(px(1000.), px(800.)));
-    fake.streams.borrow()[0].send(question("q_covered")).unwrap();
-    tick(cx);
-    let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
-    let serial = view.read_with(cx, |view, cx| {
-        view.cockpit.read(cx).thread(thread).unwrap().pending_decisions()[0].handle.serial
-    });
-    let field = debug_bounds(cx, format!("request-other-1-{serial}-0")).unwrap();
-    cx.simulate_click(field.center(), gpui::Modifiers::none());
-    tick(cx);
-    cx.simulate_input("wait");
-    for over in ["cmd-,", "cmd-shift-u", "cmd-/"] {
-        cx.simulate_keystrokes(over);
-        tick(cx);
-        assert!(view.read_with(cx, |view, cx| view.thread_covered(cx)), "{over} covers the Thread");
-        cx.simulate_input("x");
-        cx.simulate_keystrokes("enter cmd-enter");
-        tick(cx);
-        assert!(fake.answered.borrow().is_empty(), "{over}: answered unseen");
-        cx.simulate_keystrokes("escape");
-        tick(cx);
-        tick(cx);
-        assert!(!view.read_with(cx, |view, cx| view.thread_covered(cx)), "{over}: Escape closes it");
-        cx.simulate_input(" 1");
-        tick(cx);
-    }
-    let submit = debug_bounds(cx, format!("request-submit-1-{serial}")).unwrap();
-    cx.simulate_click(submit.center(), gpui::Modifiers::none());
-    tick(cx);
-    let answered = fake.answered.borrow();
-    let DecisionAnswer::Questions { answers } = &answered.last().expect("answered").1 else {
-        panic!("answer");
-    };
-    assert_eq!(answers[0].other.as_deref(), Some("wait 1 1 1"));
 }

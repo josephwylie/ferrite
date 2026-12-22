@@ -16,6 +16,9 @@ struct Dialog {
     /// The dialog has not yet had the keyboard: it takes it the first frame
     /// its own Browser is on screen, never while another Thread's is.
     unfocused: bool,
+    /// Something over its Thread has the keyboard: it asks for none until
+    /// that closes.
+    waits: bool,
 }
 
 /// The script dialog of every Thread's Browser.
@@ -45,6 +48,7 @@ impl BrowserDialogView {
             focus: cx.focus_handle(),
             request: None,
             unfocused: false,
+            waits: false,
         });
     }
 
@@ -82,11 +86,15 @@ impl BrowserDialogView {
 
     /// The focus pump found the card on screen: a dialog that has not had
     /// the keyboard takes it. True when it did.
-    pub(super) fn take_keyboard(&mut self, thread: ThreadKey, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn take_keyboard(&mut self, thread: ThreadKey, covered: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(dialog) = self.threads.get_mut(&thread) else {
             return false;
         };
         if !dialog.unfocused || dialog.request.is_none() {
+            return false;
+        }
+        dialog.waits = covered;
+        if covered {
             return false;
         }
         dialog.unfocused = false;
@@ -107,7 +115,7 @@ impl BrowserDialogView {
         use ferrite_ui::theme::*;
         let dialog = self.threads.get(&thread)?;
         let request = dialog.request.clone().filter(|_| shown)?;
-        if dialog.unfocused {
+        if dialog.unfocused && !dialog.waits {
             // The pump hands it the keyboard on the next frame.
             let view = cx.entity();
             cx.defer(move |cx| view.update(cx, |_, cx| cx.notify()));
@@ -252,6 +260,7 @@ impl CockpitView {
     /// A dialog is modal to its page: it takes the keyboard when its Browser
     /// is on screen, and lets the operator leave for anything outside it.
     pub(in crate::cockpit) fn focus_shown_dialogs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let covered = self.thread_covered(cx);
         let mut took = false;
         for (thread, browser) in &mut self.browsers.threads {
             let drawn = browser.dialog_drawn.replace(false);
@@ -259,7 +268,7 @@ impl CockpitView {
             if drawn
                 && self
                     .browsers.dialog
-                    .update(cx, |dialog, cx| dialog.take_keyboard(*thread, window, cx))
+                    .update(cx, |dialog, cx| dialog.take_keyboard(*thread, covered, window, cx))
             {
                 took = true;
             }

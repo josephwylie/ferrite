@@ -12,9 +12,46 @@ pub(super) struct FieldWatch {
     seen: Option<FocusHandle>,
     /// What the pump wanted the keyboard on then.
     handed: Option<FocusHandle>,
+    /// What held the keyboard on the board, for when it is back.
+    under: Option<Under>,
+}
+
+/// The keyboard as the board last had it, with nothing over it.
+struct Under {
+    pane: Option<PaneIdentity>,
+    focus: FocusHandle,
+    /// What has held it since a destination or a float stands over the board.
+    cover: Option<FocusHandle>,
 }
 
 impl CockpitView {
+    /// The keyboard goes back where it was as what stood over the Thread
+    /// closes: a sheet, a destination, a float. Tended once a frame, before
+    /// the focus rule.
+    pub(super) fn tend_covered_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tend_sheet_focus(window, cx);
+        if self.sheet_up(cx) {
+            return;
+        }
+        let focused = window.focused(cx);
+        if self.destination_shown() || self.sheet_float_open() {
+            if let Some(under) = &mut self.field_watch.under {
+                under.cover = focused;
+            }
+            return;
+        }
+        let pane = self.panes.get(self.focused(cx)).map(|pane| pane.identity);
+        // A command run from the palette, or a Thread opened there, may have
+        // moved the keyboard on. What it goes back to was not in the last
+        // frame: `field_holds_keyboard` leaves it be for the one that draws it.
+        if let Some(under) = self.field_watch.under.take() {
+            if under.cover.is_some() && under.cover == focused && under.pane == pane {
+                window.focus(&under.focus, cx);
+            }
+        }
+        self.field_watch.under = window.focused(cx).map(|focus| Under { pane, focus, cover: None });
+    }
+
     /// Whether a text field holds the keyboard the pump must leave alone:
     /// the focused node sits inside a Composer the last frame drew, and that
     /// Composer is none of the pump's own, a Pane's prompt or the field it

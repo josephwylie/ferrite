@@ -115,7 +115,7 @@ impl CockpitView {
         match &self.destination.as_ref()?.shows {
             Shows::Factory(..) => self.factory_focus(window, cx),
             _ if self.rename.is_open() => None,
-            Shows::Prs => Some(self.prs.read(cx).focus().clone()),
+            Shows::Prs => Some(self.prs.read(cx).focus_target(window, cx)),
             Shows::Usage(view, _) => Some(view.read(cx).focus().clone()),
         }
     }
@@ -150,18 +150,22 @@ impl CockpitView {
                     .is_none_or(|drawn| self.focused_thread(cx) != Some(drawn))
     }
 
-    /// ⇥ and ⇧⇥ with the Thread covered: a step through what covers it, never
-    /// out of a sheet. A float walks its own.
+    /// ⇥ and ⇧⇥ with the Thread covered: a step round the controls of what
+    /// covers it, never out of it. A float walks its own, and a select's open
+    /// menu has the keyboard whole, as the window's own menus do.
     pub(super) fn walk_cover(&self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sheet_float_open() {
+        let in_menu = window.context_stack().iter().any(|context| context.contains("PopupMenu"));
+        if self.sheet_float_open() || in_menu {
             return;
         }
-        if back {
-            window.focus_prev(cx);
-        } else {
-            window.focus_next(cx);
-        }
-        self.keep_focus_in_sheet(window, cx);
+        let sheet = self.sheets.read(cx).up().cloned();
+        let inside = |window: &Window, cx: &gpui::App| match &sheet {
+            Some(sheet) => sheet.holds_focus(window, cx),
+            None => self
+                .destination_focus(window, cx)
+                .is_none_or(|focus| focus.contains_focused(window, cx)),
+        };
+        ferrite_ui::stop::walk_within(back, inside, window, cx);
     }
 
     /// What the destination shown puts at the view head's end: the

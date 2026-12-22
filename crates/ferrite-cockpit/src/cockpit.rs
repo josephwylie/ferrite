@@ -1405,7 +1405,7 @@ impl Render for CockpitView {
         self.hear_window(window, cx);
         self.tend_history(cx);
         self.tend_popup_focus(window, cx);
-        self.tend_sheet_focus(window, cx);
+        self.tend_covered_focus(window, cx);
         let root = self.render_cockpit(window, cx);
         // The motion tail: the cockpit is the window's root view, so this
         // runs once per frame, after every hover blend has been read. A
@@ -1788,24 +1788,24 @@ impl CockpitView {
         // Here, before focus is handed out: a page's dialog is modal and
         // keeps the keys, and a popup left up would take them back.
         self.close_popup_with_nothing_to_draw(dialog_took_focus, cx);
-        if window.has_active_dialog(cx)
-            || dialog_took_focus
-            || self.dialog_holds_focus(window, cx)
-            || self.floats_hold_focus()
-            || nav_list_focused
-            || panel_keys_held
-            || self.details_hold_focus(window, cx)
-            || native_text_focused
-            || reader_text_focused
-            || self.terminal_holds_focus(window, cx)
-            || pane_control_focused
-        {
-            // Native text, dialogs, and the Inbox keep their own keyboard focus.
-        } else if self.popup_up() {
-            // A popup puts the keyboard where it says (`tend_popup_focus`).
+        if window.has_active_dialog(cx) || self.floats_hold_focus() || self.popup_up() {
+            // Each has the keyboard already, a popup by `tend_popup_focus`.
         } else if self.sheet_up(cx) {
             self.keep_focus_in_sheet(window, cx);
-        } else if field_holds_keyboard || self.side_chat_holds_focus(window, cx) {
+        } else if dialog_took_focus
+            || nav_list_focused
+            || field_holds_keyboard
+            || !self.thread_covered(cx)
+                && (self.dialog_holds_focus(window, cx)
+                    || panel_keys_held
+                    || self.details_hold_focus(window, cx)
+                    || native_text_focused
+                    || reader_text_focused
+                    || self.terminal_holds_focus(window, cx)
+                    || pane_control_focused
+                    || self.side_chat_holds_focus(window, cx))
+        {
+            // So do the Inbox, a field, and what the Thread drew if it shows.
         } else if !wanted.is_focused(window)
             && (wanted == self.focus || !wanted.contains_focused(window, cx))
         {

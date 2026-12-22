@@ -376,7 +376,8 @@ fn shift_tab_and_enter_act_on_a_thread_nothing_covers(cx: &mut TestAppContext) {
         }
         // A pull request's row and the palette's have an ⏎ of their own.
         if ["nav-usage", "cmd-,"].contains(&over) {
-            cx.simulate_keystrokes("cmd-enter enter");
+            // Off the last control, a select whose menu ⏎ would open.
+            cx.simulate_keystrokes("tab cmd-enter enter");
             tick(cx);
         }
         cx.simulate_keystrokes("escape");

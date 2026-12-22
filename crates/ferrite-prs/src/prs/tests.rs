@@ -262,7 +262,7 @@ fn show(host: &Entity<Host>, project: Option<ProjectKey>, cx: &mut VisualTestCon
     let prs = host.read_with(cx, |host, _| host.prs.clone());
     prs.update(cx, |prs, cx| prs.show(project, cx));
     cx.update(|window, cx| {
-        let focus = prs.read(cx).focus().clone();
+        let focus = prs.read(cx).focus_target(window, cx);
         window.focus(&focus, cx);
     });
     settle(cx);
@@ -355,7 +355,7 @@ fn back_from_a_pr_returns_to_the_list_as_it_was_left(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let at = prs.read_with(cx, |prs, _| prs.scroll().offset());
     assert!(at.y < px(0.), "scrolled");
-    prs.update(cx, |prs, cx| prs.open_detail(7, cx));
+    prs.update_in(cx, |prs, window, cx| prs.open_detail(7, window, cx));
     cx.run_until_parked();
     assert!(shows(cx, "prs-detail") && !shows(cx, "prs-rows"));
     assert!(!shows(cx, "prs-filters"), "the filters are the list's");

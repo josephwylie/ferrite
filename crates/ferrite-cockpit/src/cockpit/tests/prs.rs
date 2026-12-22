@@ -754,7 +754,8 @@ fn shift_tab_goes_round_what_is_open_as_tab_does(cx: &mut TestAppContext) {
         tick(cx);
         open(cx);
         let last = step("shift-tab", cx);
-        assert!(round.contains(&last), "{page}: ⇧⇥ first reaches a control");
+        step("tab", cx);
+        assert!(step("shift-tab", cx) == last, "{page}: ⇧⇥ first reaches the last control");
         cx.simulate_keystrokes("escape");
         tick(cx);
         assert!(!world.view.read_with(cx, |view, cx| view.thread_covered(cx)), "{page} closed");
