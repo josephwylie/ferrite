@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use ferrite_ui::testing::{click, mount, record, shows};
+use ferrite_ui::testing::{click, fill, mount, record, shows};
 use gpui::prelude::*;
 use gpui::{
     div, px, size, Bounds, DummyKeyboardMapper, KeyBinding, KeyBindingContextPredicate, Modifiers,
@@ -336,6 +336,43 @@ fn a_revealed_tab_sits_whole_in_the_row_whatever_the_chevrons_do(cx: &mut TestAp
     }
 }
 
+/// Draws every frame the window asks for, until it asks for none.
+fn rest(cx: &mut VisualTestContext) {
+    for _ in 0..12 {
+        tick(cx);
+        if cx.update(|window, cx| window.simulate_next_frame(cx)) == 0 {
+            return;
+        }
+    }
+    panic!("the window still asks for frames");
+}
+
+/// Whatever changes the row's width, the window or the tree beside it, the
+/// row comes to rest with the shown tab whole in it and a whole tab at its
+/// start.
+#[gpui::test]
+fn the_shown_tab_stays_in_the_row_as_its_width_changes(cx: &mut TestAppContext) {
+    let (view, _kept, cx) = twenty_tabs("widths", cx);
+    let tabs: Vec<&'static str> = (0..20).map(|at| &*format!("files-tab-{at}").leak()).collect();
+    for at in [19, 12, 5] {
+        click(cx, "files-toggle-tree");
+        view.update(cx, |view, cx| view.select_tab(thread(), at, cx));
+        for width in [1200., 900., 640., 1000., 2000., 700.] {
+            cx.simulate_resize(size(px(width), px(800.)));
+            for tree in ["as it was", "turned", "turned back"] {
+                rest(cx);
+                assert_eq!(inside_the_row(tabs[at], cx), Some(true), "tab {at} at {width}, the tree {tree}");
+                let row = bounds(cx, "files-tabs").unwrap().left();
+                let starts: Vec<Pixels> = tabs.iter().map(|tab| bounds(cx, tab).unwrap().left() - row).collect();
+                assert!(starts.iter().any(|start| start.abs() < px(1.)), "a cut tab at {width}, the tree {tree}: {starts:?}");
+                if tree != "turned back" {
+                    click(cx, "files-toggle-tree");
+                }
+            }
+        }
+    }
+}
+
 /// A Thread with the same id on another machine is another Thread (ADR
 /// 0045): its Files hold tabs of their own, closing one leaves this
 /// Thread's, and the view draws the Files of the Thread it is given.
@@ -644,6 +681,26 @@ fn a_question_mark_asks_for_a_search_and_lists_its_matches(cx: &mut TestAppConte
     answer("needles", &[], cx);
     assert_eq!(rows(cx), 0);
     assert!(shows(cx, "files-tree-note"), "nothing matched, and it says so");
+
+    filter("?needle", cx);
+    answer("needle", &[4, 9], cx);
+    let picked = |cx: &mut VisualTestContext| {
+        ["files-row-0", "files-row-1"].map(|row| fill(cx, row) == Some(ferrite_ui::theme::SEL.into()))
+    };
+    let file = root.join("src/lib.rs");
+    view.update(cx, |view, cx| view.open(thread(), file.clone(), Some(9), false, cx));
+    tick(cx);
+    assert_eq!(picked(cx), [false, true], "the match opened, not every one in its file");
+    view.update(cx, |view, cx| view.open(thread(), file, Some(4), false, cx));
+    tick(cx);
+    assert_eq!(picked(cx), [true, false]);
+
+    filter("lib", cx);
+    let note = |cx: &mut VisualTestContext| cx.update(|window, _| window.debug_text("files-tree-note"));
+    assert_eq!(picked(cx)[0], true, "the open file, by its name");
+    assert_eq!(note(cx), None);
+    filter("libz", cx);
+    assert_eq!(note(cx), Some(vec!["No matches".into()]), "a name no file has");
     filter("lib", cx);
     assert_eq!(view.read_with(cx, |view, _| view.row_names(thread())), ["lib.rs"], "file names again");
 }

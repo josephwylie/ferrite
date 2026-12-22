@@ -556,6 +556,26 @@ mod tests {
         assert_eq!(tree.rows().rows.len(), 2);
     }
 
+    /// A machine's files are not here to look through until it answers.
+    #[test]
+    fn a_filter_on_a_machine_says_no_matches_only_once_it_has_looked() {
+        use ferrite_core::file_operations::{Entry, Snapshot};
+        let root = PathBuf::from("/srv/app");
+        let file = Entry { path: root.join("a.rs"), name: "a.rs".into(), directory: false };
+        let snapshot = |files: Vec<Entry>| {
+            Ok(Snapshot { directories: Vec::new(), files, status: Vec::new(), truncated: false })
+        };
+        let mut tree = FileTree::remote(root.clone());
+        tree.set_remote(snapshot(Vec::new()));
+        tree.set_filter("zz".into());
+        assert_eq!(tree.rows().note.as_deref(), Some("Searching…"));
+        tree.set_remote(snapshot(vec![file]));
+        assert_eq!(tree.rows().note.as_deref(), Some("No matches"));
+        tree.set_filter("a".into());
+        let found = tree.rows();
+        assert_eq!((names(&found.rows), found.note), (vec![("a.rs".into(), 0)], None));
+    }
+
     #[test]
     fn a_folder_past_the_row_limit_says_how_many_rows_it_leaves_out() {
         let root = scratch("limit");
