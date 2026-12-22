@@ -30,11 +30,13 @@ Preconditions:
 
 - **Empty.** Before any prompt, `fv text panel-sections` is `No changes yet`, or the MCP
   line alone once the Session has said its servers.
-- **Server and background work.** Prompt: `Run python -m http.server 8765 in the
-  background and end your turn.` Within a few seconds `fv find panel-server-8765` and
-  `fv find panel-background-0` answer, the server above.
+- **Server and background work.** Prompt: `Run python -m http.server 5187 in the
+  background and end your turn.` If it asks to run it, `fv key ctrl-enter` allows it.
+  Within a few seconds `fv find panel-server-5187` and `fv find panel-background-0`
+  answer, the server above.
 - **Stop.** `fv click --selector panel-background-0` opens Background; back on the
-  Overview, a click at the row's right end stops the work, and both rows go.
+  Overview, a click 18px in from the row's right end stops the work, and both rows go. `fv click`
+  takes whole-number `--x` and `--y`.
 - **Changes.** Prompt an edit of `a.rs`: `panel-changes` stands over the rest.
 - **MCP.** `fv click --selector panel-mcp` lists `panel-mcp-0` and on; again folds them.
 
@@ -42,4 +44,5 @@ Preconditions:
 
 - Servers are read every three seconds, and only while the Overview shows.
 - A server the operator starts in a Terminal is not the agent's, so it is not listed.
+- Port 8765 is reserved on some Windows machines; the prompt uses 5187.
 - An MCP server that itself listens on a port is listed as a server.
