@@ -912,7 +912,7 @@ pub fn labelled(label: impl Into<SharedString>, keys: Vec<SharedString>) -> Div 
         .children(caps)
 }
 
-/// `Allow once` (the prototype's `.btn.pri`): its words and `⌘` `⏎`, then
+/// `Allow once` (the prototype's `.btn.pri` while ⏎ gives it): its words and `⌘` `⏎`, then
 /// `more`, the `⌄` that opens the other answers, inside the same face and
 /// `S4` from its end as its own `⌄` stands. A press on the face allows
 /// once.
@@ -921,10 +921,11 @@ pub fn allow_button(
     label: impl Into<SharedString>,
     more: impl IntoElement,
     stacked: bool,
+    kind: components::ButtonKind,
     disabled: bool,
     cx: &App,
 ) -> gpui::component::button::Button {
-    components::text_button_face(id, components::ButtonKind::Primary, disabled, cx)
+    components::text_button_face(id, kind, disabled, cx)
         // `more`'s square is `CTL_XS` round an `ICON_SM` glyph.
         .pr(px(theme::S4 - (theme::CTL_XS - theme::ICON_SM) / 2.0))
         .when(stacked, |button| button.w_full())
