@@ -8,10 +8,11 @@ width for every Thread, and a Surface's own controls stand in one row under the 
 
 - `panel-width` the Panel opens 540 wide. Dragging its left edge sets the width for
   every Thread, and a restart keeps it.
-- `panel-tabs` four tabs stand in the strip at the default width. The shown tab stays
-  in view with more, and `+` and maximize never scroll.
+- `panel-tabs` four tabs stand in the strip at the default width with their titles, six
+  or more as icons beside the shown one. The shown tab stays in view with more, and `+`
+  and maximize never scroll.
 - `panel-tab-close` the shown tab has a × at its end. Another tab's icon becomes a ×
-  under the pointer. A middle click and the tab's menu close it too.
+  under the pointer while it has its title. A middle click and the tab's menu close it too.
 - `panel-maximize` maximize is always drawn, and restores.
 - `panel-head-row` Changes, Browser and Pull request show their controls in the row
   under the tabs.
@@ -33,7 +34,11 @@ Preconditions:
   is 540 wide. `panel-tab-Overview`, `-Files`, `-Changes` and `-Terminal-1` all lie
   inside `panel-tabs`, and `fv find panel-tabs-left` answers `nothing drawn`.
 - **Six tabs.** Add `fv click --selector panel-plus`, `fv key g`, then `+` and `b`. The
-  chevrons come in and `panel-tab-Browser` still lies whole inside `panel-tabs`.
+  tabs not shown are their icons alone, 28 wide, and `panel-tabs-left` still answers
+  `nothing drawn`.
+- **More.** Open Terminals (`+`, then `t`) until the
+  chevrons come in: the shown tab lies whole inside `panel-tabs`, and the first tab in
+  view starts at its left edge.
 - **Close.** `fv click --selector panel-tab-close-1` closes the second tab.
 - **Width.** `fv drag --from-selector panel-edge --to-x 800 --to-y 400`, start and focus
   a second Thread: `fv find panel` has the same width.

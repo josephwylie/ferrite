@@ -58,8 +58,10 @@ controls decide how it looks.
 - **A tab is an icon, a title and a close button.** The shown tab always
   shows its ×; another tab's comes up over its icon under the pointer. A
   middle click and the tab's menu close it too. Tabs give up title width
-  before the row scrolls, and the shown one never gives up any. The `+`
-  and maximize stand outside what scrolls.
+  before the row scrolls, and the shown one never gives up any. Once a cut
+  title would say nothing, every tab but the shown one is its icon alone,
+  named by its tooltip, with no ×. A row that scrolls rests on a whole
+  tab. The `+` and maximize stand outside what scrolls.
 - **Maximize is always visible.**
 - **A Surface's own controls are one row under the tabs.** `SurfaceHead`
   (`ferrite_ui::surface_head`) is that row for every Surface that has
