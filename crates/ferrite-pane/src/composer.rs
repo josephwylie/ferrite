@@ -240,9 +240,9 @@ pub struct Composer {
     /// 0021): one attachment on the shelf, sent after the line's text.
     review: CommentStore,
     browser_annotations: Vec<Annotation>,
-    /// The sends that came back and stand at the head of the line, by their
-    /// order (`put_back_words`).
-    back: Vec<(u64, String)>,
+    /// The sends that came back and stand ahead of what is typed since, by
+    /// their order (`restore`).
+    back: Vec<(u64, DraftContent)>,
     /// Tokens the operator picked from a menu — an `@` mention's
     /// `@rel/path`, a `/` command's `/name`, a `$` skill's `$name`: any
     /// occurrence still standing whole in the text is a token, whichever
@@ -805,6 +805,7 @@ impl Composer {
         self.files_added.clear();
         self.leaving.clear();
         self.reply_added = None;
+        self.back.clear();
         self.edited(cx);
         draft
     }
@@ -813,61 +814,59 @@ impl Composer {
     /// since, and beside the others that came back in the order they were
     /// sent. Attachments already on the shelf are not added twice.
     pub fn restore(&mut self, draft: SentDraft, cx: &mut Context<Self>) {
-        let mut content = draft.content;
-        let first = self.put_back_words(draft.order, std::mem::take(&mut content.text));
-        self.restore_content(content, first, cx);
+        let typed = self.typed_since_back();
+        let at = self.back.partition_point(|(order, _)| *order < draft.order);
+        let ahead = joined(&self.back[..at]);
+        self.back.insert(at, (draft.order, draft.content.clone()));
+        let typed = DraftContent { text: typed, ..DraftContent::default() };
+        self.line.set(joined(&self.back).ahead_of(typed).text);
+        self.merge_parts(draft.content, Some(&ahead), cx);
         self.files.adopt_failures(draft.files);
     }
 
-    /// The words of send `order` into the line. Whether no earlier send's
-    /// stand ahead of them. Once the operator has edited what came back, it
-    /// is their own typing.
-    fn put_back_words(&mut self, order: u64, words: String) -> bool {
-        let join = |sends: &[(u64, String)]| {
-            let words: Vec<_> = sends.iter().map(|(_, words)| words.as_str()).filter(|words| !words.is_empty()).collect();
-            words.join("\n\n")
+    /// What the line holds after the sends that came back. Once the operator
+    /// has edited their words, all of it is their own typing.
+    fn typed_since_back(&mut self) -> String {
+        let line = self.line.text();
+        let back = joined(&self.back).text;
+        let typed = match line.strip_prefix(&back) {
+            Some(rest) if back.is_empty() || rest.is_empty() => Some(rest),
+            Some(rest) => rest.strip_prefix("\n\n"),
+            None => None,
         };
-        let line = self.line.text().to_string();
-        let typed = line
-            .strip_prefix(&join(&self.back))
-            .and_then(|rest| if rest.is_empty() { Some(rest) } else { rest.strip_prefix("\n\n") });
-        let typed = typed.unwrap_or_else(|| {
+        let typed = typed.map(str::to_string);
+        typed.unwrap_or_else(|| {
             self.back.clear();
-            &line
-        });
-        let at = self.back.partition_point(|(earlier, _)| *earlier < order);
-        self.back.insert(at, (order, words));
-        let mut line = join(&self.back);
-        if !typed.is_empty() {
-            if !line.is_empty() {
-                line.push_str("\n\n");
-            }
-            line.push_str(typed);
-        }
-        self.line.set(line);
-        at == 0
+            self.line.text().to_string()
+        })
     }
 
     /// `restore` for typed parts that never went out as a send: a prompt
     /// handed back, a queued one taken back to edit.
     pub fn restore_content(
         &mut self,
-        content: DraftContent,
+        mut content: DraftContent,
         prepend: bool,
         cx: &mut Context<Self>,
     ) {
         let typed = self.line.text().to_string();
-        let line = match (content.text.is_empty(), typed.is_empty(), prepend) {
-            (_, true, _) => content.text,
+        let text = std::mem::take(&mut content.text);
+        let line = match (text.is_empty(), typed.is_empty(), prepend) {
+            (_, true, _) => text,
             (true, false, _) => typed,
-            (false, false, true) => format!("{}\n\n{typed}", content.text),
-            (false, false, false) => format!("{typed}\n\n{}", content.text),
+            (false, false, true) => format!("{text}\n\n{typed}"),
+            (false, false, false) => format!("{typed}\n\n{text}"),
         };
         self.line.set(line);
-        self.files.merge(content.files, content.local, content.uploaded, prepend);
-        merge(&mut self.replies, content.replies, prepend);
+        self.merge_parts(content, prepend.then(DraftContent::default).as_ref(), cx);
+    }
+
+    /// Everything of `content` but its text, placed as `merge` says.
+    fn merge_parts(&mut self, content: DraftContent, ahead: Option<&DraftContent>, cx: &mut Context<Self>) {
+        self.files.merge(content.files, content.local, content.uploaded, ahead.map(|ahead| &ahead.files[..]));
+        merge(&mut self.replies, content.replies, ahead.map(|ahead| &ahead.replies[..]));
         self.reset_citations();
-        merge(&mut self.browser_annotations, content.annotations, prepend);
+        merge(&mut self.browser_annotations, content.annotations, ahead.map(|ahead| &ahead.annotations[..]));
         for note in content.review {
             let comment = note.into();
             if !self.review.iter().any(|kept| kept == &comment) {
@@ -2557,15 +2556,21 @@ pub mod testing {
     }
 }
 
-/// `restored` joins `kept`, minus what `kept` already holds: ahead of it when
-/// `prepend`, else after.
-fn merge<T: PartialEq>(kept: &mut Vec<T>, mut restored: Vec<T>, prepend: bool) {
+/// The sends that came back as one draft, the first sent first.
+fn joined(back: &[(u64, DraftContent)]) -> DraftContent {
+    back.iter()
+        .fold(DraftContent::default(), |joined, (_, content)| joined.ahead_of(content.clone()))
+}
+
+/// `restored` joins `kept`, minus what `kept` already holds: at its head but
+/// behind those of `ahead` that stand there, or after everything with no
+/// `ahead`.
+pub(crate) fn merge<T: PartialEq>(kept: &mut Vec<T>, mut restored: Vec<T>, ahead: Option<&[T]>) {
     restored.retain(|item| !kept.contains(item));
-    if prepend {
-        kept.splice(0..0, restored);
-    } else {
-        kept.extend(restored);
-    }
+    let at = ahead.map_or(kept.len(), |ahead| {
+        kept.iter().rposition(|item| ahead.contains(item)).map_or(0, |last| last + 1)
+    });
+    kept.splice(at..at, restored);
 }
 
 #[cfg(test)]
