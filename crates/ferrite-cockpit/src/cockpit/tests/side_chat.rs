@@ -376,6 +376,41 @@ fn a_drag_selects_in_the_chat_it_begins_in(cx: &mut TestAppContext) {
             assert_eq!(selected.trim_end(), format!("{word} {}", wanted.replace("WORD", word)).trim_end());
         }
     }
+    // Let go over the other chat, it offers no button there: that would put
+    // these words in the other chat's prompt.
+    let ([_, from], [_, over]) = (last(side, cx), last(0, cx));
+    cx.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(over, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_up(over, gpui::MouseButton::Left, gpui::Modifiers::none());
+    tick(cx);
+    let selected = cx.update(|window, cx| gpui::base::TextSelection::selected_text(window, cx));
+    assert!(selected.contains("side") && !selected.contains("main"), "{selected:?}");
+    assert!(cx.debug_bounds("selection-reply").is_none());
+}
+
+/// A selection that scrolled out of sight says nothing of where the next one
+/// is, which the Cite button goes by.
+#[gpui::test]
+fn the_next_selection_is_only_where_it_is_painted(cx: &mut TestAppContext) {
+    let (view, fake, cx) = answered("side-chat-next-selection", cx);
+    super::transcript_pointer::drag(&view, cx, (0, 0), (0, 5));
+    let painted = |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| gpui::base::TextSelection::painted_bounds(window, cx));
+    assert_eq!(painted(cx).len(), 1);
+    // A step, so that what comes after it is another row and leaves the
+    // first none of the view.
+    let step = SessionEvent::ToolStarted { id: "step".into(), name: "Bash".into(), input: serde_json::json!({ "command": "echo hi" }) };
+    for event in [step, SessionEvent::TextDelta { text: "alpha beta\n\n".repeat(60) }] {
+        fake.streams.borrow()[0].send(event).unwrap();
+    }
+    tick(cx);
+    tick(cx);
+    let last = view.read_with(cx, |view, cx| {
+        view.cockpit.read(cx).thread(view.panes[0].thread().unwrap()).unwrap().transcript().blocks().len() - 2
+    });
+    super::transcript_pointer::drag(&view, cx, (last, 0), (last, 5));
+    let (painted, at) = (painted(cx), super::caret(&view, cx, last, 2));
+    assert_eq!(painted.len(), 1, "{painted:?}");
+    assert!(painted[0].contains(&at), "{painted:?} {at:?}");
 }
 
 /// While the agent makes the fork the side chat says so, and what is typed

@@ -451,10 +451,8 @@ pub struct TranscriptView {
     texts: Vec<(usize, RunText)>,
     /// The find bar, while it is open (⌘F).
     find: Option<find::TranscriptFind>,
-    /// The Cite button a finished selection offers (`reply`), and where
-    /// the left press that may be selecting landed.
+    /// The Cite button a finished selection offers (`reply`).
     reply: Option<reply::SelectionReply>,
-    pressed_at: Option<gpui::Point<gpui::Pixels>>,
     /// The last left press was in here (`hold_selection`).
     holds_selection: bool,
     /// A message's or a link's menu, while open (`message_menu`).
@@ -591,7 +589,6 @@ impl TranscriptView {
             texts: Vec::new(),
             find: None,
             reply: None,
-            pressed_at: None,
             holds_selection: false,
             message_menu: None,
             pinned: HashSet::new(),

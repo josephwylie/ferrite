@@ -72,7 +72,6 @@ impl TranscriptView {
         cx: &mut Context<Self>,
     ) {
         if event.button == MouseButton::Left {
-            self.pressed_at = Some(event.position);
             self.hold_selection(true, cx);
         }
     }
@@ -116,8 +115,8 @@ impl TranscriptView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.pressed_at = None;
-        if !self.input.presentation.focused || !self.input.presentation.quotes {
+        // A drag that began in another chat selected that one's words.
+        if !self.holds_selection || !self.input.presentation.focused || !self.input.presentation.quotes {
             return;
         }
         let at = event.position;
