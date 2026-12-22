@@ -8,14 +8,28 @@ use gpui::{div, prelude::*, px, AnyElement, App, Context, Entity, SharedString, 
 
 use super::rows::RowId;
 use super::TranscriptView;
-use crate::pane::DisclosureId;
+use crate::pane::prompt::{prompt_clamps, PromptClamp};
+use crate::pane::{DisclosureId, DisclosureState};
 use ferrite_ui::theme;
 
 impl TranscriptView {
+    /// The clamp `id` of a prompt, when `line` is long enough for one.
+    pub(super) fn prompt_clamp(
+        &self,
+        line: &str,
+        id: DisclosureId,
+        view: Option<Entity<Self>>,
+    ) -> Option<PromptClamp> {
+        prompt_clamps(line).then(|| {
+            let open = self.tool_state(&id) == DisclosureState::Expanded;
+            PromptClamp { open, toggle: self.clamp_toggle(id, open, view) }
+        })
+    }
+
     /// A long prompt's `Show full message` / `Show less` (T3's ghost-muted
     /// xs button): `TEXT_2` meta type, `TEXT` on the raised hover
-    /// ground, toggling its clamp (`DisclosureId::Prompt`).
-    pub(super) fn clamp_toggle(&self, clamp: DisclosureId, open: bool, view: Option<Entity<Self>>) -> AnyElement {
+    /// ground, toggling its clamp.
+    fn clamp_toggle(&self, clamp: DisclosureId, open: bool, view: Option<Entity<Self>>) -> AnyElement {
         div()
             .id(SharedString::from(format!(
                 "prompt-clamp-{}-{clamp:?}",

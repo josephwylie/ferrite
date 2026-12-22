@@ -26,6 +26,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::activity::{ActivityEvent, ActivityInput, AgentKey, DecisionHandle, Subject};
 use crate::checkout::{WorkspaceBinding, WorkspaceChoice};
 use crate::project::ProjectId;
+use crate::prompt_queue::FollowUp;
 use crate::provider::Provider;
 use crate::thread_log::LogRecord;
 use crate::transcript::Input;
@@ -287,12 +288,15 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prompt_id: Option<String>,
     },
-    /// `prompt_id`: as `send`'s.
+    /// `prompt_id`: as `send`'s. A Server older than `follow_up` steers
+    /// either way.
     Queue {
         thread: ThreadId,
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prompt_id: Option<String>,
+        #[serde(default, skip_serializing_if = "FollowUp::is_steer")]
+        follow_up: FollowUp,
     },
     Unqueue {
         thread: ThreadId,
@@ -2553,6 +2557,10 @@ pub struct ThreadState {
     pub tuning: bool,
     /// The provider holds prompts of its own queue.
     pub native_queue_pending: bool,
+    /// Whether what is sent while a turn runs can join it. A Server older
+    /// than this does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steers: Option<bool>,
     /// Prompts held back, newest first.
     #[serde(default)]
     pub queued: Vec<String>,

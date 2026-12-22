@@ -767,6 +767,7 @@ impl Server {
                 thread,
                 text,
                 prompt_id: None,
+                follow_up: Default::default(),
             }
         } else {
             Op::Send {

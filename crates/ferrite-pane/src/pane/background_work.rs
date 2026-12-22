@@ -210,7 +210,7 @@ pub fn now_line(name: &'static str, key: u64, line: NowLine, actions: Vec<AnyEle
                     div()
                         .flex()
                         .min_w_0()
-                        .opacity(theme::BACKGROUND_LINE_DETAIL_OPACITY)
+                        .opacity(theme::QUIET_OPACITY)
                         .child(description)
                 })),
         )

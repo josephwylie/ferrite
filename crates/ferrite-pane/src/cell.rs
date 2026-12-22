@@ -14,6 +14,7 @@ mod tests;
 
 use ferrite_core::activity::Subject;
 use ferrite_core::delegate::DelegateId;
+use ferrite_core::prompt_queue::FollowUp;
 use ferrite_core::roster::PaneIdentity;
 use ferrite_core::server::ServerId;
 use ferrite_client::cockpit::Cockpit;
@@ -157,6 +158,8 @@ pub struct ControlsInputs {
     pub usage: pane::PlanUsage,
     /// The operator's effort for the Pane's provider (Settings).
     pub effort_default: Option<String>,
+    /// What Enter does with a message while a turn runs (Settings).
+    pub follow_up: FollowUp,
 }
 
 /// The menus the cell's controls open, each as its door (ADR 0043):

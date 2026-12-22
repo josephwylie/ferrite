@@ -85,6 +85,7 @@ impl CockpitView {
                 note: None,
                 earlier: None,
                 parent: None,
+                unread: Vec::new(),
                 queued: 0,
             };
             let Some(entity) = pane.transcript() else {

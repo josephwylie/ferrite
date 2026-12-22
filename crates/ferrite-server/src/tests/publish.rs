@@ -4,6 +4,7 @@
 //! is answered from memory, never from its log.
 
 use super::*;
+use ferrite_core::prompt_queue::FollowUp;
 use ferrite_core::protocol::ThreadState;
 
 /// Each Thread state in `messages`, with its revision.
@@ -55,6 +56,40 @@ fn a_thread_nothing_happened_to_is_neither_built_nor_sent() {
         );
     }
     assert_eq!(engine.states_built(), built, "no state was built again");
+}
+
+/// A message queued behind a long turn waits without its Thread being told
+/// again on every pass, and still goes once the turn ends.
+#[test]
+fn a_message_that_waits_for_the_turn_to_end_builds_no_state() {
+    let (mut engine, [thread, _], [agent, _], _) = two_told("publish-waiting");
+    let _ = engine.send(thread, "go".into());
+    agent.send(text("working")).unwrap();
+    pump_engine_until(&mut engine, "the turn never ran", |engine| {
+        engine.thread(thread).unwrap().busy()
+    });
+    assert!(engine.queue_as(thread, "then this".into(), None, FollowUp::Queue));
+    engine.pump();
+    engine.take_messages();
+
+    let built = engine.states_built();
+    for _ in 0..3 {
+        engine.pump();
+        let messages = engine.take_messages();
+        assert!(states(&messages).is_empty(), "it only waits: {messages:?}");
+    }
+    assert_eq!(engine.states_built(), built, "no state was built again");
+    assert_eq!(engine.thread(thread).unwrap().queued_all(), ["then this"]);
+
+    agent
+        .send(SessionEvent::TurnEnded {
+            outcome: ferrite_core::TurnOutcome::Completed,
+            cost_usd: None,
+        })
+        .unwrap();
+    pump_engine_until(&mut engine, "the message never went", |engine| {
+        engine.thread(thread).unwrap().queued_all().is_empty()
+    });
 }
 
 #[test]

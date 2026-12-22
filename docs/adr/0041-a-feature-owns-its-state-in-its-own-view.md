@@ -375,7 +375,8 @@ that happened to touch it, and nothing in the code said whose a field was.
   note. Answering is a Server call, so the root asks the view for the
   note, tells the Server and, for option 2, hands the view the rule to
   keep; each frame it answers the approvals a rule covers. The chords
-  (⌘⏎, ⇧⌘⏎, ⌘.) and ↵ on an empty line stay the root's: they read none of
+  (⌘⏎, whose act is one table over where the Composer stands,
+  `cockpit/sends/command_enter.rs`; ⇧⌘⏎, ⌘.) and ↵ on an empty line stay the root's: they read none of
   the view's state but a ready question's answers, and answer the Server,
   ⌘⏎ from across the room too. The open Decision is core's, and its reply
   error the Pane's. A gone Thread's rules go with it.

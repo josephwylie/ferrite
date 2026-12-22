@@ -1626,7 +1626,7 @@ impl CockpitView {
                     let queued = pane
                         .thread()
                         .and_then(|thread| self.cockpit.read(cx).thread(thread))
-                        .map_or(0, |thread| thread.queue().len());
+                        .map_or(0, |thread| thread.waiting_turns().count());
                     pane::composer_row_limit(rect.h, queued)
                 })
                 .unwrap_or(ferrite_pane::composer::MAX_ROWS);
@@ -1879,7 +1879,7 @@ impl CockpitView {
             // Nothing that acts on a lost machine's Threads is listened for
             // until it is back (ADR 0026).
             .when(!lost, |root| {
-                root.on_action(cx.listener(Self::submit))
+                root.on_action(cx.listener(Self::submit)).on_action(cx.listener(Self::command_enter))
                     .on_action(cx.listener(|view, _: &ferrite_pane::composer::SaveAndSendComment, window, cx| {
                         let Some(pane) = view.panes.get(view.focused(cx)) else {
                             return;
