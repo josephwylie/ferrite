@@ -255,11 +255,11 @@ impl Ended {
         })
     }
 
-    /// The last line of a command's output; none for a failure without a
-    /// code, whose output is the reason.
+    /// The last line of a command's output, where it did not end well; none
+    /// for a failure without a code, whose output is the reason.
     pub(super) fn line(&self) -> Option<SharedString> {
         Some(match self {
-            Self::Done => "[exited with code 0]".into(),
+            Self::Done => return None,
             Self::Failed(code) => format!("[exited with code {}]", (*code)?).into(),
             Self::Stopped => "[stopped]".into(),
             Self::CutOff => "[cut off when the session ended]".into(),

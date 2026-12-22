@@ -44,6 +44,7 @@ Preconditions:
 - **Stop.** Click `background-stop-all`: the line and its list go.
 - **Failed.** Ask for `echo oops; sleep 20; exit 3` in the background. In the Background tab
   its Finished row reads `Failed`; open, it prints `oops` once and ends `[exited with code 3]`.
+  A command that ends well says nothing of its code.
 - **Cut off.** Start a background command again, then end the Session with
   `fv cli -- thread close <id>` and `thread revive <id>`. In the Background tab its Finished
   row reads `Cut off`, and its output ends `[cut off when the session ended]`.

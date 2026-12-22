@@ -883,16 +883,9 @@ impl CockpitView {
     fn sync_panes(&mut self, cx: &mut Context<Self>) {
         // A side chat's fork has no Pane: one the roster took, as its
         // machine listed it open on being held again, leaves it.
-        let forks: Vec<ThreadKey> = self
-            .cockpit
-            .read(cx)
-            .roster()
-            .panes()
-            .iter()
-            .filter_map(|pane| pane.thread())
-            .filter(|thread| self.panel.side_chat.read(cx).owns(*thread))
-            .collect();
-        for fork in forks {
+        let forks = self.panel.side_chat.read(cx).forks_held();
+        let forks: Vec<_> = forks.map(PaneIdentity::Thread).collect();
+        for fork in forks.iter().filter_map(|fork| fork.thread()) {
             self.cockpit.update(cx, |cockpit, _| cockpit.set_aside(fork));
         }
         let wanted = self.cockpit.read(cx).roster().panes().to_vec();
@@ -902,8 +895,11 @@ impl CockpitView {
         // do its Decision forms.
         self.panel.file_surface
             .update(cx, |files, _| files.retain_panes(|pane| wanted.contains(&pane)));
-        self.decisions
-            .update(cx, |decisions, _| decisions.retain_panes(|pane| wanted.contains(&pane)));
+        // A fork's are kept as a Pane's are: its tab asks what it asks.
+        self.decisions.update(cx, |decisions, _| {
+            decisions.retain_panes(|pane| wanted.contains(&pane) || forks.contains(&pane));
+            forks.iter().for_each(|fork| decisions.open_pane(*fork));
+        });
         let mut opened = false;
         for identity in &wanted {
             if self.index_of(*identity).is_some() {
@@ -1074,18 +1070,7 @@ impl CockpitView {
         let models_changed = self.cockpit.update(cx, |cockpit, _| cockpit.take_models_changed());
         // A reading comes from a read with no Thread, so with no frame.
         let accounts_changed = self.cockpit.update(cx, |cockpit, _| cockpit.take_accounts_changed());
-        let tuning_availability_changed = self.model_picker().is_some_and(|open| {
-            open.pane().and_then(PaneIdentity::thread).is_some_and(|thread| {
-                self.cockpit
-                    .read(cx)
-                    .thread(thread)
-                    .and_then(|thread| tuning_hold(&thread))
-                    != open.view.read(cx).hold
-            })
-        });
-        if models_changed || tuning_availability_changed {
-            self.refresh_model_picker(cx);
-        }
+        self.follow_tuning(models_changed, cx);
         let startup_changed = self.settle_draft_starts(&frame, cx);
         // The Server can open or park Threads without a window action (the
         // board and other windows do both). Keep this mirror in roster order
@@ -1177,6 +1162,7 @@ impl CockpitView {
         }
         let mut turn_ended = false;
         for update in &frame {
+            self.prune_request_forms(update.thread, cx);
             if let Some(index) = self.pane_for(update.thread) {
                 for (from, to) in &update.redirects {
                     self.panes[index].redirect_subject(from, to, cx);
@@ -1209,7 +1195,6 @@ impl CockpitView {
                 if update.activity_changed || content_changed || !update.evicted.is_empty() {
                     self.prune_tool_disclosures(update.thread, cx);
                 }
-                self.prune_request_forms(index, cx);
                 let history_error = self
                     .cockpit
                     .read(cx)
@@ -1826,7 +1811,7 @@ impl CockpitView {
             if !sheet.holds_focus(window, cx) && !connection_focused {
                 window.focus(&sheet.focus(cx), cx);
             }
-        } else if field_holds_keyboard {
+        } else if field_holds_keyboard || self.side_chat_holds_focus(window, cx) {
         } else if !wanted.is_focused(window)
             && (wanted == self.focus || !wanted.contains_focused(window, cx))
         {

@@ -587,9 +587,7 @@ impl RenderOnce for LiveClock {
             cx,
         );
         let selector = self.selector;
-        // Its box is laid out again only as its reading gains or loses a
-        // character (`counting_clock`), so one digit is as wide as another.
-        components::tabular(div())
+        ferrite_ui::components::tabular(div())
             .debug_selector(move || selector.into())
             .whitespace_nowrap()
             .child(SharedString::from(self.reading()))
@@ -628,51 +626,38 @@ mod tests {
         assert_eq!(clock.size.height, px(16.), "one line");
     }
 
-    /// Readings of as many characters are as wide in the app's own face, so
-    /// `2m 20s` is whole in the box `2m 11s` was laid out in. Not on macOS,
-    /// whose platform is made on the main thread only.
-    #[cfg(not(target_os = "macos"))]
+    /// The overlay draws each second in the box of the last one laid out, so
+    /// a second as long takes the same room: `48s` is not cut to `4…` in the
+    /// box of `11s`.
     #[test]
-    fn a_background_clock_is_as_wide_whatever_its_digits() {
-        struct Clocks;
-        const READ: [(&str, u64); 6] =
-            [("11s", 11), ("28s", 28), ("1m 1s", 61), ("9m 9s", 549), ("2m 11s", 131), ("2m 20s", 140)];
-        impl Render for Clocks {
+    fn a_counting_clock_is_as_wide_whatever_its_digits() {
+        struct Two;
+        impl Render for Two {
             fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
                 let now = ferrite_core::clock::instant();
                 div()
                     .flex()
-                    .flex_col()
                     .items_start()
-                    .font_family(theme::FONT_UI)
-                    .text_size(px(theme::T_SM))
-                    .children(READ.map(|(reading, seconds)| {
-                        div()
-                            .debug_selector(move || reading.into())
-                            .child(background_clock(now - Duration::from_millis(seconds * 1000 + 100)))
-                    }))
+                    .child(counting_clock(now, "narrow-clock", |_| "11s".to_owned()))
+                    .child(counting_clock(now, "wide-clock", |_| "48s".to_owned()))
             }
         }
-        let mut cx = gpui::HeadlessAppContext::new(gpui::platform::current_platform(true).text_system());
-        cx.update(|cx| {
-            gpui::component::init(cx);
-            ferrite_ui::register_fonts(cx);
-        });
-        let window = cx.open_window(gpui::size(px(200.), px(200.)), |_, cx| cx.new(|_| Clocks)).unwrap();
+        let mut cx = gpui::HeadlessAppContext::new(Arc::new(crate::rich::WideCode));
+        cx.update(crate::pane::init_components);
+        let window = cx
+            .open_window(gpui::size(px(400.), px(100.)), |_, cx| cx.new(|_| Two))
+            .unwrap();
         cx.run_until_parked();
-        let widths = cx
+        let (narrow, wide) = cx
             .update_window(window.into(), |_, window, cx| {
                 let _ = window.draw(cx);
-                READ.map(|(reading, _)| {
-                    assert_eq!(window.debug_text(reading).unwrap(), [reading]);
-                    window.debug_bounds(reading).unwrap().size.width
-                })
+                let width = |selector| window.debug_bounds(selector).expect("a clock").size.width;
+                (width("narrow-clock"), width("wide-clock"))
             })
             .unwrap();
-        for pair in widths.chunks(2) {
-            assert_eq!(pair[0], pair[1], "{widths:?}");
-        }
+        assert_eq!(narrow, wide);
     }
+
     use ferrite_core::transcript::{Input, Lexer};
     use ferrite_core::SessionEvent;
     use std::sync::Arc;

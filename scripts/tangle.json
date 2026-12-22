@@ -2,7 +2,7 @@
   "files holding WeakEntity<CockpitView>": 1,
   "files with impl CockpitView": 83,
   "CockpitView fields": 59,
-  "cockpit.rs lines": 2162,
+  "cockpit.rs lines": 2147,
   "add_cockpit_window calls": 680,
   "quarantined tests": 0
 }

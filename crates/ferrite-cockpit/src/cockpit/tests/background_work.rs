@@ -680,28 +680,36 @@ fn the_lines_clock_widens_clear_of_details(cx: &mut TestAppContext) {
     assert!(wide.right() <= details.left(), "the clock stays clear of Details");
 }
 
-/// The Background tab says how a command ended once: a failure by its code
-/// under what it printed; a command its Session's end cut off by that, as
-/// it has no code.
+/// The Background tab says how a command ended once, and only where it did
+/// not end well: a failure by its code under what it printed; a command its
+/// Session's end cut off by that, as it has no code.
 #[gpui::test]
 fn a_finished_command_says_once_how_it_ended(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("background-ended", 1);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     let send = |event: SessionEvent| fake.streams.borrow()[0].send(event).unwrap();
+    launch_command(&fake, "fine", "echo bee", "Buzz");
+    launch_command(&fake, "quiet", "sleep 1", "Wait");
     launch_command(&fake, "failed", "echo oops; exit 3", "Fail");
     launch_command(&fake, "cut", "npm run dev", "Start the dev server");
     end_turn(&fake);
-    send(SessionEvent::ToolCompleted {
-        id: "failed".into(),
-        output: "Exit code 3\noops\n".into(),
-        is_error: true,
-        result: ferrite_core::ToolResult::Command {
-            stdout: "oops\n".into(),
-            stderr: String::new(),
-            exit_code: Some(3),
-            duration_ms: None,
-        },
-    });
+    for (id, output, stdout, code) in [
+        ("fine", "bee\n", "bee\n", 0),
+        ("quiet", "", "", 0),
+        ("failed", "Exit code 3\noops\n", "oops\n", 3),
+    ] {
+        send(SessionEvent::ToolCompleted {
+            id: id.into(),
+            output: output.into(),
+            is_error: code != 0,
+            result: ferrite_core::ToolResult::Command {
+                stdout: stdout.into(),
+                stderr: String::new(),
+                exit_code: Some(code),
+                duration_ms: None,
+            },
+        });
+    }
     send(SessionEvent::Closed { reason: "the session ended".into() });
     tick(cx);
     open_background_tab(&view, cx);
@@ -725,6 +733,8 @@ fn a_finished_command_says_once_how_it_ended(cx: &mut TestAppContext) {
         opened("background-finished-1", "Failed"),
         ["$ echo oops; exit 3", "oops", "[exited with code 3]"]
     );
+    assert_eq!(opened("background-finished-2", "Wait"), ["$ sleep 1", "No output"]);
+    assert_eq!(opened("background-finished-3", "Buzz"), ["$ echo bee", "bee"]);
 }
 
 /// A window that starts watching a Thread whose background work already

@@ -1243,10 +1243,6 @@ pub const HERO_SHORT_WINDOW: f32 = 28.0 * S6;
 /// Any pad or line change here must update `pane::composer_fixed_height` in
 /// the same commit.
 pub const COMPOSER_ROW_H: f32 = LH_LG;
-/// The context meter's state steps (`pane::context_ink`):
-/// `WARN` from `CTX_METER_WARN`, `DANGER` from `CTX_METER_FULL`.
-pub const CTX_METER_WARN: f32 = 0.60;
-pub const CTX_METER_FULL: f32 = 0.85;
 /// Multiline drafts, controls and queued prompts share a bounded part of
 /// the Pane, keeping most of its height available to the conversation.
 pub const COMPOSER_MAX_PANE_FRACTION: f32 = 0.45;
