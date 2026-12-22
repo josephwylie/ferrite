@@ -4703,6 +4703,14 @@ fn applied_inputs_survive_the_wire() {
                 .into_iter()
                 .collect(),
         },
+        ActivityInput::Running {
+            subject: subject.clone(),
+            turn: Some(Duration::from_millis(2500)),
+            calls: [("t".to_string(), Duration::from_millis(1500))]
+                .into_iter()
+                .collect(),
+            at,
+        },
         ActivityInput::Retain(subject.clone()),
         ActivityInput::Evict(subject),
     ];

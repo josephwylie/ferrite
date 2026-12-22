@@ -9,8 +9,8 @@
 //!   `Background`. `Running N`, a row per piece of work, its stop under
 //!   the pointer, a command's opening on its output in mono (`$ command`,
 //!   the lines so far, or `No output yet`); then `Finished N`, a row each
-//!   with how long it took, opening on its output and
-//!   `[exited with code 0]`.
+//!   with how long it took, opening on its output and, where it did not end
+//!   well, how (`[exited with code 3]`, `[cut off when the session ended]`).
 //!
 //! There is no shelf over the Composer: running work lives here, in the
 //! line under the transcript, and a command's own row (`pane::background_link`,
@@ -21,11 +21,13 @@ use super::*;
 use ferrite_ui::group::{group, group_row, groups};
 use ferrite_ui::status_mark::Mark;
 use ferrite_ui::theme::*;
-use crate::cockpit::background_work::{BackgroundEvent, BackgroundInputs, BackgroundView, StopControl, StopTarget, Work};
+use crate::cockpit::background_work::{
+    BackgroundEvent, BackgroundInputs, BackgroundView, Ended, StopControl, StopTarget, Work,
+};
 use crate::cockpit::surfaces::SurfaceId;
 use ferrite_core::ThreadKey;
 use ferrite_pane::pane::WorkKind;
-use ferrite_core::transcript::{ToolBlock, ToolState};
+use ferrite_core::transcript::ToolBlock;
 use ferrite_core::transcript::tools::{policy, ToolKind};
 
 /// How many of a running command's last output lines its card shows.
@@ -93,7 +95,7 @@ impl BackgroundView {
                         .as_ref()
                         .and_then(|call| inputs.calls.get(call))
                         .filter(|_| open)
-                        .map(|call| output_block(call, false, true));
+                        .map(|call| output_block(call, true));
                     with_stop(id, row, stop_square(inputs, work, cx), output)
                 }),
             ));
@@ -103,19 +105,21 @@ impl BackgroundView {
             list = list.child(group("background-finished", "Finished", count).children(
                 inputs.finished.iter().rev().enumerate().map(|(index, finished)| {
                     let call = inputs.calls.get(&finished.call);
-                    let failed = call.and_then(|call| match &call.state {
-                        ToolState::Failed(reason) => Some(reason.clone()),
-                        _ => None,
-                    });
-                    let mark = Mark::Dot(if failed.is_some() { DANGER } else { OK });
-                    let sub = failed.or_else(|| finished.took.clone()).unwrap_or_default();
+                    let (hue, sub) = match finished.ended {
+                        Ended::Done => (OK, None),
+                        Ended::Failed(_) => (DANGER, Some("Failed".into())),
+                        Ended::Stopped => (TEXT_3, Some("Stopped".into())),
+                        Ended::CutOff => (TEXT_3, Some("Cut off".into())),
+                    };
+                    let mark = Mark::Dot(hue);
+                    let sub = sub.or_else(|| finished.took.clone()).unwrap_or_default();
                     let id = SharedString::from(format!("background-finished-{index}"));
                     let key = finished.call.clone();
                     let open = self.is_turned(thread, &key);
                     let row = group_row(id.clone(), Some(mark), finished.title.clone(), sub, cx).on_click(
                         cx.listener(move |view, _: &ClickEvent, _, cx| view.turn(thread, key.clone(), cx)),
                     );
-                    let output = call.filter(|_| open).map(|call| output_block(call, true, true));
+                    let output = call.filter(|_| open).map(|call| output_block(call, true));
                     with_stop(id, row, None, output)
                 }),
             ));
@@ -240,28 +244,33 @@ pub(in crate::cockpit) fn label(call: &ToolBlock) -> SharedString {
 }
 
 /// A command's output in mono, as Claude's pane has it: `$ command`, its
-/// last lines (`No output yet` while it has printed nothing), and once it
-/// ended, how. An agent's block is its report.
-pub(in crate::cockpit) fn output_block(call: &ToolBlock, settled: bool, command: bool) -> Div {
+/// last lines (`No output yet` while it has printed nothing), and how it
+/// ended where that was not well. An agent's block is its report.
+pub(in crate::cockpit) fn output_block(call: &ToolBlock, command: bool) -> Div {
     use ferrite_ui::theme::*;
     let agent = policy(&call.name).kind == ToolKind::Agent;
+    let ended = Ended::of(call);
     let mut lines: Vec<SharedString> = Vec::new();
     if command && !agent && !call.summary.is_empty() {
         lines.push(format!("$ {}", call.summary).into());
     }
-    let text = call.output.as_ref().map(|output| output.text.as_str()).unwrap_or("");
+    let text = match ended {
+        // Less the code, which the last line says.
+        Some(Ended::Failed(_)) => pane::shell(call).output,
+        _ => call.output.as_ref().map(|output| output.text.as_str()),
+    }
+    .unwrap_or("");
     let shown: Vec<&str> = text.lines().collect();
     let tail = &shown[shown.len().saturating_sub(TAIL_LINES)..];
-    if tail.is_empty() && !settled {
-        lines.push("No output yet".into());
+    if tail.is_empty() {
+        match ended {
+            None => lines.push("No output yet".into()),
+            Some(Ended::Done) => lines.push("No output".into()),
+            Some(_) => {}
+        }
     }
     lines.extend(tail.iter().map(|line| SharedString::from(line.to_string())));
-    if settled && !agent {
-        lines.push(match &call.state {
-            ToolState::Failed(reason) => reason.clone().into(),
-            _ => "[exited with code 0]".into(),
-        });
-    }
+    lines.extend(ended.filter(|_| !agent).and_then(|ended| ended.line()));
     div()
         .debug_selector(|| "background-output".into())
         .flex()
