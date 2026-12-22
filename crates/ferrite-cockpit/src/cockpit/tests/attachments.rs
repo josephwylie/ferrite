@@ -435,6 +435,41 @@ fn a_message_goes_to_the_chat_while_its_file_uploads(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("transcript-unread").is_none());
 }
 
+/// Messages whose uploads fail come back as they were written, whichever
+/// fails first, ahead of what is typed since.
+#[gpui::test]
+fn messages_that_come_back_stand_in_the_order_they_were_written(cx: &mut TestAppContext) {
+    let (view, _fake, dir, cx) = window_on("upload-order", cx);
+    let composer = view.read_with(cx, |view, cx| view.panes[view.focused(cx)].read(cx).composer.clone());
+    composer.update(cx, |composer, cx| composer.aim_files(Destination::Remote, dir.clone(), cx));
+    for failing in [["one", "two", "three"], ["three", "one", "two"]] {
+        let uploads = ["one", "two", "three"].map(|words| {
+            let file = dir.join(format!("{words}.txt"));
+            std::fs::write(&file, words).unwrap();
+            let attempt = composer.update(cx, |composer, cx| {
+                composer.set(words.into(), cx);
+                composer.add_local_files(std::slice::from_ref(&file), cx);
+                let [(_, attempt)] = composer.pending_uploads(cx).try_into().unwrap();
+                attempt
+            });
+            cx.simulate_keystrokes("enter");
+            tick(cx);
+            (words, file, attempt)
+        });
+        cx.simulate_input("newer words");
+        for words in failing {
+            let (_, file, attempt) = uploads.iter().find(|upload| upload.0 == words).unwrap();
+            view.update(cx, |view, cx| view.sent_upload_ended(file, *attempt, Err("Disconnected".into()), cx));
+            tick(cx);
+        }
+        composer.update(cx, |composer, cx| {
+            assert_eq!(composer.text(), "one\n\ntwo\n\nthree\n\nnewer words", "{failing:?}");
+            assert_eq!(composer.files(), uploads.map(|(_, file, _)| file));
+            composer.take(cx);
+        });
+    }
+}
+
 /// What the drafts file holds for the first Pane's Thread: what a window
 /// that died now would come back with.
 fn on_disk(
