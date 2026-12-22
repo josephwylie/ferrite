@@ -250,7 +250,8 @@ impl FilesView {
                                 }
                             },
                         ))
-                        .children(tabs),
+                        .children(tabs)
+                        .children(files.tab_scroll.tail()),
                 )
                 .children(chevron(Side::Right)),
         )
