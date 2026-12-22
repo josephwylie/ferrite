@@ -49,6 +49,7 @@ impl CockpitView {
                     tokens: usage.total_tokens,
                     window: usage.context_window,
                 }),
+            load: shown(Item::Load),
             previous_pages,
         }
     }

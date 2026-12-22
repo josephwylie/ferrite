@@ -1,8 +1,10 @@
 //! The details card's groups for one Thread, as the window read them
 //! (`CockpitView::details_content`), and their draw, the prototype's
-//! `.groups`: Environment, Branch, Changes, Lineage and Context, each its
-//! head (`list_row::group_head`) over its rows, then `Choose what to show`.
+//! `.groups`: Environment, Branch, Changes, Lineage, Context and Machine
+//! load, each its head (`list_row::group_head`) over its rows, then `Choose
+//! what to show`.
 
+use ferrite_core::machine_load::MachineLoad;
 use ferrite_ui::components::{meter, row_button};
 use ferrite_ui::icons::{self, icon};
 use ferrite_ui::list_row::{group_head, group_row};
@@ -102,6 +104,8 @@ pub struct Content {
     /// The shown Subject's Lineage.
     pub lineage: Lineage,
     pub context: Option<ContextUse>,
+    /// Whether it shows its machine's load, which the card reads itself.
+    pub load: bool,
     /// Its `Show more` presses (`DetailsCard::previous_pages`).
     pub previous_pages: usize,
 }
@@ -110,7 +114,7 @@ impl Content {
     /// The groups in their order, `S1` apart, a head `S3` under the group
     /// before it, `S4` in at the sides and the foot; `Choose what to show`
     /// last, opening the card's menu.
-    pub(super) fn render(&self, asks: &PaneAsks, cx: &gpui::App) -> Div {
+    pub(super) fn render(&self, load: Option<&MachineLoad>, asks: &PaneAsks, cx: &gpui::App) -> Div {
         let row = |name: &'static str, row: &Option<Row>| {
             row.as_ref()
                 .map(|row| (group_head(name, ""), vec![group(name, row, asks, cx)]))
@@ -126,6 +130,7 @@ impl Content {
             row("Changes", &self.changes),
             lineage,
             context,
+            load.map(|load| (group_head("Machine load", ""), super::load::rows(load))),
         ];
         let mut column = div()
             .flex()
