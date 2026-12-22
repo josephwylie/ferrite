@@ -1,0 +1,38 @@
+# Usage
+
+Usage is a page in the board's place that lists every account of every provider with each
+of its usage windows: the share used, a mark where even spending would stand, and when
+the window resets.
+
+## Sub-features
+
+- `usage-open` the page opens over the board and gives it back.
+- `usage-windows` each account has a line per window, a model's own week among them.
+- `usage-facts` the pace mark, the reset time and the account's name each hold a tooltip.
+
+## How to get to it (user POV)
+
+- The nav's foot, Usage.
+- `cmd-shift-u`.
+- `cmd-k`, "Usage".
+
+## Driving it with fv
+
+Preconditions:
+
+- Baseline run. For real readings launch with `--operator-home` and an agent signed in;
+  otherwise every account says "Not reported".
+
+- **Opens and goes back.** `fv click --selector nav-usage`; `fv find usage-page` is drawn
+  and `fv text view-head` reads "Usage". `escape`: `usage-page` is gone. `fv key
+  cmd-shift-u` twice does the same.
+- **Windows.** `fv text usage-claude-0` reads the account, its plan and its windows. A
+  window's line is `usage-<provider>-<n>-<name>`, such as `usage-claude-0-weekly`; its
+  mark ends in `-pace` and its time in `-resets`. A window with no reset has neither.
+- **Narrow.** `fv resize 760 700`: the windows stand under the account's name.
+
+## Gotchas
+
+- Opening the page reads each account again when its last read is five minutes old, so a
+  share can change a few seconds after the page opens.
+- Names and shares are the operator's own: keep these shots out of a pull request.
