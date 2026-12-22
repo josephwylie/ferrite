@@ -17,11 +17,10 @@ use notify::{RecommendedWatcher, RecursiveMode, Watcher as _};
 
 use super::files::{checkout_dirs, common_dir, head_of};
 
-/// How long an edit may go unheard before the checkout is taken to have
-/// moved. A network or WSL folder sends no dependable events, and `notify`
-/// on Windows drops a full buffer of them without a word, so after any
-/// event only asking git again finds an edit that was lost beside it.
-const UNHEARD_EVERY: Duration = Duration::from_secs(10);
+/// How often a checkout without a watcher is taken to have moved: a network
+/// or WSL folder sends no dependable events, so only asking git again finds
+/// an edit there. A watcher says itself when it lost events.
+const UNWATCHED_EVERY: Duration = Duration::from_secs(10);
 
 /// One checkout, looked at now and then by whoever shows its work.
 pub struct CheckoutWatch {
@@ -35,8 +34,8 @@ pub struct CheckoutWatch {
     made: Option<SystemTime>,
     /// The git dir as the last look read it.
     git_dir: Option<u64>,
-    /// When the checkout is next taken to have moved, heard or not.
-    recount: Option<Instant>,
+    /// When it last moved, which a checkout without a watcher counts from.
+    moved_at: Option<Instant>,
 }
 
 impl CheckoutWatch {
@@ -55,7 +54,7 @@ impl CheckoutWatch {
             admin,
             common,
             git_dir: None,
-            recount: None,
+            moved_at: None,
         })
     }
 
@@ -71,16 +70,16 @@ impl CheckoutWatch {
         }
         let git_dir = Some(self.git_dir_stamp());
         let git_moved = std::mem::replace(&mut self.git_dir, git_dir) != git_dir || replaced;
-        let (heard, doubted) = self.files.as_ref().map_or((false, true), |files| files.heard.take());
-        let moved = heard || git_moved || self.recount.is_some_and(|at| now >= at);
+        let heard = match &self.files {
+            Some(files) => files.heard.moved.swap(false, Ordering::AcqRel),
+            None => self.moved_at.is_none_or(|at| now >= at + UNWATCHED_EVERY),
+        };
+        let moved = heard || git_moved;
         if moved {
-            self.recount = None;
+            self.moved_at = Some(now);
             if let Some(files) = &self.files {
                 files.heard.learn(&self.root, &self.common);
             }
-        }
-        if doubted {
-            self.recount.get_or_insert(now + UNHEARD_EVERY);
         }
         moved
     }
@@ -140,7 +139,6 @@ impl Files {
         }
         let heard = Arc::new(Heard {
             moved: AtomicBool::new(true),
-            doubted: AtomicBool::new(false),
             uncounted: Mutex::new(Uncounted {
                 ignored: ignored(root, common),
                 tracked: HashSet::new(),
@@ -157,10 +155,8 @@ impl Files {
 }
 
 struct Heard {
-    /// Something git counts moved.
+    /// Something git counts moved, or may have: the watcher lost events.
     moved: AtomicBool,
-    /// Something moved, whatever it was: an edit may have been lost beside it.
-    doubted: AtomicBool,
     uncounted: Mutex<Uncounted>,
 }
 
@@ -188,38 +184,12 @@ impl Uncounted {
     }
 }
 
-/// Whether an event at `path` is a count's own: git's index copy, kept in
-/// `reviewr` under the git dir. Were it doubted, each count would ask for
-/// the next.
-fn a_counts_own(root: &Path, path: &Path) -> bool {
-    let Ok(within) = path.strip_prefix(root) else {
-        return false;
-    };
-    within.as_os_str().is_empty()
-        || within == Path::new(".git")
-        || (within.starts_with(".git") && within.iter().any(|part| part == "reviewr"))
-}
-
 impl Heard {
-    /// Whether anything moved, and whether something may have been lost,
-    /// since this was last asked.
-    fn take(&self) -> (bool, bool) {
-        (
-            self.moved.swap(false, Ordering::AcqRel),
-            self.doubted.swap(false, Ordering::AcqRel),
-        )
-    }
-
     fn hear(&self, root: &Path, event: notify::Result<notify::Event>) {
-        let idle = |event: &notify::Event| {
-            event.kind.is_access() || event.paths.iter().all(|path| a_counts_own(root, path))
-        };
-        if !event.as_ref().is_ok_and(idle) {
-            self.doubted.store(true, Ordering::Release);
-        }
         if self.moved.load(Ordering::Acquire) {
             return;
         }
+        // Lost events come as a rescan, which names no path.
         let counts = event.map_or(true, |event| {
             event.need_rescan()
                 || (!event.kind.is_access() && event.paths.iter().any(|path| self.counts(root, path)))
@@ -269,7 +239,6 @@ mod tests {
     use super::*;
     use crate::checkout::{BranchDiff, DiffBase};
     use crate::clock::ThreadFixture;
-    use notify::event::{CreateKind, EventKind};
 
     fn checkout(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!("ferrite-watch-{}-{name}", std::process::id()));
@@ -353,36 +322,34 @@ mod tests {
             }
             self.work.clone().expect("a counted checkout")
         }
-
-        /// The watcher as its buffer overflows: these files' events are the
-        /// last it hands on, and nothing says the rest were lost.
-        fn overflows_after(&mut self, files: &[&str]) {
-            let root = self.watch.root.clone();
-            let heard = self.watch.files.as_mut().expect("a heard checkout");
-            let _ = heard._watcher.unwatch(&root);
-            for file in files {
-                let event = notify::Event::new(EventKind::Create(CreateKind::Any)).add_path(root.join(file));
-                heard.heard.hear(&root, Ok(event));
-            }
-        }
     }
 
-    /// A build floods an ignored folder as a source file is saved, and the
-    /// edit's event is lost with the flood's: the card counts it all the
-    /// same, then asks git no more.
+    /// A build floods an ignored folder as a source file is saved, and
+    /// Windows drops the edit's event with the flood's: the card counts it
+    /// all the same, then asks git no more.
     #[test]
     fn an_edit_lost_in_a_build_flood_is_counted() {
         let clock = stopped();
         let root = checkout("flood");
         let mut card = Card::on(&root);
         assert_eq!(card.reads().added, 0);
-        card.overflows_after(&["target/a.o", "target/b.o"]);
+        let heard = card.watch.files.as_ref().expect("a heard checkout").heard.clone();
+        // The watcher waits here on the flood's first event, while Windows
+        // keeps 64 KiB of the rest. A name of 100 letters takes over 200
+        // bytes, so the flood is three times that before the edit.
+        let busy = heard.uncounted.lock().unwrap();
+        for built in 0..1000 {
+            fs::write(root.join("target").join(format!("{built:0>100}")), "").unwrap();
+        }
         fs::write(root.join("src").join("lib.rs"), "fn a() {}\nfn b() {}\n").unwrap();
-        card.reads();
-        clock.advance(UNHEARD_EVERY);
+        drop(busy);
+        assert!(moves(&mut card.watch), "the loss is heard");
+        card.work = branch_diff(&root);
         assert_eq!(card.reads().added, 1);
-        clock.advance(UNHEARD_EVERY);
+        rests(&mut card.watch);
+        clock.advance(Duration::from_secs(11));
         assert!(!card.watch.moved(), "the flood is over");
+        drop(card);
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -455,19 +422,19 @@ mod tests {
     }
 
     /// Git's own reads and the git dir's scratch leave it, however long it
-    /// is looked at, and an ignored file costs a count every ten seconds.
+    /// is looked at, and a build in an ignored folder costs no count.
     #[test]
     fn what_git_does_not_count_leaves_it() {
         let clock = stopped();
         let root = checkout("leaves");
         let mut card = Card::on(&root);
         for _ in 0..3 {
-            clock.advance(UNHEARD_EVERY);
+            clock.advance(Duration::from_secs(11));
             rests(&mut card.watch);
         }
         assert!(branch_diff(&root).is_some());
         for _ in 0..20 {
-            clock.advance(UNHEARD_EVERY);
+            clock.advance(Duration::from_secs(11));
             assert!(!card.watch.moved(), "a count asks for no other");
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -479,7 +446,35 @@ mod tests {
             counts += u32::from(card.watch.moved());
             clock.advance(Duration::from_secs(2));
         }
-        assert!((4..=6).contains(&counts), "{counts} counts in a minute's build");
+        assert_eq!(counts, 0, "counts in a minute's build");
+        drop(card);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// What git writes among its objects (a turn's snapshot) and what a
+    /// build writes in an ignored folder ask for no count, then or later. An
+    /// edit after them is heard, so they were too.
+    #[test]
+    fn an_object_or_an_ignored_file_asks_for_no_count_later() {
+        let clock = stopped();
+        let root = checkout("quiet");
+        let mut card = Card::on(&root);
+        clock.advance(Duration::from_secs(11));
+        rests(&mut card.watch);
+        let objects = root.join(".git").join("objects").join("ab");
+        fs::create_dir_all(&objects).unwrap();
+        for file in [objects.join("cdef"), root.join("target").join("x")] {
+            fs::write(&file, "written").unwrap();
+            for _ in 0..3 {
+                for _ in 0..20 {
+                    assert!(!card.watch.moved(), "{}", file.display());
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                clock.advance(Duration::from_secs(11));
+            }
+        }
+        fs::write(root.join("src").join("lib.rs"), "fn b() {}\n").unwrap();
+        assert!(moves(&mut card.watch), "the edit is heard");
         drop(card);
         let _ = fs::remove_dir_all(&root);
     }
@@ -517,13 +512,13 @@ mod tests {
         let mut watch = CheckoutWatch::open(&root).expect("a checkout");
         watch.files = None;
         assert!(watch.moved(), "the first look");
-        clock.advance(UNHEARD_EVERY / 2);
+        clock.advance(UNWATCHED_EVERY / 2);
         assert!(!watch.moved());
         git(&root, &["switch", "-q", "-c", "next"]).unwrap();
         assert!(watch.moved(), "the branch");
-        clock.advance(UNHEARD_EVERY / 2);
+        clock.advance(UNWATCHED_EVERY / 2);
         assert!(!watch.moved());
-        clock.advance(UNHEARD_EVERY / 2);
+        clock.advance(UNWATCHED_EVERY / 2);
         assert!(watch.moved());
         assert!(CheckoutWatch::open(&std::env::temp_dir().join("ferrite-watch-nowhere")).is_none());
         let _ = fs::remove_dir_all(&root);

@@ -49,6 +49,9 @@ serde = { version = "1", features = ["derive"] }
 # API's answers); float_roundtrip reads a written time back exactly.
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 libc = "0.2"
+# From rc.5 its Windows watcher says when it lost events. rc.8 is the last
+# one fff-search 0.11 (ferrite-reviewr) builds with; its 0.12 takes 9.0.
+notify = "=9.0.0-rc.8"
 
 [patch.crates-io]
 gpui-base = { path = "vendor/gpui-base" }
