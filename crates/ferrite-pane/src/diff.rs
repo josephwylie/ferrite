@@ -368,6 +368,7 @@ impl DiffView {
         self.unfolded = unfolded.collect();
         self.files = files;
         self.rev = rev;
+        self.follow_files(cx);
         self.lay_out();
         let line_of = |name: Name| self.line_named(&name).filter(|at| self.name(*at) == Some(name));
         self.selection = picked.and_then(|[anchor, head]| {

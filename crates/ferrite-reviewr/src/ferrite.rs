@@ -18,7 +18,7 @@ use crate::file_list::Entry;
 use crate::forge::{PrInputError, PrView};
 use crate::git;
 use crate::highlight::Highlighter;
-use crate::model::{ChangeKind, ChangedFile, Comment, CommentStore, CommitPick, Side};
+use crate::model::{ChangeKind, ChangedFile, Comment, CommentStore, CommitPick, Side, Stands};
 use crate::search::{SearchCompletion, SearchJob, SearchOutcome, SearchResults};
 use crate::text::{line_body, lines};
 use crate::turn::{Status, TurnHost};
@@ -556,16 +556,30 @@ impl Moves {
     }
 }
 
-/// The line of `now`, `comment`'s side of its file as it reads now, that the comment ends on:
-/// the last of its lines still there, or with all of them gone the one that stood above them.
-/// A comment from a saved draft has only its snippet to go by: the nearest place that reads it.
-pub fn ends_on(comment: &Comment, now: &str) -> Option<u32> {
+/// Where `comment`'s lines stand in `now`, its side of its file as it reads now: what is drawn, and
+/// what is sent. A comment from a saved draft has only its snippet to go by: the nearest place that
+/// reads it.
+pub fn stands(comment: &Comment, now: &str) -> Stands {
+    if let Some((text, stands)) = &comment.now
+        && **text == *now
+    {
+        return *stands;
+    }
+    let (start, end) = (comment.start, comment.end);
     if let Some(was) = &comment.read {
         if **was == *now {
-            return Some(comment.end);
+            return Stands::On { start, end, whole: true };
         }
         let moves = Moves::between(was, now);
-        return Some((1..=comment.end).rev().find_map(|line| moves.to(line)).unwrap_or(1));
+        let left: Vec<u32> = (start..=end).filter_map(|line| moves.to(line)).collect();
+        return match (left.first(), left.last()) {
+            (Some(&first), Some(&last)) => {
+                Stands::On { start: first, end: last, whole: left.len() as u32 == end - start + 1 }
+            }
+            _ => Stands::Gone {
+                after: (1..start).rev().find_map(|line| moves.to(line)).unwrap_or(0),
+            },
+        };
     }
     let quoted: Vec<&str> = comment
         .lines
@@ -573,12 +587,24 @@ pub fn ends_on(comment: &Comment, now: &str) -> Option<u32> {
         .filter(|line| line.starts_with('-') == (comment.side == Side::Old))
         .map(|line| line.get(1..).unwrap_or_default())
         .collect();
-    bodies(now)
-        .windows(quoted.len().max(1))
+    // A pick over a fold quotes less than its lines.
+    if quoted.len() as u32 != end - start + 1 {
+        return Stands::About { start, end };
+    }
+    let ends: Vec<u32> = bodies(now)
+        .windows(quoted.len())
         .zip(quoted.len() as u32..)
         .filter(|(lines, _)| *lines == quoted)
         .map(|(_, end)| end)
-        .min_by_key(|end| end.abs_diff(comment.end))
+        .collect();
+    let Some(&nearest) = ends.iter().min_by_key(|at| at.abs_diff(end)) else {
+        return Stands::Gone { after: 0 };
+    };
+    let first = nearest + start - end;
+    match (ends.len(), comment.stands()) {
+        (1, Stands::On { .. }) => Stands::On { start: first, end: nearest, whole: true },
+        _ => Stands::About { start: first, end: nearest },
+    }
 }
 
 fn bodies(text: &str) -> Vec<&str> {
@@ -772,6 +798,7 @@ mod tests {
             diff_anchored: true,
             rev: Rev::Worktree,
             read: None,
+            now: None,
             replies: Vec::new(),
         }
     }
@@ -812,23 +839,40 @@ mod tests {
     }
 
     #[test]
-    fn a_comment_ends_where_its_lines_stand_now() {
+    fn a_comment_stands_where_its_lines_do_now() {
         let was = "a\n}\nb\n}\nc\n}\n";
         let on = |start, end, lines| Comment {
             read: Some(was.into()),
             ..comment("a.rs", start, end, lines, "x")
         };
+        let at = |start, end| Stands::On { start, end, whole: true };
         let second = on(3, 4, "+b\n+}");
-        assert_eq!(ends_on(&second, was), Some(4));
-        assert_eq!(ends_on(&second, "n\n}\na\n}\nb\n}\nc\n}\n"), Some(6), "not the brace at 4");
-        assert_eq!(ends_on(&second, "a\n}\nb\nc\n}\n"), Some(3), "the last of its lines left");
-        assert_eq!(ends_on(&second, "a\n}\nc\n}\n"), Some(2), "what stood above them");
-        assert_eq!(ends_on(&on(1, 1, "+a"), "z\n"), Some(1));
-        let saved = Comment { read: None, ..second };
-        assert_eq!(ends_on(&saved, "n\n}\na\n}\nb\n}\nc\n}\n"), Some(6), "by its snippet");
-        assert_eq!(ends_on(&saved, "a\n}\n"), None);
+        assert_eq!(stands(&second, was), at(3, 4));
+        assert_eq!(stands(&second, "n\n}\na\n}\nb\n}\nc\n}\n"), at(5, 6), "not the brace at 4");
+        let left = Stands::On { start: 3, end: 3, whole: false };
+        assert_eq!(stands(&second, "a\n}\nb\nc\n}\n"), left, "the last of its lines left");
+        let gone = Stands::Gone { after: 2 };
+        assert_eq!(stands(&second, "a\n}\nc\n}\n"), gone, "what stood above them");
+        assert_eq!(gone.last(), 2);
+        let first = stands(&on(1, 1, "+a"), "z\n");
+        assert_eq!((first, first.last()), (Stands::Gone { after: 0 }, 1));
+    }
+
+    #[test]
+    fn a_saved_comment_stands_by_its_snippet() {
+        let about = |start, end| Stands::About { start, end };
+        let saved = comment("a.rs", 3, 4, "+b\n+}", "x");
+        assert_eq!(
+            stands(&saved, "n\n}\na\n}\nb\n}\nc\n}\n"),
+            Stands::On { start: 5, end: 6, whole: true }
+        );
+        assert_eq!(stands(&saved, "a\n}\n"), Stands::Gone { after: 0 });
+        assert_eq!(stands(&comment("a.rs", 4, 4, "+}", "x"), "a\n}\nb\nc\n}\n"), about(5, 5));
+        assert_eq!(stands(&comment("a.rs", 1, 9, "+b", "x"), "b\n"), about(1, 9), "over a fold");
+        let gone = Comment { now: Some(("".into(), Stands::Gone { after: 0 })), ..saved };
+        assert_eq!(stands(&gone, "b\n}\n"), about(1, 2), "one that reads as they did");
         let removed = Comment { side: Side::Old, ..comment("a.rs", 1, 1, "-b", "x") };
-        assert_eq!(ends_on(&removed, was), Some(3));
+        assert_eq!(stands(&removed, "a\n}\nb\n"), Stands::On { start: 3, end: 3, whole: true });
     }
 
     #[test]

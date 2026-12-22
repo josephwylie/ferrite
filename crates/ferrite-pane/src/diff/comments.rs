@@ -1,12 +1,13 @@
 //! The diff's comments: the one being written, and where each hangs.
 //!
 //! A comment is about the lines it was opened on: its file, its side, their
-//! numbers and their text are fixed as its field opens. Where it hangs is
-//! found again after every layout from what those lines say
-//! (`reviewr::ends_on`), so lines that come in above it move it along. The
-//! field, whose words are nowhere else yet, is always drawn: under its
-//! file's row while its lines are not shown, and over the list while its
-//! file is not (`field_alone` for a host that shows no list).
+//! numbers and their text are fixed as its field opens. Where it stands is
+//! found again from what those lines say (`reviewr::stands`): it hangs there
+//! after every layout, and is sent as there (`follow_files`), so lines that
+//! come in above it move it along. The field, whose words are nowhere else
+//! yet, is always drawn: under its file's row while its lines are not shown,
+//! and over the list while its file is not (`field_alone` for a host that
+//! shows no list).
 
 use ferrite_reviewr::model::Comment as ReviewComment;
 
@@ -103,6 +104,7 @@ impl DiffView {
             diff_anchored: file.changed.is_some(),
             rev: self.rev.clone(),
             read: file.side(side).cloned(),
+            now: None,
             replies: Vec::new(),
         })
     }
@@ -126,6 +128,29 @@ impl DiffView {
             composer.update(cx, |composer, cx| composer.add_review_comment(comment, cx));
         }
         self.close_editor(window, cx);
+    }
+
+    /// The files were read again: the comments on the worktree's, and the one
+    /// being written, stand where their lines do now.
+    pub(super) fn follow_files(&mut self, cx: &mut Context<Self>) {
+        if self.rev != Rev::Worktree {
+            return;
+        }
+        for file in &self.files {
+            for side in [Side::New, Side::Old] {
+                let Some(now) = file.side(side) else {
+                    continue;
+                };
+                if let Some(Writing { about, .. }) = &mut self.writing {
+                    if about.rev == Rev::Worktree && about.side == side && about.file == file.path() {
+                        about.follow(now);
+                    }
+                }
+                if let Some(composer) = &self.composer {
+                    composer.update(cx, |composer, cx| composer.follow_review(file.path(), side, now, cx));
+                }
+            }
+        }
     }
 
     /// Find where the comments and the field hang, where that is not known.
@@ -164,7 +189,7 @@ impl DiffView {
     /// The last of `comment`'s lines in file `index`: its row, else the fold
     /// it is in, else the row before it. None in a file that shows no rows.
     fn last_line_of(&self, comment: &ReviewComment, index: usize) -> Option<usize> {
-        let end = reviewr::ends_on(comment, self.files[index].side(comment.side)?)?;
+        let end = reviewr::stands(comment, self.files[index].side(comment.side)?).last();
         let head = self.file_lines[index]?;
         (head + 1..self.lines.len())
             .take_while(|at| self.lines[*at].file() == index)

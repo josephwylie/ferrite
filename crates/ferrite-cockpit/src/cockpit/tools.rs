@@ -86,10 +86,14 @@ impl CockpitView {
 
     /// Whether the diff shown, or a field of it, has the keyboard.
     pub(super) fn diff_holds_focus(&self, window: &gpui::Window, cx: &gpui::App) -> bool {
+        self.shown_diff(cx).is_some_and(|diff| self.tools.changes.read(cx).holds_focus(diff, window, cx))
+    }
+
+    /// The diff the Panel shows: a Thread's Changes, or a pull request's Code.
+    pub(super) fn shown_diff(&self, cx: &gpui::App) -> Option<ferrite_tools::changes::Diff> {
         use ferrite_tools::changes::Diff;
         let changes = self.shown_changes(cx).map(Diff::Changes);
-        let shown = changes.or_else(|| self.shown_code(cx).map(Diff::PullRequest));
-        shown.is_some_and(|diff| self.tools.changes.read(cx).holds_focus(diff, window, cx))
+        changes.or_else(|| self.shown_code(cx).map(Diff::PullRequest))
     }
 
     /// What may have changed in a checkout since the last call shows: the
@@ -111,6 +115,41 @@ impl CockpitView {
         let shown = self.shown_changes(cx).filter(|thread| !worked.contains(thread));
         for thread in worked.into_iter().chain(shown) {
             self.look_at_changes(thread, cx);
+        }
+        self.follow_comments(cx);
+    }
+
+    /// Read again the files that the review comments waiting in a prompt are
+    /// on: each is sent at where its lines stand, also while no diff shows it.
+    fn follow_comments(&mut self, cx: &mut Context<Self>) {
+        use ferrite_reviewr::model::{Rev, Side};
+        let mut waiting = Vec::new();
+        for pane in &self.panes {
+            let composer = pane.read(cx).composer.clone();
+            let comments = composer.read(cx).review_comments().iter();
+            let files: std::collections::BTreeSet<String> = comments
+                .filter(|comment| comment.side == Side::New && comment.rev == Rev::Worktree)
+                .map(|comment| comment.file.clone())
+                .collect();
+            let Some(thread) = pane.thread().filter(|_| !files.is_empty()) else {
+                continue;
+            };
+            if let Some(root) = self.thread_path(thread, cx) {
+                waiting.extend(files.into_iter().map(|file| (thread, root.clone(), file, composer.downgrade())));
+            }
+        }
+        for (thread, root, file, composer) in waiting {
+            let text = self
+                .cockpit
+                .update(cx, |cockpit, _| cockpit.read_review_file(thread.machine(), &root, &file));
+            cx.spawn(async move |_, cx| {
+                if let Ok(text) = ferrite_ui::answer::answered(text, cx).await {
+                    composer
+                        .update(cx, |composer, cx| composer.follow_review(&file, Side::New, &text.into(), cx))
+                        .ok();
+                }
+            })
+            .detach();
         }
     }
 
