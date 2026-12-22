@@ -1064,7 +1064,8 @@ pub const LIGHTBOX_ASPECT: f32 = 0.62;
 pub const SELECTION_CITE_EDGE: f32 = S4;
 pub const SELECTION_CITE_NEAR: f32 = S4;
 pub const SELECTION_CITE_BELOW: f32 = S2;
-pub const SELECTION_CITE_MULTI_CLICK_MS: u64 = 500;
+/// The second press of a double one, by mouse or key, falls within this.
+pub const DOUBLE_PRESS_MS: u64 = 500;
 /// How long the cursor stays lit, then dark, while it blinks.
 pub const TERMINAL_BLINK_MS: u64 = 530;
 /// The terminal's 16 ANSI colours, normal then bright, on the base hues.

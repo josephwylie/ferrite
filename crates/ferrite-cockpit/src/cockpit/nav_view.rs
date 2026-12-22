@@ -417,6 +417,13 @@ fn nav_state(
     state
 }
 
+/// Whether `open` works on its own, with no request for the operator: what
+/// the Working shelf lists.
+pub(super) fn works(open: ThreadView<'_>) -> bool {
+    open.pending_decisions().is_empty()
+        && (open.needs_queue() || open.background_work() || !open.queue().is_empty())
+}
+
 /// Every open Thread the nav lists, on every machine, the Project
 /// filter's or not, with the section it is in and its last activity: what
 /// `nav::Arrivals` notes.
@@ -449,10 +456,7 @@ pub(super) fn listed_threads(
                 Section::Snoozed
             } else if pins.contains(&thread) {
                 Section::Pinned
-            } else if open.is_some_and(|open| {
-                open.pending_decisions().is_empty()
-                    && (open.needs_queue() || open.background_work() || !open.queue().is_empty())
-            }) {
+            } else if open.is_some_and(works) {
                 Section::Working
             } else {
                 Section::Active

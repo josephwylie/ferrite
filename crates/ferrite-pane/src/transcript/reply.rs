@@ -10,7 +10,7 @@
 //! `SELECTION_CITE_EDGE`; where the pointer is not on the selection (a
 //! keyboard or a far release) it stands at the selection's last line's end,
 //! `SELECTION_CITE_BELOW` under it. It shows at once, or
-//! `SELECTION_CITE_MULTI_CLICK_MS` after a double or triple click. A press
+//! `DOUBLE_PRESS_MS` after a double or triple click. A press
 //! clears the selection (the text selection's capture phase), so the
 //! button acts on the press, not the click. It goes when the selection
 //! does (a press anywhere else), on Escape, and a scroll fades it out over
@@ -88,7 +88,7 @@ impl TranscriptView {
         }
         let at = event.position;
         let delay = if event.click_count >= 2 {
-            Duration::from_millis(theme::SELECTION_CITE_MULTI_CLICK_MS)
+            Duration::from_millis(theme::DOUBLE_PRESS_MS)
         } else {
             Duration::ZERO
         };

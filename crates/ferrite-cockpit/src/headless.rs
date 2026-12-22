@@ -14,8 +14,8 @@ use ferrite_core::drive::{
 use ferrite_core::settings::Settings;
 use ferrite_ui::keymap::{self, Binding};
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, Context, Entity, HeadlessAppContext, KeyUpEvent,
-    Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    AnyWindowHandle, App, AppContext as _, Context, Entity, HeadlessAppContext, KeyDownEvent,
+    KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     PlatformInput, Point, Styled as _, Window,
 };
 
@@ -369,15 +369,19 @@ impl Driver {
     }
 
     /// Keystrokes pressed in order, each given time to land; none when
-    /// one is not a keystroke. Whether something took each.
+    /// one is not a keystroke. `held:cmd-enter` is that key repeating while
+    /// it is down. Whether something took each.
     pub fn keys(&mut self, keystrokes: &[&str]) -> Result<Vec<bool>, String> {
         let parsed = keystrokes
             .iter()
-            .map(|keystroke| parse(keystroke))
+            .map(|keystroke| match keystroke.strip_prefix("held:") {
+                Some(held) => parse(held).map(|keystroke| (keystroke, true)),
+                None => parse(keystroke).map(|keystroke| (keystroke, false)),
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let mut handled = Vec::new();
-        for keystroke in parsed {
-            handled.push(self.press(keystroke));
+        for (keystroke, held) in parsed {
+            handled.push(if held { self.repeat(keystroke) } else { self.press(keystroke) });
             self.tick(60);
         }
         Ok(handled)
@@ -419,6 +423,17 @@ impl Driver {
             })
             .expect("the off-screen window stands");
         down || !up.propagate
+    }
+
+    /// One more key-down of a key held, which comes before its release.
+    fn repeat(&mut self, keystroke: Keystroke) -> bool {
+        let event = PlatformInput::KeyDown(KeyDownEvent { keystroke, is_held: true, prefer_character_input: false });
+        let handled = self
+            .cx
+            .update_window(self.window, |_, window, cx| window.dispatch_event(event, cx))
+            .expect("the off-screen window stands");
+        self.cx.run_until_parked();
+        !handled.propagate
     }
 
     /// Where the last frame drew the element of this `debug_selector`.

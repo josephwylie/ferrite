@@ -147,7 +147,7 @@ pub(crate) fn label(action: &str, context: Option<&str>) -> Option<Entry> {
         "decision::Amend" => Row(Decision, "Amend (a note with the answer)"),
         // The Composer.
         "cockpit::Submit" => Row(Composer, "Send"),
-        "cockpit::CommandEnter" => Row(Composer, "Allow, take the next step, or queue instead of steer"),
+        "cockpit::CommandEnter" => Row(Composer, "Queue instead of steer; at rest, send and open the next thread"),
         "cockpit::SendNextStep" => Row(Composer, "Send the first next step, from an empty line"),
         "cockpit::AttachFiles" => Row(Composer, "Attach files or photos"),
         "composer::Newline" => Row(Composer, "New line"),
@@ -492,7 +492,7 @@ mod tests {
                 .all(|row| !(row.place == Place::Decision && row.label == "Allow")),
             "no bare letter answers an approval"
         );
-        assert!(find(Place::Composer, "Allow, take the next step, or queue instead of steer").contains("cmd"));
+        assert!(find(Place::Composer, "Queue instead of steer; at rest, send and open the next thread").contains("cmd"));
         assert_eq!(find(Place::Decision, "Pick 1\u{2013}3"), "1\u{2026}3");
         assert_eq!(
             find(Place::Decision, "Amend (a note with the answer)"),

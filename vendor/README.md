@@ -467,6 +467,9 @@ places them in draw order among the rest.
   subpixel-rendered; `paint_glyph` is it with no blur.
   `gpui-pre-windows`'s one test that spells out `RenderGlyphParams` gains
   the field.
+- **A held key, to its actions** (`window.rs`). `Window::key_is_held` says
+  while a key event is dispatched whether it is the key repeating. Bindings run
+  before key listeners and are given no event, so an action could not tell.
 
 Cargo applies them through the root `[patch.crates-io]`. Remove a patch when
 an upstream release offers equivalent behaviour.

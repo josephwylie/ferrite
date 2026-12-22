@@ -269,7 +269,10 @@ at its next tool round. It stands in the chat at once with a steer mark,
 removed until then (Codex's cannot: its app-server has no way to take one
 back). Its opposite is a queued message, which waits in the strip over the
 Composer and opens the next turn. Settings picks which one Enter sends;
-Cmd+Enter (Ctrl+Enter) sends the other. Grok takes nothing mid-turn, so
+Cmd+Enter (Ctrl+Enter) sends the other. (At rest that key sends and goes on
+to the next open Thread that can take a reply, or from a Draft to a fresh
+one. Nothing it goes on to is sent or answered by a held key, or by a press in
+the first half second, except words typed there since.) Grok takes nothing mid-turn, so
 there both queue.
 A message whose files are still uploading to its Machine stands in the
 chat the same way, `Uploading` under it, and its turn starts once they are
@@ -414,7 +417,8 @@ until that first prompt: picking another moves it to its Project's
 counterpart there, made by a copy when there is none (ADR 0048). The Draft
 waits on that copy, with no Send, and moves there once it is in; a copy
 that stopped short keeps it waiting until it is resumed or the operator
-picks where the Draft runs.
+picks where the Draft runs. The new thread key walks the Drafts that stand,
+one that failed to start among them with its words and why.
 
 **Current Thread**
 The Thread the operator is in: the focused one, else the open Thread focus

@@ -468,7 +468,8 @@ Windows window.
   it does not stop the copy. Toasts standing together (two copies under
   way) each show whole, one above the other. **Where toasts stand:** the
   kit's toasts stand over the Composer of the board's lower right Pane,
-  their right edge on its box's and their foot just over its stack. They
+  their right edge on its box's and their foot just over its stack, a
+  Draft's question included. They
   rise only when they would cover what the operator answers at the
   transcript's foot, a Decision's card or a failed turn's Retry, in view
   and with no sheet up: then their foot stands just over it, never over

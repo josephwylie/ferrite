@@ -22,9 +22,11 @@
 //! hands it back to the Composer with that file to retry.
 
 mod command_enter;
+mod landed;
 
 use super::*;
 use command_enter::{Does, Stands};
+use landed::{Landed, Shown};
 use ferrite_core::prompt_queue::{Admission, FollowUp};
 use ferrite_core::draft_content::DraftContent;
 use ferrite_core::ThreadKey;
@@ -54,6 +56,8 @@ pub(crate) struct Sends {
     /// Names the next draft shown while its files land.
     next_landing: u64,
     held: HashMap<ThreadKey, Vec<Held>>,
+    /// What the last ⌘⏎ went on to.
+    landed: Option<Landed>,
 }
 
 struct Held {
@@ -705,8 +709,28 @@ impl CockpitView {
                     transcript.update(cx, |transcript, cx| transcript.press_first_step(cx));
                 }
             }
-            Does::SendTheOtherWay => self.submit_as(follow_up.other(), window, cx),
-            Does::Send => self.submit_as(follow_up, window, cx),
+            Does::SendTheOtherWay => {
+                self.submit_as(follow_up.other(), window, cx);
+            }
+            Does::SendAndOpenNext => {
+                // Read first: the send moves this Thread in the list.
+                let next = self.thread_to_answer_next(cx);
+                if let (true, Some(next)) = (self.submit_as(follow_up, window, cx), next) {
+                    self.switch_thread(window, cx, |view, _, cx| view.focus_thread(next, cx));
+                    self.land(cx);
+                }
+            }
+            Does::StartAndDraftAnother => {
+                let index = self.focused(cx);
+                let binding = self.panes[index].read(cx).draft().map(|draft| draft.binding.clone());
+                if let (true, Some(binding)) = (self.submit_as(follow_up, window, cx), binding) {
+                    self.open_draft_like(binding, cx);
+                    self.land(cx);
+                }
+            }
+            Does::Send => {
+                self.submit_as(follow_up, window, cx);
+            }
         }
     }
 
@@ -715,20 +739,85 @@ impl CockpitView {
     fn composer_stands(&self, window: &Window, cx: &gpui::App) -> Stands {
         let focus = window.context_stack();
         let within = |name: &str| focus.iter().any(|context| context.contains(name));
-        let running = || {
-            self.focused_thread(cx)
-                .and_then(|thread| self.cockpit.read(cx).thread(thread))
-                .is_some_and(|open| open.needs_queue())
-        };
+        let cockpit = self.cockpit.read(cx);
+        let thread = self.focused_thread(cx).and_then(|thread| cockpit.thread(thread));
         if within("Decision") {
             Stands::Decision
         } else if within(ferrite_ui::keymap::NEXT_STEPS) && within("ComposerEmpty") {
             Stands::NextStep
-        } else if running() {
-            Stands::Running
+        } else if let Some(thread) = thread {
+            match thread.needs_queue() {
+                true => Stands::Running,
+                false => Stands::Idle,
+            }
+        } else if self.panes.get(self.focused(cx)).is_some_and(|pane| pane.identity.draft().is_some()) {
+            Stands::Draft
         } else {
-            Stands::Resting
+            Stands::Elsewhere
         }
+    }
+}
+
+impl CockpitView {
+    /// What a key now sends or answers.
+    fn shown_to_answer(&self, cx: &gpui::App) -> Option<Shown> {
+        let pane = self.panes.get(self.focused(cx))?;
+        Some(Shown {
+            pane: pane.identity,
+            request: self.shown_request(pane, cx).map(|request| request.handle),
+            words: !pane.read(cx).composer.read(cx).is_empty(),
+        })
+    }
+
+    /// ⌘⏎ went on to the Pane now shown.
+    fn land(&mut self, cx: &gpui::App) {
+        self.sends.landed = self.shown_to_answer(cx).map(Landed::on);
+    }
+
+    /// A frame draws what the last ⌘⏎ went on to.
+    pub(super) fn see_landed(&mut self, cx: &gpui::App) {
+        let shown = self.shown_to_answer(cx);
+        let landed = self.sends.landed.take().and_then(|landed| landed.follow(shown));
+        self.sends.landed = landed.map(|landed| landed.drawn(cx.background_executor().now()));
+    }
+
+    /// Whether the key now pressed may not send or answer what is shown: it
+    /// is a key held down, or the operator cannot have seen it yet
+    /// (`landed`).
+    pub(super) fn unread(&mut self, window: &Window, cx: &gpui::App) -> bool {
+        let shown = self.shown_to_answer(cx);
+        self.sends.landed = self.sends.landed.take().and_then(|landed| landed.follow(shown));
+        let now = cx.background_executor().now();
+        window.key_is_held() || self.sends.landed.as_ref().is_some_and(|landed| landed.unread(now))
+    }
+
+    /// Every key that sends or answers stops at the window's root while what
+    /// it would act on is `unread`. A digit answers too, and types then
+    /// instead (`pick_or_type`).
+    pub(super) fn hold_unread<E: InteractiveElement>(mut root: E, cx: &mut Context<Self>) -> E {
+        macro_rules! hold {
+            ($($action:ty),+ $(,)?) => {$(
+                root = root.capture_action(cx.listener(|view, _: &$action, window, cx| {
+                    if view.unread(window, cx) {
+                        cx.stop_propagation();
+                    }
+                }));
+            )+};
+        }
+        hold!(
+            Submit,
+            CommandEnter,
+            ferrite_pane::composer::SendNextStep,
+            ferrite_pane::decision::Confirm,
+            ferrite_pane::decision::Dismiss,
+            Allow,
+            AllowOnce,
+            Always,
+            AlwaysAllow,
+            Deny,
+            DenyOnce,
+        );
+        root
     }
 }
 
@@ -737,14 +826,15 @@ impl CockpitView {
         self.submit_as(self.prefs.settings.follow_up, window, cx);
     }
 
-    /// ⏎, with what a message does if a turn runs.
-    pub(super) fn submit_as(&mut self, follow_up: FollowUp, window: &mut Window, cx: &mut Context<Self>) {
+    /// ⏎, with what a message does if a turn runs. Whether a message left
+    /// the Composer.
+    pub(super) fn submit_as(&mut self, follow_up: FollowUp, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.side_chat_holds_focus(window, cx) {
             self.submit_side_chat(cx);
-            return;
+            return false;
         }
         if self.panes.get(self.focused(cx)).map(|pane| pane.read(cx).composer.clone()).is_some_and(|line| line.update(cx, |line, cx| line.holds_send(window, cx))) {
-            return;
+            return false;
         }
         // The card's ↵ is its confirm — but in a machine's folder browser,
         // once it is moved, it adds the folder it shows.
@@ -752,24 +842,24 @@ impl CockpitView {
             let typed = card.update(cx, |card, cx| card.take_remote_path(window, cx));
             if let Some(path) = typed {
                 self.adopt_editor_directory(path, cx);
-                return;
+                return false;
             }
             if card.read(cx).ready() {
                 self.confirm_project_editor(cx);
             }
-            return;
+            return false;
         }
         if let Some(sheet) = self.placement_sheet(cx) {
             sheet.update(cx, |sheet, cx| sheet.confirm(cx));
-            return;
+            return false;
         }
         if self.nav_view.read(cx).snooze_line().is_some() {
             self.nav_view.update(cx, |nav, cx| nav.finish_snooze(true, cx));
-            return;
+            return false;
         }
         if self.rename.is_open() {
             self.finish_rename(true, cx);
-            return;
+            return false;
         }
         // A draft's ↵ (#29): on a band chip it opens that chip's popover;
         // on the prompt line it is the first send — the bootstrap — or a
@@ -783,28 +873,28 @@ impl CockpitView {
             match band_focus {
                 Some(chip) => self.open_band_menu(chip, cx),
                 None if self.typed_import(window, cx) => {}
-                None => self.bootstrap_draft(self.focused(cx), cx),
+                None => return self.bootstrap_draft(self.focused(cx), cx),
             }
-            return;
+            return false;
         }
         let Some(thread) = self.focused_thread(cx) else {
-            return;
+            return false;
         };
         if !self.panes[self.focused(cx)].read(cx).is_main() {
-            return;
+            return false;
         }
         // ↵ on an empty line sends a pending question whose every question
         // is answered (digits toggled a multi-select; ↵ sends it).
         let pane = Entity::clone(&self.panes[self.focused(cx)]);
         if pane.read(cx).composer.read(cx).is_empty() && self.send_ready_question(&pane, cx) {
-            return;
+            return false;
         }
         if self.typed_import(window, cx) {
-            return;
+            return false;
         }
         let composer = self.panes[self.focused(cx)].read(cx).composer.clone();
         if !self.admit_files(self.focused(cx), cx) {
-            return;
+            return false;
         }
         let draft = composer.update(cx, |composer, cx| composer.take_draft(cx));
         let text = draft.prompt().trim().to_string();
@@ -830,16 +920,17 @@ impl CockpitView {
                     cx,
                 ),
             }
-            return;
+            return false;
         }
         if text.is_empty() {
             // Enter on an empty line takes a held prompt back to edit it.
             self.take_back_held(thread, cx);
-            return;
+            return false;
         }
         // Typing does not wait for the agent; sending does.
         self.send_draft(thread, draft, text, follow_up, cited, cx);
         cx.notify();
+        true
     }
 
     /// Backspace on an EMPTY Composer line clears the held prompt — the
