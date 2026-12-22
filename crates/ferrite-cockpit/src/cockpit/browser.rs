@@ -1692,6 +1692,7 @@ fn failed_page(tab: &ferrite_core::browser::Tab, error: String) -> PageState {
 #[cfg(feature = "browser-smoke")]
 #[derive(Debug)]
 pub(super) struct SmokePage {
+    pub(super) title: String,
     pub(super) zoom: u16,
     pub(super) found: Option<ferrite_pane::visual::web::Found>,
     pub(super) dev_tools: bool,

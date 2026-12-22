@@ -37,6 +37,7 @@ impl CockpitView {
         let browser = self.browsers.threads.get(&thread)?;
         let page = browser.pages.get(&browser.state.active?)?;
         Some(super::SmokePage {
+            title: page.native.state().title,
             zoom: page.native.zoom(),
             found: page.native.state().found,
             dev_tools: page.native.dev_tools_open(),

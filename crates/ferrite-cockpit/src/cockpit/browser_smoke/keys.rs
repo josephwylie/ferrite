@@ -28,8 +28,8 @@ struct Said {
     ratio: f64,
 }
 
-fn said(tab: &Tab) -> Option<Said> {
-    let mut parts = tab.title.split('|');
+fn said(title: &str) -> Option<Said> {
+    let mut parts = title.split('|');
     Some(Said {
         field: parts.next()?.to_owned(),
         key: parts.next()?.to_owned(),
@@ -73,13 +73,13 @@ impl Scenario {
         let page = view.read(cx).browser_smoke_page(thread).ok_or("no page")?;
         let keys_url = format!("{url}keys");
         let on_keys = tab.url == keys_url;
-        let text = said(&tab);
+        let text = said(&page.title);
         let field = text.as_ref().map_or("", |said| said.field.as_str());
         let key = text.as_ref().map_or("", |said| said.key.as_str());
         let ratio = text.as_ref().map_or(0., |said| said.ratio);
         let found = page.found.map(|found| (found.count, found.active));
         let drawn = |window: &mut Window, selector: &str| window.debug_bounds(selector).is_some();
-        let waits = |what: &str| Err(format!("{what}: {} \"{}\", {page:?}", tab.url, tab.title));
+        let waits = |what: &str| Err(format!("{what}: {} \"{}\", {page:?}", tab.url, page.title));
         match self.stage {
             0 => {
                 if tab.url != url || !click(window, cx, "browser-address") {
