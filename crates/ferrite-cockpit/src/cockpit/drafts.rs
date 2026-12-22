@@ -492,34 +492,32 @@ impl CockpitView {
             .roster()
             .current_thread()
             .and_then(|thread| self.cockpit.read(cx).project_of(thread));
-        // A second press with a draft already up must not stack another:
-        // focus the standing draft and re-aim it at the caller's target.
+        // A second press with a draft already up must not stack another: it
+        // goes on to the next standing draft, so every one is in reach.
         // A draft mid-bootstrap is on its way out and does not count.
-        if let Some(index) = self
-            .panes
-            .iter()
-            .position(|pane| pane.identity.draft().is_some_and(|draft| self.draft_start(draft, cx).is_none()))
-        {
+        let drafts = self.standing_drafts(cx);
+        let at = drafts.iter().position(|index| *index == self.focused(cx));
+        if let Some(&index) = drafts.get(at.map_or(0, |at| (at + 1) % drafts.len())) {
             // The standing draft is re-aimed at the Project as well: the
             // chip must not sit there naming the Project of an earlier
-            // press while the operator is in another.
+            // press while the operator is in another. Words that did not
+            // start, or that the key only walks past, stay aimed where they
+            // were, with why.
             let aim = chosen.or(current);
-            let identity = self.panes[index].identity;
-            self.panes[index].update_draft(cx, |draft| {
-                draft.binding.choose_target(target);
-                if let Some(aim) = aim {
-                    draft.binding.choose_project(aim);
-                    draft.error = None;
-                }
-            });
-            self.cockpit.update(cx, |cockpit, _| cockpit.focus(identity));
-            // The draft may be the Pane focused as the Factory or the PRs
-            // opened, so focus never moves to leave them: give the board
-            // back here.
-            self.leave_destination();
-            self.sync_panes(cx);
-            self.notify_part(parts::Part::Pane(identity), cx);
-            cx.notify();
+            let pane = self.panes[index].read(cx);
+            let walked = at.is_some() && drafts.len() > 1;
+            let failed = pane.draft().is_some_and(|draft| draft.error.is_some());
+            let keeps = chosen.is_none() && (walked || failed) && !pane.composer.read(cx).is_empty();
+            if !keeps {
+                self.panes[index].update_draft(cx, |draft| {
+                    draft.binding.choose_target(target);
+                    if let Some(aim) = aim {
+                        draft.binding.choose_project(aim);
+                        draft.error = None;
+                    }
+                });
+            }
+            self.show_draft(self.panes[index].identity, cx);
             return;
         }
         // A Project the caller named outright wins, then the current
@@ -536,6 +534,47 @@ impl CockpitView {
         };
         let binding = ferrite_core::draft::DraftBinding::new(provider, project, target);
         self.spawn_draft_pane(binding, cx);
+        cx.notify();
+    }
+
+    /// The new Panes not on their way to a Thread, in the board's order.
+    fn standing_drafts(&self, cx: &gpui::App) -> Vec<usize> {
+        let stands = |pane: &CockpitPane| pane.identity.draft().is_some_and(|draft| self.draft_start(draft, cx).is_none());
+        (0..self.panes.len()).filter(|index| stands(&self.panes[*index])).collect()
+    }
+
+    /// An empty draft with the choices of the one just sent, but for the
+    /// checkout that one took: a new worktree is made for each, and any
+    /// other is the Project's own.
+    pub(super) fn open_draft_like(
+        &mut self,
+        mut binding: ferrite_core::draft::DraftBinding,
+        cx: &mut Context<Self>,
+    ) {
+        if *binding.target() != DraftTarget::New {
+            binding.choose_target(DraftTarget::Main);
+        }
+        let empty = |index: &usize| self.panes[*index].read(cx).composer.read(cx).is_empty();
+        let Some(index) = self.standing_drafts(cx).into_iter().find(empty) else {
+            self.spawn_draft_pane(binding, cx);
+            cx.notify();
+            return;
+        };
+        let identity = self.panes[index].identity;
+        self.rebind_draft(identity, binding.project(), cx);
+        self.panes[index].update_draft(cx, |draft| draft.binding = binding);
+        self.show_draft(identity, cx);
+    }
+
+    /// Show the standing draft `identity`.
+    fn show_draft(&mut self, identity: PaneIdentity, cx: &mut Context<Self>) {
+        self.cockpit.update(cx, |cockpit, _| cockpit.focus(identity));
+        // The draft may be the Pane focused as the Factory or the PRs
+        // opened, so focus never moves to leave them: give the board
+        // back here.
+        self.leave_destination();
+        self.sync_panes(cx);
+        self.notify_part(parts::Part::Pane(identity), cx);
         cx.notify();
     }
 
@@ -775,10 +814,7 @@ impl CockpitView {
                 continue;
             };
             let show = cx.listener(move |view, _, _, cx| {
-                view.cockpit.update(cx, |cockpit, _| cockpit.focus(PaneIdentity::Draft(id)));
-                view.leave_destination();
-                view.sync_panes(cx);
-                cx.notify();
+                view.show_draft(PaneIdentity::Draft(id), cx);
             });
             window.push_notification(
                 Notification::new()

@@ -1578,6 +1578,7 @@ impl CockpitView {
         self.present_user_commands(window, cx);
         self.present_account_warnings(window, cx);
         self.present_failed_starts(window, cx);
+        self.see_landed(cx);
         self.present_asked(window, cx);
         self.retire_task_toasts(window, cx);
         self.place_toasts(window, cx);
@@ -1883,23 +1884,11 @@ impl CockpitView {
                         }
                     }))
                     .on_action(cx.listener(Self::unqueue_from_backspace))
-                    .on_action(cx.listener(Self::allow))
-                    .on_action(cx.listener(Self::deny))
-                    .on_action(cx.listener(Self::always))
                     .on_action(cx.listener(|view, _: &AttachFiles, _, cx| {
                         let index = view.focused(cx);
                         if view.panes.get(index).is_some_and(|pane| pane.read(cx).is_main()) {
                             view.attach_files(index, false, cx);
                         }
-                    }))
-                    .on_action(cx.listener(|view, _: &AllowOnce, window, cx| {
-                        view.answer_chorded(Answer::Allow, window, cx)
-                    }))
-                    .on_action(cx.listener(|view, _: &DenyOnce, window, cx| {
-                        view.answer_chorded(Answer::Deny, window, cx)
-                    }))
-                    .on_action(cx.listener(|view, _: &AlwaysAllow, window, cx| {
-                        view.answer_chorded(Answer::Always, window, cx)
                     }))
                     .on_action(cx.listener(Self::close_thread))
                     .on_action(cx.listener(|view, _: &TranscriptPageUp, window, cx| {
@@ -1929,6 +1918,7 @@ impl CockpitView {
                         view.pick_or_type(3, "4", window, cx)
                     }))
                     .map(|root| self.register_decision_actions(root, cx))
+                    .map(|root| Self::hold_unread(root, cx))
             })
             .on_action(cx.listener(Self::interrupt))
             .on_action(cx.listener(Self::next_thread))

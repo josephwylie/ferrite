@@ -180,7 +180,8 @@ A window command unanswered in 30 s (`FV_TIMEOUT=<seconds>`) exits 1, naming it 
 - `key` presses each key and lets it go, as a keyboard does, so `enter` or `space` on
   a focused control (a Panel tab, `+`, a pull request's segment) clicks it from the
   release. It reports `unhandled` keys nothing took, the press or the release: the
-  focus is not where you think.
+  focus is not where you think. `held:cmd-enter` is that key repeating while it is
+  held down.
   The keymap is the platform's: on Linux `ctrl` stands where macOS has `cmd`
   (`ctrl-,` opens Settings; `cmd-,` comes back unhandled).
 - `resize` never goes under the app window's least size; the answer says the size it

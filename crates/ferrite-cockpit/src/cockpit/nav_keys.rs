@@ -95,15 +95,17 @@ impl CockpitView {
         self.switch_thread(window, cx, |view, _, cx| view.focus_thread(thread, cx));
     }
 
-    /// The Thread below the shown one in the sidebar, wrapping, that is not
-    /// snoozed: a parked one is not in `thread_order`.
+    /// The Thread below the shown one in the sidebar, wrapping, that takes a
+    /// reply: not a snoozed or a working one. A parked one is not in
+    /// `thread_order`.
     pub(super) fn thread_to_answer_next(&self, cx: &App) -> Option<ThreadKey> {
         let order = self.thread_order(cx);
         let shown = self.focused_thread(cx);
         let after = order.iter().position(|thread| Some(*thread) == shown).map_or(0, |at| at + 1);
         let cockpit = self.cockpit.read(cx);
         order[after..].iter().chain(&order[..after]).copied().find(|thread| {
-            Some(*thread) != shown && cockpit.thread(*thread).is_some_and(|open| open.snooze().is_none())
+            Some(*thread) != shown
+                && cockpit.thread(*thread).is_some_and(|open| open.snooze().is_none() && !super::nav_view::works(open))
         })
     }
 

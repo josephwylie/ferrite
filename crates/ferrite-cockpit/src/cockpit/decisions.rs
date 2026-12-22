@@ -295,6 +295,18 @@ impl CockpitView {
         cx: &mut Context<Self>,
     ) -> E {
         element
+            .on_action(cx.listener(Self::allow))
+            .on_action(cx.listener(Self::deny))
+            .on_action(cx.listener(Self::always))
+            .on_action(cx.listener(|view, _: &AllowOnce, window, cx| {
+                view.answer_chorded(Answer::Allow, window, cx)
+            }))
+            .on_action(cx.listener(|view, _: &DenyOnce, window, cx| {
+                view.answer_chorded(Answer::Deny, window, cx)
+            }))
+            .on_action(cx.listener(|view, _: &AlwaysAllow, window, cx| {
+                view.answer_chorded(Answer::Always, window, cx)
+            }))
             .on_action(cx.listener(|view, _: &decision::SelectNext, window, cx| {
                 view.decision_key(DecisionKey::Step(1), window, cx)
             }))
@@ -627,7 +639,7 @@ impl CockpitView {
     /// keyboard): on an empty line — or wherever no line is being typed —
     /// it picks row `option` of the request this Pane shows (a single
     /// single-select question then answers at once); with text on the line,
-    /// or nothing to pick, it is a digit again.
+    /// a request nobody has read, or nothing to pick, it is a digit again.
     pub(super) fn pick_or_type(
         &mut self,
         option: usize,
@@ -641,6 +653,7 @@ impl CockpitView {
             .get(index)
             .is_some_and(|pane| pane.read(cx).is_main() && !pane.read(cx).composer.read(cx).is_empty());
         if !typing
+            && !self.unread(window, cx)
             && self.decision_key_taken(index, decisions::DecisionKey::Pick(option), window, cx)
         {
             return;

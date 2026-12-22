@@ -22,9 +22,11 @@
 //! hands it back to the Composer with that file to retry.
 
 mod command_enter;
+mod landed;
 
 use super::*;
 use command_enter::{Does, Stands};
+use landed::{Landed, Shown};
 use ferrite_core::prompt_queue::{Admission, FollowUp};
 use ferrite_core::draft_content::DraftContent;
 use ferrite_core::ThreadKey;
@@ -54,6 +56,8 @@ pub(crate) struct Sends {
     /// Names the next draft shown while its files land.
     next_landing: u64,
     held: HashMap<ThreadKey, Vec<Held>>,
+    /// What the last ⌘⏎ went on to.
+    landed: Option<Landed>,
 }
 
 struct Held {
@@ -715,18 +719,15 @@ impl CockpitView {
                 let next = self.thread_to_answer_next(cx);
                 if let (true, Some(next)) = (self.submit_as(follow_up, window, cx), next) {
                     self.switch_thread(window, cx, |view, _, cx| view.focus_thread(next, cx));
+                    self.land(cx);
                 }
             }
             Does::StartAndDraftAnother => {
                 let index = self.focused(cx);
                 let binding = self.panes[index].read(cx).draft().map(|draft| draft.binding.clone());
                 if let (true, Some(binding)) = (self.submit_as(follow_up, window, cx), binding) {
-                    let target = match binding.target() {
-                        DraftTarget::New => DraftTarget::New,
-                        _ => DraftTarget::Main,
-                    };
-                    let provider = binding.provider().clone();
-                    self.open_draft_with_choice(target, provider, Some(binding.project()), cx);
+                    self.open_draft_like(binding, cx);
+                    self.land(cx);
                 }
             }
             Does::Send => {
@@ -756,6 +757,68 @@ impl CockpitView {
         } else {
             Stands::Elsewhere
         }
+    }
+}
+
+impl CockpitView {
+    /// What a key now sends or answers.
+    fn shown_to_answer(&self, cx: &gpui::App) -> Option<Shown> {
+        let index = self.focused(cx);
+        Some(Shown {
+            pane: self.panes.get(index)?.identity,
+            request: self.shown_request(index, cx).map(|request| request.handle),
+        })
+    }
+
+    /// ⌘⏎ went on to the Pane now shown.
+    fn land(&mut self, cx: &gpui::App) {
+        self.sends.landed = self.shown_to_answer(cx).map(Landed::on);
+    }
+
+    /// A frame draws what the last ⌘⏎ went on to.
+    pub(super) fn see_landed(&mut self, cx: &gpui::App) {
+        let shown = self.shown_to_answer(cx);
+        let landed = self.sends.landed.take().and_then(|landed| landed.follow(shown));
+        self.sends.landed = landed.map(|landed| landed.drawn(cx.background_executor().now()));
+    }
+
+    /// Whether the key now pressed may not send or answer what is shown: it
+    /// is a key held down, or the operator cannot have seen it yet
+    /// (`landed`).
+    pub(super) fn unread(&mut self, window: &Window, cx: &gpui::App) -> bool {
+        let shown = self.shown_to_answer(cx);
+        self.sends.landed = self.sends.landed.take().and_then(|landed| landed.follow(shown));
+        let now = cx.background_executor().now();
+        window.key_is_held() || self.sends.landed.as_ref().is_some_and(|landed| landed.unread(now))
+    }
+
+    /// Every key that sends or answers stops at the window's root while what
+    /// it would act on is `unread`. A digit answers too, and types then
+    /// instead (`pick_or_type`).
+    pub(super) fn hold_unread<E: InteractiveElement>(mut root: E, cx: &mut Context<Self>) -> E {
+        macro_rules! hold {
+            ($($action:ty),+ $(,)?) => {$(
+                root = root.capture_action(cx.listener(|view, _: &$action, window, cx| {
+                    if view.unread(window, cx) {
+                        cx.stop_propagation();
+                    }
+                }));
+            )+};
+        }
+        hold!(
+            Submit,
+            CommandEnter,
+            ferrite_pane::composer::SendNextStep,
+            ferrite_pane::decision::Confirm,
+            ferrite_pane::decision::Dismiss,
+            Allow,
+            AllowOnce,
+            Always,
+            AlwaysAllow,
+            Deny,
+            DenyOnce,
+        );
+        root
     }
 }
 

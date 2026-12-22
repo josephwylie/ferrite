@@ -473,7 +473,7 @@ Windows window.
   transcript's foot, a Decision's card or a failed turn's Retry, in view
   and with no sheet up: then their foot stands just over it, never over
   the Pane's head unless only that keeps Allow and Deny clear. With no
-  Composer there, they stand in the board's lower right corner
+  Composer there, or a Draft's, whose question stands right over it, they stand in the board's lower right corner
   (`toast_home`). A sheet holds the keys and the pointer, so the row
   under it waits and the toasts stay home rather than rise into its
   card. So they read

@@ -190,7 +190,7 @@ impl CockpitView {
     /// Pane (`lower_right`), their right edge on its box's and their foot
     /// `TOAST_GAP` over its stack, or over what the operator answers at its
     /// transcript's foot when they would cover it (`toast_foot`). With no
-    /// Composer there, or the Factory or the pull requests in the board's
+    /// Composer there, a new Thread's, or the Factory or the pull requests in the board's
     /// place, the board's lower right corner (`TOAST_FOOT`). A sheet up
     /// holds the keys and the pointer: the row under it waits, and the
     /// toasts stay home rather than rise into its card. So do they for a
@@ -206,6 +206,10 @@ impl CockpitView {
         let tall = toasts_tall(window, cx);
         let over_composer = lower_right(panes).and_then(|(index, pane)| {
             let shown = &self.panes[index];
+            // A new Thread's question stands right over its Composer.
+            if shown.identity.draft().is_some() {
+                return None;
+            }
             let geometry = shown.read(cx).geometry.get();
             let (field, stack) = (geometry.composer?, geometry.stack?);
             let in_sight = || shown.read(cx).transcript().is_some_and(|transcript| transcript.read(cx).tail_in_view());

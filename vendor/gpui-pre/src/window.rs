@@ -1352,6 +1352,7 @@ pub struct Window {
     #[cfg(feature = "profiler")]
     window_profiler: profiler::WindowProfiler,
     last_input_modality: InputModality,
+    key_is_held: bool,
     touch_gestures: TouchGestureRecognizer,
     touch_prediction_enabled: bool,
     long_press_timer: Option<Task<()>>,
@@ -2190,6 +2191,7 @@ impl Window {
             #[cfg(feature = "profiler")]
             window_profiler: profiler::WindowProfiler::new(handle.window_id())?,
             last_input_modality: InputModality::Mouse,
+            key_is_held: false,
             touch_gestures: TouchGestureRecognizer::new(
                 cx.platform
                     .gestures()
@@ -3246,6 +3248,12 @@ impl Window {
     /// This is used for focus-visible styling to show focus indicators only for keyboard navigation.
     pub fn last_input_was_keyboard(&self) -> bool {
         self.last_input_modality == InputModality::Keyboard
+    }
+
+    /// Whether the key event now being dispatched is a held key repeating
+    /// (`KeyDownEvent::is_held`), for the actions it runs.
+    pub fn key_is_held(&self) -> bool {
+        self.key_is_held
     }
 
     pub(crate) fn last_input_was_touch(&self) -> bool {
@@ -6019,7 +6027,11 @@ impl Window {
         if let Some(any_mouse_event) = event.mouse_event() {
             self.dispatch_mouse_event(any_mouse_event, cx);
         } else if let Some(any_key_event) = event.keyboard_event() {
+            self.key_is_held = any_key_event
+                .downcast_ref::<KeyDownEvent>()
+                .is_some_and(|key_down| key_down.is_held);
             self.dispatch_key_event(any_key_event, cx);
+            self.key_is_held = false;
         } else if let Some(touch_event) = event.touch_event() {
             self.dispatch_touch_event(touch_event, cx);
         }
