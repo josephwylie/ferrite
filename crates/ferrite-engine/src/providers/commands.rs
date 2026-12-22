@@ -339,15 +339,16 @@ fn claude_initialize<T>(
                 "Provider closed during command discovery",
             ));
         }
-        if let Some(capabilities) = super::claude::wire::parse_capabilities(&line, "commands") {
+        let Ok(value) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if let Some(capabilities) = super::claude::wire::parse_capabilities(&value, "commands") {
             return Ok(pick(capabilities));
         }
-        if let Ok(value) = serde_json::from_str::<Value>(&line) {
-            if value["response"]["request_id"] == "commands"
-                && value["response"]["subtype"] == "error"
-            {
-                return Err(io::Error::other(value["response"]["error"].to_string()));
-            }
+        if value["response"]["request_id"] == "commands"
+            && value["response"]["subtype"] == "error"
+        {
+            return Err(io::Error::other(value["response"]["error"].to_string()));
         }
     }
 }

@@ -77,17 +77,16 @@ use ferrite_core::{
     RateLimitWindow, SessionEvent, ToolResult, TurnOutcome, UsageDetails, UsageScope,
 };
 
-/// The answer to spawn's initialize control request, if this line is it.
+/// The answer to spawn's initialize control request, if this frame is it.
 ///
 /// The response carries the CLI's whole configured surface — commands,
 /// subagents, output styles, account; only the two fields Ferrite acts on are
 /// lifted out, and a response missing them yields defaults rather than an
 /// error, because an unknown capability must read as unknown.
 pub(in crate::providers) fn parse_capabilities(
-    line: &str,
+    value: &Value,
     request_id: &str,
 ) -> Option<ClaudeCapabilities> {
-    let value: Value = serde_json::from_str(line).ok()?;
     if value.get("type")?.as_str()? != "control_response" {
         return None;
     }
@@ -814,8 +813,7 @@ pub(super) fn parse_usage_details_value(value: &Value) -> Option<SessionEvent> {
 /// Subscription windows arrive as their own line, independently of token
 /// usage. Keep their provider reset instants, but normalize utilization so
 /// both providers feed the same compact meter.
-pub(super) fn parse_rate_limits(line: &str) -> Option<SessionEvent> {
-    let value: Value = serde_json::from_str(line).ok()?;
+pub(super) fn parse_rate_limits(value: &Value) -> Option<SessionEvent> {
     if value.get("type")?.as_str()? != "rate_limit_event" {
         return None;
     }
@@ -1663,6 +1661,10 @@ fn describe_error(subtype: &str, text: &str, errors: Option<&Value>) -> String {
 mod tests {
     use super::*;
 
+    fn parse_capabilities(line: &str, request_id: &str) -> Option<ClaudeCapabilities> {
+        super::parse_capabilities(&serde_json::from_str(line).ok()?, request_id)
+    }
+
     #[test]
     fn dropped_images_are_native_blocks_and_other_files_stay_references() {
         use base64::Engine;
@@ -1898,7 +1900,7 @@ mod tests {
 
     #[test]
     fn unified_rate_limit_windows_are_normalized() {
-        let event = parse_rate_limits(r#"{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":0.52,"resetsAt":11},"seven_day":{"utilization":0.08,"resetsAt":22}}}}"#).unwrap();
+        let event = parse_rate_limits(&serde_json::from_str(r#"{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":0.52,"resetsAt":11},"seven_day":{"utilization":0.08,"resetsAt":22}}}}"#).unwrap()).unwrap();
         assert_eq!(
             event,
             SessionEvent::RateLimits {

@@ -1333,133 +1333,134 @@ impl Reader {
             ..
         } = self;
         let stdin = &shared.stdin;
-        if let Ok(value) = serde_json::from_str::<serde_json::Value>(text) {
-            // Read before the line is handed on.
-            server.note_subagent_calls(&value);
-            shells.observe(&value, sender);
-            if lock(&shared.file_search).observe(&value) {
-                return Ok(());
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+            return Ok(());
+        };
+        // Read before the line is handed on.
+        server.note_subagent_calls(&value);
+        shells.observe(&value, sender);
+        if lock(&shared.file_search).observe(&value) {
+            return Ok(());
+        }
+        if lock(&shared.rewinds).observe(&value, stdin) {
+            return Ok(());
+        }
+        if server.observe(&value) {
+            return Ok(());
+        }
+        if let Some(refusal) = wire::refusal(&value) {
+            // A failed write means the CLI is gone, which EOF reports.
+            let _ = write_stdin_line(stdin, &refusal);
+            return Ok(());
+        }
+        let queue_events = lock(&shared.queue).observe(&value);
+        for event in queue_events {
+            send(sender, event)?;
+        }
+        lock(&shared.suggestions).observe(&value);
+        lock(&shared.skills).observe(&value);
+        lock(&shared.requests).observe(&value);
+        let response = &value["response"];
+        // Released before any event is sent: `set_setting` takes this
+        // lock on the UI thread, the thread that drains the channel,
+        // so holding it while parked on a full channel would wait
+        // out a frame that can never come.
+        let setting = if value["type"] == "control_response" {
+            let mut pending = lock(&shared.setting_reply);
+            let answers = pending.as_ref().is_some_and(|(id, _)| {
+                response["request_id"].as_str() == Some(id.as_str())
+            });
+            answers.then(|| pending.take().expect("matched above").1)
+        } else {
+            None
+        };
+        if value["type"] == "control_response" {
+            let mut limits = lock(&shared.limits_reply);
+            if limits.as_deref().is_some_and(|id| response["request_id"].as_str() == Some(id)) {
+                *limits = None;
+                drop(limits);
+                return send(sender, wire::parse_account_usage(response));
             }
-            if lock(&shared.rewinds).observe(&value, stdin) {
-                return Ok(());
-            }
-            if server.observe(&value) {
-                return Ok(());
-            }
-            if let Some(refusal) = wire::refusal(&value) {
-                // A failed write means the CLI is gone, which EOF reports.
-                let _ = write_stdin_line(stdin, &refusal);
-                return Ok(());
-            }
-            let queue_events = lock(&shared.queue).observe(&value);
-            for event in queue_events {
-                send(sender, event)?;
-            }
-            lock(&shared.suggestions).observe(&value);
-            lock(&shared.skills).observe(&value);
-            lock(&shared.requests).observe(&value);
-            let response = &value["response"];
-            // Released before any event is sent: `set_setting` takes this
-            // lock on the UI thread, the thread that drains the channel,
-            // so holding it while parked on a full channel would wait
-            // out a frame that can never come.
-            let setting = if value["type"] == "control_response" {
-                let mut pending = lock(&shared.setting_reply);
-                let answers = pending.as_ref().is_some_and(|(id, _)| {
-                    response["request_id"].as_str() == Some(id.as_str())
-                });
-                answers.then(|| pending.take().expect("matched above").1)
+        }
+        if let Some(reply) = setting {
+            let result = if response["subtype"] == "success" {
+                Ok(())
             } else {
-                None
+                Err(io::Error::other(
+                    response["error"]
+                        .as_str()
+                        .unwrap_or("setting change refused"),
+                ))
             };
-            if value["type"] == "control_response" {
-                let mut limits = lock(&shared.limits_reply);
-                if limits.as_deref().is_some_and(|id| response["request_id"].as_str() == Some(id)) {
-                    *limits = None;
-                    drop(limits);
-                    return send(sender, wire::parse_account_usage(response));
-                }
-            }
-            if let Some(reply) = setting {
-                let result = if response["subtype"] == "success" {
-                    Ok(())
-                } else {
-                    Err(io::Error::other(
-                        response["error"]
-                            .as_str()
-                            .unwrap_or("setting change refused"),
-                    ))
-                };
-                let _ = reply.send(result);
-                return Ok(());
-            }
-            if value["type"] == "system" && value["subtype"] == "init" {
-                menu.init_line(&value, stdin);
-            }
-            if value["type"] == "control_response" {
-                if let Some(step) = menu.take(response["request_id"].as_str().unwrap_or_default())
-                {
-                    if let Some(event) = menu.answered(step, text, &value, stdin) {
-                        send(sender, event)?;
-                    }
-                    return Ok(());
-                }
-            }
-            let control = lock(&shared.control_replies)
-                .remove(response["request_id"].as_str().unwrap_or_default());
-            if let Some(action) = control {
-                if response["subtype"] != "success" {
-                    let message = response["error"].as_str().unwrap_or("control refused");
-                    send(
-                        sender,
-                        SessionEvent::ControlRefused {
-                            control: action,
-                            message: message.to_owned(),
-                        },
-                    )?;
-                    send(
-                        sender,
-                        SessionEvent::Activity(ferrite_core::activity::ActivityEvent::MainContent {
-                            id: None,
-                            event: ferrite_core::activity::ExecutionEvent::Notice {
-                                text: format!("control failed: {message}"),
-                            },
-                        }),
-                    )?;
-                    return Ok(());
-                }
-                if matches!(action, SessionControl::ReconnectMcp { .. }) {
-                    let id = format!(
-                        "{}_mcp",
-                        response["request_id"].as_str().unwrap_or("req_unknown")
-                    );
-                    lock(&shared.control_replies).insert(id.clone(), SessionControl::RefreshMcp);
-                    let request = serde_json::json!({
-                        "type": "control_request",
-                        "request_id": id,
-                        "request": {"subtype": "mcp_status"},
-                    });
-                    if let Err(error) = write_stdin_line(stdin, &request) {
-                        lock(&shared.control_replies)
-                            .remove(request["request_id"].as_str().unwrap_or_default());
-                        let _ = sender.send(SessionEvent::Activity(
-                            ferrite_core::activity::ActivityEvent::MainContent {
-                                id: None,
-                                event: ferrite_core::activity::ExecutionEvent::Notice {
-                                    text: format!("control failed: {error}"),
-                                },
-                            },
-                        ));
-                    }
-                }
-                for event in control_events(&action, &response["response"]) {
+            let _ = reply.send(result);
+            return Ok(());
+        }
+        if value["type"] == "system" && value["subtype"] == "init" {
+            menu.init_line(&value, stdin);
+        }
+        if value["type"] == "control_response" {
+            if let Some(step) = menu.take(response["request_id"].as_str().unwrap_or_default())
+            {
+                if let Some(event) = menu.answered(step, &value, stdin) {
                     send(sender, event)?;
                 }
                 return Ok(());
             }
         }
+        let control = lock(&shared.control_replies)
+            .remove(response["request_id"].as_str().unwrap_or_default());
+        if let Some(action) = control {
+            if response["subtype"] != "success" {
+                let message = response["error"].as_str().unwrap_or("control refused");
+                send(
+                    sender,
+                    SessionEvent::ControlRefused {
+                        control: action,
+                        message: message.to_owned(),
+                    },
+                )?;
+                send(
+                    sender,
+                    SessionEvent::Activity(ferrite_core::activity::ActivityEvent::MainContent {
+                        id: None,
+                        event: ferrite_core::activity::ExecutionEvent::Notice {
+                            text: format!("control failed: {message}"),
+                        },
+                    }),
+                )?;
+                return Ok(());
+            }
+            if matches!(action, SessionControl::ReconnectMcp { .. }) {
+                let id = format!(
+                    "{}_mcp",
+                    response["request_id"].as_str().unwrap_or("req_unknown")
+                );
+                lock(&shared.control_replies).insert(id.clone(), SessionControl::RefreshMcp);
+                let request = serde_json::json!({
+                    "type": "control_request",
+                    "request_id": id,
+                    "request": {"subtype": "mcp_status"},
+                });
+                if let Err(error) = write_stdin_line(stdin, &request) {
+                    lock(&shared.control_replies)
+                        .remove(request["request_id"].as_str().unwrap_or_default());
+                    let _ = sender.send(SessionEvent::Activity(
+                        ferrite_core::activity::ActivityEvent::MainContent {
+                            id: None,
+                            event: ferrite_core::activity::ExecutionEvent::Notice {
+                                text: format!("control failed: {error}"),
+                            },
+                        },
+                    ));
+                }
+            }
+            for event in control_events(&action, &response["response"]) {
+                send(sender, event)?;
+            }
+            return Ok(());
+        }
         if *handshaking {
-            if let Some(capabilities) = wire::parse_capabilities(text, HANDSHAKE_REQUEST_ID) {
+            if let Some(capabilities) = wire::parse_capabilities(&value, HANDSHAKE_REQUEST_ID) {
                 // The MCP prompts are not in this menu yet; the settle
                 // that fetches them starts now, before spawn returns.
                 menu.begin(&capabilities.commands, stdin);
@@ -1510,7 +1511,7 @@ impl Reader {
         // The token count a line carries goes first, so the context
         // ring has moved by the time the line's own event lands — and
         // the result's count is in before the turn is over.
-        let events = lock(&shared.decoder).decode(text);
+        let events = lock(&shared.decoder).decode(&value);
         for event in events {
             if let SessionEvent::Commands { commands } = &event {
                 menu.announced(commands);
