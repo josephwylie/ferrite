@@ -14,6 +14,7 @@ history stays) and revives it later in place.
 - `thread-rename` changes the title in the sidebar and Pane header.
 - `thread-park` removes it from the open list; it shows under `Parked`.
 - `thread-revive` restarts the parked Thread with the same id and its history.
+- `thread-awake` a working Thread keeps the computer awake, and for a minute after.
 
 ## How to get to it (user POV)
 
@@ -41,6 +42,7 @@ Preconditions:
 - **Rename.** Run `fv cli -- thread rename 1 "Renamed probe"`. Answer `title: "Renamed probe"`; `fv shot thread-renamed` shows the new title in the sidebar and header (Linux: `fv text view-title` reads `Renamed probe`, and `fv text nav-list` lists it under `verify`).
 - **Park.** Run `fv cli -- thread close 1`, then `fv cli -- thread list`. List is `[]`; `fv shot thread-parked`: sidebar `Parked` shows `1` and `No open threads`; the Pane shows `What should we build in verify?`.
 - **Revive.** Run `fv cli -- thread revive 1 --args=--model --args=haiku --ready --timeout-ms 60000`. Same id `1`, `attention: idle` (Windows answered `done`, the state of its last turn). `fv cli -- agent read 1` still holds the PINEAPPLE exchange.
+- **Awake (Windows, macOS).** `powercfg /requests` (an elevated PowerShell; Git Bash mangles its argument) or `pmset -g assertions` lists the hold. Prompt `Use the Bash tool to run: sleep 25 . Then reply DONE.`: during the turn there is one entry, `Agents are working` under this checkout's `ferrite.exe` (macOS: `caffeinate`, `PreventUserIdleSystemSleep`). It is still there 50 s after the turn, gone after 65 s. During another turn, Settings › Behaviour, `settings-keep-awake` off removes it at once; Settings › Server, `settings-server-restart` leaves exactly one.
 
 ## Gotchas
 

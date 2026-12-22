@@ -375,6 +375,7 @@ fn server_defaults() -> crate::settings::ServerDefaults {
         codex_sandbox: Some("workspace-write".into()),
         placeholder_suggestions: true,
         auto_title: true,
+        keep_awake: true,
         factory_tasks_at_once: 3,
         linked_machines: false,
     }
@@ -1484,6 +1485,19 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 ok: Some(Done::ServerDefaults {
                     defaults: crate::settings::ServerDefaults {
                         auto_title: false,
+                        ..server_defaults()
+                    },
+                }),
+                error: None,
+            }),
+        ),
+        (
+            "reply_server_defaults_keep_awake_off",
+            Sample::Server(ServerMessage::Reply {
+                id: 238,
+                ok: Some(Done::ServerDefaults {
+                    defaults: crate::settings::ServerDefaults {
+                        keep_awake: false,
                         ..server_defaults()
                     },
                 }),
