@@ -2210,6 +2210,7 @@ fn a_message_waiting_on_its_file_outlives_its_machine(cx: &mut TestAppContext) {
     until(cx, |cx| view.read_with(cx, |view, _| view.pane_for(theirs).is_some()));
     draft_in(&view, theirs, "look at this", cx);
     let local = dir.join("notes.txt");
+    std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(&local, "on this computer").unwrap();
     view.update_in(cx, |view, window, cx| {
         let index = view.pane_for(theirs).unwrap();
