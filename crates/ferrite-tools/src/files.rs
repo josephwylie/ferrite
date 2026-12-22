@@ -1,19 +1,21 @@
 //! Files, the prototype's: the Panel's Files Surface (ADR 0039), the
 //! checkout's tree at the left and the open file beside it.
 //!
-//! - **Tree** (`tree`): `FILES_TREE_W` on a hairline, folders that open on
-//!   a press, git's colour on each name; a right-click on a row offers
-//!   `Attach as context`, `Copy ›` and `Show in Finder`, one off the rows
-//!   the Files menu. Go to file (⌘P) shows the tree's filter over it until
-//!   a file opens; `?` and words search inside the files, a row for each
-//!   match, which opens at its line.
+//! - **Head:** the Surface's one row (`SurfaceHead`): the open file's name
+//!   and save state, then what it offers (Show changes, its other face,
+//!   Word wrap, Copy contents), then the tree's toggle and the Files menu.
+//! - **Tree** (`tree`): as wide as its edge is dragged, one width for every
+//!   Thread, folders that open on a press, git's colour on each name; a
+//!   right-click on a row offers `Attach as context`, `Copy ›` and `Show in
+//!   Finder`, one off the rows the Files menu. Its filter is always over it
+//!   (⌘P takes the keyboard there); `?` and words search inside the files,
+//!   a row for each match, which opens at its line.
 //! - **Editor** (`editor`): a text file edits, with Auto save. Prose (a
 //!   `.md` or `.txt`) opens as the reader reads it — the reading face,
 //!   Markdown rendered — and `Show source` swaps in the editor; a line to
 //!   go to opens the source. An image opens in the Pane's lightbox, as one
 //!   in the conversation does; any other file that is no text names its
-//!   kind and offers its own app. Over it, only what the file offers: its
-//!   save state, `Show source`, `Show changes`.
+//!   kind and offers its own app.
 //! - **Tabs:** with two files open or more, a strip over the editor (a
 //!   preview tab, one a press opened and the next press replaces, reads in
 //!   italic; typing or a second press keeps it). It scrolls sideways when
@@ -45,10 +47,12 @@ use ferrite_core::ThreadKey;
 use ferrite_pane::composer::{Composer, Role};
 use ferrite_pane::preview::{reading_markup, settle_markdown_found, PreviewFind};
 use ferrite_reviewr::search::SearchResults;
+use ferrite_ui::components::MenuDoor;
 use ferrite_ui::menu;
 use ferrite_ui::source::Source;
 use ferrite_ui::stop::Semantics;
 use ferrite_ui::tab_scroll::TabScroll;
+use ferrite_ui::theme;
 use gpui::{
     AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable as _, Pixels, ScrollHandle,
     Window,
@@ -81,15 +85,16 @@ pub use save::SaveState as FileSaveState;
 pub use tree::Status as FileStatus;
 pub use working_set::WorkingSets;
 
-/// The filter field's key context: ⏎ opens the first match.
+/// The filter field's key context: ⏎ opens the first match, Escape empties
+/// the field.
 pub const FILTER_CONTEXT: &str = "FilesFilter";
 
 /// The tab sizes the menu offers.
 const TAB_SIZES: [usize; 3] = [2, 4, 8];
 
-gpui::actions!(files, [OpenFirst]);
+gpui::actions!(files, [OpenFirst, ClearFilter]);
 
-/// What the Files ⋯ menu and the head's doors do.
+/// What the Files menu and the head's buttons do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verb {
     ToggleTree,
@@ -106,6 +111,8 @@ pub enum Verb {
     CopyAbsolute,
     CopyRelative,
     CopyName,
+    /// The open file's text, as it stands in its buffer.
+    CopyContents,
 }
 
 /// A parent row's submenu.
@@ -133,9 +140,6 @@ struct Files {
     settings: editor::Settings,
     preview_tabs: bool,
     show_tree: bool,
-    /// Go to file (⌘P) is open: the tree's filter field shows until a file
-    /// opens.
-    finding: bool,
     tree_scroll: ScrollHandle,
     tab_scroll: TabScroll,
     /// The tree row a right-click is on, for the menu's verbs.
@@ -172,11 +176,7 @@ impl Files {
     /// shows.
     fn stops(&self) -> impl Iterator<Item = (&Path, Semantics)> {
         self.strip().iter().enumerate().map(|(at, tab)| {
-            let name = tab
-                .path
-                .file_name()
-                .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-            (tab.path.as_path(), Semantics::tab(name, self.active == Some(at)))
+            (tab.path.as_path(), Semantics::tab(tab.name(), self.active == Some(at)))
         })
     }
 
@@ -208,6 +208,8 @@ pub struct FilesView {
     /// disk does not have: auto save still writes it, a quit still flushes
     /// it, and leaving still names it.
     orphaned: Vec<(ThreadKey, Files)>,
+    /// How wide the tree is drawn, whichever Thread's.
+    tree_w: f32,
 }
 
 /// What Files draws from, as the window has it this frame.
@@ -219,6 +221,8 @@ pub struct FilesInputs {
     pub stops: HashMap<PathBuf, FocusHandle>,
     /// The diffs read, for `Show changes` on a file the last read lists.
     pub changes: Entity<ChangesView>,
+    /// The head's `⋯`, which opens the Files menu.
+    pub more: MenuDoor,
 }
 
 /// What Files asks of the window.
@@ -236,8 +240,10 @@ pub enum FilesEvent {
     Attach { thread: ThreadKey, path: PathBuf, remote: bool },
     /// A right-click on a tree row: its menu, at the press.
     Menu { thread: ThreadKey, at: gpui::Point<Pixels> },
-    /// A right-click in the tree off its rows: the Files menu
-    /// (`more_rows`), at the press.
+    /// The head's `⋯`: the Files menu (`more_rows`), under its button.
+    MoreButton { thread: ThreadKey },
+    /// A right-click in the tree off its rows: the Files menu, at the
+    /// press.
     More { thread: ThreadKey, at: gpui::Point<Pixels> },
     /// A tab whose close waited on its write, or whose failed buffer was
     /// discarded, is gone: it stood `at` in the row.
@@ -246,12 +252,16 @@ pub enum FilesEvent {
 
 impl EventEmitter<FilesEvent> for FilesView {}
 
+/// The least the tree is dragged to. Its file keeps `FILES_TREE_W`.
+const TREE_LEAST_W: f32 = theme::FILES_TREE_W * 2. / 3.;
+
 impl FilesView {
     pub fn new(inputs: Source<FilesInputs>) -> Self {
         Self {
             inputs,
             threads: HashMap::new(),
             orphaned: Vec::new(),
+            tree_w: theme::FILES_TREE_W,
         }
     }
 
@@ -261,6 +271,16 @@ impl FilesView {
 
     fn files_ref(&self, thread: ThreadKey) -> Option<&Files> {
         self.threads.get(&thread)
+    }
+
+    pub fn tree_w(&self) -> f32 {
+        self.tree_w
+    }
+
+    /// Draw every Thread's tree `w` wide, never under `TREE_LEAST_W`.
+    pub fn set_tree_w(&mut self, w: f32, cx: &mut Context<Self>) {
+        self.tree_w = w.max(TREE_LEAST_W);
+        cx.notify();
     }
 
     /// Whether `thread`'s Files are made.
@@ -317,7 +337,6 @@ impl FilesView {
             settings: editor::Settings::default(),
             preview_tabs: true,
             show_tree: true,
-            finding: false,
             tree_scroll: ScrollHandle::new(),
             tab_scroll: TabScroll::default(),
             pressed: None,
@@ -387,7 +406,6 @@ impl FilesView {
         let Some(files) = self.files_of(thread) else {
             return;
         };
-        files.finding = false;
         let at = files.active.unwrap_or_default();
         files.tab_scroll.reveal(at);
         if let Some(line) = line {
@@ -762,9 +780,21 @@ impl FilesView {
     pub fn go_to_file(&mut self, thread: ThreadKey, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(files) = self.files_of(thread) {
             files.show_tree = true;
-            files.finding = true;
             let focus = files.filter.read(cx).focus_target(window, cx);
             window.focus(&focus, cx);
+        }
+    }
+
+    /// Escape in the filter: it empties, and the tree is whole again. An
+    /// empty one leaves the key to the window.
+    fn clear_filter(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
+        let Some(field) = self.files_ref(thread).map(|files| files.filter.clone()) else {
+            return;
+        };
+        if field.read(cx).text().is_empty() {
+            cx.propagate();
+        } else {
+            field.update(cx, |field, cx| field.set(String::new(), cx));
         }
     }
 
@@ -811,6 +841,12 @@ impl FilesView {
             Verb::Attach => {
                 if let Some(path) = pressed {
                     cx.emit(FilesEvent::Attach { thread, path, remote });
+                }
+            }
+            Verb::CopyContents => {
+                if let Some(TabBody::Code(editor)) = files.active.map(|at| &files.tabs[at].body) {
+                    let text = editor.read(cx).text().to_string();
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }
             }
             Verb::CopyAbsolute | Verb::CopyRelative | Verb::CopyName => {

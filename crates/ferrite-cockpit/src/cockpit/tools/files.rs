@@ -24,6 +24,7 @@ use ferrite_ui::source::Source;
 use gpui::{AppContext as _, Context, Entity, Window};
 
 use crate::cockpit::context_menu::MenuTarget;
+use crate::cockpit::menu_button::{Door, Edge};
 use crate::cockpit::panel::PanelControl;
 use crate::cockpit::surfaces::SurfaceId;
 use crate::cockpit::CockpitView;
@@ -32,9 +33,15 @@ impl CockpitView {
     /// The window's Files, reading it through a `Source` over the root.
     /// Their events are heard from the first frame (`hear_window`), since
     /// answering ⌘P needs the window.
-    pub(in crate::cockpit) fn new_files(cx: &mut Context<Self>) -> Entity<FilesView> {
+    pub(in crate::cockpit) fn new_files(tree_w: Option<f32>, cx: &mut Context<Self>) -> Entity<FilesView> {
         let inputs = Source::of(&cx.entity(), |root: &Self, _: &(), cx| root.files_inputs(cx));
-        cx.new(|_| FilesView::new(inputs))
+        cx.new(|cx| {
+            let mut files = FilesView::new(inputs);
+            if let Some(tree_w) = tree_w {
+                files.set_tree_w(tree_w, cx);
+            }
+            files
+        })
     }
 
     /// Open `path` in the Files editor for `thread` (at `line`, 1-based),
@@ -126,12 +133,11 @@ impl CockpitView {
     /// once its Server has said which Threads it has (F-A5).
     pub(in crate::cockpit) fn sync_working_sets(&mut self, cx: &gpui::App) {
         let cockpit = self.cockpit.read(cx);
-        let live = self
-            .tools.files
-            .read(cx)
+        let files = self.tools.files.read(cx);
+        let live = files
             .working_sets()
             .filter_map(|(thread, set)| Some((cockpit.saved(thread)?, set)));
-        if !self.panel.working_sets.sync(live) {
+        if !self.panel.working_sets.sync(live, files.tree_w()) {
             return;
         }
         let known = cockpit.known_threads();
@@ -218,6 +224,9 @@ impl CockpitView {
             FilesEvent::Menu { thread, at } => {
                 self.open_context_menu(MenuTarget::File(*thread), *at, cx)
             }
+            FilesEvent::MoreButton { thread } => {
+                self.toggle_door(Door::new(MenuTarget::FilesMore(*thread), Edge::Right), cx)
+            }
             FilesEvent::More { thread, at } => {
                 self.open_context_menu(MenuTarget::FilesMore(*thread), *at, cx)
             }
@@ -251,6 +260,7 @@ impl CockpitView {
                 _ => None,
             }),
             changes: self.tools.changes.clone(),
+            more: self.doors().door(MenuTarget::FilesMore(thread)),
         })
     }
 

@@ -39,7 +39,7 @@ fn the_door_opens_files_with_its_empty_word_and_the_tree(cx: &mut TestAppContext
     view.update(cx, |view, cx| view.run_opener(thread, Opener::Files, cx));
     tick(cx);
     assert!(cx.debug_bounds("files-empty").is_some(), "Open files appear here");
-    assert!(cx.debug_bounds("files-filter").is_none(), "no filter until Go to file");
+    assert!(cx.debug_bounds("files-filter").is_some(), "its filter over it");
     // Folders first: `src`, then README.md.
     assert!(cx.debug_bounds("files-row-0").is_some());
     assert!(cx.debug_bounds("files-row-1").is_some());
@@ -928,6 +928,21 @@ fn go_to_file_and_the_files_menu_reach_the_tree(cx: &mut TestAppContext) {
     cx.simulate_click(row.center(), gpui::Modifiers::none());
     tick(cx);
     assert!(cx.debug_bounds("files-tree-column").is_none(), "its row hides the tree");
+}
+
+/// The tree's width comes back with the window, for every Thread.
+#[gpui::test]
+fn the_trees_width_is_kept_in_files_json(cx: &mut TestAppContext) {
+    let (view, thread, _checkout, cx) = files_window("files-tree-w", cx);
+    view.update(cx, |view, cx| view.run_opener(thread, Opener::Files, cx));
+    view.update(cx, |view, cx| {
+        view.tools.files.update(cx, |files, cx| files.set_tree_w(260., cx));
+        view.sync_working_sets(cx);
+    });
+    let dir = std::env::temp_dir().join(format!("ferrite-files-tree-w-{}", std::process::id()));
+    view.read_with(cx, |view, _| view.panel.working_sets.save(&dir)).unwrap();
+    let again = crate::cockpit::tools::WorkingSets::load(&dir);
+    assert_eq!(again.tree_w(), Some(260.));
 }
 
 /// A deleted Thread's edit still reaches the disk, as auto save promised,

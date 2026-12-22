@@ -6,42 +6,147 @@ use std::path::{Path, PathBuf};
 
 use ferrite_core::ThreadKey;
 use ferrite_pane::preview::open_original;
-use ferrite_ui::components::{icon_button, IconSize, Tip as _};
+use ferrite_ui::components::{fold_chevron, icon_button, icon_button_as, ContextPress as _, IconSize, IconState, MenuDoor, Tip as _};
 use ferrite_ui::file_row::{file_row, FileRowState};
 use ferrite_ui::icons::{self, icon};
-use ferrite_ui::pointer::Pointer as _;
+use ferrite_ui::resize::{resize_edge, ResizeEdge};
 use ferrite_ui::stop::focusable;
+use ferrite_ui::surface_head::{surface_head, SurfaceHead};
 use ferrite_ui::tab_scroll::{self, Side};
 use ferrite_ui::theme;
 use gpui::component::button::Button;
 use gpui::prelude::*;
 use gpui::{
-    div, px, rgb, ClickEvent, Context, Div, Entity, FocusHandle, MouseButton, MouseDownEvent, SharedString, Window,
+    div, px, rgb, ClickEvent, Context, Div, DragMoveEvent, Entity, FocusHandle, MouseButton,
+    SharedString, Window,
 };
 
 use super::save::SaveState;
 use super::tab::{Reading, TabBody, Unshown};
 use super::tree::{Row as TreeRow, Status};
-use super::{Files, FilesEvent, FilesInputs, FilesView, OpenFirst};
+use super::{ClearFilter, Files, FilesEvent, FilesInputs, FilesView, OpenFirst, Verb};
 use crate::changes::ChangesView;
 
 impl FilesView {
-    /// The Files pane: the tree, and beside it the open file.
+    /// The Files pane: the open file's row, and under it the tree beside
+    /// the file.
     fn pane(&self, inputs: FilesInputs, cx: &mut Context<Self>) -> Div {
-        let FilesInputs { thread, stops, changes } = inputs;
+        let FilesInputs { thread, stops, changes, more } = inputs;
         let Some(files) = self.files_ref(thread) else {
             return div().flex_1();
         };
+        let strip = self.files_tabs(thread, &stops, files, cx);
         div()
             .debug_selector(|| "files".into())
             .flex()
+            .flex_col()
             .flex_1()
             .min_h_0()
-            .children(files.show_tree.then(|| self.files_tree(thread, files, cx)))
-            .child({
-                let strip = self.files_tabs(thread, &stops, files, cx);
-                self.files_editor(thread, &changes, files, strip, cx)
-            })
+            .child(self.head(thread, &changes, more, files, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .children(files.show_tree.then(|| self.files_tree(thread, files, cx)))
+                    .child(self.files_editor(thread, files, strip, cx))
+                    .on_drag_move(cx.listener(|view, event: &DragMoveEvent<ResizeEdge>, _, cx| {
+                        if event.drag(cx).0 != TREE_EDGE {
+                            return;
+                        }
+                        let most = f32::from(event.bounds.size.width) - theme::FILES_TREE_W;
+                        let at = f32::from(event.event.position.x - event.bounds.left());
+                        view.set_tree_w(at.min(most), cx);
+                    })),
+            )
+    }
+
+    /// The row under the Panel's tabs: the shown file's name and how its
+    /// save stands, then what can be done with it, then the tree's.
+    fn head(
+        &self,
+        thread: ThreadKey,
+        changes: &Entity<ChangesView>,
+        more: MenuDoor,
+        files: &Files,
+        cx: &Context<Self>,
+    ) -> SurfaceHead {
+        use theme::*;
+        let button = |id: &'static str, glyph, label: &'static str, state| {
+            icon_button_as(id, glyph, IconSize::Standard, label, state, cx).tip(label)
+        };
+        let run = |verb: Verb| {
+            cx.listener(move |view, _: &ClickEvent, _, cx| view.run_verb(thread, verb, cx))
+        };
+        let mut head = surface_head("files-head");
+        if let Some((at, tab)) = files.active.map(|at| (at, &files.tabs[at])) {
+            let relative = tab.path.strip_prefix(files.tree.root()).unwrap_or(&tab.path);
+            let relative = relative.to_string_lossy().into_owned();
+            head = head.loading(matches!(tab.body, TabBody::Unshown(Unshown::Loading))).lead(
+                div()
+                    .id("files-name")
+                    .debug_selector(|| "files-name".into())
+                    .min_w_0()
+                    .truncate()
+                    .text_color(rgb(TEXT))
+                    .tip(relative.clone())
+                    .child(SharedString::from(tab.name())),
+            );
+            if let TabBody::Code(editor) = &tab.body {
+                let word = match editor.read(cx).save_state() {
+                    SaveState::Saving(_) => Some("Saving"),
+                    SaveState::Saved => Some("Saved"),
+                    _ => None,
+                };
+                if let Some(word) = word {
+                    head = head.lead(
+                        div()
+                            .debug_selector(|| "files-save-state".into())
+                            .flex_shrink_0()
+                            .text_color(rgb(TEXT_3))
+                            .child(word),
+                    );
+                }
+                if changes.read(cx).lists(thread, &relative) {
+                    head = head.action(
+                        button("files-show-changes", icons::DIFF, "Show changes", IconState::Plain).on_click(
+                            cx.listener(move |_, _: &ClickEvent, _, cx| {
+                                cx.emit(FilesEvent::ShowChanges { thread, path: relative.clone() })
+                            }),
+                        ),
+                    );
+                }
+                let other = match tab.reading {
+                    Reading::Plain => None,
+                    Reading::Source => Some(("files-show-rendered", icons::EYE, "Show rendered")),
+                    Reading::Rendered(_) => Some(("files-show-source", icons::CODE, "Show source")),
+                };
+                if let Some((id, glyph, label)) = other {
+                    head = head.action(button(id, glyph, label, IconState::Plain).on_click(cx.listener(
+                        move |view, _: &ClickEvent, window, cx| view.toggle_reading(thread, at, window, cx),
+                    )));
+                }
+                if tab.shown_editor().is_some() {
+                    let state = IconState::Toggle(files.settings.wrap);
+                    head = head.action(
+                        button("files-wrap", icons::TEXT_WRAP, "Word wrap", state)
+                            .on_click(run(Verb::ToggleWrap)),
+                    );
+                }
+                head = head.action(
+                    button("files-copy", icons::COPY, "Copy contents", IconState::Plain)
+                        .on_click(run(Verb::CopyContents)),
+                );
+            }
+        }
+        let tree = IconState::Toggle(files.show_tree);
+        let press_more = cx.listener(move |_, _: &(), _, cx| cx.emit(FilesEvent::MoreButton { thread }));
+        head.action(button("files-toggle-tree", icons::LIST, "File tree", tree).on_click(run(Verb::ToggleTree)))
+            .action(more.button(
+                icon_button("files-more", icons::ELLIPSIS, IconSize::Standard, "More file actions", cx),
+                "More",
+                move |window, cx| press_more(&(), window, cx),
+            ))
     }
 
     /// The open files, a strip over the editor (`Files::strip`).
@@ -155,7 +260,6 @@ impl FilesView {
     fn files_editor(
         &self,
         thread: ThreadKey,
-        changes: &Entity<ChangesView>,
         files: &Files,
         strip: Option<Div>,
         cx: &mut Context<Self>,
@@ -196,67 +300,6 @@ impl FilesView {
                     ),
             );
         };
-        let relative = tab.path.strip_prefix(files.tree.root()).unwrap_or(&tab.path);
-        let relative_path = relative.to_string_lossy().into_owned();
-        let changed = changes.read(cx).lists(thread, &relative_path);
-        let text_action = |key: &'static str, label: &'static str| {
-            div()
-                .id(key)
-                .debug_selector(move || key.into())
-                .flex_shrink_0()
-                .px(px(S2))
-                .rounded(px(R_CTL))
-                .cursor_pointer()
-                .hover_control(key)
-                .text_color(rgb(TEXT_2))
-                .child(label)
-        };
-        // What the open file offers beyond its text: its save state, its
-        // other face, its changes. The tree says which file it is.
-        let save_state = match &tab.body {
-            TabBody::Code(editor) => match editor.read(cx).save_state() {
-                SaveState::Saving(_) => Some("Saving"),
-                SaveState::Saved => Some("Saved"),
-                _ => None,
-            },
-            _ => None,
-        };
-        let reading = !matches!(tab.reading, Reading::Plain);
-        let actions = (save_state.is_some() || reading || changed).then(|| {
-            div()
-                .debug_selector(|| "files-actions".into())
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .justify_end()
-                .gap(px(S2))
-                .h(px(ROW))
-                .px(px(S4))
-                .text_size(px(T_SM))
-                .text_color(rgb(TEXT_2))
-                .whitespace_nowrap()
-                .children(save_state.map(|word| {
-                    div().debug_selector(|| "files-save-state".into()).flex_shrink_0().child(word)
-                }))
-                .children(reading.then(|| {
-                    let (key, label) = match tab.reading {
-                        Reading::Rendered(_) => ("files-show-source", "Show source"),
-                        _ => ("files-show-rendered", "Show rendered"),
-                    };
-                    let at = files.active.unwrap_or_default();
-                    text_action(key, label).on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
-                        view.toggle_reading(thread, at, window, cx)
-                    }))
-                }))
-                .children(changed.then(|| {
-                    let path = relative_path.clone();
-                    text_action("files-show-changes", "Show changes").on_click(cx.listener(
-                        move |_, _: &ClickEvent, _, cx| {
-                            cx.emit(FilesEvent::ShowChanges { thread, path: path.clone() })
-                        },
-                    ))
-                }))
-        });
         let retry_path = tab.path.clone();
         let open_path = tab.path.clone();
         let body = match (&tab.body, &tab.reading) {
@@ -365,55 +408,61 @@ impl FilesView {
                     .into_any_element()
             }
         };
-        column.children(actions).child(body)
+        column.child(
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .child(body),
+        )
     }
 
-    /// The tree, the prototype's: `FILES_TREE_W` at the Panel's left on a
-    /// hairline, a file row each (`.frow`, Geist Mono 12 in `TEXT_2`, `S6`
-    /// in and `S5` more a level), the open file's on `SEL` in `TEXT`, a
-    /// changed file's name in git's ink. Go to file (⌘P) shows its filter
-    /// over it until a file opens. A right-click off the rows opens the
-    /// Files menu.
+    /// The tree at the Panel's left, as wide as its right edge was dragged:
+    /// the filter, then a file row each (`.frow`, Geist Mono 12 in
+    /// `TEXT_2`, `S5` more a level), a folder's chevron turned as it
+    /// stands, the open file's row on `SEL` in `TEXT`, a changed file's
+    /// name in git's ink. A right-click off the rows opens the Files menu.
     fn files_tree(&self, thread: ThreadKey, files: &Files, cx: &mut Context<Self>) -> Div {
         use theme::*;
         let empty = files.filter.read(cx).text().is_empty();
-        let field = (files.finding || !empty).then(|| {
-            div()
-                .debug_selector(|| "files-filter".into())
-                .relative()
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .gap(px(S3))
-                .h(px(ROW))
-                .m(px(S2))
-                .px(px(S3))
-                .rounded(px(R_CTL))
-                .bg(HOVER)
-                .on_action(cx.listener(move |view, _: &OpenFirst, _, cx| {
-                    view.open_first_match(thread, cx)
-                }))
-                .child(icon(icons::SEARCH, ICON_SM, TEXT_3))
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(T_SM))
-                        .child(files.filter.clone())
-                        .when(empty, |line| {
-                            line.child(
-                                div()
-                                    .debug_selector(|| "files-filter-placeholder".into())
-                                    .absolute()
-                                    .top_0()
-                                    .left_0()
-                                    .text_color(rgb(TEXT_3))
-                                    .child("Go to file, or ? to search"),
-                            )
-                        }),
-                )
-        });
+        let field = div()
+            .debug_selector(|| "files-filter".into())
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(S3))
+            .h(px(ROW))
+            .mx(px(S4))
+            .mb(px(S2))
+            .px(px(S3))
+            .rounded(px(R_CTL))
+            .bg(HOVER)
+            .on_action(cx.listener(move |view, _: &OpenFirst, _, cx| view.open_first_match(thread, cx)))
+            .on_action(cx.listener(move |view, _: &ClearFilter, _, cx| view.clear_filter(thread, cx)))
+            .child(icon(icons::SEARCH, ICON_SM, TEXT_3))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(T_SM))
+                    .child(files.filter.clone())
+                    .when(empty, |line| {
+                        line.child(
+                            div()
+                                .debug_selector(|| "files-filter-placeholder".into())
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .w_full()
+                                .truncate()
+                                .text_color(rgb(TEXT_3))
+                                .child("Filter, ? to search"),
+                        )
+                    }),
+            );
         let listing = files.tree.rows();
         let active = files.active_path().map(Path::to_path_buf);
         let body = div()
@@ -440,24 +489,31 @@ impl FilesView {
                     .text_color(rgb(TEXT_3))
                     .child(SharedString::from(note))
             }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |_, event: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    cx.emit(FilesEvent::More { thread, at: event.position });
-                }),
-            );
+            .context_press({
+                let files = cx.entity();
+                move |at, _, cx| files.update(cx, |_, cx| cx.emit(FilesEvent::More { thread, at }))
+            });
         div()
             .debug_selector(|| "files-tree-column".into())
+            .relative()
             .flex()
             .flex_col()
             .flex_shrink_0()
-            .w(px(FILES_TREE_W))
+            .w(px(self.tree_w))
+            // A Panel narrowed since the drag still shows both.
+            .max_w(gpui::relative(0.6))
             .h_full()
             .border_r_1()
             .border_color(LINE)
-            .children(field)
+            .child(field)
             .child(body)
+            .child(
+                resize_edge(TREE_EDGE, {
+                    let files = cx.entity();
+                    move |_, cx| files.update(cx, |view, cx| view.set_tree_w(FILES_TREE_W, cx))
+                })
+                .right_0(),
+            )
     }
 
     fn tree_row(
@@ -500,11 +556,16 @@ impl FilesView {
         let parts = std::iter::once(name).chain(matched.clone().map(|text| {
             div().flex_1().min_w_0().truncate().text_color(rgb(TEXT_3)).child(text).into_any_element()
         }));
+        let fold = div().flex().flex_shrink_0().w(px(ICON_SM)).children(
+            dir.then(|| fold_chevron(SharedString::from(format!("files-fold-{}", press.display())), row.expanded, ICON_SM, TEXT_3)),
+        );
+        let parts = std::iter::once(fold.into_any_element()).chain(parts);
         file_row(id.clone(), state, parts, cx)
             .when_some(matched, |row, text| row.tip(text))
             .debug_selector(move || id.to_string())
             .flex_shrink_0()
-            .pl(px(S5 + S1 + row.depth as f32 * S5))
+            .pl(px(S4 + row.depth as f32 * S5))
+            .pr(px(S4))
             .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
                 let Some(files) = view.files_of(thread) else {
                     return;
@@ -521,18 +582,22 @@ impl FilesView {
                     cx.emit(FilesEvent::Open { thread, path: press.clone(), line, keep });
                 }
             }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |view, event: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    if let Some(files) = view.files_of(thread) {
-                        files.pressed = Some(menu_path.clone());
-                    }
-                    cx.emit(FilesEvent::Menu { thread, at: event.position });
-                }),
-            )
+            .context_press({
+                let files = cx.entity();
+                move |at, _, cx| {
+                    files.update(cx, |view, cx| {
+                        if let Some(files) = view.files_of(thread) {
+                            files.pressed = Some(menu_path.clone());
+                        }
+                        cx.emit(FilesEvent::Menu { thread, at });
+                    })
+                }
+            })
     }
 }
+
+/// The tree's right edge.
+const TREE_EDGE: &str = "files-tree-edge";
 
 impl Render for FilesView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

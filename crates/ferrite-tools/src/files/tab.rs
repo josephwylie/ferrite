@@ -105,6 +105,12 @@ pub(super) struct Tab {
 }
 
 impl Tab {
+    pub(super) fn name(&self) -> String {
+        self.path
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+    }
+
     /// The editor, while the source is what shows.
     pub(super) fn shown_editor(&self) -> Option<&Entity<Editor>> {
         match (&self.body, &self.reading) {

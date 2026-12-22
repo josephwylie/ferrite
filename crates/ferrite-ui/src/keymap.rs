@@ -656,8 +656,10 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
         ("tab".into(), "terminal::Tab", Some(TERMINAL)),
         ("shift-tab".into(), "terminal::ShiftTab", Some(TERMINAL)),
         ("escape".into(), "terminal::Escape", Some(TERMINAL)),
-        // The Files tree's filter: ⏎ opens the first match.
+        // The Files tree's filter: ⏎ opens the first match, Escape empties
+        // it.
         ("enter".into(), "files::OpenFirst", Some("FilesFilter")),
+        ("escape".into(), "files::ClearFilter", Some("FilesFilter")),
         // A surface that reads its own keys: the keys the window binds
         // (⏎, ⇥, ⇧⇥, esc, and the clipboard chords) stand down, so the raw
         // key handler under them gets the keystroke. Last, so these win

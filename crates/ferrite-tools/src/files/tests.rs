@@ -95,6 +95,7 @@ fn files_window<'a>(
             thread: kept.shown?,
             stops: kept.stops.clone(),
             changes: kept.changes.clone(),
+            more: ferrite_ui::components::MenuDoor::new(false, |_, _, _| {}),
         })
     });
     let (column, cx) = mount(cx, |_, cx| Column(cx.new(|_| FilesView::new(inputs))));
@@ -461,37 +462,100 @@ fn the_tree_asks_the_window_to_open_a_file_and_for_a_rows_menu(cx: &mut TestAppC
     );
 }
 
-/// The tree draws no filter until ⌘P, which shows it with the keyboard in
-/// it until a file opens. It lists the matches only, and its ⏎ asks to
-/// open the first. A typed filter stays drawn while it filters.
+/// The tree's filter is always over it. Go to file gives it the keyboard;
+/// it lists the matches only, its ⏎ asks to open the first, and Escape
+/// empties it.
 #[gpui::test]
-fn go_to_file_shows_the_filter_and_its_enter_opens_the_first_match(cx: &mut TestAppContext) {
+fn go_to_file_types_in_the_filter_and_its_enter_opens_the_first_match(cx: &mut TestAppContext) {
     let (view, _kept, root, cx) = files_window("filter", 1200., cx);
     let heard = record(cx, &view, |event: &FilesEvent| match event {
         FilesEvent::Open { path, keep, .. } => Some((path.clone(), *keep)),
         _ => None,
     });
-    assert!(!shows(cx, "files-filter"), "no field until Go to file");
-    view.update_in(cx, |view, window, cx| view.go_to_file(thread(), window, cx));
-    tick(cx);
+    let rows = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.row_names(thread()));
     assert!(shows(cx, "files-filter"));
-    let readme = root.join("README.md");
-    open(&view, &readme, false, cx);
-    assert!(!shows(cx, "files-filter"), "a file opened: the field goes");
-
     view.update_in(cx, |view, window, cx| view.go_to_file(thread(), window, cx));
-    view.update(cx, |view, cx| view.set_filter_for_test(thread(), "lib", cx));
     tick(cx);
-    assert_eq!(view.read_with(cx, |view, _| view.row_names(thread())), ["lib.rs"], "only lib.rs matches");
+    cx.simulate_input("lib");
+    tick(cx);
+    assert_eq!(rows(cx), ["lib.rs"], "only lib.rs matches");
     cx.simulate_keystrokes("enter");
     tick(cx);
-    let lib = root.join("src").join("lib.rs");
-    assert_eq!(heard.take(), [Some((lib.clone(), false))]);
-    open(&view, &lib, false, cx);
-    assert!(shows(cx, "files-filter"), "a typed filter stays while it filters");
-    view.update(cx, |view, cx| view.set_filter_for_test(thread(), "", cx));
+    assert_eq!(heard.take(), [Some((root.join("src").join("lib.rs"), false))]);
+    cx.simulate_keystrokes("escape");
     tick(cx);
-    assert!(!shows(cx, "files-filter"));
+    assert_eq!(rows(cx), ["src", "README.md"], "the whole tree again");
+}
+
+/// The tree is as wide as its edge is dragged, for every Thread, but never
+/// so wide or narrow that it or its file is lost. A double click puts it
+/// back.
+#[gpui::test]
+fn the_trees_edge_drags_its_width(cx: &mut TestAppContext) {
+    let (view, _kept, _root, cx) = files_window("edge", 600., cx);
+    let tree = |cx: &mut VisualTestContext| f32::from(bounds(cx, "files-tree-column").unwrap().size.width);
+    let drag = |to: f32, cx: &mut VisualTestContext| {
+        let edge = bounds(cx, "files-tree-edge").unwrap().center();
+        cx.simulate_mouse_down(edge, gpui::MouseButton::Left, Modifiers::none());
+        for x in [f32::from(edge.x) + 8., to] {
+            cx.simulate_mouse_move(gpui::point(px(x), edge.y), gpui::MouseButton::Left, Modifiers::none());
+        }
+        cx.simulate_mouse_up(gpui::point(px(to), edge.y), gpui::MouseButton::Left, Modifiers::none());
+        tick(cx);
+    };
+    assert_eq!(tree(cx), theme::FILES_TREE_W);
+    drag(260., cx);
+    assert_eq!(tree(cx), 260.);
+    drag(20., cx);
+    assert_eq!(tree(cx), TREE_LEAST_W);
+    drag(590., cx);
+    let editor = f32::from(bounds(cx, "files-editor").unwrap().size.width);
+    assert!(editor >= theme::FILES_TREE_W, "the file keeps {editor}");
+    view.update(cx, |view, cx| view.set_tree_w(200., cx));
+    tick(cx);
+    let edge = bounds(cx, "files-tree-edge").unwrap().center();
+    for click_count in [1, 2] {
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Left,
+            position: edge,
+            modifiers: Modifiers::none(),
+            click_count,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            position: edge,
+            modifiers: Modifiers::none(),
+            click_count,
+        });
+    }
+    tick(cx);
+    assert_eq!(tree(cx), theme::FILES_TREE_W);
+}
+
+/// The head says which file shows and holds what is done with it: its
+/// wrap, its text to the clipboard as the buffer has it, the tree away and
+/// back, the Files menu. With no file open it holds the tree's alone.
+#[gpui::test]
+fn the_head_names_the_file_and_holds_its_verbs(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("head", 1200., cx);
+    assert!(!shows(cx, "files-name") && !shows(cx, "files-wrap") && !shows(cx, "files-copy"));
+    open(&view, &root.join("src/lib.rs"), true, cx);
+    assert!(shows(cx, "files-name"));
+    let wraps = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.wraps(thread()));
+    assert_eq!(wraps(cx), Some(true));
+    click(cx, "files-wrap");
+    assert_eq!(wraps(cx), Some(false));
+    type_into("// new\n", cx);
+    click(cx, "files-copy");
+    assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("// new\nl\n"));
+    click(cx, "files-toggle-tree");
+    assert!(!shows(cx, "files-tree-column"));
+    click(cx, "files-toggle-tree");
+    assert!(shows(cx, "files-tree-column"));
+    let asked = record(cx, &view, |event: &FilesEvent| matches!(event, FilesEvent::MoreButton { .. }));
+    click(cx, "files-more");
+    assert_eq!(asked.take(), [true]);
 }
 
 /// `?` and words ask the window what is inside the files. Its answer lists
@@ -949,6 +1013,3 @@ fn a_gone_threads_edit_is_kept_until_the_disk_has_it(cx: &mut TestAppContext) {
     let elsewhere = ThreadKey::fixture(2, 7).machine();
     assert_eq!(view.read_with(cx, |view, cx| view.unsaved_at_leaving(elsewhere, cx)), None, "only by its own machine");
 }
-
-
-
