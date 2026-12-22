@@ -76,3 +76,4 @@ exactly four H2s in order: `Sub-features`, `How to get to it (user POV)`,
 - [Usage](./usage.md): every account's windows on one page, from the nav's foot.
 - [Files](./files.md): file tabs, moved along, shown and closed with the keyboard.
 - [Panel](./panel.md): its width, its tabs and their close, maximize, and the controls row.
+- [Drawing on images](./draw-on-images.md): mark a draft's image before it is sent.

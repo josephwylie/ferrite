@@ -237,8 +237,8 @@ Thread's header remains the durable truth about that Thread.
 
 **Sheet**
 A dialog that covers the whole window over a dimmed veil: Settings, the
-Project card, Background work, New task, and a Task's Rework or Direct
-this task. One is up at a time.
+Project card, Background work, New task, a Task's Rework or Direct
+this task, and drawing on a draft's image. One is up at a time.
 _Avoid_: modal.
 
 **Popup**
@@ -315,6 +315,11 @@ _Avoid_: agent-private browser.
 **Browser annotation**
 Feedback attached to a selected page element or a marked region of a page,
 using comments, drawings, or both.
+
+**Marked image**
+A draft's image that was drawn on. The draft sends a copy with the marks in
+its pixels; the image it was stays with the draft until the send.
+_Avoid_: annotated image (a Browser annotation is of a page).
 
 **Review**
 A diff of a Thread's changes beside its Pane, the one thing that stands
