@@ -715,14 +715,12 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
                 ("ctrl-shift-c".into(), "terminal::Copy", Some(TERMINAL)),
                 ("ctrl-shift-v".into(), "terminal::Paste", Some(TERMINAL)),
                 ("ctrl-shift-a".into(), "terminal::SelectAll", Some(TERMINAL)),
-                (
-                    "ctrl-shift-w".into(),
-                    "cockpit::CloseThread",
-                    Some(TERMINAL),
-                ),
-                ("ctrl-shift-f".into(), "find::Open", Some(TERMINAL)),
-                ("ctrl-shift-f".into(), "find::Open", Some(TERMINAL_FIND)),
             ]);
+            // Its find bar's too: the shell it stands over is the one meant.
+            for context in [TERMINAL, TERMINAL_FIND] {
+                table.push(("ctrl-shift-w".into(), "cockpit::CloseThread", Some(context)));
+                table.push(("ctrl-shift-f".into(), "find::Open", Some(context)));
+            }
         }
     }
     if platform == Platform::Mac {
@@ -1085,6 +1083,10 @@ mod tests {
         }
         assert_eq!(bound("ctrl-shift-w"), Some("cockpit::CloseThread"));
         assert_eq!(bound("ctrl-shift-f"), Some("find::Open"));
+        for shifted in ["ctrl-shift-w", "ctrl-shift-f"] {
+            let find = table.iter().find(|(keys, _, context)| keys == shifted && *context == Some(TERMINAL_FIND));
+            assert_eq!(find.map(|(_, action, _)| *action), bound(shifted), "{shifted} in its find bar");
+        }
     }
 
     /// In a text field ctrl-a, ctrl-e and ctrl-w are the Emacs line keys

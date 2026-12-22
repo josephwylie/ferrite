@@ -18,7 +18,7 @@ use std::rc::Rc;
 
 use gpui::base::text::{FindReport, TextFind};
 use gpui::prelude::*;
-use gpui::{div, px, rgb, App, Context, Div, Entity, HighlightStyle, SharedString, Stateful, Window};
+use gpui::{div, px, rgb, App, Context, Div, Entity, HighlightStyle, SharedString, Window};
 
 use crate::composer::{Composer, Edited, Role};
 use ferrite_ui::theme::*;
@@ -292,7 +292,7 @@ impl Find {
     /// Close, each pressing the bar's own action. A host
     /// narrower than the bar narrows the query, never the count. It opens
     /// like every float (`float_in`).
-    pub fn bar(&self, cx: &App) -> Stateful<Div> {
+    pub fn bar(&self, cx: &App) -> Div {
         self.bar_pressed(|_, _, _| {}, cx)
     }
 
@@ -302,21 +302,26 @@ impl Find {
         &self,
         pressed: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static,
         cx: &App,
-    ) -> Stateful<Div> {
+    ) -> Div {
         use ferrite_ui::components::{self, icon_button, IconSize};
         use ferrite_ui::glass::{glass, Glass};
         use ferrite_ui::icons;
         // An action acts where the keyboard is, so the bar takes it first:
         // it may be in the Composer, or on another bar's text.
-        let press = |id: &'static str, glyph, label: &'static str, action: Box<dyn gpui::Action>| {
+        let press = |name: &'static str, glyph, label: &'static str, action: Box<dyn gpui::Action>| {
             let field = self.field.clone();
-            icon_button(id, glyph, IconSize::Bar, label, cx).on_click(move |_, window, cx| {
-                let focus = field.read(cx).focus_target(window, cx);
-                if !focus.contains_focused(window, cx) {
-                    window.focus(&focus, cx);
-                }
-                window.dispatch_action(action.boxed_clone(), cx)
-            })
+            // Two bars can be up at once, and their buttons must not share
+            // a hover.
+            let id = format!("{name}-{}", field.entity_id());
+            icon_button(id, glyph, IconSize::Bar, label, cx)
+                .debug_selector(move || name.into())
+                .on_click(move |_, window, cx| {
+                    let focus = field.read(cx).focus_target(window, cx);
+                    if !focus.contains_focused(window, cx) {
+                        window.focus(&focus, cx);
+                    }
+                    window.dispatch_action(action.boxed_clone(), cx)
+                })
         };
         let bar = glass(Glass::Menu)
             .debug_selector(|| "find-bar".into())
@@ -357,9 +362,6 @@ impl Find {
             .child(press("find-next", icons::CHEVRON_DOWN, "Next", Box::new(Next)))
             .child(press("find-close", icons::CLOSE, "Close", Box::new(Close)));
         div()
-            // Two bars can be up at once, and their buttons must not share
-            // a hover.
-            .id(("find", self.field.entity_id()))
             .absolute()
             .top_0()
             .left(px(S4))
@@ -368,7 +370,7 @@ impl Find {
             .justify_end()
             // It fades in (T3's 150ms), and goes at once.
             .child(ferrite_ui::motion::fade_in(
-                "find-bar-in",
+                ("find-bar-in", self.field.entity_id()),
                 bar,
                 ferrite_ui::motion::FADE_QUICK,
                 1.0,
