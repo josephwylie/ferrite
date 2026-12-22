@@ -9,11 +9,27 @@ use common::Repo;
 use ferrite_reviewr::ferrite::{Read, changed};
 use ferrite_reviewr::git::{
     DiffSides, ResolvedBase, abbreviate_oid, all_files, changed_between, changed_from,
-    checked_out_branch, default_branch_name, delete_base_pick, diff_sides, list_branches,
+    checked_out_branch, default_branch_name, delete_base_pick, list_branches,
     merge_base as merge_base_oid, read_base_pick, read_baseline_ref, resolve_base, resolve_commit,
     snapshot_worktree, write_base_pick, write_baseline_ref,
 };
 use ferrite_reviewr::model::{ChangeKind, ChangedFile, Scope};
+
+/// `path`'s sides, read by name and out of the whole change, which must say the same.
+fn diff_sides(
+    repo: &Path,
+    old: &str,
+    new: Option<&str>,
+    path: &str,
+    source: Option<&str>,
+) -> anyhow::Result<DiffSides> {
+    let read = |whole| {
+        ferrite_reviewr::git::diff_sides(repo, old, new, &[(path, source)], whole).remove(0)
+    };
+    let named = read(false)?;
+    assert_eq!(named, read(true)?, "{path}, out of the whole change");
+    Ok(named)
+}
 
 fn by_path(files: &[ChangedFile]) -> HashMap<&str, &ChangedFile> {
     files.iter().map(|f| (f.path.as_str(), f)).collect()

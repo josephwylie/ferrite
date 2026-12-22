@@ -24,6 +24,8 @@ Changed from upstream:
 
 - `git.rs`: `GIT_COMMANDS`, the count of git processes a thread started, is
   public and kept outside tests too, for `git_read::git_spawns_on_this_thread`.
+  `diff_sides` reads every file's sides in one `git diff`, where upstream runs
+  one for each file.
 - `highlight.rs`: adds `Highlighter::plain`, a highlighter with no syntax
   theme — Ferrite colours code with its own lexer.
 - `diff.rs`: `collapse_context` is public: Ferrite folds a diff again once
