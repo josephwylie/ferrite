@@ -887,6 +887,7 @@ for line in sys.stdin:
 #[cfg(unix)]
 #[test]
 fn agy_session_reports_plan_rate_limits_from_usage_cli() {
+    use ferrite_core::LimitWindow;
     let dir = std::env::temp_dir().join(format!("ferrite-acp-limits-{}", std::process::id()));
     let session = AcpSession::spawn(AcpConfig {
         program: stub(&dir).display().to_string(),
@@ -894,14 +895,13 @@ fn agy_session_reports_plan_rate_limits_from_usage_cli() {
     })
     .unwrap();
     let seen = drain(&session, Duration::from_secs(3), |event| {
-        matches!(event, SessionEvent::RateLimits { .. })
+        matches!(event, SessionEvent::RateLimits(_))
     });
     assert!(seen.iter().any(|event| matches!(
         event,
-        SessionEvent::RateLimits {
-            five_hour: Some(five),
-            weekly: Some(week),
-        } if (five.used_fraction - 0.25).abs() < 0.01 && (week.used_fraction - 0.06).abs() < 0.01
+        SessionEvent::RateLimits(limits)
+            if limits.get(&LimitWindow::five_hour()).is_some_and(|five| (five.used_fraction - 0.25).abs() < 0.01)
+                && limits.get(&LimitWindow::weekly()).is_some_and(|week| (week.used_fraction - 0.06).abs() < 0.01)
     )));
     drop(session);
     let _ = std::fs::remove_dir_all(&dir);

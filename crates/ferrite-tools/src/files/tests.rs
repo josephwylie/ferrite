@@ -244,6 +244,28 @@ fn each_file_tab_is_drawn_as_the_stop_it_declares(cx: &mut TestAppContext) {
     assert!(cx.update(|window, _| handles[&a].is_focused(window)), "the keyboard stays on it");
 }
 
+/// Closing a tab beside the shown one leaves the shown file as it is, on
+/// either side of it; closing the shown one shows the file that takes its
+/// place, the last one's left neighbour.
+#[gpui::test]
+fn closing_a_tab_shows_another_file_only_when_it_was_the_shown_one(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("close-beside", 1200., cx);
+    let [a, b, c, d] = ["a.rs", "b.rs", "c.rs", "d.rs"].map(|name| root.join(name));
+    for file in [&a, &b, &c, &d] {
+        std::fs::write(file, "x\n").unwrap();
+        open(&view, file, true, cx);
+    }
+    let shown = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.active_path(thread()));
+    click(cx, "files-tab-2");
+    assert_eq!(shown(cx), Some(c.clone()));
+    click(cx, "files-tab-close-0");
+    assert_eq!(shown(cx), Some(c.clone()), "a tab left of it closed");
+    click(cx, "files-tab-close-2");
+    assert_eq!(shown(cx), Some(c), "a tab right of it closed");
+    click(cx, "files-tab-close-1");
+    assert_eq!(shown(cx), Some(b), "the shown one closed");
+}
+
 /// Whether `selector` sits fully inside the Files tabs row.
 fn inside_the_row(selector: &'static str, cx: &mut VisualTestContext) -> Option<bool> {
     let strip = bounds(cx, "files-tabs")?;
@@ -361,7 +383,7 @@ fn the_tree_asks_the_window_to_open_a_file_and_for_a_rows_menu(cx: &mut TestAppC
         Other,
     }
     let heard = record(cx, &view, |event: &FilesEvent| match event {
-        FilesEvent::Open { thread, path, keep } => Asked::Open(*thread, path.clone(), *keep),
+        FilesEvent::Open { thread, path, keep, .. } => Asked::Open(*thread, path.clone(), *keep),
         FilesEvent::Menu { thread, at } => Asked::Menu(*thread, *at),
         FilesEvent::Attach { thread, path, remote } => Asked::Attach(*thread, path.clone(), *remote),
         _ => Asked::Other,
@@ -467,6 +489,63 @@ fn go_to_file_shows_the_filter_and_its_enter_opens_the_first_match(cx: &mut Test
     view.update(cx, |view, cx| view.set_filter_for_test(thread(), "", cx));
     tick(cx);
     assert!(!shows(cx, "files-filter"));
+}
+
+/// `?` and words ask the window what is inside the files. Its answer lists
+/// a row for each match, which asks for its file at that line; an answer to
+/// words since changed is dropped, and the last one stands until the next.
+#[gpui::test]
+fn a_question_mark_asks_for_a_search_and_lists_its_matches(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("search", 1200., cx);
+    #[derive(Debug, PartialEq)]
+    enum Asked {
+        Search(String),
+        Open(PathBuf, Option<u32>),
+        Other,
+    }
+    let heard = record(cx, &view, |event: &FilesEvent| match event {
+        FilesEvent::Search { query, .. } => Asked::Search(query.clone()),
+        FilesEvent::Open { path, line, .. } => Asked::Open(path.clone(), *line),
+        _ => Asked::Other,
+    });
+    let filter = |text: &str, cx: &mut VisualTestContext| {
+        view.update(cx, |view, cx| view.set_filter_for_test(thread(), text, cx));
+        tick(cx);
+    };
+    let answer = |query: &str, lines: &[u64], cx: &mut VisualTestContext| {
+        let hit = |line: &u64| ferrite_reviewr::search::CodeHit {
+            path: "src/lib.rs".into(),
+            line: *line,
+            text: "    let needle = 1;".into(),
+            spans: Vec::new(),
+        };
+        let results = SearchResults { code: lines.iter().map(hit).collect(), ..Default::default() };
+        view.update(cx, |view, cx| view.land_search(thread(), query, Ok(results), cx));
+        tick(cx);
+    };
+    let rows = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.row_names(thread()).len());
+
+    filter("?", cx);
+    assert!(heard.take().is_empty(), "nothing to search for yet");
+    assert_eq!(rows(cx), 0);
+    filter("? need", cx);
+    filter("? needle", cx);
+    assert_eq!(heard.take(), [Asked::Search("need".into()), Asked::Search("needle".into())]);
+    answer("need", &[1], cx);
+    assert_eq!(rows(cx), 0, "the filter has moved on");
+    assert!(shows(cx, "files-tree-note"), "still searching");
+    answer("needle", &[4, 9], cx);
+    assert_eq!(rows(cx), 2);
+    click(cx, "files-row-1");
+    assert_eq!(heard.take(), [Asked::Open(root.join("src/lib.rs"), Some(9))]);
+
+    filter("?needles", cx);
+    assert_eq!(rows(cx), 2, "the last matches stand until the next answer");
+    answer("needles", &[], cx);
+    assert_eq!(rows(cx), 0);
+    assert!(shows(cx, "files-tree-note"), "nothing matched, and it says so");
+    filter("lib", cx);
+    assert_eq!(view.read_with(cx, |view, _| view.row_names(thread())), ["lib.rs"], "file names again");
 }
 
 /// A right-click in the tree off its rows asks for the Files menu where
@@ -606,6 +685,43 @@ fn prose_edits_in_its_source_saves_and_reads_the_edit_rendered(cx: &mut TestAppC
         let markup = view.read_with(cx, |view, _| view.rendered_markup(thread()));
         assert!(markup.is_some_and(|markup| markup.contains("hi")), "{name} shows the edit");
     }
+}
+
+/// A rendered file reads what the disk holds now, as its source does, an
+/// open find bar's count with it.
+#[gpui::test]
+fn a_rendered_file_follows_the_disk(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("prose-follow", 1200., cx);
+    let file = root.join("README.md");
+    std::fs::write(&file, "one draft\n").unwrap();
+    open(&view, &file, false, cx);
+    view.update_in(cx, |view, window, cx| view.open_find(thread(), true, window, cx));
+    tick(cx);
+    cx.simulate_input("draft");
+    tick(cx);
+    let count = |cx: &mut VisualTestContext| {
+        view.update(cx, |view, _| view.prose_find_for_test(thread()).and_then(|(count, _)| count))
+    };
+    assert_eq!(count(cx).as_deref(), Some("1 of 1"));
+
+    std::fs::write(&file, "one draft\n\nanother draft\n").unwrap();
+    view.update(cx, |view, cx| view.follow_disk(thread(), cx));
+    tick(cx);
+    assert!(shows(cx, "files-prose"), "it still reads rendered");
+    let markup = view.read_with(cx, |view, _| view.rendered_markup(thread()));
+    assert_eq!(markup.as_deref(), Some("one draft\n\nanother draft\n"));
+    assert_eq!(count(cx).as_deref(), Some("1 of 2"), "the bar searches the new text");
+}
+
+/// Files brought forward again shows what changed while it was away: the
+/// open files' text, as well as the tree.
+#[gpui::test]
+fn files_brought_forward_reads_its_open_files_again(cx: &mut TestAppContext) {
+    let (view, _kept, file, editor, cx) = open_editor("forward", cx);
+    std::fs::write(&file, "from a terminal\n").unwrap();
+    view.update(cx, |view, cx| view.refresh(thread(), cx));
+    tick(cx);
+    assert_eq!(editor.read_with(cx, |editor, _| editor.text().to_string()), "from a terminal\n");
 }
 
 #[gpui::test]

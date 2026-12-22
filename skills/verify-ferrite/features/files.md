@@ -13,6 +13,12 @@ one.
 - `files-tab-close` delete, backspace or `cmd-w` close the file tab the keyboard is on.
   The keyboard moves to the tab that takes its place, or to the Files tab once the last
   file tab closes.
+- `files-tab-keep` closing a tab that is not the shown one leaves the shown file shown,
+  whichever side the closed tab was on.
+- `files-search` `?words` in the filter lists the lines of the Thread's folder that
+  match, as `name:line` and the line. A click or enter opens the file at that line.
+- `files-follow` an open file, rendered or source, shows what the disk holds after a turn
+  ends, and after Files is brought forward again. Unsaved edits are kept.
 
 ## How to get to it (user POV)
 
@@ -49,6 +55,13 @@ Preconditions:
 - **Close with the keyboard.** `fv key left delete`: `files-tab-1` is gone and the one
   tab left is 121 wide, `README.md`. `backspace` does the same. `ctrl-w` (`cmd-w` on
   macOS) closes the file tab the keyboard is on, not the Thread.
+- **Close a tab beside the shown one.** With `a.rs`, `b.rs`, `c.rs` and `d.rs` open and
+  `c.rs` shown, `fv click --selector files-tab-close-0`: the shot still shows `c.rs`.
+- **Search.** `fv key ctrl-p`, `fv type "?println"`: `files-row-0` reads
+  `a.rs:<line>` and the line. `fv key enter` opens `a.rs` with the caret on that line.
+- **Follow the disk.** Open `README.md`, write the file outside Ferrite, then leave Files
+  and come back (`fv click` on the Overview tab, `fv key ctrl-shift-f`), or let the
+  Thread's agent finish a turn. `fv text files-prose` reads the new text.
 - **Delete on a Panel tab closes the Surface.** `f6 home right delete` with a fresh
   row lands on `Files` (home is `Overview`, right is `Files`) and closes the whole
   Files Surface. Delete on `+` or maximize does nothing. To reach a file tab from

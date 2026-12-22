@@ -794,7 +794,7 @@ impl CockpitView {
             })
         });
         let now = ferrite_core::clock::system_time();
-        let surface = pane::plan_usage_card(usage.limits, usage.plan, now, section);
+        let surface = pane::plan_usage_card(&usage.limits, usage.plan, now, section);
         Some(
             anchored()
                 .anchor(gpui::Anchor::BottomLeft)

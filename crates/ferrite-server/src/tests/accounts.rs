@@ -598,17 +598,12 @@ fn shown(
     window
         .accounts(window.first_machine())
         .find(|(each, state)| *each == provider && state.account == account)
-        .map(|(_, state)| (state.limits.weekly.map(|weekly| weekly.used_fraction), state.reading))
+        .map(|(_, state)| (state.limits.get(&ferrite_core::LimitWindow::weekly()).map(|weekly| weekly.used_fraction), state.reading))
 }
 
 fn usage(weekly: Option<f32>) -> SessionEvent {
-    SessionEvent::RateLimits {
-        five_hour: None,
-        weekly: weekly.map(|used_fraction| ferrite_core::RateLimitWindow {
-            used_fraction,
-            resets_at: None,
-        }),
-    }
+    let weekly = weekly.map(|used| ferrite_core::RateLimitWindow::new(ferrite_core::LimitWindow::weekly(), used, None));
+    SessionEvent::RateLimits(weekly.into_iter().collect())
 }
 
 /// An account just added has its usage read where it was added, with no
@@ -633,7 +628,7 @@ fn an_added_account_has_its_usage_read_with_no_thread() {
 
 /// A read that finds nothing tries one turn; a turn that reports nothing
 /// leaves the account added and unreported, and opening Settings ›
-/// Accounts does not read it again.
+/// Accounts just after does not read it again.
 #[test]
 fn a_read_that_finds_nothing_leaves_the_account_unreported() {
     let (harness, _) = accounts_world("accounts-read-nothing");
@@ -659,11 +654,12 @@ fn a_read_that_finds_nothing_leaves_the_account_unreported() {
     assert_eq!(told.accounts.iter().filter(|each| **each == held).count(), 1, "read once");
 }
 
-/// Opening Settings › Accounts reads each account that can run there and
-/// has no reading: not one with a reading, not Grok's, whose CLI reads
-/// none, and none twice.
+/// Opening a page of usage reads each account that can run there, not
+/// Grok's, whose CLI reads none, and none again while its read is fresh.
+/// The account with a reading is read for no turn's price: where that finds
+/// nothing, its reading stands.
 #[test]
-fn the_page_reads_each_account_with_no_reading_once() {
+fn opening_the_page_reads_each_account_once() {
     let (harness, _) = accounts_world_after("accounts-read-page", |dir| {
         let saved_at = ferrite_core::clock::now().timestamp();
         let cache = serde_json::json!({
@@ -693,10 +689,17 @@ fn the_page_reads_each_account_with_no_reading_once() {
         read(),
         [
             (Provider::Claude, work()),
+            (Provider::Claude, Account::Cli),
             (Provider::Codex, Account::Cli),
             (Provider::Gemini, Account::Cli),
         ]
     );
     assert_eq!(step(&mut window, AccountsStep::ReadUsage).unwrap(), Done::Changed { changed: false });
-    assert_eq!(read().len(), 3, "none twice");
+    assert_eq!(read().len(), 4, "none twice");
+
+    let _held = harness.sessions.recv_timeout(PATIENCE).expect("the held account's");
+    let cli = harness.sessions.recv_timeout(PATIENCE).expect("the CLI's");
+    cli.send(usage(None)).unwrap();
+    pump_until(&mut window, |w| shown(w, Provider::Claude, &Account::Cli) == Some((Some(0.2), false)));
+    assert!(harness.told.lock().unwrap().prompts.is_empty(), "no turn ran");
 }
