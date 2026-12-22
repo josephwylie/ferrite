@@ -741,10 +741,10 @@ impl FilesView {
             return;
         };
         files.tabs.remove(at);
-        files.active = match files.tabs.len() {
-            0 => None,
-            len => Some(files.active.map_or(0, |active| active.min(len - 1))),
-        };
+        files.active = files.tabs.len().checked_sub(1).map(|last| {
+            let active = files.active.unwrap_or_default();
+            if at < active { active - 1 } else { active.min(last) }
+        });
         if let Some(active) = files.active {
             files.tab_scroll.reveal(active);
         }
