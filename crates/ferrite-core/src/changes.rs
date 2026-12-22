@@ -181,6 +181,9 @@ pub fn execute(request: Request, watches: &Watches) -> Result<Reply, String> {
             }
             Ok(Reply::Staged)
         }
+        // A folder that is gone stands at a revision too, so what was read of
+        // it is read again, which says so.
+        Request::Revision { root } if !root.exists() => Ok(Reply::Revision { revision: Some("gone".into()) }),
         Request::Revision { root } => {
             let root = dunce::canonicalize(root).map_err(|error| error.to_string())?;
             Ok(Reply::Revision { revision: watches.revision(&root) })
@@ -191,6 +194,9 @@ pub fn execute(request: Request, watches: &Watches) -> Result<Reply, String> {
 fn root_path(root: &Path) -> Result<PathBuf, String> {
     if !root.is_absolute() {
         return Err("A Changes workspace needs an absolute path".into());
+    }
+    if !root.exists() {
+        return Err("This folder is gone".into());
     }
     let root = dunce::canonicalize(root).map_err(|error| error.to_string())?;
     let top = git(&root, &["rev-parse", "--show-toplevel"])?;
@@ -309,6 +315,15 @@ mod tests {
         let edited = stands();
         git(&root, &["commit", "-qam", "from a terminal"]).unwrap();
         assert_ne!(stands(), edited, "a commit");
+        settled();
+        let committed = stands();
+        let aside = root.with_extension("aside");
+        std::fs::rename(&root, &aside).unwrap();
+        assert_ne!(stands(), committed, "the folder gone");
+        let gone = super::execute(Request::Read { root: root.clone(), scope: Scope::Uncommitted }, &watches);
+        assert_eq!(gone.err().as_deref(), Some("This folder is gone"));
+        std::fs::rename(&aside, &root).unwrap();
+        assert_ne!(stands(), Some("gone".into()), "and back");
 
         let clock = ThreadFixture::install(clock::now());
         watches.expire();

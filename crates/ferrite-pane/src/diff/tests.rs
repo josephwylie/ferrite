@@ -218,7 +218,7 @@ fn a_file_marked_reviewed_folds_until_its_content_changes(cx: &mut TestAppContex
     let mut files = two_files();
     files.push(sides("src/c.rs", "", "c\n"));
     show(&diff, files, cx);
-    assert!(shows(cx, "diff-row-1-0"), "another diff with none open opens the first not reviewed");
+    assert!(!shows(cx, "diff-row-1-0"), "another read opens nothing by itself");
     let mut files = two_files();
     files[0] = sides("src/a.rs", "let a = 1;\na\n", "let a = 3;\na\n");
     show(&diff, files, cx);
@@ -262,4 +262,169 @@ fn a_line_hangs_at_its_indent() {
     assert_eq!(code, "let x = 1;");
     let ranges: Vec<_> = runs.into_iter().map(|(range, _)| range).collect();
     assert_eq!(ranges, vec![0..3, 0..6]);
+}
+
+/// `n` numbered lines with a brace after each, so many lines read the same.
+fn blocks(from: usize, to: usize) -> String {
+    (from..=to).map(|n| format!("fn f{n}() {{\n}}\n")).collect()
+}
+
+/// The place in its file of the row that reads `text`, `after` rows on.
+fn row_after(diff: &Entity<DiffView>, text: &str, after: usize, cx: &mut VisualTestContext) -> String {
+    diff.read_with(cx, |diff, _| {
+        let at = (0..diff.lines.len())
+            .find(|at| diff.row_of(*at).is_some_and(|row| row.text() == text))
+            .unwrap_or_else(|| panic!("no row reads {text}"));
+        let file = diff.lines[at].file();
+        format!("diff-row-{file}-{}", at + after - diff.file_lines[file].unwrap() - 1)
+    })
+}
+
+/// Whether `card` hangs right under `above`.
+fn hangs_under(card: &str, above: &str, cx: &mut VisualTestContext) -> bool {
+    let gap = bounds(card, cx).top() - bounds(above, cx).bottom();
+    px(0.) <= gap && gap <= px(S4)
+}
+
+/// `words` typed in a field opened on the row at `selector`.
+fn write(diff: &Entity<DiffView>, selector: &str, words: &str, cx: &mut VisualTestContext) {
+    press(selector, cx);
+    diff.update_in(cx, |diff, window, cx| diff.act_on_pick(window, cx));
+    cx.run_until_parked();
+    cx.simulate_input(words);
+    cx.run_until_parked();
+}
+
+/// The comments in the prompt: where, on what, saying what.
+fn said(diff: &Entity<DiffView>, cx: &mut VisualTestContext) -> Vec<(String, String, String)> {
+    diff.read_with(cx, |diff, cx| {
+        let composer = diff.composer().unwrap().read(cx);
+        composer.review_comments().iter().map(|it| (it.location(), it.lines.clone(), it.text.clone())).collect()
+    })
+}
+
+fn save(diff: &Entity<DiffView>, cx: &mut VisualTestContext) {
+    diff.update_in(cx, |diff, window, cx| diff.save(window, cx));
+    cx.run_until_parked();
+}
+
+/// Lines come in above a comment being written: its field stays under the
+/// lines it was opened on, with its words, and says them of those lines.
+#[gpui::test]
+fn a_comment_being_written_stays_on_its_lines(cx: &mut TestAppContext) {
+    let (diff, cx) = open(vec![sides("a.rs", "", &blocks(1, 12))], cx);
+    let brace = row_after(&diff, "fn f8() {", 1, cx);
+    write(&diff, &brace, "why?", cx);
+    assert!(hangs_under("diff-comment-field", &brace, cx));
+    show(&diff, vec![sides("a.rs", "", &(blocks(20, 22) + &blocks(1, 12)))], cx);
+    let brace = row_after(&diff, "fn f8() {", 1, cx);
+    assert!(hangs_under("diff-comment-field", &brace, cx), "under the brace it was opened on");
+    cx.simulate_input(" really");
+    save(&diff, cx);
+    assert_eq!(said(&diff, cx), [("a.rs:16".into(), "+}".into(), "why? really".into())]);
+    assert!(hangs_under("diff-comment", &brace, cx), "and once saved it hangs there too");
+}
+
+/// The lines a comment is written on go, then their file: its field stays
+/// in view with its words, until it is saved.
+#[gpui::test]
+fn a_comment_being_written_outlives_its_lines(cx: &mut TestAppContext) {
+    let (diff, cx) = open(vec![sides("a.rs", "", &blocks(1, 3)), sides("b.rs", "", "b\n")], cx);
+    let head = row_after(&diff, "fn f2() {", 0, cx);
+    write(&diff, &head, "keep", cx);
+    show(&diff, vec![sides("a.rs", "", &(blocks(1, 1) + "}\n" + &blocks(3, 3))), sides("b.rs", "", "b\n")], cx);
+    assert!(hangs_under("diff-comment-field", "diff-row-0-1", cx), "under what stood above them");
+    show(&diff, vec![sides("b.rs", "", "b\n")], cx);
+    assert!(shows(cx, "diff-comment-field"), "their file gone");
+    cx.simulate_input(" me");
+    show(&diff, Vec::new(), cx);
+    assert!(shows(cx, "diff-comment-field"), "nothing changed any more");
+    save(&diff, cx);
+    assert_eq!(said(&diff, cx), [("a.rs:3".into(), "+fn f2() {".into(), "keep me".into())]);
+    assert!(!shows(cx, "diff-comment-field"));
+}
+
+/// Whatever is folded, opened or hidden meanwhile, a comment being written
+/// keeps its field, its words and its lines.
+#[gpui::test]
+fn a_comment_being_written_outlives_the_folds(cx: &mut TestAppContext) {
+    let (old, new) = long(40);
+    let (diff, cx) = open(vec![sides("notes.txt", &old, &new), sides("b.rs", "", "b\n")], cx);
+    let edited = row_after(&diff, "edited", 0, cx);
+    write(&diff, &edited, "why?", cx);
+    press("diff-file-1", cx);
+    let edited = row_after(&diff, "edited", 0, cx);
+    assert!(hangs_under("diff-comment-field", &edited, cx), "another file opened");
+    press("diff-row-0-0", cx);
+    let edited = row_after(&diff, "edited", 0, cx);
+    diff.update(cx, |diff, cx| diff.toggle_whitespace(cx));
+    cx.run_until_parked();
+    assert!(hangs_under("diff-comment-field", &edited, cx), "a fold opened, whitespace hidden");
+    press("diff-file-0", cx);
+    assert!(hangs_under("diff-comment-field", "diff-file-0", cx), "its own file folded");
+    save(&diff, cx);
+    assert_eq!(said(&diff, cx), [("notes.txt:30".into(), "+edited".into(), "why?".into())]);
+}
+
+/// Other lines picked while a comment is written neither move its field nor
+/// change what it is about, and asking for another keeps the words.
+#[gpui::test]
+fn another_pick_leaves_the_comment_being_written(cx: &mut TestAppContext) {
+    let (diff, cx) = open(vec![sides("a.rs", "", &blocks(1, 3))], cx);
+    write(&diff, "diff-row-0-0", "first", cx);
+    press("diff-row-0-4", cx);
+    assert!(hangs_under("diff-comment-field", "diff-row-0-0", cx));
+    diff.update_in(cx, |diff, window, cx| diff.act_on_pick(window, cx));
+    cx.run_until_parked();
+    cx.simulate_input(" words");
+    save(&diff, cx);
+    assert_eq!(said(&diff, cx), [("a.rs:1".into(), "+fn f1() {".into(), "first words".into())]);
+}
+
+/// Every file folded, a later read leaves them so; a diff read anew opens
+/// its first.
+#[gpui::test]
+fn a_folded_file_stays_folded_when_another_changes(cx: &mut TestAppContext) {
+    let (diff, cx) = open(two_files(), cx);
+    press("diff-file-0", cx);
+    let mut files = two_files();
+    files[1] = sides("src/b.rs", "let b = 1;\nb\n", "let b = 3;\nb\n");
+    show(&diff, files, cx);
+    assert!(!shows(cx, "diff-row-0-0") && !shows(cx, "diff-row-1-0"));
+    diff.update(cx, |diff, cx| diff.clear(cx));
+    show(&diff, two_files(), cx);
+    assert!(shows(cx, "diff-row-0-0"));
+}
+
+/// The pick follows its lines, and is let go once one of its ends is gone.
+#[gpui::test]
+fn the_pick_follows_its_lines(cx: &mut TestAppContext) {
+    let (diff, cx) = open(vec![sides("a.rs", "", &blocks(1, 6))], cx);
+    let text = |cx: &mut VisualTestContext| diff.read_with(cx, |diff, _| diff.picked_text());
+    press("diff-row-0-6", cx);
+    assert_eq!(text(cx).as_deref(), Some("fn f4() {"));
+    show(&diff, vec![sides("a.rs", "", &(blocks(20, 22) + &blocks(1, 6)))], cx);
+    assert_eq!(text(cx).as_deref(), Some("fn f4() {"));
+    show(&diff, vec![sides("a.rs", "", &(blocks(20, 22) + &blocks(1, 3)))], cx);
+    assert_eq!(text(cx), None, "never other code");
+    show(&diff, vec![sides("a.rs", "one\ntwo\nthree\n", "two\n")], cx);
+    press("diff-row-0-0", cx);
+    assert_eq!(text(cx).as_deref(), Some("one"));
+    show(&diff, vec![sides("a.rs", "two\nthree\n", "two\n")], cx);
+    assert_eq!(text(cx), None, "not the next line removed");
+}
+
+/// A comment's `×`, and its field's, stand at the middle of the first line.
+#[gpui::test]
+fn a_comments_doors_stand_on_its_first_line(cx: &mut TestAppContext) {
+    let (diff, cx) = open(two_files(), cx);
+    let off = |card: &str, door: &str, cx: &mut VisualTestContext| {
+        let first_line = bounds(card, cx).top() + px(LH_COMMENT / 2.);
+        f32::from(bounds(door, cx).center().y - first_line).abs()
+    };
+    write(&diff, "diff-row-0-1", "why?", cx);
+    assert!(off("diff-comment-field", "diff-comment-cancel", cx) < 0.5);
+    assert!(off("diff-comment-field", "diff-comment-save", cx) < 0.5);
+    save(&diff, cx);
+    assert!(off("diff-comment", "diff-uncomment", cx) < 0.5);
 }

@@ -59,8 +59,7 @@ pub enum PrAsk {
     /// The operator asked, or it is known to have moved.
     Again,
     /// It may have moved, or a failed read may now be answered: an open or
-    /// unread PR is read with nothing said of it, and a failure leaves what
-    /// is shown standing.
+    /// unread PR is read with nothing said of it until it fails.
     Quietly,
 }
 
@@ -166,19 +165,17 @@ impl PrReads {
         let Some(read) = self.reads.get_mut(&target) else {
             return false;
         };
-        let shown = match &read.status {
-            Status::Looking { request: out, failed } if *out == request => Some(failed.clone()),
-            Status::Reading { request: out } if *out == request => None,
+        match &read.status {
+            Status::Looking { request: out, .. } | Status::Reading { request: out } if *out == request => {}
             _ => return false,
-        };
-        match (answer, shown) {
-            (Answer::Failed(_), Some(failed)) => read.status = failed.map_or(Status::Settled, Status::Failed),
-            (Answer::Read(pr), _) => {
+        }
+        match answer {
+            Answer::Read(pr) => {
                 read.snapshot = Some(*pr);
                 read.status = Status::Settled;
             }
-            (Answer::Failed(failure), None) => read.status = Status::Failed(failure),
-            (Answer::Gone(failure), _) => {
+            Answer::Failed(failure) => read.status = Status::Failed(failure),
+            Answer::Gone(failure) => {
                 read.snapshot = None;
                 read.status = Status::Failed(failure);
             }
@@ -249,10 +246,10 @@ mod tests {
         ));
     }
 
-    /// A quiet read gets past a failure once the forge answers, and until
-    /// then leaves it on screen.
+    /// A quiet read that fails says so, as any does; the next leaves that on
+    /// screen until the forge answers.
     #[test]
-    fn a_quiet_read_recovers_from_a_failure() {
+    fn a_quiet_read_says_its_failure_until_one_is_answered() {
         let mut reads = PrReads::default();
         let first = reads.begin(target(1), PrAsk::Once).unwrap();
         reads.finish(target(1), first, Answer::Failed(failure(WirePrUnread::Offline)));
@@ -260,7 +257,7 @@ mod tests {
         let quiet = reads.begin(target(1), PrAsk::Quietly).expect("a failed read is tried again");
         assert_eq!(shown(&reads), Some(failure(WirePrUnread::Offline)));
         reads.finish(target(1), quiet, Answer::Failed(failure(WirePrUnread::TimedOut)));
-        assert_eq!(shown(&reads), Some(failure(WirePrUnread::Offline)));
+        assert_eq!(shown(&reads), Some(failure(WirePrUnread::TimedOut)));
         assert!(reads.begin(target(1), PrAsk::Quietly).is_some());
     }
 

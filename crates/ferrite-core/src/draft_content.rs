@@ -141,6 +141,7 @@ impl From<ReviewNote> for Comment {
                 NoteRev::Worktree => Rev::Worktree,
                 NoteRev::Commit { oldest, newest } => Rev::Commit(CommitPick { oldest, newest }),
             },
+            read: None,
             replies: note
                 .replies
                 .into_iter()
@@ -167,6 +168,7 @@ pub(crate) mod tests {
             text: "why\nremoved?".into(),
             diff_anchored: true,
             rev: Rev::Commit(CommitPick::single("abc")),
+            read: None,
             replies: vec![
                 ReviewReply {
                     author: Author::You,

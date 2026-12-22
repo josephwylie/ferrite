@@ -50,10 +50,19 @@ impl DiffView {
 
     fn child(&self, item: usize, cx: &mut Context<Self>) -> AnyElement {
         match self.children.get(item) {
-            Some(&Child::Line(at)) => match self.lines[at] {
-                Line::File(index) => self.file_line(at, index, cx),
-                Line::Row { file, .. } => self.row_line(at, file, cx),
-            },
+            Some(&Child::Line(at)) => {
+                let line = match self.lines[at] {
+                    Line::File(index) => self.file_line(at, index, cx),
+                    Line::Row { file, .. } => self.row_line(at, file, cx),
+                };
+                let field = self.writing.as_ref().filter(|_| self.field_under(at)).map(|writing| writing.field.clone());
+                match field {
+                    Some(field) => {
+                        div().flex().flex_col().w_full().child(line).child(self.editor_card(field, cx)).into_any_element()
+                    }
+                    None => line,
+                }
+            }
             Some(&Child::Notice(file)) => self.notice_line(file),
             Some(&Child::Markdown(file)) => self.markdown_block(file),
             None => div().into_any_element(),
@@ -220,15 +229,12 @@ impl DiffView {
 
     /// The row at line `at`, of file `index` (`.diff > div`): its gutter and
     /// its code, washed added or removed, with what hangs off it: the
-    /// comments that end on it and the open field.
+    /// comments that end on it.
     fn row_line(&self, at: usize, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(row) = self.row_of(at) else {
             return div().into_any_element();
         };
         let file = &self.files[index];
-        // The field hangs under the pick's last line whether or not the
-        // pick is drawn: it holds the keyboard from the frame after it opens.
-        let anchors_field = self.selection.is_some_and(|picked| picked.last() == at);
         let selection = self.selection.filter(|_| self.focused);
         let picked = selection.is_some_and(|picked| picked.contains(at));
         let last_picked = selection.is_some_and(|picked| picked.last() == at);
@@ -307,7 +313,7 @@ impl DiffView {
                     .child(code),
             )
             .when(
-                last_picked && self.editor.is_none() && self.composer.is_some() && row.is_content(),
+                last_picked && self.writing.is_none() && self.composer.is_some() && row.is_content(),
                 |line| line.child(self.comment_door(at, cx)),
             )
             .on_mouse_down(
@@ -338,11 +344,8 @@ impl DiffView {
                 })
             });
         let mut stack = div().flex().flex_col().w_full().child(line);
-        for (id, comment) in self.comments_at(at, cx) {
-            stack = stack.child(self.comment_card(id, &comment, cx));
-        }
-        if let Some(editor) = self.editor.as_ref().filter(|_| anchors_field) {
-            stack = stack.child(self.editor_card(editor.clone(), cx));
+        for (id, comment) in self.comments_at(at) {
+            stack = stack.child(self.comment_card(*id, comment, cx));
         }
         stack.into_any_element()
     }
@@ -386,7 +389,7 @@ impl DiffView {
 
     /// The comment being written, in a comment's card: the field, then its
     /// add and its cancel.
-    fn editor_card(&self, editor: Entity<Composer>, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn editor_card(&self, editor: Entity<Composer>, cx: &mut Context<Self>) -> AnyElement {
         let bound = |action| components::bound_chord_in(action, Some("ReviewComment"));
         comment_shell()
             .debug_selector(|| "diff-comment-field".into())
@@ -436,7 +439,7 @@ impl DiffView {
             .line_height(px(LH_TX))
             .child(crate::rich::Markdown::new(
                 format!("diff-markdown-{}", file.path()),
-                file.new.clone().unwrap_or_default(),
+                file.side(Side::New).map(|text| text.to_string()).unwrap_or_default(),
                 self.rich.clone(),
             ))
             .into_any_element()
@@ -481,15 +484,17 @@ fn card_door(
     })
 }
 
-/// A door hung in its mark's `ICON_SM` slot, the button around it hanging
-/// past the slot so the card keeps its line.
+/// A door hung at the middle of the card's first line, in its mark's
+/// `ICON_SM` width, the button around it hanging past the slot so the card
+/// keeps its line.
 fn hung(door: impl IntoElement) -> Div {
-    let hang = px(-(CTL_XS - ICON_SM) / 2.0);
+    let past = |slot: f32| px((slot - CTL_XS) / 2.0);
     div()
         .relative()
         .flex_shrink_0()
-        .size(px(ICON_SM))
-        .child(div().absolute().top(hang).left(hang).child(door))
+        .w(px(ICON_SM))
+        .h(px(LH_COMMENT))
+        .child(div().absolute().top(past(LH_COMMENT)).left(past(ICON_SM)).child(door))
 }
 
 /// A diff line cut at its indent: the indent's width in cells (a tab four),

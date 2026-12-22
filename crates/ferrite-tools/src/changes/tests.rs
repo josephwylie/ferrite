@@ -265,7 +265,7 @@ fn marking_reviewed_folds_the_file_and_a_press_on_its_head_opens_or_folds_it(cx:
     let mut files = two_files();
     files.push(sides("c.rs", "", "new\n"));
     read(&changes, files, cx);
-    assert!(shows(cx, "diff-row-1-0"), "another diff with none open opens the first not reviewed");
+    assert!(!shows(cx, "diff-row-1-0"), "another read opens nothing by itself");
     assert!(!shows(cx, "diff-row-0-0"), "the reviewed one stays folded");
 }
 
@@ -598,4 +598,49 @@ fn a_thread_forgotten_takes_its_diffs(cx: &mut TestAppContext) {
     assert_eq!(changes.read_with(cx, |changes, _| changes.held(thread())), 1);
     changes.update(cx, |changes, _| changes.forget(|kept| kept != thread()));
     assert!(!changes.read_with(cx, |changes, _| changes.holds(diff())));
+}
+
+/// The agent takes back the last change while the operator writes a comment
+/// on it: the words stay on screen beside `No changes`.
+#[gpui::test]
+fn a_comment_being_written_outlives_the_last_change(cx: &mut TestAppContext) {
+    let (_, changes, cx) = open(cx);
+    read(&changes, two_files(), cx);
+    click(cx, "diff-row-0-0");
+    click(cx, "diff-add-comment");
+    settle(cx);
+    cx.simulate_input("keep this");
+    read(&changes, Vec::new(), cx);
+    assert!(shows(cx, "diff-comment-field"));
+    assert!(text("changes", cx).iter().any(|text| text == "No changes"));
+    read(&changes, two_files(), cx);
+    assert!(shows(cx, "diff-comment-field"), "and hangs in the diff once it is back");
+}
+
+/// A failure's words wrap in the pane, however long: a first read's, and a
+/// refresh's over the diff it leaves up.
+#[gpui::test]
+fn a_failures_words_stay_in_the_pane(cx: &mut TestAppContext) {
+    let (_, changes, cx) = open(cx);
+    let why = "error connecting to the forge, check your connection. ".repeat(12);
+    changes.update(cx, |changes, cx| {
+        let (generation, _) = changes.begin_read(diff(), false, cx).expect("made");
+        let refused = Err(std::io::Error::other(why.clone()));
+        changes.wait_local(diff(), generation, Origin::new(checkout(), None), refused, cx);
+    });
+    settle(cx);
+    let pane = bounds("changes", cx).unwrap();
+    let note = bounds("changes-note", cx).unwrap();
+    assert!(note.left() >= pane.left() && note.right() <= pane.right(), "{note:?} in {pane:?}");
+    assert!(note.size.height > px(theme::LH_TX), "on more lines than one");
+    read(&changes, two_files(), cx);
+    changes.update(cx, |changes, cx| {
+        let (generation, _) = changes.begin_read(diff(), true, cx).expect("made");
+        let refused = Err(std::io::Error::other(why.clone()));
+        changes.wait_published(diff(), generation, Origin::new(checkout(), None), refused, cx);
+    });
+    settle(cx);
+    let failure = bounds("pr-code-refresh-failure", cx).unwrap();
+    assert!(failure.right() <= pane.right() && failure.size.height > px(2. * theme::LH_TX), "{failure:?}");
+    assert!(shows(cx, "diff-file-0"), "over the diff");
 }

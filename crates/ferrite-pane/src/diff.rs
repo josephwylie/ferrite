@@ -16,11 +16,15 @@
 //!   the pick's button opens a comment on them, which waits in the Composer
 //!   for the next send and hangs under its lines. Without one, nothing is
 //!   offered. ⌘F finds in the lines.
+//! - **A read moves them.** The pick, the comments and the one being written
+//!   (`comments`) keep to the lines they were made on by what those say, not
+//!   by their number.
 //! - **Its host** draws it as a child, and puts the diff's keys on the
 //!   element around it with `keyed` (the Review answers them itself, since
 //!   its lists take the same ones). What a file's row offers past its fold
 //!   is `Doors`; what the view asks of its host it says as a `DiffEvent`.
 
+mod comments;
 mod file;
 mod rows;
 #[cfg(test)]
@@ -32,17 +36,18 @@ use std::sync::Arc;
 
 use ferrite_reviewr::diff::Row;
 use ferrite_reviewr::ferrite as reviewr;
-use ferrite_reviewr::model::{Comment as ReviewComment, Rev};
+use ferrite_reviewr::model::{Rev, Side};
 use ferrite_ui::theme::*;
 use gpui::prelude::*;
 use gpui::{
-    px, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, ListAlignment, ListOffset, ListState,
+    div, px, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, ListAlignment, ListOffset, ListState,
     MouseButton, MouseUpEvent, Pixels, Point, Window,
 };
 
 use crate::composer::{Composer, Edited, Role};
 use crate::find::{self, Find};
 use crate::pane::Grid;
+pub use comments::field_alone;
 pub use file::DiffFile;
 
 gpui::actions!(
@@ -145,6 +150,41 @@ impl Selection {
 /// the new side and its number there (none for the file's row).
 type Name = (String, Option<(bool, u32)>);
 
+/// Follows lines from the files shown to the ones read since.
+struct Moved<'a> {
+    was: &'a [Arc<DiffFile>],
+    now: &'a [Arc<DiffFile>],
+    /// Each side asked about, compared once; none for one that is the same,
+    /// or not there to compare.
+    sides: HashMap<(String, bool), Option<reviewr::Moves>>,
+}
+
+impl Moved<'_> {
+    /// Move `name` to where its line stands now. Answers whether the line
+    /// is still there.
+    fn follow(&mut self, (path, number): &mut Name) -> bool {
+        let Some((new, line)) = number else {
+            return true;
+        };
+        let read = |files: &[Arc<DiffFile>]| {
+            let file = files.iter().find(|file| file.path() == path)?;
+            file.side(if *new { Side::New } else { Side::Old }).cloned()
+        };
+        let moves = self.sides.entry((path.clone(), *new)).or_insert_with(|| {
+            let (was, now) = (read(self.was)?, read(self.now)?);
+            (was != now).then(|| reviewr::Moves::between(&was, &now))
+        });
+        let Some(moves) = moves else {
+            return true;
+        };
+        let Some(to) = moves.to(*line) else {
+            return false;
+        };
+        *line = to;
+        true
+    }
+}
+
 pub struct DiffView {
     files: Vec<Arc<DiffFile>>,
     /// Where comments made now were read: a commit's own lines, else the
@@ -160,8 +200,8 @@ pub struct DiffView {
     /// The diff holds the keyboard, as this frame found it: the pick is
     /// drawn only then.
     focused: bool,
-    /// The files shown open, by path. A read that finds none open opens its
-    /// first not reviewed.
+    /// The files shown open, by path. The first read of a diff opens its
+    /// first not reviewed; which are open is then the operator's.
     open: HashSet<String>,
     /// The folds opened: a file, and the fold's first hidden line.
     unfolded: HashSet<(String, u32)>,
@@ -189,8 +229,10 @@ pub struct DiffView {
     selection: Option<Selection>,
     /// A press on a line is held: dragging over lines stretches the pick.
     dragging: bool,
-    /// The comment being written under the pick.
-    editor: Option<Entity<Composer>>,
+    /// The comment being written.
+    writing: Option<comments::Writing>,
+    /// Where the comments hang.
+    hung: comments::Hung,
     find: Option<Find>,
     /// Native text for rendered Markdown.
     rich: crate::rich::TextCache,
@@ -262,7 +304,8 @@ impl DiffView {
             sideways: 0.0,
             selection: None,
             dragging: false,
-            editor: None,
+            writing: None,
+            hung: comments::Hung::default(),
             find: None,
             rich: crate::rich::TextCache::default(),
         }
@@ -290,8 +333,8 @@ impl DiffView {
     // ------------------------------------------------------------- the files
 
     /// Show `files`, read at `rev`: a review of content since changed
-    /// forgotten, the first file not reviewed open when none is, and what is
-    /// in view kept in its place. Answers whether that changed what is drawn.
+    /// forgotten, the first file not reviewed open when nothing was shown
+    /// before, and what is in view kept in its place. Answers whether that changed what is drawn.
     pub fn show(&mut self, files: Vec<Arc<DiffFile>>, rev: Rev, cx: &mut Context<Self>) -> bool {
         if self.rev == rev
             && self.files.len() == files.len()
@@ -305,32 +348,42 @@ impl DiffView {
                 self.open.insert(file.path().to_string());
             }
         }
-        if files.iter().all(|file| file.changed.is_some() && !self.open.contains(file.path())) {
+        if self.files.is_empty() && files.iter().all(|file| file.changed.is_some() && !self.open.contains(file.path())) {
             let first = files.iter().find(|file| !self.reviewed.contains_key(file.path()));
             self.open.extend(first.map(|file| file.path().to_string()));
         }
-        let place = self.place_in_view();
-        let picked = self.selection.and_then(|picked| Some((self.name(picked.anchor)?, self.name(picked.head)?)));
+        let mut place = self.place_in_view();
+        let mut picked = self.selection.and_then(|picked| Some([self.name(picked.anchor)?, self.name(picked.head)?]));
+        let mut moved = Moved { was: &self.files, now: &files, sides: HashMap::new() };
+        if let Some((name, _)) = &mut place {
+            // With its line gone, the view keeps to its number.
+            moved.follow(name);
+        }
+        picked = picked.and_then(|mut ends| ends.iter_mut().all(|end| moved.follow(end)).then_some(ends));
+        let unfolded = std::mem::take(&mut self.unfolded).into_iter().filter_map(|(path, first)| {
+            let mut name = (path, Some((true, first)));
+            moved.follow(&mut name);
+            Some((name.0, name.1?.1))
+        });
+        self.unfolded = unfolded.collect();
         self.files = files;
         self.rev = rev;
         self.lay_out();
-        self.selection = picked.and_then(|(anchor, head)| {
-            Some(Selection { anchor: self.line_named(&anchor)?, head: self.line_named(&head)? })
+        let line_of = |name: Name| self.line_named(&name).filter(|at| self.name(*at) == Some(name));
+        self.selection = picked.and_then(|[anchor, head]| {
+            Some(Selection { anchor: line_of(anchor)?, head: line_of(head)? })
         });
-        if self.selection.is_none() {
-            self.editor = None;
-        }
         self.keep_place(place);
         cx.notify();
         true
     }
 
-    /// Show nothing, in no place: the next files are another diff's.
+    /// Show nothing, in no place: the next files are another diff's. A
+    /// comment being written waits.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.files.clear();
         self.open.clear();
         self.unfolded.clear();
-        self.editor = None;
         self.selection = None;
         self.sideways = 0.0;
         self.lay_out();
@@ -413,7 +466,7 @@ impl DiffView {
                 children.push(Child::Notice(index));
                 continue;
             }
-            if self.markdown && file.is_markdown() && file.new.is_some() {
+            if self.markdown && file.is_markdown() && file.side(Side::New).is_some() {
                 children.push(Child::Markdown(index));
                 continue;
             }
@@ -436,6 +489,7 @@ impl DiffView {
         (self.lines, self.children, self.child_of, self.file_lines) = (lines, children, child_of, file_lines);
         self.scroll.reset_with_uniform_height(self.children.len(), px(self.grid.line));
         self.selection = self.selection.filter(|picked| picked.last() < self.lines.len());
+        self.hung = comments::Hung::default();
     }
 
     /// Lay out again after a change to what is shown, in the same place,
@@ -443,7 +497,6 @@ impl DiffView {
     fn relay(&mut self, cx: &mut Context<Self>) {
         let place = self.place_in_view();
         self.selection = None;
-        self.editor = None;
         self.lay_out();
         self.keep_place(place);
         cx.notify();
@@ -685,116 +738,6 @@ impl DiffView {
         Some((self.files[self.lines[line].file()].path(), number))
     }
 
-    // ---------------------------------------------------------------- comments
-
-    /// `c` or ⏎: open or fold the picked file, open the picked fold, or
-    /// comment on the picked rows — the first, when nothing is picked.
-    pub fn act_on_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selection.is_none() {
-            self.selection = self.first_content().map(Selection::at);
-        }
-        let Some(selection) = self.selection else {
-            return;
-        };
-        if selection.anchor == selection.head {
-            match self.lines[selection.head] {
-                Line::File(index) => return self.toggle_file(index, cx),
-                Line::Row { .. } if !self.row_of(selection.head).is_some_and(Row::is_content) => {
-                    return self.unfold(selection.head, cx);
-                }
-                Line::Row { .. } => {}
-            }
-        }
-        if self.composer.is_none() {
-            return;
-        }
-        let editor = cx.new(Composer::new);
-        editor.update(cx, |editor, cx| editor.set_role(Role::Field(Some("ReviewComment")), cx));
-        // Its hint shows while it is empty: draw again as that turns.
-        let empty = std::cell::Cell::new(true);
-        cx.subscribe(&editor, move |_, editor, _: &Edited, cx| {
-            if empty.replace(editor.read(cx).text().is_empty()) != empty.get() {
-                cx.notify();
-            }
-        })
-        .detach();
-        window.focus(&editor.focus_handle(cx), cx);
-        self.editor = Some(editor);
-        cx.notify();
-    }
-
-    pub fn close_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.editor = None;
-        window.focus(&self.focus, cx);
-        cx.notify();
-    }
-
-    /// ⏎ in the field: the comment joins the Composer's shelf. Blank words
-    /// add nothing; the field closes either way.
-    pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(editor), Some(composer), Some(selection), Some(rows)) =
-            (&self.editor, &self.composer, self.selection, self.picked())
-        else {
-            return;
-        };
-        let text = editor.read(cx).text().trim().to_string();
-        let file = &self.files[self.lines[selection.first()].file()];
-        if let (false, Some((side, start, end, lines))) = (text.is_empty(), reviewr::anchor(&rows)) {
-            let comment = ReviewComment {
-                file: file.path().to_string(),
-                side,
-                start,
-                end,
-                lines,
-                text,
-                diff_anchored: file.changed.is_some(),
-                rev: self.rev.clone(),
-                replies: Vec::new(),
-            };
-            composer.update(cx, |composer, cx| composer.add_review_comment(comment, cx));
-        }
-        self.close_editor(window, cx);
-    }
-
-    /// The comments hanging under line `at`, with their ids: those made on
-    /// this diff, or on this file where it is open whole.
-    fn comments_at(&self, at: usize, cx: &App) -> Vec<(u64, ReviewComment)> {
-        let (Some(row), Some(composer)) = (self.row_of(at), &self.composer) else {
-            return Vec::new();
-        };
-        let file = &self.files[self.lines[at].file()];
-        let comments = composer.read(cx).review_comments();
-        comments
-            .iter()
-            .enumerate()
-            .filter(|(_, comment)| {
-                comment.file == file.path()
-                    && comment.diff_anchored == file.changed.is_some()
-                    && comment.rev == self.rev
-                    && reviewr::ends_at(comment, row)
-            })
-            .filter_map(|(index, comment)| Some((comments.id(index)?, comment.clone())))
-            .collect()
-    }
-
-    /// ⌫: the latest comment hanging under the pick's last row leaves the
-    /// Composer's shelf.
-    pub fn uncomment(&mut self, cx: &mut Context<Self>) {
-        let Some(selection) = self.selection else {
-            return;
-        };
-        if let Some((id, _)) = self.comments_at(selection.last(), cx).pop() {
-            self.remove_comment(id, cx);
-        }
-    }
-
-    fn remove_comment(&mut self, id: u64, cx: &mut Context<Self>) {
-        if let Some(composer) = &self.composer {
-            composer.update(cx, |composer, cx| composer.remove_review_comment(id, cx));
-        }
-        cx.notify();
-    }
-
     // -------------------------------------------------------------------- find
 
     /// ⌘F: the find bar over the rows (or the keyboard back to it).
@@ -844,7 +787,7 @@ impl DiffView {
         if self.find.as_ref().is_some_and(|find| find.holds_focus(window, cx)) {
             return window.focused(cx);
         }
-        let editor = self.editor.as_ref().map(|editor| editor.focus_handle(cx));
+        let editor = self.writing.as_ref().map(|writing| writing.field.focus_handle(cx));
         editor
             .into_iter()
             .chain([self.focus.clone()])
@@ -868,8 +811,15 @@ impl Render for DiffView {
         // A field opened this frame is not in last frame's tree yet: ask
         // for it by name, as well as for anything drawn inside.
         self.focused = self.focus.contains_focused(window, cx) || self.held_focus(window, cx).is_some();
-        self.list(cx)
-            .children(self.find.as_ref().map(|find| find.bar(cx)))
+        self.hang_comments(cx);
+        let adrift = if self.adrift() { self.adrift_field(cx) } else { None };
+        let find = self.find.as_ref().map(|find| find.bar(cx));
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .children(adrift)
+            .child(self.list(cx).flex_1().min_h_0().children(find))
             .on_mouse_up(MouseButton::Left, cx.listener(|view, _: &MouseUpEvent, _, _| view.dragging = false))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|view, _: &MouseUpEvent, _, _| view.dragging = false))
     }
@@ -885,7 +835,7 @@ fn bytes(text: &str, (start, end): (u32, u32)) -> Range<usize> {
 impl DiffView {
     /// `words` typed in the open comment field.
     pub fn write_comment(&mut self, words: &str, cx: &mut Context<Self>) {
-        if let Some(editor) = &self.editor {
+        if let Some(comments::Writing { field: editor, .. }) = &self.writing {
             editor.update(cx, |editor, cx| editor.set(words.to_string(), cx));
         }
     }

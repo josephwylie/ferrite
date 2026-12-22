@@ -194,6 +194,7 @@ fn review(staged: Staged) -> (Scene, Setup) {
                                 .into(),
                             diff_anchored: true,
                             rev: Rev::Worktree,
+                            read: None,
                             replies: Vec::new(),
                         },
                         cx,

@@ -1,5 +1,7 @@
 //! The review model: scopes, changed files, and the session's comments, never lost to a refresh.
 
+use std::sync::Arc;
+
 /// Which set of changes the Changes view shows.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Scope {
@@ -153,6 +155,9 @@ pub struct Comment {
     pub diff_anchored: bool,
     /// Where the new side was read.
     pub rev: Rev,
+    /// The whole of its side of the file as it was read for the comment, which its lines are
+    /// followed from; none once it has been through a saved draft.
+    pub read: Option<Arc<str>>,
     /// The thread under it, oldest first.
     pub replies: Vec<Reply>,
 }
@@ -271,6 +276,7 @@ mod tests {
             text: text.into(),
             diff_anchored: true,
             rev: Rev::Worktree,
+            read: None,
             replies: Vec::new(),
         }
     }

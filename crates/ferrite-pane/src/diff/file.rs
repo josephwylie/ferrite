@@ -5,11 +5,12 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::path::Path;
+use std::sync::Arc;
 
 use ferrite_core::transcript::{highlight_tokens, language_for_path, Class};
 use ferrite_reviewr::diff::{collapse_context, FileDiff, Notice, Row};
 use ferrite_reviewr::ferrite::{file_rows, FileSides};
-use ferrite_reviewr::model::ChangedFile;
+use ferrite_reviewr::model::{ChangedFile, Side};
 
 /// A line's coloured runs.
 type Ink = Vec<(Range<usize>, Class)>;
@@ -25,8 +26,8 @@ pub struct DiffFile {
     pub(super) max_number: u32,
     pub additions: u32,
     pub deletions: u32,
-    /// Its new side whole, which a Markdown file is rendered from.
-    pub(super) new: Option<String>,
+    /// Its old side whole, and its new one.
+    sides: [Option<Arc<str>>; 2],
     /// The change the scope read; `None` for a file opened whole.
     pub changed: Option<ChangedFile>,
     /// Its change is in git's index.
@@ -76,9 +77,9 @@ impl DiffFile {
             without_whitespace: without_whitespace(lines),
             longest,
             max_number,
+            sides: [old.map(Arc::from), new.map(Arc::from)],
             additions: 0,
             deletions: 0,
-            new,
             changed: None,
             staged: false,
             revision: 0,
@@ -89,6 +90,11 @@ impl DiffFile {
     /// Its path, as git names it.
     pub fn path(&self) -> &str {
         &self.diff.path
+    }
+
+    /// What `side` of it reads, whole.
+    pub(super) fn side(&self, side: Side) -> Option<&Arc<str>> {
+        self.sides[usize::from(side == Side::New)].as_ref()
     }
 
     /// Whether `other` is the same change, drawn the same. A file opened

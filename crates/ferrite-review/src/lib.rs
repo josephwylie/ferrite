@@ -1374,7 +1374,7 @@ impl ReviewView {
             return self.tree_body(tree, cx);
         }
         if let Some(error) = &self.error {
-            return note(self.error_note(error)).into_any_element();
+            return self.no_rows(self.error_note(error), cx);
         }
         if self.pr_open {
             return self.pr_body();
@@ -1402,10 +1402,15 @@ impl ReviewView {
             };
         }
         match &self.diff {
-            None => note("Reading\u{2026}").into_any_element(),
-            Some(files) if files.is_empty() => note(self.empty_note()).into_any_element(),
+            None => self.no_rows("Reading\u{2026}", cx),
+            Some(files) if files.is_empty() => self.no_rows(self.empty_note(), cx),
             Some(_) => self.rows_list(),
         }
+    }
+
+    /// `words` in the diff's place, a comment being written over them.
+    fn no_rows(&self, words: impl Into<SharedString>, cx: &mut Context<Self>) -> AnyElement {
+        div().flex().flex_col().children(diff::field_alone(&self.rows, cx)).child(note(words)).into_any_element()
     }
 
     /// What the slot says when a read failed. Reviewr's word for a state

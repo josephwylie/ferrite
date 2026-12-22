@@ -10,6 +10,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use similar::{DiffOp, TextDiff};
 
 use crate::config::PluginConfig;
 use crate::diff::{DiffCache, FileDiff, MAX_BYTES, Notice, Row, over_byte_budget};
@@ -19,6 +20,7 @@ use crate::git;
 use crate::highlight::Highlighter;
 use crate::model::{ChangeKind, ChangedFile, Comment, CommentStore, CommitPick, Side};
 use crate::search::{SearchCompletion, SearchJob, SearchOutcome, SearchResults};
+use crate::text::{line_body, lines};
 use crate::turn::{Status, TurnHost};
 
 /// The most file text one review carries; the files past it read as too large.
@@ -527,12 +529,60 @@ pub fn anchor(selected: &[Row]) -> Option<(Side, u32, u32, String)> {
     Some((side, start, end, snippet))
 }
 
-/// Whether row `row` holds the last line of `comment`'s range, where its card hangs.
-pub fn ends_at(comment: &Comment, row: &Row) -> bool {
-    match comment.side {
-        Side::New => row.new_no() == Some(comment.end),
-        Side::Old => row.new_no().is_none() && row.old_no() == Some(comment.end),
+/// Where the lines of one reading of a file stand in a later one.
+pub struct Moves(Vec<(std::ops::Range<u32>, u32)>);
+
+/// How long two readings are compared before the rest is matched roughly.
+const MOVES_TIMEOUT: Duration = Duration::from_millis(50);
+
+impl Moves {
+    pub fn between(was: &str, now: &str) -> Self {
+        let (was, now) = (bodies(was), bodies(now));
+        let diff = TextDiff::configure().timeout(MOVES_TIMEOUT).diff_slices(&was, &now);
+        let kept = diff.ops().iter().filter_map(|op| match *op {
+            DiffOp::Equal { old_index, new_index, len } => {
+                let first = old_index as u32 + 1;
+                Some((first..first + len as u32, new_index as u32 + 1))
+            }
+            _ => None,
+        });
+        Self(kept.collect())
     }
+
+    /// Where line `line` stands now; none once it is changed or gone.
+    pub fn to(&self, line: u32) -> Option<u32> {
+        let (kept, now) = self.0.iter().find(|(kept, _)| kept.contains(&line))?;
+        Some(now + line - kept.start)
+    }
+}
+
+/// The line of `now`, `comment`'s side of its file as it reads now, that the comment ends on:
+/// the last of its lines still there, or with all of them gone the one that stood above them.
+/// A comment from a saved draft has only its snippet to go by: the nearest place that reads it.
+pub fn ends_on(comment: &Comment, now: &str) -> Option<u32> {
+    if let Some(was) = &comment.read {
+        if **was == *now {
+            return Some(comment.end);
+        }
+        let moves = Moves::between(was, now);
+        return Some((1..=comment.end).rev().find_map(|line| moves.to(line)).unwrap_or(1));
+    }
+    let quoted: Vec<&str> = comment
+        .lines
+        .lines()
+        .filter(|line| line.starts_with('-') == (comment.side == Side::Old))
+        .map(|line| line.get(1..).unwrap_or_default())
+        .collect();
+    bodies(now)
+        .windows(quoted.len().max(1))
+        .zip(quoted.len() as u32..)
+        .filter(|(lines, _)| *lines == quoted)
+        .map(|(_, end)| end)
+        .min_by_key(|end| end.abs_diff(comment.end))
+}
+
+fn bodies(text: &str) -> Vec<&str> {
+    lines(text).into_iter().map(|line| line_body(line).0).collect()
 }
 
 /// `text` with the review comments after it, as one prompt: the operator's words first,
@@ -721,6 +771,7 @@ mod tests {
             text: text.into(),
             diff_anchored: true,
             rev: Rev::Worktree,
+            read: None,
             replies: Vec::new(),
         }
     }
@@ -758,9 +809,26 @@ mod tests {
         assert_eq!(markers, " -+");
         assert_eq!(anchor(&rows), Some((Side::New, 1, 2, " keep\n-old\n+new".into())));
         assert_eq!(anchor(&rows[1..2]), Some((Side::Old, 2, 2, "-old".into())));
-        let removed = Comment { side: Side::Old, ..comment("a.rs", 2, 2, "-old", "x") };
-        assert!(ends_at(&removed, &rows[1]) && !ends_at(&removed, &rows[2]));
-        assert!(ends_at(&comment("a.rs", 1, 2, "", "x"), &rows[2]));
+    }
+
+    #[test]
+    fn a_comment_ends_where_its_lines_stand_now() {
+        let was = "a\n}\nb\n}\nc\n}\n";
+        let on = |start, end, lines| Comment {
+            read: Some(was.into()),
+            ..comment("a.rs", start, end, lines, "x")
+        };
+        let second = on(3, 4, "+b\n+}");
+        assert_eq!(ends_on(&second, was), Some(4));
+        assert_eq!(ends_on(&second, "n\n}\na\n}\nb\n}\nc\n}\n"), Some(6), "not the brace at 4");
+        assert_eq!(ends_on(&second, "a\n}\nb\nc\n}\n"), Some(3), "the last of its lines left");
+        assert_eq!(ends_on(&second, "a\n}\nc\n}\n"), Some(2), "what stood above them");
+        assert_eq!(ends_on(&on(1, 1, "+a"), "z\n"), Some(1));
+        let saved = Comment { read: None, ..second };
+        assert_eq!(ends_on(&saved, "n\n}\na\n}\nb\n}\nc\n}\n"), Some(6), "by its snippet");
+        assert_eq!(ends_on(&saved, "a\n}\n"), None);
+        let removed = Comment { side: Side::Old, ..comment("a.rs", 1, 1, "-b", "x") };
+        assert_eq!(ends_on(&removed, was), Some(3));
     }
 
     #[test]

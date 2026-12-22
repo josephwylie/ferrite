@@ -632,6 +632,7 @@ impl ChangesView {
                     },
                     _ => unreachable!(),
                 };
+                changes.view.update(cx, DiffView::clear);
                 cx.emit(ChangesEvent::Read { diff, keep_shown: false });
                 cx.notify();
                 return;
@@ -731,6 +732,9 @@ impl ChangesView {
                     .into_any_element()
             }
         };
+        // A comment being written keeps its field where no diff is drawn.
+        let listed = matches!(&changes.load, Load::Read(files) if !files.is_empty()) && !hides_all;
+        let field = if listed { None } else { diff::field_alone(&changes.view, cx) };
         div()
             .debug_selector(|| "changes".into())
             .flex()
@@ -751,11 +755,15 @@ impl ChangesView {
             .children(changes.refresh_failure.as_ref().map(|why| {
                 div()
                     .debug_selector(|| "pr-code-refresh-failure".into())
+                    .flex_shrink_0()
+                    .w_full()
+                    .whitespace_normal()
                     .px(px(theme::S4))
                     .py(px(theme::S2))
                     .text_color(rgb(theme::DANGER))
                     .child(why.clone())
             }))
+            .children(field)
             .child(body)
     }
 
@@ -924,9 +932,17 @@ fn note(note: impl Into<SharedString>) -> Div {
         .flex_1()
         .items_center()
         .justify_center()
+        .px(px(theme::S6))
         .text_size(px(theme::T_MD))
         .text_color(rgb(theme::TEXT_2))
-        .child(note.into())
+        .child(
+            div()
+                .debug_selector(|| "changes-note".into())
+                .min_w_0()
+                .whitespace_normal()
+                .text_center()
+                .child(note.into()),
+        )
 }
 
 #[cfg(any(test, feature = "test-support"))]
