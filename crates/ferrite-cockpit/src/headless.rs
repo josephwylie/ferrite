@@ -9,14 +9,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ferrite_core::drive::{
-    Action, Answer, Click, Drag, Find, Focused, Keys, Press, Resize, Shot, Target, Text,
+    Action, Answer, Click, Drag, Find, Focused, Keys, Press, Resize, Scroll, Shot, Target, Text,
 };
 use ferrite_core::settings::Settings;
 use ferrite_ui::keymap::{self, Binding};
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, HeadlessAppContext, KeyUpEvent,
-    Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PlatformInput, Point, Styled as _, Window,
+    Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
+    Point, ScrollDelta, ScrollWheelEvent, Styled as _, Window,
 };
 
 use crate::cockpit::{CockpitView, Preferences};
@@ -50,7 +50,12 @@ pub fn run(http: Arc<dyn gpui::http_client::HttpClient>, installs: Arc<ferrite_c
         ferrite_core::settings::SessionDefaults::from_settings(&settings),
     ));
     let mut cx = app(keys);
-    cx.update(|cx| cx.set_http_client(http));
+    cx.update(|cx| {
+        cx.set_http_client(http);
+        // The system draws no dialog over an off-screen window: drawn in
+        // it, a question can be read in a shot and answered by a click.
+        cx.set_prompt_builder(gpui::fallback_prompt_renderer);
+    });
     let mut machines = Machines::new(
         Reach {
             settings_dir: settings_dir.clone(),
@@ -193,6 +198,19 @@ fn act(driver: &mut Driver, action: Action) -> Result<Answer, String> {
                 from_y: from.y.into(),
                 to_x: to.x.into(),
                 to_y: to.y.into(),
+            })
+        }
+        Action::Scroll(Scroll { at, lines, up }) => {
+            let at = place(driver, at)?;
+            let lines = if up { lines as f32 } else { -(lines as f32) };
+            driver.mouse(PlatformInput::ScrollWheel(ScrollWheelEvent {
+                position: at,
+                delta: ScrollDelta::Lines(gpui::point(0., lines)),
+                ..Default::default()
+            }));
+            Ok(Answer::Scrolled {
+                x: at.x.into(),
+                y: at.y.into(),
             })
         }
         Action::Shot(Shot { path }) => {

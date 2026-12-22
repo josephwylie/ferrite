@@ -3553,6 +3553,25 @@ fn samples() -> Vec<(&'static str, Sample)> {
             }),
         ),
         (
+            "drive_scroll",
+            Sample::Server(ServerMessage::Drive {
+                request: 9,
+                action: crate::drive::Action::Scroll(crate::drive::Scroll {
+                    at: crate::drive::Target::Selector("terminal".into()),
+                    lines: 6,
+                    up: true,
+                }),
+            }),
+        ),
+        (
+            "driven_scrolled",
+            Sample::Client(ClientMessage::Driven {
+                request: 9,
+                ok: Some(crate::drive::Answer::Scrolled { x: 1100.0, y: 400.0 }),
+                error: None,
+            }),
+        ),
+        (
             "drive_read",
             Sample::Server(ServerMessage::Drive {
                 request: 8,
