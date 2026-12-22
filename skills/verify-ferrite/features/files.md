@@ -29,6 +29,14 @@ one.
   word wrap, copy contents, the tree and the Files menu.
 - `files-cite` text selected in the open file offers Cite, which puts it in the
   Composer as a quote headed `path:lines`. `cmd-shift-l` does the same.
+- `files-table` a `.csv` or `.tsv` file reads as a table, its first row the head. A cell
+  longer than the widest column wraps; a longer heading is cut, with the rest on hover.
+- `files-pdf` a PDF shows its pages in one column, on Windows and macOS. On Linux, and in
+  a Thread on another machine, it is a note. A page far taller than wide is drawn in
+  pieces. After the Panel's width changes, the pages stretch and are drawn again once it
+  stands. One that needs a password says so.
+- `files-paging` page up and down, home and end scroll a PDF, a table and rendered
+  Markdown once it has been pressed. From the file tabs, page up and down scroll it too.
 - `files-follow` an open file, rendered or source, shows what the disk holds after a turn
   ends, and after Files is brought forward again. Unsaved edits are kept.
 
@@ -83,6 +91,11 @@ Preconditions:
   `.txt`. Check wrap with a line longer than the editor.
 - **Cite.** `fv drag` from one `editor-line-<n>` (from 0) to another, then
   `fv click --selector files-cite`: the Composer holds the quote.
+- **CSV.** Open one: `files-table-head` and `files-table-row-0` are drawn, and
+  `files-show-source` swaps in the editor.
+- **PDF.** Open one: `files-pdf-page-0` is drawn; take a shot, since the page is an image.
+  Write `broken` over it and open it again: `files-unshown` reads
+  `This PDF could not be read`. A tall page's second piece is `files-pdf-page-0-1`.
 - **Follow the disk.** Open `README.md`, write the file outside Ferrite, then leave Files
   and come back (`fv click` on the Overview tab, `fv key ctrl-shift-f`), or let the
   Thread's agent finish a turn. `fv text files-prose` reads the new text.

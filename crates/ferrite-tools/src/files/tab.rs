@@ -7,9 +7,12 @@ use ferrite_pane::preview::{reading_markup, PreviewFind};
 use gpui::{Entity, ScrollHandle, SharedString};
 
 use super::editor::Editor;
+use super::pdf::Pdf;
+use super::table::Table;
 
 pub(super) enum TabBody {
     Code(Entity<Editor>),
+    Pdf(Entity<Pdf>),
     Unshown(Unshown),
 }
 
@@ -20,15 +23,18 @@ pub(super) enum Unshown {
     Unreadable,
     /// Not text: what kind of file it looks like, by its extension.
     Binary(&'static str),
+    /// A PDF that shows no page, and why.
+    Pdf(&'static str),
 }
 
 impl Unshown {
     pub(super) fn note(&self) -> &str {
         match self {
-            Self::Loading => "Loading remote file…",
+            Self::Loading => "Loading…",
             Self::Remote(error) => error,
             Self::Unreadable => "Could not read this file",
             Self::Binary(kind) => kind,
+            Self::Pdf(why) => why,
         }
     }
 }
@@ -55,13 +61,24 @@ pub(super) fn file_kind(path: &Path) -> &'static str {
     }
 }
 
-/// How a text file is shown. Markdown and prose read rendered until the
-/// reader asks for the source, which is the one that edits.
+/// How a text file is shown. Markdown and prose read rendered, and a CSV
+/// file as its table, until the reader asks for the source, which is the
+/// one that edits.
 pub(super) enum Reading {
     /// Code: the editor, with no rendered form.
     Plain,
     Source,
     Rendered(Rendered),
+    Table(Table),
+}
+
+impl Reading {
+    /// The face `path`'s `text` reads in, when that is not its source.
+    pub(super) fn rendered(path: &Path, text: &str) -> Option<Self> {
+        reading_markup(path, text)
+            .map(|markup| Self::Rendered(Rendered::new(markup)))
+            .or_else(|| Table::read(path, text).map(Self::Table))
+    }
 }
 
 pub(super) struct Rendered {
@@ -113,6 +130,15 @@ impl Tab {
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
     }
 
+    /// Why nothing of the file shows.
+    pub(super) fn unshown<'a>(&'a self, cx: &'a gpui::App) -> Option<&'a Unshown> {
+        match &self.body {
+            TabBody::Code(_) => None,
+            TabBody::Pdf(pdf) => pdf.read(cx).unshown(),
+            TabBody::Unshown(why) => Some(why),
+        }
+    }
+
     /// The editor, while the source is what shows.
     pub(super) fn shown_editor(&self) -> Option<&Entity<Editor>> {
         match (&self.body, &self.reading) {
@@ -125,23 +151,31 @@ impl Tab {
     pub(super) fn follow_disk(&self, cx: &mut gpui::App) {
         match &self.body {
             TabBody::Code(editor) => editor.update(cx, |editor, cx| editor.follow_disk(cx)),
+            TabBody::Pdf(pdf) => pdf.update(cx, |pdf, cx| pdf.follow_disk(cx)),
             TabBody::Unshown(_) => {}
         }
     }
 
     /// The rendered face reads the editor's text as it is now.
     pub(super) fn follow_text(&mut self, editor: &Editor, cx: &gpui::App) {
-        if let Reading::Rendered(rendered) = &mut self.reading {
-            if let Some(markup) = reading_markup(&self.path, editor.text()) {
-                rendered.markup = markup.into();
-                rendered.search(cx);
+        match &mut self.reading {
+            Reading::Plain | Reading::Source => {}
+            Reading::Rendered(rendered) => {
+                if let Some(markup) = reading_markup(&self.path, editor.text()) {
+                    rendered.markup = markup.into();
+                    rendered.search(cx);
+                }
             }
+            Reading::Table(table) => match Table::read(&self.path, editor.text()) {
+                Some(now) => table.follow(now),
+                None => self.reading = Reading::Source,
+            },
         }
     }
 
     /// The source shows, for a line to stand out in.
     pub(super) fn show_source(&mut self) {
-        if matches!(self.reading, Reading::Rendered(_)) {
+        if matches!(self.reading, Reading::Rendered(_) | Reading::Table(_)) {
             self.reading = Reading::Source;
         }
     }

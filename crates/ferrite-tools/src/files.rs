@@ -47,7 +47,7 @@ use std::path::{Path, PathBuf};
 use ferrite_core::file_operations::Reply as FileReply;
 use ferrite_core::ThreadKey;
 use ferrite_pane::composer::{Composer, Role};
-use ferrite_pane::preview::{reading_markup, settle_markdown_found, PreviewFind};
+use ferrite_pane::preview::{settle_markdown_found, PreviewFind};
 use ferrite_reviewr::search::SearchResults;
 use ferrite_ui::components::MenuDoor;
 use ferrite_ui::menu;
@@ -56,13 +56,14 @@ use ferrite_ui::stop::Semantics;
 use ferrite_ui::tab_scroll::TabScroll;
 use ferrite_ui::theme;
 use gpui::{
-    AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable as _, Pixels, ScrollHandle,
+    AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable as _, ListState, Pixels, ScrollHandle,
     Window,
 };
 
 use crate::changes::ChangesView;
 use crate::remote_files::{self, RemoteFiles};
 pub use editor::Editor;
+use pdf::Pdf;
 use tab::{file_kind, Reading, Rendered, Tab, TabBody, Unshown};
 use tree::FileTree;
 use working_set::{OpenFile, WorkingSet};
@@ -70,10 +71,13 @@ use working_set::{OpenFile, WorkingSet};
 mod cite;
 mod draw;
 pub mod editor;
+mod pdf;
+mod pdf_pages;
 #[cfg(any(test, feature = "test-support"))]
 mod readbacks;
 mod save;
 mod tab;
+mod table;
 mod tree;
 mod working_set;
 
@@ -82,6 +86,8 @@ mod tests;
 
 #[cfg(any(test, feature = "test-support"))]
 pub use editor::AUTO_SAVE_AFTER;
+#[cfg(any(test, feature = "test-support"))]
+pub use pdf_pages::sample as sample_pdf;
 #[cfg(any(test, feature = "test-support"))]
 pub use save::SaveState as FileSaveState;
 #[cfg(any(test, feature = "test-support"))]
@@ -94,6 +100,9 @@ pub const FILTER_CONTEXT: &str = "FilesFilter";
 
 /// The tab sizes the menu offers.
 const TAB_SIZES: [usize; 3] = [2, 4, 8];
+/// How far past the viewport a table's rows and a PDF's pages are measured: a
+/// tall window's height, for PageUp goes no farther than what is.
+const PAGE_OVERDRAW: f32 = editor::OVERDRAW * 3.;
 
 gpui::actions!(files, [OpenFirst, ClearFilter]);
 
@@ -168,7 +177,7 @@ impl Files {
     fn holds_edits(&self, cx: &gpui::App) -> bool {
         self.tabs.iter().any(|tab| match &tab.body {
             TabBody::Code(editor) => editor.read(cx).is_dirty(),
-            TabBody::Unshown(_) => false,
+            TabBody::Pdf(_) | TabBody::Unshown(_) => false,
         })
     }
 
@@ -488,16 +497,12 @@ impl FilesView {
                 line: None,
             };
         }
-        let (body, reading) = match std::fs::read(&path) {
-            Err(_) => (TabBody::Unshown(Unshown::Unreadable), Reading::Plain),
-            Ok(bytes) => match String::from_utf8(bytes) {
-                Err(_) => (TabBody::Unshown(Unshown::Binary(file_kind(&path))), Reading::Plain),
-                Ok(source) => {
-                    let reading = reading_markup(&path, &source)
-                        .map_or(Reading::Plain, |markup| Reading::Rendered(Rendered::new(markup)));
-                    (TabBody::Code(Self::editor_for(&path, source, settings, thread, cx)), reading)
-                }
-            },
+        let (body, reading) = if pdf::draws(&path) {
+            let pdf = cx.new(|cx| Pdf::new(path.clone(), cx));
+            cx.observe(&pdf, |_, _, cx| cx.notify()).detach();
+            (TabBody::Pdf(pdf), Reading::Plain)
+        } else {
+            Self::read_text(&path, settings, thread, cx)
         };
         Tab {
             path,
@@ -506,6 +511,24 @@ impl FilesView {
             reading,
             load,
             line: None,
+        }
+    }
+
+    fn read_text(
+        path: &Path,
+        settings: editor::Settings,
+        thread: ThreadKey,
+        cx: &mut Context<Self>,
+    ) -> (TabBody, Reading) {
+        match std::fs::read(path) {
+            Err(_) => (TabBody::Unshown(Unshown::Unreadable), Reading::Plain),
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Err(_) => (TabBody::Unshown(Unshown::Binary(file_kind(path))), Reading::Plain),
+                Ok(source) => {
+                    let reading = Reading::rendered(path, &source).unwrap_or(Reading::Plain);
+                    (TabBody::Code(Self::editor_for(path, source, settings, thread, cx)), reading)
+                }
+            },
         }
     }
 
@@ -559,12 +582,12 @@ impl FilesView {
         match &tab.reading {
             Reading::Plain => return,
             Reading::Source => {
-                let Some(markup) = reading_markup(&tab.path, editor.read(cx).text()) else {
+                let Some(rendered) = Reading::rendered(&tab.path, editor.read(cx).text()) else {
                     return;
                 };
-                tab.reading = Reading::Rendered(Rendered::new(markup));
+                tab.reading = rendered;
             }
-            Reading::Rendered(_) => {
+            Reading::Rendered(_) | Reading::Table(_) => {
                 tab.reading = Reading::Source;
                 let focus = editor.read(cx).focus_handle(cx);
                 window.focus(&focus, cx);
@@ -745,7 +768,7 @@ impl FilesView {
             .flat_map(|(_, files)| files.tabs.iter())
             .filter_map(|tab| match &tab.body {
                 TabBody::Code(editor) => Some(editor.clone()),
-                TabBody::Unshown(_) => None,
+                TabBody::Pdf(_) | TabBody::Unshown(_) => None,
             })
             .collect();
         for editor in editors {
@@ -766,7 +789,7 @@ impl FilesView {
             .flat_map(|(_, files)| files.tabs.iter())
             .filter(|tab| match &tab.body {
                 TabBody::Code(editor) => editor.read(cx).lost_by_leaving(),
-                TabBody::Unshown(_) => false,
+                TabBody::Pdf(_) | TabBody::Unshown(_) => false,
             })
             .count();
         (lost > 0).then_some(lost)
@@ -994,6 +1017,9 @@ impl FilesView {
         if !held {
             return false;
         }
+        if self.show_table_source(thread) {
+            return self.open_find(thread, held, window, cx);
+        }
         let Some((path, rendered)) = self.shown_rendered(thread) else {
             return false;
         };
@@ -1008,6 +1034,22 @@ impl FilesView {
         find.bar.focus(window, cx);
         cx.notify();
         true
+    }
+
+    /// A table has no find of its own: its source shows, to search there.
+    /// Whether a table was shown.
+    fn show_table_source(&mut self, thread: ThreadKey) -> bool {
+        let Some(files) = self.files_of(thread) else {
+            return false;
+        };
+        let Some(tab) = files.active.map(|at| &mut files.tabs[at]) else {
+            return false;
+        };
+        let table = matches!(tab.reading, Reading::Table(_));
+        if table {
+            tab.show_source();
+        }
+        table
     }
 
     /// The shown tab's path and rendered face, while it reads rendered.
@@ -1064,6 +1106,18 @@ impl FilesView {
     pub fn shown_editor(&self, thread: ThreadKey) -> Option<Entity<Editor>> {
         let files = self.files_ref(thread)?;
         files.tabs[files.active?].shown_editor().cloned()
+    }
+
+    /// The list the shown tab scrolls, unless it reads rendered: its
+    /// source's lines, its table's rows or its PDF's pages.
+    pub fn shown_list(&self, thread: ThreadKey, cx: &gpui::App) -> Option<ListState> {
+        let files = self.files_ref(thread)?;
+        let tab = &files.tabs[files.active?];
+        match (&tab.body, &tab.reading) {
+            (_, Reading::Table(table)) => Some(table.list.clone()),
+            (TabBody::Pdf(pdf), _) => Some(pdf.read(cx).list.clone()),
+            _ => tab.shown_editor().map(|editor| editor.read(cx).list.clone()),
+        }
     }
 
     /// The shown tab's rendered face's scroll, while it reads rendered.

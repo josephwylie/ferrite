@@ -508,6 +508,11 @@ Remove these when upstream gpui offers a headless renderer on Windows.
   the family's 400 of the same style now comes before DirectWrite's nearest,
   so one `Font` draws the same face on both. Remove it when gpui resolves a
   weight the same way on every platform.
+- **Released textures given back** (`gpui-pre-windows`, `directx_atlas.rs`).
+  A driver keeps the memory of released textures and of their uploads. After
+  each 64 MB of textures the atlas lets go, it calls `IDXGIDevice3::Trim`.
+  Without it, five rounds of dragging the Panel's edge over a five-page PDF
+  and closing it left the window at 1.4 GB. Remove it when upstream trims.
 
 ## Taffy
 

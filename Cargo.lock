@@ -2630,9 +2630,14 @@ dependencies = [
  "ferrite-ui",
  "futures",
  "gpui-kit",
+ "image",
  "libc",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
  "serde",
  "serde_json",
+ "unicode-width",
+ "windows 0.62.2",
 ]
 
 [[package]]

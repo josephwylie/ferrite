@@ -15,7 +15,7 @@ use ferrite_core::transcript::BlockId;
 use ferrite_core::ThreadKey;
 use ferrite_pane::pane::{AgentClock, AgentFace, AgentFaces, AgentRun};
 use ferrite_pane::transcript::{ScrollTarget, TranscriptTail};
-use gpui::{App, ClipboardItem, Context, SharedString, Window};
+use gpui::{App, ClipboardItem, Context, ListOffset, ListState, SharedString, Window};
 
 use super::*;
 
@@ -520,11 +520,28 @@ impl CockpitView {
     }
 }
 
-/// A read-only body the paging keys move: a scrolled document, or the Files
-/// editor's lines.
+/// A read-only body the paging keys move: a scrolled document, or a list of
+/// what Files shows: lines, a table's rows or pages.
 pub(super) enum Reader {
     Document(ScrollHandle),
-    Code(Entity<tools::Editor>),
+    List(ListState),
+}
+
+/// Move `list` up by `height`, or by as much of it as is measured: a row never
+/// laid out counts as no height, and `scroll_by` would pass over any number.
+fn page_up(list: &ListState, height: Pixels) {
+    let mut top = list.logical_scroll_top();
+    let mut left = height - top.offset_in_item;
+    while left > px(0.) && top.item_ix > 0 {
+        let above = ListOffset { item_ix: top.item_ix - 1, offset_in_item: px(0.) };
+        list.scroll_to(above);
+        let Some(row) = list.bounds_for_item(above.item_ix) else {
+            break;
+        };
+        top = above;
+        left -= row.size.height;
+    }
+    list.scroll_to(ListOffset { offset_in_item: (-left).max(px(0.)), ..top });
 }
 
 impl CockpitView {
@@ -756,7 +773,7 @@ impl CockpitView {
             return;
         }
         if let Some(reader) = self.reader(window, cx) {
-            Self::scroll_reader(&reader, page, cx);
+            Self::scroll_reader(&reader, page);
             cx.notify();
             return;
         }
@@ -770,9 +787,17 @@ impl CockpitView {
     }
 
     /// Move a read-only body by `page`, the way the transcript's own paging does.
-    pub(super) fn scroll_reader(reader: &Reader, page: Page, cx: &mut Context<Self>) {
+    pub(super) fn scroll_reader(reader: &Reader, page: Page) {
         let scroll = match reader {
-            Reader::Code(editor) => return editor.read(cx).scroll_page(page),
+            Reader::List(list) => {
+                let height = list.viewport_bounds().size.height;
+                return match page {
+                    Page::Top => list.scroll_to(ListOffset::default()),
+                    Page::Bottom => list.scroll_to_end(),
+                    Page::Up => page_up(list, height),
+                    Page::Down => list.scroll_by(height),
+                };
+            }
             Reader::Document(scroll) => scroll,
         };
         let max = scroll.max_offset().y;
@@ -807,7 +832,7 @@ impl CockpitView {
         files
             .prose_scroll(thread)
             .map(Reader::Document)
-            .or_else(|| files.shown_editor(thread).map(Reader::Code))
+            .or_else(|| files.shown_list(thread, cx).map(Reader::List))
     }
 
     /// A send in Pane `index`: its prompt, once it arrives, scrolls to the

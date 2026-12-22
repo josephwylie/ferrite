@@ -81,7 +81,7 @@ impl FilesView {
         let mut head = surface_head("files-head");
         if let Some((at, tab)) = files.active.map(|at| (at, &files.tabs[at])) {
             let relative = files.relative(&tab.path);
-            head = head.loading(matches!(tab.body, TabBody::Unshown(Unshown::Loading))).lead(
+            head = head.loading(matches!(tab.unshown(cx), Some(Unshown::Loading))).lead(
                 div()
                     .id("files-name")
                     .debug_selector(|| "files-name".into())
@@ -120,7 +120,7 @@ impl FilesView {
                 let other = match tab.reading {
                     Reading::Plain => None,
                     Reading::Source => Some(("files-show-rendered", icons::EYE, "Show rendered")),
-                    Reading::Rendered(_) => Some(("files-show-source", icons::CODE, "Show source")),
+                    Reading::Rendered(_) | Reading::Table(_) => Some(("files-show-source", icons::CODE, "Show source")),
                 };
                 if let Some((id, glyph, label)) = other {
                     head = head.action(button(id, glyph, label, IconState::Plain).on_click(cx.listener(
@@ -306,6 +306,7 @@ impl FilesView {
         let retry_path = tab.path.clone();
         let open_path = tab.path.clone();
         let body = match (&tab.body, &tab.reading) {
+            (TabBody::Code(_), Reading::Table(table)) => table.draw(),
             (TabBody::Code(_), Reading::Rendered(rendered)) => div()
                 .relative()
                 .flex()
@@ -346,8 +347,11 @@ impl FilesView {
                 }))
                 .into_any_element(),
             (TabBody::Code(editor), _) => div().flex_1().min_h_0().child(editor.clone()).into_any_element(),
-            (TabBody::Unshown(why), _) => {
-                let why = why.clone();
+            (TabBody::Pdf(pdf), _) if pdf.read(cx).unshown().is_none() => {
+                div().flex_1().min_h_0().child(pdf.clone()).into_any_element()
+            }
+            (TabBody::Pdf(_) | TabBody::Unshown(_), _) => {
+                let why = tab.unshown(cx).cloned().unwrap_or(Unshown::Unreadable);
                 div()
                     .debug_selector(|| "files-unshown".into())
                     .flex()
@@ -364,13 +368,13 @@ impl FilesView {
                     .text_color(rgb(TEXT_2))
                     .child(div().w_full().whitespace_normal().child(why.note().to_owned()))
                     .when(
-                        matches!(why, Unshown::Binary(_)) && files.remote.is_none(),
+                        matches!(why, Unshown::Binary(_) | Unshown::Pdf(_)) && files.remote.is_none(),
                         |note| {
-                            note.child(
-                                div()
-                                    .text_size(px(T_SM))
-                                    .child("It has no text to show here."),
-                            )
+                            note.when(matches!(why, Unshown::Binary(_)), |note| {
+                                note.child(
+                                    div().text_size(px(T_SM)).child("It has no text to show here."),
+                                )
+                            })
                             .child(
                                 ferrite_ui::components::text_button(
                                     "files-open-original",

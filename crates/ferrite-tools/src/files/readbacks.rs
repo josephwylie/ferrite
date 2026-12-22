@@ -79,6 +79,18 @@ impl FilesView {
         }
     }
 
+    /// The width and height of every image the open PDFs hold, of their
+    /// files as last read.
+    pub fn pdf_images(&self, thread: ThreadKey, cx: &gpui::App) -> Vec<(i32, i32)> {
+        let tabs = self.files_ref(thread).map_or(&[][..], |files| &files.tabs);
+        tabs.iter()
+            .flat_map(|tab| match &tab.body {
+                TabBody::Pdf(pdf) => pdf.read(cx).drawn(),
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+
     /// The path of the shown tab.
     pub fn active_path(&self, thread: ThreadKey) -> Option<PathBuf> {
         self.files_ref(thread)?.active_path().map(Path::to_path_buf)
