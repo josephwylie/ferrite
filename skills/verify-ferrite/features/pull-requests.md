@@ -36,7 +36,7 @@ Steps:
 
 - **Merge.** `fv click --selector pr-primary`: `Squash into main` and `Rebase onto main`.
   `fv click --selector context-menu-row-0`. The PR shows `Merged`, and `fake_gh.py calls
-  <dir>` has one `pr merge 48 … --squash --match-head-commit=…`.
+  <dir>` has one `pr merge <its url> --squash --match-head-commit=…`.
 - **Pressed twice.** Put `{"slow": 3}` in `<dir>/settings.json`
   and click the row twice: still one merge call.
 - **Refused.** `fake_gh.py refuse <dir> merge "GraphQL: …"`, then merge: the words stand
@@ -44,6 +44,8 @@ Steps:
 - **Auto-merge.** `fake_gh.py set <dir> 'mergeStateStatus="BLOCKED"'`, and
   `autoMergeAllowed` true in its `repository`: the button is Auto-merge.
 - **Close.** `⋯`, then Close twice. The pill is `Closed`; `⋯` has Reopen.
+- **A fork's clone.** `git remote add upstream https://github.com/acme/rows.git` before the
+  Thread starts: the tab shows the fork's PR, not `A stranger's`, and `calls` names its url.
 
 ## Gotchas
 

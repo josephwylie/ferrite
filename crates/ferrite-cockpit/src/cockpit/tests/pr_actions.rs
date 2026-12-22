@@ -201,7 +201,7 @@ fn a_merge_runs_once_and_is_done_when_the_pr_shows_it(cx: &mut TestAppContext) {
     let mut asked = writes(&view, cx);
     assert_eq!(asked.len(), 1);
     let write = asked.remove(0);
-    assert_eq!(write.number, 48);
+    assert_eq!(write.url, "https://github.com/o/r/pull/48");
     let squash = PrWrite::Merge { method: MergeMethod::Squash, auto: false, head: "abc".into() };
     assert_eq!(write.write, squash);
     assert_eq!(said(&view, cx).unwrap(), "Merging #48\u{2026}");
@@ -214,6 +214,24 @@ fn a_merge_runs_once_and_is_done_when_the_pr_shows_it(cx: &mut TestAppContext) {
     assert_eq!(said(&view, cx), None);
     assert!(cx.debug_bounds("pr-pill").is_some(), "the PR shows merged");
     assert_eq!(sent(&fake), 0, "the agent is not asked");
+}
+
+/// A fork's clone may hold two PRs of one number: `gh` is given the address
+/// of the branch's, to read it and to change it.
+#[gpui::test]
+fn a_forks_pr_is_read_and_changed_at_its_own_address(cx: &mut TestAppContext) {
+    let url = "https://github.com/me/r/pull/48";
+    let pr = WirePr { url: url.into(), ..snapshot(WirePrState::Open) };
+    let (view, thread, _fake, cx) = on_pr("pr-act-fork", pr, cx);
+    let target = PrTarget::thread(thread, 48);
+    let branch = ferrite_core::pull_request::PullRequest { url: Some(url.into()), ..pr_with_checks() };
+    reads(&view, cx);
+    view.update(cx, |view, cx| view.pr_landed(thread, Some(branch), cx));
+    tick(cx);
+    let read = reads(&view, cx).pop().expect("read again: it is another PR");
+    assert_eq!(read.url.as_deref(), Some(url));
+    view.update(cx, |view, cx| view.run_pr_action(target, PrAction::Close, cx));
+    assert_eq!(writes(&view, cx).remove(0).url, url);
 }
 
 /// A refusal is `gh`'s own words, beside the PR as it stands, with Merge

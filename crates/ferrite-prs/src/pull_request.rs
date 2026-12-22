@@ -7,28 +7,28 @@
 //!   (Merge, whose menu has a row for each method the repository allows,
 //!   each naming the branch it lands on) or, once the PR is merged or
 //!   closed, its state pill, then `⋯`.
-//! - **`⋯`:** hand-offs (Ask a question prepares the current composer; Explain, Fix
-//!   findings and Write guide ask the Thread's agent), the PR's state
-//!   (Ready for review or Convert to draft, Allow edits from maintainers),
-//!   the destructive rows (Close, Revert, Delete branch), armed as every
-//!   destructive row is, Reopen, and copies. `gh` on the Thread's machine
-//!   changes the PR's state (`action`).
+//! - **`⋯`:** hand-offs (Ask a question prepares the current composer;
+//!   Explain, Fix findings and Write guide ask the Thread's agent), the
+//!   PR's state (Ready for review or Convert to draft, Allow edits from
+//!   maintainers), the destructive rows (Close, Revert, Delete branch),
+//!   armed as every destructive row is, Reopen, and copies. `gh` on the
+//!   Thread's machine changes the PR's state (`action`).
 //! - **Views:** Summary, Guide, Timeline and Code as a segmented group,
 //!   the checks and comment counts after it; the one chosen is kept on the
-//!   Surface (`ThreadSurfaces::pr_tabs`). Code reads the requested PR's published
-//!   files when its tab is hovered or shown.
+//!   Surface (`ThreadSurfaces::pr_tabs`). Code reads the requested PR's
+//!   published files when its tab is hovered or shown.
 //!
 //! The PR's facts (its number, state, checks) are the nav's reading
 //! (`facts.pr`); its whole snapshot (body, checks, conversation) is read
 //! when the Surface opens (`Cockpit::review_pull_request`).
 //!
 //! The reader is a view of its own (ADR 0041), `PullRequestView`: it owns
-//! every read and every action's course. What it draws
-//! of the window it reads through a `Source` the root makes over itself
-//! (`pr_inputs`); what it asks of the window (a read, a view kept, Code's
-//! diff, a hand-off, the `⋯`) it says as a `PrEvent`. The forge and the
-//! Thread's agent are the window's, so the window asks them and hands the
-//! answers to the view. Its controls are stops of the Panel's row: the
+//! every read and every action's course. What it draws of the window it
+//! reads through a `Source` the root makes over itself (`pr_inputs`); what
+//! it asks of the window (a read, a view kept, Code's diff, a hand-off,
+//! the `⋯`) it says as a `PrEvent`. The forge and the Thread's agent are
+//! the window's, so the window asks them and hands the answers to the
+//! view. Its controls are stops of the Panel's row: the
 //! view declares them (`tab_stops`), the root enters them as it draws the
 //! Surface and hands each one's handle back through the inputs. Code's
 //! body is Changes', a view the root hands it (`ChangesPane`).
@@ -216,10 +216,11 @@ fn checks_line(pr: &WirePr) -> Option<(String, u32)> {
 }
 
 /// The pull request reader (ADR 0041): what each PR it shows knows of its
-/// pull request, what each action on one became, and the prose it renders. One view for the window:
-/// the Panel's PR Surface is its render, and the PRs destination, which
-/// holds it as its child, draws its detail with it (`pr_content`), so the
-/// two may stand in one frame while the Panel slides shut.
+/// pull request, what each action on one became, and the prose it renders.
+/// One view for the window: the Panel's PR Surface is its render, and the
+/// PRs destination, which holds it as its child, draws its detail with it
+/// (`pr_content`), so the two may stand in one frame while the Panel slides
+/// shut.
 pub struct PullRequestView {
     /// The PR the Panel shows, as the window has it.
     inputs: Source<PrInputs>,
@@ -757,9 +758,9 @@ impl PullRequestView {
     }
 
     /// An open PR's primary action: Merge, which opens its methods; a
-    /// draft's, Ready for review. While an action is in
-    /// flight on the PR, or the forge's reading rules Merge out, it is
-    /// there but cannot be pressed (`pr_action_notice` says why).
+    /// draft's, Ready for review. While an action is in flight on the PR,
+    /// or the forge's reading rules Merge out, it is there but cannot be
+    /// pressed (`pr_action_notice` says why).
     fn pr_primary(
         &self,
         target: PrTarget,

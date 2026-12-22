@@ -1767,10 +1767,12 @@ impl Link for Remote {
         &mut self,
         path: &Path,
         number: Option<u64>,
+        url: Option<&str>,
     ) -> io::Result<Receiver<io::Result<ReviewPullRequest>>> {
         let op = Op::ReviewPullRequest {
             path: path.to_path_buf(),
             number,
+            url: url.map(Into::into),
         };
         self.ask(op, |done| match done {
             Done::ReviewPullRequest {
@@ -1790,12 +1792,12 @@ impl Link for Remote {
     fn write_pull_request(
         &mut self,
         path: &Path,
-        number: u64,
+        url: &str,
         write: PrWrite,
     ) -> io::Result<Receiver<io::Result<()>>> {
         let op = Op::WritePullRequest {
             path: path.to_path_buf(),
-            number,
+            url: url.into(),
             write,
         };
         self.ask(op, |done| matches!(done, Done::Changed { .. }).then_some(()))

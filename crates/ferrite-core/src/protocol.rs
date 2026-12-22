@@ -620,13 +620,16 @@ pub enum Op {
         /// the branch's own.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         number: Option<u64>,
+        /// That pull request's address, which names its repository: a
+        /// fork's clone has two.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
     },
-    /// `write` done once by `gh` to pull request `number` of the
-    /// repository the checkout at `path` belongs to. Replied `changed`,
-    /// or refused in `gh`'s words.
+    /// `write` done once by `gh`, from the checkout at `path`, to the pull
+    /// request at `url`. Replied `changed`, or refused in `gh`'s words.
     WritePullRequest {
         path: PathBuf,
-        number: u64,
+        url: String,
         write: crate::pull_request::PrWrite,
     },
     /// The pull requests of the repository the checkout at `path` belongs

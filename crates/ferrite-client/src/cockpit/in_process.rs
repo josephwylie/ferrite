@@ -447,11 +447,13 @@ impl Link for InProcess {
         &mut self,
         path: &Path,
         number: Option<u64>,
+        url: Option<&str>,
     ) -> io::Result<Receiver<io::Result<ReviewPullRequest>>> {
         if self.forge_held.contains(&checkout_key(path)) {
             let (answer, answered) = ferrite_core::doorbell::channel();
             self.held_reads.push(HeldRead {
                 path: path.to_path_buf(),
+                url: url.map(Into::into),
                 answer,
             });
             return Ok(answered);
@@ -470,10 +472,12 @@ impl Link for InProcess {
             };
             return Ok(read_here(move || Ok(ReviewPullRequest::of(view, "PR"))));
         }
-        let (path, forge) = (path.to_path_buf(), self.forge.clone());
+        let (path, forge, url) = (path.to_path_buf(), self.forge.clone(), url.map(String::from));
         Ok(read_here(move || {
             let (view, noun) = match number {
-                Some(number) => ferrite_reviewr::ferrite::pull_request_numbered(&path, &forge, number),
+                Some(number) => {
+                    ferrite_reviewr::ferrite::pull_request_numbered(&path, &forge, number, url.as_deref())
+                }
                 None => ferrite_reviewr::ferrite::pull_request(&path, &forge),
             };
             Ok(ReviewPullRequest::of(view, noun))
@@ -483,16 +487,16 @@ impl Link for InProcess {
     fn write_pull_request(
         &mut self,
         path: &Path,
-        number: u64,
+        url: &str,
         write: PrWrite,
     ) -> io::Result<Receiver<io::Result<()>>> {
         if self.has_forge_fixture(path) {
             let (answer, answered) = ferrite_core::doorbell::channel();
-            self.held_writes.push(HeldWrite { number, write, answer });
+            self.held_writes.push(HeldWrite { url: url.into(), write, answer });
             return Ok(answered);
         }
-        let (path, forge) = (path.to_path_buf(), self.forge.clone());
-        Ok(read_here(move || write.run(&path, &forge, number)))
+        let (path, url) = (path.to_path_buf(), url.to_string());
+        Ok(read_here(move || write.run(&path, &url)))
     }
 
     fn list_pull_requests(
@@ -644,6 +648,7 @@ fn crossed<T: serde::Serialize + serde::de::DeserializeOwned>(message: T) -> T {
 /// the window waits on it until a test answers.
 pub struct HeldRead {
     pub path: PathBuf,
+    pub url: Option<String>,
     answer: ferrite_core::doorbell::Sender<io::Result<ferrite_core::protocol::ReviewPullRequest>>,
 }
 
@@ -660,7 +665,7 @@ impl HeldRead {
 /// A change to a pull request a fixture world's forge was asked for: the
 /// window waits on it until a test answers.
 pub struct HeldWrite {
-    pub number: u64,
+    pub url: String,
     pub write: PrWrite,
     answer: ferrite_core::doorbell::Sender<io::Result<()>>,
 }

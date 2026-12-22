@@ -2459,6 +2459,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 Op::ReviewPullRequest {
                     path: "/home/me/src/ferrite".into(),
                     number: None,
+                    url: None,
                 },
             ),
         ),
@@ -2468,7 +2469,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 47,
                 Op::WritePullRequest {
                     path: "/home/me/src/ferrite".into(),
-                    number: 118,
+                    url: "https://github.com/o/r/pull/118".into(),
                     write: PrWrite::Merge {
                         method: MergeMethod::Squash,
                         auto: true,
@@ -2483,7 +2484,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 47,
                 Op::WritePullRequest {
                     path: "/home/me/src/ferrite".into(),
-                    number: 118,
+                    url: "https://github.com/o/r/pull/118".into(),
                     write: PrWrite::Close,
                 },
             ),

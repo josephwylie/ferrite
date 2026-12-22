@@ -1,7 +1,6 @@
 //! The window's half of a PR action: the copy, the composer, `gh` on the
-//! Thread's machine and the hand-off to its agent are the window's, and
-//! the reader
-//! (`ferrite_prs::pull_request::action`) follows what each became.
+//! Thread's machine and the hand-off to its agent are the window's, and the
+//! reader (`ferrite_prs::pull_request::action`) follows what each became.
 
 use ferrite_core::pull_request::{PrSource, PrTarget, PrWrite};
 #[cfg(feature = "visual-reference")]
@@ -23,9 +22,9 @@ const SQUASH: PrAction = PrAction::Merge {
 
 impl CockpitView {
     /// A row of the `⋯`, the primary action or a view's button, on
-    /// `target`'s PR: copy, add it to the current composer, have `gh` do it, or
-    /// ask the Thread's agent, queued behind a running turn, and follow what
-    /// comes of it.
+    /// `target`'s PR: copy, add it to the current composer, have `gh` do it,
+    /// or ask the Thread's agent, queued behind a running turn, and follow
+    /// what comes of it.
     pub(in crate::cockpit) fn run_pr_action(
         &mut self,
         target: PrTarget,
@@ -68,7 +67,7 @@ impl CockpitView {
                     return;
                 }
                 if let Some(write) = action.write(&pr) {
-                    return self.write_pr(target, action, write, cx);
+                    return self.write_pr(target, action, &pr.url, write, cx);
                 }
                 let (Some(prompt), Some(index)) = (action.prompt(&pr), self.pane_for(thread)) else {
                     let closed = Err("Its Thread is not open.".into());
@@ -100,11 +99,19 @@ impl CockpitView {
         cx.notify();
     }
 
-    /// Have `gh` do `write` to `target`, on the machine its Thread runs on.
-    fn write_pr(&mut self, target: PrTarget, action: PrAction, write: PrWrite, cx: &mut Context<Self>) {
+    /// Have `gh` do `write` to `target`'s PR, the one at `url`, on the
+    /// machine its Thread runs on.
+    fn write_pr(
+        &mut self,
+        target: PrTarget,
+        action: PrAction,
+        url: &str,
+        write: PrWrite,
+        cx: &mut Context<Self>,
+    ) {
         let answer = match self.pr_source_path(target.source, cx) {
             Some(path) => self.cockpit.update(cx, |cockpit, _| {
-                cockpit.write_pull_request(target.source.machine(), &path, target.number, write)
+                cockpit.write_pull_request(target.source.machine(), &path, url, write)
             }),
             None => Err(std::io::Error::other("Its Thread has no checkout.")),
         };

@@ -1350,12 +1350,13 @@ impl Server {
                 });
                 return;
             }
-            Op::ReviewPullRequest { path, number } => {
-                let (path, number, forge) = (path.clone(), *number, self.forge.clone());
+            Op::ReviewPullRequest { path, number, url } => {
+                let (path, number, url, forge) =
+                    (path.clone(), *number, url.clone(), self.forge.clone());
                 self.read_off_pump(id, request, move || {
                     let (view, noun) = match number {
                         Some(number) => {
-                            ferrite_reviewr::ferrite::pull_request_numbered(&path, &forge, number)
+                            ferrite_reviewr::ferrite::pull_request_numbered(&path, &forge, number, url.as_deref())
                         }
                         None => ferrite_reviewr::ferrite::pull_request(&path, &forge),
                     };
@@ -1365,11 +1366,10 @@ impl Server {
                 });
                 return;
             }
-            Op::WritePullRequest { path, number, write } => {
-                let (path, number, write, forge) =
-                    (path.clone(), *number, write.clone(), self.forge.clone());
+            Op::WritePullRequest { path, url, write } => {
+                let (path, url, write) = (path.clone(), url.clone(), write.clone());
                 self.read_off_pump(id, request, move || {
-                    write.run(&path, &forge, number)
+                    write.run(&path, &url)
                         .map(|()| Some(Done::Changed { changed: true }))
                         .map_err(failed)
                 });

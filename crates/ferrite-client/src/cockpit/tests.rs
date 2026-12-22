@@ -447,7 +447,7 @@ fn a_fixture_forge_answers_a_checkout_reached_through_a_link() {
     core.fixture_forge_numbered(root, 7, read.clone());
 
     assert!(core.has_forge_fixture(&linked));
-    let answer = core.review_pull_request(core.first_machine(), &linked, Some(7)).unwrap();
+    let answer = core.review_pull_request(core.first_machine(), &linked, Some(7), None).unwrap();
     assert_eq!(answer.recv().unwrap().unwrap(), read);
     let _ = std::fs::remove_dir_all(&base);
 }

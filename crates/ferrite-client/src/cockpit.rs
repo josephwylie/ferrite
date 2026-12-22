@@ -1719,26 +1719,28 @@ impl Cockpit {
     }
 
     /// The pull request of the branch checked out at `path`, whole, read by
-    /// its forge's CLI for a review, where `review_diff` reads.
+    /// its forge's CLI for a review, where `review_diff` reads. With
+    /// `number`, that one of the repository its address `url` names.
     pub fn review_pull_request(
         &mut self,
         machine: MachineId,
         path: &Path,
         number: Option<u64>,
+        url: Option<&str>,
     ) -> io::Result<Receiver<io::Result<ferrite_core::protocol::ReviewPullRequest>>> {
-        self.held_mut(machine)?.link.review_pull_request(path, number)
+        self.held_mut(machine)?.link.review_pull_request(path, number, url)
     }
 
-    /// Change pull request `number` of the repository the checkout at
-    /// `path` belongs to, once, by `gh` where the Server runs.
+    /// Change the pull request at `url`, once, by `gh` where the Server of
+    /// the checkout at `path` runs.
     pub fn write_pull_request(
         &mut self,
         machine: MachineId,
         path: &Path,
-        number: u64,
+        url: &str,
         write: ferrite_core::pull_request::PrWrite,
     ) -> io::Result<Receiver<io::Result<()>>> {
-        self.held_mut(machine)?.link.write_pull_request(path, number, write)
+        self.held_mut(machine)?.link.write_pull_request(path, url, write)
     }
 
     /// The pull requests of the repository the checkout at `path` belongs

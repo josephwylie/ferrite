@@ -2,7 +2,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use super::{READ_DEADLINE, github_repository, run_provider, within};
+use super::{READ_DEADLINE, addressed, run_provider, within};
 
 /// A way GitHub puts a pull request into its base branch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -67,18 +67,15 @@ impl Merging {
     }
 }
 
-/// Run one `gh` that changes the GitHub repository `repo` is a checkout of, `args` made for its
-/// `HOST/OWNER/NAME`. It runs once; a refusal is what `gh` said, word for word.
-pub fn write(
-    repo: &Path,
-    config: &crate::config::PluginConfig,
-    args: impl FnOnce(&str) -> Vec<String>,
-) -> Result<(), String> {
-    let target =
-        github_repository(repo, config).map_err(|view| crate::ferrite::pr_note(&view, "PR"))?;
-    let named = format!("{}/{}/{}", target.host(), target.owner(), target.name());
+/// Run one `gh` from the checkout `repo`, whose `args` change the pull request at `url`. A number
+/// alone would not do: a fork's clone has two repositories with a #48. It runs once; a refusal is
+/// what `gh` said, word for word.
+pub fn write(repo: &Path, url: &str, args: &[String]) -> Result<(), String> {
+    if addressed(url).is_none() {
+        return Err(format!("\u{201c}{url}\u{201d} is not the address of a GitHub pull request."));
+    }
     let mut cmd = crate::proc::command("gh");
-    cmd.current_dir(repo).args(args(&named));
+    cmd.current_dir(repo).args(args);
     // Stopped midway, `gh` may have been heard: only reading the pull request again tells.
     let unknown = format!(
         "GitHub did not answer within {} seconds. It may still have done it.",

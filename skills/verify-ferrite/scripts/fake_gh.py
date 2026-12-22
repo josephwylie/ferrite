@@ -148,6 +148,11 @@ def answer(folder, args):
     if args[:2] == ["pr", "view"]:
         pr["statusCheckRollup"] = pr["checks"]
         return pr
+    asked = f"{field(args, 'o')}/{field(args, 'n')}"
+    if f"/{asked}/pull/" not in pr["url"]:
+        # Another repository's pull request of the same number.
+        pr["title"] = f"A stranger's, in {asked}"
+        pr["url"] = f"https://github.com/{asked}/pull/{pr['number']}"
     checks = {"contexts": {"nodes": pr["checks"], "pageInfo": NODES["pageInfo"]}}
     pr["commits"] = {"nodes": [{"commit": {"statusCheckRollup": checks}}]}
     return {"data": {"repository": {**pr["repository"], "pullRequest": pr}}}

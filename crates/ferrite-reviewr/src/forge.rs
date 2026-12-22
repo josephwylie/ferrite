@@ -660,13 +660,34 @@ fn github_repository(
     }
 }
 
-/// Pull request `number` of the repository `repo` is a checkout of, whole: the checkout's branch
-/// plays no part, so it reads the same from any checkout.
+/// The repository and number in a GitHub pull request's own address,
+/// `https://HOST/OWNER/NAME/pull/NUMBER`; `None` for anything else.
+fn addressed(url: &str) -> Option<(crate::git::RepoTarget, u64)> {
+    let parts: Vec<&str> = url.strip_prefix("https://")?.split('/').collect();
+    let [host, owner, name, "pull", number] = parts[..] else { return None };
+    if !number.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let forge = crate::git::Forge::GitHub;
+    Some((crate::git::RepoTarget::with_path(forge, host, &[owner, name])?, number.parse().ok()?))
+}
+
+/// Pull request `number`, whole, of the repository its address `url` names, else of the one
+/// `repo` is a checkout of. The checkout's branch plays no part, so it reads the same from any
+/// checkout.
 #[must_use]
-pub fn fetch_numbered(repo: &Path, config: &crate::config::PluginConfig, number: u64) -> PrView {
-    let target = match github_repository(repo, config) {
-        Ok(target) => target,
-        Err(view) => return view,
+pub fn fetch_numbered(
+    repo: &Path,
+    config: &crate::config::PluginConfig,
+    number: u64,
+    url: Option<&str>,
+) -> PrView {
+    let target = match url.and_then(addressed) {
+        Some((target, of)) if of == number => target,
+        _ => match github_repository(repo, config) {
+            Ok(target) => target,
+            Err(view) => return view,
+        },
     };
     let forge = crate::git::Forge::GitHub;
     within(READ_DEADLINE, PrView::TimedOut(forge), |cancelled| {
@@ -1592,6 +1613,32 @@ pub(crate) fn parse_iso(s: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
+
+    #[test]
+    fn only_a_pull_requests_own_address_names_it() {
+        let named = |url| {
+            addressed(url).map(|(repo, number)| {
+                format!("{} {} {} {number}", repo.host(), repo.owner(), repo.name())
+            })
+        };
+        assert_eq!(named("https://github.com/o/r/pull/48").as_deref(), Some("github.com o r 48"));
+        assert_eq!(named("https://ghe.example/o/r/pull/48").as_deref(), Some("ghe.example o r 48"));
+        for other in [
+            "",
+            "48",
+            "--admin",
+            "http://github.com/o/r/pull/48",
+            "https://github.com/o/r/pull/48/files",
+            "https://github.com/o/r/pull/+48",
+            "https://github.com/o/r/pull/",
+            "https://github.com/o/r/pull/48 --admin",
+            "https://github.com/o/r/pull/48?a=b",
+            "https://github.com/o/r/issues/48",
+            "https://gitlab.com/o/r/-/merge_requests/48",
+        ] {
+            assert_eq!(named(other), None, "{other}");
+        }
+    }
 
     #[test]
     fn a_read_past_its_deadline_is_stopped_and_timed_out() {

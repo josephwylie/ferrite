@@ -559,12 +559,13 @@ pub(super) trait Link {
         &mut self,
         path: &Path,
         number: Option<u64>,
+        url: Option<&str>,
     ) -> io::Result<Receiver<io::Result<ReviewPullRequest>>>;
 
     fn write_pull_request(
         &mut self,
         path: &Path,
-        number: u64,
+        url: &str,
         write: PrWrite,
     ) -> io::Result<Receiver<io::Result<()>>>;
 
