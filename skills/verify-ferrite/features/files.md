@@ -1,7 +1,8 @@
 # Files
 
 The Files Surface in the Panel shows the Thread's folder as a tree, with each opened
-file in its own tab above the editor. Its file tabs are stops in the Panel's keyboard
+file in its own tab above the editor. One row under the Panel's tabs (`files-head`) names
+the open file and holds its buttons. Its file tabs are stops in the Panel's keyboard
 row with the Panel's own tabs, so the keyboard moves along them, shows one and closes
 one.
 
@@ -17,6 +18,12 @@ one.
   whichever side the closed tab was on.
 - `files-search` `?words` in the filter lists the lines of the Thread's folder that
   match, as `name:line` and the line. A click or enter opens the file at that line.
+- `files-tree-width` the tree's right edge drags its width, one width for every Thread,
+  kept in `files.json`. A double click puts it back.
+- `files-head` the open file's name and, as buttons, Show changes, source or rendered,
+  word wrap, copy contents, the tree and the Files menu.
+- `files-cite` text selected in the open file offers Cite, which puts it in the
+  Composer as a quote headed `path:lines`. `cmd-shift-l` does the same.
 - `files-follow` an open file, rendered or source, shows what the disk holds after a turn
   ends, and after Files is brought forward again. Unsaved edits are kept.
 
@@ -57,8 +64,17 @@ Preconditions:
   macOS) closes the file tab the keyboard is on, not the Thread.
 - **Close a tab beside the shown one.** With `a.rs`, `b.rs`, `c.rs` and `d.rs` open and
   `c.rs` shown, `fv click --selector files-tab-close-0`: the shot still shows `c.rs`.
+- **Filter.** `files-filter` is always drawn. `fv key ctrl-p` puts the keyboard in it,
+  and escape empties it.
 - **Search.** `fv key ctrl-p`, `fv type "?println"`: `files-row-0` reads
-  `a.rs:<line>` and the line. `fv key enter` opens `a.rs` with the caret on that line.
+  `a.rs:<line>` and the line from just before the match, the match in bold. `fv key enter` opens `a.rs` with the caret on that line.
+- **Drag the tree.** `fv drag --from-selector files-tree-edge --to-x 1200 --to-y 400`:
+  `fv find files-tree-column` answers the new width.
+- **The row.** `fv click --selector files-wrap`, `files-copy`, `files-toggle-tree`,
+  `files-more`. `files-show-source` and `files-show-rendered` are icons, for Markdown and
+  `.txt`. Check wrap with a line longer than the editor.
+- **Cite.** `fv drag` from one `editor-line-<n>` (from 0) to another, then
+  `fv click --selector files-cite`: the Composer holds the quote.
 - **Follow the disk.** Open `README.md`, write the file outside Ferrite, then leave Files
   and come back (`fv click` on the Overview tab, `fv key ctrl-shift-f`), or let the
   Thread's agent finish a turn. `fv text files-prose` reads the new text.
