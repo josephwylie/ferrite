@@ -118,7 +118,7 @@ pub fn tab(id: impl Into<ElementId>, label: impl IntoElement, selected: bool, cx
         .text_color(ink)
         // A full line box over the kit's xsmall one: a label cut short keeps
         // its descenders.
-        .child(div().text_size(px(T_MD)).line_height(px(LH_LG)).child(label))
+        .child(div().min_w_0().text_size(px(T_MD)).line_height(px(LH_LG)).child(label))
 }
 
 /// One segment of `segments`: a `tab`, selected as `{id}-{at}`; full

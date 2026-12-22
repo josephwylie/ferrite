@@ -19,9 +19,9 @@
 //! empty board has none. There are no other size rules: hidden, the board
 //! takes its width; shown, the board gives it up, however narrow.
 //!
-//! Its width is one per Thread, whatever tab shows: the operator's, dragged
-//! from the column's left edge, saved as dragged, never under
-//! `SIDE_PANEL_W`; maximized, it takes all the content area but
+//! Its width is one for every Thread and tab: `SIDE_PANEL_DEFAULT_W`, less
+//! where the nav would fold for it (`undragged_w`), or as the operator dragged the column's left edge, saved as dragged, never
+//! under `SIDE_PANEL_W`; maximized, it takes all the content area but
 //! `DOCK_THREAD_MIN_W` of the board. It slides open and shut
 //! (`columns.rs`); a drag and a maximize snap.
 //!
@@ -57,6 +57,8 @@ pub(crate) struct Panel {
     pub(crate) working_sets: super::tools::WorkingSets,
     /// The head row's tabs' own horizontal scroll.
     pub(crate) tabs_scroll: ferrite_ui::tab_scroll::TabScroll,
+    /// The strip the shown tab was last scrolled into view for.
+    strip: Option<Strip>,
     /// The window's width as of the last frame, what the floors and the
     /// maximized width are reckoned from.
     window_w: f32,
@@ -173,6 +175,7 @@ impl Panel {
             persistence,
             working_sets,
             tabs_scroll: Default::default(),
+            strip: None,
             window_w: 0.,
             shown: None,
             picked: None,
@@ -193,6 +196,16 @@ impl Panel {
     }
 }
 
+/// What decides where the shown tab stands in its strip: whichever changes,
+/// the strip scrolls it back into view.
+#[derive(Clone, Copy, PartialEq)]
+struct Strip {
+    thread: ThreadKey,
+    shown_at: usize,
+    tabs: usize,
+    width: f32,
+}
+
 /// A tab under a held button: where the press began, and whether it has
 /// moved far enough to be a drag.
 struct TabPress {
@@ -202,7 +215,7 @@ struct TabPress {
     dragging: bool,
 }
 
-/// The least the Panel ever draws, and what it draws until dragged wider.
+/// The least the Panel ever draws.
 pub(in crate::cockpit) fn least_w() -> f32 {
     ferrite_ui::theme::SIDE_PANEL_W + ferrite_ui::theme::CAPTION_ALLOWANCE
 }
@@ -215,15 +228,26 @@ fn most_w(window: f32, nav: f32) -> f32 {
     (window - nav.max(WINDOW_PAD) - WINDOW_PAD - DOCK_THREAD_MIN_W).max(least_w())
 }
 
-/// How wide a Thread's Panel draws: maximized, all it can take; else its
-/// width, at least `least_w`, at most all it can take.
-fn panel_w(state: &ThreadSurfaces, window: f32, nav: f32) -> f32 {
+/// How wide the Panel draws: maximized, all it can take; else `width`, at
+/// least `least_w`, at most all it can take.
+fn panel_w(width: f32, maximized: bool, window: f32, nav: f32) -> f32 {
     let most = most_w(window, nav);
-    if state.maximized {
+    if maximized {
         most
     } else {
-        state.width.max(least_w()).min(most)
+        width.max(least_w()).min(most)
     }
+}
+
+/// How wide a Panel nobody dragged draws, beside a nav `nav` wide:
+/// `SIDE_PANEL_DEFAULT_W`, giving way to `SIDE_PANEL_W` before the board
+/// gets so narrow that the nav folds (`update_auto_fold`). A folded nav
+/// counts too, so folding one moves only the board.
+fn undragged_w(window: f32, nav: f32) -> f32 {
+    use ferrite_ui::theme::{NAV_AUTO_FOLD_BOARD_W, NAV_AUTO_FOLD_HYSTERESIS, SIDE_PANEL_DEFAULT_W, SIDE_PANEL_W};
+    // The slack too: short of it a nav once folded would not come back.
+    let board = NAV_AUTO_FOLD_BOARD_W + NAV_AUTO_FOLD_HYSTERESIS;
+    (window - nav - board).clamp(SIDE_PANEL_W, SIDE_PANEL_DEFAULT_W)
 }
 
 impl CockpitView {
@@ -505,19 +529,12 @@ impl CockpitView {
     /// one starts none here, nor does the Panel opening or another
     /// Thread's coming up. Keys held for a body that is leaving, with none
     /// of the new tab's own to take them, go back to the conversation.
-    /// Whichever way a tab comes to show, the strip scrolls it into view.
     fn tend_tab_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let shown = self
             .panel_thread(cx)
             .map(|thread| (thread, self.active_surface(thread)));
         if shown == self.panel.shown {
             return;
-        }
-        if let Some((thread, Some(id))) = &shown {
-            let state = self.panel.surfaces.get(*thread);
-            if let Some(at) = state.and_then(|state| state.tabs.iter().position(|tab| tab == id)) {
-                self.panel.tabs_scroll.reveal(at);
-            }
         }
         let previewed = |id: &Option<SurfaceId>| {
             matches!(id, Some(SurfaceId::File(_) | SurfaceId::Browser))
@@ -535,6 +552,28 @@ impl CockpitView {
             self.leave_panel(window, cx);
         }
         self.panel.shown = shown;
+    }
+
+    /// The strip scrolls the shown tab into view as it comes to show, and
+    /// again as the tabs around it or the Panel's width change.
+    fn tend_strip(&mut self, cx: &gpui::App) {
+        let strip = self.panel_thread(cx).and_then(|thread| {
+            let state = self.panel.surfaces.get(thread)?;
+            let shown_at = state.tabs.iter().position(|tab| state.active.as_ref() == Some(tab))?;
+            Some(Strip {
+                thread,
+                shown_at,
+                tabs: state.tabs.len(),
+                width: self.panel_target_w(cx),
+            })
+        });
+        if strip == self.panel.strip {
+            return;
+        }
+        self.panel.strip = strip;
+        if let Some(strip) = strip {
+            self.panel.tabs_scroll.reveal(strip.shown_at);
+        }
     }
 
     /// Once per frame, before anything measures the board: tend the
@@ -555,6 +594,7 @@ impl CockpitView {
         }
         self.panel.window_w = f32::from(window.viewport_size().width);
         self.tend_tab_pick(window, cx);
+        self.tend_strip(cx);
         if let Some(thread) = self.panel_thread(cx) {
             let active = self.active_surface(thread);
             match active {
@@ -575,16 +615,16 @@ impl CockpitView {
         }
     }
 
-    /// How wide the panel of Pane `index` rests: its Thread's width; a
-    /// draft's preview, the least.
+    /// How wide the panel of Pane `index` rests: the one width, unless its
+    /// Thread's Panel is maximized.
     pub(super) fn panel_rest_w(&self, index: usize) -> f32 {
-        let state = self.panes[index]
+        let surfaces = &self.panel.surfaces;
+        let maximized = self.panes[index]
             .thread()
-            .and_then(|thread| self.panel.surfaces.get(thread));
-        match state {
-            Some(state) => panel_w(state, self.panel.window_w, self.nav_rest_w()),
-            None => least_w(),
-        }
+            .and_then(|thread| surfaces.get(thread))
+            .is_some_and(|state| state.maximized);
+        let width = surfaces.width().unwrap_or_else(|| undragged_w(self.panel.window_w, self.nav_expanded_width()));
+        panel_w(width, maximized, self.panel.window_w, self.nav_rest_w())
     }
 
     /// How wide the panel ends up: its rest width while it shows or opens,
@@ -655,7 +695,7 @@ impl CockpitView {
     }
 
     /// A press on the column's left edge: the drag that follows sets the
-    /// Thread's width.
+    /// one width.
     fn begin_panel_resize(&mut self, thread: ThreadKey, cx: &gpui::App) {
         self.land_panel(cx);
         self.panel.resizing = Some(thread);
@@ -673,8 +713,7 @@ impl CockpitView {
     }
 
     /// The pointer moved (the root's every move): with the edge held the
-    /// Panel's width follows it, between the sections' width and all it
-    /// can take (a tool's floor widens what is drawn, not what is chosen);
+    /// Panel's width follows it, between its least and all it can take;
     /// with a tab held, past the drag distance, the tab drags.
     pub(super) fn panel_pointer_moved(&mut self, position: Point<Pixels>, dragging: bool, cx: &mut Context<Self>) {
         if !dragging {
@@ -950,22 +989,10 @@ mod tests {
     use super::*;
     use ferrite_ui::theme::*;
 
-    fn showing(active: SurfaceId, width: f32) -> ThreadSurfaces {
-        let mut state = ThreadSurfaces::new(true);
-        state.upsert(active);
-        state.width = width;
-        state
-    }
-
-    /// Every tab draws at the Thread's width, never under the least.
     #[test]
-    fn every_tab_draws_at_the_threads_width() {
-        let window = 1900.;
-        let nav = SIDEBAR_W;
-        for kind in [SurfaceId::Overview, SurfaceId::Files, SurfaceId::Changes, SurfaceId::File("a".into())] {
-            assert_eq!(panel_w(&showing(kind.clone(), 0.), window, nav), least_w(), "{kind:?}");
-            assert_eq!(panel_w(&showing(kind, 600.), window, nav), 600.);
-        }
+    fn the_panel_draws_as_dragged_never_under_its_least() {
+        assert_eq!(panel_w(600., false, 1900., SIDEBAR_W), 600.);
+        assert_eq!(panel_w(100., false, 1900., SIDEBAR_W), least_w());
         assert_eq!(least_w(), SIDE_PANEL_W + CAPTION_ALLOWANCE);
     }
 
@@ -976,12 +1003,8 @@ mod tests {
         use ferrite_ui::theme::WINDOW_PAD;
         let window = 1900.;
         let most = window - SIDEBAR_W - WINDOW_PAD - DOCK_THREAD_MIN_W;
-        let mut state = showing(SurfaceId::Overview, 0.);
-        state.maximized = true;
-        assert_eq!(panel_w(&state, window, SIDEBAR_W), most);
-        assert_eq!(panel_w(&state, 1440., 0.), 1440. - 2. * WINDOW_PAD - DOCK_THREAD_MIN_W);
-        state.maximized = false;
-        state.width = 5000.;
-        assert_eq!(panel_w(&state, window, SIDEBAR_W), most);
+        assert_eq!(panel_w(540., true, window, SIDEBAR_W), most);
+        assert_eq!(panel_w(540., true, 1440., 0.), 1440. - 2. * WINDOW_PAD - DOCK_THREAD_MIN_W);
+        assert_eq!(panel_w(5000., false, window, SIDEBAR_W), most);
     }
 }
