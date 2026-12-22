@@ -570,6 +570,48 @@ fn the_toasts_tend_on_the_windows_notify_and_on_arrived_alone(cx: &mut TestAppCo
     assert!(drawn::hearings() > notified, "the model's Arrived alone tends");
 }
 
+/// Tab on the Usage page reaches "Sign in again" and leaves the draft behind
+/// the page alone; Enter there shows the account in Settings.
+#[gpui::test]
+fn tab_on_usage_reaches_sign_in_again(cx: &mut TestAppContext) {
+    use ferrite_core::protocol::{ProviderState, ServerMessage, WireAccount, WireAccountState};
+    bind_production_keys(cx);
+    let (view, _fake, _panes, cx) = window("usage-tab", 1, cx);
+    let expired = ServerMessage::Providers {
+        revision: 0,
+        providers: vec![ProviderState {
+            provider: Provider::Codex,
+            live_sessions: 0,
+            models: Vec::new(),
+            limits: None,
+            accounts: vec![WireAccountState {
+                account: WireAccount::Cli,
+                label: Default::default(),
+                limits: Vec::new(),
+                reading: false,
+                sign_in_expired: true,
+            }],
+        }],
+    };
+    view.update(cx, |view, cx| {
+        view.cockpit.update(cx, |cockpit, _| cockpit.fixture_task_alert(expired));
+        view.toggle_usage(cx);
+        cx.notify();
+    });
+    for _ in 0..1_000 / PUMP_MS {
+        beat(cx);
+    }
+    assert!(cx.debug_bounds("usage-codex-0-sign-in").is_some());
+    cx.simulate_keystrokes("tab");
+    beat(cx);
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    beat(cx);
+    assert!(view.read_with(cx, |view, cx| view.settings_open(cx)), "Enter opens Settings");
+}
+
 /// The Usage page in a window nobody touches: a reading redraws it as it
 /// arrives, and a `Providers` message that moves no account's reading
 /// redraws nothing.
