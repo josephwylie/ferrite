@@ -40,6 +40,13 @@ Preconditions:
 - **A comment while the file changes.** Open the field on a line, type, and add lines above
   it from a shell. Wait 6 s: the field stands under the same line, with its words. Fold a
   file and edit it: it stays folded.
+- **A comment is sent where it is drawn.** Commit nothing: write a new file of eight
+  functions that share one line. Comment on that line of the fourth, add a function above
+  from a shell, wait 6 s, send. `fv cli -- agent read 1` quotes the comment at the line it
+  is drawn under, and the agent edits the fourth function.
+- **Find while the file changes.** `ctrl-f`, type a word, add a line with it above the
+  match: `fv text find-bar` counts one more and the marked match is the same one.
+- **Keys alone.** `ctrl-shift-d`, `f6`, `down`: the first line is picked.
 - **A push.** Needs a pull request whose head you can move. Launch with a stand-in `gh`
   first on `PATH` that answers for one, with the repo's `origin` on github.com and its
   branch tracking the pull request's. Open Code, move the head the stand-in answers, wait
