@@ -180,7 +180,7 @@ fn detail(detail: AccountDetail, cx: &App) -> gpui::Stateful<Div> {
             make_active,
             read,
             windows,
-        } => (plan, Some(activation(make_active, cx)), usage(read, windows)),
+        } => (plan, Some(activation(make_active, cx)), read.map(|read| usage(read, windows)).unwrap_or_default()),
         DetailBody::Endpoint {
             facts,
             frees,

@@ -488,11 +488,12 @@ pub struct AccountDetail {
 pub enum DetailBody {
     /// An account: its plan and its Make active (`None` while it is the
     /// active one) in the head, then its usage: `Read 2m ago`, or `Not
-    /// reported` with no reading, and its 5-hour and Weekly windows.
+    /// reported` with no reading, and its 5-hour and Weekly windows; none
+    /// of it where its Machine's line says why there is none.
     Account {
         plan: Option<SharedString>,
         make_active: Option<WindowAct>,
-        read: SharedString,
+        read: Option<SharedString>,
         windows: Vec<UsageWindow>,
     },
     /// A self-hosted server: its facts, each with a value, top to bottom,

@@ -8,16 +8,17 @@ use std::time::{Duration, SystemTime};
 
 use ferrite_core::RateLimitWindow;
 use ferrite_core::provider::Provider;
-use ferrite_ui::components::{Tip as _, paced_meter, tabular};
+use ferrite_ui::components::{Tip as _, ghost_button, paced_meter, tabular};
 use ferrite_ui::source::Source;
 use ferrite_ui::theme::*;
+use gpui::component::button::Button;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Context, Div, EventEmitter, FocusHandle, Pixels, ScrollHandle, SharedString, Task,
     TextStyle, Window, actions, div, px, rgb,
 };
 
-use crate::accounts::{AccountUsage, AccountsInputs, percent, read_ago, tight, usages};
+use crate::accounts::{AccountUsage, AccountsInputs, Key, percent, read_ago, tight, usages};
 
 actions!(usage, [Back]);
 
@@ -43,9 +44,12 @@ pub struct UsageView {
     _redraw: Task<()>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UsageEvent {
     /// Esc: the board comes back.
     Leave,
+    /// Show the account in Settings, where it is signed in again.
+    SignIn(Key),
 }
 
 impl EventEmitter<UsageEvent> for UsageView {}
@@ -62,7 +66,8 @@ impl UsageView {
         });
         Self {
             inputs,
-            focus: cx.focus_handle(),
+            // A stop itself, so Tab goes on from it to the page's own.
+            focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
             _redraw: redraw,
         }
@@ -108,7 +113,7 @@ impl Render for UsageView {
                     .children(
                         Provider::ALL
                             .into_iter()
-                            .filter_map(|provider| section(provider, &accounts, names_w, now)),
+                            .filter_map(|provider| section(provider, &accounts, names_w, now, cx)),
                     ),
             )
     }
@@ -141,6 +146,7 @@ fn section(
     accounts: &[AccountUsage],
     names_w: Pixels,
     now: SystemTime,
+    cx: &Context<UsageView>,
 ) -> Option<Div> {
     let accounts: Vec<_> = accounts
         .iter()
@@ -174,7 +180,7 @@ fn section(
             accounts
                 .into_iter()
                 .enumerate()
-                .map(|(at, usage)| account(format!("usage-{word}-{at}"), usage, names_w, now)),
+                .map(|(at, usage)| account(format!("usage-{word}-{at}"), usage, names_w, now, cx)),
         ),
     )
 }
@@ -182,7 +188,13 @@ fn section(
 /// An account: its name, which says under the pointer when it was read,
 /// its plan, and a line for each window; the lines go under the name where
 /// the page is narrow.
-fn account(id: String, usage: &AccountUsage, names_w: Pixels, now: SystemTime) -> Div {
+fn account(
+    id: String,
+    usage: &AccountUsage,
+    names_w: Pixels,
+    now: SystemTime,
+    cx: &Context<UsageView>,
+) -> Div {
     let selector = id.clone();
     let name = div()
         .id(SharedString::from(format!("{id}-name")))
@@ -196,11 +208,16 @@ fn account(id: String, usage: &AccountUsage, names_w: Pixels, now: SystemTime) -
     };
     let windows: Vec<AnyElement> = if usage.limits.is_empty() {
         let word = if usage.reading {
-            "Reading\u{2026}"
+            Some("Reading\u{2026}")
+        } else if usage.expired {
+            None
         } else {
-            "Not reported"
+            Some("Not reported")
         };
-        vec![div().text_color(rgb(TEXT_3)).child(word).into_any_element()]
+        vec![match word {
+            Some(word) => div().text_color(rgb(TEXT_3)).child(word).into_any_element(),
+            None => sign_in(&id, usage.key.clone(), cx).into_any_element(),
+        }]
     } else {
         usage
             .limits
@@ -239,6 +256,19 @@ fn account(id: String, usage: &AccountUsage, names_w: Pixels, now: SystemTime) -
                 .flex_col()
                 .children(windows),
         )
+}
+
+/// Opens the account in Settings, where its sign-in is; as high as a line.
+fn sign_in(account: &str, key: Key, cx: &Context<UsageView>) -> Button {
+    let id = format!("{account}-sign-in");
+    ghost_button(SharedString::from(id.clone()), "Sign in again", cx)
+        .debug_selector(move || id.clone())
+        .h(px(LH_LG))
+        .self_start()
+        .on_click(cx.listener(move |_, _, _, cx| {
+            cx.stop_propagation();
+            cx.emit(UsageEvent::SignIn(key.clone()));
+        }))
 }
 
 /// A window's line. Its reset time says under the pointer the date and how
@@ -338,7 +368,7 @@ mod tests {
 
     use ferrite_core::account::{Account, AccountLabel};
     use ferrite_core::{LimitWindow, MachineId, RateLimits};
-    use ferrite_ui::testing::{mount, record, shows};
+    use ferrite_ui::testing::{click, mount, record, shows};
     use gpui::{Bounds, Modifiers, TestAppContext, VisualTestContext, point, size};
 
     use crate::accounts::{MachineFacts, SignIn};
@@ -440,6 +470,30 @@ mod tests {
         assert!(shows(cx, "usage-claude-0-weekly-resets"));
         assert!(text(cx, "usage-codex-0").contains("Not reported"));
         assert!(!shows(cx, "usage-grok-0"), "signed out, never read: no row");
+    }
+
+    /// An account with no reading since its sign-in expired says what to do,
+    /// and a press or the keyboard asks for where.
+    #[gpui::test]
+    fn an_expired_sign_in_says_to_sign_in_again(cx: &mut TestAppContext) {
+        let mut here = machine("here", RateLimits::default());
+        here.sign_ins[1].1 = SignIn::Expired;
+        let (view, cx) = open(vec![here], cx);
+        assert!(text(cx, "usage-claude-0").contains("Not reported"));
+        assert_eq!(text(cx, "usage-codex-0-sign-in"), "Sign in again");
+        let heard = record(cx, &view, |event: &UsageEvent| event.clone());
+        click(cx, "usage-codex-0-sign-in");
+        cx.update(|window, cx| {
+            window.focus(&view.read(cx).focus().clone(), cx);
+            window.focus_next(cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        let sign_in = UsageEvent::SignIn(Key::Cli(Provider::Codex, None));
+        assert_eq!(heard.take(), [sign_in.clone(), sign_in]);
     }
 
     /// The pace mark stands at the share of the window already gone, and a
@@ -558,7 +612,7 @@ mod tests {
     #[gpui::test]
     fn back_asks_for_the_board(cx: &mut TestAppContext) {
         let (view, cx) = open(Vec::new(), cx);
-        let heard = record(cx, &view, |UsageEvent::Leave| ());
+        let heard = record(cx, &view, |event: &UsageEvent| event.clone());
         let focus = view.read_with(cx, |view, _| view.focus().clone());
         cx.update(|window, cx| window.focus(&focus, cx));
         cx.dispatch_action(Back);

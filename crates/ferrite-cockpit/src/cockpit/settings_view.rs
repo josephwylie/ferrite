@@ -10,7 +10,8 @@
 use super::*;
 use ferrite_client::cockpit::{Ask, ServerState};
 use ferrite_core::account::{Account, AccountId};
-use ferrite_settings::accounts::{AccountsEvent, AccountsInputs, AccountsView, MachineFacts};
+use ferrite_core::protocol::WireAccount;
+use ferrite_settings::accounts::{AccountsEvent, AccountsInputs, AccountsView, MachineFacts, SignIn};
 use ferrite_settings::endpoint::{Connect, EndpointEvent, EndpointView, Finder, Kept, Purpose};
 use ferrite_settings::sheet::{ProviderInputs, SettingsEvent, SettingsInputs, SettingsView};
 use ferrite_settings::sign_in::{SignInEvent, SignInView, Step};
@@ -101,7 +102,15 @@ impl CockpitView {
                     .collect(),
                 sign_ins: Provider::ALL
                     .into_iter()
-                    .filter_map(|provider| Some((provider, self.sign_ins().of(machine, provider)?)))
+                    .filter_map(|provider| {
+                        let said = self.sign_ins().of(machine, provider);
+                        // The CLI calls itself signed in until it is used.
+                        let expired = said != Some(SignIn::SignedOut)
+                            && cockpit.accounts(machine).any(|(of, state)| {
+                                of == provider && state.account == WireAccount::Cli && state.sign_in_expired
+                            });
+                        Some((provider, if expired { SignIn::Expired } else { said? }))
+                    })
                     .collect(),
                 failure: cockpit.account_sync_failure(machine).map(|failure| failure.to_string().into()),
             })
