@@ -1,7 +1,9 @@
 use futures::Stream as _;
 use std::{
+    cell::RefCell,
     ops::RangeInclusive,
     pin::Pin,
+    rc::Rc,
     sync::{Arc, Mutex},
     task::Poll,
 };
@@ -24,6 +26,7 @@ use crate::{
         fresh::{FreshTally, TextFresh},
         format,
         node::{self, NodeContext},
+        seen_blocks::{Blocks, SeenAs, SeenBlocks},
         selection_adapter::TextViewSelectionAdapter,
     },
     v_flex,
@@ -117,6 +120,9 @@ pub struct TextViewState {
     // Ferrite: streamed text fading in, and where this frame's runs fall.
     pub(super) fresh: Option<TextFresh>,
     pub(super) fresh_tally: std::cell::RefCell<FreshTally>,
+
+    // Ferrite: the blocks that can stand unbuilt while off screen.
+    seen_blocks: Rc<RefCell<SeenBlocks>>,
 
     pub(super) is_selecting: bool,
     multi_click_selection: Option<TextViewMultiClickSelection>,
@@ -222,6 +228,7 @@ impl TextViewState {
             find_tally: Default::default(),
             fresh: None,
             fresh_tally: Default::default(),
+            seen_blocks: Default::default(),
             is_selecting: false,
             auto_scroll: AutoScroll::default(),
             selection_adapter,
@@ -526,6 +533,17 @@ impl TextViewState {
             || self.selected_text_override.is_some()
     }
 
+    /// Whether something reads the text from what paints, so every block has
+    /// to: a find's marks, a selection, or a range kept from one.
+    fn reads_every_block(&self, cx: &App) -> bool {
+        self.find.is_some()
+            || self.is_selecting
+            || self.select_all
+            || self.multi_click_selection.is_some()
+            || self.selection_adapter.has_selection_snapshot(cx)
+            || !self.selection_adapter.handle().retained_ranges(cx).is_empty()
+    }
+
     pub(super) fn stop_auto_scroll(&mut self) {
         self.auto_scroll.stop();
     }
@@ -653,7 +671,7 @@ pub(crate) enum TextViewMultiClickKind {
 }
 
 impl Render for TextViewState {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = cx.entity();
         let document = self.parsed_content.document.clone();
         let mut node_cx = self.parsed_content.node_cx.clone();
@@ -667,6 +685,7 @@ impl Render for TextViewState {
         node_cx.image_renderer = self.image_renderer.clone();
         node_cx.markdown_extensions = self.markdown_extensions.clone();
         node_cx.style = self.text_view_style.clone();
+        let whole = self.reads_every_block(cx);
 
         v_flex()
             .w_full()
@@ -674,16 +693,20 @@ impl Render for TextViewState {
             // the capped box would hide the overflow the clamp has to measure.
             .when(self.max_lines.is_none(), |this| this.h_full())
             .map(|this| match &mut self.parsed_error {
-                None => this.child(document.render_root(
-                    if self.scrollable {
-                        Some(self.list_state.clone())
-                    } else {
-                        None
+                None if self.scrollable => {
+                    this.child(document.render_list(self.list_state.clone(), &node_cx))
+                }
+                None => this.child(Blocks {
+                    blocks: document.blocks,
+                    node_cx,
+                    seen: self.seen_blocks.clone(),
+                    seen_as: SeenAs {
+                        revision: self.selection_revision,
+                        whole,
+                        counts_fresh: self.fresh.is_some(),
+                        counts_sources: self.selectable,
                     },
-                    &node_cx,
-                    window,
-                    cx,
-                )),
+                }),
                 Some(err) => this.child(
                     v_flex()
                         .gap_1()

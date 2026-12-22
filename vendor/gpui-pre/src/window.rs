@@ -1286,6 +1286,8 @@ pub struct Window {
     rem_size_override_stack: SmallVec<[Pixels; 8]>,
     pub(crate) viewport_size: Size<Pixels>,
     layout_engine: Option<TaffyLayoutEngine>,
+    /// Ferrite's patch: the space offered to the layout root now being built.
+    pub(crate) root_available_space: Size<AvailableSpace>,
     pub(crate) root: Option<AnyView>,
     pub(crate) element_id_stack: SmallVec<[ElementId; 32]>,
     pub(crate) text_style_stack: Vec<TextStyleRefinement>,
@@ -2147,6 +2149,7 @@ impl Window {
             rem_size_override_stack: SmallVec::new(),
             viewport_size: content_size,
             layout_engine: Some(TaffyLayoutEngine::new()),
+            root_available_space: AvailableSpace::min_size(),
             root: None,
             element_id_stack: SmallVec::default(),
             text_style_stack: Vec::new(),
@@ -5529,6 +5532,13 @@ impl Window {
                 bounds
             }
         }
+    }
+
+    /// The space offered to the layout root whose elements are requesting
+    /// layout now. An element that remembers a size can tell from it whether
+    /// that size still holds, before anything is laid out (Ferrite's patch).
+    pub fn root_available_space(&self) -> Size<AvailableSpace> {
+        self.root_available_space
     }
 
     /// The unrounded bounds of the given layout node in window coordinates:

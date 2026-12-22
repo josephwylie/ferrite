@@ -1,6 +1,6 @@
 use gpui::{
-    App, InteractiveElement as _, IntoElement, ListState, ParentElement as _, SharedString,
-    Styled as _, Window, div,
+    InteractiveElement as _, IntoElement, ListState, ParentElement as _, SharedString,
+    Styled as _, div,
 };
 
 use std::{ops::RangeInclusive, sync::Arc};
@@ -67,7 +67,7 @@ impl ParsedDocument {
     /// alone cannot bound the span, because the press that starts a drag leaves
     /// an empty selection that never reaches paint). Without it, fall back to
     /// the painted blocks. (Source mode is only used by non-scrollable views,
-    /// where `blocks` is `None` and every block paints.)
+    /// where `blocks` is `None` and every block paints while text is selected.)
     ///
     /// A standalone image (a paragraph that is only an image) has no selectable
     /// text run, so it never carries a selection of its own. It is therefore
@@ -183,34 +183,11 @@ impl ParsedDocument {
             .join("\n\n")
     }
 
-    pub(super) fn render_root(
+    pub(super) fn render_list(
         &self,
-        list_state: Option<ListState>,
+        list_state: ListState,
         node_cx: &NodeContext,
-        window: &mut Window,
-        cx: &mut App,
     ) -> impl IntoElement {
-        let Some(list_state) = list_state else {
-            let last = self.blocks.iter().rposition(BlockNode::is_visible);
-            let first = self.blocks.iter().position(BlockNode::is_visible);
-            return div()
-                .id("document")
-                .children(self.blocks.iter().enumerate().map(move |(ix, node)| {
-                    let is_last = Some(ix) == last;
-                    node.render_block(
-                        NodeRenderOptions {
-                            ix,
-                            is_last,
-                            after_sibling: first.is_some_and(|first| ix > first),
-                            ..Default::default()
-                        },
-                        node_cx,
-                        window,
-                        cx,
-                    )
-                }));
-        };
-
         let options = NodeRenderOptions {
             is_last: true,
             ..Default::default()
