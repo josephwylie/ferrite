@@ -162,6 +162,7 @@ impl LimitCache {
                 label: heard.label.clone(),
                 limits: standing(&heard.limits, now),
                 reading: false,
+                sign_in_expired: false,
             })
             .collect()
     }

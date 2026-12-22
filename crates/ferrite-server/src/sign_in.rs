@@ -101,13 +101,14 @@ impl Server {
 
     /// A reply made off the pump. A sign-in that ended signed in first has
     /// its Provider's Sessions restart as they settle and its models asked
-    /// for again, as `cli_replaced` has them. An account added, or renewed,
-    /// has its usage read, with no Thread. An Endpoint connected or
-    /// refreshed reaches the catalog and every window.
+    /// for again, as `cli_replaced` has them. An account signed in, added
+    /// or renewed has its usage read, with no Thread. An Endpoint connected
+    /// or refreshed reaches the catalog and every window.
     pub(super) fn answered(&mut self, client: ClientId, request: u64, answer: Result<Option<Done>, WireError>) {
         if let Ok(Some(Done::SignedIn { provider })) = &answer {
             self.engine.end_stale_sessions(*provider);
             self.engine.rediscover_models();
+            self.engine.signed_in(*provider);
         }
         if let Ok(Some(Done::Endpoint { .. })) = &answer {
             self.accounts_changed();
