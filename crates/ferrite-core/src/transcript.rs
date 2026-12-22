@@ -3387,7 +3387,9 @@ impl Transcript {
         } else {
             crate::visual::Status::Shown
         };
-        let replaces = !is_error && visual.replace;
+        // Said again, it replaces no other.
+        let shown = visual.status == crate::visual::Status::Shown;
+        let replaces = !is_error && visual.replace && !shown;
         if visual.status != status {
             visual.status = status;
             dirty.push(self.blocks[index].id);
@@ -6511,6 +6513,19 @@ mod tests {
                 .map(|(_, visual)| visual.id)
                 .collect();
             assert_eq!(replaced, vec!["v2".to_string(), "v3".to_string()]);
+        }
+
+        #[test]
+        fn a_result_said_again_replaces_no_second_visual() {
+            let mut t = Transcript::default();
+            for (id, replace) in [("v1", false), ("v2", false), ("v3", true)] {
+                start(&mut t, id, json!({"title": "A", "html": "<p>", "replace": replace}));
+                complete(&mut t, id, "ok", false);
+            }
+            complete(&mut t, "v3", "ok", false);
+            let rows = visuals(&t);
+            let replaced: Vec<bool> = rows.iter().map(|(_, visual)| visual.replaced).collect();
+            assert_eq!(replaced, [false, true, false]);
         }
 
         #[test]
