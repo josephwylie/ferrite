@@ -353,6 +353,12 @@ browser does, so the same CSS geometry lands on the same device pixels:
   Cockpit is cached this way under the loops overlay
   (`crates/ferrite/src/loops_overlay.rs`), and so are its nav and Panes
   inside it (`crates/ferrite/src/cockpit/parts.rs`).
+- **A cached view follows focus moved while drawing** (`view.rs`,
+  `window.rs`). `Window::focus` redraws every cached view, except when it is
+  called during a draw. A view the focus left, or came to, is then redrawn in
+  that same frame (`Window::focus_moved_through`): replayed, its field kept
+  the input handler, and the next letter was typed into it. Ferrite's
+  `cockpit/tests/find.rs` covers it. Remove when upstream redraws them.
 - **Nested caches moved with a reused parent** (`window.rs`, `view.rs`,
   `text_system/line_layout.rs`). When a cached view's prepaint or paint is
   reused at a new place in the frame, the cached views inside it have the

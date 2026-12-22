@@ -439,6 +439,7 @@ impl<V: View> Element for ViewElement<V> {
                             && element_state.cache_key.scale == scale
                             && !window.dirty_views.contains(&entity_id)
                             && !window.refreshing
+                            && !window.focus_moved_through(&element_state.prepaint_range)
                             && !(self.tracks_reads
                                 && element_state
                                     .accessed_entities
