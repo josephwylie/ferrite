@@ -1200,6 +1200,11 @@ impl ClaudeSession {
         Some(lock(&self.shared.process).watchdog_pid())
     }
 
+    #[cfg(windows)]
+    pub fn job(&self) -> Option<std::os::windows::io::OwnedHandle> {
+        lock(&self.shared.process).own_job()
+    }
+
     /// The bounded event stream. Poll with `try_recv`/`try_iter`; the UI
     /// drains this per frame.
     pub fn events(&self) -> &Receiver<SessionEvent> {

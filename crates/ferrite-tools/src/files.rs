@@ -805,8 +805,9 @@ impl FilesView {
         }
     }
 
-    /// Whether a tabs row is mid-ease: the frame must be drawn again.
-    pub fn tabs_scrolling(&self, cx: &gpui::App) -> bool {
+    /// Whether a tabs row is mid-ease or owes the frame that checks its aim.
+    /// Asked once a frame, after the row is built (`TabScroll::settle`).
+    fn tabs_scrolling(&self, cx: &gpui::App) -> bool {
         self.threads.values().any(|files| files.tab_scroll.running(cx))
     }
 
@@ -1175,7 +1176,7 @@ impl FilesView {
         if files.strip().is_empty() {
             return None;
         }
-        files.tab_scroll.settle(cx);
+        let tail = files.tab_scroll.settle(cx);
         // A tab's most is `SURFACE_TAB_MAX_W`, its close button and padding in it.
         let name_most = SURFACE_TAB_MAX_W - S4 - 2. * S2 - IconSize::Compact.side();
         let tabs = files.strip().iter().zip(files.stops()).enumerate().map(|(at, (tab, (_, semantics)))| {
@@ -1265,7 +1266,8 @@ impl FilesView {
                                 }
                             },
                         ))
-                        .children(tabs),
+                        .children(tabs)
+                        .children(tail),
                 )
                 .children(chevron(Side::Right)),
         )
@@ -1654,11 +1656,15 @@ impl FilesView {
 }
 
 impl Render for FilesView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        match self.inputs.read(&(), cx) {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pane = match self.inputs.read(&(), cx) {
             Some(inputs) => self.pane(inputs, cx),
             None => div().flex_1(),
+        };
+        if self.tabs_scrolling(cx) {
+            window.request_animation_frame();
         }
+        pane
     }
 }
 

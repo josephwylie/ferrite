@@ -384,10 +384,11 @@ fn an_older_servers_unread_message_comes_back_from_the_window(cx: &mut TestAppCo
 }
 
 /// A long unread message clamps as the prompt it becomes: cut under its
-/// fade with `Show full message`, which opens it whole.
+/// fade with `Show full message`, which opens it whole, and it stays open
+/// once the agent reads it.
 #[gpui::test]
 fn a_long_unread_message_clamps_as_a_prompt_does(cx: &mut TestAppContext) {
-    let (view, _fake, thread, cx) = steerable("steer-long", cx);
+    let (view, fake, thread, cx) = steerable("steer-long", cx);
     let long = (0..13).map(|n| format!("Line {n}")).collect::<Vec<_>>().join("\n");
     view.update(cx, |view, cx| {
         let _ = view.cockpit.update(cx, |cockpit, _| cockpit.follow_up(thread, long, Default::default()));
@@ -405,6 +406,21 @@ fn a_long_unread_message_clamps_as_a_prompt_does(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("transcript-unread-clamped").is_none(), "open, whole");
     let open = cx.debug_bounds("transcript-unread").unwrap();
     assert!(open.size.height > clamped.size.height);
+
+    let item = view.read_with(cx, |view, cx| {
+        view.cockpit.read(cx).thread(thread).unwrap().queue()[0].clone()
+    });
+    fake.streams.borrow()[0]
+        .send(SessionEvent::Queue(ferrite_core::QueueEvent::Started {
+            historical: false,
+            client_id: item.id,
+            text: Some(item.text),
+        }))
+        .unwrap();
+    tick(cx);
+    assert!(cx.debug_bounds("transcript-unread").is_none(), "read");
+    assert!(cx.debug_bounds("prompt-clamp-toggle").is_some(), "a prompt that clamps");
+    assert!(cx.debug_bounds("transcript-prompt-clamped").is_none(), "still open");
 }
 
 /// How opaque the veil named `selector` is at its foot, as last painted.

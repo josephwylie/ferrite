@@ -6,12 +6,13 @@
 //! keyless `GET`s are sent, and only to this computer's loopback.
 
 use std::collections::BTreeSet;
-use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use ferrite_core::endpoint::{Address, Found};
+
+use crate::providers::listeners::{listeners, Listener};
 
 use super::{alike, get, kinds, listed, read_json, Limits};
 
@@ -32,13 +33,18 @@ const MOST: usize = 256;
 
 /// The model servers listening on this computer, by port.
 pub fn find() -> Vec<Found> {
-    match listening() {
-        Ok(listening) => found(asked_at(&listening), WITHIN),
+    match listeners() {
+        Ok(listeners) => found(asked_at(&addresses(&listeners)), WITHIN),
         Err(error) => {
             ferrite_core::log!("endpoint: the ports this computer listens on could not be read: {error}");
             Vec::new()
         }
     }
+}
+
+/// Where `listeners` listen.
+fn addresses(listeners: &[Listener]) -> Vec<SocketAddr> {
+    listeners.iter().map(|listener| listener.at).collect()
 }
 
 /// Where each port `listening` names is asked, by port: this computer's
@@ -114,164 +120,6 @@ fn found_at(address: &Address) -> Option<Found> {
     })
 }
 
-/// Each address and port a TCP socket on this computer listens on.
-#[cfg(windows)]
-fn listening() -> io::Result<Vec<SocketAddr>> {
-    use windows_sys::Win32::NetworkManagement::IpHelper::{MIB_TCP6TABLE_OWNER_PID, MIB_TCPTABLE_OWNER_PID};
-    // `AF_INET` and `AF_INET6`, as `GetExtendedTcpTable` takes them.
-    const V4: u32 = 2;
-    const V6: u32 = 23;
-    let port = |port: u32| u16::from_be(port as u16);
-    let mut listening = Vec::new();
-    let v4 = tcp_table(V4)?;
-    // SAFETY: `tcp_table` filled the buffer with an `MIB_TCPTABLE_OWNER_PID`
-    // whose rows it holds whole, and a `Vec<u32>` is aligned for it.
-    for row in unsafe { rows::<MIB_TCPTABLE_OWNER_PID, _>(&v4, |table| table.table.as_ptr()) } {
-        listening.push(SocketAddr::new(Ipv4Addr::from(row.dwLocalAddr.to_ne_bytes()).into(), port(row.dwLocalPort)));
-    }
-    // A computer with IPv6 off has no table of it: its IPv4 ports stand.
-    let v6 = tcp_table(V6).unwrap_or_else(|error| {
-        ferrite_core::log!("endpoint: the IPv6 ports this computer listens on could not be read: {error}");
-        Vec::new()
-    });
-    // SAFETY: as above, for an `MIB_TCP6TABLE_OWNER_PID`.
-    for row in unsafe { rows::<MIB_TCP6TABLE_OWNER_PID, _>(&v6, |table| table.table.as_ptr()) } {
-        listening.push(SocketAddr::new(Ipv6Addr::from(row.ucLocalAddr).into(), port(row.dwLocalPort)));
-    }
-    Ok(listening)
-}
-
-/// The TCP table of `family`'s listeners, as `GetExtendedTcpTable` fills
-/// it: a count, then that many rows.
-#[cfg(windows)]
-fn tcp_table(family: u32) -> io::Result<Vec<u32>> {
-    use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, NO_ERROR};
-    use windows_sys::Win32::NetworkManagement::IpHelper::{GetExtendedTcpTable, TCP_TABLE_OWNER_PID_LISTENER};
-    let mut table: Vec<u32> = Vec::new();
-    let mut size = 0u32;
-    loop {
-        let into = match table.is_empty() {
-            true => std::ptr::null_mut(),
-            false => table.as_mut_ptr().cast(),
-        };
-        // SAFETY: `into` is null with `size` 0, or holds `size` bytes.
-        let status = unsafe { GetExtendedTcpTable(into, &mut size, 0, family, TCP_TABLE_OWNER_PID_LISTENER, 0) };
-        match status {
-            NO_ERROR => return Ok(table),
-            // It grew since it was sized: size it again.
-            ERROR_INSUFFICIENT_BUFFER => table = vec![0; (size as usize).div_ceil(4) + 1],
-            error => return Err(io::Error::from_raw_os_error(error as i32)),
-        }
-    }
-}
-
-/// The rows of the table `T` held in `table`, which starts with their
-/// count, as far as `table` holds them whole. With no row it may hold
-/// the count alone, shorter than a `T`: none is read then.
-///
-/// # Safety
-/// `table` holds a `T` as `GetExtendedTcpTable` writes one, and `first`
-/// gives where its rows start.
-#[cfg(windows)]
-unsafe fn rows<T, R: Copy>(table: &[u32], first: impl Fn(&T) -> *const R) -> Vec<R> {
-    let count = table.first().copied().unwrap_or(0);
-    if count == 0 || size_of_val(table) < size_of::<T>() {
-        return Vec::new();
-    }
-    let header = table.as_ptr().cast::<T>();
-    // SAFETY: the caller's.
-    let start = first(unsafe { &*header });
-    let room = (table.len() * 4).saturating_sub(start as usize - header as usize) / size_of::<R>();
-    // SAFETY: `start` is within `table`, and `room` rows fit after it.
-    unsafe { std::slice::from_raw_parts(start, (count as usize).min(room)) }.to_vec()
-}
-
-/// Each address and port a TCP socket on this computer listens on, from
-/// the kernel's tables.
-#[cfg(target_os = "linux")]
-fn listening() -> io::Result<Vec<SocketAddr>> {
-    let mut listening = Vec::new();
-    for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
-        match std::fs::read_to_string(table) {
-            Ok(table) => listening.extend(table.lines().skip(1).filter_map(proc_listener)),
-            // A computer without IPv6 has no `tcp6`.
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(listening)
-}
-
-/// The listener a line of `/proc/net/tcp` or `tcp6` is, if it is one:
-/// `sl local_address rem_address st …`, the address hex in the kernel's
-/// byte order, a word at a time, the state `0A` for listening.
-#[cfg(any(target_os = "linux", test))]
-fn proc_listener(line: &str) -> Option<SocketAddr> {
-    let mut fields = line.split_whitespace();
-    let local = fields.nth(1)?;
-    if fields.nth(1)? != "0A" {
-        return None;
-    }
-    let (ip, port) = local.split_once(':')?;
-    let word = |at: usize| ip.get(at..at + 8).and_then(|word| u32::from_str_radix(word, 16).ok()).map(u32::to_ne_bytes);
-    let ip: IpAddr = match ip.len() {
-        8 => Ipv4Addr::from(word(0)?).into(),
-        32 => {
-            let mut bytes = [0; 16];
-            for at in 0..4 {
-                bytes[at * 4..at * 4 + 4].copy_from_slice(&word(at * 8)?);
-            }
-            Ipv6Addr::from(bytes).into()
-        }
-        _ => return None,
-    };
-    Some(SocketAddr::new(ip, u16::from_str_radix(port, 16).ok()?))
-}
-
-/// Each address and port a TCP socket on this computer listens on, as
-/// its `lsof` lists them. Not `netstat`: run by a program that is not
-/// Apple's own it ends well and prints nothing (measured, macOS 27).
-#[cfg(target_os = "macos")]
-fn listening() -> io::Result<Vec<SocketAddr>> {
-    use ferrite_core::spawn::NoConsoleWindow as _;
-    let mut lsof = std::process::Command::new("/usr/sbin/lsof");
-    lsof.args(["-nP", "-iTCP", "-sTCP:LISTEN", "-Ftn"]).no_console_window();
-    // It ends with 1 when nothing listens, so only what it printed is read.
-    Ok(lsof_listeners(&String::from_utf8_lossy(&lsof.output()?.stdout)))
-}
-
-/// The listeners in macOS's `lsof -nP -iTCP -sTCP:LISTEN -Ftn`: for each,
-/// a `tIPv4` or `tIPv6` line, then `n127.0.0.1:8080`, `n[::1]:8080` or
-/// `n*:8080`, `*` for every address of that family.
-#[cfg(any(target_os = "macos", test))]
-fn lsof_listeners(listed: &str) -> Vec<SocketAddr> {
-    let mut v6 = false;
-    listed
-        .lines()
-        .filter_map(|line| match line.split_at_checked(1)? {
-            ("t", family) => {
-                v6 = family == "IPv6";
-                None
-            }
-            ("n", name) => {
-                let (host, port) = name.rsplit_once(':')?;
-                let ip: IpAddr = match host {
-                    "*" if v6 => Ipv6Addr::UNSPECIFIED.into(),
-                    "*" => Ipv4Addr::UNSPECIFIED.into(),
-                    host => host.trim_start_matches('[').trim_end_matches(']').parse().ok()?,
-                };
-                Some(SocketAddr::new(ip, port.parse().ok()?))
-            }
-            _ => None,
-        })
-        .collect()
-}
-
-#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-fn listening() -> io::Result<Vec<SocketAddr>> {
-    Err(io::Error::new(io::ErrorKind::Unsupported, "this system's listening ports are not read"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::testing::{closed, headed, routes};
@@ -279,13 +127,13 @@ mod tests {
     use ferrite_core::endpoint::Kind;
 
     /// A port a test listens on is among those this computer lists, at
-    /// the address it listens on. The one test of `listening` on every
+    /// the address it listens on. The one test of `listeners` on every
     /// system it reads.
     #[test]
     fn a_port_this_computer_listens_on_is_listed() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let at = listener.local_addr().unwrap();
-        let listed = listening().unwrap();
+        let listed = addresses(&listeners().unwrap());
         assert!(listed.contains(&at), "{at} is not among {listed:?}");
         let asked = asked_at(&listed);
         assert!(asked.iter().any(|address| address.as_str() == format!("http://{at}")), "{at} is not asked: {asked:?}");
@@ -311,25 +159,6 @@ mod tests {
         assert_eq!(asked.len(), MOST);
         assert_eq!(asked.first().map(ToString::to_string).as_deref(), Some("http://127.0.0.1:1000"));
         assert_eq!(asked.last().map(ToString::to_string), Some(format!("http://127.0.0.1:{}", 1000 + MOST - 1)));
-    }
-
-    #[test]
-    fn a_listening_port_is_read_from_the_kernels_table() {
-        let v4 = "   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 1 1 0000000000000000 100 0 0 10 0";
-        assert_eq!(proc_listener(v4), Some("127.0.0.1:8080".parse().unwrap()));
-        let connected = v4.replace(" 0A ", " 01 ");
-        assert_eq!(proc_listener(&connected), None, "a connection is no listener");
-        let v6 = "   0: 00000000000000000000000001000000:2C6A 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 1 1";
-        assert_eq!(proc_listener(v6), Some("[::1]:11370".parse().unwrap()));
-        assert_eq!(proc_listener("  sl  local_address rem_address   st tx_queue rx_queue"), None, "its head");
-    }
-
-    #[test]
-    fn a_listening_port_is_read_from_lsof() {
-        let listed = "p412\nf7\ntIPv4\nn127.0.0.1:8095\nf8\ntIPv6\nn*:11434\np977\nf5\ntIPv6\nn[::1]:1234\nf6\ntIPv4\nn*:5000\nf9\ntIPv6\nn[fe80::1%lo0]:6000\n";
-        let listeners: Vec<String> = lsof_listeners(listed).iter().map(ToString::to_string).collect();
-        assert_eq!(listeners, ["127.0.0.1:8095", "[::]:11434", "[::1]:1234", "0.0.0.0:5000"], "one with a zone is at no loopback");
-        assert_eq!(lsof_listeners(""), [], "nothing listens");
     }
 
     /// A port that lists models is found with what its kind reports, one

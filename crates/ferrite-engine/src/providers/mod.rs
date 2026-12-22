@@ -23,6 +23,8 @@ pub mod endpoint;
 pub mod handoff;
 pub mod limits;
 mod lines;
+pub(crate) mod listeners;
+pub mod local_servers;
 pub(crate) mod model_cache;
 pub(crate) mod oneshot;
 mod plugins;
@@ -197,6 +199,13 @@ pub trait Session {
     /// shim that is the CLI beneath the cmd.exe wrapper, not the ~5MB
     /// wrapper itself.
     fn pid(&self) -> Option<u32> {
+        None
+    }
+
+    /// The job everything it started is in, a handle of the caller's own
+    /// (`local_servers`). `None` where there is none.
+    #[cfg(windows)]
+    fn job(&self) -> Option<std::os::windows::io::OwnedHandle> {
         None
     }
 
@@ -407,6 +416,11 @@ impl Session for ClaudeSession {
         ClaudeSession::pid(self)
     }
 
+    #[cfg(windows)]
+    fn job(&self) -> Option<std::os::windows::io::OwnedHandle> {
+        ClaudeSession::job(self)
+    }
+
     fn freeze(&mut self) -> io::Result<handoff::SessionHandoff> {
         ClaudeSession::freeze(self).map(handoff::SessionHandoff::Cli)
     }
@@ -503,6 +517,11 @@ impl Session for CodexSession {
         CodexSession::pid(self)
     }
 
+    #[cfg(windows)]
+    fn job(&self) -> Option<std::os::windows::io::OwnedHandle> {
+        CodexSession::job(self)
+    }
+
     fn freeze(&mut self) -> io::Result<handoff::SessionHandoff> {
         CodexSession::freeze(self).map(handoff::SessionHandoff::Cli)
     }
@@ -554,6 +573,11 @@ impl Session for AcpSession {
     }
     fn pid(&self) -> Option<u32> {
         AcpSession::pid(self)
+    }
+
+    #[cfg(windows)]
+    fn job(&self) -> Option<std::os::windows::io::OwnedHandle> {
+        AcpSession::job(self)
     }
 
     fn freeze(&mut self) -> io::Result<handoff::SessionHandoff> {
