@@ -190,6 +190,27 @@ struct Rendered {
     find: Option<PreviewFind>,
 }
 
+impl Rendered {
+    fn new(markup: String) -> Self {
+        Self {
+            markup: markup.into(),
+            cache: Default::default(),
+            scroll: ScrollHandle::new(),
+            find: None,
+        }
+    }
+
+    /// Search the document for the open bar's line. Whether an occurrence
+    /// of a new query was found.
+    fn search(&mut self, cx: &gpui::App) -> bool {
+        let Some(find) = &mut self.find else {
+            return false;
+        };
+        let source = gpui::base::text::TextView::markdown_find_text(&self.markup);
+        find.bar.search([source.as_str()], 0, cx) && find.bar.active().is_some()
+    }
+}
+
 struct Tab {
     path: PathBuf,
     /// A preview tab: the next open replaces it, until it is edited or
@@ -207,6 +228,16 @@ impl Tab {
         match (&self.body, &self.reading) {
             (TabBody::Code(editor), Reading::Plain | Reading::Source) => Some(editor),
             _ => None,
+        }
+    }
+
+    /// The rendered face reads the editor's text as it is now.
+    fn follow_text(&mut self, editor: &Editor, cx: &gpui::App) {
+        if let Reading::Rendered(rendered) = &mut self.reading {
+            if let Some(markup) = reading_markup(&self.path, editor.text()) {
+                rendered.markup = markup.into();
+                rendered.search(cx);
+            }
         }
     }
 
@@ -549,14 +580,8 @@ impl FilesView {
             Ok(bytes) => match String::from_utf8(bytes) {
                 Err(_) => (TabBody::Unshown(Unshown::Binary(file_kind(&path))), Reading::Plain),
                 Ok(source) => {
-                    let reading = reading_markup(&path, &source).map_or(Reading::Plain, |markup| {
-                        Reading::Rendered(Rendered {
-                            markup: markup.into(),
-                            cache: Default::default(),
-                            scroll: ScrollHandle::new(),
-                            find: None,
-                        })
-                    });
+                    let reading = reading_markup(&path, &source)
+                        .map_or(Reading::Plain, |markup| Reading::Rendered(Rendered::new(markup)));
                     (TabBody::Code(Self::editor_for(&path, source, settings, thread, cx)), reading)
                 }
             },
@@ -593,7 +618,9 @@ impl FilesView {
             match event {
                 // Typing keeps a preview tab.
                 editor::Event::Edited => files.tabs[at].preview = false,
-                editor::Event::Settled if !editor.read(cx).is_closing_clean() => {}
+                editor::Event::Settled if !editor.read(cx).is_closing_clean() => {
+                    files.tabs[at].follow_text(editor.read(cx), cx);
+                }
                 editor::Event::Settled | editor::Event::Discard => {
                     let path = files.tabs[at].path.clone();
                     view.remove_tab(thread, at, cx);
@@ -621,12 +648,7 @@ impl FilesView {
                 let Some(markup) = reading_markup(&tab.path, editor.read(cx).text()) else {
                     return;
                 };
-                tab.reading = Reading::Rendered(Rendered {
-                    markup: markup.into(),
-                    cache: Default::default(),
-                    scroll: ScrollHandle::new(),
-                    find: None,
-                });
+                tab.reading = Reading::Rendered(Rendered::new(markup));
             }
             Reading::Rendered(_) => {
                 tab.reading = Reading::Source;
@@ -1041,12 +1063,13 @@ impl FilesView {
     /// The rendered bar's line changed: search the document again, a new
     /// query starting on its first occurrence in view.
     fn refind_rendered(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
-        let Some((_, Rendered { markup, find: Some(find), .. })) = self.shown_rendered(thread) else {
+        let Some((_, rendered)) = self.shown_rendered(thread) else {
             return;
         };
-        let source = gpui::base::text::TextView::markdown_find_text(markup);
-        if find.bar.search([source.as_str()], 0, cx) && find.bar.active().is_some() {
-            find.reveal_when_painted(true);
+        if rendered.search(cx) {
+            if let Some(find) = &mut rendered.find {
+                find.reveal_when_painted(true);
+            }
         }
         cx.notify();
     }
