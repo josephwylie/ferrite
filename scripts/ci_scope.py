@@ -54,10 +54,10 @@ class Package:
 
 # Where a member's tests run, by its folder: Ferrite's crates on every
 # platform, the vendored framework crates on macOS only, in their own run
-# with test features. The perf harness is in a run ci.yml does not read: it
-# has no tests, and building it beside the crates would turn its features
-# (test support, the headless window) on in their test builds. A member in
-# no class fails, so a new kind of crate is placed on purpose.
+# with test features. The perf harness is in no test run: it has no tests,
+# and building it beside the crates would turn its features (test support,
+# the headless window) on in their test builds. The macOS checks type-check
+# it. A member in no class fails, so a new kind of crate is placed on purpose.
 CLASSES = {"crates/": "packages", "vendor/": "vendored", "scripts/bench/": "bench"}
 
 # A file a Rust source embeds or takes as a module, by its literal path or a
@@ -322,7 +322,7 @@ def select(packages: dict[str, Package], paths: list[str], full: bool = False, b
     runs ={run: [] for run in CLASSES.values()}
     for name in sorted(selected):
         runs[packages[name].run].append(name)
-    checks = bool(runs["packages"]) or CHECKS in inputs
+    checks = bool(runs["packages"] or runs["bench"]) or CHECKS in inputs
     windows = (full or windows) and (bool(runs["packages"]) or WINDOWS in inputs)
     return {
         "code": bool(selected) or checks or windows,

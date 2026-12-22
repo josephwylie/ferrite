@@ -7,40 +7,25 @@ use ferrite_core::provider::Provider;
 use ferrite_core::activity::ExecutionEvent;
 use ferrite_core::ToolResult;
 
-use crate::fixture::{self, Built, Planned};
-use crate::window::{self, Served, Window};
+use crate::fixture::{self, Built};
+use crate::window::{self, Served, ServerProcess, Window};
 use crate::{median, Sample};
 
 fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1_000.0
 }
 
-pub fn run(metric: &str, case: &str) -> Sample {
-    match (metric, case) {
-        ("stream-delta", "heavy") => stream(Transcript::Heavy, 0),
-        ("stream-delta", "easy") => stream(Transcript::Easy, 0),
-        ("nav-parked", "parked500") => stream(Transcript::Easy, 500),
-        ("nav-parked", "parked0") => stream(Transcript::Easy, 0),
-        ("switch", "4mb") => switch(4_000_000),
-        ("switch", "50kb") => switch(50_000),
-        ("server-start", "n20") => server_start(20),
-        ("server-start", "n1") => server_start(1),
-        _ => panic!("no case {case} for {metric}"),
-    }
-}
-
-pub fn alternate<'a>(metric: &str, cases: &[&'a str], runs: usize) -> Vec<(&'a str, Sample)> {
-    match metric {
-        "stamp" => stamp(cases, runs),
-        _ => panic!("{metric} runs in its own processes"),
-    }
-}
-
 #[derive(Clone, Copy, PartialEq)]
-enum Transcript {
+pub enum Transcript {
+    /// 100 Reads and 100 long answer paragraphs, interleaved.
     Heavy,
+    /// One short answer before the streamed one.
     Easy,
+    /// `LONG_ANSWER` bytes of prose already in the streamed answer.
+    LongAnswer,
 }
+
+const LONG_ANSWER: usize = 40_000;
 
 const DELTAS: usize = 120;
 
@@ -50,19 +35,11 @@ const AGENT_PACE: Duration = Duration::from_millis(25);
 
 const LONG_STEP_MS: f64 = 4.0;
 
-fn stream(transcript: Transcript, parked: usize) -> Sample {
+pub fn stream(transcript: Transcript, parked: usize) -> Sample {
     let dir = fixture::scratch("stream");
     let store = dir.join("threads");
     if parked > 0 {
-        let kept = fixture::kept(&format!("parked-{parked}"), |dir| {
-            let plans: Vec<Planned> = (0..parked)
-                .map(|_| Planned {
-                    log_bytes: 8_000,
-                    parked: true,
-                })
-                .collect();
-            fixture::build_store(dir, &plans);
-        });
+        let kept = fixture::parked_threads(parked);
         fixture::copy_dir(&kept.join("threads"), &store);
     }
     let checkout = fixture::checkout();
@@ -79,44 +56,58 @@ fn stream(transcript: Transcript, parked: usize) -> Sample {
     let mut window = Window::open(served.core);
     window.run_for(Duration::from_millis(500));
     let mut events = Vec::new();
-    if transcript == Transcript::Heavy {
-        let files = fixture::checkout_files();
-        for block in 0..100 {
-            let id = format!("toolu_seed_{block}");
-            events.push(fixture::main_content(
-                &format!("{id}-use"),
-                ExecutionEvent::ToolStarted {
-                    id: id.clone(),
-                    name: "Read".into(),
-                    input: serde_json::json!({
-                        "file_path": checkout.join(&files[block % files.len()]).to_string_lossy()
-                    }),
-                },
-            ));
-            events.push(fixture::main_content(
-                &format!("{id}-result"),
-                ExecutionEvent::ToolCompleted {
-                    id,
-                    output: format!("{}\n", "   1\tpub fn reconcile() {}".repeat(60)),
-                    is_error: false,
-                    result: ToolResult::Opaque,
-                },
-            ));
-            let paragraph = format!("{}\n\n", fixture::answer_paragraph(block));
-            for delta in fixture::deltas(&paragraph, 400) {
+    match transcript {
+        Transcript::Heavy => {
+            let files = fixture::checkout_files();
+            for block in 0..100 {
+                let id = format!("toolu_seed_{block}");
                 events.push(fixture::main_content(
-                    &format!("msg-seed-{block}"),
-                    ExecutionEvent::TextDelta { text: delta },
+                    &format!("{id}-use"),
+                    ExecutionEvent::ToolStarted {
+                        id: id.clone(),
+                        name: "Read".into(),
+                        input: serde_json::json!({
+                            "file_path": checkout.join(&files[block % files.len()]).to_string_lossy()
+                        }),
+                    },
                 ));
+                events.push(fixture::main_content(
+                    &format!("{id}-result"),
+                    ExecutionEvent::ToolCompleted {
+                        id,
+                        output: format!("{}\n", "   1\tpub fn reconcile() {}".repeat(60)),
+                        is_error: false,
+                        result: ToolResult::Opaque,
+                    },
+                ));
+                let paragraph = format!("{}\n\n", fixture::answer_paragraph(block));
+                for delta in fixture::deltas(&paragraph, 400) {
+                    events.push(fixture::main_content(
+                        &format!("msg-seed-{block}"),
+                        ExecutionEvent::TextDelta { text: delta },
+                    ));
+                }
             }
         }
-    } else {
-        events.push(fixture::main_content(
+        Transcript::Easy => events.push(fixture::main_content(
             "msg-seed",
             ExecutionEvent::TextDelta {
                 text: "Looking at the reconcile path now.\n\n".into(),
             },
-        ));
+        )),
+        Transcript::LongAnswer => {
+            let mut prose = String::new();
+            for paragraph in 0.. {
+                if prose.len() >= LONG_ANSWER {
+                    break;
+                }
+                prose.push_str(&fixture::answer_paragraph(paragraph));
+                prose.push_str("\n\n");
+            }
+            for text in fixture::deltas(&prose, 400) {
+                events.push(fixture::main_content(STREAMED_ID, ExecutionEvent::TextDelta { text }));
+            }
+        }
     }
     events.push(fixture::main_content(
         STREAMED_ID,
@@ -197,7 +188,11 @@ fn stream(transcript: Transcript, parked: usize) -> Sample {
         "{} of {DELTAS} deltas drawn, {} idle steps, transcript {}, {parked} parked Threads",
         carried.len(),
         idle.len(),
-        if transcript == Transcript::Heavy { "200 Blocks" } else { "2 Blocks" },
+        match transcript {
+            Transcript::Heavy => "200 Blocks",
+            Transcript::Easy => "2 Blocks",
+            Transcript::LongAnswer => "one answer of over 40 KB",
+        },
     );
     sample
 }
@@ -237,41 +232,41 @@ fn wait_for(window: &mut Window, words: &str, patience: Duration) -> bool {
     false
 }
 
-fn switch(bytes: u64) -> Sample {
-    let kept = fixture::kept(&format!("history-{bytes}"), |dir| {
-        fixture::build_store(
-            dir,
-            &[Planned {
-                log_bytes: bytes,
-                parked: true,
-            }],
-        );
-    });
+#[derive(Clone, Copy, PartialEq)]
+pub enum Before {
+    /// Another client had the Server revive the Thread, which holds it for
+    /// 60 s: the click finds it in memory.
+    Revived,
+    /// The Server has listed the Thread as parked and read no more of it.
+    Parked,
+}
+
+pub fn switch(kept: PathBuf, before: Before) -> Sample {
     let built = Built::load(&kept);
     let (long, marker, log_bytes) = built.threads[0].clone();
     let dir = fixture::scratch("switch");
     let store = dir.join("threads");
     fixture::copy_dir(&kept.join("threads"), &store);
     let checkout = fixture::checkout();
-    let feeds = window::serve(&store);
-    {
+    let server = ServerProcess::start(&store);
+    let (_, witness) = window_welcome(&store, Instant::now()).expect("the Server never answered");
+    if before == Before::Revived {
         let mut other = window::attach(&store);
         let key = ferrite_core::ThreadKey::new(other.first_machine(), long);
         other.revive_and_wait(key).expect("revive the long Thread");
     }
-    let mut served = Served {
-        core: window::attach(&store),
-        feeds,
-    };
-    let machine = served.core.first_machine();
-    let shown = served
-        .core
+    let mut core = window::attach(&store);
+    let machine = core.first_machine();
+    let shown = core
         .open(machine, Provider::Claude, WorkspaceChoice::Main { checkout })
         .expect("open the shown Thread");
-    served.await_session(shown.thread());
-    served.core.focus_thread(shown);
-    let mut window = Window::open(served.core);
+    core.focus_thread(shown);
+    let mut window = Window::open(core);
     window.run_for(Duration::from_millis(1_500));
+    if before == Before::Parked {
+        window.click("nav-shelf-parked");
+        window.run_for(Duration::from_millis(1_000));
+    }
     let mut sample = Sample::default();
     if window.answer_shows(&marker) {
         eprintln!("bench: the long Thread was drawn before the switch");
@@ -279,6 +274,8 @@ fn switch(bytes: u64) -> Sample {
     }
     window.shot("switch-before");
     let selector = format!("nav-thread-{long}");
+    let opened = (before == Before::Parked).then(|| std::thread::spawn(move || first_open(witness, long)));
+    sample.set("server_before_ws_mb", server.working_set_mb("WorkingSet64"));
     let started = Instant::now();
     if !window.click(&selector) {
         eprintln!("bench: nothing drawn as {selector}");
@@ -307,6 +304,16 @@ fn switch(bytes: u64) -> Sample {
         sample.set("click_to_drawn_ms", ms(ready));
         sample.set("window_busy_ms", ms(busy));
         sample.set("longest_step_ms", ms(longest));
+        sample.set("server_peak_ws_mb", server.working_set_mb("PeakWorkingSet64"));
+        if let Some(opened) = opened {
+            match opened.join().expect("the witness").and_then(|at| at.checked_duration_since(started)) {
+                Some(load) => sample.set("server_load_ms", ms(load)),
+                None => {
+                    eprintln!("bench: the Server did not open the long Thread after the click");
+                    sample.errors += 1;
+                }
+            }
+        }
     } else {
         eprintln!("bench: the long Thread's last answer was never drawn");
         sample.errors += 1;
@@ -317,17 +324,24 @@ fn switch(bytes: u64) -> Sample {
     sample
 }
 
-fn server_start(threads: usize) -> Sample {
-    let kept = fixture::kept(&format!("open-{threads}"), |dir| {
-        let plans: Vec<Planned> = (0..threads)
-            .map(|_| Planned {
-                log_bytes: 2_000_000,
-                parked: false,
-            })
-            .collect();
-        fixture::build_store(dir, &plans);
-    });
+/// When the Server first tells `witness` of `thread` as an open Thread: its
+/// log is read and replayed by then.
+fn first_open(witness: ferrite_core::link::Attached, thread: ferrite_core::ThreadId) -> Option<Instant> {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match witness.client.messages.recv_timeout(left).ok()? {
+            ferrite_core::protocol::ServerMessage::Thread { state, .. } if state.thread == thread => {
+                return Some(Instant::now());
+            }
+            _ => {}
+        }
+    }
+}
+
+pub fn server_start(kept: PathBuf) -> Sample {
     let built = Built::load(&kept);
+    let threads = built.threads.len();
     let log_bytes: u64 = built.threads.iter().map(|(_, _, bytes)| bytes).sum();
     let mut sample = Sample::default();
 
@@ -453,7 +467,7 @@ fn window_welcome(
 
 fn api_first_answer(store: &Path, started: Instant) -> Option<(Duration, usize)> {
     use std::io::{BufRead, Write};
-    let address = ferrite_engine::api::address(store);
+    let address = ferrite_core::link::api_address(store);
     let request = serde_json::json!({ "id": "bench", "method": "thread.list", "params": {} });
     while started.elapsed() < Duration::from_secs(120) {
         let Ok(stream) = ferrite_core::link::connect(&address) else {
@@ -502,46 +516,32 @@ fn repo(files: usize) -> PathBuf {
     })
 }
 
-fn stamp<'a>(cases: &[&'a str], runs: usize) -> Vec<(&'a str, Sample)> {
-    let repos: Vec<(&str, PathBuf, usize)> = cases
-        .iter()
-        .map(|case| {
-            let files = if *case == "files100k" { 100_000 } else { 10 };
-            (*case, repo(files), files)
-        })
-        .collect();
-    let mut out = Vec::new();
-    for (_, dir, _) in &repos {
-        ferrite_core::git_read::checkout_stamp(dir, &[]);
+pub fn stamp(files: usize) -> Sample {
+    let dir = repo(files);
+    ferrite_core::git_read::checkout_stamp(&dir, &[]);
+    let mut sample = Sample::default();
+    let started = Instant::now();
+    let stamp = ferrite_core::git_read::checkout_stamp(&dir, &[]);
+    sample.set("stamp_ms", ms(started.elapsed()));
+    let started = Instant::now();
+    let status = Command::new("git")
+        .args(["status", "--porcelain"])
+        .current_dir(&dir)
+        .stdout(Stdio::null())
+        .status();
+    sample.set("git_status_ms_for_scale", ms(started.elapsed()));
+    if stamp.is_none() || !status.is_ok_and(|status| status.success()) {
+        sample.errors += 1;
     }
-    for _ in 0..runs {
-        for (case, dir, files) in &repos {
-            let mut sample = Sample::default();
-            let started = Instant::now();
-            let stamp = ferrite_core::git_read::checkout_stamp(dir, &[]);
-            sample.set("stamp_ms", ms(started.elapsed()));
-            let started = Instant::now();
-            let status = Command::new("git")
-                .args(["status", "--porcelain"])
-                .current_dir(dir)
-                .stdout(Stdio::null())
-                .status();
-            sample.set("git_status_ms_for_scale", ms(started.elapsed()));
-            if stamp.is_none() || !status.is_ok_and(|status| status.success()) {
-                sample.errors += 1;
-            }
-            let file = dir.join("src/m0000/f000.rs");
-            let then = std::fs::metadata(&file).and_then(|meta| meta.modified()).unwrap();
-            let handle = std::fs::File::options().write(true).open(&file).unwrap();
-            handle.set_modified(then - Duration::from_secs(3_600)).unwrap();
-            if ferrite_core::git_read::checkout_stamp(dir, &[]) == stamp {
-                eprintln!("bench: the stamp did not move with a file");
-                sample.errors += 1;
-            }
-            handle.set_modified(then).unwrap();
-            sample.work = format!("{files} tracked files walked per stamp");
-            out.push((*case, sample));
-        }
+    let file = dir.join("src/m0000/f000.rs");
+    let then = std::fs::metadata(&file).and_then(|meta| meta.modified()).unwrap();
+    let handle = std::fs::File::options().write(true).open(&file).unwrap();
+    handle.set_modified(then - Duration::from_secs(3_600)).unwrap();
+    if ferrite_core::git_read::checkout_stamp(&dir, &[]) == stamp {
+        eprintln!("bench: the stamp did not move with a file");
+        sample.errors += 1;
     }
-    out
+    handle.set_modified(then).unwrap();
+    sample.work = format!("{files} tracked files walked per stamp");
+    sample
 }
