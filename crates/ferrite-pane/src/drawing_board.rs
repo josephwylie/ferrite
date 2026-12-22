@@ -16,6 +16,7 @@ use gpui::{
 use std::{cell::Cell, path::PathBuf, rc::Rc};
 
 pub mod flatten;
+mod label;
 
 gpui::actions!(drawing_board, [Cancel, Undo, Redo]);
 
@@ -262,7 +263,10 @@ impl Board {
         let Some(points) = self.gesture.take() else {
             return;
         };
-        if let Some(drawing) = self.operation(&points) {
+        if let Some(mut drawing) = self.operation(&points) {
+            if let Drawing::Step { at, number, .. } = &mut drawing {
+                *at = label::placed(at.clone(), &number.to_string(), &self.picture, cx).0;
+            }
             self.push(drawing);
         }
         cx.notify();
@@ -274,6 +278,7 @@ impl Board {
         };
         let text = field.read(cx).text().split_whitespace().collect::<Vec<_>>().join(" ");
         if !text.is_empty() {
+            let (at, text) = label::placed(at, &text, &self.picture, cx);
             let ink = self.inked();
             self.push(Drawing::Text { at, text, ink });
         }

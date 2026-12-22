@@ -1,5 +1,5 @@
 //! The marks on an image, put into its pixels: what an agent is sent.
-use super::{color, outline, words, LABEL_SIZE};
+use super::{color, outline, words, LABEL_LINE, LABEL_SIZE};
 use ferrite_core::browser_annotations::Drawing;
 use ferrite_ui::theme;
 use gpui::{AssetSource, SharedString, SvgRenderer};
@@ -160,15 +160,17 @@ fn marks(drawings: &[Drawing], unit: f64) -> String {
         }
         if let Some((at, words, ink)) = words(drawing) {
             let size = LABEL_SIZE * unit;
-            let _ = write!(
-                svg,
-                r##"<text x="{:.2}" y="{:.2}" font-family="{}" font-weight="500" font-size="{size:.2}" fill="#{:06x}">{}</text>"##,
-                at.x,
-                at.y + BASELINE * size,
-                theme::FONT_UI,
-                color(&ink),
-                escaped(&words),
-            );
+            for (line, words) in words.lines().enumerate() {
+                let _ = write!(
+                    svg,
+                    r##"<text x="{:.2}" y="{:.2}" font-family="{}" font-weight="500" font-size="{size:.2}" fill="#{:06x}">{}</text>"##,
+                    at.x,
+                    at.y + (BASELINE + line as f64 * LABEL_LINE) * size,
+                    theme::FONT_UI,
+                    color(&ink),
+                    escaped(words),
+                );
+            }
         }
     }
     svg

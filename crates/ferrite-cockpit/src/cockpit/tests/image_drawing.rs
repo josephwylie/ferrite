@@ -40,11 +40,14 @@ fn press(selector: &'static str, cx: &mut gpui::VisualTestContext) {
     tick(cx);
 }
 
-/// A drag over the picture, from and to fractions of it.
+/// A drag over the picture, from and to fractions of it. It is three by two
+/// and fills the middle of its stage.
 fn drag(from: (f32, f32), to: (f32, f32), cx: &mut gpui::VisualTestContext) {
     let stage = cx.debug_bounds("annotation-stage").unwrap();
+    let width = stage.size.width.min(stage.size.height * 1.5);
+    let picture = gpui::Bounds::centered_at(stage.center(), gpui::size(width, width / 1.5));
     let at = |(x, y): (f32, f32)| {
-        stage.origin + gpui::point(stage.size.width * x, stage.size.height * y)
+        picture.origin + gpui::point(picture.size.width * x, picture.size.height * y)
     };
     cx.simulate_mouse_down(at(from), MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_move(at(to), MouseButton::Left, Modifiers::none());
@@ -105,6 +108,51 @@ fn marks_drawn_on_a_drafts_image_are_in_the_file_it_sends(cx: &mut TestAppContex
     press("annotation-undo", cx);
     press("image-drawing-done", cx);
     assert_eq!(files(&view, cx), [one, two]);
+}
+
+/// The words in the last label on the second image and where they start,
+/// after `typed` was put at `at`, fractions of the picture, and Done pressed
+/// with the label still in its field.
+fn label_put_at(
+    at: (f32, f32),
+    typed: &str,
+    view: &Entity<CockpitView>,
+    cx: &mut gpui::VisualTestContext,
+) -> (ferrite_core::browser_annotations::Point, String) {
+    press("tray-image-1-draw", cx);
+    press("annotation-tool-Text", cx);
+    drag(at, at, cx);
+    cx.simulate_input(typed);
+    press("image-drawing-done", cx);
+    cx.run_until_parked();
+    tick(cx);
+    let marked = view.read_with(cx, |view, cx| {
+        view.panes[0].composer(cx).read(cx).content().marked
+    });
+    match marked[0].drawings.last().unwrap() {
+        Drawing::Text { at, text, .. } => (at.clone(), text.clone()),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The picture is 1200 by 800, and a letter 9.6 wide in tests.
+#[gpui::test]
+fn a_label_put_near_an_edge_is_sent_whole(cx: &mut TestAppContext) {
+    let (view, _, cx) = drafted("draw-label-edge", cx);
+    let typed = "this button is the broken one, fix it";
+    let (at, text) = label_put_at((0.95, 0.99), typed, &view, cx);
+    assert_eq!(text, typed, "one line, as it was typed");
+    assert!(at.x + typed.len() as f64 * 9.6 <= 1200., "{at:?}");
+    assert!(at.y + 16. <= 800., "{at:?}");
+
+    // Wider than the picture it goes on in the next line.
+    let typed = [typed; 5].join(" and ");
+    let (at, text) = label_put_at((0.5, 0.99), &typed, &view, cx);
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(lines.join(" "), typed);
+    assert_eq!(lines.len(), 2);
+    assert!(lines.iter().all(|line| at.x + line.len() as f64 * 9.6 <= 1200.), "{at:?}");
+    assert!(at.y + 2. * 16. <= 800., "{at:?}");
 }
 
 #[gpui::test]

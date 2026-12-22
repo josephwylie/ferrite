@@ -91,6 +91,24 @@ fn a_label_is_in_the_pixels() {
 }
 
 #[test]
+fn a_labels_second_line_stands_under_its_first() {
+    let file = image("lines.png", 1200, 800);
+    let label = Drawing::Text {
+        at: Point { x: 400., y: 300. },
+        text: "one\ntwo".into(),
+        ink: red(3.),
+    };
+    let (sent, _) = marked(&file, &[label]);
+    let inked = |rows: std::ops::Range<u32>| {
+        rows.flat_map(|y| (400..440).map(move |x| (x, y)))
+            .filter(|(x, y)| is_red(sent.get_pixel(*x, *y)))
+            .count()
+    };
+    assert!(inked(300..319) > 20, "{}", inked(300..319));
+    assert!(inked(319..339) > 20, "{}", inked(319..339));
+}
+
+#[test]
 fn a_jpeg_stays_a_jpeg() {
     let file = image("photo.jpg", 800, 600);
     let line = Drawing::Line {
