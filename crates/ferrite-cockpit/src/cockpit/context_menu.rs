@@ -1047,7 +1047,7 @@ impl CockpitView {
                 self.run_opener(thread, opener, cx)
             }
             (MenuTarget::SurfaceTab { thread, at }, verb) => {
-                self.run_surface_tab_verb(thread, at, verb, cx)
+                self.run_surface_tab_verb(thread, at, verb, window, cx)
             }
             (MenuTarget::PrMerge(target) | MenuTarget::PrMore(target), MenuVerb::Pr(action)) => {
                 self.run_pr_action(target, action, cx)

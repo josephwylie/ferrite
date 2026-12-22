@@ -184,6 +184,7 @@ icons![
     "trash-2",
     "rows-3",
     "columns-2",
+    "rows-2",
     "text-wrap",
     "pilcrow",
     "flask-conical-off",
@@ -446,6 +447,8 @@ pub const TRASH: &str = "icons/trash-2.svg";
 /// files, File tree.
 pub const ROWS: &str = "icons/rows-3.svg";
 pub const COLUMNS: &str = "icons/columns-2.svg";
+/// The Terminal's split down, beside `COLUMNS` for right.
+pub const ROWS_2: &str = "icons/rows-2.svg";
 pub const TEXT_WRAP: &str = "icons/text-wrap.svg";
 pub const PILCROW: &str = "icons/pilcrow.svg";
 pub const FLASK_OFF: &str = "icons/flask-conical-off.svg";

@@ -437,8 +437,8 @@ impl CockpitView {
     }
 
     /// ⌘W while the Panel holds the keyboard closes what the keyboard is on:
-    /// the tab in focus, else the Surface shown (the empty Panel, the
-    /// Panel itself), never the Thread under it.
+    /// the tab in focus, else the shell of a split tab, else the Surface shown
+    /// (the empty Panel, the Panel itself), never the Thread under it.
     pub(in crate::cockpit) fn close_panel_in_focus(
         &mut self,
         window: &mut Window,
@@ -462,15 +462,21 @@ impl CockpitView {
         }
         let closing = match focused {
             Some(PanelControl::Tab(id)) => Some(id),
+            _ if !on_control && self.close_shell_in_focus(thread, window, cx) => return true,
             _ => self.active_surface(thread),
         };
         match closing {
-            Some(id) => {
-                self.close_surface(thread, &id, cx);
-                if on_control {
-                    self.focus_after_close(thread, window, cx);
-                }
-            }
+            Some(id) => self.request_close_then(
+                thread,
+                CloseSelection::One(id),
+                window,
+                cx,
+                move |view, window, cx| {
+                    if on_control {
+                        view.focus_after_close(thread, window, cx);
+                    }
+                },
+            ),
             None => self.toggle_panel_now(cx),
         }
         true
@@ -539,10 +545,13 @@ impl CockpitView {
             return;
         };
         match self.panel.focus.focused(window) {
-            Some(PanelControl::Tab(id)) => {
-                self.close_surface(thread, &id, cx);
-                self.focus_after_close(thread, window, cx);
-            }
+            Some(PanelControl::Tab(id)) => self.request_close_then(
+                thread,
+                CloseSelection::One(id),
+                window,
+                cx,
+                move |view, window, cx| view.focus_after_close(thread, window, cx),
+            ),
             Some(PanelControl::FileTab(path)) => self.close_file_tab(thread, &path, window, cx),
             _ => {}
         }

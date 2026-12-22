@@ -2615,6 +2615,7 @@ dependencies = [
  "ferrite-ui",
  "gpui-kit",
  "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

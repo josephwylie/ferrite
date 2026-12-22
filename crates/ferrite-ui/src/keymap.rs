@@ -632,6 +632,9 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
         ("shift-enter".into(), "find::Previous", Some("Find")),
         (with_primary("shift-g"), "find::Previous", Some("Find")),
         ("escape".into(), "find::Close", Some("Find")),
+        // A shell's find starts at the newest match, so ⏎ goes up from it.
+        ("enter".into(), "find::Previous", Some(TERMINAL_FIND)),
+        ("shift-enter".into(), "find::Next", Some(TERMINAL_FIND)),
         ("escape".into(), "cockpit::CloseDetails", Some("ThreadDetails")),
     ];
     // The file editor edits as the Composer does: every key of the
@@ -651,12 +654,11 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
         ("pageup".into(), "editor::PageUp", Some(FILE_EDITOR)),
         ("pagedown".into(), "editor::PageDown", Some(FILE_EDITOR)),
         (with_primary("s"), "editor::Save", Some(FILE_EDITOR)),
-        // The Terminal's grid: its own copy, paste, select all and attach,
-        // and the keys the window would otherwise take for its own (⏎, ⇥,
-        // ⇧⇥, esc), which the shell wants.
+        // The Terminal's grid: its own copy, paste and attach, and the keys
+        // the window would otherwise take for its own (⏎, ⇥, ⇧⇥, esc),
+        // which the shell wants.
         (with_primary("c"), "terminal::Copy", Some(TERMINAL)),
         (with_primary("v"), "terminal::Paste", Some(TERMINAL)),
-        (with_primary("a"), "terminal::SelectAll", Some(TERMINAL)),
         (with_primary("shift-l"), "terminal::Attach", Some(TERMINAL)),
         ("enter".into(), "terminal::Enter", Some(TERMINAL)),
         ("tab".into(), "terminal::Tab", Some(TERMINAL)),
@@ -697,6 +699,34 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
         ("tab".into(), "cockpit::FocusNextArea", Some(PANEL_CONTROL)),
         ("shift-tab".into(), "cockpit::FocusPreviousArea", Some(PANEL_CONTROL)),
     ]);
+    match platform {
+        Platform::Mac => table.extend([
+            (with_primary("a"), "terminal::SelectAll", Some(TERMINAL)),
+            (with_primary("f"), "find::Open", Some(TERMINAL)),
+        ]),
+        // Ctrl with a letter is what a shell and its programs read (^D ends
+        // the input, ^W cuts a word, ^F pages down in vim), so the window's
+        // own such keys stand down and the grid's own take shift, as in
+        // Windows Terminal. Ctrl-C copies a selection and is else the
+        // shell's (`TerminalView`), Ctrl-V pastes, Ctrl-J is the way out.
+        Platform::Windows => {
+            table.extend(
+                TERMINAL_CTRL
+                    .chars()
+                    .map(|key| (format!("ctrl-{key}"), NO_ACTION, Some(TERMINAL))),
+            );
+            table.extend([
+                ("ctrl-shift-c".into(), "terminal::Copy", Some(TERMINAL)),
+                ("ctrl-shift-v".into(), "terminal::Paste", Some(TERMINAL)),
+                ("ctrl-shift-a".into(), "terminal::SelectAll", Some(TERMINAL)),
+            ]);
+            // Its find bar's too: the shell it stands over is the one meant.
+            for context in [TERMINAL, TERMINAL_FIND] {
+                table.push(("ctrl-shift-w".into(), "cockpit::CloseThread", Some(context)));
+                table.push(("ctrl-shift-f".into(), "find::Open", Some(context)));
+            }
+        }
+    }
     if platform == Platform::Mac {
         table.extend([
             ("cmd-h".into(), MAC_ONLY[0], None),
@@ -744,6 +774,13 @@ pub const FILE_EDITOR: &str = "FileEditor";
 /// The Terminal grid's key context (`ferrite_terminal::KEY_CONTEXT`'s first
 /// word).
 pub const TERMINAL: &str = "Terminal";
+/// Around the Terminal's row and shells (`ferrite_tools::terminal`).
+pub const TERMINAL_PANE: &str = "TerminalPane";
+/// The find bar over a shell.
+pub const TERMINAL_FIND: &str = "TerminalPane > Find";
+/// The keys that with ctrl are a control byte to a shell, but for the three
+/// the Terminal keeps on Windows (C, V and J).
+const TERMINAL_CTRL: &str = "abdefghiklmnopqrstuwxyz[]\\/";
 /// The lightbox around the image viewer (`cockpit/lightbox.rs`).
 pub const LIGHTBOX: &str = "Lightbox";
 /// The image viewer's key context (`image_viewer::KEY_CONTEXT`).
@@ -998,19 +1035,62 @@ mod tests {
     }
 
     /// The two platforms differ in spelling only: same actions, same order,
-    /// same key contexts.
+    /// same key contexts. The Terminal's differ on Windows, where ctrl is
+    /// the shell's too.
     #[test]
     fn both_platforms_bind_the_same_actions_in_the_same_contexts() {
         let shape = |platform: Platform| -> Vec<(&'static str, Option<&'static str>)> {
             bindings(platform)
                 .into_iter()
-                .filter(|(keys, action, _)| {
-                    !MAC_ONLY.contains(action) && !MAC_EMACS.contains(&(keys.as_str(), *action))
+                .filter(|(keys, action, context)| {
+                    !MAC_ONLY.contains(action)
+                        && !MAC_EMACS.contains(&(keys.as_str(), *action))
+                        && !matches!(*context, Some(TERMINAL | TERMINAL_FIND))
                 })
                 .map(|(_, action, context)| (action, context))
                 .collect()
         };
         assert_eq!(shape(Platform::Mac), shape(Platform::Windows));
+    }
+
+    /// On Windows a ctrl key the window binds elsewhere is the shell's in
+    /// the Terminal, but for copy, paste and the way out.
+    #[test]
+    fn the_terminal_leaves_ctrl_keys_to_the_shell_on_windows() {
+        let table = bindings(Platform::Windows);
+        // A later row wins, in one context or in none.
+        let bound = |key: &str| {
+            table
+                .iter()
+                .rev()
+                .find(|(keys, _, context)| keys == key && *context == Some(TERMINAL))
+                .or_else(|| {
+                    table
+                        .iter()
+                        .rev()
+                        .find(|(keys, _, context)| keys == key && context.is_none())
+                })
+                .map(|(_, action, _)| *action)
+        };
+        for letter in 'a'..='z' {
+            let expected = match letter {
+                'c' => "terminal::Copy",
+                'v' => "terminal::Paste",
+                'j' => "cockpit::ToggleTerminal",
+                _ => NO_ACTION,
+            };
+            assert_eq!(
+                bound(&format!("ctrl-{letter}")),
+                Some(expected),
+                "ctrl-{letter}"
+            );
+        }
+        assert_eq!(bound("ctrl-shift-w"), Some("cockpit::CloseThread"));
+        assert_eq!(bound("ctrl-shift-f"), Some("find::Open"));
+        for shifted in ["ctrl-shift-w", "ctrl-shift-f"] {
+            let find = table.iter().find(|(keys, _, context)| keys == shifted && *context == Some(TERMINAL_FIND));
+            assert_eq!(find.map(|(_, action, _)| *action), bound(shifted), "{shifted} in its find bar");
+        }
     }
 
     /// In a text field ctrl-a, ctrl-e and ctrl-w are the Emacs line keys

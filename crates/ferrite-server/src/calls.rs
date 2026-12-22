@@ -435,6 +435,9 @@ impl Server {
             Method::WindowShot(shot) => return self.drive(caller_id, id, Action::Shot(shot)),
             Method::WindowResize(size) => return self.drive(caller_id, id, Action::Resize(size)),
             Method::WindowDrag(drag) => return self.drive(caller_id, id, Action::Drag(drag)),
+            Method::WindowScroll(scroll) => {
+                return self.drive(caller_id, id, Action::Scroll(scroll))
+            }
             Method::WindowText(find) => return self.drive(caller_id, id, Action::Read(find)),
             Method::WindowFocus(_) => return self.drive(caller_id, id, Action::Focus),
             Method::PrWatch(params) => match self.api_pr_watch(caller_id, &id, from, params) {

@@ -205,6 +205,11 @@ impl Find {
         }
     }
 
+    /// Put the bar on the last hit.
+    pub fn go_to_last(&mut self) {
+        self.active = self.hits.len().checked_sub(1);
+    }
+
     /// Search `units` (in reading order) for what the line holds. A new
     /// query starts on its first hit in unit `from` or after (the first in
     /// view), wrapping to the first; the same query keeps its index as the
@@ -243,7 +248,7 @@ impl Find {
 
     /// Stay on `hit` when it is still found: the text moved under the
     /// same query.
-    pub(crate) fn keep(&mut self, hit: Hit) {
+    pub fn keep(&mut self, hit: Hit) {
         if let Some(at) = self.hits.iter().position(|found| *found == hit) {
             self.active = Some(at);
         }
@@ -288,12 +293,35 @@ impl Find {
     /// narrower than the bar narrows the query, never the count. It opens
     /// like every float (`float_in`).
     pub fn bar(&self, cx: &App) -> Div {
+        self.bar_pressed(|_, _, _| {}, cx)
+    }
+
+    /// `bar`, telling a host with several of a press on it before the press
+    /// lands: the bar hides the mouse from whatever is under it.
+    pub fn bar_pressed(
+        &self,
+        pressed: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static,
+        cx: &App,
+    ) -> Div {
         use ferrite_ui::components::{self, icon_button, IconSize};
         use ferrite_ui::glass::{glass, Glass};
         use ferrite_ui::icons;
-        let press = |id: &'static str, glyph, label: &'static str, action: Box<dyn gpui::Action>| {
+        // An action acts where the keyboard is, so the bar takes it first:
+        // it may be in the Composer, or on another bar's text.
+        let press = |name: &'static str, glyph, label: &'static str, action: Box<dyn gpui::Action>| {
+            let field = self.field.clone();
+            // Two bars can be up at once, and their buttons must not share
+            // a hover.
+            let id = format!("{name}-{}", field.entity_id());
             icon_button(id, glyph, IconSize::Bar, label, cx)
-                .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+                .debug_selector(move || name.into())
+                .on_click(move |_, window, cx| {
+                    let focus = field.read(cx).focus_target(window, cx);
+                    if !focus.contains_focused(window, cx) {
+                        window.focus(&focus, cx);
+                    }
+                    window.dispatch_action(action.boxed_clone(), cx)
+                })
         };
         let bar = glass(Glass::Menu)
             .debug_selector(|| "find-bar".into())
@@ -309,6 +337,7 @@ impl Find {
             .pr(px(S2))
             .text_size(px(T_SM))
             .line_height(px(LH_SM))
+            .capture_any_mouse_down(pressed)
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(icons::icon(icons::SEARCH, ICON_SM, TEXT))
             .child(
@@ -341,7 +370,7 @@ impl Find {
             .justify_end()
             // It fades in (T3's 150ms), and goes at once.
             .child(ferrite_ui::motion::fade_in(
-                "find-bar-in",
+                ("find-bar-in", self.field.entity_id()),
                 bar,
                 ferrite_ui::motion::FADE_QUICK,
                 1.0,

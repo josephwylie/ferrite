@@ -524,6 +524,7 @@ it never covers or interrupts the user's. The `window` commands drive it:
 "$F" window shot /tmp/settings.png
 "$F" window resize 700 900
 "$F" window drag --from-selector panel-edge --to-x 1000 --to-y 400
+"$F" window scroll 6 --up --selector terminal
 ```
 
 `window key` presses each keystroke in order (`unhandled` lists those
@@ -545,6 +546,8 @@ follow the new size.
 and `--from-y`, moves to `--to-selector` or `--to-x` and `--to-y` in
 steps with it held, as a hand does, and lets go there; it answers both
 points.
+`window scroll` turns the wheel by that many lines (a mouse's notch is
+three), down unless `--up`, over `--selector` or `--x` and `--y`.
 `window attach` adds local files to the active composer through its normal
 attachment flow, including upload when connected to a remote environment.
 With no headless window attached the server refuses with

@@ -43,6 +43,7 @@ pub(in crate::cockpit) mod controls;
 use ferrite_prs::PrTab;
 use super::surfaces::{Close, CloseSelection, Restart, SurfaceAction, SurfaceId, Surfaces, ThreadSurfaces};
 use ferrite_core::Rehold;
+use ferrite_tools::terminal::Running;
 use ferrite_ui::icons;
 use super::*;
 
@@ -404,15 +405,50 @@ impl CockpitView {
         close: CloseSelection,
         cx: &mut Context<Self>,
     ) {
-        let before = self.panel.surfaces.get(thread)
-            .map_or_else(|| vec![SurfaceId::Overview], |state| state.tabs.clone());
+        let gone = self.panel.surfaces.get(thread).map_or_else(
+            || ThreadSurfaces::new(true).closing(&close),
+            |state| state.closing(&close),
+        );
         self.apply_surface(thread, SurfaceAction::Close(close));
-        let after = &self.panel.surfaces.get(thread).unwrap().tabs;
-        let gone: Vec<_> = before.into_iter().filter(|id| !after.contains(id)).collect();
         for id in gone {
             self.release_surface(thread, &id, cx);
         }
         cx.notify();
+    }
+
+    /// The operator closes the tabs of `thread` that `close` takes away.
+    /// First they are asked, if that would stop a program running in a
+    /// terminal.
+    pub(super) fn request_close(
+        &mut self,
+        thread: ThreadKey,
+        close: CloseSelection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.request_close_then(thread, close, window, cx, |_, _, _| {});
+    }
+
+    /// `request_close`, and `then` once they are closed.
+    pub(super) fn request_close_then(
+        &mut self,
+        thread: ThreadKey,
+        close: CloseSelection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let terminals = self.tools.terminals.read(cx);
+        let mut running = Running::default();
+        for id in self.panel.surfaces.get(thread).map(|state| state.closing(&close)).unwrap_or_default() {
+            if let SurfaceId::Terminal(number) = id {
+                running.add(terminals.running(thread, number, None, cx));
+            }
+        }
+        self.close_shells(running, window, cx, move |view, window, cx| {
+            view.close_surfaces(thread, close, cx);
+            then(view, window, cx);
+        });
     }
 
     /// What a closed tab held goes with it.
