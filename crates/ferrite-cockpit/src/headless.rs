@@ -329,11 +329,16 @@ impl Driver {
     /// window draws only if something in it changed, as on screen. The
     /// executor catches up on all the real time since its last pass, the
     /// time spent drawing and shooting too, so a timer set for a clock's
-    /// next reading fires when the clock reads it.
+    /// next reading fires when the clock reads it. It gets there in one
+    /// step: a timer that came due many times over that time fires once, as
+    /// a screen drops the frames it missed. Fired once each, frames slower
+    /// than their timer put the clock further behind on every pass.
     pub fn pass(&mut self, ms: u64) {
         std::thread::sleep(Duration::from_millis(ms));
         let now = std::time::Instant::now();
-        self.cx.advance_clock(now - self.synced);
+        let dispatcher = self.cx.background_executor.dispatcher();
+        let test = dispatcher.as_test().expect("the headless app runs on the test dispatcher");
+        test.scheduler().clock().advance(now - self.synced);
         self.synced = now;
         self.cx.run_until_parked();
         self.cx
