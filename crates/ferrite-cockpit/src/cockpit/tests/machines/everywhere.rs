@@ -85,9 +85,11 @@ fn a_side_chat_on_a_machines_thread_shows_its_answer(cx: &mut TestAppContext) {
         shows(&view, theirs, "history words", cx) && !running(&view, theirs, cx)
     });
 
-    view.update(cx, |view, cx| view.open_side_chat(theirs, cx));
+    view.update(cx, |view, cx| {
+        view.open_side_chat(theirs, cx);
+    });
     let fork = |cx: &mut gpui::VisualTestContext| {
-        view.read_with(cx, |view, cx| view.panel.side_chat.read(cx).shown_fork(theirs))
+        view.read_with(cx, |view, cx| super::super::side_chat::shown_fork(view, theirs, cx))
     };
     until_said(cx, "the tab never took its fork", |cx| fork(cx).is_some());
     let fork = fork(cx).unwrap();
@@ -97,7 +99,7 @@ fn a_side_chat_on_a_machines_thread_shows_its_answer(cx: &mut TestAppContext) {
     });
     tick(cx);
     assert!(
-        cx.debug_bounds("side-chat-empty").is_some(),
+        cx.debug_bounds("start-hero").is_some(),
         "the tab shows none of the history it inherited"
     );
     cx.simulate_input("what was said?");
@@ -108,7 +110,7 @@ fn a_side_chat_on_a_machines_thread_shows_its_answer(cx: &mut TestAppContext) {
         shows(&view, fork, "the side answer", cx)
     });
     tick(cx);
-    assert!(cx.debug_bounds("side-chat-empty").is_none(), "the tab shows the answer");
+    assert!(cx.debug_bounds("start-hero").is_none(), "the tab shows the answer");
 }
 
 /// The nav's search finds box's open and parked Threads beside this
@@ -381,9 +383,11 @@ fn turning_a_machine_off_and_on_keeps_its_panels_tabs(cx: &mut TestAppContext) {
         shows(&view, theirs, "history words", cx) && !running(&view, theirs, cx)
     });
     view.update(cx, |view, cx| view.new_terminal_surface(theirs, cx));
-    view.update(cx, |view, cx| view.open_side_chat(theirs, cx));
+    view.update(cx, |view, cx| {
+        view.open_side_chat(theirs, cx);
+    });
     let fork_of = |owner: ThreadKey, cx: &mut gpui::VisualTestContext| {
-        view.read_with(cx, |view, cx| view.panel.side_chat.read(cx).shown_fork(owner))
+        view.read_with(cx, |view, cx| super::super::side_chat::shown_fork(view, owner, cx))
     };
     until_said(cx, "the tab never took its fork", |cx| fork_of(theirs, cx).is_some());
     let fork = fork_of(theirs, cx).unwrap();
@@ -426,7 +430,7 @@ fn turning_a_machine_off_and_on_keeps_its_panels_tabs(cx: &mut TestAppContext) {
     assert_eq!(tabs(theirs, cx), before, "box's Panel keeps its tabs");
     assert_eq!(fork_of(theirs, cx), Some(fork), "the side chat is on its fork still");
     view.read_with(cx, |view, cx| {
-        assert!(view.pane_for(fork).is_none(), "the fork has no Pane");
+        assert_ne!(view.board_thread(cx), Some(fork), "the fork is not on the board");
         assert!(
             view.nav_state(cx).open_rows().all(|row| row.key != fork),
             "nor a row"

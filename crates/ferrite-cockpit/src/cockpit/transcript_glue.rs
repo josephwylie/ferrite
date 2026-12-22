@@ -539,7 +539,7 @@ impl CockpitView {
                         thread,
                         pane.read(cx).selected.clone(),
                         pane.read(cx).text_namespace(),
-                        index == self.focused(cx),
+                        self.in_use(index, cx),
                         pane.read(cx).selection_scope,
                         pane.read(cx).disclosure_revision(),
                     )
@@ -558,7 +558,11 @@ impl CockpitView {
         };
         // What the root's own reads give, before the model is lent to the
         // transcript's update below.
-        let earlier = Self::earlier_history(subject_view.transcript(), self.panes[index].read(cx).is_main());
+        // A side chat shows none of the Thread's history its fork began
+        // with, and what only the Thread's own Pane can act on is left out.
+        let inherited = self.panel.side_chat.read(cx).inherited(thread);
+        let earlier = Self::earlier_history(subject_view.transcript(), self.panes[index].read(cx).is_main())
+            .filter(|_| inherited.is_none());
         let delegates = self.delegate_faces(thread, subject_view.transcript(), cx);
         let parent = self.delegator_link(index, cx);
         let tail = self.transcript_tail(index, cx);
@@ -612,11 +616,14 @@ impl CockpitView {
                 focused,
                 reduce_motion,
             });
-            let mut agents = transcript_glue::agent_faces(open.activity());
+            let mut agents = match inherited {
+                Some(_) => Default::default(),
+                None => transcript_glue::agent_faces(open.activity()),
+            };
             for (call, face) in delegates {
                 agents.insert(call, face);
             }
-            let rewind = transcript_glue::rewind_gate(&open);
+            let rewind = transcript_glue::rewind_gate(&open).filter(|_| inherited.is_none());
             // A subagent's tab draws no Composer to quote into.
             let quotes = pane.read(cx).is_main();
             let unread = match quotes {
@@ -660,8 +667,11 @@ impl CockpitView {
                 view.reconcile(
                     presentation,
                     move || {
+                        let blocks = pane::rendered_window(transcript.blocks());
+                        let before = transcript.blocks().len() - blocks.len();
+                        let hidden = inherited.unwrap_or(0).saturating_sub(before).min(blocks.len());
                         ferrite_pane::transcript::TranscriptBody {
-                            blocks: pane::rendered_window(transcript.blocks()).to_vec(),
+                            blocks: blocks[hidden..].to_vec(),
                             preview,
                             expanded: disclosure.0,
                             target: disclosure.1,
@@ -690,9 +700,9 @@ impl CockpitView {
 
     /// Whether `thread`'s Pane is the window's plane, on its black ground,
     /// rather than drawn by the Factory, which draws a Worker or a
-    /// Coordinator on its own ground.
+    /// Coordinator on its own ground, or in the Panel, as a side chat is.
     pub(super) fn on_plane(&self, thread: ThreadKey, cx: &gpui::App) -> bool {
-        self.factory_worker_drawn(cx) != Some(thread)
+        self.factory_worker_drawn(cx) != Some(thread) && !self.panel.side_chat.read(cx).owns(thread)
     }
 
     pub(super) fn sync_visible_transcripts(&mut self, cx: &mut Context<Self>) {
@@ -704,8 +714,8 @@ impl CockpitView {
                 .and_then(|thread| self.pane_for(thread))
                 .filter(|index| !shown.contains(index)),
         );
+        shown.extend(self.side_chat_pane(cx));
         shown.into_iter().for_each(|index| self.sync_transcript(index, cx));
-        self.sync_side_chat_transcript(cx);
     }
 
     /// Core's child-retention budget evicted these Subjects. Release only
@@ -836,6 +846,7 @@ impl CockpitView {
             }
             ferrite_pane::transcript::TranscriptEvent::OpenReader { path, line } => {
                 // ⌘-click on a path: the Thread's preview, in the Panel.
+                let index = self.panel_owner_of(index, cx);
                 self.focus_pane(index, cx);
                 self.open_preview_from(index, path.clone(), *line, cx);
             }
@@ -893,12 +904,14 @@ impl CockpitView {
                 }
             }
             ferrite_pane::transcript::TranscriptEvent::OpenPullRequest { number, url } => {
+                let index = self.panel_owner_of(index, cx);
                 self.focus_pane(index, cx);
                 if let Some(thread) = self.panes[index].thread() {
                     self.open_named_pr(thread, *number, url.clone(), cx);
                 }
             }
             ferrite_pane::transcript::TranscriptEvent::OpenBackground => {
+                let index = self.panel_owner_of(index, cx);
                 self.focus_pane(index, cx);
                 if let Some(thread) = self.panes[index].thread() {
                     self.open_background(thread, cx);

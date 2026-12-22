@@ -109,7 +109,8 @@ impl SurfaceId {
             Self::File(_) => Lifecycle::new(Close::Release, Restart::Restore),
             Self::Browser => Lifecycle::new(Close::End("page"), Restart::Ends),
             Self::Terminal(_) => Lifecycle::new(Close::End("shell"), Restart::Ends),
-            Self::SideChat(_) => Lifecycle::new(Close::End("side chat"), Restart::Ends),
+            // Its chat is kept while the window lives.
+            Self::SideChat(_) => Lifecycle::new(Close::Hide, Restart::Ends),
         }
     }
 }
@@ -271,6 +272,12 @@ impl ThreadSurfaces {
 
     pub(crate) fn can_reopen(&self) -> bool {
         !self.closed.is_empty()
+    }
+
+    /// The last tab closed that `wanted` takes and has not come back.
+    pub(crate) fn last_closed(&self, wanted: impl Fn(&SurfaceId) -> bool) -> Option<SurfaceId> {
+        let mut closed = self.closed.iter().rev().filter(|id| !self.tabs.contains(id));
+        closed.find(|id| wanted(id)).cloned()
     }
 
     /// Bring back the last tab closed that can come back, shown.

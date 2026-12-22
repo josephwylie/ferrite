@@ -165,7 +165,8 @@ impl CockpitView {
     }
 
     /// The Pane that now shows `subject`, its saved history asked for
-    /// without resuming the provider.
+    /// without resuming the provider. A side chat's shows its agent alone:
+    /// it has no head to leave a subagent by.
     fn take_subject(
         &mut self,
         thread: ThreadKey,
@@ -173,6 +174,9 @@ impl CockpitView {
         cx: &mut Context<Self>,
     ) -> Option<usize> {
         let index = self.pane_for(thread)?;
+        if self.panel.side_chat.read(cx).owns(thread) {
+            return None;
+        }
         let open = self.cockpit.read(cx).thread(thread)?;
         let subject = open.activity().canonical_subject(&subject);
         let generation = open.activity().subject(&subject)?.revision();
@@ -233,7 +237,7 @@ impl CockpitView {
     ) {
         match answered {
             Ok(true) => {
-                if let Some(pane) = self.conversation(thread, cx) {
+                if let Some(pane) = self.conversation(thread) {
                     let pending = self.cockpit.read(cx).thread(thread).is_some_and(|open| {
                         open.pending_decisions().iter().any(|p| &p.handle == handle)
                     });
@@ -247,7 +251,7 @@ impl CockpitView {
             }
             Ok(false) => {}
             Err(error) => {
-                if let Some(pane) = self.conversation(thread, cx) {
+                if let Some(pane) = self.conversation(thread) {
                     let value = Some((handle.clone(), error.to_string()));
                     pane.update(cx, |pane, _| pane.request_error = value);
                 }
@@ -358,7 +362,7 @@ impl CockpitView {
         fields: &[ferrite_core::FormField],
         cx: &mut Context<Self>,
     ) {
-        let Some(pane) = self.conversation(thread, cx) else {
+        let Some(pane) = self.conversation(thread) else {
             return;
         };
         let identity = pane.read(cx).identity;
@@ -380,7 +384,7 @@ impl CockpitView {
     }
 
     pub(super) fn clear_request_error(&mut self, thread: ThreadKey, handle: &DecisionHandle, cx: &mut gpui::App) {
-        if let Some(pane) = self.conversation(thread, cx) {
+        if let Some(pane) = self.conversation(thread) {
             pane.update(cx, |pane, _| {
                 pane.request_error.take_if(|(failed, _)| failed == handle);
             });
@@ -397,7 +401,7 @@ impl CockpitView {
         quiet: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(pane) = self.conversation(thread, cx) else {
+        let Some(pane) = self.conversation(thread) else {
             return false;
         };
         let identity = pane.read(cx).identity;

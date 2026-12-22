@@ -3606,7 +3606,7 @@ fn letting_a_machine_go_forgets_only_its_toasts(cx: &mut TestAppContext) {
 /// crosses back.
 #[gpui::test]
 fn a_side_chat_question_box_refuses_goes_back_to_the_tab_it_was_asked_from(cx: &mut TestAppContext) {
-    use super::side_chat::{draft, press_tab, shown_fork, side_tabs};
+    use super::side_chat::{composer_at, draft, press_tab, shown_fork, side_tabs};
     bind_production_keys(cx);
     let (mut core, _fake, machines, agents) = two_machines("side-chat-unsent", 0);
     let on_box = machines.held(1).unwrap();
@@ -3626,7 +3626,9 @@ fn a_side_chat_question_box_refuses_goes_back_to_the_tab_it_was_asked_from(cx: &
     );
     until(cx, |cx| shows(&view, theirs, "alpha", cx));
     for _ in 0..2 {
-        view.update(cx, |view, cx| view.open_side_chat(theirs, cx));
+        view.update(cx, |view, cx| {
+            view.open_side_chat(theirs, cx);
+        });
         until(cx, |cx| {
             view.read_with(cx, |view, cx| {
                 shown_fork(view, theirs, cx).is_some() && view.panel.side_chat.read(cx).unsettled().is_empty()
@@ -3647,12 +3649,12 @@ fn a_side_chat_question_box_refuses_goes_back_to_the_tab_it_was_asked_from(cx: &
     press_tab(cx, tabs[0]);
     held.let_go();
     let field = |view: &CockpitView, index, cx: &gpui::App| {
-        let field = view.panel.side_chat.read(cx).field_of(theirs, index).cloned();
+        let field = composer_at(view, theirs, index, cx);
         field.map(|field| field.read(cx).text().to_string())
     };
     until(cx, |cx| view.read_with(cx, |view, cx| field(view, 1, cx).as_deref() == Some("what is alpha?")));
     view.read_with(cx, |view, cx| {
-        assert_eq!(view.panel.side_chat.read(cx).titles(theirs).1, 0, "the first tab shows");
+        assert_eq!(view.active_surface(theirs), Some(super::super::surfaces::SurfaceId::SideChat(tabs[0])), "the first tab shows");
         assert_eq!(field(view, 0, cx).as_deref(), Some(""), "not in the tab shown");
     });
 }

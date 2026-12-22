@@ -86,6 +86,9 @@ pub(crate) struct Panel {
     /// Every Thread's side chat (`side_chat_view`), and which Threads are
     /// its forks.
     pub(in crate::cockpit) side_chat: Entity<ferrite_prs::side_chat::SideChatView>,
+    /// The Thread whose side chat has the keys while its Panel shows it
+    /// (`CockpitView::in_side_chat`).
+    pub(in crate::cockpit) side_chat_keys: Option<ThreadKey>,
     /// "Open a surface": the Panel's default focus while no tab shows.
     pub(in crate::cockpit) empty_focus: FocusHandle,
     /// The Panel bodies that take keys of their own (the launcher, Files):
@@ -186,6 +189,7 @@ impl Panel {
             overview: cx.new(|_| overview::OverviewView::default()),
             file_surface: cx.new(|_| preview::FileSurfaceView::default()),
             side_chat,
+            side_chat_keys: None,
             empty_focus: cx.focus_handle(),
             keys: cx.focus_handle(),
             closing_focus: cx.focus_handle(),
@@ -346,6 +350,7 @@ impl CockpitView {
             }
             _ => {}
         }
+        self.key_side_chat(thread, &id);
         self.apply_surface(thread, SurfaceAction::Open(id));
         cx.notify();
     }
@@ -370,13 +375,29 @@ impl CockpitView {
             SurfaceId::Overview => self.refresh_context(thread, cx),
             _ => {}
         }
+        self.key_side_chat(thread, id);
         self.apply_surface(thread, SurfaceAction::Activate(id.clone()));
         cx.notify();
     }
 
+    /// The last tab closed that can come back is shown again.
+    pub(super) fn reopen_surface(&mut self, thread: ThreadKey) {
+        self.apply_surface(thread, SurfaceAction::Reopen);
+        if let Some(id) = self.active_surface(thread) {
+            self.key_side_chat(thread, &id);
+        }
+    }
+
+    /// A side chat the operator opens or goes to takes the keys.
+    fn key_side_chat(&mut self, thread: ThreadKey, id: &SurfaceId) {
+        if matches!(id, SurfaceId::SideChat(_)) {
+            self.panel.side_chat_keys = Some(thread);
+        }
+    }
+
     /// A tab's ×, its middle click, its menu's `Close`: the tab goes, and
-    /// what it held with it (a shell ends, a side chat's fork retires, a
-    /// preview closes).
+    /// what it held with it (a shell ends, a preview closes); a side chat is
+    /// kept.
     pub(super) fn close_surface(&mut self, thread: ThreadKey, id: &SurfaceId, cx: &mut Context<Self>) {
         self.apply_surface(thread, SurfaceAction::Close(CloseSelection::One(id.clone())));
         self.release_surface(thread, id, cx);
@@ -408,13 +429,14 @@ impl CockpitView {
             SurfaceId::Terminal(number) => {
                 self.tools.terminals.update(cx, |terminals, cx| terminals.end(thread, *number, cx))
             }
-            SurfaceId::SideChat(tab) => self.close_side_tab(thread, *tab, cx),
             SurfaceId::File(path) => self.close_preview_of(thread, path, cx),
             SurfaceId::Browser => self.close_preview_of(thread, std::path::Path::new(preview::BROWSER_PATH), cx),
             SurfaceId::Overview
             | SurfaceId::Changes
             | SurfaceId::Files
             | SurfaceId::Background
+            // The chat is kept, for the `+` menu or Reopen to bring back.
+            | SurfaceId::SideChat(_)
             | SurfaceId::PullRequest(_) => {}
         }
     }
@@ -459,15 +481,14 @@ impl CockpitView {
                 && (!heard.contains(&key.machine()) || known.contains(&key))
         };
         for (thread, tabs) in self.panel.surfaces.retain(keep) {
-            // Releasing a side chat deletes its fork, a Thread of its own.
-            // Only a Thread this window deleted takes them with it: one
-            // merely missing from the list is too thin a reason to delete
-            // another.
-            let side_chats_go = deleted.contains(&thread);
             for id in tabs {
-                if side_chats_go || !matches!(id, SurfaceId::SideChat(_)) {
-                    self.release_surface(thread, &id, cx);
-                }
+                self.release_surface(thread, &id, cx);
+            }
+            // A side chat's fork is a Thread of its own. Only a Thread this
+            // window deleted takes them with it: one merely missing from
+            // the list is too thin a reason to delete another.
+            if deleted.contains(&thread) {
+                self.delete_side_chats(thread, cx);
             }
         }
         self.tools.forget(keep, cx);
@@ -776,6 +797,7 @@ impl CockpitView {
             ;
         self.panel.focus.begin(thread, window, cx);
         self.register_prs_stops(cx);
+        self.make_side_chat_cell(window, cx);
         let (index, owner) = (index?, owner?);
         let sliding_out = self.panel_pane(cx).is_none();
         // Inside the panel's left hairline, which the face's first pixel

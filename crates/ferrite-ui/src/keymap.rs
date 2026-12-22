@@ -629,8 +629,6 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
         (with_primary("shift-g"), "find::Previous", Some("Find")),
         ("escape".into(), "find::Close", Some("Find")),
         ("escape".into(), "cockpit::CloseDetails", Some("ThreadDetails")),
-        // The side chat's line: ⏎ sends the question to its tab.
-        ("enter".into(), "side_chat::Ask", Some("SideChat")),
     ];
     // The file editor edits as the Composer does: every key of the
     // Composer's own grammar, in its own context, then the keys only a

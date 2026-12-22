@@ -433,7 +433,9 @@ pub(super) fn listed_threads(
         .iter()
         .filter_map(|pane| pane.thread())
         .filter(|thread| {
-            model.thread(*thread).is_some() && model.operators(*thread)
+            model.thread(*thread).is_some()
+                && model.operators(*thread)
+                && !view.panel.side_chat.read(cx).owns(*thread)
         })
         .collect();
     threads.sort();

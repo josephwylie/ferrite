@@ -334,6 +334,8 @@ impl CockpitView {
         cx: &mut Context<Self>,
     ) {
         match ask {
+            // Its verbs are a nav row's, which a side chat has none of.
+            PaneAsk::ContextMenu { .. } if self.panel.side_chat.read(cx).owns(thread) => {}
             PaneAsk::ContextMenu { at, copied } => {
                 self.native_copy = copied;
                 self.focus_pane(index, cx);
@@ -400,7 +402,7 @@ impl CockpitView {
         let lost = self
             .pane_machine(index, cx)
             .filter(|machine| self.machine_lost(*machine, cx));
-        let focused = index == self.focused(cx);
+        let focused = self.in_use(index, cx);
         let kind = match identity.thread() {
             None => KindInputs::Draft(self.draft_inputs(index, cx)),
             Some(thread) => KindInputs::Thread(
@@ -408,7 +410,7 @@ impl CockpitView {
                     .read(cx)
                     .thread(thread)
                     .is_some()
-                    .then(|| self.thread_inputs(thread)),
+                    .then(|| self.thread_inputs(thread, cx)),
             ),
         };
         // A Thread the model has not got yet draws an empty shell.
@@ -537,8 +539,12 @@ impl CockpitView {
     }
 
     /// What `thread`'s cell reads of the window.
-    fn thread_inputs(&self, thread: ferrite_core::ThreadKey) -> ThreadInputs {
+    fn thread_inputs(&self, thread: ferrite_core::ThreadKey, cx: &gpui::App) -> ThreadInputs {
+        let open = self.cockpit.read(cx).thread(thread);
+        let inherited = self.panel.side_chat.read(cx).inherited(thread);
         ThreadInputs {
+            side_chat_empty: inherited
+                .is_some_and(|held| open.is_some_and(|open| open.transcript().blocks().len() <= held)),
             facts: self
                 .facts
                 .get(thread)

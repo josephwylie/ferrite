@@ -943,10 +943,12 @@ pub fn render_draft(view: &PaneView, state: DraftState<'_>) -> impl IntoElement 
 }
 
 /// What an empty Thread's or a draft's hero asks: what should be built in
-/// its Project, or what to work on in a scratch Thread, which has none.
+/// its Project, or what to work on in a scratch Thread, which has none. A
+/// side chat's says what it is for.
 pub enum Hero {
     Project(SharedString),
     Scratch,
+    SideChat,
 }
 
 /// A draft's, an empty Thread's or the empty board's centre, the
@@ -1007,6 +1009,7 @@ fn start_hero(hero: Hero, height: f32) -> Div {
         Hero::Project(project) if height < theme::HERO_SHORT_WINDOW => project,
         Hero::Project(project) => format!("What should we build in {project}?").into(),
         Hero::Scratch => components::GREETING.into(),
+        Hero::SideChat => "Ask a quick question".into(),
     };
     components::ask_heading()
         .debug_selector(|| "start-hero".into())

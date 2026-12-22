@@ -3,6 +3,7 @@
 //! beside it — and nothing in the nav, the board or the palette.
 #[allow(unused_imports)]
 use super::*;
+use crate::cockpit::surfaces::SurfaceId;
 use ferrite_core::ThreadKey;
 
 /// One Thread whose agent can fork, holding a finished answer.
@@ -43,7 +44,7 @@ fn answered_among<'a>(
 
 fn open_chat(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) {
     view.update(cx, |view, cx| {
-        let owner = view.focused_thread(cx).unwrap();
+        let owner = view.board_thread(cx).unwrap();
         view.open_side_chat(owner, cx);
     });
     tick(cx);
@@ -51,7 +52,7 @@ fn open_chat(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) {
 }
 
 fn owner(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> ferrite_core::ThreadKey {
-    view.read_with(cx, |view, cx| view.focused_thread(cx).unwrap())
+    view.read_with(cx, |view, cx| view.board_thread(cx).unwrap())
 }
 
 /// `owner`'s side chat Surfaces, in tab order.
@@ -64,27 +65,38 @@ pub(super) fn side_tabs(
         .0
         .into_iter()
         .filter_map(|id| match id {
-            crate::cockpit::surfaces::SurfaceId::SideChat(id) => Some(id),
+            SurfaceId::SideChat(id) => Some(id),
             _ => None,
         })
         .collect()
 }
 
-/// `thread` as the side chat keys it.
 /// What the cases read of the side chat, held here so a move of its
 /// state changes these and not the cases.
-pub(super) fn draft(view: &CockpitView, owner: ThreadKey, cx: &gpui::App) -> Option<String> {
-    view.panel.side_chat.read(cx).draft(owner, cx)
+fn shown_tab(view: &CockpitView, owner: ThreadKey) -> Option<u64> {
+    match view.active_surface(owner)? {
+        SurfaceId::SideChat(id) => Some(id),
+        _ => None,
+    }
 }
 
-fn titles(view: &CockpitView, owner: ThreadKey, cx: &gpui::App) -> (Vec<SharedString>, usize) {
-    view.panel.side_chat.read(cx).titles(owner)
+/// What the shown chat's Composer holds.
+pub(super) fn draft(view: &CockpitView, owner: ThreadKey, cx: &gpui::App) -> Option<String> {
+    let composer = view.panel.side_chat.read(cx).composer(owner, shown_tab(view, owner)?)?;
+    Some(composer.read(cx).text().to_string())
+}
+
+/// Every chat's title, its tab shown or closed, and which one shows.
+fn titles(view: &CockpitView, owner: ThreadKey, cx: &gpui::App) -> (Vec<SharedString>, Option<usize>) {
+    let chat = view.panel.side_chat.read(cx);
+    let shown = shown_tab(view, owner).and_then(|tab| chat.tabs(owner).iter().position(|id| *id == tab));
+    (chat.titles(owner), shown)
 }
 
 fn forks(view: &CockpitView, owner: ThreadKey, cx: &gpui::App) -> Vec<ThreadKey> {
-    view.panel.side_chat
-        .read(cx)
-        .threads(owner)
+    let chat = view.panel.side_chat.read(cx);
+    let forks = chat.tabs(owner).into_iter().filter_map(|tab| chat.fork(owner, tab));
+    forks.map(|fork| fork.thread).collect()
 }
 
 fn owns(view: &CockpitView, thread: ThreadKey, cx: &gpui::App) -> bool {
@@ -93,18 +105,31 @@ fn owns(view: &CockpitView, thread: ThreadKey, cx: &gpui::App) -> bool {
 
 /// The shown tab's fork, once it has one.
 pub(super) fn shown_fork(view: &CockpitView, owner: ThreadKey, cx: &gpui::App) -> Option<ThreadKey> {
-    view.panel.side_chat
-        .read(cx)
-        .shown_fork(owner)
+    Some(view.panel.side_chat.read(cx).fork(owner, shown_tab(view, owner)?)?.thread)
 }
 
-fn field_of(
+pub(super) fn composer_at(
     view: &CockpitView,
     owner: ThreadKey,
     index: usize,
     cx: &gpui::App,
 ) -> Option<Entity<ferrite_pane::composer::Composer>> {
-    view.panel.side_chat.read(cx).field_of(owner, index).cloned()
+    let chat = view.panel.side_chat.read(cx);
+    chat.composer(owner, *chat.tabs(owner).get(index)?)
+}
+
+/// Presses Pane `index`'s Composer.
+fn press_composer(view: &Entity<CockpitView>, index: usize, cx: &mut gpui::VisualTestContext) {
+    let at = view
+        .read_with(cx, |view, cx| view.panes[index].read(cx).geometry.get().composer)
+        .expect("its Composer is drawn");
+    cx.simulate_click(at.center(), gpui::Modifiers::none());
+    tick(cx);
+}
+
+/// The side chat shown, its Pane's index.
+fn side_pane(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> usize {
+    view.read_with(cx, |view, cx| view.side_chat_pane(cx)).expect("the side chat has its Pane")
 }
 
 fn bring_back_blocked(view: &CockpitView, owner: ThreadKey, id: u64, cx: &gpui::App) -> Option<&'static str> {
@@ -134,16 +159,15 @@ pub(super) fn press_tab(cx: &mut gpui::VisualTestContext, id: u64) {
 
 fn shown_pane<R>(
     view: &CockpitView,
-    owner: ThreadKey,
     cx: &gpui::App,
     read: impl FnOnce(&PaneView, &gpui::App) -> R,
 ) -> Option<R> {
-    Some(read(view.panel.side_chat.read(cx).pane(owner)?.read(cx), cx))
+    Some(read(view.panes[view.side_chat_pane(cx)?].read(cx), cx))
 }
 
 /// Opened, a side chat is a Panel tab (ADR 0039) at least its token wide,
-/// the thread beside it, never wider; an empty tab says `No messages
-/// yet`; the composer reads `Ask a quick question`. The fork is no Pane:
+/// the thread beside it, never wider. An empty one asks for a quick
+/// question over a Composer with everything the Thread's has. The fork is
 /// nothing of the nav's or the board's.
 #[gpui::test]
 fn a_side_chat_opens_as_a_panel_tab_with_an_empty_word(cx: &mut TestAppContext) {
@@ -174,24 +198,28 @@ fn a_side_chat_opens_as_a_panel_tab_with_an_empty_word(cx: &mut TestAppContext) 
     assert!(panel.contains(&tab.center()));
     assert_eq!(
         panel_tabs(&view, owner, cx).1,
-        Some(crate::cockpit::surfaces::SurfaceId::SideChat(ids[0]))
+        Some(SurfaceId::SideChat(ids[0]))
     );
-    assert!(cx.debug_bounds("side-chat-empty").is_some(), "No messages yet");
-    assert!(cx.debug_bounds("side-chat-placeholder").is_some());
+    let hero = cx.debug_bounds("start-hero").expect("it says what it is for");
+    assert!(panel.contains(&hero.center()));
+    let fork = view.read_with(cx, |view, cx| shown_fork(view, owner, cx)).expect("the tab took the fork");
+    let model = bounds(cx, format!("model-picker-{}", fork.thread().get()));
+    assert!(panel.contains(&model.center()), "the Composer's own controls: {model:?}");
 
     view.read_with(cx, |view, cx| {
-        assert_eq!(view.panes.len(), 1, "the fork is no Pane");
+        assert_eq!(view.visible_indices(cx), [0], "the board shows the Thread");
         assert_eq!(view.cockpit.read(cx).threads().len(), 2);
         let fork = shown_fork(view, owner, cx).expect("the tab took the fork");
         assert!(owns(view, fork, cx));
-        assert_eq!(view.focused_thread(cx), Some(owner), "the window stays");
+        assert!(view.nav_state(cx).open_rows().all(|row| row.key != fork), "no row");
+        assert_eq!(view.board_thread(cx), Some(owner), "the window stays");
         assert_eq!(draft(view, owner, cx).as_deref(), Some(""));
     });
 }
 
 /// A second chat is a second tab, `Side chat 2`, its own fork; a tab
-/// switches the conversation shown; closing a tab takes it and its fork
-/// away, and the last leaves the Panel to its other Surfaces.
+/// switches the conversation shown; closing them leaves the Panel to its
+/// other Surfaces.
 #[gpui::test]
 fn side_chat_tabs_are_separate_conversations(cx: &mut TestAppContext) {
     let (view, fake, cx) = answered("side-chat-tabs", cx);
@@ -201,7 +229,7 @@ fn side_chat_tabs_are_separate_conversations(cx: &mut TestAppContext) {
     view.read_with(cx, |view, cx| {
         let (titles, active) = titles(view, owner, cx);
         assert_eq!(titles, ["Side chat", "Side chat 2"]);
-        assert_eq!(active, 1, "the new tab is shown");
+        assert_eq!(active, Some(1), "the new tab is shown");
         let forks = forks(view, owner, cx);
         assert_eq!(forks.len(), 2, "each tab its own fork");
         assert_ne!(forks[0], forks[1]);
@@ -212,73 +240,133 @@ fn side_chat_tabs_are_separate_conversations(cx: &mut TestAppContext) {
 
     // The first tab is its own conversation: its field is its own.
     view.update(cx, |view, cx| {
-        let field = field_of(view, owner, 1, cx).expect("tab 2's field");
+        let field = composer_at(view, owner, 1, cx).expect("tab 2's field");
         field.update(cx, |field, cx| field.insert("second", cx));
     });
     press_tab(cx, ids[0]);
     tick(cx);
     view.read_with(cx, |view, cx| {
-        assert_eq!(titles(view, owner, cx).1, 0);
+        assert_eq!(titles(view, owner, cx).1, Some(0));
         assert_eq!(draft(view, owner, cx).as_deref(), Some(""));
     });
 
-    // Closing the shown tab leaves the other.
-    let forks = view.read_with(cx, |view, cx| forks(view, owner, cx));
-    let first = crate::cockpit::surfaces::SurfaceId::SideChat(ids[0]);
-    view.update(cx, |view, cx| view.close_surface(owner, &first, cx));
-    tick(cx);
-    view.read_with(cx, |view, cx| {
-        assert_eq!(titles(view, owner, cx).0, ["Side chat 2"]);
-        assert!(!owns(view, forks[0], cx), "its fork is retired");
-        assert!(owns(view, forks[1], cx));
-    });
-
-    // The last closed, no side chat draws.
-    let last = crate::cockpit::surfaces::SurfaceId::SideChat(ids[1]);
-    view.update(cx, |view, cx| view.close_surface(owner, &last, cx));
-    tick(cx);
+    for id in ids {
+        view.update(cx, |view, cx| view.close_surface(owner, &SurfaceId::SideChat(id), cx));
+        tick(cx);
+    }
     assert!(cx.debug_bounds("side-chat").is_none());
-    assert!(view.read_with(cx, |view, cx| titles(view, owner, cx).0.is_empty()));
     assert!(side_tabs(&view, owner, cx).is_empty());
 }
 
+/// Closing a side chat's tab keeps the chat: the `+` menu's Side chat
+/// brings back the last one closed, its words, its line and its fork, and
+/// asks the agent for no other.
 #[gpui::test]
-fn a_press_on_the_side_chat_field_takes_the_keys_back_from_the_composer(cx: &mut TestAppContext) {
+fn a_closed_side_chat_comes_back_with_its_conversation(cx: &mut TestAppContext) {
+    let (view, fake, cx) = answered("side-chat-kept", cx);
+    open_chat(&view, cx);
+    let owner = owner(&view, cx);
+    let id = side_tabs(&view, owner, cx)[0];
+    let fork = view.read_with(cx, |view, cx| shown_fork(view, owner, cx)).unwrap();
+    cx.simulate_input("what is alpha?");
+    cx.simulate_keystrokes("enter");
+    fake.streams.borrow()[1]
+        .send(SessionEvent::TextDelta { text: "Alpha is the first letter.\n\n".into() })
+        .unwrap();
+    tick(cx);
+    cx.simulate_input("and beta");
+    cx.simulate_keystrokes("cmd-w");
+    tick(cx);
+    assert!(side_tabs(&view, owner, cx).is_empty(), "the tab is gone");
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.board_thread(cx), Some(owner), "the Thread stays");
+        assert!(view.cockpit.read(cx).thread(fork).is_some(), "its agent works on");
+    });
+    cx.simulate_input("for the Thread");
+    assert_eq!(composer_text(&view, cx), "for the Thread", "the keys are the Thread's");
+
+    open_chat(&view, cx);
+    assert_eq!(side_tabs(&view, owner, cx), [id], "the same chat");
+    assert_eq!(fake.forks.borrow().len(), 1);
+    view.read_with(cx, |view, cx| {
+        assert_eq!(shown_fork(view, owner, cx), Some(fork));
+        assert!(holds(view, fork, "the first letter", cx));
+        assert_eq!(draft(view, owner, cx).as_deref(), Some("and beta"));
+    });
+    open_chat(&view, cx);
+    assert_eq!(side_tabs(&view, owner, cx).len(), 2, "with none closed, a new one");
+}
+
+/// The keys follow the press between the two Composers.
+#[gpui::test]
+fn a_press_on_either_composer_takes_the_keys(cx: &mut TestAppContext) {
     let (view, fake, cx) = answered("side-chat-pressed", cx);
     open_chat(&view, cx);
-    let composer = cx.debug_bounds("composer-block").expect("the Composer");
-    cx.simulate_click(composer.center(), gpui::Modifiers::none());
-    tick(cx);
-    let field = cx.debug_bounds("side-chat-placeholder").expect("the side chat field");
-    cx.simulate_click(field.center(), gpui::Modifiers::none());
-    tick(cx);
+    let side = side_pane(&view, cx);
+    press_composer(&view, 0, cx);
+    cx.simulate_input("main");
+    assert_eq!(composer_text(&view, cx), "main");
+    press_composer(&view, side, cx);
     cx.simulate_input("what is alpha?");
+    assert_eq!(composer_text(&view, cx), "main");
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    assert_eq!(fake.sent.borrow().last().map(String::as_str), Some("what is alpha?"));
+}
+
+/// While the agent makes the fork the side chat says so, and what is typed
+/// is on its line once it starts: none of it the Thread's, and ⏎ meanwhile
+/// sends nothing.
+#[gpui::test]
+fn a_starting_side_chat_keeps_what_is_typed(cx: &mut TestAppContext) {
+    let (view, fake, cx) = answered("side-chat-starting", cx);
+    let owner = owner(&view, cx);
+    let sent = fake.sent.borrow().len();
+    // The agent names no fork yet: the tab waits.
+    *fake.fail_fork.borrow_mut() = true;
+    open_chat(&view, cx);
+    *fake.fail_fork.borrow_mut() = false;
+    assert!(cx.debug_bounds("side-chat-empty").is_some(), "it says it is starting");
+    cx.simulate_input("what is ");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(fake.sent.borrow().len(), sent);
+    view.update(cx, |view, cx| {
+        let _ = view.cockpit.update(cx, |cockpit, _| cockpit.fork(owner, None, None));
+    });
+    tick(cx);
+    tick(cx);
+    assert!(cx.debug_bounds("side-chat-empty").is_none(), "started");
+    cx.simulate_input("alpha?");
     assert_eq!(composer_text(&view, cx), "");
     cx.simulate_keystrokes("enter");
     tick(cx);
     assert_eq!(fake.sent.borrow().last().map(String::as_str), Some("what is alpha?"));
 }
 
-/// The field's card is all one press target, as the Composer's box is: a
-/// press off its text line, by the send glyph, still takes the keys.
+/// The side chat's Stop stops its own agent.
 #[gpui::test]
-fn a_press_anywhere_on_the_side_chat_card_takes_the_keys(cx: &mut TestAppContext) {
-    let (view, fake, cx) = answered("side-chat-card-pressed", cx);
+fn stop_in_the_side_chat_stops_its_own_agent(cx: &mut TestAppContext) {
+    let (view, fake, cx) = answered("side-chat-stop", cx);
     open_chat(&view, cx);
-    let composer = cx.debug_bounds("composer-block").expect("the Composer");
-    cx.simulate_click(composer.center(), gpui::Modifiers::none());
-    tick(cx);
-    let card = cx.debug_bounds("side-chat-composer").expect("the side chat card");
-    let line = cx.debug_bounds("side-chat-placeholder").expect("the text line");
-    let below_line = gpui::point(card.left() + px(8.), card.bottom() - px(6.));
-    assert!(below_line.y > line.bottom(), "the press is off the text line");
-    cx.simulate_click(below_line, gpui::Modifiers::none());
-    tick(cx);
+    let owner = owner(&view, cx);
+    view.update(cx, |view, cx| {
+        let _ = view.cockpit.update(cx, |cockpit, _| cockpit.send(owner, "keep working".into()));
+    });
     cx.simulate_input("what is alpha?");
-    assert_eq!(composer_text(&view, cx), "", "nothing typed into the Composer");
     cx.simulate_keystrokes("enter");
+    for stream in 0..2 {
+        fake.streams.borrow()[stream].send(SessionEvent::TextDelta { text: "On it.\n\n".into() }).unwrap();
+    }
     tick(cx);
-    assert_eq!(fake.sent.borrow().last().map(String::as_str), Some("what is alpha?"));
+    let stop = cx.debug_bounds("composer-stop").expect("Stop");
+    assert!(cx.debug_bounds("side-chat").unwrap().contains(&stop.center()));
+    cx.simulate_click(stop.center(), gpui::Modifiers::none());
+    tick(cx);
+    assert_eq!(*fake.interrupts.borrow(), 1);
+    view.read_with(cx, |view, cx| {
+        let cockpit = view.cockpit.read(cx);
+        assert!(cockpit.thread(owner).unwrap().busy(), "the Thread's agent works on");
+    });
 }
 
 /// A question typed in a tab goes to its fork alone — never the Thread —
@@ -332,47 +420,15 @@ fn a_side_chat_question_goes_to_its_fork_and_shows_only_the_new_words(cx: &mut T
     tick(cx);
     tick(cx);
     assert!(
-        cx.debug_bounds("side-chat-empty").is_none(),
+        cx.debug_bounds("start-hero").is_none(),
         "no longer empty"
     );
-}
-
-/// The fork's words are drawn in the frame whose pump brings them: its
-/// transcript takes what the fork holds before that frame draws it, not in
-/// the frame after.
-#[gpui::test]
-fn a_side_chat_answer_is_drawn_in_the_frame_that_brings_it(cx: &mut TestAppContext) {
-    let (view, fake, cx) = answered("side-chat-frame", cx);
-    open_chat(&view, cx);
-    let owner = owner(&view, cx);
-    let fork = view
-        .read_with(cx, |view, cx| shown_fork(view, owner, cx))
-        .unwrap();
-    cx.simulate_input("what is alpha?");
-    cx.simulate_keystrokes("enter");
-    tick(cx);
-    tick(cx);
-    let drawn = |view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext| {
+    let shown = |text: &str, cx: &mut gpui::VisualTestContext| {
         view.read_with(cx, |view, _| {
-            view.selection
-                .registered(fork.thread())
-                .into_iter()
-                .any(|(_, _, _, text)| text.contains("the first letter"))
+            view.selection.registered(fork.thread()).into_iter().any(|(_, _, _, drawn)| drawn.contains(text))
         })
     };
-    assert!(!drawn(&view, cx), "nothing answered yet");
-
-    fake.streams.borrow()[1]
-        .send(SessionEvent::TextDelta {
-            text: "Alpha is the first letter.\n\n".into(),
-        })
-        .unwrap();
-    let renders = || crate::cockpit::drawn::cockpit_renders();
-    let before = renders();
-    cx.executor().advance_clock(Duration::from_millis(PUMP_MS));
-    cx.run_until_parked();
-    assert!(drawn(&view, cx), "the fork's words are drawn");
-    assert_eq!(renders() - before, 1, "by the one frame its pump asked for");
+    assert!(shown("the first letter", cx) && !shown("alpha\n", cx));
 }
 
 fn block_text(block: &ferrite_core::transcript::Block) -> String {
@@ -382,24 +438,18 @@ fn block_text(block: &ferrite_core::transcript::Block) -> String {
     }
 }
 
-/// The side chat's head (T3's): 36 tall under the tab strip, its title,
-/// Bring back and Delete, at its foot. Bring back waits for a finished
+/// The side chat's row under the tabs holds Bring back and Delete. Bring back waits for a finished
 /// reply, then puts the side chat's run into the main Thread's next
 /// message; Delete takes the chat away, a second press first when deletes
 /// are confirmed.
 #[gpui::test]
-fn the_side_chat_foot_brings_back_and_deletes(cx: &mut TestAppContext) {
+fn the_side_chat_row_brings_back_and_deletes(cx: &mut TestAppContext) {
     let (view, fake, cx) = answered("side-chat-head", cx);
     open_chat(&view, cx);
     let owner = owner(&view, cx);
     let id = side_tabs(&view, owner, cx)[0];
-    let foot = cx.debug_bounds("side-chat-foot").expect("its foot");
-    let composer = cx.debug_bounds("side-chat-composer").expect("its composer");
-    assert_eq!(
-        composer.top() - foot.bottom(),
-        px(ferrite_ui::theme::S4),
-        "the foot sits over the composer, its margin between"
-    );
+    let row = cx.debug_bounds("side-chat-head").expect("its row");
+    assert_eq!(row.top(), cx.debug_bounds("side-chat").unwrap().top(), "under the tabs");
     let blocked = view.read_with(cx, |view, cx| bring_back_blocked(view, owner, id, cx));
     assert_eq!(blocked, Some("Available after a finished reply."));
     let back = cx.debug_bounds("side-chat-bring-back").unwrap();
@@ -442,7 +492,7 @@ fn the_side_chat_foot_brings_back_and_deletes(cx: &mut TestAppContext) {
     assert!(side_tabs(&view, owner, cx).is_empty(), "the second press deletes it");
 }
 
-/// A tab pressed in the head row hands its field the keyboard, and
+/// A tab pressed in the head row hands its Composer the keyboard, and
 /// closing the tab shown hands it to the tab left.
 #[gpui::test]
 fn the_side_chat_tab_shown_takes_the_keys(cx: &mut TestAppContext) {
@@ -456,12 +506,12 @@ fn the_side_chat_tab_shown_takes_the_keys(cx: &mut TestAppContext) {
     cx.simulate_input("first");
     view.read_with(cx, |view, cx| {
         assert_eq!(draft(view, owner, cx).as_deref(), Some("first"), "the tab pressed");
-        let second = field_of(view, owner, 1, cx).unwrap();
+        let second = composer_at(view, owner, 1, cx).unwrap();
         assert_eq!(second.read(cx).text(), "", "not the other");
     });
     assert_eq!(composer_text(&view, cx), "", "nor the Composer");
 
-    let shown = crate::cockpit::surfaces::SurfaceId::SideChat(ids[0]);
+    let shown = SurfaceId::SideChat(ids[0]);
     view.update(cx, |view, cx| view.close_surface(owner, &shown, cx));
     tick(cx);
     cx.simulate_input("left");
@@ -495,15 +545,15 @@ fn a_side_chat_opened_from_the_plus_menu_takes_the_next_key(cx: &mut TestAppCont
     cx.simulate_keystrokes("y");
     assert_eq!(composer_text(&view, cx), "", "the Composer did not take the second letter");
     view.read_with(cx, |view, cx| {
-        let first = field_of(view, owner, 0, cx).unwrap();
-        let second = field_of(view, owner, 1, cx).unwrap();
+        let first = composer_at(view, owner, 0, cx).unwrap();
+        let second = composer_at(view, owner, 1, cx).unwrap();
         assert_eq!(first.read(cx).text(), "x", "the first field kept its own");
         assert_eq!(second.read(cx).text(), "y", "the new field took the letter");
     });
 }
 
-/// Deleting a Thread ends its side chats as closing their tabs does: each
-/// fork is retired, none left running where nothing can reach it.
+/// Deleting a Thread ends its side chats, one whose tab is closed too:
+/// each fork is retired, none left running where nothing can reach it.
 #[gpui::test]
 fn deleting_a_thread_retires_its_side_chats_forks(cx: &mut TestAppContext) {
     let (view, _fake, cx) = answered("side-chat-owner-deleted", cx);
@@ -512,27 +562,13 @@ fn deleting_a_thread_retires_its_side_chats_forks(cx: &mut TestAppContext) {
     let fork = view
         .read_with(cx, |view, cx| shown_fork(view, owner, cx))
         .expect("the side chat has its fork");
+    let tab = SurfaceId::SideChat(side_tabs(&view, owner, cx)[0]);
+    view.update(cx, |view, cx| view.close_surface(owner, &tab, cx));
     press_nav_verb(&view, owner, MenuVerb::Delete, cx);
     view.read_with(cx, |view, cx| {
         assert!(view.cockpit.read(cx).thread(owner).is_none(), "the Thread is gone");
         assert!(view.cockpit.read(cx).thread(fork).is_none(), "its side chat's fork went with it");
         assert!(!owns(view, fork, cx), "and the side chat with it");
-    });
-}
-
-/// ⌘W in the field ends its side chat, not the Thread, and the fork goes.
-#[gpui::test]
-fn cmd_w_in_the_side_chat_field_ends_its_tab(cx: &mut TestAppContext) {
-    let (view, _fake, cx) = answered("side-chat-cmd-w", cx);
-    open_chat(&view, cx);
-    let owner = owner(&view, cx);
-    assert_eq!(side_tabs(&view, owner, cx).len(), 1);
-    cx.simulate_keystrokes("cmd-w");
-    tick(cx);
-    assert!(side_tabs(&view, owner, cx).is_empty(), "the tab is gone");
-    view.read_with(cx, |view, cx| {
-        assert_eq!(view.focused_thread(cx), Some(owner), "the Thread stays");
-        assert_eq!(view.cockpit.read(cx).threads(), [owner], "the fork is retired");
     });
 }
 
@@ -554,7 +590,6 @@ fn the_palette_lists_no_side_chat_fork(cx: &mut TestAppContext) {
 fn a_tool_row_in_a_side_chat_unfolds_in_its_tab(cx: &mut TestAppContext) {
     let (view, fake, cx) = answered("side-chat-tool", cx);
     open_chat(&view, cx);
-    let owner = owner(&view, cx);
     cx.simulate_input("what is alpha?");
     cx.simulate_keystrokes("enter");
     tick(cx);
@@ -581,12 +616,12 @@ fn a_tool_row_in_a_side_chat_unfolds_in_its_tab(cx: &mut TestAppContext) {
     tick(cx);
     let chevron = view
         .read_with(cx, |view, cx| {
-            shown_pane(view, owner, cx, |pane, cx| pane.tool_bounds("side-tool", cx)).flatten()
+            shown_pane(view, cx, |pane, cx| pane.tool_bounds("side-tool", cx)).flatten()
         })
         .expect("the tool row draws in the tab")
         .center();
     let expanded = |view: &CockpitView, cx: &gpui::App| {
-        shown_pane(view, owner, cx, |pane, _| pane.tool_expanded("side-tool"))
+        shown_pane(view, cx, |pane, _| pane.tool_expanded("side-tool"))
     };
     assert_eq!(view.read_with(cx, |view, cx| expanded(view, cx)), Some(false));
     cx.simulate_click(chevron, gpui::Modifiers::none());
@@ -643,25 +678,23 @@ fn a_side_chat_keeps_two_machines_threads_apart(cx: &mut TestAppContext) {
         let elsewhere = |thread: ThreadKey| ThreadKey::fixture(u32::MAX, thread.thread().get());
         let chat = view.panel.side_chat.read(cx);
         assert_eq!(titles(view, owner, cx).0.len(), 1);
-        assert_eq!(chat.titles(elsewhere(owner)), (Vec::new(), 0));
-        assert_eq!(chat.shown_fork(elsewhere(owner)), None);
+        assert!(chat.titles(elsewhere(owner)).is_empty());
         assert!(owns(view, fork, cx));
         assert!(!chat.owns(elsewhere(fork)));
         assert_eq!(chat.tab_of(elsewhere(fork)), None);
     });
 }
 
-/// A tab closed before its fork lands takes that fork with it: the window
-/// stays on the Thread, one Pane, and the fork is retired.
+/// A side chat deleted before its fork lands takes that fork with it: the
+/// window stays on the Thread, one Pane, and the fork is retired.
 #[gpui::test]
-fn a_fork_that_lands_after_its_tab_closed_is_retired(cx: &mut TestAppContext) {
-    let (view, fake, cx) = answered("side-chat-closed-early", cx);
+fn a_fork_that_lands_after_its_chat_was_deleted_is_retired(cx: &mut TestAppContext) {
+    let (view, fake, cx) = answered("side-chat-deleted-early", cx);
     let owner = owner(&view, cx);
     view.update(cx, |view, cx| view.open_side_chat(owner, cx));
     let id = side_tabs(&view, owner, cx)[0];
     assert!(view.read_with(cx, |view, cx| shown_fork(view, owner, cx)).is_none(), "not landed yet");
-    let tab = crate::cockpit::surfaces::SurfaceId::SideChat(id);
-    view.update(cx, |view, cx| view.close_surface(owner, &tab, cx));
+    view.update(cx, |view, cx| view.delete_side_chat(owner, id, cx));
     tick(cx);
     tick(cx);
     assert_eq!(fake.forks.borrow().len(), 1, "the fork was asked");
@@ -672,9 +705,9 @@ fn a_fork_that_lands_after_its_tab_closed_is_retired(cx: &mut TestAppContext) {
     });
 }
 
-/// Two Threads' side chats wait on forks; the first tab closes before
-/// either lands. Each fork goes to the tab of the Thread it was made from:
-/// the closed tab's is retired, the other tab takes its own.
+/// Two Threads' side chats wait on forks; the first is deleted before
+/// either lands. Each fork goes to the chat of the Thread it was made from:
+/// the deleted one's is retired, the other takes its own.
 #[gpui::test]
 fn each_fork_lands_in_the_tab_of_the_thread_it_forks(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("side-chat-two-owners", 2);
@@ -701,14 +734,14 @@ fn each_fork_lands_in_the_tab_of_the_thread_it_forks(cx: &mut TestAppContext) {
         view.open_side_chat(first, cx);
         view.open_side_chat(second, cx);
     });
-    let tab = crate::cockpit::surfaces::SurfaceId::SideChat(side_tabs(&view, first, cx)[0]);
-    view.update(cx, |view, cx| view.close_surface(first, &tab, cx));
+    let id = side_tabs(&view, first, cx)[0];
+    view.update(cx, |view, cx| view.delete_side_chat(first, id, cx));
     tick(cx);
     tick(cx);
     assert_eq!(fake.forks.borrow().len(), 2, "both forks were asked");
     view.read_with(cx, |view, cx| {
-        assert_eq!(view.panes.len(), 2, "no fork is a Pane");
-        assert_eq!(view.focused_thread(cx), Some(first), "the window stays");
+        assert_eq!(view.panes.len(), 3, "the fork kept is the third");
+        assert_eq!(view.board_thread(cx), Some(first), "the window stays");
         let fork = shown_fork(view, second, cx).expect("the second tab took a fork");
         assert!(holds(view, fork, "beta", cx), "the second Thread's own fork");
         assert_eq!(view.cockpit.read(cx).threads().len(), 3, "the first fork is retired");
@@ -762,8 +795,7 @@ fn a_server_from_before_fork_of_still_gives_the_waiting_tab_its_fork(cx: &mut Te
     open_chat(&view, cx);
     assert_eq!(fake.forks.borrow().len(), 1, "the fork was asked");
     view.read_with(cx, |view, cx| {
-        assert_eq!(view.focused_thread(cx), Some(owner), "the window stays");
-        assert_eq!(view.panes.len(), 1, "the fork is no Pane");
+        assert_eq!(view.board_thread(cx), Some(owner), "the window stays");
         let fork = shown_fork(view, owner, cx).expect("the tab took its fork");
         assert!(holds(view, fork, "alpha", cx), "the owner's own fork");
     });
@@ -1044,8 +1076,8 @@ fn a_side_chat_requests_alert_opens_its_tab(cx: &mut TestAppContext) {
     tick(cx);
     tick(cx);
     view.read_with(cx, |view, cx| {
-        assert_eq!(view.focused_thread(cx), Some(owner));
-        assert_eq!(view.shown_surface(0, cx), Some(crate::cockpit::surfaces::SurfaceId::SideChat(id)));
+        assert_eq!(view.board_thread(cx), Some(owner));
+        assert_eq!(view.shown_surface(0, cx), Some(SurfaceId::SideChat(id)));
     });
     assert!(cx.debug_bounds("question-island").is_some(), "its request shows");
 }
@@ -1065,7 +1097,7 @@ fn lands_on_the_card(
     from: &str,
     cx: &mut gpui::VisualTestContext,
 ) {
-    view.read_with(cx, |view, cx| assert_eq!(view.focused_thread(cx), Some(owner), "{from}"));
+    view.read_with(cx, |view, cx| assert_eq!(view.board_thread(cx), Some(owner), "{from}"));
     let card = cx.debug_bounds("question-island").unwrap_or_else(|| panic!("no card {from}"));
     let chat = cx.debug_bounds("side-chat").unwrap_or_else(|| panic!("no side chat {from}"));
     assert!(chat.contains(&card.center()), "{from}: {card:?} in {chat:?}");
@@ -1093,7 +1125,7 @@ fn a_press_on_a_waiting_side_chats_row_opens_its_card(cx: &mut TestAppContext) {
     lands_on_the_card(&view, owner, "from a shut Panel", cx);
 
     view.update(cx, |view, cx| {
-        view.upsert_surface(owner, crate::cockpit::surfaces::SurfaceId::Overview, cx)
+        view.upsert_surface(owner, SurfaceId::Overview, cx)
     });
     settles(cx);
     assert!(cx.debug_bounds("side-chat").is_none(), "another tab is shown");
@@ -1102,7 +1134,7 @@ fn a_press_on_a_waiting_side_chats_row_opens_its_card(cx: &mut TestAppContext) {
 
     view.update(cx, |view, cx| view.toggle_panel_now(cx));
     press_row(other, cx);
-    view.read_with(cx, |view, cx| assert_eq!(view.focused_thread(cx), Some(other)));
+    view.read_with(cx, |view, cx| assert_eq!(view.board_thread(cx), Some(other)));
     press_row(owner, cx);
     lands_on_the_card(&view, owner, "from another Thread", cx);
 }
@@ -1193,7 +1225,7 @@ fn the_next_decision_key_opens_a_waiting_side_chat(cx: &mut TestAppContext) {
     tick(cx);
     tick(cx);
     view.read_with(cx, |view, cx| {
-        assert_eq!(view.shown_surface(0, cx), Some(crate::cockpit::surfaces::SurfaceId::SideChat(id)));
+        assert_eq!(view.shown_surface(0, cx), Some(SurfaceId::SideChat(id)));
     });
     assert!(cx.debug_bounds("question-island").is_some(), "its request shows");
 }

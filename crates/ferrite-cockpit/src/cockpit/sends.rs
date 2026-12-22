@@ -530,10 +530,6 @@ impl CockpitView {
 
     /// ⏎, with what a message does if a turn runs.
     pub(super) fn submit_as(&mut self, follow_up: FollowUp, window: &mut Window, cx: &mut Context<Self>) {
-        if self.side_chat_holds_focus(window, cx) {
-            self.submit_side_chat(cx);
-            return;
-        }
         if self.panes.get(self.focused(cx)).map(|pane| pane.read(cx).composer.clone()).is_some_and(|line| line.update(cx, |line, cx| line.holds_send(window, cx))) {
             return;
         }
@@ -639,13 +635,9 @@ impl CockpitView {
     pub(super) fn unqueue_from_backspace(
         &mut self,
         _: &ferrite_pane::composer::Backspace,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Nor does one in the side chat's.
-        if self.side_chat_holds_focus(window, cx) {
-            return;
-        }
         // ⌫ in the palette's line edits the query, never the queue.
         if self.floats.palette.is_some()
             || self.panes.get(self.focused(cx)).is_none_or(|pane| !pane.read(cx).is_main())
@@ -672,12 +664,6 @@ impl CockpitView {
 
     pub(super) fn interrupt(&mut self, _: &Interrupt, window: &mut Window, cx: &mut Context<Self>) {
         if self.close_popup(cx) {
-            return;
-        }
-        // In the side chat it stops the side chat, and nothing of the
-        // Thread beside it.
-        if self.side_chat_holds_focus(window, cx) {
-            self.interrupt_side_chat(window, cx);
             return;
         }
         if let Some(transcript) = self.panes.get(self.focused(cx)).and_then(|pane| pane.read(cx).transcript()) {

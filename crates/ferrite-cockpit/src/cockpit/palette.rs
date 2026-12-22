@@ -1191,7 +1191,7 @@ impl CockpitView {
             }
             Command::ReopenSurface => {
                 if let Some(thread) = thread {
-                    self.apply_surface(thread, surfaces::SurfaceAction::Reopen);
+                    self.reopen_surface(thread);
                     cx.notify();
                 }
             }
