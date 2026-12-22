@@ -1230,6 +1230,19 @@ impl Thread {
             && !self.native_queue.pending()
     }
 
+    /// Whether it works with nobody needed: a turn no Decision blocks, a
+    /// Subagent working, or a PR watch waiting on checks. A background
+    /// shell or monitor does not count, being as often a dev server as a
+    /// wait, nor does a Delegate: its own machine runs it.
+    fn at_work_unattended(&self) -> bool {
+        let view = self.activity.view();
+        let turn = self.turn_ahead() || (self.starting() && !self.awaiting.prompts.is_empty());
+        let blocked = || view.decisions().iter().any(|pending| pending.decision.blocks_execution());
+        (turn && !blocked())
+            || view.working_descendants() > 0
+            || self.pr_watch.on.iter().any(|watch| watch.cursor.checks_pending)
+    }
+
     fn has_active_managed_subagents(&self) -> bool {
         self.managed_subagents
             .values()
@@ -5027,6 +5040,12 @@ impl Engine {
     /// the Server may stop or restart at without cutting an agent off.
     pub fn idle(&self) -> bool {
         self.bootstraps.is_empty() && self.threads.values().all(Thread::at_rest)
+    }
+
+    /// Whether any agent works with nobody needed: what the Server keeps
+    /// its computer awake for.
+    pub fn agents_at_work(&self) -> bool {
+        !self.bootstraps.is_empty() || self.threads.values().any(Thread::at_work_unattended)
     }
 
     /// An open Thread's Attention, as the Server knows it (ADR 0015): a
