@@ -92,17 +92,19 @@ impl FilesView {
                     .child(SharedString::from(tab.name())),
             );
             if let TabBody::Code(editor) = &tab.body {
-                let word = match editor.read(cx).save_state() {
-                    SaveState::Saving(_) => Some("Saving"),
-                    SaveState::Saved => Some("Saved"),
+                let editor = editor.read(cx);
+                let word = match editor.save_state() {
+                    SaveState::Saving(_) => Some(("Saving", TEXT_3)),
+                    _ if editor.is_gone() => Some(("Deleted", DANGER)),
+                    SaveState::Saved => Some(("Saved", TEXT_3)),
                     _ => None,
                 };
-                if let Some(word) = word {
+                if let Some((word, ink)) = word {
                     head = head.lead(
                         div()
                             .debug_selector(|| "files-save-state".into())
                             .flex_shrink_0()
-                            .text_color(rgb(TEXT_3))
+                            .text_color(rgb(ink))
                             .child(word),
                     );
                 }

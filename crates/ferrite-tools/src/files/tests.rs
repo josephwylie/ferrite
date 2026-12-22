@@ -1003,6 +1003,24 @@ fn closing_a_rendered_file_that_changed_on_disk_shows_the_question(cx: &mut Test
     assert_eq!(tab_names(&view, cx), [("lib.rs".to_string(), false)], "answered, it closes");
 }
 
+/// A file deleted under its tab says so once the tab is shown, until the
+/// file is back.
+#[gpui::test]
+fn a_deleted_file_says_so_and_keeps_its_text(cx: &mut TestAppContext) {
+    let (view, _kept, file, editor, cx) = open_editor("deleted", cx);
+    let text = editor.read_with(cx, |e, _| e.text().to_string());
+    open(&view, &file.with_file_name("other.rs"), true, cx);
+    std::fs::remove_file(&file).unwrap();
+    click(cx, "files-tab-0");
+    assert!(editor.read_with(cx, |e, _| e.is_gone()));
+    assert!(shows(cx, "files-save-state"), "the row says so");
+    assert_eq!(editor.read_with(cx, |e, _| e.text().to_string()), text);
+    std::fs::write(&file, &text).unwrap();
+    view.update(cx, |view, cx| view.follow_disk(thread(), cx));
+    tick(cx);
+    assert!(!shows(cx, "files-save-state"));
+}
+
 #[gpui::test]
 fn a_failed_reload_says_so_and_keeps_the_buffer(cx: &mut TestAppContext) {
     let (_view, _kept, file, editor, cx) = open_editor("reload-fails", cx);

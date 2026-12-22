@@ -119,6 +119,14 @@ impl Tab {
         }
     }
 
+    /// Read the file again, for what changed on disk.
+    pub(super) fn follow_disk(&self, cx: &mut gpui::App) {
+        match &self.body {
+            TabBody::Code(editor) => editor.update(cx, |editor, cx| editor.follow_disk(cx)),
+            TabBody::Unshown(_) => {}
+        }
+    }
+
     /// The rendered face reads the editor's text as it is now.
     pub(super) fn follow_text(&mut self, editor: &Editor, cx: &gpui::App) {
         if let Reading::Rendered(rendered) = &mut self.reading {

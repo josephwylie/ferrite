@@ -404,6 +404,7 @@ impl FilesView {
         if let Some(at) = files.tabs.iter().position(|tab| tab.path == path) {
             files.active = Some(at);
             files.tabs[at].preview &= !keep;
+            files.tabs[at].follow_disk(cx);
         } else {
             let preview = files.preview_tabs && !keep;
             let settings = files.settings;
@@ -642,6 +643,7 @@ impl FilesView {
     fn select_tab(&mut self, thread: ThreadKey, at: usize, cx: &mut Context<Self>) {
         if let Some(files) = self.files_of(thread) {
             files.active = Some(at);
+            files.tabs[at].follow_disk(cx);
             files.tab_scroll.reveal(at);
             cx.notify();
         }
@@ -783,17 +785,11 @@ impl FilesView {
     /// The buffers of `thread` that hold no edits of their own take their
     /// file's new text.
     pub fn follow_disk(&self, thread: ThreadKey, cx: &mut Context<Self>) {
-        let editors: Vec<_> = self
-            .files_ref(thread)
-            .into_iter()
-            .flat_map(|files| files.tabs.iter())
-            .filter_map(|tab| match &tab.body {
-                TabBody::Code(editor) => Some(editor.clone()),
-                TabBody::Unshown(_) => None,
-            })
-            .collect();
-        for editor in editors {
-            editor.update(cx, |editor, cx| editor.follow_disk(cx));
+        let Some(files) = self.files_ref(thread) else {
+            return;
+        };
+        for tab in &files.tabs {
+            tab.follow_disk(cx);
         }
     }
 
