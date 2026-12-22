@@ -692,3 +692,30 @@ run on. The text above stands as the record of the first decision. ADR
 
 `stop`, a signal, logout, shutdown and a crash are unchanged. Each still
 ends every Session, and the next Server resumes the open Threads.
+
+## Amendment (2026-12-22): the Server keeps its computer awake
+
+A computer that sleeps mid-turn stalls every agent on it, so the Server
+holds off its computer's idle sleep while they work. It is the Server's
+because the Sessions are: a window may be on another computer, or closed.
+
+- **What holds it.** `Engine::agents_at_work` alone decides, asked once a
+  pass: a turn no Decision blocks, a Subagent working after its turn, or a
+  PR watch whose checks still run (ADR 0046). A Subagent hosted for another
+  machine counts too. A Decision waiting, a watch kept `until: merged`, a
+  background shell or monitor, and a Delegate on another machine do not:
+  each can last for days, or runs elsewhere. A Delegate here is a Thread
+  here, and counts as one.
+- **How long.** `GRACE`, 60 s, past the last of it, so turns back to back
+  are one hold. Turning the setting off lets go at once.
+- **How it is held.** One hold in the process, that ends with it however it
+  ends: a Windows power request, whose handle closes; `caffeinate -i -w
+  <pid>` on macOS; `systemd-inhibit --what=sleep` on Linux, its command
+  reading a pipe that closes. The screen may still turn off, and closing a
+  laptop's lid still sleeps it. A system that refuses is asked again after
+  5 s, doubling to 10 minutes.
+- **A restart lets go before its successor takes over** (ADR 0054). On
+  Unix the successor is the same pid, so `caffeinate` would outlive the
+  `exec` and stand beside the successor's.
+- **The setting** is the machine's own (`ServerDefaults::keep_awake`), on
+  by default. A Server from before it does not hold its computer awake.
