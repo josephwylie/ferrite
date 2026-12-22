@@ -280,6 +280,7 @@ impl Server {
         if let Err(error) = self.engine.browser_store().flush() {
             ferrite_core::log!("server: not every record was written before restarting: {error}");
         }
+        self.keep_awake.let_go();
         match successor.replace(&handoff) {
             Ok(()) => {
                 self.engine.quit();

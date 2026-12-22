@@ -55,6 +55,7 @@ mod drive;
 mod factory;
 mod github;
 mod handoff;
+mod keep_awake;
 pub mod peers;
 mod places;
 mod pr_watch;
@@ -275,6 +276,7 @@ pub fn run(options: Options) -> i32 {
     server.browser_requests = browser_requests;
     server.tools = tools;
     server.accepting = accepting;
+    server.keep_awake = keep_awake::KeepAwake::new(Box::new(keep_awake::take));
     server.apply_settings(&settings);
     // What it runs on, before any Thread it reopens starts.
     server.accounts_to_engine();
@@ -648,6 +650,8 @@ struct Server {
     delegation: delegates::Delegation,
     /// Ephemeral hosted remote subagent Sessions and pending MCP tool calls.
     subagents: subagents::SubagentRuntime,
+    /// Holds this computer awake while its agents work.
+    keep_awake: keep_awake::KeepAwake,
     /// How long the pump sleeps when nothing wakes it: [`PACE`], or a
     /// test's.
     pace: Pace,
@@ -744,6 +748,8 @@ impl Server {
             delegation: delegates::Delegation::new(Arc::new(peers::Peers::new(settings_dir.clone()))),
             subagents: Default::default(),
             settings_dir,
+            // Nor does it hold the operator's computer awake.
+            keep_awake: keep_awake::KeepAwake::new(Box::new(|| Err(io::Error::other("a test's machine")))),
             pace: PACE,
             #[cfg(test)]
             passes: Arc::default(),
@@ -799,6 +805,8 @@ impl Server {
             self.serve_delegates();
             self.serve_subagents();
             self.serve_wakes();
+            self.keep_awake
+                .step(self.engine.agents_at_work() || self.subagents.hosted_at_work());
             self.warn_expiring();
             self.places.rest();
             self.tell_resting();
@@ -1580,6 +1588,7 @@ impl Server {
         self.forge = settings.forge_hosts.review_config();
         self.factory_agent = factory::default_agent(settings);
         self.factory.set_limit(settings.factory_tasks_at_once);
+        self.keep_awake.on = settings.keep_awake;
     }
 
     /// A first send that settled answers the command that started it.
