@@ -2041,6 +2041,45 @@ fn completion_observation_is_quiet_factual_and_unchanged_after_reopen() {
     );
 }
 
+/// A turn after a crash is timed from its own start, not the crashed
+/// turn's: on the working line and in the row its end leaves.
+#[test]
+fn a_turn_after_a_crash_counts_from_its_own_start() {
+    let clock = ferrite_core::clock::ThreadFixture::install(ferrite_core::clock::now());
+    let (mut cockpit, fake) = cockpit("crash-clock");
+    let thread = cockpit.open(cockpit.first_machine(), Provider::Claude, main_choice()).unwrap();
+    let say = |event| fake.streams.borrow().last().unwrap().send(event).unwrap();
+    let _ = cockpit.send(thread, "one".into());
+    say(text("wor"));
+    cockpit.pump();
+    say(SessionEvent::Closed { reason: "the agent crashed".into() });
+    cockpit.pump();
+    clock.advance(Duration::from_secs(2 * 60 * 60));
+    let _ = cockpit.send(thread, "two".into());
+    say(text("words"));
+    cockpit.pump();
+    clock.advance(Duration::from_secs(5));
+    let working = cockpit.thread(thread).unwrap().transcript().turn_elapsed();
+    assert_eq!(working, Some(Duration::from_secs(5)));
+
+    say(ended());
+    cockpit.pump();
+    let worked = |cockpit: &Cockpit| -> Vec<Option<u64>> {
+        let open = cockpit.thread(thread).unwrap();
+        let blocks = open.transcript().blocks().iter();
+        blocks
+            .filter_map(|block| match &block.body {
+                Body::TurnEnd(end) if end.completed() => Some(end.elapsed_ms),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(worked(&cockpit), [Some(5_000)]);
+    cockpit.park(thread).now().unwrap();
+    cockpit.revive(thread).now().unwrap();
+    assert_eq!(worked(&cockpit), [Some(5_000)], "read back from the log");
+}
+
 #[test]
 fn completion_observations_follow_only_accepted_live_turn_ends() {
     use ferrite_core::activity::{ActivityEvent, AgentKey, ExecutionEvent, Subject};

@@ -2440,6 +2440,8 @@ impl Transcript {
                 if matches!(self.status, Status::Streaming | Status::Blocked) {
                     self.status = Status::Idle;
                 }
+                // A closed Session stays closed, and its turn is over too.
+                self.turn_started = None;
                 self.progress.disconnected();
                 Update {
                     dirty: self.retire_tools(Retire::All),
