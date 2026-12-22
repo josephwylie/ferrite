@@ -8,6 +8,7 @@ history stays) and revives it later in place.
 
 - `thread-start` starts a Claude Thread in the Project and shows it in the sidebar and Pane.
 - `thread-prompt` sends a prompt; the reply appears in the transcript and attention goes `done`.
+- `thread-steer` sends a message while a turn runs: it steers that turn or waits for the next.
 - `thread-read` returns the transcript tail as text.
 - `thread-effort` steps the Thread's or the draft's effort from the keyboard.
 - `thread-rename` changes the title in the sidebar and Pane header.
@@ -17,6 +18,7 @@ history stays) and revives it later in place.
 ## How to get to it (user POV)
 
 - `cmd-t` / `cmd-n` or `New thread` in the sidebar, then type in the prompt box.
+- While a turn runs, `enter` steers it and `cmd-enter` queues for the next turn; Settings, `Message while an agent works`, swaps the two.
 - `cmd-w` parks, `cmd-o` brings back the last parked.
 - `ctrl-<` / `ctrl->` (Ctrl+Shift+`,` and `.`) lower and raise the effort a rung.
 - Double-click the Pane title to rename. A single click opens the Thread's menu under
@@ -34,6 +36,7 @@ Preconditions:
 - **Model really pinned.** `. /tmp/fv-$FV_RUN/run.env; pgrep -P $SERVER_PID -fl claude` (Linux: `-af`; Windows: the `Get-CimInstance` line in `SKILL.md`, "Windows") shows `--model haiku`; the Pane footer chip reads `Haiku …` (Linux: `fv text view-thread-1` lists it).
 - **Prompt from the keyboard.** With the Thread focused, `fv click --selector composer-block`, `fv type "…"`, `fv key enter`; settle with `fv cli -- agent wait <id>`.
 - **Prompt (scripting).** Run `fv cli -- agent prompt 1 "Reply with exactly the word PINEAPPLE and nothing else. Use no tools." --wait --timeout-ms 90000`. Exit 0, `attention: done`, `provider_session` set.
+- **Steer and queue.** Run `fv cli -- agent prompt 1 "Run the shell command: sleep 20. Then say DONE."`; allow it if a Decision asks. While the sleep runs, `fv click --selector composer-block`, `fv type "also say KIWI"`, `fv key enter`: `fv shot steer-unread` shows the message in the chat at once, dimmed, with the steer mark and `Not read yet` (`fv find transcript-unread` answers bounds; `unread-edit` and `unread-remove` take it back). When the sleep ends the same bubble turns solid. `fv type "then say PLUM"`, `fv key cmd-enter` puts one in the strip over the composer instead, and it runs as its own turn. Grok cannot be steered, so both keys queue.
 - **Read.** Run `fv cli -- agent read 1 --lines 20`. `text` holds the prompt line and `PINEAPPLE`. `fv shot thread-replied`: the bubble and `PINEAPPLE` are visible in the Pane.
 - **Effort from the keyboard.** Haiku takes no effort, so start with `--args=--model --args=sonnet`; nothing has to be sent. `fv click --selector composer-block`, `fv key "ctrl->"`: the footer chip's level goes up one (`fv shot effort-raised`), with no picker. `fv key "ctrl-<"` takes it down; at `Low` it stays. While a turn runs the chip holds and a toast says why.
 - **Rename.** Run `fv cli -- thread rename 1 "Renamed probe"`. Answer `title: "Renamed probe"`; `fv shot thread-renamed` shows the new title in the sidebar and header (Linux: `fv text view-title` reads `Renamed probe`, and `fv text nav-list` lists it under `verify`).
