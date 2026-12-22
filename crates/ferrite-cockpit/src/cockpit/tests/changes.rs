@@ -61,6 +61,22 @@ fn changes_follow_the_agents_edits_without_a_refresh(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(cx, |view, cx| view.tools.changes.read(cx).files_read(Diff::Changes(thread))), Some(1));
 }
 
+/// With no agent at work: the operator edits a file, then commits in a
+/// terminal, and the tab in view shows each.
+#[gpui::test]
+fn changes_follow_the_operators_edits_and_commits(cx: &mut TestAppContext) {
+    let (view, _fake, repo, thread, cx) = window_with_agent("changes-operator", cx);
+    opened(&view, thread, cx);
+    assert!(!view.read_with(cx, |view, cx| view.tools.changes.read(cx).lists(thread, "c.rs")));
+    std::fs::write(repo.join("c.rs"), "mine\n").unwrap();
+    until_swept(cx, |cx| view.read_with(cx, |view, cx| view.tools.changes.read(cx).lists(thread, "c.rs")));
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "from a terminal"]);
+    until_swept(cx, |cx| {
+        view.read_with(cx, |view, cx| view.tools.changes.read(cx).files_read(Diff::Changes(thread))) == Some(0)
+    });
+}
+
 /// The window's side of the Changes' menu: the scope picker opens it with
 /// the scopes and the view's verbs, a row picked runs on the diff and
 /// reads it again, and a file's `↗` opens it in Files. The

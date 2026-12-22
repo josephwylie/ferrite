@@ -542,6 +542,66 @@ fn a_prs_code_view_reads_the_published_diff(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("changes-reviewed-0").is_some());
 }
 
+/// A push from anywhere moves the PR's head: the Code in view is read
+/// again, with no press.
+#[gpui::test]
+fn a_prs_code_is_read_again_when_its_head_moves(cx: &mut TestAppContext) {
+    use ferrite_core::pull_request::PrTarget;
+    use ferrite_reviewr::forge::{Merge, PrSnapshot, PrState, PrView, Sync};
+    use ferrite_tools::changes::Diff;
+    let (view, thread, _fake, cx) = with_pr("pr-code-head", ferrite_core::protocol::WirePrState::Open, cx);
+    let publish = |head: &str, files: &[&str], cx: &mut gpui::VisualTestContext| {
+        let pr = PrSnapshot {
+            number: 48,
+            title: "Nav rows keep their height".into(),
+            url: "https://github.com/o/r/pull/48".into(),
+            body: String::new(),
+            author: None,
+            author_avatar_url: None,
+            updated_at: None,
+            changed_files: None,
+            additions: None,
+            deletions: None,
+            state: PrState::Open,
+            is_draft: false,
+            head_ref: "fix/nav".into(),
+            head_is_fork: false,
+            head_oid: head.into(),
+            base_ref: "main".into(),
+            merge: Merge::Clean,
+            sync: Sync::InSync,
+            checks: Vec::new(),
+            comments: Vec::new(),
+            comments_truncated: false,
+            checks_truncated: false,
+        };
+        let diff: String = files
+            .iter()
+            .map(|file| format!("diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n@@ -1 +1 @@\n-old\n+new\n"))
+            .collect();
+        view.update(cx, |view, cx| {
+            let path = view.thread_path(thread, cx).unwrap();
+            view.cockpit.update(cx, |cockpit, _| {
+                cockpit.fixture_forge(path.clone(), PrView::Pr(Box::new(pr)));
+                cockpit.fixture_forge_diff(path, 48, ferrite_core::protocol::sides_of_unified(&diff));
+            });
+        });
+    };
+    let read = |cx: &mut gpui::VisualTestContext| {
+        view.read_with(cx, |view, cx| {
+            view.tools.changes.read(cx).files_read(Diff::PullRequest(PrTarget::thread(thread, 48)))
+        })
+    };
+    publish("aaaa", &["a.rs"], cx);
+    view.update(cx, |view, cx| view.open_pr_surface(thread, cx));
+    tick(cx);
+    click("pr-tab-Code", cx);
+    until(cx, |cx| read(cx) == Some(1));
+
+    publish("bbbb", &["a.rs", "b.rs"], cx);
+    until_swept(cx, |cx| read(cx) == Some(2));
+}
+
 /// The PR's header and views are stops in the Panel's row of controls: the
 /// keyboard reaches each, a segment is chosen by ⏎ and says so, and the PR's
 /// menu hands the keyboard back to the number it opened from.
