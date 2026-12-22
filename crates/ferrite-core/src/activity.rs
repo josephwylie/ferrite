@@ -13,6 +13,10 @@ use crate::transcript::{self, BlockId, Input, Lexer, Transcript};
 use crate::{Decision, SessionEvent, ToolResult, TurnOutcome};
 
 mod paged;
+mod pass;
+
+pub use paged::Roster;
+pub use pass::{Carried, Heard, Pass, Standing, Told};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub struct AgentKey(String);
@@ -97,7 +101,7 @@ impl AgentStatus {
 /// took and, when its stamp can be read, the wall time it ended (T3's
 /// `startedAt` and `completedAt`). Kept with the agent, not its transcript,
 /// so it outlives the transcript's eviction and comes back on replay.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AgentRan {
     pub took: Duration,
     pub ended: Option<SystemTime>,
@@ -366,6 +370,16 @@ pub struct ActivityLimits {
     pub content_bytes_per_subject: usize,
     pub dedup_ids_per_subject: usize,
 }
+impl ActivityLimits {
+    /// Nothing falls away.
+    pub const NONE: Self = Self {
+        max_children: usize::MAX,
+        blocks_per_subject: usize::MAX,
+        content_bytes_per_subject: usize::MAX,
+        dedup_ids_per_subject: usize::MAX,
+    };
+}
+
 impl Default for ActivityLimits {
     fn default() -> Self {
         Self {
@@ -403,6 +417,8 @@ struct Record {
     steer: bool,
     /// Said by history content (`SubjectState::past`).
     past: bool,
+    /// The last of the deltas that joined it.
+    last: u64,
     stream: Option<(String, bool)>, // item identity, thinking versus answer
     content_id: Option<String>,
     input: Input,
@@ -443,6 +459,13 @@ enum Trimmed {
     Oversized,
 }
 
+/// The first line of a page, and how its Subject stood there.
+#[derive(Clone)]
+struct Start {
+    at: u64,
+    standing: Standing,
+}
+
 struct SubjectState {
     transcript: Transcript,
     highlights: Receiver<Input>,
@@ -481,10 +504,9 @@ struct SubjectState {
     // against another subject's live records when the identities join; reload their combined stored stream.
     rehydrated: bool,
     truncated: bool,
-    /// Where the newest page starts, in an Activity opened from one
-    /// (`Activity::open`): records before it draw unseen rows, there for
-    /// what lands on them. Zero otherwise, which no record comes before.
-    page_start: u64,
+    /// Where the content held begins, when the history before it is not
+    /// here: records before it draw unseen rows, there for what lands on them.
+    start: Option<Start>,
     /// The history before what is loaded (`Activity::next_page`).
     older: Option<Place>,
 }
@@ -516,7 +538,7 @@ impl SubjectState {
             retained: true,
             rehydrated: false,
             truncated: false,
-            page_start: 0,
+            start: None,
             older: None,
         }
     }
@@ -719,7 +741,7 @@ impl SubjectState {
             return transcript::Update::default();
         }
         let newest = self.transcript.blocks().last().map(|block| block.id);
-        let mut update = self.transcript.apply(input.clone());
+        let update = self.transcript.apply(input.clone());
         if !update.evicted.is_empty() {
             self.truncated = true;
             self.older = None;
@@ -756,6 +778,7 @@ impl SubjectState {
             .is_some_and(|last| {
                 if append_delta(&mut last.input, &input) {
                     last.bytes += bytes;
+                    last.last = sequence;
                     true
                 } else {
                     false
@@ -768,6 +791,7 @@ impl SubjectState {
                 sequence,
                 steer,
                 past: self.past,
+                last: sequence,
                 stream,
                 content_id,
                 input,
@@ -791,6 +815,18 @@ impl SubjectState {
         record.reach = record.reach.max(reach);
         adopt_orphans(&mut self.records, at);
         self.bytes += bytes;
+        let update = self.keep_to(limits, update);
+        self.prune_timings(limits);
+        update
+    }
+
+    /// Let the oldest records over `limits` go. `update` is what the newest
+    /// did.
+    fn keep_to(
+        &mut self,
+        limits: ActivityLimits,
+        mut update: transcript::Update,
+    ) -> transcript::Update {
         match self.trim(limits) {
             Trimmed::Nothing => {}
             Trimmed::Front { through, reach } => {
@@ -807,7 +843,6 @@ impl SubjectState {
             }
             Trimmed::Oversized => update = merge_updates(update, self.rebuild(limits)),
         }
-        self.prune_timings(limits);
         update
     }
 
@@ -866,8 +901,15 @@ impl SubjectState {
                 trimmed = Trimmed::Oversized;
             }
         }
-        // Records that drew no row take nothing away from what shows.
-        if !matches!(trimmed, Trimmed::Nothing | Trimmed::Front { reach: None, .. }) {
+        // Records that drew no row, or one that is only held, take nothing
+        // away from what shows.
+        let shown = |row: BlockId| self.start.is_none() || !row.held();
+        let dropped = match trimmed {
+            Trimmed::Nothing => false,
+            Trimmed::Front { reach, .. } => reach.is_some_and(shown),
+            Trimmed::Oversized => true,
+        };
+        if dropped {
             self.truncated = true;
             self.older = None;
             self.coverage = TranscriptCoverage::Partial;
@@ -983,6 +1025,7 @@ impl SubjectState {
             sequence,
             steer: false,
             past: false,
+            last: sequence,
             stream: None,
             content_id: None,
             input,
@@ -1005,15 +1048,17 @@ impl SubjectState {
             .collect();
         let prompted = self.transcript.prompted();
         let (lexer, highlights) = Lexer::new();
-        let mut settled = Some(self.transcript.settled().to_vec()).filter(|_| self.page_start > 0);
+        let mut start = self.start.clone();
+        let settled = start.is_some().then(|| self.transcript.settled().to_vec());
+        let mut settled = settled.unwrap_or_default();
         self.transcript = Transcript::with_capacity(Arc::new(lexer), limits.blocks_per_subject);
         self.highlights = highlights; // drops answers for the old content revision
         self.authors.clear();
         for at in 0..self.records.len() {
-            if self.records[at].sequence >= self.page_start {
-                if let Some(settled) = settled.take() {
-                    self.transcript.hide(settled);
-                }
+            let sequence = self.records[at].sequence;
+            if let Some(start) = start.take_if(|start| start.at <= sequence) {
+                self.transcript.hide(std::mem::take(&mut settled));
+                self.transcript.stand(start.standing.transcript);
             }
             let serial = at as u64;
             let record = &mut self.records[at];
@@ -1047,13 +1092,16 @@ impl SubjectState {
                 self.forget_authors(&update);
             }
         }
-        if let Some(settled) = settled {
+        if let Some(start) = start {
             self.transcript.hide(settled);
+            self.transcript.stand(start.standing.transcript);
         }
         self.serials = self.records.len() as u64;
         self.transcript
             .set_earlier_dropped(self.truncated || self.older.is_some());
         self.transcript.restore_runtime(runtime);
+        // Nothing lands on a held row by being drawn again.
+        self.transcript.landed();
         if self.retained {
             self.transcript.keep_prompted(prompted);
         }
@@ -1066,7 +1114,7 @@ impl SubjectState {
                 .map(|block| block.id)
                 .collect(),
             evicted,
-            boundary: None,
+            ..Default::default()
         }
     }
 
@@ -1119,6 +1167,7 @@ impl SubjectState {
                             sequence: old_sequence,
                             steer: false,
                             past: self.past,
+                            last: sequence,
                             stream: stream.clone(),
                             content_id: id.clone(),
                             input: input.clone(),
@@ -2449,6 +2498,8 @@ impl Activity {
                 target.state.retained |= source.state.retained;
                 target.state.rehydrated |= source.state.rehydrated;
                 target.state.truncated |= source.state.truncated;
+                target.state.start = target.state.start.take().or(source.state.start.take());
+                target.state.older = target.state.older.or(source.state.older);
                 target.state.transcript.share_turn(&source.state.transcript);
                 if target.state.coverage == TranscriptCoverage::Unavailable {
                     target.state.coverage = source.state.coverage;
@@ -3040,7 +3091,8 @@ fn attribute(
     if let Some(id) = consulted {
         authors.insert(id, serial);
     }
-    update.dirty.iter().copied().max().max(consulted)
+    let drawn = update.dirty.iter().copied().max().max(consulted);
+    drawn.or(update.held)
 }
 
 /// A result that came before its call's row wrote nothing; the start that

@@ -12,9 +12,11 @@ use crate::{Hunk, RateLimits, SessionEvent, ToolResult, TurnOutcome};
 
 mod highlight;
 mod markdown;
+mod standing;
 pub mod tools;
 pub use highlight::{language_for_path, tokens as highlight_tokens, Lexer};
 use markdown::OpenSection;
+pub(crate) use standing::Standing;
 pub use tools::display_tool_name;
 use tools::{result_summary, tool_summary};
 
@@ -988,6 +990,8 @@ pub enum Input {
 pub struct Update {
     /// Exactly the Blocks whose content changed.
     pub dirty: Vec<BlockId>,
+    /// The newest that changed of those that do not show (`Transcript::hide`).
+    pub(crate) held: Option<BlockId>,
     /// Blocks that fell off the far end of the transcript and no longer exist.
     pub evicted: Vec<BlockId>,
     /// A point the log is worth flushing at — never mid-delta.
@@ -1024,6 +1028,8 @@ pub struct Transcript {
     /// page not loaded yet, held for what still lands on them (`hide`).
     blocks: Vec<Block>,
     hidden: usize,
+    /// The held rows that changed (`landed`).
+    landed: std::collections::BTreeSet<BlockId>,
     last_id: u64,
     /// Monotonic presentation version for cached transcript renderers.
     revision: u64,
@@ -1401,6 +1407,7 @@ impl Transcript {
         Self {
             blocks: Vec::new(),
             hidden: 0,
+            landed: Default::default(),
             last_id: 0,
             revision: 0,
             section: OpenSection::default(),
@@ -1891,7 +1898,10 @@ impl Transcript {
             _ => {}
         }
         if self.hidden > 0 {
-            update.dirty.retain(|id| *id > HIDDEN_THROUGH);
+            let held = update.dirty.iter().filter(|id| id.held());
+            update.held = held.clone().max().copied();
+            self.landed.extend(held);
+            update.dirty.retain(|id| !id.held());
         }
         self.advance_revision();
         update
@@ -1921,13 +1931,14 @@ impl Transcript {
         }
         // What the fold cut (a rewind) stays evicted beside what the limit
         // trims.
-        let trimmed = self.evict();
-        if !trimmed.is_empty() {
-            self.earlier_dropped = true;
-            self.forget_evicted();
-            update.evicted.extend(trimmed);
-        }
+        update.evicted.extend(self.evict());
         update
+    }
+
+    /// Keep no more than `capacity` Blocks, now and from here on.
+    pub(crate) fn keep_at_most(&mut self, capacity: usize) -> Vec<BlockId> {
+        self.capacity = capacity;
+        self.evict()
     }
 
     /// Whether the turn that runs has its prompt, here or fallen away.
@@ -2070,7 +2081,7 @@ impl Transcript {
             return;
         }
         let mut rows = std::collections::HashMap::new();
-        let mut prompted = false;
+        let mut compacted = false;
         for (at, block) in settled.iter().enumerate() {
             match &block.body {
                 Body::Tool(tool) => {
@@ -2079,7 +2090,7 @@ impl Transcript {
                 Body::Visual(visual) => {
                     rows.insert(visual.id.clone(), at);
                 }
-                Body::Prompt(_) => prompted = true,
+                Body::Compaction(_) => compacted = true,
                 _ => {}
             }
         }
@@ -2088,7 +2099,7 @@ impl Transcript {
             let row = match &block.body {
                 Body::Tool(tool) => rows.get(&tool.call),
                 Body::Visual(visual) => rows.get(&visual.id),
-                Body::Prompt(_) | Body::TurnEnd(_) if !prompted => None,
+                Body::Compaction(_) if !compacted => None,
                 _ => continue,
             };
             match row {
@@ -3311,7 +3322,12 @@ impl Transcript {
     /// Drop the oldest Blocks once the Pane holds more than it keeps.
     fn evict(&mut self) -> Vec<BlockId> {
         let over = self.blocks().len().saturating_sub(self.capacity);
-        self.drop_blocks(self.hidden..self.hidden + over)
+        let evicted = self.drop_blocks(self.hidden..self.hidden + over);
+        if !evicted.is_empty() {
+            self.earlier_dropped = true;
+            self.forget_evicted();
+        }
+        evicted
     }
 
     /// A code Block stops changing the moment its fence closes — that is when
@@ -3572,7 +3588,9 @@ impl Transcript {
 
     fn push(&mut self, body: Body) -> BlockId {
         if matches!(body, Body::TurnEnd(_)) {
-            self.settle_compaction();
+            let settled = self.settle_compaction();
+            let held = settled.filter(|id| self.hidden > 0 && id.held());
+            self.landed.extend(held);
         }
         match body {
             Body::Prompt(_) => self.prompted = true,
@@ -3618,6 +3636,13 @@ fn next_id(last_id: &mut u64) -> BlockId {
 /// they load, then those of everything folded here.
 const HIDDEN_THROUGH: BlockId = BlockId(1 << 32);
 const SETTLED_THROUGH: BlockId = BlockId(1 << 40);
+
+impl BlockId {
+    /// Whether it names a row that does not show, where some are hidden.
+    pub(crate) fn held(self) -> bool {
+        self <= HIDDEN_THROUGH
+    }
+}
 
 /// How many early results wait for their rows; the oldest gives way.
 const ORPHAN_RESULTS: usize = 16;

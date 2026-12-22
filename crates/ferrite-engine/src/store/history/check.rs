@@ -3,7 +3,7 @@
 //! report, which holds counts, sizes and the names of what differs, never
 //! what was said.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Seek};
@@ -19,31 +19,32 @@ use ferrite_core::thread_log::Record;
 use ferrite_core::transcript::{Block, Body};
 use ferrite_core::ThreadId;
 
-use super::subject::{Piece, Run};
-use super::{History, Index, CUTS};
+use super::track::Piece;
+use super::{History, Run, CUTS};
 
-const WHOLE: ActivityLimits = ActivityLimits {
-    max_children: usize::MAX,
-    blocks_per_subject: usize::MAX,
-    content_bytes_per_subject: usize::MAX,
-    dedup_ids_per_subject: usize::MAX,
-};
+/// The calls that draw a row in `blocks`.
+fn calls(blocks: &[Block]) -> HashSet<&str> {
+    let tools = blocks.iter().filter_map(|block| match &block.body {
+        Body::Tool(tool) => Some(tool.call.as_str()),
+        _ => None,
+    });
+    tools.collect()
+}
 
-/// Everything a reader sees of one Subject that no Block holds.
-fn state(subject: SubjectView) -> Vec<(&'static str, String)> {
+/// Everything a reader sees of one Subject that no Block holds. A call's
+/// timing shows on its row, so only those of `calls` count.
+///
+/// Left out: `published`, how many calls so far may have moved the
+/// workspace, is read for whether it moved since, never for its value;
+/// `turn_started` and `turn_elapsed` read this process's clock; `revision`
+/// counts what this process did.
+pub(super) fn state(subject: SubjectView, calls: &HashSet<&str>) -> Vec<(&'static str, String)> {
     let transcript = subject.transcript();
-    let calls: HashSet<&str> = transcript
-        .blocks()
-        .iter()
-        .filter_map(|block| match &block.body {
-            Body::Tool(tool) => Some(tool.call.as_str()),
-            _ => None,
-        })
-        .collect();
     let timings: BTreeMap<&String, Duration> = subject
         .tool_timings()
         .iter()
         .filter(|(call, _)| calls.contains(call.as_str()))
+        // One still running tells this process's clock.
         .map(|(call, timing)| match timing {
             ToolTiming::Running(_) => (call, Duration::MAX),
             ToolTiming::Done(took) => (call, *took),
@@ -74,6 +75,7 @@ fn state(subject: SubjectView) -> Vec<(&'static str, String)> {
                     .background_calls()
                     .filter(|call| call.in_background())
                     .map(|call| &call.call)
+                    .filter(|call| calls.contains(call.as_str()))
                     .collect::<Vec<_>>()
             ),
         ),
@@ -81,11 +83,24 @@ fn state(subject: SubjectView) -> Vec<(&'static str, String)> {
     state
 }
 
+/// What a Subject says once Blocks fell away from its front, and only then.
+pub(super) fn say_dropped(state: &mut [(&'static str, String)]) {
+    for (name, value) in state {
+        match *name {
+            "earlier_dropped" => *value = "true".into(),
+            "coverage" if value != "Unavailable" => *value = "Partial".into(),
+            _ => {}
+        }
+    }
+}
+
 /// The part of it a Subject shows with none of its content loaded.
 fn standing(subject: SubjectView) -> Vec<(&'static str, String)> {
     let transcript = subject.transcript();
     vec![
         ("status", format!("{:?}", subject.status())),
+        ("fresh", format!("{:?}", subject.fresh())),
+        ("busy", format!("{:?}", subject.busy())),
         ("last_outcome", format!("{:?}", subject.last_outcome())),
         ("transcript_status", format!("{:?}", transcript.status())),
         ("model", format!("{:?}", transcript.model())),
@@ -104,7 +119,9 @@ fn standing(subject: SubjectView) -> Vec<(&'static str, String)> {
     ]
 }
 
-/// Who the Subagents are, in the order they list.
+/// Who the Subagents are, in the order they list: the order they were
+/// discovered in. That number itself (`AgentView::discovered`) counts what
+/// this Activity heard, and only its order means anything.
 fn roster(activity: &Activity) -> Vec<(&'static str, String)> {
     let view = activity.view();
     let mut roster = vec![
@@ -137,6 +154,8 @@ fn roster(activity: &Activity) -> Vec<(&'static str, String)> {
 
 /// A Block with what a second fold cannot repeat taken out: its id, a run's
 /// id for how far back the run began, and when this process saw work start.
+/// Code has no colours yet in either: a highlighter's answers wait until
+/// `DrainHighlights`.
 fn shape(blocks: &[Block], at: usize) -> Block {
     let mut block = blocks[at].clone();
     let run = block.markdown_run.take();
@@ -151,14 +170,10 @@ fn shape(blocks: &[Block], at: usize) -> Block {
         markdown.push_str(&format!("\0{began:?}"));
     }
     block.id = blocks[0].id;
-    match &mut block.body {
-        Body::Code { tokens, .. } => *tokens = None,
-        Body::Tool(tool) => {
-            if let Some(background) = &mut tool.background {
-                background.launched = ferrite_core::clock::instant();
-            }
+    if let Body::Tool(tool) = &mut block.body {
+        if let Some(background) = &mut tool.background {
+            background.launched = ferrite_core::clock::instant();
         }
-        _ => {}
     }
     block
 }
@@ -208,6 +223,25 @@ fn difference(whole: &Block, paged: &Block) -> Option<String> {
     Some(format!("{was}: {}", fields.join(", ")))
 }
 
+/// How `shown` differs from the Blocks of `whole` from `left` on. `fell`:
+/// what comes before them is gone, so a run that began there begins, in what
+/// shows, where the rest of it does. Nothing else about them may differ.
+pub(super) fn differences(
+    whole: &[Block],
+    left: usize,
+    shown: &[Block],
+    fell: bool,
+) -> Vec<(String, Block, Block)> {
+    let from = if fell { left } else { 0 };
+    (0..shown.len())
+        .filter_map(|at| {
+            let whole = shape(&whole[from..], left - from + at);
+            let paged = shape(shown, at);
+            difference(&whole, &paged).map(|what| (what, whole, paged))
+        })
+        .collect()
+}
+
 /// One thing the pages show otherwise than the whole log does.
 #[derive(Debug)]
 pub struct Difference {
@@ -216,17 +250,6 @@ pub struct Difference {
     /// The two readings, for a test's failure.
     #[cfg(test)]
     pub detail: String,
-}
-
-/// What storing the index in the log's marks would come to.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct Marks {
-    pub marks: usize,
-    pub bytes: u64,
-    pub newest: u64,
-    /// The marks an open parses to reach Main's newest page.
-    pub opened: usize,
-    pub opened_bytes: u64,
 }
 
 #[derive(Debug, Default)]
@@ -241,7 +264,6 @@ pub struct Report {
     /// What opening the Thread costs, once it is indexed.
     pub read: Duration,
     pub folded: Duration,
-    pub marks: Marks,
     pub differences: Vec<Difference>,
 }
 
@@ -284,16 +306,6 @@ impl fmt::Display for Report {
             ms(self.folded),
             self.turns
         )?;
-        let marks = &self.marks;
-        writeln!(
-            f,
-            "marks           {} of {:.0} KB in all, newest {:.0} KB; an open parses {} of {:.0} KB",
-            marks.marks,
-            kb(marks.bytes),
-            kb(marks.newest),
-            marks.opened,
-            kb(marks.opened_bytes)
-        )?;
         writeln!(
             f,
             "pages           {} of {} Subjects, longest piece {:.0} KB",
@@ -325,19 +337,18 @@ pub fn index(log: &Path) -> Result<(History, Duration), LoadError> {
 impl History {
     /// Fold every page of every Subject and compare with one whole replay.
     pub fn check(&self) -> Result<Report, LoadError> {
-        let mut report = Report {
-            bytes: self.end,
-            marks: self.marks()?,
+        let whole = self.replay(ActivityLimits::NONE)?;
+        Ok(Report {
+            bytes: self.outline.end.offset(),
             longest_piece: self.pieces().map(Piece::bytes).max().unwrap_or_default(),
-            ..Report::default()
-        };
-        self.compare(&mut report)?;
-        Ok(report)
+            ..self.compare(&whole, &whole, ActivityLimits::NONE)?
+        })
     }
 
     fn pieces(&self) -> impl Iterator<Item = &Piece> {
-        let agents = self.agents.values().flat_map(|agent| &agent.pieces);
-        self.main.pieces.iter().chain(agents)
+        let agents = self.tracks.agents.values();
+        let tracks = [&self.tracks.main].into_iter().chain(agents);
+        tracks.flat_map(|track| &track.pieces)
     }
 
     /// Every record of the log, in order.
@@ -346,16 +357,16 @@ impl History {
         lines.rewind()?;
         let mut bytes = Vec::new();
         let mut at = lines.read_until(b'\n', &mut bytes)? as u64;
-        while let Some((line, record)) = super::next(&mut lines, &mut bytes, at)? {
+        while let Some((line, record)) = super::next::<Record>(&mut lines, &mut bytes, at)? {
             at = line.end();
             heard(line, record)?;
         }
         Ok(())
     }
 
-    /// One replay of the whole log, as a reopen without limits does it.
-    fn replay(&self) -> Result<Activity, LoadError> {
-        let mut whole = Activity::new(WHOLE);
+    /// One replay of the whole log, as a reopen that holds `limits` does it.
+    pub(super) fn replay(&self, limits: ActivityLimits) -> Result<Activity, LoadError> {
+        let mut whole = Activity::new(limits);
         whole.apply(ActivityInput::Disconnect);
         let mut timings = Vec::new();
         self.each(|_, record| {
@@ -374,21 +385,30 @@ impl History {
         Ok(whole)
     }
 
-    pub(super) fn compare(&self, report: &mut Report) -> Result<(), LoadError> {
-        let whole = self.replay()?;
+    /// Load every page into an Activity that holds `limits`, and compare
+    /// what it shows with `whole`. What falls away to the limits is gone from
+    /// the front, and the rest is as it was. It keeps no fewer Blocks than
+    /// `least`, one replay under those limits.
+    pub(super) fn compare(
+        &self,
+        whole: &Activity,
+        least: &Activity,
+        limits: ActivityLimits,
+    ) -> Result<Report, LoadError> {
+        let mut report = Report::default();
         let began = Instant::now();
         let opening = self.opening()?;
         report.read = began.elapsed();
         report.turns = opening.outline().turns.len();
         let began = Instant::now();
-        let mut paged = Activity::open(WHOLE, opening);
+        let mut paged = Activity::open(limits, opening);
         report.folded = began.elapsed();
 
-        report.states("roster", roster(&whole), roster(&paged));
+        report.states("roster", roster(whole), roster(&paged));
         let mut subjects = vec![Subject::Main];
         subjects.extend(whole.view().children().iter().map(|agent| agent.subject()));
         // An agent no parent claims is known, and unlisted.
-        for key in self.agents.keys() {
+        for key in self.outline.roster.agents() {
             let subject = Subject::Subagent(key.clone());
             if !subjects.contains(&subject) {
                 subjects.push(subject);
@@ -396,15 +416,16 @@ impl History {
         }
         report.subjects = subjects.len();
         for subject in &subjects {
-            self.subject(report, &whole, &mut paged, subject)?;
+            self.subject(&mut report, whole, least, &mut paged, subject)?;
         }
-        Ok(())
+        Ok(report)
     }
 
     fn subject(
         &self,
         report: &mut Report,
         whole: &Activity,
+        least: &Activity,
         paged: &mut Activity,
         subject: &Subject,
     ) -> Result<(), LoadError> {
@@ -426,6 +447,8 @@ impl History {
             let shown = paged.view().subject(subject).expect("known to the outline");
             let shown = shown.transcript().blocks();
             let new = shown.len() - held;
+            // Nothing before these Blocks is left to load.
+            let fell = paged.next_page(subject).is_none();
             held = shown.len();
             report.pages += 1;
             report.blocks += new;
@@ -434,11 +457,8 @@ impl History {
                 left = 0;
             } else {
                 left -= new;
-                for at in 0..new {
-                    let (whole, paged) = (shape(blocks, left + at), shape(shown, at));
-                    if let Some(what) = difference(&whole, &paged) {
-                        report.differ(format!("{who} {what}"), whole, paged);
-                    }
+                for (what, whole, paged) in differences(blocks, left, &shown[..new], fell) {
+                    report.differ(format!("{who} {what}"), whole, paged);
                 }
             }
             let Some(older) = paged.next_page(subject) else {
@@ -446,11 +466,21 @@ impl History {
             };
             self.load(paged, subject, older)?;
         }
-        if left > 0 {
-            report.differ(format!("{who}: fewer Blocks than the log"), left, 0);
-        }
         let shown = paged.view().subject(subject).expect("known to the outline");
-        report.states(who, state(expected), state(shown));
+        let least = least
+            .view()
+            .subject(subject)
+            .map(|least| least.transcript());
+        let fewest = least.map_or(0, |least| least.blocks().len());
+        if held < fewest {
+            report.differ(format!("{who}: fewer Blocks than the log"), fewest, held);
+        }
+        let calls = calls(shown.transcript().blocks());
+        let mut expected = state(expected, &calls);
+        if left > 0 {
+            say_dropped(&mut expected);
+        }
+        report.states(who, expected, state(shown, &calls));
         Ok(())
     }
 
@@ -458,96 +488,5 @@ impl History {
         let page = self.page(subject, at)?.expect("a page of this very log");
         assert!(!paged.prepend(page).rejected, "the page asked for joins");
         Ok(())
-    }
-
-    /// Index the log again as a writer would, sizing the mark it would leave
-    /// at each point one falls due (`ThreadWriter::mark_due`).
-    fn marks(&self) -> Result<Marks, LoadError> {
-        let mut index = Index::new(&self.file, CUTS.piece);
-        let mut marks: Vec<(u64, u64)> = Vec::new();
-        let mut from = 0;
-        self.each(|line, record| {
-            let last = marks.last().map_or(0, |(_, bytes)| *bytes);
-            if line.at - from >= (16 * last).max(super::super::MARK_SPACING) {
-                marks.push((from, index.stored(from)));
-                from = line.at;
-            }
-            index.take(line, record)
-        })?;
-        marks.push((from, index.stored(from)));
-        let newest = self.main.pieces.last().map_or(0, |last| {
-            let mut bytes = 0;
-            self.main
-                .pieces
-                .iter()
-                .rev()
-                .take_while(|piece| {
-                    bytes += piece.bytes();
-                    bytes <= CUTS.page
-                })
-                .last()
-                .map_or(last.start, |piece| piece.start)
-        });
-        let opened = marks
-            .iter()
-            .rev()
-            .take_while({
-                let mut reached = false;
-                move |(from, _)| !std::mem::replace(&mut reached, *from <= newest)
-            })
-            .map(|(_, bytes)| *bytes)
-            .collect::<Vec<_>>();
-        Ok(Marks {
-            marks: marks.len(),
-            bytes: marks.iter().map(|(_, bytes)| bytes).sum(),
-            newest: marks.last().map_or(0, |(_, bytes)| *bytes),
-            opened: opened.len(),
-            opened_bytes: opened.iter().sum(),
-        })
-    }
-}
-
-impl Index<'_> {
-    /// What a mark written now would hold: every Subject's lines since
-    /// `from` as gap and length, what its pieces carry and are owed, and the
-    /// outline as the log's own records.
-    fn stored(&self, from: u64) -> u64 {
-        let runs = |runs: &mut dyn Iterator<Item = &Run>| -> u64 {
-            let mut last = from;
-            runs.filter(|run| run.at >= from)
-                .map(|run| {
-                    let gap = run.at.abs_diff(last);
-                    last = run.end();
-                    format!("[{gap},{}],", run.len).len() as u64
-                })
-                .sum()
-        };
-        let subject = |subject: &super::Subject| -> u64 {
-            let pieces = subject
-                .pieces
-                .iter()
-                .filter(|piece| piece.lines.last().is_some_and(|run| run.end() > from));
-            pieces
-                .map(|piece| {
-                    runs(&mut piece.lines.iter())
-                        + runs(&mut piece.owed.iter())
-                        + format!(
-                            "{:?}",
-                            piece.before.iter().map(|run| run.at).collect::<Vec<_>>()
-                        )
-                        .len() as u64
-                })
-                .sum()
-        };
-        let records = |lines: BTreeSet<Run>| -> u64 {
-            lines.iter().map(|line| u64::from(line.len) + 12).sum()
-        };
-        let mut agents: BTreeSet<Run> = self.identities.iter().copied().collect();
-        agents.extend(self.agents.values().flat_map(super::Subject::outline));
-        subject(&self.main)
-            + self.agents.values().map(subject).sum::<u64>()
-            + records(agents)
-            + records(self.main.complete(self.main.before_newest(), u64::MAX))
-            + self.main.turns.len() as u64 * 60
     }
 }

@@ -3,18 +3,22 @@
 //! whole log shows, in Blocks, in the Subagents and in state.
 
 use ferrite_core::activity::{
-    ActivityEvent, ActivityLimits, AgentInfo, AgentKey, AgentStatus, ExecutionEvent, Subject,
+    Activity, ActivityEvent, ActivityLimits, AgentInfo, AgentKey, AgentStatus, ExecutionEvent,
+    Subject, TranscriptCoverage,
 };
 use ferrite_core::progress::{Phase, ProgressEvent};
 use ferrite_core::provider::Provider;
 use ferrite_core::transcript::Compacted;
-use ferrite_core::{checkout::WorkspaceBinding, SessionEvent, ThreadId, ToolResult, TurnOutcome};
+use ferrite_core::wake::{Outcome, Source, Wake};
+use ferrite_core::{
+    checkout::WorkspaceBinding, FileEdit, Hunk, SessionEvent, ThreadId, ToolResult, TurnOutcome,
+};
 
-use super::check::Report;
 use super::*;
 use crate::store::compat_tests::scratch;
 use crate::store::revive_tests::{write_thread, Rng};
 use crate::store::{CompletionFacts, Store, ThreadWriter};
+use std::collections::BTreeSet;
 
 /// One Subject as the writer below makes it up.
 #[derive(Default)]
@@ -107,7 +111,17 @@ impl World {
             self.writer.record_clock(&at).unwrap();
         }
         let text = self.rng.text(40);
-        self.writer.record_prompt(&text).unwrap();
+        if self.chance(15) {
+            let wake = Wake {
+                text,
+                outcome: Outcome::Updated,
+                summary: self.rng.text(12),
+                source: Source::Subagents,
+            };
+            self.writer.record_wake(&wake).unwrap();
+        } else {
+            self.writer.record_prompt(&text).unwrap();
+        }
         if self.chance(90) {
             let id = self.mint("prompt");
             self.writer
@@ -128,21 +142,7 @@ impl World {
             outcome,
             cost_usd: Some(0.01),
         });
-        if self.chance(80) {
-            let elapsed_ms = self.rng.below(10_000);
-            self.writer
-                .record_completion(
-                    &Subject::Main,
-                    &CompletionFacts {
-                        elapsed_ms,
-                        completed_at: "7:41 pm".into(),
-                        input_tokens: Some(3),
-                        output_tokens: None,
-                        account: ferrite_core::account::Account::Cli,
-                    },
-                )
-                .unwrap();
-        }
+        self.completed(&Subject::Main);
         // Subagents go on between turns, and results come late.
         for _ in 0..self.rng.below(4) {
             self.step_of(true);
@@ -169,6 +169,25 @@ impl World {
                 reason: "exited".into(),
             }),
             _ => {}
+        }
+    }
+
+    /// The Server usually times a turn it saw end.
+    fn completed(&mut self, subject: &Subject) {
+        if self.chance(80) {
+            let elapsed_ms = self.rng.below(10_000);
+            self.writer
+                .record_completion(
+                    subject,
+                    &CompletionFacts {
+                        elapsed_ms,
+                        completed_at: "7:41 pm".into(),
+                        input_tokens: Some(3),
+                        output_tokens: None,
+                        account: ferrite_core::account::Account::Cli,
+                    },
+                )
+                .unwrap();
         }
     }
 
@@ -210,7 +229,31 @@ impl World {
                 agent.running.clear();
                 agent.background.clear();
             }
+            let subject = Subject::Subagent(key.clone());
             self.event(SessionEvent::Activity(ActivityEvent::Status { key, state }));
+            if state != AgentStatus::Working && self.chance(50) {
+                self.completed(&subject);
+            }
+        } else if self.rng.below(20) == 0 {
+            // Its provider says how much of it there is to see, or that it
+            // is none of this Thread's.
+            let key = agent.key.clone().unwrap();
+            let event = match self.rng.below(5) {
+                0 => {
+                    agent.running.clear();
+                    ActivityEvent::Detached { key }
+                }
+                at => ActivityEvent::Coverage {
+                    key,
+                    coverage: [
+                        TranscriptCoverage::Unavailable,
+                        TranscriptCoverage::ToolActivity,
+                        TranscriptCoverage::Partial,
+                        TranscriptCoverage::Complete,
+                    ][at as usize - 1],
+                },
+            };
+            self.event(SessionEvent::Activity(event));
         } else {
             self.say(&mut agent);
         }
@@ -281,108 +324,24 @@ impl World {
 
     fn say(&mut self, who: &mut Speaker) {
         let running = self.pick(&who.running);
-        match self.rng.below(29) {
-            0..=4 => {
-                // One item, streamed, sometimes settled by its whole text.
-                let item = self.mint("item");
-                let thinking = self.chance(40);
-                for _ in 0..1 + self.rng.below(5) {
-                    let text = self.rng.text(120);
-                    let delta = if thinking {
-                        ExecutionEvent::ThinkingDelta { text }
-                    } else {
-                        ExecutionEvent::TextDelta { text }
-                    };
-                    self.put(who, Some(item.clone()), delta);
-                    if self.chance(40) {
-                        self.phase(who, Phase::Thinking, "");
-                    }
-                }
-                if self.chance(30) {
-                    let text = self.rng.text(120);
-                    let whole = if thinking {
-                        ExecutionEvent::ThinkingSnapshot { text }
-                    } else {
-                        ExecutionEvent::TextSnapshot { text }
-                    };
-                    self.put(who, Some(item.clone()), whole);
-                }
-                if self.chance(50) {
-                    self.put(who, None, ExecutionEvent::ContentBoundary);
-                }
-                who.items.push(item);
-            }
-            5 | 6 => {
-                // A whole message, which a provider may send again.
-                let item = self.mint("message");
-                let text = self.rng.text(120);
-                self.put(
-                    who,
-                    Some(item.clone()),
-                    ExecutionEvent::Text { text: text.clone() },
-                );
-                if self.chance(40) {
-                    self.put(who, Some(item.clone()), ExecutionEvent::Text { text });
-                }
-                who.items.push(item);
-            }
+        let main = who.key.is_none();
+        match self.rng.below(31) {
+            0..=4 => self.stream(who),
+            5 | 6 => self.message(who),
             7..=11 => {
                 let command = self.rng.text(12);
                 self.start(who, "Bash", serde_json::json!({ "command": command }));
             }
-            12..=15 => {
-                if let Some(id) = running {
-                    let background = self.chance(25);
-                    if background {
-                        who.background.push(id.clone());
-                    }
-                    who.running.retain(|call| *call != id);
-                    who.settled.push(id.clone());
-                    self.finish(who, id, background);
-                }
-            }
+            12..=15 => self.settle(who, running),
             16 => {
                 if let Some(id) = running {
                     let text = self.rng.text(60);
                     self.put(who, None, ExecutionEvent::ToolOutputDelta { id, text });
                 }
             }
-            17 => {
-                if let Some(id) = self.pick(&who.background) {
-                    who.background.retain(|call| *call != id);
-                    self.finish(who, id, false);
-                }
-            }
-            18 => {
-                let recent = who.items.len().saturating_sub(3);
-                if let Some(item) = self.pick(&who.items[recent..]) {
-                    self.put(who, None, ExecutionEvent::Retract { ids: vec![item] });
-                }
-            }
-            19 => match self.rng.below(4) {
-                0 => self.phase(who, Phase::Waiting, "a limit"),
-                1 => self.phase(who, Phase::Retrying, ""),
-                2 => self.phase(who, Phase::Working, ""),
-                _ => {
-                    self.phase(who, Phase::Compacting, "");
-                    if self.chance(50) {
-                        self.phase(who, Phase::Working, "");
-                    }
-                    if self.chance(70) {
-                        let before = Some(self.rng.below(90_000));
-                        self.put(
-                            who,
-                            None,
-                            ExecutionEvent::Progress {
-                                event: ProgressEvent::Compacted(Compacted {
-                                    before,
-                                    ..Compacted::default()
-                                }),
-                            },
-                        );
-                    }
-                }
-            },
+            17 => self.settle_late(who),
+            18 => self.take_back(who),
+            19 => self.progress(who),
             20 => {
                 let replace = self.chance(50);
                 let input = serde_json::json!({ "title": "t", "html": "<p>", "replace": replace });
@@ -392,106 +351,268 @@ impl World {
                 let input = serde_json::json!({ "next": ["Commit"] });
                 self.start(who, "mcp__ferrite__next_steps", input);
             }
-            22 if who.key.is_none() => {
-                let ids = [self.pick(&who.settled), self.pick(&who.running)];
-                self.event(SessionEvent::ToolSummary {
-                    ids: ids.into_iter().flatten().collect(),
-                    summary: "did things".into(),
-                });
-            }
-            23 if who.key.is_none() => {
-                if self.chance(40) {
-                    self.prompt();
-                } else if let Some(id) = running {
-                    who.running.retain(|call| *call != id);
-                    who.settled.push(id.clone());
-                    self.event(SessionEvent::ToolDenied { id });
-                }
-            }
+            22 if main => self.summarize(who),
+            23 if main => self.steer_or_deny(who, running),
             22 | 23 => {
                 let item = self.mint("brief");
                 let text = self.rng.text(30);
                 self.put(who, Some(item), ExecutionEvent::Prompt { text });
             }
-            24 => {
-                let outcome = self.outcome();
-                if who.key.is_some() {
-                    who.running.clear();
-                    let ended = ExecutionEvent::TurnEnded {
-                        outcome,
-                        cost_usd: None,
-                    };
-                    self.put(who, None, ended);
-                } else {
-                    self.event(SessionEvent::Activity(ActivityEvent::BackgroundTurnEnded {
-                        outcome,
-                        cost_usd: None,
-                    }));
-                }
-            }
-            25 => {
-                let id = match self.chance(80) {
-                    true => running,
-                    false => self.pick(&who.settled),
-                };
-                if let Some(id) = id {
-                    let words = self.rng.text(20);
-                    let event = ProgressEvent::Tool {
-                        id,
-                        message: if self.chance(60) {
-                            words
-                        } else {
-                            String::new()
-                        },
-                        elapsed_ms: self.chance(60).then(|| self.rng.below(9000)),
-                    };
-                    self.put(who, None, ExecutionEvent::Progress { event });
-                }
-            }
-            26 => {
-                // A reasoning summary, whose parts stream and settle by number.
-                let item_id = self.mint("reasoning");
-                for summary_index in 0..1 + self.rng.below(3) {
-                    for snapshot in [false, false, true] {
-                        if self.chance(70) {
-                            let part = ExecutionEvent::ReasoningSummaryPart {
-                                item_id: item_id.clone(),
-                                summary_index,
-                                text: self.rng.text(20),
-                                snapshot,
-                            };
-                            self.put(who, Some(item_id.clone()), part);
-                        }
-                    }
-                }
-                who.items.push(item_id);
-            }
-            27 => {
-                if let Some(key) = who.key.clone() {
-                    let id = Some(self.mint("past"));
-                    let event = ExecutionEvent::Text {
-                        text: self.rng.text(40),
-                    };
-                    self.event(SessionEvent::Activity(ActivityEvent::HistoryContent {
-                        key,
-                        id,
-                        event,
-                    }));
-                }
-            }
-            _ => {
-                let (input_tokens, output_tokens) = (self.rng.below(900), self.rng.below(900));
-                let usage = ExecutionEvent::TokenUsage {
-                    total_tokens: self.rng.below(100_000),
-                    input_tokens,
-                    cached_input_tokens: 0,
-                    output_tokens,
-                    reasoning_output_tokens: 0,
-                    context_window: self.chance(50).then_some(200_000),
-                };
-                self.put(who, None, usage);
+            24 => self.end(who),
+            25 => self.report(who, running),
+            26 => self.reason(who),
+            27 => self.edit(who, running),
+            28 => self.reason_as_one(who),
+            29 => self.recall(who),
+            _ => self.count(who),
+        }
+    }
+
+    /// One item, streamed, sometimes settled by its whole text.
+    fn stream(&mut self, who: &mut Speaker) {
+        let item = self.mint("item");
+        let thinking = self.chance(40);
+        for _ in 0..1 + self.rng.below(5) {
+            let text = self.rng.text(120);
+            let delta = if thinking {
+                ExecutionEvent::ThinkingDelta { text }
+            } else {
+                ExecutionEvent::TextDelta { text }
+            };
+            self.put(who, Some(item.clone()), delta);
+            if self.chance(40) {
+                self.phase(who, Phase::Thinking, "");
             }
         }
+        if self.chance(30) {
+            let text = self.rng.text(120);
+            let whole = if thinking {
+                ExecutionEvent::ThinkingSnapshot { text }
+            } else {
+                ExecutionEvent::TextSnapshot { text }
+            };
+            self.put(who, Some(item.clone()), whole);
+        }
+        if self.chance(50) {
+            self.put(who, None, ExecutionEvent::ContentBoundary);
+        }
+        who.items.push(item);
+    }
+
+    /// A whole message, which a provider may send again.
+    fn message(&mut self, who: &mut Speaker) {
+        let item = self.mint("message");
+        let text = self.rng.text(120);
+        self.put(
+            who,
+            Some(item.clone()),
+            ExecutionEvent::Text { text: text.clone() },
+        );
+        if self.chance(40) {
+            self.put(who, Some(item.clone()), ExecutionEvent::Text { text });
+        }
+        who.items.push(item);
+    }
+
+    /// A call ends, or goes on in the background.
+    fn settle(&mut self, who: &mut Speaker, running: Option<String>) {
+        if let Some(id) = running {
+            let background = self.chance(25);
+            if background {
+                who.background.push(id.clone());
+            }
+            who.running.retain(|call| *call != id);
+            who.settled.push(id.clone());
+            self.finish(who, id, background);
+        }
+    }
+
+    /// What went on in the background ends.
+    fn settle_late(&mut self, who: &mut Speaker) {
+        if let Some(id) = self.pick(&who.background) {
+            who.background.retain(|call| *call != id);
+            self.finish(who, id, false);
+        }
+    }
+
+    fn take_back(&mut self, who: &mut Speaker) {
+        let recent = who.items.len().saturating_sub(3);
+        if let Some(item) = self.pick(&who.items[recent..]) {
+            self.put(who, None, ExecutionEvent::Retract { ids: vec![item] });
+        }
+    }
+
+    /// How the turn goes: it waits, retries or compacts.
+    fn progress(&mut self, who: &mut Speaker) {
+        match self.rng.below(4) {
+            0 => self.phase(who, Phase::Waiting, "a limit"),
+            1 => self.phase(who, Phase::Retrying, ""),
+            2 => self.phase(who, Phase::Working, ""),
+            _ => {
+                self.phase(who, Phase::Compacting, "");
+                if self.chance(50) {
+                    self.phase(who, Phase::Working, "");
+                }
+                if self.chance(70) {
+                    let before = Some(self.rng.below(90_000));
+                    self.put(
+                        who,
+                        None,
+                        ExecutionEvent::Progress {
+                            event: ProgressEvent::Compacted(Compacted {
+                                before,
+                                ..Compacted::default()
+                            }),
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    fn summarize(&mut self, who: &mut Speaker) {
+        let ids = [self.pick(&who.settled), self.pick(&who.running)];
+        self.event(SessionEvent::ToolSummary {
+            ids: ids.into_iter().flatten().collect(),
+            summary: "did things".into(),
+        });
+    }
+
+    fn steer_or_deny(&mut self, who: &mut Speaker, running: Option<String>) {
+        if self.chance(40) {
+            self.prompt();
+        } else if let Some(id) = running {
+            who.running.retain(|call| *call != id);
+            who.settled.push(id.clone());
+            self.event(SessionEvent::ToolDenied { id });
+        }
+    }
+
+    /// A turn ends that no prompt of the operator's began.
+    fn end(&mut self, who: &mut Speaker) {
+        let outcome = self.outcome();
+        if who.key.is_some() {
+            who.running.clear();
+            let ended = ExecutionEvent::TurnEnded {
+                outcome,
+                cost_usd: None,
+            };
+            self.put(who, None, ended);
+            self.completed(&Subject::Subagent(who.key.clone().unwrap()));
+        } else {
+            self.event(SessionEvent::Activity(ActivityEvent::BackgroundTurnEnded {
+                outcome,
+                cost_usd: None,
+            }));
+        }
+    }
+
+    /// A call says how it goes, now and then once it is over.
+    fn report(&mut self, who: &mut Speaker, running: Option<String>) {
+        let id = match self.chance(80) {
+            true => running,
+            false => self.pick(&who.settled),
+        };
+        if let Some(id) = id {
+            let words = self.rng.text(20);
+            let event = ProgressEvent::Tool {
+                id,
+                message: if self.chance(60) {
+                    words
+                } else {
+                    String::new()
+                },
+                elapsed_ms: self.chance(60).then(|| self.rng.below(9000)),
+            };
+            self.put(who, None, ExecutionEvent::Progress { event });
+        }
+    }
+
+    /// A reasoning summary, whose parts stream and settle by number.
+    fn reason(&mut self, who: &mut Speaker) {
+        let item_id = self.mint("reasoning");
+        for summary_index in 0..1 + self.rng.below(3) {
+            for snapshot in [false, false, true] {
+                if self.chance(70) {
+                    let part = ExecutionEvent::ReasoningSummaryPart {
+                        item_id: item_id.clone(),
+                        summary_index,
+                        text: self.rng.text(20),
+                        snapshot,
+                    };
+                    self.put(who, Some(item_id.clone()), part);
+                }
+            }
+        }
+        who.items.push(item_id);
+    }
+
+    /// An edit's diff, as it is made or once it is.
+    fn edit(&mut self, who: &mut Speaker, running: Option<String>) {
+        let id = match self.chance(60) {
+            true => running,
+            false => self.pick(&who.settled),
+        };
+        if let Some(id) = id {
+            let hunk = Hunk {
+                old_start: 1,
+                old_lines: 1,
+                new_start: 1,
+                new_lines: 1,
+                lines: vec!["-a".into(), format!("+{}", self.rng.text(20))],
+                section: None,
+            };
+            let edits = vec![FileEdit {
+                path: "src/lib.rs".into(),
+                hunks: vec![hunk],
+            }];
+            self.put(who, None, ExecutionEvent::FileChanges { id, edits });
+        }
+    }
+
+    /// A reasoning summary streamed as one item, in numbered parts.
+    fn reason_as_one(&mut self, who: &mut Speaker) {
+        let item = self.mint("summary");
+        for summary_index in 0..1 + self.rng.below(3) {
+            for _ in 0..1 + self.rng.below(3) {
+                let text = self.rng.text(30);
+                let delta = ExecutionEvent::ReasoningSummaryDelta {
+                    text,
+                    summary_index,
+                };
+                self.put(who, Some(item.clone()), delta);
+            }
+        }
+        who.items.push(item);
+    }
+
+    /// What a Subagent said before this Thread heard of it.
+    fn recall(&mut self, who: &mut Speaker) {
+        if let Some(key) = who.key.clone() {
+            let id = Some(self.mint("past"));
+            let event = ExecutionEvent::Text {
+                text: self.rng.text(40),
+            };
+            self.event(SessionEvent::Activity(ActivityEvent::HistoryContent {
+                key,
+                id,
+                event,
+            }));
+        }
+    }
+
+    /// What the turn has used.
+    fn count(&mut self, who: &mut Speaker) {
+        let (input_tokens, output_tokens) = (self.rng.below(900), self.rng.below(900));
+        let usage = ExecutionEvent::TokenUsage {
+            total_tokens: self.rng.below(100_000),
+            input_tokens,
+            cached_input_tokens: 0,
+            output_tokens,
+            reasoning_output_tokens: 0,
+            context_window: self.chance(50).then_some(200_000),
+        };
+        self.put(who, None, usage);
     }
 
     fn finish(&mut self, who: &Speaker, id: String, background: bool) {
@@ -525,26 +646,126 @@ impl World {
 
 /// Cut one log several ways.
 fn check(store: &Store, id: ThreadId, seed: u64) -> usize {
+    let few = ActivityLimits {
+        max_children: 3,
+        blocks_per_subject: 12,
+        content_bytes_per_subject: 64 * 1024,
+        dedup_ids_per_subject: 256,
+    };
     let mut pages = 0;
+    let mut replays = None;
     for (piece, page) in [(1, 1), (300, 1), (300, 2_000), (2_000, 9_000)] {
-        let mut report = Report::default();
-        read(store, id, Cuts { page, piece })
-            .compare(&mut report)
-            .unwrap();
-        if let Some(first) = report.differences.first() {
-            panic!(
-                "seed {seed}, pieces of {piece}, pages of {page}: {:?}, the first\n{}",
-                report
-                    .differences
-                    .iter()
-                    .map(|it| &it.what)
-                    .collect::<Vec<_>>(),
-                first.detail
-            );
+        let history = read(store, id, Cuts { page, piece });
+        let replays = replays.get_or_insert_with(|| {
+            [ActivityLimits::NONE, few].map(|limits| (limits, history.replay(limits).unwrap()))
+        });
+        let (_, whole) = &replays[0];
+        for (limits, least) in &*replays {
+            let report = history.compare(whole, least, *limits).unwrap();
+            if let Some(first) = report.differences.first() {
+                let whats = report.differences.iter().map(|it| &it.what);
+                panic!(
+                    "seed {seed}, pieces of {piece}, pages of {page}, {} Blocks at most: \
+                     {:?}, the first\n{}",
+                    limits.blocks_per_subject,
+                    whats.collect::<Vec<_>>(),
+                    first.detail
+                );
+            }
+            pages += report.pages;
         }
-        pages += report.pages;
     }
     pages
+}
+
+/// What a real log holds, by the tags its lines carry: `Record`'s, then the
+/// observation's, the execution's and the report's within it.
+const KINDS: &[&str] = &[
+    "init",
+    "model_changed",
+    "conversation_reset",
+    "prompt",
+    "wake",
+    "prompt_observation",
+    "clock",
+    "rewind",
+    "closed",
+    "handover",
+    "text",
+    "thinking",
+    "tool_started",
+    "tool_output",
+    "tool_completed",
+    "tool_summary",
+    "tool_denied",
+    "turn_diff",
+    "turn_ended",
+    "run_state",
+    "completion_observation",
+    "token_usage",
+    "context_usage",
+    "usage_details",
+    "context_details",
+    "progress.phase",
+    "progress.plan",
+    "progress.plan_steps",
+    "progress.plan_settled",
+    "progress.task",
+    "progress.tasks_snapshot",
+    "progress.background",
+    "progress.background_snapshot",
+    "activity.discovered",
+    "activity.status",
+    "activity.coverage",
+    "activity.detached",
+    "activity.alias",
+    "activity.background_turn_ended",
+    "activity.completion_observation",
+    "activity.main_content.text_delta",
+    "activity.main_content.thinking_delta",
+    "activity.main_content.reasoning_summary_delta",
+    "activity.main_content.reasoning_summary_part",
+    "activity.main_content.text",
+    "activity.main_content.text_snapshot",
+    "activity.main_content.thinking_snapshot",
+    "activity.main_content.content_boundary",
+    "activity.main_content.retract",
+    "activity.main_content.tool_started",
+    "activity.main_content.tool_output_delta",
+    "activity.main_content.file_changes",
+    "activity.main_content.tool_completed",
+    "activity.main_content.token_usage",
+    "activity.main_content.progress.tool",
+    "activity.main_content.progress.compacted",
+    "activity.content.text_delta",
+    "activity.content.reasoning_summary_delta",
+    "activity.content.prompt",
+    "activity.content.tool_started",
+    "activity.content.file_changes",
+    "activity.content.tool_completed",
+    "activity.content.turn_ended",
+    "activity.content.retract",
+    "activity.history_content.text",
+];
+
+fn kinds_in(store: &Store, id: ThreadId) -> Vec<String> {
+    let log = std::fs::read_to_string(store.log_path(id)).unwrap();
+    let lines = log.lines().skip(1);
+    lines
+        .map(|line| {
+            let line: serde_json::Value = serde_json::from_str(line).unwrap();
+            let mut kind = line["type"].as_str().unwrap().to_owned();
+            let mut within = &line;
+            while let Some(next) = ["observation", "event"]
+                .iter()
+                .find_map(|at| within.get(at))
+            {
+                kind = format!("{kind}.{}", next["kind"].as_str().unwrap());
+                within = next;
+            }
+            kind
+        })
+        .collect()
 }
 
 fn read(store: &Store, id: ThreadId, cuts: Cuts) -> History {
@@ -553,16 +774,24 @@ fn read(store: &Store, id: ThreadId, cuts: Cuts) -> History {
 
 fn pages_show_the_whole_log(seeds: std::ops::Range<u64>) {
     let mut pages = 0;
+    let mut kinds = BTreeSet::new();
     for seed in seeds {
         let store = Store::open(scratch(&format!("history-{seed}"))).unwrap();
         let id = World::write(&store, seed, 4 + seed as usize % 24);
         pages += check(&store, id, seed);
+        kinds.extend(kinds_in(&store, id));
         if seed % 8 == 0 {
             let id = write_thread(&store, seed, 60);
             pages += check(&store, id, seed);
+            kinds.extend(kinds_in(&store, id));
         }
     }
     assert!(pages > 1000, "the logs were barely cut: {pages} pages");
+    let missing: Vec<_> = KINDS
+        .iter()
+        .filter(|kind| !kinds.contains(**kind))
+        .collect();
+    assert!(missing.is_empty(), "no log has any {missing:?}");
 }
 
 #[test]
@@ -683,4 +912,89 @@ fn an_activity_takes_only_the_page_it_asks_for() {
         .unwrap();
     assert!(activity.prepend(newest).rejected, "Main shows its newest");
     assert_eq!(activity.view().main().transcript().blocks(), held);
+}
+
+/// More calls run across a page's start than its limits hold records. None
+/// of them shows there, so nothing says history is gone, and the page before
+/// is still offered.
+#[test]
+fn rows_a_page_only_holds_fall_away_unsaid() {
+    let items: Vec<String> = (0..40).map(|at| format!("item {at}")).collect();
+    let items: Vec<&str> = items.iter().map(String::as_str).collect();
+    let mut told = Told::new("history-held", &items);
+    let limits = ActivityLimits {
+        blocks_per_subject: 4,
+        ..ActivityLimits::NONE
+    };
+    let history = told.history();
+    let mut activity = Activity::open(limits, history.opening().unwrap());
+    assert_eq!(said(&activity), ["item 39"]);
+    let older = next(&history, &activity).expect("the page before is still there");
+    assert!(!activity.prepend(older).rejected);
+    assert_eq!(said(&activity), ["item 38", "item 39"]);
+}
+
+/// Where the front fell away, a run that crossed it may begin later than the
+/// log's. The run after it may not.
+#[test]
+fn only_the_run_that_crosses_what_fell_away_may_begin_later() {
+    let mut told = Told::new("history-runs", &["a\n\nb\n\nc", "d\n\ne\n\nf"]);
+    let whole = told.history().replay(ActivityLimits::NONE).unwrap();
+    let whole = whole.view().main().transcript().blocks();
+    let left = 2;
+    let shown = whole[left..].to_vec();
+    let differ = |shown: &[_], fell| check::differences(whole, left, shown, fell).len();
+    assert_eq!(differ(&shown, true), 0);
+    assert_eq!(differ(&shown, false), 2, "b and c, had nothing fallen away");
+
+    let mut parted = shown;
+    let last = parted.last_mut().unwrap();
+    last.markdown_run = Some(last.id);
+    assert_eq!(differ(&parted, true), 1, "f no longer goes on from e");
+}
+
+/// Blocks fell away, and the Subject says so in two places. Nothing else it
+/// says may differ for that.
+#[test]
+fn what_fell_away_excuses_only_saying_so() {
+    let mut told = Told::new("history-dropped", &["one", "two"]);
+    let whole = told.history().replay(ActivityLimits::NONE).unwrap();
+    let whole = check::state(whole.view().main(), &Default::default());
+    let mut excused = whole.clone();
+    check::say_dropped(&mut excused);
+    let excused: Vec<_> = excused
+        .iter()
+        .zip(&whole)
+        .filter(|(excused, whole)| excused != whole)
+        .map(|((name, value), _)| (*name, value.as_str()))
+        .collect();
+    assert_eq!(
+        excused,
+        [("coverage", "Partial"), ("earlier_dropped", "true")]
+    );
+}
+
+/// Pages may keep more Blocks than a replay under the same limits, never
+/// fewer.
+#[test]
+fn fewer_blocks_than_a_replay_keeps_differ() {
+    let mut told = Told::new("history-fewer", &["one", "two"]);
+    let history = told.history();
+    let limits = ActivityLimits {
+        blocks_per_subject: 2,
+        ..ActivityLimits::NONE
+    };
+    let whole = history.replay(ActivityLimits::NONE).unwrap();
+    let differ = |least| {
+        let report = history.compare(&whole, least, limits).unwrap();
+        let whats = report.differences.into_iter().map(|it| it.what);
+        whats.collect::<Vec<_>>()
+    };
+    let least = history.replay(limits).unwrap();
+    assert_eq!(differ(&least), Vec::<String>::new());
+
+    let text = "three".to_owned();
+    told.main(Some("three"), ExecutionEvent::TextDelta { text });
+    let longer = told.history().replay(ActivityLimits::NONE).unwrap();
+    assert_eq!(differ(&longer), ["Main: fewer Blocks than the log"]);
 }

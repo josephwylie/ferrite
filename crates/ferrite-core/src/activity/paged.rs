@@ -1,43 +1,133 @@
 //! An Activity over a history it holds only the newest pages of: opened from
 //! a log's outline and newest page, then given older pages one at a time.
 
-use super::{
-    Activity, ActivityEvent, ActivityLimits, ActivityUpdate, AgentKey, Subject, SubjectState,
-    ToolTiming,
-};
-use crate::thread_log::page::{Line, Opening, Page, PageAt};
-use crate::transcript::Input;
-use crate::SessionEvent;
+use std::collections::BTreeMap;
 
-/// A page alone is as long as its reader made it.
-const WHOLE: ActivityLimits = ActivityLimits {
-    max_children: usize::MAX,
-    blocks_per_subject: usize::MAX,
-    content_bytes_per_subject: usize::MAX,
-    dedup_ids_per_subject: usize::MAX,
+use serde::{Deserialize, Serialize};
+
+use super::{
+    Activity, ActivityLimits, ActivityUpdate, AgentInfo, AgentKey, AgentRan, AgentState,
+    RuntimeState, Start, Subject, SubjectState, ToolTiming, TranscriptCoverage,
 };
+use crate::thread_log::page::{Line, Opening, Page, PageAt, Stretch};
+
+/// Who a Thread's Subagents are, and how each Subject stands where its log
+/// ends: all an Activity holds of it but the content.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Roster {
+    main: Stands,
+    agents: Vec<Known>,
+    /// Each name a Subagent gave up, with the one it took.
+    names: Vec<(AgentKey, AgentKey)>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Known {
+    info: AgentInfo,
+    discovered: u64,
+    ran: Option<AgentRan>,
+    stands: Stands,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Stands {
+    coverage: TranscriptCoverage,
+    runtime: RuntimeState,
+}
+
+impl Stands {
+    fn of(state: &SubjectState) -> Self {
+        let mut runtime = RuntimeState::capture(state);
+        // They show on rows, and come with the page that draws those.
+        runtime.timings.clear();
+        Self {
+            coverage: state.coverage,
+            runtime,
+        }
+    }
+
+    fn seat(self, state: &mut SubjectState) {
+        state.coverage = self.coverage;
+        self.runtime.restore(state);
+    }
+}
+
+impl Roster {
+    pub(super) fn of(activity: &Activity) -> Self {
+        let known = |agent: &AgentState| Known {
+            info: agent.info.clone(),
+            discovered: agent.discovered,
+            ran: agent.ran,
+            stands: Stands::of(&agent.state),
+        };
+        let names = activity.aliases.iter();
+        Self {
+            main: Stands::of(&activity.main),
+            agents: activity.agents.values().map(known).collect(),
+            names: names.map(|(from, to)| (from.clone(), to.clone())).collect(),
+        }
+    }
+
+    /// Every Subagent, by the name it goes by now.
+    pub fn agents(&self) -> impl Iterator<Item = &AgentKey> {
+        self.agents.iter().map(|agent| &agent.info.key)
+    }
+
+    /// The name the Subagent once called `key` goes by now.
+    pub fn resolve(&self, key: &AgentKey) -> AgentKey {
+        let mut key = key;
+        while let Ok(at) = self.names.binary_search_by(|(from, _)| from.cmp(key)) {
+            key = &self.names[at].1;
+        }
+        key.clone()
+    }
+
+    /// Know what this says, in an Activity that knows nothing yet.
+    fn seat(self, activity: &mut Activity) {
+        self.main.seat(&mut activity.main);
+        for Known {
+            info,
+            discovered,
+            ran,
+            stands,
+        } in self.agents
+        {
+            let mut state = SubjectState::new(activity.limits);
+            state.retained = false;
+            state.truncated = true;
+            stands.seat(&mut state);
+            let agent = AgentState {
+                info,
+                state,
+                discovered,
+                last_live: 0,
+                sorted_working: false,
+                ran,
+            };
+            activity.agents.insert(agent.info.key.clone(), agent);
+        }
+        activity.aliases = self.names.into_iter().collect();
+        let mut aliased_by: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for from in activity.aliases.keys() {
+            let to = activity.resolve(from);
+            aliased_by.entry(to).or_default().push(from.clone());
+        }
+        activity.aliased_by = aliased_by;
+        activity.tree_changed = true;
+    }
+}
 
 impl Activity {
     /// The Thread as its log leaves it, showing Main's newest page. Every
     /// Subagent is known, and holds no content until `prepend` brings some.
     pub fn open(limits: ActivityLimits, opening: Opening) -> Self {
         let Opening { outline, newest } = opening;
-        let mut activity = Self::new(ActivityLimits {
-            max_children: usize::MAX,
-            ..limits
-        });
-        activity.fold(newest);
-        let earlier = activity.main.older.is_some();
-        activity.main.transcript.set_earlier_dropped(earlier);
-        for line in outline.agents {
-            activity.line(line);
-        }
-        let agents: Vec<_> = activity.agents.keys().cloned().collect();
-        for key in agents {
-            activity.evict(Subject::Subagent(key));
-        }
-        activity.limits = limits;
+        let mut activity = Self::new(limits);
         activity.sequence = outline.end.offset();
+        outline.roster.seat(&mut activity);
+        if let Some((newest, _)) = Self::alone(newest) {
+            activity.main.adopt(newest, limits);
+        }
         activity.settle_order();
         activity
     }
@@ -68,27 +158,15 @@ impl Activity {
         if self.next_page(&subject) != Some(page.at) {
             return rejected;
         }
-        let mut alone = Self::new(WHOLE);
-        let page = match page.subject.clone() {
-            Subject::Main => {
-                let shown = alone.fold(page);
-                Some((alone.main, shown))
-            }
-            Subject::Subagent(key) => {
-                let shown = alone.fold(page);
-                let key = alone.resolve(&key);
-                let agent = alone.agents.remove(&key);
-                agent.map(|agent| (agent.state, shown))
-            }
-        };
         let limits = self.limits;
+        let page = Self::alone(page);
         let (Some((page, shown)), Some(held)) = (page, self.state_mut(&subject)) else {
             return rejected;
         };
         let blocks = if held.retained {
             held.prepend(page, shown, limits)
         } else {
-            held.take_newest(page)
+            held.adopt(page, limits)
         };
         ActivityUpdate {
             changed: vec![subject.clone()],
@@ -97,111 +175,101 @@ impl Activity {
         }
     }
 
-    /// Fold `page`, answering how many Blocks its own lines draw.
-    fn fold(&mut self, page: Page) -> usize {
+    /// Fold `page` by itself, answering how many Blocks its own lines draw.
+    /// It is only as long as its reader made it, so nothing limits it here.
+    pub(super) fn alone(page: Page) -> Option<(SubjectState, usize)> {
         let older = page.older();
-        let Page {
-            subject,
-            start,
-            stretch,
-            ..
-        } = page;
-        let subject = &subject;
-        for line in stretch.before {
-            self.line(line);
+        let mut alone = Self::new(ActivityLimits::NONE);
+        let Stretch {
+            standing,
+            before,
+            lines,
+            owed,
+        } = page.stretch;
+        for line in before {
+            alone.line(line);
         }
-        self.sequence = start.offset();
-        if let Some(state) = self.paged(subject) {
-            state.page_start = start.offset();
-            state.transcript.hide(Vec::new());
+        // The line that first showed it to be a Subagent may not be here.
+        if let Subject::Subagent(key) = &page.known_as {
+            alone.ensure_agent(alone.resolve(key));
         }
-        self.part(subject);
-        for line in stretch.lines {
-            self.line(line);
-        }
-        let shown = self
-            .paged(subject)
-            .map_or(0, |state| state.transcript.blocks().len());
-        for line in stretch.owed {
-            self.line(line);
-        }
-        if let Some(state) = self.paged(subject).filter(|state| !state.truncated) {
+        let state = alone.state_mut(&page.known_as)?;
+        if older.is_some() {
+            state.status = standing.status;
+            state.went_on = standing.went_on;
             state.older = older;
+            state.transcript.hide(Vec::new());
+            state.transcript.stand(standing.transcript.clone());
+            state.start = Some(Start {
+                at: page.start.offset(),
+                standing,
+            });
         }
-        shown
+        for line in lines {
+            alone.line(line);
+        }
+        let transcript = &mut alone.state_mut(&page.known_as)?.transcript;
+        let shown = transcript.blocks().len();
+        transcript.forget_phase();
+        for line in owed {
+            alone.line(line);
+        }
+        let state = match alone.resolve_subject(&page.known_as) {
+            Subject::Main => alone.main,
+            Subject::Subagent(key) => alone.agents.remove(&key)?.state,
+        };
+        Some((state, shown))
     }
 
-    /// The Subject whose page this is. An older page of a Subagent uses the
-    /// name it had then, and learns its later one last.
-    fn paged(&mut self, subject: &Subject) -> Option<&mut SubjectState> {
-        match subject {
-            Subject::Main => Some(&mut self.main),
-            Subject::Subagent(_) => self
-                .agents
-                .values_mut()
-                .next()
-                .map(|agent| &mut agent.state),
-        }
-    }
-
-    /// What follows joins no words before it.
-    fn part(&mut self, subject: &Subject) {
-        let (sequence, limits) = (self.sequence, self.limits);
-        let boundary = Input::Event(SessionEvent::ContentBoundary);
-        if let Some(state) = self.paged(subject) {
-            let at = crate::clock::instant();
-            state.append(boundary, None, None, sequence, at, false, limits);
-        }
-    }
-
-    fn line(&mut self, line: Line) {
+    pub(super) fn line(&mut self, line: Line) -> ActivityUpdate {
         self.sequence = line.place.offset();
-        let duration = line.record.tool_duration();
-        if let Some(input) = line.record.input() {
-            // A page can start after the line that showed its Subject to be
-            // a Subagent. The reader heard that line.
-            if let Input::Event(SessionEvent::Activity(event)) = &input {
-                if let Some(key) = agent(event) {
-                    self.ensure_agent(self.resolve(key));
-                }
-            }
-            self.replay(input);
-        }
-        if let Some((subject, call, duration)) = duration {
+        let Some(input) = line.record.input() else {
+            return ActivityUpdate::default();
+        };
+        let update = self.replay(input);
+        if let Some((subject, call, took)) = line.record.tool_duration() {
             if let Some(state) = self.state_mut(&subject) {
-                state.timings.insert(call, ToolTiming::Done(duration));
+                state.timings.insert(call, ToolTiming::Done(took));
             }
         }
-    }
-}
-
-/// The Subagent `event` says something of.
-fn agent(event: &ActivityEvent) -> Option<&AgentKey> {
-    match event {
-        ActivityEvent::Discovered(info) => Some(&info.key),
-        ActivityEvent::Status { key, .. }
-        | ActivityEvent::Coverage { key, .. }
-        | ActivityEvent::Content { key, .. }
-        | ActivityEvent::HistoryContent { key, .. }
-        | ActivityEvent::CompletionObservation {
-            subject: Subject::Subagent(key),
-            ..
-        } => Some(key),
-        _ => None,
+        update
     }
 }
 
 impl SubjectState {
-    /// Take `page` as all this Subject shows. What the provider last said of
-    /// the Subject itself stays: a page is as old as its read.
-    fn take_newest(&mut self, page: SubjectState) -> crate::transcript::Update {
+    /// Show `page`, this Subject's newest, and nothing else. How the Subject
+    /// stands is held already: `page` says it only of its own lines.
+    pub(super) fn adopt(
+        &mut self,
+        page: SubjectState,
+        limits: ActivityLimits,
+    ) -> crate::transcript::Update {
         let held = std::mem::replace(self, page);
-        self.status = held.status;
-        self.last_outcome = held.last_outcome;
-        self.fresh = held.fresh;
-        self.busy = held.busy;
+        let mut runtime = RuntimeState::capture(&held);
+        runtime.transcript.run_calls_of(&self.transcript);
+        runtime.timings.extend(std::mem::take(&mut self.timings));
+        runtime.restore(self);
+        self.coverage = held.coverage;
+        // What it was told before this page counts as told.
+        self.seen = held.seen;
+        for delivery in std::mem::replace(&mut self.seen_order, held.seen_order) {
+            self.remember(delivery, usize::MAX);
+        }
+        self.retracted = held.retracted;
+        for id in std::mem::replace(&mut self.retracted_order, held.retracted_order) {
+            if self.retracted.insert(id.clone()) {
+                self.retracted_order.push_back(id);
+            }
+        }
         self.revision = held.revision.wrapping_add(1);
-        self.transcript.set_earlier_dropped(self.older.is_some());
+        let evicted = self.transcript.keep_at_most(limits.blocks_per_subject);
+        if !evicted.is_empty() {
+            self.truncated = true;
+            self.older = None;
+        }
+        self.keep_to(limits, Default::default());
+        self.transcript
+            .set_earlier_dropped(self.truncated || self.older.is_some());
         crate::transcript::Update {
             dirty: self
                 .transcript

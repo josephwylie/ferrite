@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::activity::Subject;
+use crate::activity::{Roster, Standing, Subject};
 
 use super::activity::{Execution, PersistedActivity};
 use super::{LogRecord, PersistedProgress, Record, StoredPhase};
@@ -50,6 +50,8 @@ pub enum PageAt {
 pub struct Page {
     /// By the name it had when the log was read.
     pub(crate) subject: Subject,
+    /// By the name it had where the page starts, which `stretch` may use.
+    pub(crate) known_as: Subject,
     pub(crate) at: PageAt,
     pub(crate) start: Place,
     pub(crate) stretch: Stretch,
@@ -60,8 +62,10 @@ pub struct Page {
 /// The lines a page folds.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Stretch {
-    /// Earlier lines these ones need: the call a result here settles, the
-    /// turn they run in. The newest page's hold the Subject's whole state.
+    /// How the Subject stood before `lines`.
+    pub standing: Standing,
+    /// Earlier lines that made the rows `lines` still land on: the call a
+    /// result here settles.
     pub before: Vec<Line>,
     pub lines: Vec<Line>,
     /// Later lines that land in these ones' Blocks: a late result, the end
@@ -71,7 +75,7 @@ pub struct Stretch {
 
 /// What opens a Thread (`Activity::open`): its outline and Main's newest
 /// page, from one read of its log.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Opening {
     pub(crate) outline: Outline,
     pub(crate) newest: Page,
@@ -93,12 +97,11 @@ impl Opening {
 }
 
 /// What opening a Thread needs that no page of Main holds.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Outline {
     /// Where the log read ends.
     pub end: Place,
-    /// The lines that say who the Subagents are and how each stands.
-    pub agents: Vec<Line>,
+    pub roster: Roster,
     /// Main's turns since the last conversation reset, oldest first.
     pub turns: Vec<Turn>,
 }
@@ -116,19 +119,26 @@ impl Page {
     /// of the conversation comes before them.
     pub fn new(
         subject: Subject,
+        known_as: Subject,
         at: PageAt,
         start: Place,
-        mut stretch: Stretch,
+        stretch: Stretch,
         goes_on: bool,
     ) -> Self {
-        stretch.compact();
         Self {
             subject,
+            known_as,
             at,
             start,
             stretch,
             goes_on,
         }
+    }
+
+    /// The same page in fewer lines, some of them several of the log's.
+    pub fn compact(mut self) -> Self {
+        self.stretch.compact();
+        self
     }
 
     /// Where the page before this one ends; `None` where the conversation
@@ -281,52 +291,6 @@ impl Record {
     }
 }
 
-impl LogRecord {
-    /// A Subagent the log first names in a line that says nothing of who it
-    /// is.
-    pub fn first_seen(key: &str) -> Self {
-        Self(Record::Activity {
-            observation: PersistedActivity::Discovered {
-                key: key.to_owned(),
-                parent: None,
-                name: None,
-                description: None,
-                agent_kind: None,
-                coverage: super::activity::Coverage::Unavailable,
-            },
-        })
-    }
-
-    /// What follows in `subject`'s content joins nothing before it.
-    pub fn content_break(subject: Option<&str>) -> Self {
-        match subject {
-            Some(key) => Self::content_began(Some(key)),
-            None => Self(Record::ContentBoundary),
-        }
-    }
-
-    /// `subject`'s content began: that its history is covered from there,
-    /// with none of the content.
-    pub fn content_began(subject: Option<&str>) -> Self {
-        let event = Execution::ContentBoundary;
-        Self(Record::Activity {
-            observation: match subject {
-                Some(key) => PersistedActivity::Content {
-                    key: key.to_owned(),
-                    id: None,
-                    event,
-                    duration_ms: None,
-                },
-                None => PersistedActivity::MainContent {
-                    id: None,
-                    event,
-                    duration_ms: None,
-                },
-            },
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -341,6 +305,7 @@ mod tests {
             })
             .collect();
         let mut stretch = Stretch {
+            standing: Standing::default(),
             before: vec![],
             lines,
             owed: vec![],
