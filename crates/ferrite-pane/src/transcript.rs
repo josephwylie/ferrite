@@ -375,6 +375,9 @@ pub enum TranscriptEvent {
     CopyFullHistory,
     /// A Delegate's divider pressed: the Thread that delegated it.
     OpenParent,
+    /// The find bar pressed, which hides the press from the Pane: the
+    /// operator is in it.
+    FindPressed,
 }
 
 /// A stable GPUI entity for one Pane Subject's heavy transcript subtree.

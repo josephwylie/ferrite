@@ -284,11 +284,15 @@ impl CockpitView {
     }
 
     /// A side chat no longer shown gives the keys up for good: shown
-    /// again, it waits for the operator to go to it. One whose Thread is
-    /// still being revived is not shown yet.
+    /// again, it waits for the operator to go to it. Under a destination it
+    /// keeps them, for when that closes. One whose Thread is still being
+    /// revived is not shown yet.
     /// One still starting has no Pane to press: its Composer, focused,
     /// takes the keys.
     pub(super) fn tend_side_chat_keys(&mut self, window: &Window, cx: &gpui::App) {
+        if self.destination_shown() {
+            return;
+        }
         if self.side_chat_pane(cx).is_none() {
             let shown = self.side_chat_shown(cx);
             let line = shown.and_then(|(owner, tab)| self.panel.side_chat.read(cx).composer(owner, tab));

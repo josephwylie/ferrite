@@ -355,6 +355,53 @@ fn command_enter_in_the_side_chat_stays_there(cx: &mut TestAppContext) {
     });
 }
 
+/// A page or a sheet that covers the window gives the keyboard back to the
+/// side chat it took it from, however many came one over the other.
+#[gpui::test]
+fn what_covers_the_window_gives_the_side_chat_its_keyboard_back(cx: &mut TestAppContext) {
+    let (view, _fake, cx) = answered("side-chat-covered", cx);
+    open_chat(&view, cx);
+    let owner = owner(&view, cx);
+    let mut typed = String::new();
+    for over in ["cmd-shift-u", "cmd-,", "cmd-k", "cmd-shift-u cmd-,"] {
+        for keys in over.split(' ') {
+            cx.simulate_keystrokes(keys);
+            tick(cx);
+        }
+        assert!(view.read_with(cx, |view, cx| view.thread_covered(cx)), "{over}");
+        for _ in over.split(' ') {
+            cx.simulate_keystrokes("escape");
+            tick(cx);
+            tick(cx);
+        }
+        cx.simulate_input("a");
+        tick(cx);
+        typed.push('a');
+        assert_eq!(view.read_with(cx, |view, cx| draft(view, owner, cx)), Some(typed.clone()), "{over}");
+        assert_eq!(view.read_with(cx, |view, cx| view.panes[0].read(cx).composer.read(cx).text().to_string()), "", "{over}");
+    }
+}
+
+/// A find bar's buttons act on the chat it is over, whichever chat had the
+/// keyboard.
+#[gpui::test]
+fn the_find_bar_acts_on_its_own_chat(cx: &mut TestAppContext) {
+    let (view, _fake, cx) = answered("side-chat-find", cx);
+    open_chat(&view, cx);
+    let side = side_pane(&view, cx);
+    for (own, other) in [(0, side), (side, 0)] {
+        press_composer(&view, own, cx);
+        cx.simulate_keystrokes("cmd-f");
+        tick(cx);
+        let close = cx.debug_bounds("find-close").expect("the bar is up").center();
+        press_composer(&view, other, cx);
+        cx.simulate_click(close, gpui::Modifiers::none());
+        tick(cx);
+        tick(cx);
+        assert!(cx.debug_bounds("find-bar").is_none(), "the bar over {own} closed");
+    }
+}
+
 /// A drag selects in the chat it begins in alone, whichever had the
 /// keyboard, from beside its words too.
 #[gpui::test]

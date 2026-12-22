@@ -922,6 +922,10 @@ impl CockpitView {
                     self.open_elsewhere(&from.server, from.thread, cx);
                 }
             }
+            ferrite_pane::transcript::TranscriptEvent::FindPressed => {
+                self.focus_pane(index, cx);
+                cx.notify();
+            }
             // A next step: its words go as the next prompt.
             ferrite_pane::transcript::TranscriptEvent::Send(words) => {
                 self.focus_pane(index, cx);

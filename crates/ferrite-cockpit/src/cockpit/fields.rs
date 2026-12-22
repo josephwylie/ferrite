@@ -86,7 +86,7 @@ impl CockpitView {
     /// The window's layers from the board up: the destination in its place,
     /// the sheet over that, the float over both.
     fn layers(&self, cx: &gpui::App) -> Vec<Layer> {
-        let pane = self.panes.get(self.focused(cx)).map(|pane| pane.identity);
+        let pane = self.panes.get(self.board_pane(cx)).map(|pane| pane.identity);
         let destination = self.destination.as_ref().map(|destination| match &destination.shows {
             destination::Shows::Factory(_, view) => view.entity_id(),
             destination::Shows::Prs => self.prs.entity_id(),
