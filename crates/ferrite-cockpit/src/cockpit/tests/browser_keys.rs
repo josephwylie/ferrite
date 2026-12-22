@@ -435,3 +435,109 @@ fn an_empty_tab_offers_recent_pages_and_the_threads_servers(cx: &mut TestAppCont
         "forgetting opens nothing"
     );
 }
+
+/// A key that acts on the rest of the window anywhere else acts on nothing
+/// from the Browser's own fields: ⌘⏎ sent the draft and ⇧⇥ changed the
+/// permission mode.
+#[gpui::test]
+fn the_browsers_fields_keep_the_windows_keys_from_the_rest_of_it(cx: &mut TestAppContext) {
+    let (_engine, view, thread, cx) = browser_window(cx, "bk-fields");
+    let draft = "not finished";
+    view.update(cx, |view, cx| {
+        view.panes[0]
+            .composer(cx)
+            .update(cx, |line, cx| line.set(draft.into(), cx));
+    });
+    let folded = view.read_with(cx, |view, _| view.columns.nav_folded());
+    for field in ["cmd-l", "cmd-f", "cmd-t"] {
+        focus_page(cx);
+        cx.simulate_keystrokes(field);
+        tick(cx);
+        for keys in ["cmd-enter", "cmd-b", "cmd-i"] {
+            cx.simulate_keystrokes(keys);
+            tick(cx);
+            assert_eq!(composer_text(&view, cx), draft, "{keys} after {field}");
+            view.read_with(cx, |view, cx| {
+                assert_eq!(view.columns.nav_folded(), folded, "{keys} after {field}");
+                assert!(!view.nav_view.read(cx).keys_held, "{keys} after {field}");
+            });
+        }
+        assert!(at_its_browser(&view, thread, cx));
+    }
+    cx.simulate_keystrokes("cmd-k");
+    tick(cx);
+    assert!(
+        view.read_with(cx, |view, _| view.floats.palette.is_some()),
+        "the palette opens from the address"
+    );
+}
+
+#[gpui::test]
+fn tab_walks_the_browsers_row_to_its_page(cx: &mut TestAppContext) {
+    let (engine, view, thread, cx) = browser_window(cx, "bk-tab");
+    focus_page(cx);
+    cx.simulate_keystrokes("cmd-l tab tab tab");
+    tick(cx);
+    cx.simulate_keystrokes("x");
+    until(cx, |_| keys_given(&engine) == ["x"]);
+
+    let before = active(&view, thread, cx).document();
+    cx.simulate_keystrokes("cmd-l shift-tab");
+    tick(cx);
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    until(cx, |cx| active(&view, thread, cx).document() != before);
+}
+
+#[gpui::test]
+fn a_recent_page_or_a_server_opens_with_the_keyboard(cx: &mut TestAppContext) {
+    let (engine, view, thread, cx) = browser_window(cx, "bk-opened-page");
+    go("http://localhost:5173/next", cx);
+    page_shown_at(&view, thread, "http://localhost:5173/next", cx);
+    cx.simulate_keystrokes("cmd-t");
+    tick(cx);
+    press("browser-recent-1", cx);
+    page_shown_at(&view, thread, START, cx);
+    cx.simulate_keystrokes("q");
+    until(cx, |_| keys_given(&engine) == ["q"]);
+
+    // The Overview's row, pressed while a prompt is being written.
+    let prompt = view.read_with(cx, |view, cx| view.panes[0].composer(cx));
+    cx.update(|window, cx| {
+        let prompt = gpui::Focusable::focus_handle(prompt.read(cx), cx);
+        window.focus(&prompt, cx);
+    });
+    tick(cx);
+    let overview = view.read_with(cx, |view, _| view.panel.overview.clone());
+    let server = "http://localhost:5174/";
+    overview.update(cx, |_, cx| {
+        cx.emit(crate::cockpit::panel::overview::OverviewEvent::OpenServer(
+            thread,
+            server.into(),
+        ))
+    });
+    page_shown_at(&view, thread, server, cx);
+    cx.simulate_keystrokes("r");
+    until(cx, |_| keys_given(&engine) == ["q", "r"]);
+}
+
+/// At rest the address reads from its start, with nothing picked in it.
+#[gpui::test]
+fn the_address_rests_at_its_start(cx: &mut TestAppContext) {
+    let (_engine, view, thread, cx) = browser_window(cx, "bk-address-rest");
+    let caret = |cx: &mut gpui::VisualTestContext| {
+        view.read_with(cx, |view, cx| {
+            view.browsers.chrome.read(cx).caret_for_test(thread, cx)
+        })
+    };
+    assert_eq!(caret(cx), 0, "a page's address");
+    focus_page(cx);
+    cx.simulate_keystrokes("cmd-l");
+    tick(cx);
+    assert_eq!(caret(cx), START.len(), "picked whole to be typed over");
+    cx.simulate_keystrokes("cmd-f");
+    tick(cx);
+    assert_eq!(caret(cx), 0, "the find bar has the keyboard");
+}

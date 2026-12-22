@@ -124,6 +124,11 @@ impl BrowserChromeView {
         self.threads[&thread].address.read(cx).text().to_string()
     }
 
+    #[cfg(test)]
+    pub(in crate::cockpit) fn caret_for_test(&self, thread: ThreadKey, cx: &gpui::App) -> usize {
+        self.threads[&thread].address.read(cx).cursor()
+    }
+
     /// A new tab is being entered: no page's controls apply.
     pub(super) fn new_tab(&self, thread: ThreadKey) -> bool {
         self.threads
