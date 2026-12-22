@@ -259,12 +259,13 @@ def listens_on(pid, socket):
 
 
 def wait_until(what, ready, alive, seconds):
+    """What `ready` answered, once it answers something."""
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         if not alive():
             raise Refused(f"{what} exited before it answered")
-        if ready():
-            return
+        if answer := ready():
+            return answer
         time.sleep(0.25)
     raise Refused(f"{what} did not answer within {seconds}s")
 
@@ -473,12 +474,14 @@ def link_machine(run, origin, code):
             raise Refused(f"the window refused `{shlex.join(step[:3])}`: {done.stderr.strip()}")
 
     def saved():
-        machines = json.loads((run.root / "settings.json").read_text()).get("machines", [])
+        try:
+            machines = json.loads((run.root / "settings.json").read_text()).get("machines", [])
+        except (OSError, ValueError):  # the window is replacing the file: Windows refuses the read
+            return None
         return machines[0]["name"] if machines else None
 
     alive = lambda: disowned(run, "window", run.pid("window")) is None
-    wait_until("the link (fv shot shows the form)", saved, alive, 60)
-    name = saved()
+    name = wait_until("the link (fv shot shows the form)", saved, alive, 60)
     wait_until("the linked machine", lambda: run.ferrite("--machine", name, "thread", "list", echo=False, keep=False)
                .returncode == 0, alive, 60)
     run.ferrite("window", "key", "escape", echo=False)
