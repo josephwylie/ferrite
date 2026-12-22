@@ -10,7 +10,16 @@ fn answered<'a>(
     name: &str,
     cx: &'a mut TestAppContext,
 ) -> (Entity<CockpitView>, Fake, &'a mut gpui::VisualTestContext) {
-    let (core, fake) = cockpit(name, 1);
+    answered_among(name, 1, cx)
+}
+
+/// `answered`, the first of `threads` Threads, shown.
+fn answered_among<'a>(
+    name: &str,
+    threads: usize,
+    cx: &'a mut TestAppContext,
+) -> (Entity<CockpitView>, Fake, &'a mut gpui::VisualTestContext) {
+    let (core, fake) = cockpit(name, threads);
     *fake.native_controls.borrow_mut() = true;
     bind_production_keys(cx);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
@@ -26,6 +35,8 @@ fn answered<'a>(
             cost_usd: None,
         })
         .unwrap();
+    tick(cx);
+    view.update(cx, |view, cx| view.focus_thread(view.panes[0].thread().unwrap(), cx));
     tick(cx);
     (view, fake, cx)
 }
@@ -922,9 +933,9 @@ fn asked_back(
     cx.simulate_input("close the issue");
     cx.simulate_keystrokes("enter");
     tick(cx);
-    fake.streams.borrow()[1]
-        .send(SessionEvent::DecisionRequested { decision })
-        .unwrap();
+    let streams = fake.streams.borrow();
+    streams.last().unwrap().send(SessionEvent::DecisionRequested { decision }).unwrap();
+    drop(streams);
     tick(cx);
     tick(cx);
     view.read_with(cx, |view, cx| {
@@ -1039,26 +1050,119 @@ fn a_side_chat_requests_alert_opens_its_tab(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("question-island").is_some(), "its request shows");
 }
 
-/// With the Panel shut on a side chat that waits, its Thread's nav row
-/// says so, and a press on the row opens the side chat.
+fn press_row(thread: ThreadKey, cx: &mut gpui::VisualTestContext) {
+    let row = bounds(cx, format!("nav-thread-{}", thread.thread().get()));
+    cx.simulate_click(row.center(), gpui::Modifiers::none());
+    tick(cx);
+    settles(cx);
+}
+
+/// `owner` is shown with its side chat's card, and the keyboard is there.
+#[track_caller]
+fn lands_on_the_card(
+    view: &Entity<CockpitView>,
+    owner: ThreadKey,
+    from: &str,
+    cx: &mut gpui::VisualTestContext,
+) {
+    view.read_with(cx, |view, cx| assert_eq!(view.focused_thread(cx), Some(owner), "{from}"));
+    let card = cx.debug_bounds("question-island").unwrap_or_else(|| panic!("no card {from}"));
+    let chat = cx.debug_bounds("side-chat").unwrap_or_else(|| panic!("no side chat {from}"));
+    assert!(chat.contains(&card.center()), "{from}: {card:?} in {chat:?}");
+    cx.simulate_input("x");
+    let line = view.read_with(cx, |view, cx| draft(view, owner, cx));
+    assert!(line.is_some_and(|line| line.ends_with('x')), "the keyboard is in the side chat {from}");
+}
+
+/// The nav row of a Thread whose side chat waits says so, and a press on it
+/// opens the card, wherever the operator is.
 #[gpui::test]
-fn a_waiting_side_chat_shows_on_its_threads_row(cx: &mut TestAppContext) {
-    let (view, fake, cx) = answered("side-chat-row", cx);
+fn a_press_on_a_waiting_side_chats_row_opens_its_card(cx: &mut TestAppContext) {
+    let (view, fake, cx) = answered_among("side-chat-row", 2, cx);
     asked_back(&view, &fake, super::decision_box::bash("ask", "ls"), cx);
     let owner = owner(&view, cx);
-    let id = side_tabs(&view, owner, cx)[0];
+    let other = view.read_with(cx, |view, _| view.panes[1].thread().unwrap());
+
     view.update(cx, |view, cx| view.toggle_panel_now(cx));
     tick(cx);
-    view.update(cx, |view, cx| {
+    view.read_with(cx, |view, cx| {
         let status = view.thread_row(owner, cx).status;
         assert!(matches!(status, ferrite_pane::status::ThreadState::Waiting(_)), "{status:?}");
-        view.open_nav_row(owner, cx);
     });
-    tick(cx);
-    tick(cx);
-    view.read_with(cx, |view, cx| {
-        assert_eq!(view.shown_surface(0, cx), Some(crate::cockpit::surfaces::SurfaceId::SideChat(id)));
+    press_row(owner, cx);
+    lands_on_the_card(&view, owner, "from a shut Panel", cx);
+
+    view.update(cx, |view, cx| {
+        view.upsert_surface(owner, crate::cockpit::surfaces::SurfaceId::Overview, cx)
     });
+    settles(cx);
+    assert!(cx.debug_bounds("side-chat").is_none(), "another tab is shown");
+    press_row(owner, cx);
+    lands_on_the_card(&view, owner, "from another tab", cx);
+
+    view.update(cx, |view, cx| view.toggle_panel_now(cx));
+    press_row(other, cx);
+    view.read_with(cx, |view, cx| assert_eq!(view.focused_thread(cx), Some(other)));
+    press_row(owner, cx);
+    lands_on_the_card(&view, owner, "from another Thread", cx);
+}
+
+/// The keys that step through the sidebar's Threads land as its rows do.
+#[gpui::test]
+fn the_thread_keys_open_a_waiting_side_chats_card(cx: &mut TestAppContext) {
+    let (view, fake, cx) = answered_among("side-chat-thread-keys", 2, cx);
+    asked_back(&view, &fake, super::decision_box::bash("ask", "ls"), cx);
+    let owner = owner(&view, cx);
+    let other = view.read_with(cx, |view, _| view.panes[1].thread().unwrap());
+    view.update(cx, |view, cx| view.toggle_panel_now(cx));
+    press_row(other, cx);
+    cx.dispatch_action(crate::cockpit::NextThread);
+    settles(cx);
+    lands_on_the_card(&view, owner, "by the next-Thread key", cx);
+}
+
+/// A Thread that waits itself opens on its own card, not its side chat's.
+#[gpui::test]
+fn a_row_opens_the_threads_own_card_first(cx: &mut TestAppContext) {
+    let (view, fake, cx) = answered("side-chat-row-both", cx);
+    asked_back(&view, &fake, super::decision_box::bash("side", "ls"), cx);
+    fake.streams.borrow()[0]
+        .send(SessionEvent::DecisionRequested {
+            decision: super::decision_box::bash("main", "rm notes.md"),
+        })
+        .unwrap();
+    view.update(cx, |view, cx| view.toggle_panel_now(cx));
+    settles(cx);
+    let owner = owner(&view, cx);
+    press_row(owner, cx);
+    assert!(cx.debug_bounds("side-chat").is_none(), "the Panel stays shut");
+    cx.simulate_keystrokes("1");
+    tick(cx);
+    let answers = fake.answered.borrow().clone();
+    assert!(matches!(&answers[..], [(id, _)] if id == "main"), "{answers:?}");
+}
+
+/// The card's menu of answers stays in the window at the Panel's default
+/// width and at its least.
+#[gpui::test]
+fn the_answers_menu_in_a_side_chat_stays_in_the_window(cx: &mut TestAppContext) {
+    let (view, fake, cx) = answered("side-chat-menu", cx);
+    let (fork, serial) = asked_back(&view, &fake, super::decision_box::bash("ask", "ls"), cx);
+    let mut widths = Vec::new();
+    for window in [1600., 1000.] {
+        cx.simulate_resize(gpui::size(px(window), px(700.)));
+        settles(cx);
+        widths.push(cx.debug_bounds("side-chat").expect("the side chat").size.width);
+        let more = bounds(cx, format!("request-more-{}-{serial}", fork.thread().get()));
+        cx.simulate_click(more.center(), gpui::Modifiers::none());
+        settles(cx);
+        let menu = cx.debug_bounds("decision-allow-menu").expect("the menu");
+        assert!(menu.right() <= px(window) && menu.left() >= px(0.), "{menu:?} in {window}");
+        assert!(menu.bottom() <= px(700.), "{menu:?} in the window");
+        cx.simulate_keystrokes("escape");
+        settles(cx);
+    }
+    assert!(widths[1] < widths[0], "the Panel narrowed: {widths:?}");
 }
 
 /// The next-Decision key reaches a side chat's request as a Pane's.
