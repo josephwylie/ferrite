@@ -588,10 +588,6 @@ fn joined_names_read_the_same_live_replayed_and_rebuilt() {
             },
         )
     };
-    let ended = ActivityEvent::Status {
-        key: b.clone(),
-        state: AgentStatus::Interrupted,
-    };
     let known = introduced(&b);
     let words = say(&a, Some("words"), ExecutionEvent::Text { text: "words".into() });
     let unsaid = say(&a, None, ExecutionEvent::Retract { ids: vec!["words".into()] });
@@ -603,18 +599,28 @@ fn joined_names_read_the_same_live_replayed_and_rebuilt() {
     let done = finished(false, ToolResult::Opaque);
     let failed = finished(true, ToolResult::Opaque);
     let launched = finished(false, ToolResult::Background { task: "b-1".into() });
+    // A call's own result says how it ended, before the join or after it.
+    // One without a result ended with the turn: stopped, if that was.
+    let (ok, error) = (Some(ToolState::Ok), Some(ToolState::Failed("done".into())));
     let cases = [
-        // The end comes first in the order both names share.
-        (vec![done.clone()], vec![], ToolState::Stopped),
-        // The Subagent was interrupted, so what it still ran reads as
-        // stopped, until its own result says how it ended.
-        (vec![launched.clone()], vec![], ToolState::Stopped),
-        (vec![launched], vec![done.clone()], ToolState::Ok),
-        (vec![], vec![], ToolState::Stopped),
-        (vec![], vec![done], ToolState::Ok),
-        (vec![], vec![failed], ToolState::Failed("done".into())),
+        (vec![done.clone()], vec![], ok.clone()),
+        (vec![failed.clone()], vec![], error.clone()),
+        (vec![launched.clone()], vec![], None),
+        (vec![launched], vec![done.clone()], ok.clone()),
+        (vec![], vec![], None),
+        (vec![], vec![done], ok),
+        (vec![], vec![failed], error),
     ];
-    for (before, after, state) in cases {
+    let ends = [
+        (AgentStatus::Interrupted, ToolState::Stopped),
+        (AgentStatus::Idle, ToolState::Unavailable),
+        (AgentStatus::Failed, ToolState::Unavailable),
+    ];
+    for ((before, after, settled), (end, open)) in
+        cases.into_iter().flat_map(|case| ends.clone().map(|end| (case.clone(), end)))
+    {
+        let state = settled.unwrap_or(open);
+        let ended = ActivityEvent::Status { key: b.clone(), state: end };
         for (from, to) in [(&a, &b), (&b, &a)] {
             let alias = ActivityEvent::Alias {
                 from: from.clone(),
@@ -637,7 +643,7 @@ fn joined_names_read_the_same_live_replayed_and_rebuilt() {
                 let line = LogRecord::of(&Input::Event(SessionEvent::Activity(event)), None);
                 replayed.apply(ActivityInput::Replay(line.unwrap().input().unwrap()));
             }
-            let case = format!("{before:?}, then {from:?} is {to:?}, then {after:?}");
+            let case = format!("{end:?}, {before:?}, then {from:?} is {to:?}, then {after:?}");
             assert_eq!(row(&live).0, state, "{case}");
             assert_eq!(row(&live), row(&replayed), "{case}");
             let shown = row(&replayed);

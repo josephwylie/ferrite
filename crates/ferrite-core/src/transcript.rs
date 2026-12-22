@@ -1534,7 +1534,7 @@ impl Transcript {
     }
 
     /// The calls and visuals still running here.
-    pub(crate) fn running(&self) -> std::collections::BTreeSet<String> {
+    fn running(&self) -> std::collections::BTreeSet<String> {
         use crate::visual::Status;
         self.blocks
             .iter()
@@ -1545,6 +1545,18 @@ impl Transcript {
                 {
                     Some(visual.id.clone())
                 }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The calls and visuals drawn here, however they stand.
+    pub(crate) fn calls(&self) -> std::collections::BTreeSet<String> {
+        self.blocks
+            .iter()
+            .filter_map(|block| match &block.body {
+                Body::Tool(tool) => Some(tool.call.clone()),
+                Body::Visual(visual) => Some(visual.id.clone()),
                 _ => None,
             })
             .collect()

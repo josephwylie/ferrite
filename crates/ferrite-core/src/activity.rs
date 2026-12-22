@@ -406,12 +406,12 @@ struct Record {
     /// Block up to the newest that any trimmed record wrote.
     reach: Option<BlockId>,
     /// Set once two names of the Subject join, on what settled one of them:
-    /// the calls the other still ran, which it did not end.
+    /// the calls of the other, which it did not end.
     spares: Option<BTreeSet<String>>,
 }
 
 impl Record {
-    /// Another name of the Subject joins, running `calls`.
+    /// Another name of the Subject joins, which started `calls`.
     fn spare(&mut self, calls: &BTreeSet<String>) {
         if matches!(
             self.input,
@@ -2363,13 +2363,13 @@ impl Activity {
                 };
                 let mut runtime = RuntimeState::capture(newer);
                 runtime.transcript.join(older.transcript.runtime());
-                let running = target.state.transcript.running();
+                let calls = target.state.transcript.calls();
                 for record in &mut source.state.records {
-                    record.spare(&running);
+                    record.spare(&calls);
                 }
-                let running = source.state.transcript.running();
+                let calls = source.state.transcript.calls();
                 for record in &mut target.state.records {
-                    record.spare(&running);
+                    record.spare(&calls);
                 }
                 target.ran = if source_is_newer {
                     source.ran.or(target.ran)
