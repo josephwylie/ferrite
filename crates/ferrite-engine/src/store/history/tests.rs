@@ -34,7 +34,7 @@ struct Speaker {
 /// A Thread made up line by line, with the shapes that cross a cut: results
 /// that land long after their call, work in the background, retractions,
 /// repeated messages, Subagents renamed halfway, rewinds and resets.
-struct World {
+pub(super) struct World {
     writer: ThreadWriter,
     rng: Rng,
     minted: u64,
@@ -44,7 +44,7 @@ struct World {
 }
 
 impl World {
-    fn write(store: &Store, seed: u64, turns: usize) -> ThreadId {
+    pub(super) fn write(store: &Store, seed: u64, turns: usize) -> ThreadId {
         let binding = WorkspaceBinding::Main {
             checkout: "/fixture/repo".into(),
         };
@@ -370,10 +370,13 @@ impl World {
 
     /// One item, streamed, sometimes settled by its whole text.
     fn stream(&mut self, who: &mut Speaker) {
-        let item = self.mint("item");
         let thinking = self.chance(40);
+        let item = self.mint(if thinking { "thought" } else { "item" });
         for _ in 0..1 + self.rng.below(5) {
-            let text = self.rng.text(120);
+            let mut text = self.rng.text(120);
+            if !thinking && self.chance(10) {
+                text.push_str("\n```rust\nlet x = 1;\n```\n");
+            }
             let delta = if thinking {
                 ExecutionEvent::ThinkingDelta { text }
             } else {
@@ -385,13 +388,7 @@ impl World {
             }
         }
         if self.chance(30) {
-            let text = self.rng.text(120);
-            let whole = if thinking {
-                ExecutionEvent::ThinkingSnapshot { text }
-            } else {
-                ExecutionEvent::TextSnapshot { text }
-            };
-            self.put(who, Some(item.clone()), whole);
+            self.restate(who, &item);
         }
         if self.chance(50) {
             self.put(who, None, ExecutionEvent::ContentBoundary);
@@ -399,8 +396,27 @@ impl World {
         who.items.push(item);
     }
 
-    /// A whole message, which a provider may send again.
+    /// The whole of what `item` streamed.
+    fn restate(&mut self, who: &Speaker, item: &str) {
+        let text = self.rng.text(120);
+        let whole = if item.starts_with("thought") {
+            ExecutionEvent::ThinkingSnapshot { text }
+        } else {
+            ExecutionEvent::TextSnapshot { text }
+        };
+        self.put(who, Some(item.to_owned()), whole);
+    }
+
+    /// A whole message, which a provider may send again, now or much later.
     fn message(&mut self, who: &mut Speaker) {
+        if self.chance(20) {
+            let sent = who.items.iter().filter(|item| item.starts_with("message"));
+            let sent: Vec<_> = sent.cloned().collect();
+            if let Some(item) = self.pick(&sent) {
+                let text = "sent again".into();
+                return self.put(who, Some(item), ExecutionEvent::Text { text });
+            }
+        }
         let item = self.mint("message");
         let text = self.rng.text(120);
         self.put(
@@ -438,6 +454,10 @@ impl World {
     fn take_back(&mut self, who: &mut Speaker) {
         let recent = who.items.len().saturating_sub(3);
         if let Some(item) = self.pick(&who.items[recent..]) {
+            let streamed = item.starts_with("item") || item.starts_with("thought");
+            if streamed && self.chance(40) {
+                return self.restate(who, &item);
+            }
             self.put(who, None, ExecutionEvent::Retract { ids: vec![item] });
         }
     }
@@ -586,18 +606,35 @@ impl World {
         who.items.push(item);
     }
 
-    /// What a Subagent said before this Thread heard of it.
+    /// What a Subagent said and did before this Thread heard of it.
     fn recall(&mut self, who: &mut Speaker) {
-        if let Some(key) = who.key.clone() {
-            let id = Some(self.mint("past"));
-            let event = ExecutionEvent::Text {
-                text: self.rng.text(40),
-            };
-            self.event(SessionEvent::Activity(ActivityEvent::HistoryContent {
-                key,
-                id,
-                event,
-            }));
+        let Some(key) = who.key.clone() else {
+            return;
+        };
+        let call = self.mint("past-call");
+        let started = ExecutionEvent::ToolStarted {
+            id: call.clone(),
+            name: "Bash".into(),
+            input: serde_json::json!({ "command": "ls" }),
+        };
+        let finished = ExecutionEvent::ToolCompleted {
+            id: call,
+            output: self.rng.text(20),
+            is_error: false,
+            result: ToolResult::Opaque,
+        };
+        let ended = ExecutionEvent::TurnEnded {
+            outcome: self.outcome(),
+            cost_usd: None,
+        };
+        let text = self.rng.text(40);
+        let said = ExecutionEvent::Text { text };
+        for event in [started, finished, said, ended] {
+            if self.chance(60) {
+                let (key, id) = (key.clone(), Some(self.mint("past")));
+                let event = ActivityEvent::HistoryContent { key, id, event };
+                self.event(SessionEvent::Activity(event));
+            }
         }
     }
 
@@ -746,6 +783,9 @@ const KINDS: &[&str] = &[
     "activity.content.turn_ended",
     "activity.content.retract",
     "activity.history_content.text",
+    "activity.history_content.tool_started",
+    "activity.history_content.tool_completed",
+    "activity.history_content.turn_ended",
 ];
 
 fn kinds_in(store: &Store, id: ThreadId) -> Vec<String> {
