@@ -335,13 +335,15 @@ fn the_shortcuts_sheet_filters_as_the_operator_types(cx: &mut TestAppContext) {
     assert_eq!(*fake.interrupts.borrow(), 0);
 }
 
-/// FL-9: ⇧⇥ steps the Session's permission modes through its own control.
+/// FL-9: ⇧⇥ steps the Session's permission modes through its own control,
+/// and leaves them alone with a page, a sheet or a float over the Thread.
 #[gpui::test]
-fn shift_tab_cycles_the_permission_mode(cx: &mut TestAppContext) {
+fn shift_tab_cycles_the_mode_of_a_thread_nothing_covers(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("mode-cycle", 1);
     *fake.native_controls.borrow_mut() = true;
     bind_production_keys(cx);
-    let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    hold_nav_open(&view, cx);
     cx.simulate_resize(gpui::size(px(1440.), px(900.)));
     tick(cx);
     assert_eq!(resolves("shift-tab", cx), Some("status::CycleMode"));
@@ -353,18 +355,8 @@ fn shift_tab_cycles_the_permission_mode(cx: &mut TestAppContext) {
         .contains(&ferrite_core::SessionControl::SetPermissionMode {
             mode: "native-mode".into()
         }));
-}
 
-/// With a page, a sheet or a float over the Thread, ⇧⇥ leaves its mode alone.
-#[gpui::test]
-fn shift_tab_leaves_a_covered_threads_mode_alone(cx: &mut TestAppContext) {
-    let (core, fake) = cockpit("mode-cycle-covered", 1);
-    *fake.native_controls.borrow_mut() = true;
-    bind_production_keys(cx);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    hold_nav_open(&view, cx);
-    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
-    tick(cx);
+    fake.controls.borrow_mut().clear();
     let mut reached = Vec::new();
     for over in ["nav-pull-requests", "nav-usage", "cmd-,", "cmd-k", "cmd-/"] {
         if over.starts_with("nav") {
