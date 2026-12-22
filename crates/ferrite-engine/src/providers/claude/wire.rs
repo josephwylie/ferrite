@@ -390,26 +390,14 @@ pub(super) fn heartbeat_call(value: &Value) -> Option<&str> {
         .then_some(call)
 }
 
-/// Decode every fact in a native SDK message. A single assistant/user
-/// snapshot can contain several tools; progress messages contain no prose delta.
+/// Decode every fact in a native SDK message but an assistant or user
+/// snapshot's own blocks, which are the activity decoder's (`message`).
+/// Progress messages contain no prose delta.
 pub(super) fn parse_events_value(value: &Value) -> Vec<SessionEvent> {
     let kind = value["type"].as_str().unwrap_or("");
     let mut events = Vec::new();
-    match kind {
-        "assistant" | "user" => {
-            if let Some(blocks) = value["message"]["content"].as_array() {
-                for block in blocks {
-                    let mut single = value.clone();
-                    single["message"]["content"] = serde_json::json!([block]);
-                    events.extend(if kind == "assistant" {
-                        parse_assistant(&single)
-                    } else {
-                        parse_user(&single)
-                    });
-                }
-            }
-        }
-        _ => events.extend(parse_value(value)),
+    if !matches!(kind, "assistant" | "user") {
+        events.extend(parse_value(value));
     }
     let phase = |phase, detail| SessionEvent::Progress {
         event: ProgressEvent::Phase { phase, detail },
