@@ -2312,11 +2312,13 @@ fn the_model_picker_opens_in_place_and_then_rests(cx: &mut TestAppContext) {
 
 /// A Read row's path is a link painted over the row's press overlay: a click
 /// on it opens the file in Files and leaves the row folded, while a click on
-/// the verb unfolds the row as before.
+/// the verb unfolds the row as before. Resting on the row names the whole path.
 #[gpui::test]
 fn a_read_rows_path_opens_in_files_and_its_verb_unfolds_the_row(cx: &mut TestAppContext) {
     let (core, fake, workspace) = bound_cockpit("read-row-path", Provider::Claude);
-    let file = workspace.join("notes.md");
+    let folder = workspace.join("docs").join(".notes");
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("notes.md");
     std::fs::write(&file, "notes\n").unwrap();
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     hide_panel(&view, cx);
@@ -2343,6 +2345,10 @@ fn a_read_rows_path_opens_in_files_and_its_verb_unfolds_the_row(cx: &mut TestApp
     let path = cx.debug_bounds("tool-call").expect("its path");
     assert!(path.left() > row.left() + px(8.), "the verb stands before the path");
     let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
+
+    let tip = super::machines::tooltip_at(cx, path.center()).expect("the name's tip");
+    // A long path wraps.
+    assert_eq!(tip.replace(' ', ""), file.display().to_string().replace(' ', ""));
 
     // The verb: the row's press, the path's link not reached.
     cx.simulate_click(

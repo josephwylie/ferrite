@@ -200,12 +200,10 @@ pub fn is_command_run(name: &str) -> bool {
 pub fn short_subject<'a>(kind: ToolKind, subject: &'a str) -> &'a str {
     match kind {
         ToolKind::Command => super::command_head(subject),
-        ToolKind::Read | ToolKind::Edit | ToolKind::Write | ToolKind::List => subject
-            .trim_end_matches('/')
-            .rsplit('/')
-            .next()
-            .filter(|name| !name.is_empty())
-            .unwrap_or(subject),
+        ToolKind::Read | ToolKind::Edit | ToolKind::Write | ToolKind::List => {
+            crate::attachment_transfer::file_name_any(std::path::Path::new(subject))
+                .unwrap_or(subject)
+        }
         _ => subject,
     }
 }
@@ -436,6 +434,7 @@ mod tests {
             short_subject(Read, "/repo/crates/ui/src/main.rs"),
             "main.rs"
         );
+        assert_eq!(short_subject(Read, r"C:\repo\src\main.rs"), "main.rs");
         assert_eq!(short_subject(List, "crates/ui/"), "ui");
         assert_eq!(
             short_subject(Command, "cargo build --release"),

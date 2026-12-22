@@ -1195,6 +1195,7 @@ impl TranscriptView {
                 expanded,
                 &self.input.presentation.skills,
                 &self.input.presentation.agents,
+                &pane::LONE_FILE,
                 selection,
             );
         }

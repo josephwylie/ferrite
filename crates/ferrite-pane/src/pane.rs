@@ -43,7 +43,9 @@ pub use menus::{menu_popover, menu_row, picker_row, MenuRow};
 use output::{call_body, render_diff, running_tests, step_diff, step_diff_lines};
 pub use output::{diff_number_cells, test_elbow, trail_diff_stat, DiffKind, DiffPaint, TestElbow};
 pub use prompt::{prompt_text, PromptText};
-pub(crate) use text::{collect_block_text, collect_group_text, group_live, group_tools, is_agent_steps};
+pub(crate) use text::{
+    collect_block_text, collect_group_text, group_live, group_tools, is_agent_steps, FileNames, LONE_FILE,
+};
 pub use turn_end::{failure_strip, strip_button};
 pub use usage::{
     account_section, compact_count, context_ink, context_reading, plan_usage_card, plan_usage_fraction,
