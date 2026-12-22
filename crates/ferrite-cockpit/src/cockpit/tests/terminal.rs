@@ -7,14 +7,23 @@ fn window<'a>(
     name: &str,
     cx: &'a mut TestAppContext,
 ) -> (Entity<CockpitView>, ThreadKey, &'a mut gpui::VisualTestContext) {
-    let (core, _fake, _checkout) = bound_cockpit(name, Provider::Claude);
+    let (view, thread, _fake, cx) = window_of(name, cx);
+    (view, thread, cx)
+}
+
+/// `window`, and the agent of its Thread.
+fn window_of<'a>(
+    name: &str,
+    cx: &'a mut TestAppContext,
+) -> (Entity<CockpitView>, ThreadKey, Fake, &'a mut gpui::VisualTestContext) {
+    let (core, fake, _checkout) = bound_cockpit(name, Provider::Claude);
     bind_production_keys(cx);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     hold_nav_open(&view, cx);
     cx.simulate_resize(gpui::size(px(1900.), px(900.)));
     tick(cx);
     let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
-    (view, thread, cx)
+    (view, thread, fake, cx)
 }
 
 /// How long a real shell gets to answer. A loaded Windows runner has taken
@@ -412,6 +421,42 @@ fn keys_typed_after_the_door_opens_reach_the_shell(cx: &mut TestAppContext) {
         view.read_with(cx, |view, cx| view.panes[0].read(cx).composer.read(cx).is_empty()),
         "none of it went to the Composer"
     );
+}
+
+/// Where ctrl-c is also copy (Windows), it is the shell's with nothing
+/// selected.
+#[gpui::test]
+fn ctrl_c_reaches_the_shell_where_it_is_also_copy(cx: &mut TestAppContext) {
+    let (view, thread, fake, cx) = window_of("terminal-ctrl-c", cx);
+    cx.update(|_, cx| {
+        let table = ferrite_ui::keymap::bindings(ferrite_ui::keymap::Platform::Windows);
+        let bindings = ferrite_frame::keys::load(table, cx);
+        cx.bind_keys(bindings);
+    });
+    opened(&view, cx);
+    let shell = shown_shell(&view, thread, cx).unwrap();
+    tick(cx);
+    cx.simulate_keystrokes("e c h o space k e y 4 enter");
+    assert!(typed_reaches(&shell, "\nkey4", cx), "the shell is up");
+    // The wait selected what is there.
+    let grid = cx.debug_bounds("terminal").unwrap();
+    cx.simulate_click(grid.center(), gpui::Modifiers::none());
+    assert_eq!(shell.read_with(cx, |shell, _| shell.selection()), None);
+    cx.simulate_keystrokes("n o p e ctrl-c");
+    cx.simulate_keystrokes("e c h o space d o n e 7 enter");
+    assert!(typed_reaches(&shell, "\ndone7", cx), "the half-typed line was left");
+    // Words selected in the conversation are not what a shell given the
+    // keyboard copies.
+    fake.streams.borrow()[0].send(SessionEvent::TextDelta { text: "alpha\n\n".into() }).unwrap();
+    tick(cx);
+    super::transcript_pointer::drag(&view, cx, (0, 0), (0, 5));
+    assert_eq!(cx.update(|window, cx| gpui::base::TextSelection::selected_text(window, cx)).trim_end(), "alpha");
+    cx.simulate_keystrokes("cmd-j");
+    tick(cx);
+    assert_eq!(cx.update(|window, cx| gpui::base::TextSelection::selected_text(window, cx)), "");
+    cx.simulate_keystrokes("n o p e ctrl-c");
+    cx.simulate_keystrokes("e c h o space d o n e 8 enter");
+    assert!(typed_reaches(&shell, "\ndone8", cx), "and so was this one");
 }
 
 #[gpui::test]

@@ -1156,10 +1156,13 @@ impl CockpitView {
 
     /// Copy the active native selection. Its retained document keeps logical
     /// transcript fragments available even while their rows are offscreen.
+    /// With none the key goes on: ctrl-c is a shell's interrupt.
     pub(super) fn copy_selection(&mut self, _: &CopySelection, window: &mut Window, cx: &mut Context<Self>) {
         let text = gpui::base::TextSelection::selected_text(window, cx);
         let text = text.strip_suffix('\n').unwrap_or(&text).to_string();
-        if !text.is_empty() {
+        if text.is_empty() {
+            cx.propagate();
+        } else {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }

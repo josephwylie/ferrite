@@ -687,6 +687,9 @@ impl TerminalsView {
         };
         window.defer(cx, move |window, cx| {
             if view.read(cx).is_drawn() {
+                // As a press on it would: what is selected elsewhere is no
+                // longer what ctrl-c copies.
+                gpui::base::TextSelection::clear(window, cx);
                 let focus = view.focus_handle(cx);
                 window.focus(&focus, cx);
             }

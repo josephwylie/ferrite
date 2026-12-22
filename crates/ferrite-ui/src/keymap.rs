@@ -210,10 +210,9 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
         ),
         ("shift-end".into(), "composer::SelectEnd", Some("Composer")),
         (with_primary("a"), "composer::SelectAll", Some("Composer")),
-        // The Composer's own copy and cut. Bound BEFORE the cockpit's cmd-c
-        // below and scoped to the Composer: the deeper context wins while
-        // the line has a selection, and an empty selection propagates so
-        // the transcript's copy still answers.
+        // The Composer's own copy and cut, in a deeper context than the
+        // cockpit's cmd-c below. With no selection on the line they
+        // propagate, so the transcript's copy still answers.
         (with_primary("c"), "composer::Copy", Some("Composer")),
         (with_primary("x"), "composer::Cut", Some("Composer")),
         (with_primary("z"), "composer::Undo", Some("Composer")),
@@ -222,8 +221,9 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
         // still sends the whole thing.
         ("shift-enter".into(), "composer::Newline", Some("Composer")),
         // Copy the transcript selection a drag made; with nothing selected
-        // the key does nothing (the Composer has no selection of its own).
-        (with_primary("c"), "cockpit::CopySelection", None),
+        // the key does nothing. In the Cockpit's context, for a row with none
+        // outranks the copy of whatever field holds the keyboard.
+        (with_primary("c"), "cockpit::CopySelection", Some(COCKPIT)),
         // Quote the selection into the Composer, as the Cite button does.
         (with_primary("shift-l"), "cockpit::CiteSelection", None),
         // The Cockpit's own, not every context's: a binding with none ranks
@@ -648,7 +648,7 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
     let editing: Vec<Binding> = table
         .iter()
         .filter(|(_, action, context)| {
-            *context == Some("Composer") && action.starts_with("composer::")
+            matches!(*context, Some("Composer" | COMPOSER_TEXT)) && action.starts_with("composer::")
         })
         .map(|(keystroke, action, _)| (keystroke.clone(), *action, Some(FILE_EDITOR)))
         .collect();
@@ -1150,6 +1150,20 @@ mod tests {
         }
     }
 
+    /// The Files editor moves and edits by every key the Composer does.
+    #[test]
+    fn the_file_editor_takes_the_composers_caret_keys() {
+        for platform in [Platform::Mac, Platform::Windows] {
+            let table = bindings(platform);
+            for key in ["left", "right", "up", "down", "home", "end", "backspace", "delete"] {
+                assert!(
+                    table.iter().any(|(keys, _, context)| keys == key && *context == Some(FILE_EDITOR)),
+                    "{key} does nothing in an open file"
+                );
+            }
+        }
+    }
+
     /// In a text field ctrl-a, ctrl-e and ctrl-w are the Emacs line keys
     /// on macOS only. Off it ctrl is the primary modifier: ctrl-a selects
     /// all, and ctrl-w closes the Thread, as it does outside a text field.
@@ -1508,15 +1522,6 @@ mod tests {
                 "windows is missing {key} for {action}"
             );
         }
-        // The Composer's copy sits before the cockpit's, so the tie inside
-        // the deeper context resolves toward the line's own selection.
-        let mac = bindings(Platform::Mac);
-        let at = |wanted: &str| {
-            mac.iter()
-                .position(|(_, action, _)| *action == wanted)
-                .unwrap()
-        };
-        assert!(at("composer::Copy") < at("cockpit::CopySelection"));
     }
 
     /// The Review slot's keys live in its own context — never while its
