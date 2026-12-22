@@ -632,6 +632,12 @@ pub enum Op {
         url: String,
         write: crate::pull_request::PrWrite,
     },
+    /// The end of the log of the failed check whose run `url` opens, read
+    /// from the checkout at `path`. Replied `check_log`.
+    ReadCheckLog {
+        path: PathBuf,
+        url: String,
+    },
     /// The pull requests of the repository the checkout at `path` belongs
     /// to, the newest first, as `filter` admits them. Replied
     /// `review_pull_requests`.
@@ -782,6 +788,7 @@ impl Op {
             | Op::ReadFile { .. }
             | Op::ReviewPullRequest { .. }
             | Op::WritePullRequest { .. }
+            | Op::ReadCheckLog { .. }
             | Op::ListPullRequests { .. }
             | Op::ListFiles { .. }
             | Op::ListBases { .. }
@@ -2267,6 +2274,9 @@ pub enum Done {
         /// Why there is no pull request, past the branch having none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unread: Option<review::WirePrUnread>,
+    },
+    CheckLog {
+        log: String,
     },
     /// A `list_pull_requests`' rows, or the note in their place.
     ReviewPullRequests {

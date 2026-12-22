@@ -570,6 +570,8 @@ pub(super) trait Link {
         write: PrWrite,
     ) -> io::Result<Receiver<io::Result<()>>>;
 
+    fn check_log(&mut self, path: &Path, url: &str) -> io::Result<Receiver<io::Result<String>>>;
+
     fn list_pull_requests(
         &mut self,
         path: &Path,

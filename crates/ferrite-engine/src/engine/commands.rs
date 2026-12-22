@@ -320,6 +320,7 @@ impl Engine {
             | Op::ReadFile { .. }
             | Op::ReviewPullRequest { .. }
             | Op::WritePullRequest { .. }
+            | Op::ReadCheckLog { .. }
             | Op::ListPullRequests { .. }
             | Op::ListFiles { .. }
             | Op::ListBases { .. }

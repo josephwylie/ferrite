@@ -1804,6 +1804,17 @@ impl Link for Remote {
         self.ask(op, |done| matches!(done, Done::Changed { .. }).then_some(()))
     }
 
+    fn check_log(&mut self, path: &Path, url: &str) -> io::Result<Receiver<io::Result<String>>> {
+        let op = Op::ReadCheckLog {
+            path: path.to_path_buf(),
+            url: url.to_string(),
+        };
+        self.ask(op, |done| match done {
+            Done::CheckLog { log } => Some(log),
+            _ => None,
+        })
+    }
+
     fn list_pull_requests(
         &mut self,
         path: &Path,

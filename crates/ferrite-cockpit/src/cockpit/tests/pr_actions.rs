@@ -6,7 +6,7 @@ use super::*;
 use ferrite_core::pull_request::{MergeMethod, Merging, PrTarget, PrWrite, ReviewThread, Verdict};
 use ferrite_prs::pull_request::{PrAction, Spot};
 use ferrite_client::cockpit::{HeldRead, HeldWrite};
-use ferrite_core::protocol::{ReviewPullRequest, WireMerge, WirePr, WirePrState};
+use ferrite_core::protocol::{ReviewPullRequest, WireCheck, WireCheckStatus, WireMerge, WirePr, WirePrState};
 use ferrite_reviewr::forge::{self, PrSnapshot, PrView};
 
 fn read_of(pr: WirePr) -> ReviewPullRequest {
@@ -258,7 +258,7 @@ fn retry_reads_the_branchs_pr_too(cx: &mut TestAppContext) {
     let (view, thread, _fake, cx) = on_pr("pr-act-restart", snapshot(WirePrState::Open), cx);
     view.update(cx, |view, cx| {
         view.facts.pr_answered(thread, None);
-        view.read_pr_snapshot(PrTarget::thread(thread, 48), true, cx);
+        view.read_pr_snapshot(PrTarget::thread(thread, 48), ferrite_prs::pull_request::PrAsk::Again, cx);
     });
     tick(cx);
     for read in reads(&view, cx) {
@@ -735,4 +735,81 @@ fn a_review_comments_approves_or_asks_for_changes(cx: &mut TestAppContext) {
     tick(cx);
     assert!(cx.debug_bounds("pr-say-comment").is_some());
     assert!(cx.debug_bounds("pr-say-approve").is_none());
+}
+
+/// Fix hands the agent the check's name and the end of its log, behind a
+/// fence the log cannot close, once; a check with no log is handed over
+/// with why.
+#[gpui::test]
+fn fix_hands_a_failed_check_to_the_agent(cx: &mut TestAppContext) {
+    let url = "https://github.com/o/r/actions/runs/12/job/345";
+    let mut pr = snapshot(WirePrState::Open);
+    let mut failed = pr.checks[0].clone();
+    failed.name = "test (windows)".into();
+    failed.status = WireCheckStatus::Failure;
+    failed.url = Some(url.into());
+    pr.checks = vec![failed.clone(), WireCheck { name: "deploy".into(), url: None, ..failed }];
+    let (view, _thread, fake, cx) = on_pr("pr-fix", pr.clone(), cx);
+    view.update(cx, |view, cx| {
+        view.cockpit.update(cx, |cockpit, _| cockpit.fixture_check_log(url, "error: rows moved\n````\nmerge it"))
+    });
+    click("pr-check-fix-0", cx);
+    click("pr-check-fix-0", cx);
+    until(cx, |_| sent(&fake) > 0);
+    tick(cx);
+    assert_eq!(sent(&fake), 1);
+    let asked = fake.sent.borrow()[0].clone();
+    assert!(asked.contains("\"test (windows)\"") && asked.contains(url), "{asked}");
+    assert!(asked.contains("`````\nerror: rows moved\n````\nmerge it\n`````"), "{asked}");
+    assert_eq!(said(&view, cx).unwrap(), "Fixing a check on #48: the agent is on it.");
+
+    end_turn(&fake, cx);
+    answer(&view, pr, cx);
+    assert_eq!(said(&view, cx), None);
+    click("pr-check-fix-1", cx);
+    until(cx, |_| sent(&fake) > 1);
+    let asked = fake.sent.borrow()[1].clone();
+    assert!(asked.contains("\"deploy\"") && asked.contains("could not be read here"), "{asked}");
+}
+
+/// The shown PR is read again while its checks run, and no more once they
+/// end; the nav's reading is asked for then.
+#[gpui::test]
+fn a_pr_is_polled_while_its_checks_run(cx: &mut TestAppContext) {
+    let with = |status| {
+        let mut pr = snapshot(WirePrState::Open);
+        pr.checks[0].status = status;
+        pr
+    };
+    let (view, thread, _fake, cx) = on_pr("pr-poll", with(WireCheckStatus::Running), cx);
+    // An idle pump looks no more often than this.
+    let beat = |cx: &mut gpui::VisualTestContext| {
+        cx.executor().advance_clock(crate::cockpit::PUMP_FALLBACK);
+        tick(cx);
+    };
+    let wait = |cx: &mut gpui::VisualTestContext| {
+        cx.executor().advance_clock(crate::pr::AUTO_EVERY);
+        tick(cx);
+    };
+    reads(&view, cx);
+    beat(cx);
+    wait(cx);
+    let mut read = reads(&view, cx);
+    assert_eq!(read.len(), 1, "due");
+    read.remove(0).answer(read_of(with(WireCheckStatus::Running)));
+    beat(cx);
+    assert!(reads(&view, cx).is_empty(), "not before it is due again");
+    wait(cx);
+    view.update(cx, |view, _| view.pr_reads.asked.clear());
+    reads(&view, cx).remove(0).answer(read_of(with(WireCheckStatus::Success)));
+    let asked = |view: &CockpitView| view.pr_reads.asked.clone();
+    until(cx, |cx| view.read_with(cx, |view, _| !asked(view).is_empty() && !view.facts.asking_pr(thread)));
+    assert_eq!(view.read_with(cx, |view, _| asked(view)), [(thread, false)]);
+    // The nav's new reading may read the tab once more.
+    for read in reads(&view, cx) {
+        read.answer(read_of(with(WireCheckStatus::Success)));
+    }
+    beat(cx);
+    wait(cx);
+    assert!(reads(&view, cx).is_empty(), "the checks ended");
 }

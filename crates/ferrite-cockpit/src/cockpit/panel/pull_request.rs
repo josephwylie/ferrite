@@ -12,7 +12,7 @@
 
 use ferrite_core::protocol::WirePr;
 use ferrite_core::pull_request::{PrSource, PrTarget};
-use ferrite_prs::pull_request::{PrEvent, PrInputs, PrShown, PrStop, PrTone, PullRequestView};
+use ferrite_prs::pull_request::{PrAsk, PrEvent, PrInputs, PrShown, PrStop, PrTone, PullRequestView};
 use ferrite_prs::PrTab;
 use ferrite_ui::source::Source;
 
@@ -60,13 +60,13 @@ impl CockpitView {
         }
     }
 
-    /// Read `target`'s PR whole for its Surface, unless a read is out, or
-    /// (without `again`) it has been read. Tests and captures never run the
-    /// forge's CLI: only a fixture world's forge answers them.
+    /// Read `target`'s PR whole for its Surface, unless `ask` leaves it as
+    /// it is. Tests and captures never run the forge's CLI: only a fixture
+    /// world's forge answers them.
     pub(in crate::cockpit) fn read_pr_snapshot(
         &mut self,
         target: PrTarget,
-        again: bool,
+        ask: PrAsk,
         cx: &mut Context<Self>,
     ) {
         let Some(path) = self.pr_source_path(target.source, cx) else {
@@ -77,7 +77,7 @@ impl CockpitView {
         }
         let Some(request) = self
             .pull_request
-            .update(cx, |reader, _| reader.begin_read(target, again))
+            .update(cx, |reader, _| reader.begin_read(target, ask))
         else {
             return;
         };
@@ -132,7 +132,7 @@ impl CockpitView {
                 .any(|id| matches!(id, SurfaceId::PullRequest(_)))
         });
         if let Some(target) = self.pr_tab_target(thread).filter(|_| open) {
-            self.read_pr_snapshot(target, true, cx);
+            self.read_pr_snapshot(target, PrAsk::Again, cx);
         }
     }
 
@@ -152,7 +152,7 @@ impl CockpitView {
     }
 
     /// The PR the Panel shows this frame, if it shows one.
-    pub(super) fn shown_pr(&self, cx: &gpui::App) -> Option<PrTarget> {
+    pub(in crate::cockpit) fn shown_pr(&self, cx: &gpui::App) -> Option<PrTarget> {
         let index = self.panel_pane(cx)?;
         match (self.panes[index].thread()?, self.shown_surface(index, cx)?) {
             (thread, SurfaceId::PullRequest(number)) => Some(PrTarget::thread(thread, number)),
@@ -283,7 +283,7 @@ impl CockpitView {
     ) {
         match event.clone() {
             PrEvent::Read(target) => {
-                self.read_pr_snapshot(target, true, cx);
+                self.read_pr_snapshot(target, PrAsk::Again, cx);
                 // What failed the tab's read failed the branch's too, which
                 // says whether the PR can be merged from here.
                 if let PrSource::Thread(thread) = target.source {
@@ -308,6 +308,7 @@ impl CockpitView {
             PrEvent::Send(target, spot, write) => self.send_pr_words(target, spot, write, cx),
             PrEvent::Written(target) => self.pr_written(target, cx),
             PrEvent::Merge(target) => self.toggle_door(pr_merge_door(target), cx),
+            PrEvent::Fix(target, check) => self.fix_check(target, check, cx),
             PrEvent::More(target) => self.toggle_door(pr_more_door(target), cx),
         }
     }

@@ -95,7 +95,7 @@ impl CockpitView {
         match *event {
             PrsEvent::Read(project, filter) => self.read_prs_list(project, filter, cx),
             PrsEvent::Opened(target) => {
-                self.read_pr_snapshot(target, true, cx);
+                self.read_pr_snapshot(target, ferrite_prs::pull_request::PrAsk::Again, cx);
                 cx.notify();
             }
             PrsEvent::Leave => {
