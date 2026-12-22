@@ -5,6 +5,7 @@
 //! and where each Machine stands with it.
 
 use super::*;
+use ferrite_ui::components::Tip as _;
 use ferrite_ui::form;
 use ferrite_ui::frame::settings::{
     AccountDetail, AccountGroup, AccountMachine, AccountMenu, AccountRow, AccountsPage, DetailBody, Fact, Frees,
@@ -263,7 +264,7 @@ fn usage(read: SharedString, windows: Vec<UsageWindow>) -> Vec<AnyElement> {
     let meters = (!windows.is_empty()).then(|| {
         div()
             .grid()
-            .grid_cols(windows.len().min(2) as u16)
+            .grid_cols(if windows.len() == 2 { 2 } else { 1 })
             .gap_x(px(S6))
             .gap_y(px(S5))
             .px(px(S5))
@@ -388,7 +389,7 @@ fn usage_window(window: UsageWindow) -> Div {
                 .flex()
                 .items_center()
                 .gap(px(S4))
-                .child(components::text_ui().flex_1().min_w_0().truncate().child(name))
+                .child(components::text_ui().id(name.clone()).flex_1().min_w_0().truncate().tip(name.clone()).child(name))
                 .child(components::tabular(
                     components::text_ui()
                         .flex_shrink_0()
