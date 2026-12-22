@@ -518,3 +518,40 @@ fn the_lines_clock_widens_clear_of_details(cx: &mut TestAppContext) {
     assert!(wide.size.width > narrow.size.width, "`10s` is laid out wider than `9s`");
     assert!(wide.right() <= details.left(), "the clock stays clear of Details");
 }
+
+/// A command its Session's end cut off has no exit code: the Background tab
+/// says it was cut off, not that it exited.
+#[gpui::test]
+fn a_command_its_sessions_end_cut_off_does_not_read_as_exited(cx: &mut TestAppContext) {
+    let (core, fake) = cockpit("background-cut-off", 1);
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    let send = |event: SessionEvent| fake.streams.borrow()[0].send(event).unwrap();
+    send(SessionEvent::ToolStarted {
+        id: "call".into(),
+        name: "Bash".into(),
+        input: serde_json::json!({"command": "npm run dev", "description": "Start the dev server"}),
+    });
+    send(SessionEvent::ToolCompleted {
+        id: "call".into(),
+        output: "Command running in background with ID: b1.".into(),
+        is_error: false,
+        result: ferrite_core::ToolResult::Background { task: "b1".into() },
+    });
+    send(SessionEvent::TurnEnded {
+        outcome: ferrite_core::TurnOutcome::Completed,
+        cost_usd: None,
+    });
+    send(SessionEvent::Closed { reason: "the session ended".into() });
+    tick(cx);
+    open_background_tab(&view, cx);
+    let row = bounds(cx, "background-finished-0".into());
+    cx.simulate_click(row.center(), gpui::Modifiers::none());
+    tick(cx);
+    let text = |cx: &mut gpui::VisualTestContext, selector: &str| {
+        cx.update(|window, _| window.debug_text(selector)).unwrap_or_default().join(" ")
+    };
+    assert!(text(cx, "background-finished-0").contains("Cut off"));
+    let output = text(cx, "background-output");
+    assert!(!output.contains("exited"), "{output}");
+    assert!(output.contains("cut off when the session ended"), "{output}");
+}
