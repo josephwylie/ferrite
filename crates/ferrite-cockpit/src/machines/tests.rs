@@ -14,6 +14,7 @@ fn reach(name: &str) -> Reach {
             version: "0".into(),
         },
         renderer: None,
+        browser: false,
         driven: false,
         bridge: Bridge::ssh,
     }

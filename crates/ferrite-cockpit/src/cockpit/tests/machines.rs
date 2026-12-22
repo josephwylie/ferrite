@@ -352,6 +352,7 @@ fn reach(name: &str, bridge: fn(&Machine, &std::path::Path) -> Bridge) -> Reach 
             version: "0".into(),
         },
         renderer: None,
+        browser: false,
         driven: false,
         bridge,
     }
