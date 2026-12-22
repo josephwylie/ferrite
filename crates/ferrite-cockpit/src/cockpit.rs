@@ -1803,14 +1803,8 @@ impl CockpitView {
             // Native text, dialogs, and the Inbox keep their own keyboard focus.
         } else if self.popup_up() {
             // A popup puts the keyboard where it says (`tend_popup_focus`).
-        } else if let Some(sheet) = self.sheets.read(cx).up().cloned() {
-            // The pump must not steal focus from a sheet's fields or controls.
-            let connection_focused = self
-                .connections(cx)
-                .is_some_and(|connections| connections.read(cx).holds_focus(window, cx));
-            if !sheet.holds_focus(window, cx) && !connection_focused {
-                window.focus(&sheet.focus(cx), cx);
-            }
+        } else if self.sheet_up(cx) {
+            self.keep_focus_in_sheet(window, cx);
         } else if field_holds_keyboard || self.side_chat_holds_focus(window, cx) {
         } else if !wanted.is_focused(window)
             && (wanted == self.focus || !wanted.contains_focused(window, cx))

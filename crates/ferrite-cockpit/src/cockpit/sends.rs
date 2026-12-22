@@ -489,6 +489,9 @@ gpui::actions!(
 impl CockpitView {
     pub(super) fn command_enter(&mut self, _: &CommandEnter, window: &mut Window, cx: &mut Context<Self>) {
         let follow_up = self.prefs.settings.follow_up;
+        if self.thread_covered(cx) {
+            return self.submit_as(follow_up, window, cx);
+        }
         match self.composer_stands(window, cx).does() {
             Does::AllowOnce => self.answer_chorded(Answer::Allow, window, cx),
             Does::SendNextStep => {
@@ -560,6 +563,11 @@ impl CockpitView {
         }
         if self.rename.is_open() {
             self.finish_rename(true, cx);
+            return;
+        }
+        // The control in focus over the Thread has it instead.
+        if self.thread_covered(cx) {
+            cx.propagate();
             return;
         }
         // A draft's ↵ (#29): on a band chip it opens that chip's popover;

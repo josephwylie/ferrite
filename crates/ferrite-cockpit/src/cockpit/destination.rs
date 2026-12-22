@@ -138,6 +138,32 @@ impl CockpitView {
         self.destination.is_some()
     }
 
+    /// Something stands over the focused Thread, so the keys that act on it
+    /// or walk it do nothing to it. A Factory drawing that Thread as its
+    /// Worker or Coordinator does not cover it.
+    pub(super) fn thread_covered(&self, cx: &gpui::App) -> bool {
+        self.sheet_up(cx)
+            || self.sheet_float_open()
+            || self.destination_shown()
+                && self
+                    .factory_worker_drawn(cx)
+                    .is_none_or(|drawn| self.focused_thread(cx) != Some(drawn))
+    }
+
+    /// ⇥ and ⇧⇥ with the Thread covered: a step through what covers it, never
+    /// out of a sheet. A float walks its own.
+    pub(super) fn walk_cover(&self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sheet_float_open() {
+            return;
+        }
+        if back {
+            window.focus_prev(cx);
+        } else {
+            window.focus_next(cx);
+        }
+        self.keep_focus_in_sheet(window, cx);
+    }
+
     /// What the destination shown puts at the view head's end: the
     /// Factory's surface tabs and buttons, the PRs' filters.
     pub(super) fn destination_tools(&self, cx: &mut gpui::App) -> Option<gpui::Div> {
