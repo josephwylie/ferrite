@@ -307,13 +307,7 @@ fn the_reader_thread_delivers_the_captured_stream() {
     assert!(events.iter().any(|event| {
         matches!(
             event,
-            SessionEvent::RateLimits {
-                five_hour: None,
-                weekly: Some(RateLimitWindow {
-                    used_fraction: 0.08,
-                    resets_at: Some(1_788_137_211),
-                }),
-            }
+            SessionEvent::RateLimits(ferrite_core::RateLimits::from([ferrite_core::RateLimitWindow::new(ferrite_core::LimitWindow::weekly(), 0.08, Some(1_788_137_211))]))
         )
     }));
     assert_eq!(
