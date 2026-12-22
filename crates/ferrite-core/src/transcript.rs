@@ -935,7 +935,7 @@ pub enum Input {
     /// its Session. Never recorded: the log holds what said so.
     Retired,
     /// Another name of the Subject brought its records in among these. What
-    /// one name ran when the other was interrupted reads as stopped from
+    /// one name still ran when the other's turn ended runs no more from
     /// here. Never recorded: the log holds the alias.
     Joined,
     /// A highlighter's answer, arriving whenever it is ready.
@@ -1107,9 +1107,11 @@ pub struct Transcript {
     /// While an input that settled another name of this Subject applies
     /// (`apply_sparing`): the calls it does not end.
     spared: Option<std::collections::BTreeSet<String>>,
-    /// Calls that ran on under one name while another was interrupted:
-    /// stopped once the two join, until a result says how they ended.
-    cut: std::collections::BTreeSet<String>,
+    /// Calls that ran on under one name when another's turn ended, and what
+    /// each reads once the two join, if no result has settled it by then.
+    cut: std::collections::BTreeMap<String, ToolState>,
+    /// The calls a join ended (`cut`): a later result still settles them.
+    cut_off: std::collections::BTreeSet<String>,
 }
 
 /// A test runner's progress, read off its output one complete line at a
@@ -1436,6 +1438,7 @@ impl Transcript {
             earlier_dropped: false,
             spared: None,
             cut: Default::default(),
+            cut_off: Default::default(),
         }
     }
 
@@ -1547,23 +1550,23 @@ impl Transcript {
             .collect()
     }
 
-    /// The names have joined: what the interruption of one cut short under
-    /// the other stops, keeping what it said until now.
-    fn stop_cut(&mut self) -> Vec<BlockId> {
+    /// The names have joined: what the end of one's turn cut short under
+    /// the other ends, keeping what it said until now.
+    fn end_cut(&mut self) -> Vec<BlockId> {
         use crate::visual::Status;
-        let cut = &self.cut;
+        let cut = std::mem::take(&mut self.cut);
+        let cut_off = &mut self.cut_off;
         self.blocks
             .iter_mut()
             .filter_map(|block| {
                 match &mut block.body {
-                    Body::Tool(tool)
-                        if tool.state == ToolState::Running && cut.contains(&tool.call) =>
-                    {
-                        tool.state = ToolState::Stopped
+                    Body::Tool(tool) if tool.state == ToolState::Running => {
+                        tool.state = cut.get(&tool.call)?.clone();
+                        cut_off.insert(tool.call.clone());
                     }
                     Body::Visual(visual)
                         if matches!(visual.status, Status::Drawing | Status::Checking)
-                            && cut.contains(&visual.id) =>
+                            && cut.contains_key(&visual.id) =>
                     {
                         visual.status = Status::Failed(VISUAL_UNFINISHED.into())
                     }
@@ -1583,7 +1586,10 @@ impl Transcript {
                     ToolState::Running if !runtime.running_calls.contains(&tool.call) => {
                         tool.state = ToolState::Unavailable
                     }
-                    ToolState::Unavailable if runtime.running_calls.contains(&tool.call) => {
+                    ToolState::Unavailable
+                        if runtime.running_calls.contains(&tool.call)
+                            && !self.cut_off.contains(&tool.call) =>
+                    {
                         tool.state = ToolState::Running
                     }
                     _ => {}
@@ -2480,7 +2486,7 @@ impl Transcript {
                 }
             }
             Input::Joined => Update {
-                dirty: self.stop_cut(),
+                dirty: self.end_cut(),
                 ..Update::default()
             },
             Input::Revived => {
@@ -2631,7 +2637,7 @@ impl Transcript {
                     };
                 }
                 // It ran on after all, and settles as any running call does.
-                if self.cut.remove(&id) {
+                if self.cut_off.remove(&id) {
                     self.resume(&id);
                 }
                 // A stop of the work reaches its call just before the handback.
@@ -3038,10 +3044,17 @@ impl Transcript {
                 .collect(),
             Retire::All => Default::default(),
         };
+        let ended = if matches!(retire, Retire::Stopped) {
+            ToolState::Stopped
+        } else {
+            ToolState::Unavailable
+        };
         if let Some(spared) = &self.spared {
-            if matches!(retire, Retire::Stopped) {
-                let running = self.running();
-                self.cut.extend(running.intersection(spared).cloned());
+            // Only a turn's end cuts calls short, and the first one does.
+            if !matches!(retire, Retire::All) {
+                for call in self.running().intersection(spared) {
+                    self.cut.entry(call.clone()).or_insert(ended.clone());
+                }
             }
             kept.extend(spared.iter().cloned());
         }
@@ -3053,11 +3066,7 @@ impl Transcript {
                 Body::Tool(tool)
                     if tool.state == ToolState::Running && !kept.contains(&tool.call) =>
                 {
-                    tool.state = if matches!(retire, Retire::Stopped) {
-                        ToolState::Stopped
-                    } else {
-                        ToolState::Unavailable
-                    };
+                    tool.state = ended.clone();
                     Some(block.id)
                 }
                 Body::Visual(visual)
@@ -3190,11 +3199,12 @@ impl Transcript {
         }
     }
 
-    /// Call `call` stopped only because another name of its Subject did.
+    /// Call `call` ended only because the turn of another name of its
+    /// Subject did.
     fn resume(&mut self, call: &str) {
         for block in &mut self.blocks {
             if let Body::Tool(tool) = &mut block.body {
-                if tool.call == call && tool.state == ToolState::Stopped {
+                if tool.call == call {
                     tool.state = ToolState::Running;
                 }
             }

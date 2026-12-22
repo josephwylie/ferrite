@@ -648,7 +648,8 @@ fn joined_names_read_the_same_live_replayed_and_rebuilt() {
 }
 
 /// One name of a Subagent settles while a call of the other prints on. Once
-/// the two join, the call still shows all it printed, and prints on.
+/// the two join, the call still shows all it printed. It prints on, unless a
+/// turn ended: then it runs no more.
 #[test]
 fn a_join_keeps_what_a_running_call_has_printed() {
     use crate::thread_log::LogRecord;
@@ -694,12 +695,13 @@ fn a_join_keeps_what_a_running_call_has_printed() {
     };
     let shows = |state, output: &str, line: &str| Some((state, Some(output.into()), Some(line.into())));
     let settled = [
-        AgentStatus::NotLoaded,
-        AgentStatus::Unknown,
-        AgentStatus::Idle,
-        AgentStatus::Interrupted,
+        (AgentStatus::NotLoaded, ToolState::Running),
+        (AgentStatus::Unknown, ToolState::Running),
+        (AgentStatus::Idle, ToolState::Unavailable),
+        (AgentStatus::Failed, ToolState::Unavailable),
+        (AgentStatus::Interrupted, ToolState::Stopped),
     ];
-    for state in settled {
+    for (state, reads) in settled {
         for (from, to) in [(&a, &b), (&b, &a)] {
             let case = format!("{state:?}, then {from:?} is {to:?}");
             let (mut live, mut replayed) = (Activity::default(), Activity::default());
@@ -718,16 +720,14 @@ fn a_join_keeps_what_a_running_call_has_printed() {
             both(prints("o\nthr"));
             let before = both(prompt("quickly"));
             let joined = both(ActivityEvent::Alias { from: from.clone(), to: to.clone() });
-            if state == AgentStatus::Interrupted {
-                assert_eq!(joined.1, shows(ToolState::Stopped, "one\ntwo\nthr", "thr"), "{case}");
-                continue;
-            }
-            assert_eq!(joined.1, shows(ToolState::Running, "one\ntwo\nthr", "thr"), "{case}");
-            if state != AgentStatus::Idle {
-                assert_eq!(joined, before, "{case}");
-            }
+            assert_eq!(joined.1, shows(reads.clone(), "one\ntwo\nthr", "thr"), "{case}");
             let printed = both(prints("ee"));
-            assert_eq!(printed.1, shows(ToolState::Running, "one\ntwo\nthree", "three"), "{case}");
+            if reads == ToolState::Running {
+                assert_eq!(joined, before, "{case}");
+                assert_eq!(printed.1, shows(reads.clone(), "one\ntwo\nthree", "three"), "{case}");
+            } else {
+                assert_eq!(printed, joined, "{case}");
+            }
             both(say(Some("words"), ExecutionEvent::Text { text: "words".into() }));
             let ids = vec!["words".into()];
             let rebuilt = both(say(None, ExecutionEvent::Retract { ids }));
