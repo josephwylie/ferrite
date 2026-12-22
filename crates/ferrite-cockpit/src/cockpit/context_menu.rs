@@ -62,7 +62,7 @@ pub(super) enum MenuTarget {
     PrLink(ThreadKey),
     /// A Factory picker (#221): its rows are the Factory view's `picks`.
     Factory,
-    /// A right-click on the Thread's web page.
+    /// The Thread's web page, right-clicked or its row's `⋯` pressed.
     BrowserPage(ThreadKey),
     Details(ThreadKey),
     /// A right-click on the lightbox's picture (`lightbox_rows`).
@@ -1070,7 +1070,7 @@ impl CockpitView {
                 .tools.changes
                 .update(cx, |changes, cx| changes.run_verb(diff, verb, cx)),
             (MenuTarget::BrowserPage(thread), MenuVerb::Browser(verb)) => {
-                self.run_browser_page_verb(thread, verb, window, cx)
+                self.run_browser_verb(thread, verb, window, cx)
             }
             (
                 MenuTarget::Terminal(thread),

@@ -592,18 +592,21 @@ impl CockpitView {
         self.panel.window_w = f32::from(window.viewport_size().width);
         self.tend_tab_pick(window, cx);
         self.tend_strip(cx);
-        let overview = self
-            .panel_thread(cx)
-            .filter(|thread| self.active_surface(*thread) == Some(SurfaceId::Overview));
+        let lists_servers = self.panel_thread(cx).filter(|thread| match self.active_surface(*thread) {
+            Some(SurfaceId::Overview) => true,
+            Some(SurfaceId::Browser) => self.browser_start_shown(*thread, cx),
+            _ => false,
+        });
         self.panel
             .overview
-            .update(cx, |view, cx| view.read_servers(overview, &self.cockpit, cx));
+            .update(cx, |view, cx| view.read_servers(lists_servers, &self.cockpit, cx));
         if let Some(thread) = self.panel_thread(cx) {
             let active = self.active_surface(thread);
             match active {
                 Some(SurfaceId::Files) => {
                     self.ensure_files(thread, cx);
                 }
+                Some(SurfaceId::Browser) => self.tend_browser(thread, window, cx),
                 Some(SurfaceId::Changes) => self.ensure_diff(ferrite_tools::changes::Diff::Changes(thread), cx),
                 Some(SurfaceId::PullRequest(number)) => {
                     let target = ferrite_core::pull_request::PrTarget::thread(thread, number);

@@ -397,13 +397,13 @@ impl LiveAnnotation {
                         submission,
                     } if matches!(self.phase, Phase::Live) && valid => {
                         let guard = self.guard.as_ref().unwrap();
-                        let aligned = native.browser_viewport().is_some_and(|actual| {
-                            (f64::from(actual.width) - viewport.width_css).abs() < 0.5
-                                && (f64::from(actual.height) - viewport.height_css).abs() < 0.5
-                                && (f64::from(actual.scale) - viewport.device_scale).abs()
-                                    < 0.0001
+                        // The page counts whole pixels of a zoomed viewport.
+                        let exact = native.css_viewport().filter(|actual| {
+                            (actual.width_css - viewport.width_css).abs() < 1.
+                                && (actual.height_css - viewport.height_css).abs() < 1.
+                                && (actual.device_scale - viewport.device_scale).abs() < 0.0001
                         });
-                        if aligned {
+                        if let Some(viewport) = exact {
                             self.submission = submission;
                             let answer =
                                 controls.capture(thread, guard.owner, guard.document, None);

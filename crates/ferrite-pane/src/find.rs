@@ -241,6 +241,19 @@ impl Find {
         changed
     }
 
+    /// What the line holds now, for a host that has something else search.
+    pub fn asked(&self, cx: &App) -> Query {
+        Query::new(self.field.read(cx).text())
+    }
+
+    /// What was found of the line by something else than `search` (a web
+    /// page's own find): `count` of it, on the `active`th, from 1.
+    pub fn tell(&mut self, count: usize, active: usize, cx: &App) {
+        self.query = self.asked(cx);
+        self.hits = (0..count).map(|ordinal| Hit { unit: 0, ordinal }).collect();
+        self.active = active.checked_sub(1).filter(|at| *at < count);
+    }
+
     /// Stay on `hit` when it is still found: the text moved under the
     /// same query.
     pub(crate) fn keep(&mut self, hit: Hit) {

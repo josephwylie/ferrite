@@ -1,13 +1,16 @@
 //! The Browser's chrome (ADR 0041): the tab strip and the address row
-//! above the page, and the address field each Thread's Browser keeps, with
-//! whether a new tab is being entered. It has no render of its own: the
-//! root has it draw the strip and the row (`browser_body`), handing it the
-//! Thread's tabs and what its page allows with `browser_chrome_inputs`.
-//! What a press asks of the pages it says as a `BrowserChromeEvent`. The
-//! pages, the Server's answers and the engine are the root's; Back,
-//! Forward, Reload, New tab, Close tab and Open in system browser are the
-//! page's menu (`page_menu`).
+//! above the page and the find bar over it, and the address field each
+//! Thread's Browser keeps, with whether a new tab is being entered. It has
+//! no render of its own: the root has it draw the strip and the row
+//! (`browser_body`), handing it the Thread's tabs and what its page allows
+//! with `browser_chrome_inputs`. What a press asks of the pages it says as
+//! a `BrowserChromeEvent`. The pages, the Server's answers and the engine
+//! are the root's.
 use super::*;
+use crate::cockpit::context_menu::MenuTarget;
+use crate::cockpit::menu_button::{Door, Edge};
+use ferrite_pane::find::Find;
+use ferrite_pane::visual::web::{Found, Zoom};
 use ferrite_ui::surface_head::surface_head;
 
 /// What the address field acts on when submitted. A new tab acts on no
@@ -25,6 +28,24 @@ struct Chrome {
     /// text that differs from it, and survives the page's own navigation.
     address_shown: Option<(TabId, String)>,
     entry: Entry,
+    /// The live page under it, as of the last frame (`stand_over`).
+    page: Option<ShownPage>,
+    /// The address sent the keyboard to the page, which may be still to
+    /// come.
+    entering: bool,
+    /// The operator opened the Browser: its address takes the keyboard if
+    /// there turns out to be no page.
+    opened: bool,
+    find: Option<Find>,
+}
+
+/// What the chrome reads of the live page it stands over.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct ShownPage {
+    /// Its tab and the document in it.
+    pub(super) document: (TabId, u64),
+    pub(super) zoom: u16,
+    pub(super) found: Option<Found>,
 }
 
 /// The chrome of every Thread's Browser.
@@ -42,6 +63,12 @@ pub(in crate::cockpit) enum BrowserChromeEvent {
     /// New tab: a capture under way stops, and what was asked before it
     /// lands without leaving it.
     NewTab(ThreadKey),
+    /// Back, Forward, Reload or the zoom's reset.
+    Verb(ThreadKey, PageVerb),
+    /// The find bar's line changed, or it steps.
+    Page(ThreadKey, Input),
+    /// The `⋯`: the page's menu.
+    Menu(ThreadKey),
 }
 
 impl EventEmitter<BrowserChromeEvent> for BrowserChromeView {}
@@ -53,6 +80,7 @@ pub(in crate::cockpit) struct BrowserChromeInputs {
     /// A live page stands for the active tab.
     realized: bool,
     annotating: bool,
+    more: ferrite_ui::components::MenuDoor,
 }
 
 /// The chrome as drawn: the strip, while there is a choice of tabs, and the
@@ -74,6 +102,10 @@ impl BrowserChromeView {
             }),
             address_shown: None,
             entry: Entry::Page,
+            page: None,
+            entering: false,
+            opened: false,
+            find: None,
         });
     }
 
@@ -156,6 +188,123 @@ impl BrowserChromeView {
         }
     }
 
+    /// The address takes the keyboard, its text selected so typing replaces
+    /// it.
+    pub(super) fn focus_address(&mut self, thread: ThreadKey, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(chrome) = self.threads.get_mut(&thread) else {
+            return;
+        };
+        chrome.entering = false;
+        let focus = chrome.address.read(cx).focus_target(window, cx);
+        window.focus(&focus, cx);
+        chrome.address.update(cx, |field, cx| {
+            field.select_all(&ferrite_pane::composer::SelectAll, window, cx)
+        });
+    }
+
+    pub(super) fn opened(&mut self, thread: ThreadKey) {
+        if let Some(chrome) = self.threads.get_mut(&thread) {
+            chrome.opened = true;
+        }
+    }
+
+    /// The Server said what the Browser holds, `empty` nothing.
+    pub(super) fn heard(&mut self, thread: ThreadKey, empty: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let opened = self.threads.get_mut(&thread).is_some_and(|chrome| std::mem::take(&mut chrome.opened));
+        if opened && empty {
+            self.focus_address(thread, window, cx);
+        }
+    }
+
+    /// The live page this frame draws under the chrome. A find ends with
+    /// the document it was in. Whether the page takes the keyboard now.
+    pub(super) fn stand_over(
+        &mut self,
+        thread: ThreadKey,
+        page: Option<ShownPage>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(chrome) = self.threads.get_mut(&thread) else {
+            return false;
+        };
+        let before = std::mem::replace(&mut chrome.page, page);
+        let mut enter = false;
+        if before.map(|page| page.document) != page.map(|page| page.document) {
+            enter = chrome.find.take().is_some_and(|find| find.holds_focus(window, cx));
+        } else if let (Some(find), Some(found)) = (&mut chrome.find, page.and_then(|page| page.found)) {
+            find.tell(found.count as usize, found.active as usize, cx);
+        }
+        if chrome.entering {
+            let address = chrome.address.read(cx).focus_target(window, cx);
+            if !address.contains_focused(window, cx) {
+                chrome.entering = false;
+            } else if page.is_some() && chrome.entry == Entry::Page {
+                chrome.entering = false;
+                enter = true;
+            }
+        }
+        enter
+    }
+
+    pub(super) fn open_find(&mut self, thread: ThreadKey, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(chrome) = self.threads.get_mut(&thread) else {
+            return;
+        };
+        chrome
+            .find
+            .get_or_insert_with(|| {
+                Find::new(cx, move |this: &mut Self, cx| {
+                    this.find_in_page(thread, true, cx);
+                })
+            })
+            .focus(window, cx);
+        cx.notify();
+    }
+
+    /// Find the bar's line in the page, or its next (or previous) one. False
+    /// while no bar is open.
+    pub(super) fn find_in_page(&mut self, thread: ThreadKey, forward: bool, cx: &mut Context<Self>) -> bool {
+        let Some(find) = self.threads.get_mut(&thread).and_then(|chrome| chrome.find.as_mut()) else {
+            return false;
+        };
+        let query = find.asked(cx);
+        if query.needle.is_empty() {
+            find.tell(0, 0, cx);
+        }
+        cx.emit(BrowserChromeEvent::Page(
+            thread,
+            Input::Find {
+                text: query.needle.to_string(),
+                match_case: query.case_sensitive,
+                forward,
+            },
+        ));
+        true
+    }
+
+    pub(super) fn close_find(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
+        let bar = self.threads.get_mut(&thread).and_then(|chrome| chrome.find.take());
+        if bar.is_some() {
+            let none = Input::Find {
+                text: String::new(),
+                match_case: false,
+                forward: true,
+            };
+            cx.emit(BrowserChromeEvent::Page(thread, none));
+            cx.notify();
+        }
+    }
+
+    pub(super) fn find_bar(&self, thread: ThreadKey, cx: &gpui::App) -> Option<Div> {
+        Some(self.threads.get(&thread)?.find.as_ref()?.bar(cx))
+    }
+
+    /// Leave a pending new tab. False when none is.
+    pub(super) fn cancel_new_tab(&mut self, thread: ThreadKey, cx: &mut Context<Self>) -> bool {
+        self.new_tab(thread) && self.cancel_address(thread, None, cx)
+    }
+
     /// Leave a pending new tab, or put back what an edit replaced of the
     /// active page's address, `active`. False when the address held nothing
     /// to cancel.
@@ -183,7 +332,7 @@ impl BrowserChromeView {
         cx: &mut Context<Self>,
     ) -> ChromeParts {
         use ferrite_ui::{
-            components::{icon_button, icon_button_as, IconSize, IconState, Tip as _},
+            components::{icon_button, icon_button_as, text_button, ButtonKind, IconSize, IconState, Tip as _},
             icons,
             theme::*,
         };
@@ -195,7 +344,9 @@ impl BrowserChromeView {
             active,
             realized,
             annotating,
+            more,
         } = inputs;
+        let zoom = chrome.page.map(|page| page.zoom).filter(|zoom| *zoom != 100);
         let active_tab = tabs.iter().find(|tab| Some(tab.id) == active);
         let shown = active_tab.filter(|_| entry == Entry::Page);
         let strip = (tabs.len() > 1 || (entry == Entry::NewTab && !tabs.is_empty())).then(|| {
@@ -321,8 +472,40 @@ impl BrowserChromeView {
         // this frame acts on no page.
         let active_document = active_tab.map(Tab::document);
         let cancel_url = active_tab.map(|tab| tab.url.clone());
-        let toolbar = surface_head("browser-toolbar")
-            .loading(loading)
+        let verb = |id: &'static str, glyph, label: &'static str, verb: PageVerb, live: bool, cx: &mut Context<Self>| {
+            let state = if live { IconState::Plain } else { IconState::Disabled(None) };
+            icon_button_as(id, glyph, IconSize::Standard, label, state, cx)
+                .when(live, |button| button.tip_with_key(label, verb.chord()))
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(BrowserChromeEvent::Verb(thread, verb))))
+        };
+        let (back, forward) = shown.map_or((false, false), |tab| (tab.can_back, tab.can_forward));
+        let history = div()
+            .flex()
+            .flex_shrink_0()
+            .gap(px(S1))
+            .child(verb("browser-back", icons::ARROW_LEFT, "Back", PageVerb::Back, back, cx))
+            .child(verb("browser-forward", icons::ARROW_RIGHT, "Forward", PageVerb::Forward, forward, cx))
+            .child(verb("browser-reload", icons::REFRESH, "Reload", PageVerb::Reload, shown.is_some(), cx));
+        let press_more = cx.entity().downgrade();
+        let more = more.button(
+            icon_button("browser-more", icons::ELLIPSIS, IconSize::Standard, "More page actions", cx),
+            "More",
+            move |_, cx| {
+                let _ = press_more.update(cx, |_, cx| cx.emit(BrowserChromeEvent::Menu(thread)));
+            },
+        );
+        let mut toolbar = surface_head("browser-toolbar").loading(loading).lead(history);
+        if let Some(zoom) = zoom {
+            toolbar = toolbar.action(
+                text_button("browser-zoom", ButtonKind::Quiet, format!("{zoom}%"), false, cx)
+                    .debug_selector(|| "browser-zoom".into())
+                    .tip_with_key("Reset zoom", PageVerb::Zoom(Zoom::Reset).chord())
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(BrowserChromeEvent::Verb(thread, PageVerb::Zoom(Zoom::Reset)))
+                    })),
+            );
+        }
+        let toolbar = toolbar
             .lead(
                 div()
                     .debug_selector(|| "browser-address".into())
@@ -352,7 +535,7 @@ impl BrowserChromeView {
                         this.go(thread, active_document, cx)
                     }))
                     .on_action(cx.listener(move |this, _: &CancelAddress, _, cx| {
-                        if !this.cancel_address(thread, cancel_url.as_deref(), cx) {
+                        if !this.cancel_address(thread, cancel_url.as_deref(), cx) && !this.enter_page(thread, cx) {
                             cx.propagate();
                         }
                     })),
@@ -380,6 +563,7 @@ impl BrowserChromeView {
                     })
                 })),
             )
+            .action(more)
             .into_any_element();
         ChromeParts { strip, toolbar }
     }
@@ -387,9 +571,10 @@ impl BrowserChromeView {
     /// Go: the active page navigates to the field's address, or while a
     /// new tab is entered, or with no page, a tab opens on it.
     fn go(&mut self, thread: ThreadKey, active: Option<Document>, cx: &mut Context<Self>) {
-        let Some(chrome) = self.threads.get(&thread) else {
+        let Some(chrome) = self.threads.get_mut(&thread) else {
             return;
         };
+        chrome.entering = true;
         let url = chrome.address.read(cx).text().trim().to_owned();
         cx.emit(BrowserChromeEvent::Act(
             thread,
@@ -398,6 +583,17 @@ impl BrowserChromeView {
                 None => Action::Open { url },
             },
         ));
+    }
+
+    /// Esc with nothing to undo leaves the address for its page. False
+    /// where none is.
+    fn enter_page(&mut self, thread: ThreadKey, cx: &mut Context<Self>) -> bool {
+        let Some(chrome) = self.threads.get_mut(&thread).filter(|chrome| chrome.page.is_some()) else {
+            return false;
+        };
+        chrome.entering = true;
+        cx.notify();
+        true
     }
 }
 
@@ -415,11 +611,12 @@ impl CockpitView {
                 .active
                 .is_some_and(|tab| browser.pages.contains_key(&tab)),
             annotating: browser.annotation.is_some() || self.browsers.review.read(cx).open(thread),
+            more: self.doors().door(MenuTarget::BrowserPage(thread)),
         })
     }
 
     /// What a press in the chrome asked: an action on the pages, an
-    /// annotation begun or closed, a new tab begun.
+    /// annotation begun or closed, a new tab begun, the page's menu.
     pub(in crate::cockpit) fn on_browser_chrome_event(
         &mut self,
         _: &Entity<BrowserChromeView>,
@@ -442,6 +639,14 @@ impl CockpitView {
                 if let Some(browser) = self.browsers.threads.get_mut(thread) {
                     browser.begin_new_tab();
                 }
+            }
+            BrowserChromeEvent::Verb(thread, verb) => self.run_browser_verb(*thread, *verb, window, cx),
+            BrowserChromeEvent::Page(thread, input) => self.act_on_page(*thread, input.clone(), cx),
+            BrowserChromeEvent::Menu(thread) => {
+                if let Some(browser) = self.browsers.threads.get_mut(thread) {
+                    browser.context = None;
+                }
+                self.toggle_door(Door::new(MenuTarget::BrowserPage(*thread), Edge::Right), cx);
             }
         }
     }

@@ -1,0 +1,49 @@
+# Browser
+
+The Panel's Browser shows the Thread's web pages, shared with its agent. One row holds
+Back, Forward, Reload, the address, annotate and a `⋯` menu. While the page, the address
+or the find bar has the keyboard, a browser's keys act on the page and never on Ferrite.
+
+## Sub-features
+
+- `browser-row` Back and Forward are live only when there is a page to go to. The zoom
+  shows only while it is not 100%, and a press resets it.
+- `browser-keys` `cmd-[` `cmd-]` `cmd-r` `cmd-l` `cmd-t` `cmd-w` `cmd-f` `cmd-=` `cmd--`
+  `cmd-0` and the developer tools (`cmd-alt-i`, `f12`) are the Browser's. The page gets
+  everything it types and edits with. `f6` leaves the Browser.
+- `browser-find` a bar over the page counts and steps. Escape gives the page the keyboard.
+- `browser-start` a tab with no page lists recent pages and the Thread's local servers.
+
+## How to get to it (user POV)
+
+- `+` in the Panel's tabs, then `b`; or a link in the transcript.
+
+## Driving it with fv
+
+Preconditions:
+
+- Launch with `FERRITE_HEADLESS_PAGES=<absolute file>` in the environment. The headless
+  window has no Chromium: with this it has stand-in pages, which load at once, draw a
+  plain colour and find every text three times. What each page is given is a line in the
+  file. Without it the Browser says it is unavailable.
+- Baseline run; one haiku Thread started with `--focus`. No prompt is needed.
+
+- **Empty.** `fv key ctrl-alt-b`, `fv click --selector panel-plus`, `fv key b`. `fv find browser-start`; the
+  address has the keyboard.
+- **Open.** `fv type http://localhost:5173/one`, `fv key enter`. `fv find browser-page`.
+  `fv type x`: the file has a `Key` line for `x`, so the page took the keyboard.
+- **History.** `fv key ctrl-l`, type `http://localhost:5173/two`, `enter`, then `ctrl-[`
+  and `ctrl-]`: `BrowserBack` and `BrowserForward` in the file, and the focused Thread is
+  the same. `fv click --selector browser-back` does the same.
+- **Find.** `ctrl-f`, type a word: `find-count` reads `1 of 3`. `enter` steps, `escape`
+  closes.
+- **Zoom.** `ctrl-=`: `fv text browser-zoom` is `110%`. Click it: gone.
+- **New tab.** `ctrl-t`: `browser-recent-0` is the page last shown. Its × shows under the
+  pointer and forgets it. `ctrl-w` closes the new tab, then the page, then the Browser.
+- **Out.** `f6`, then `fv focus`: the page no longer has the keyboard.
+
+## Gotchas
+
+- The page itself, its scrolling, its find marks and the developer tools' window are real
+  only in the packaged app: `scripts/probe-browser-window.py <ferrite> --provider claude
+  --keys --output <dir>` opens a window, so run it in CI (`browser-window.yml`).

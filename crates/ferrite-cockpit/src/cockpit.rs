@@ -746,14 +746,7 @@ impl CockpitView {
         // A card's pick lives in its Pane's forms, and the root draws the
         // cards into its transcripts, so each change redraws the window.
         cx.observe(&decisions, |_, _, cx| cx.notify()).detach();
-        let browsers = browser::Browsers::new(cx);
-        // The root draws the chrome into the Browser's body, so each change
-        // redraws the window.
-        cx.observe(&browsers.chrome, |_, _, cx| cx.notify()).detach();
-        // So is a page's dialog, over the page.
-        cx.observe(&browsers.dialog, |_, _, cx| cx.notify()).detach();
-        // And a retained annotation's review, in the page's place.
-        cx.observe(&browsers.review, |_, _, cx| cx.notify()).detach();
+        let browsers = browser::Browsers::new(&prefs.dir, cx);
         let popups = popups::Popups::default();
         let nav_view = Self::new_nav(&cockpit, popups.triggers(), cx);
         let mut view = Self {
@@ -1401,6 +1394,7 @@ impl CockpitView {
             cx.subscribe_in(&self.browsers.chrome, window, Self::on_browser_chrome_event),
             cx.subscribe_in(&self.browsers.dialog, window, Self::on_browser_dialog_event),
             cx.subscribe_in(&self.browsers.review, window, Self::on_browser_review_event),
+            cx.subscribe(&self.browsers.start, Self::on_open_recent),
             cx.subscribe_in(&self.composer_menu, window, Self::on_composer_menu_event),
         ]);
     }

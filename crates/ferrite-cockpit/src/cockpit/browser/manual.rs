@@ -91,9 +91,13 @@ impl Manual {
         match input {
             Input::Down { .. } => self.held = true,
             Input::Up { .. } => self.held = false,
+            // AppKit never reports the release of a key pressed under ⌘.
             Input::Key {
-                key, down: true, ..
-            } => {
+                key,
+                down: true,
+                modifiers,
+                ..
+            } if !modifiers.command => {
                 self.keys.insert(key.clone());
             }
             Input::Key {

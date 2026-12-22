@@ -32,6 +32,17 @@ impl CockpitView {
             .native
             .browser_viewport()
     }
+    #[cfg(feature = "browser-smoke")]
+    pub(in crate::cockpit) fn browser_smoke_page(&self, thread: ThreadKey) -> Option<super::SmokePage> {
+        let browser = self.browsers.threads.get(&thread)?;
+        let page = browser.pages.get(&browser.state.active?)?;
+        Some(super::SmokePage {
+            zoom: page.native.zoom(),
+            found: page.native.state().found,
+            dev_tools: page.native.dev_tools_open(),
+            web: page.web.clone(),
+        })
+    }
     /// The active page's gesture and view as this window holds them, for the
     /// boundaries trace: whether a gesture is active, and whether the page's
     /// view is on screen.
