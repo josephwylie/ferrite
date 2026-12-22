@@ -130,6 +130,7 @@ impl Link for InProcess {
     /// its fixture world's Server said.
     fn poll(&mut self) -> Vec<Arrival> {
         let before_fork_of = self.before_fork_of;
+        let gives_nothing_back = self.gives_nothing_back;
         let mut arrived: Vec<Arrival> = self
             .engine
             .take_messages()
@@ -139,6 +140,10 @@ impl Link for InProcess {
                     thread,
                     fork_of: None,
                 },
+                ServerMessage::Thread { revision, mut state } if gives_nothing_back => {
+                    state.recovered.clear();
+                    ServerMessage::Thread { revision, state }
+                }
                 message => message,
             })
             .map(|message| Arrival::Message(crossed(message)))
