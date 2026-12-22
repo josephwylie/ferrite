@@ -228,7 +228,7 @@ impl CockpitView {
     /// background-work line, under the line that says a Delegate waits on
     /// the operator (T3's `ThreadNow`: the line that needs you first).
     fn tail_row(&self, index: usize, cx: &Context<Self>) -> Option<TranscriptTail> {
-        if let Some(decision) = self.decision_tail(index, cx) {
+        if let Some(decision) = self.panes.get(index).and_then(|pane| self.decision_tail(pane, cx)) {
             return Some(decision);
         }
         let below = self
@@ -921,6 +921,7 @@ impl CockpitView {
             .flat_map(|open| open.queue())
             .map(|item| pane::DisclosureId::Unread(item.id.as_str().into()))
             .collect();
+        let mut read = Vec::new();
         if let Some(transcript) = self
             .cockpit
             .read(cx)
@@ -943,12 +944,15 @@ impl CockpitView {
                     ferrite_core::transcript::Body::Prompt(_) => {
                         valid.insert(pane::DisclosureId::Turn(block.id));
                         valid.insert(pane::DisclosureId::Prompt(block.id));
+                        if let Some(id) = &block.prompt_id {
+                            read.push((id.as_str().into(), block.id));
+                        }
                     }
                     _ => {}
                 }
             }
         }
-        self.panes[index].update(cx, |pane, _| pane.prune_tools(&valid));
+        self.panes[index].update(cx, |pane, _| pane.prune_tools(&valid, read));
     }
 
     /// The Panes on screen, as indices into the mirror — the roster's

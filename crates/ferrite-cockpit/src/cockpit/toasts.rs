@@ -76,6 +76,7 @@ impl CockpitView {
             self.visible_indices(cx)
                 .into_iter()
                 .filter_map(|index| self.panes[index].thread())
+                .chain(self.side_chat_drawn(cx))
                 .collect()
         };
         let standing = asked
@@ -480,15 +481,16 @@ impl CockpitView {
             Verb::OpenThread(thread) => self.land_on_thread(thread, cx),
             Verb::Open(machine, id) => {
                 self.drop_toast(machine, &ferrite_nav::notifications::RowTarget::Notice(id), cx);
-                if let Some((_, landed)) = self
+                if let Some((thread, landed)) = self
                     .cockpit
                     .update(cx, |cockpit, _| cockpit.open_notice(machine, id))
                 {
                     self.when_answered(
                         landed,
-                        |view, landed, cx| {
+                        move |view, landed, cx| {
                             if landed.is_ok() {
                                 view.sync_panes(cx);
+                                view.land_on_side_chat(thread, cx);
                                 cx.notify();
                             }
                         },
@@ -545,6 +547,7 @@ impl CockpitView {
                         move |view, landed, cx| {
                             if landed.is_ok() {
                                 view.sync_panes(cx);
+                                view.land_on_side_chat(thread, cx);
                                 view.select_subject_from_notice(thread, subject, cx);
                             } else {
                                 pending(view, cx);
