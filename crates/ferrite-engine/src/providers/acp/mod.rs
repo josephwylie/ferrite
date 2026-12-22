@@ -699,6 +699,11 @@ impl AcpSession {
         Some(self.process.id())
     }
 
+    #[cfg(windows)]
+    pub fn job(&self) -> Option<std::os::windows::io::OwnedHandle> {
+        self.process.own_job()
+    }
+
     fn ack(&self, method: &str, params: Value) -> io::Result<SettingAck> {
         let rx = call(&self.wire, method, params)?;
         let (tx, ack) = sync_channel(1);

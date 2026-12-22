@@ -1423,6 +1423,14 @@ impl Server {
                 self.window_watch_pr(id, request, *thread, url);
                 return;
             }
+            Op::LocalServers { thread } => {
+                let owner = self.engine.local_servers(*thread);
+                self.read_off_pump(id, request, move || {
+                    let servers = owner.servers().map_err(failed)?;
+                    Ok(Some(Done::LocalServers { servers }))
+                });
+                return;
+            }
             // The operator's cancel is the agent's `delegate.cancel`.
             Op::CancelDelegate { thread, delegate } => self
                 .api_delegate_cancel(

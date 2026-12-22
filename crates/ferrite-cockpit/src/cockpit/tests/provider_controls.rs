@@ -1,5 +1,22 @@
 use super::*;
 
+/// What the focused Thread's details card says of its context once its menu
+/// shows it: the count, and the window where one is named.
+pub(super) fn details_context(
+    view: &Entity<CockpitView>,
+    cx: &mut gpui::VisualTestContext,
+) -> Option<(u64, Option<u64>)> {
+    view.update(cx, |view, cx| {
+        let context = ferrite_core::settings::ContextCardItem::Context;
+        view.change_settings(|settings| settings.context_card_preferences.set(context, true), cx);
+        let thread = view.focused_thread(cx).unwrap();
+        let card = view.details_content(thread, &ferrite_core::activity::Subject::Main, 0, cx);
+        card.context.map(|context| (context.tokens, context.window))
+    })
+}
+
+/// The details card asks for a fresh context reading as it opens; the
+/// Overview, which shows none, does not.
 #[gpui::test]
 fn contract_context_reading_refreshes_once_on_open(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("native-context-ui", 1);
@@ -39,23 +56,22 @@ fn contract_context_reading_refreshes_once_on_open(cx: &mut TestAppContext) {
         fake.streams.borrow()[0].send(event).unwrap();
     }
     tick(cx);
-    // Opening the panel asks the Session for a fresh reading.
     let thread = view.read_with(cx, |view, cx| view.cockpit.read(cx).threads()[0]);
     view.update(cx, |view, cx| view.open_panel(thread, cx));
+    cx.run_until_parked();
+    assert!(fake.controls.borrow().is_empty(), "the Overview shows no context");
+    view.update_in(cx, |view, window, cx| view.toggle_details_now(window, cx));
     cx.run_until_parked();
     assert_eq!(
         fake.controls.borrow().as_slice(),
         [ferrite_core::SessionControl::RefreshContext]
     );
-    // The reading is the prototype's: the share, then the count over the
-    // window the provider reported; the breakdown stays the provider's.
-    assert!(cx.debug_bounds("context-usage-current-12000").is_some(), "its count");
-    assert!(cx.debug_bounds("context-usage-maximum-180000").is_some(), "its window");
+    assert_eq!(details_context(&view, cx), Some((12000, Some(180000))));
     cx.run_until_parked();
     assert_eq!(
         fake.controls.borrow().len(),
         1,
-        "drawing the open panel again must not request another refresh"
+        "drawing the open card again must not request another refresh"
     );
 }
 
@@ -221,12 +237,12 @@ fn contract_permission_and_mcp_auth_controls_are_native(cx: &mut TestAppContext)
     assert!(cx.debug_bounds("mcp-authorize-0").is_none());
 }
 
-/// The provider's own reading is what the Overview's Context says: its
+/// The provider's own reading is what the details card's Context says: its
 /// count over its window. The turn's accounting is kept, not drawn.
 #[gpui::test]
-fn contract_native_context_reads_in_the_overview(cx: &mut TestAppContext) {
+fn contract_native_context_reads_in_the_details_card(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("native-usage-details-ui", 1);
-    let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1600.), px(1000.)));
     for event in [
         SessionEvent::ContextUsage {
@@ -251,9 +267,7 @@ fn contract_native_context_reads_in_the_overview(cx: &mut TestAppContext) {
     }
     tick(cx);
     cx.run_until_parked();
-    for selector in ["context-usage-current-12000", "context-usage-maximum-180000", "context-usage-context-7"] {
-        assert!(cx.debug_bounds(selector).is_some(), "missing native context reading: {selector}");
-    }
+    assert_eq!(details_context(&view, cx), Some((12000, Some(180000))));
     assert!(cx.debug_bounds("usage-input-100").is_none(), "the turn's accounting is kept, not drawn");
     assert!(
         cx.debug_bounds("usage-cost-0.04").is_none(),
@@ -337,8 +351,8 @@ fn the_composer_mode_chip_opens_a_native_mode_menu_while_idle(cx: &mut TestAppCo
 /// Background work (HD64, Claude's `bg-tasks-panel.png`): no shelf over
 /// the Composer. A call launched into the background runs on past its
 /// turn, its row live (the running mark and its clock); the Overview lists
-/// it, and the row opens the Background tasks pane, where its stop square
-/// shows under the pointer. Handed back, the row settles, the pane counts
+/// it with its Stop in plain sight, and the row opens the Background tasks
+/// pane, where its stop square shows under the pointer. Handed back, the row settles, the pane counts
 /// it finished and the Overview lets it go.
 #[gpui::test]
 fn background_work_lives_in_its_row_the_rail_and_the_pane(cx: &mut TestAppContext) {
@@ -376,7 +390,22 @@ fn background_work_lives_in_its_row_the_rail_and_the_pane(cx: &mut TestAppContex
         cx.debug_bounds("tool-background-live").is_some(),
         "the launching row is live after its turn ended"
     );
-    assert!(cx.debug_bounds("panel-background-0").is_some(), "the Overview lists it");
+    let listed = cx.debug_bounds("panel-background-0").expect("the Overview lists it");
+    assert!(cx.debug_bounds("panel-overview-empty").is_none());
+    // Its Stop asks the Session, and a refusal is said on the row.
+    let stop = cx.debug_bounds("background-stop-call").expect("its Stop, no pointer needed");
+    assert!(listed.contains(&stop.center()));
+    *fake.fail_control.borrow_mut() = true;
+    cx.simulate_click(stop.center(), gpui::Modifiers::none());
+    tick(cx);
+    assert!(cx.debug_bounds("background-row-refused").is_some());
+    *fake.fail_control.borrow_mut() = false;
+    cx.simulate_click(stop.center(), gpui::Modifiers::none());
+    tick(cx);
+    assert!(cx.debug_bounds("background-row-stopping").is_some());
+    let asked = ferrite_core::SessionControl::StopTask { id: "b1".into() };
+    assert_eq!(*fake.controls.borrow(), [asked]);
+    assert!(cx.debug_bounds("background-pane").is_none(), "the press opened nothing");
 
     // The row's `View live output ▸` opens the pane; a press on the
     // command's row there opens it on its output.

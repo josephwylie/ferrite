@@ -767,6 +767,7 @@ impl PullRequestView {
         let number_at = self.number_at.clone();
         let crumbs = div()
             .debug_selector(|| "pr-crumbs".into())
+            .ml(px(S4))
             .flex()
             .flex_1()
             .min_w_0()
