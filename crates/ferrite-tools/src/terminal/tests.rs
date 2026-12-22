@@ -237,8 +237,10 @@ fn with_no_selection_the_menu_has_no_attach_row_and_copy_is_greyed(cx: &mut Test
     let grid = cx.update(|window, _| window.debug_bounds("terminal")).unwrap();
     cx.simulate_mouse_down(grid.center(), MouseButton::Right, Modifiers::none());
     tick(cx);
+    // The shell is real, and may name itself meanwhile.
+    let heard: Vec<_> = heard.take().into_iter().filter(|event| !matches!(event, TerminalsEvent::Titled)).collect();
     assert!(
-        matches!(heard.take()[..], [TerminalsEvent::Menu { thread: asked, .. }] if asked == thread()),
+        matches!(heard[..], [TerminalsEvent::Menu { thread: asked, .. }] if asked == thread()),
         "the menu, for this Thread"
     );
     let rows = view.read_with(cx, |view, _| {
@@ -375,6 +377,56 @@ fn a_tab_is_titled_by_the_shell_last_pressed(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(cx, |view, _| view.shell(thread(), 1)), first);
     named(&view, "less notes.txt", cx);
     assert_eq!(title(cx), "less notes.txt");
+}
+
+/// With find open over both shells of a split, a button is its own bar's,
+/// and the row then acts on that bar's shell.
+#[gpui::test]
+fn a_find_bars_press_is_its_own_shells(cx: &mut TestAppContext) {
+    let (view, _kept, cx) = shell_shown(cx);
+    let shown = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.split_shown(thread(), 1));
+    view.update(cx, |view, cx| view.split(thread(), 1, Axis::Horizontal, &folder(), None, cx));
+    tick(cx);
+    let second = shown(cx);
+    click(cx, "terminal-shell-0");
+    let first = shown(cx);
+    assert_ne!(first, second);
+    let find = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| view.update(cx, |view, cx| view.open_find(thread(), 1, window, cx)));
+        tick(cx);
+        cx.update(|window, _| window.debug_bounds("find-close")).unwrap().center()
+    };
+    let close = find(cx);
+    click(cx, "terminal-shell-1");
+    let others = find(cx);
+    assert!(close.x < others.x, "a bar over each");
+    assert_eq!(shown(cx), second);
+    cx.simulate_click(close, Modifiers::none());
+    tick(cx);
+    assert_eq!(shown(cx), first, "the bar's own shell is shown");
+    let left = cx.update(|window, _| window.debug_bounds("find-close"));
+    assert_eq!(left.map(|bar| bar.center()), Some(others), "the other bar stays");
+}
+
+/// A double click on Close split asks once: by its second press the
+/// neighbour would be the one to go.
+#[gpui::test]
+fn a_double_click_closes_one_shell(cx: &mut TestAppContext) {
+    let (view, _kept, cx) = shell_shown(cx);
+    for _ in 0..2 {
+        view.update(cx, |view, cx| view.split(thread(), 1, Axis::Horizontal, &folder(), None, cx));
+        tick(cx);
+    }
+    let heard = record(cx, &view, TerminalsEvent::clone);
+    let at = cx.update(|window, _| window.debug_bounds("terminal-close-split")).unwrap().center();
+    for click_count in [1, 2] {
+        let (button, modifiers) = (MouseButton::Left, Modifiers::none());
+        cx.simulate_event(gpui::MouseDownEvent { position: at, button, modifiers, click_count, first_mouse: false });
+        cx.simulate_event(gpui::MouseUpEvent { position: at, button, modifiers, click_count });
+    }
+    let asked = heard.take();
+    let closes = asked.iter().filter(|event| matches!(event, TerminalsEvent::Close { .. }));
+    assert_eq!(closes.count(), 1, "{asked:?}");
 }
 
 #[test]

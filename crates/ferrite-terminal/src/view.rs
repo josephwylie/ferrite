@@ -78,8 +78,6 @@ impl Default for Settings {
 pub enum TerminalEvent {
     /// The shell named its window, or took the name back.
     Title(Option<String>),
-    /// A press landed in the grid, which took the keyboard.
-    Pressed,
     /// The shell ended.
     Exited,
     /// The child ended with an unsuccessful status.
@@ -339,7 +337,6 @@ impl TerminalView {
 
     fn press(&mut self, event: &MouseDownEvent, metrics: &Metrics, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        cx.emit(TerminalEvent::Pressed);
         match event.button {
             MouseButton::Left => {
                 let Some((at, side)) = self.cell_at(event.position, metrics) else {

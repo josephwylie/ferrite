@@ -565,13 +565,6 @@ impl TerminalsView {
                 thread,
                 address: address.clone(),
             }),
-            TerminalEvent::Pressed => {
-                if tab.shown != at {
-                    tab.shown = at;
-                    cx.emit(TerminalsEvent::Titled);
-                    cx.notify();
-                }
-            }
             TerminalEvent::Title(title) => {
                 let title = title
                     .as_deref()
@@ -585,6 +578,20 @@ impl TerminalsView {
                     cx.emit(TerminalsEvent::Titled);
                 }
             }
+        }
+    }
+
+    /// Shell `id` was pressed, its grid or its find bar: its tab shows it.
+    fn show_shell(&mut self, id: ShellId, cx: &mut Context<Self>) {
+        let tabs = self.threads.values_mut().flat_map(|shells| &mut shells.tabs);
+        let pressed = tabs.into_iter().find_map(|tab| {
+            let at = tab.shells.iter().position(|shell| shell.id == id)?;
+            Some((tab, at))
+        });
+        if let Some((tab, at)) = pressed.filter(|(tab, at)| tab.shown != *at) {
+            tab.shown = at;
+            cx.emit(TerminalsEvent::Titled);
+            cx.notify();
         }
     }
 

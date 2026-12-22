@@ -26,6 +26,7 @@ impl TerminalsView {
             return pane;
         };
         let shells = tab.shells.iter().enumerate().map(|(at, shell)| {
+            let id = shell.id;
             div()
                 .debug_selector(move || format!("terminal-shell-{at}"))
                 .relative()
@@ -37,6 +38,9 @@ impl TerminalsView {
                     Axis::Vertical => face.border_t_1(),
                 })
                 .border_color(theme::LINE)
+                // Before the press lands, so that what it asks for is of
+                // this shell.
+                .capture_any_mouse_down(cx.listener(move |view, _, _, cx| view.show_shell(id, cx)))
                 .child(self.shell_face(thread, shell, cx))
         });
         let split = div()
@@ -92,12 +96,16 @@ impl TerminalsView {
                         cx,
                     )
                     .tip("Close split")
-                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        cx.emit(TerminalsEvent::Close {
-                            thread,
-                            number,
-                            shell: shown,
-                        })
+                    .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                        // The second press of a double click would close
+                        // the neighbour, which is shown by then.
+                        if event.click_count() == 1 {
+                            cx.emit(TerminalsEvent::Close {
+                                thread,
+                                number,
+                                shell: shown,
+                            })
+                        }
                     })),
                 )
             })
@@ -162,7 +170,9 @@ impl TerminalsView {
             State::Running { view, find } => div()
                 .size_full()
                 .child(view.clone())
-                .children(find.as_ref().map(|find| find.bar(cx)))
+                .children(find.as_ref().map(|find| {
+                    find.bar_pressed(cx.listener(move |view, _, _, cx| view.show_shell(id, cx)), cx)
+                }))
                 .on_action(
                     cx.listener(move |view, _: &Next, _, cx| view.search(id, Some(true), cx)),
                 )

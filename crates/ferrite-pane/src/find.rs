@@ -18,7 +18,7 @@ use std::rc::Rc;
 
 use gpui::base::text::{FindReport, TextFind};
 use gpui::prelude::*;
-use gpui::{div, px, rgb, App, Context, Div, Entity, HighlightStyle, SharedString, Window};
+use gpui::{div, px, rgb, App, Context, Div, Entity, HighlightStyle, SharedString, Stateful, Window};
 
 use crate::composer::{Composer, Edited, Role};
 use ferrite_ui::theme::*;
@@ -292,7 +292,17 @@ impl Find {
     /// Close, each pressing the bar's own action. A host
     /// narrower than the bar narrows the query, never the count. It opens
     /// like every float (`float_in`).
-    pub fn bar(&self, cx: &App) -> Div {
+    pub fn bar(&self, cx: &App) -> Stateful<Div> {
+        self.bar_pressed(|_, _, _| {}, cx)
+    }
+
+    /// `bar`, telling a host with several of a press on it before the press
+    /// lands: the bar hides the mouse from whatever is under it.
+    pub fn bar_pressed(
+        &self,
+        pressed: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static,
+        cx: &App,
+    ) -> Stateful<Div> {
         use ferrite_ui::components::{self, icon_button, IconSize};
         use ferrite_ui::glass::{glass, Glass};
         use ferrite_ui::icons;
@@ -322,6 +332,7 @@ impl Find {
             .pr(px(S2))
             .text_size(px(T_SM))
             .line_height(px(LH_SM))
+            .capture_any_mouse_down(pressed)
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(icons::icon(icons::SEARCH, ICON_SM, TEXT))
             .child(
@@ -346,6 +357,9 @@ impl Find {
             .child(press("find-next", icons::CHEVRON_DOWN, "Next", Box::new(Next)))
             .child(press("find-close", icons::CLOSE, "Close", Box::new(Close)));
         div()
+            // Two bars can be up at once, and their buttons must not share
+            // a hover.
+            .id(("find", self.field.entity_id()))
             .absolute()
             .top_0()
             .left(px(S4))
