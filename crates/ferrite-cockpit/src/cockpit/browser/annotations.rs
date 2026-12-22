@@ -103,7 +103,7 @@ impl CockpitView {
     }
 
     fn annotation_send_enabled(&self, thread: ThreadKey, cx: &gpui::App) -> bool {
-        self.focused_thread(cx) == Some(thread)
+        self.board_thread(cx) == Some(thread)
             && self.cockpit.read(cx).thread(thread).is_some()
             && self.pane_for(thread).is_some_and(|index| {
                 self.panes[index].read(cx).is_main() && self.panes[index].read(cx).composer.read(cx).comment_valid(cx)

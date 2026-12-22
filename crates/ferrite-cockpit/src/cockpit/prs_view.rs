@@ -21,7 +21,7 @@ impl CockpitView {
     /// told, else where it was left, else the shown Thread's Project, else
     /// the first one.
     pub(crate) fn open_prs(&mut self, project: Option<ProjectKey>, cx: &mut Context<Self>) {
-        let focused = self.focused_thread(cx);
+        let focused = self.board_thread(cx);
         let from_thread =
             focused.and_then(|thread| self.facts.get(thread).and_then(|facts| facts.project));
         let first = self.every_project(cx).first().map(|(key, _, _)| *key);
@@ -76,7 +76,7 @@ impl CockpitView {
     /// when its branch has one, else the destination.
     pub(crate) fn open_prs_from_foot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self
-            .focused_thread(cx)
+            .board_thread(cx)
             .filter(|thread| self.facts.pr(*thread).is_some())
         {
             Some(thread) => {

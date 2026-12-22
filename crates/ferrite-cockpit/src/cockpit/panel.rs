@@ -283,7 +283,7 @@ impl CockpitView {
         if self.empty_board_shown(cx) || self.destination_shown() {
             return None;
         }
-        let index = self.focused(cx);
+        let index = self.board_pane(cx);
         let pane = self.panes.get(index)?;
         (pane.thread().is_some() || pane.read(cx).preview.is_open()).then_some(index)
     }

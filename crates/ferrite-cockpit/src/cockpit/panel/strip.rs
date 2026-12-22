@@ -566,7 +566,7 @@ impl CockpitView {
     /// The `+ menu` command: the focused Thread's Panel opens with its
     /// opener menu up under the head's left end.
     pub(in crate::cockpit) fn open_surface_menu(&mut self, cx: &mut Context<Self>) {
-        let Some(thread) = self.focused_thread(cx) else {
+        let Some(thread) = self.board_thread(cx) else {
             return;
         };
         if !self.panel_open(thread) {

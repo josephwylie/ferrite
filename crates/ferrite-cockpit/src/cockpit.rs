@@ -1311,21 +1311,6 @@ impl CockpitView {
             .position(|pane| pane.thread() == Some(thread))
     }
 
-    /// The focused identity's index in this window's mirror. A core act can
-    /// receive roster changes before the next pump reconciles the Panes;
-    /// another Thread's old index must never receive this one's input.
-    /// The focused Pane's index; with none focused, one no Pane has.
-    fn focused(&self, cx: &gpui::App) -> usize {
-        match self.cockpit.read(cx).roster().focused() {
-            Some(identity) => self.index_of(identity).unwrap_or(0),
-            None => self.panes.len(),
-        }
-    }
-
-    fn focused_thread(&self, cx: &gpui::App) -> Option<ThreadKey> {
-        self.cockpit.read(cx).roster().focused_thread()
-    }
-
     /// Ferrite's own words to one Pane: a Notice in a Thread's transcript,
     /// or the error line under a draft's band.
     fn say_to(&mut self, pane: PaneIdentity, message: String, cx: &mut gpui::App) {
@@ -1707,7 +1692,7 @@ impl CockpitView {
                 self.panes[index].read(cx).preview.held_focus(window, cx)
             })
             .or_else(|| {
-                let index = self.focused(cx);
+                let index = self.board_pane(cx);
                 if !self.preview_shown(index, cx) { return None; }
                 let pane = self.panes.get(index)?;
                 if !pane.read(cx).preview.document().is_some_and(|document| matches!(&document.body, ferrite_pane::preview::Body::Browser)) { return None; }
@@ -1715,7 +1700,7 @@ impl CockpitView {
             })
             .or_else(|| {
                 self.panes
-                    .get(self.focused(cx))?
+                    .get(self.board_pane(cx))?
                     .review
                     .held_focus(window, cx)
             })
@@ -1781,8 +1766,8 @@ impl CockpitView {
         // is undone. The focused Pane's only: focus moving to another Pane
         // takes the keyboard with it, and the image viewer's own focus is
         // no text (`Preview::text_focused`).
-        let reader_text_focused = self.panes.get(self.focused(cx)).is_some_and(|pane| {
-            (self.preview_shown(self.focused(cx), cx) && pane.read(cx).preview.text_focused(window, cx))
+        let reader_text_focused = self.panes.get(self.board_pane(cx)).is_some_and(|pane| {
+            (self.preview_shown(self.board_pane(cx), cx) && pane.read(cx).preview.text_focused(window, cx))
                 || pane.review.inner_focused(window, cx)
         });
         // The list keeps the keyboard it was handed until the operator
@@ -1990,12 +1975,12 @@ impl CockpitView {
             .on_action(cx.listener(Self::toggle_notifications))
             .on_action(cx.listener(|view, _: &nav::Focus, window, cx| view.focus_nav(window, cx)))
             .on_action(cx.listener(|view, _: &RefreshPrStatus, _, cx| {
-                if let Some(thread) = view.focused_thread(cx) {
+                if let Some(thread) = view.board_thread(cx) {
                     view.check_pr(thread, true, cx);
                 }
             }))
             .on_action(cx.listener(|view, _: &OpenPrInBrowser, _, cx| {
-                if let Some(thread) = view.focused_thread(cx) {
+                if let Some(thread) = view.board_thread(cx) {
                     view.open_pr(thread, cx);
                 }
             }))

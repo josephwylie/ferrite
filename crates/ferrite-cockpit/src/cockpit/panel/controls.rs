@@ -293,10 +293,10 @@ impl CockpitView {
         cx: &mut Context<Self>,
         switch: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>),
     ) {
-        let shown = self.focused_thread(cx);
+        let shown = self.board_thread(cx);
         let on_stop = self.panel_control_focused(window, cx);
         switch(self, window, cx);
-        if on_stop && self.focused_thread(cx) != shown {
+        if on_stop && self.board_thread(cx) != shown {
             window.blur(cx);
         }
     }

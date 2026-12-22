@@ -91,7 +91,7 @@ impl CockpitView {
         let (wall, focused) = if asked.due.is_empty() {
             (std::time::SystemTime::UNIX_EPOCH, None)
         } else {
-            (ferrite_core::clock::system_time(), self.focused_thread(cx))
+            (ferrite_core::clock::system_time(), self.board_thread(cx))
         };
         let due = asked
             .due

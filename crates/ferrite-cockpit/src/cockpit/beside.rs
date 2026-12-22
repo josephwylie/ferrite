@@ -154,7 +154,7 @@ impl CockpitView {
     /// keyboard. A review already open there switches scope (and reads it
     /// afresh) rather than opening another.
     fn open_review(&mut self, scope: Scope, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(pane) = self.panes.get(self.focused(cx)) else {
+        let Some(pane) = self.panes.get(self.board_pane(cx)) else {
             return;
         };
         let Some(thread) = pane
@@ -215,7 +215,7 @@ impl CockpitView {
             .detach();
             review
         });
-        let index = self.focused(cx);
+        let index = self.board_pane(cx);
         let Some(pane) = self.panes.get_mut(index) else {
             return;
         };
@@ -445,7 +445,7 @@ impl CockpitView {
         if self.empty_board_shown(cx) || self.destination_shown() {
             return None;
         }
-        let index = self.focused(cx);
+        let index = self.board_pane(cx);
         self.panes
             .get(index)
             .is_some_and(|pane| pane.review.is_open())

@@ -57,7 +57,7 @@ impl CockpitView {
     /// whose work published since, have their PR read.
     pub(super) fn pace_pr_reads(&mut self, cx: &mut Context<Self>) {
         self.refresh_published(cx);
-        if let Some(thread) = self.pr_reads.focus_moved(self.focused_thread(cx)) {
+        if let Some(thread) = self.pr_reads.focus_moved(self.board_thread(cx)) {
             self.check_pr(thread, false, cx);
         }
     }

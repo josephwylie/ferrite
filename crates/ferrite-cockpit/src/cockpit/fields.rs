@@ -15,6 +15,34 @@ pub(super) struct FieldWatch {
 }
 
 impl CockpitView {
+    /// The Pane the board shows, by its index in this window's mirror; with
+    /// none, one no Pane has. A core act can receive roster changes before
+    /// the next pump reconciles the Panes; another Thread's old index must
+    /// never receive this one's input.
+    pub(super) fn board_pane(&self, cx: &gpui::App) -> usize {
+        match self.cockpit.read(cx).roster().focused() {
+            Some(identity) => self.index_of(identity).unwrap_or(0),
+            None => self.panes.len(),
+        }
+    }
+
+    /// The Thread the board shows: the window's own, whose nav row, head
+    /// and Panel it draws.
+    pub(super) fn board_thread(&self, cx: &gpui::App) -> Option<ThreadKey> {
+        self.cockpit.read(cx).roster().focused_thread()
+    }
+
+    /// The Pane the operator types in, whose Composer, requests and turn
+    /// the keys act on.
+    pub(super) fn focused(&self, cx: &gpui::App) -> usize {
+        self.board_pane(cx)
+    }
+
+    /// `focused`'s Thread.
+    pub(super) fn focused_thread(&self, cx: &gpui::App) -> Option<ThreadKey> {
+        self.board_thread(cx)
+    }
+
     /// Whether a text field holds the keyboard the pump must leave alone:
     /// the focused node sits inside a Composer the last frame drew, and that
     /// Composer is none of the pump's own, a Pane's prompt or the field it

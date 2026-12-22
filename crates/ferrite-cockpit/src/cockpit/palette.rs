@@ -167,7 +167,7 @@ impl CockpitView {
     ) {
         let rows = self.palette_inputs(scope, window, cx);
         self.clear_for_float(cx);
-        let here = self.focused_thread(cx);
+        let here = self.board_thread(cx);
         let palette = cx.new(|cx| Palette::new(scope, rows, here, query, cx));
         cx.subscribe_in(&palette, window, Self::on_palette_event).detach();
         let focus = palette.read(cx).input.focus_handle(cx);
@@ -434,7 +434,7 @@ impl CockpitView {
     /// place: a draft with nothing typed, or a Thread that still offers
     /// import.
     pub(super) fn import_target(&self, cx: &gpui::App) -> Option<PaneIdentity> {
-        let pane = self.panes.get(self.focused(cx))?;
+        let pane = self.panes.get(self.board_pane(cx))?;
         let blank = match pane.identity {
             PaneIdentity::Draft(_) => pane.read(cx).composer.read(cx).is_empty(),
             PaneIdentity::Thread(thread) => {
@@ -631,11 +631,11 @@ impl CockpitView {
         cx: &mut Context<Self>,
     ) -> Vec<PaletteRow> {
         use ferrite_ui::components::{bound_chord, bound_chord_in};
-        let focused = self.focused_thread(cx);
+        let focused = self.board_thread(cx);
         let open = focused.and_then(|thread| self.cockpit.read(cx).thread(thread));
         let draft = self
             .panes
-            .get(self.focused(cx))
+            .get(self.board_pane(cx))
             .is_some_and(|pane| pane.read(cx).draft().is_some());
         let parked = !self.parked_threads_all().is_empty();
         let supports =
@@ -806,7 +806,7 @@ impl CockpitView {
             Command::TogglePanel,
         );
         add(
-            self.focused_thread(cx).is_some(),
+            self.board_thread(cx).is_some(),
             "Toggle thread details".into(),
             "",
             bound_chord("cockpit::ToggleDetails"),
@@ -917,7 +917,7 @@ impl CockpitView {
         add(ladder, "Effort".into(), "/effort", None, Command::Effort);
         let focused_draft = self
             .panes
-            .get(self.focused(cx))
+            .get(self.board_pane(cx))
             .and_then(|pane| pane.identity.draft());
         add(
             (supports(ferrite_core::ControlKind::SetPermissionMode)
@@ -1040,7 +1040,7 @@ impl CockpitView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let thread = self.focused_thread(cx);
+        let thread = self.board_thread(cx);
         let generation = thread
             .and_then(|thread| self.cockpit.read(cx).thread(thread))
             .map(|open| open.generation());
@@ -1074,11 +1074,11 @@ impl CockpitView {
             Command::Shortcuts => self.toggle_shortcuts(window, cx),
             Command::NextRequest => self.next_decision(&NextDecision, window, cx),
             Command::CopyPrompt => {
-                let index = self.focused(cx);
+                let index = self.board_pane(cx);
                 self.copy_reading_prompt(index, cx);
             }
             Command::ResendPrompt => {
-                let index = self.focused(cx);
+                let index = self.board_pane(cx);
                 self.resend_reading_prompt(index, cx);
             }
             // The latest prompt's Rewind menu, over the middle of its
@@ -1090,7 +1090,7 @@ impl CockpitView {
                     let at = self
                         .pane_rects(window, cx)
                         .into_iter()
-                        .find(|(index, _)| *index == self.focused(cx))
+                        .find(|(index, _)| *index == self.board_pane(cx))
                         .map_or_else(gpui::Point::default, |(_, rect)| {
                             gpui::point(px(rect.x + rect.w / 2.), px(rect.y + rect.h / 2.))
                         });
@@ -1122,7 +1122,7 @@ impl CockpitView {
                     );
                 } else if let Some(draft) = self
                     .panes
-                    .get(self.focused(cx))
+                    .get(self.board_pane(cx))
                     .and_then(|pane| pane.identity.draft())
                 {
                     self.show_popup(Popup::Mode(super::mode_menu::ModeMenu::draft(draft)), cx);
@@ -1220,7 +1220,7 @@ impl CockpitView {
             }
             Command::UpdateFerrite => self.restart_to_update(cx),
             Command::DiscardDraft => {
-                if let Some(identity) = self.panes.get(self.focused(cx)).map(|pane| pane.identity) {
+                if let Some(identity) = self.panes.get(self.board_pane(cx)).map(|pane| pane.identity) {
                     if identity.thread().is_none() {
                         self.close_pane(identity, cx);
                     }

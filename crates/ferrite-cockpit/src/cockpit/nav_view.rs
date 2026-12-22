@@ -278,7 +278,7 @@ fn nav_inputs(
             ))
         })
         .collect();
-    let shown = view.focused_thread(cx);
+    let shown = view.board_thread(cx);
     let update = match view.ferrite_update.state() {
         State::Ready { version, .. } => Some(format!("Restart to update to {version}").into()),
         State::HandedOver { version } => Some(format!("Install Ferrite {version}").into()),
@@ -900,7 +900,7 @@ impl CockpitView {
     /// wherever the nav row's own click would land. A Thread already
     /// shown stays put.
     pub(super) fn show_thread(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
-        if self.focused_thread(cx) != Some(thread) || self.destination_shown() {
+        if self.board_thread(cx) != Some(thread) || self.destination_shown() {
             self.land_on_thread(thread, cx);
         }
     }
