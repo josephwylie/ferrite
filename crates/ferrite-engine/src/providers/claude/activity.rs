@@ -426,7 +426,13 @@ impl Decoder {
         if extras.is_empty() {
             return;
         }
-        let owner = string(value, "tool_use_id").and_then(|id| self.tool_owner(id));
+        let heartbeat = wire::heartbeat_call(value);
+        let owner = heartbeat
+            .or_else(|| string(value, "tool_use_id"))
+            .and_then(|id| self.tool_owner(id));
+        if heartbeat.is_some() && owner.is_none() {
+            return;
+        }
         if value["owned_by_subagent"] == true
             && owner.is_none()
             && matches!(value.get("parent_tool_use_id"), None | Some(Value::Null))

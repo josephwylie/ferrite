@@ -24,6 +24,10 @@ impl AgentKey {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+    fn is_claudes(&self) -> bool {
+        serde_json::from_str::<(Provider, String, String)>(&self.0)
+            .is_ok_and(|(provider, ..)| provider == Provider::Claude)
+    }
     /// The provider's own id this key was made from (`new`'s `native`):
     /// for a Claude agent, the tool call that started it.
     fn native(&self) -> Option<String> {
@@ -1300,6 +1304,12 @@ impl Activity {
     }
 
     fn replay_event(&mut self, event: ActivityEvent) -> ActivityUpdate {
+        if self.only_a_call(&event) {
+            return ActivityUpdate {
+                rejected: true,
+                ..ActivityUpdate::default()
+            };
+        }
         let subject = match &event {
             ActivityEvent::Content { key, .. }
             | ActivityEvent::HistoryContent { key, .. }
@@ -1980,6 +1990,45 @@ impl Activity {
         }
         self.refresh_waiting(&subject);
         update
+    }
+
+    /// Whether a saved `event` names an agent nothing has shown to be one.
+    /// Ferrite once took a Claude call's heartbeat for an agent's word, and
+    /// logs keep what it wrote then: a key with nothing said of it, the
+    /// heartbeat, and the end of the call's own task. An agent's first word,
+    /// its work or a fact about it is none of these, and introduces it.
+    fn only_a_call(&self, event: &ActivityEvent) -> bool {
+        let key = match event {
+            ActivityEvent::Discovered(info) if *info == AgentInfo::new(info.key.clone()) => {
+                &info.key
+            }
+            ActivityEvent::Status { key, state }
+                if !matches!(
+                    state,
+                    AgentStatus::Pending | AgentStatus::Working | AgentStatus::Waiting
+                ) =>
+            {
+                key
+            }
+            ActivityEvent::Content { key, event, .. }
+            | ActivityEvent::HistoryContent { key, event, .. }
+                if matches!(
+                    event,
+                    ExecutionEvent::Notice { .. }
+                        | ExecutionEvent::Progress {
+                            event: crate::progress::ProgressEvent::Tool { .. }
+                        }
+                ) =>
+            {
+                key
+            }
+            ActivityEvent::CompletionObservation {
+                subject: Subject::Subagent(key),
+                ..
+            } => key,
+            _ => return false,
+        };
+        !self.agents.contains_key(&self.resolve(key)) && key.is_claudes()
     }
 
     fn ensure_agent(&mut self, key: AgentKey) -> bool {

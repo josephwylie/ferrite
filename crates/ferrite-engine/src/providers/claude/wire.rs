@@ -379,6 +379,18 @@ pub(super) fn schedules_work(value: &Value) -> bool {
     }
 }
 
+/// The call a `tool_progress` heartbeat times. The CLI sends one every 30 s
+/// a call runs, its id `<call>-heartbeat-N` and its parent the call itself,
+/// not the agent that made it.
+pub(super) fn heartbeat_call(value: &Value) -> Option<&str> {
+    let call = value["parent_tool_use_id"].as_str()?;
+    value["tool_use_id"]
+        .as_str()?
+        .strip_prefix(call)?
+        .starts_with("-heartbeat-")
+        .then_some(call)
+}
+
 /// Decode every fact in a native SDK message. A single assistant/user
 /// snapshot can contain several tools; progress messages contain no prose delta.
 pub(super) fn parse_events_value(value: &Value) -> Vec<SessionEvent> {
@@ -405,8 +417,8 @@ pub(super) fn parse_events_value(value: &Value) -> Vec<SessionEvent> {
     };
     let string = |key| value[key].as_str().unwrap_or("").to_string();
     let extra = match kind {
-        "tool_progress" => value["tool_use_id"]
-            .as_str()
+        "tool_progress" => heartbeat_call(value)
+            .or(value["tool_use_id"].as_str())
             .map(|id| SessionEvent::Progress {
                 event: ProgressEvent::Tool {
                     id: id.into(),
