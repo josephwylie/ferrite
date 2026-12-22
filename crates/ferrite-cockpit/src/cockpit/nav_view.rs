@@ -793,15 +793,12 @@ impl CockpitView {
             .read(cx)
             .notifications(key.machine())
             .attention(key.thread());
-        let status = match open {
-            None => nav::ThreadState::Parked,
-            Some(open) => {
-                let asking = self
-                    .waiting_side_chat(key, cx)
-                    .and_then(|fork| self.cockpit.read(cx).thread(fork));
-                nav::ThreadState::of(asking.unwrap_or(open), unread)
-            }
-        };
+        let asking = self
+            .waiting_side_chat(key, cx)
+            .and_then(|fork| self.cockpit.read(cx).thread(fork));
+        let status = asking
+            .or(open)
+            .map_or(nav::ThreadState::Parked, |open| nav::ThreadState::of(open, unread));
         let row = nav::ThreadRow {
             key,
             name: self.facts.name(key),

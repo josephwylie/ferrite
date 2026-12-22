@@ -102,7 +102,13 @@ What each Surface puts there and shows under it:
   Reopen bring it back, and Delete, in its row, ends it. A restart keeps
   it too: `panel.json` names each side chat's fork and where in the fork
   it begins, on its Thread's Panel. `Ask in side chat`, beside Cite, puts
-  the selected passage in its Composer.
+  the selected passage in its Composer. It starts in its Thread's
+  permission mode.
+
+Parking a Thread keeps all the window holds for it: its tabs, side
+chats, Files, diffs, browser, shells and pull request reads. Only a
+deletion takes them, as its Server says it: a Thread is gone once its
+Server names it neither open nor parked.
 
 A row names a file, never its full path, as everywhere in Ferrite
 (`docs/design/look/README.md`).

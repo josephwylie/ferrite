@@ -114,7 +114,7 @@ that happened to touch it, and nothing in the code said whose a field was.
   says which Pane the keys act on (`focused`), the side chat's while the
   operator is in it, apart from the one on the board (`board_pane`), whose
   head and Panel the window draws. So the Decision keys, Escape and ⌘⏎ act
-  on the side chat's fork, never on the Thread beside it. The fork has no nav row, so its owner's row says that it waits.
+  on the side chat's fork, never on the Thread beside it. The fork has no nav row, so its owner's row says that it waits, parked or not.
 - **The Terminal is the seventh.** `TerminalsView`
   (`cockpit/tools/terminal.rs`) owns every Thread's shells in one view:
   each tab's number and its shell or why it would not start, what the

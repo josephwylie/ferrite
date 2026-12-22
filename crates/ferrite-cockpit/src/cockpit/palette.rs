@@ -507,7 +507,7 @@ impl CockpitView {
                 // Another machine's Thread is named after its machine, as
                 // in the Inbox.
                 let title = self.row_title(thread, cx);
-                let name = if row.status == nav::ThreadState::Parked {
+                let name = if self.cockpit.read(cx).thread(thread).is_none() {
                     SharedString::from(format!("Parked \u{b7} {title}"))
                 } else {
                     title

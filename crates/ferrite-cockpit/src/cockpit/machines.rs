@@ -289,9 +289,11 @@ impl CockpitView {
     }
 
     /// `thread`'s title as the Inbox and a toast say it: after its
-    /// machine's name when that is not this computer.
+    /// machine's name when that is not this computer. A side chat's fork
+    /// has no title of its own, so it is its Thread's.
     pub(super) fn row_title(&self, thread: ThreadKey, cx: &App) -> SharedString {
-        let title = self.facts.name(thread);
+        let titled = self.panel.side_chat.read(cx).tab_of(thread).map_or(thread, |(owner, _)| owner);
+        let title = self.facts.name(titled);
         match self.machine_label(thread.machine(), cx) {
             Some(machine) => ferrite_nav::notifications::machine_title(&machine, &title),
             None => title,

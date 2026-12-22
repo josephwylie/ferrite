@@ -383,7 +383,7 @@ impl HeldMachine {
         self.mirrors
             .threads()
             .into_iter()
-            .chain(self.parked.thread_ids())
+            .chain(self.parked.named().into_iter().flatten().copied())
     }
 
     /// Its Server, for what only a Server does.

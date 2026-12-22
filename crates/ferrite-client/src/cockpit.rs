@@ -365,7 +365,7 @@ impl Cockpit {
     pub fn heard(&self, machine: MachineId) -> bool {
         self.machines
             .get(&machine)
-            .is_some_and(|machine| machine.known().next().is_some())
+            .is_some_and(|machine| machine.parked.named().is_some())
     }
 
     /// `machine`, held, or why not.
