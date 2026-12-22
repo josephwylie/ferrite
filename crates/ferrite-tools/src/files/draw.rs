@@ -162,7 +162,7 @@ impl FilesView {
         if files.strip().is_empty() {
             return None;
         }
-        files.tab_scroll.settle(cx);
+        let tail = files.tab_scroll.settle(cx);
         // A tab's most is `SURFACE_TAB_MAX_W`, its close button and padding in it.
         let name_most = SURFACE_TAB_MAX_W - S4 - 2. * S2 - IconSize::Compact.side();
         let tabs = files.strip().iter().zip(files.stops()).enumerate().map(|(at, (tab, (_, semantics)))| {
@@ -253,7 +253,7 @@ impl FilesView {
                             },
                         ))
                         .children(tabs)
-                        .children(files.tab_scroll.tail()),
+                        .children(tail),
                 )
                 .children(chevron(Side::Right)),
         )
@@ -619,10 +619,14 @@ impl FilesView {
 const TREE_EDGE: &str = "files-tree-edge";
 
 impl Render for FilesView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        match self.inputs.read(&(), cx) {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pane = match self.inputs.read(&(), cx) {
             Some(inputs) => self.pane(inputs, cx),
             None => div().flex_1(),
+        };
+        if self.tabs_scrolling(cx) {
+            window.request_animation_frame();
         }
+        pane
     }
 }

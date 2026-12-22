@@ -728,8 +728,9 @@ impl FilesView {
         }
     }
 
-    /// Whether a tabs row is mid-ease: the frame must be drawn again.
-    pub fn tabs_scrolling(&self, cx: &gpui::App) -> bool {
+    /// Whether a tabs row is mid-ease or owes the frame that checks its aim.
+    /// Asked once a frame, after the row is built (`TabScroll::settle`).
+    fn tabs_scrolling(&self, cx: &gpui::App) -> bool {
         self.threads.values().any(|files| files.tab_scroll.running(cx))
     }
 
