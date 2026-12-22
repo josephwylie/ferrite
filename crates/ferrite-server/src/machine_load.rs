@@ -3,6 +3,9 @@
 //! check, which warns of severe pressure and names the heaviest agents.
 //! The check runs while a window is attached and an agent has a process.
 
+#[cfg(windows)]
+mod queue;
+
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -232,19 +235,16 @@ fn called(agent: &Agent) -> String {
 
 /// The system's own reading.
 pub(super) fn system() -> Read {
-    // Windows' average starts now, not with the first to ask for it, who
-    // would be told nothing. It loads the performance counters: off this
-    // thread.
-    if cfg!(windows) {
-        std::thread::spawn(System::load_average);
-    }
     let mut meter = Meter::new();
     Box::new(move |subject| meter.read(subject))
 }
 
 struct Meter {
     system: System,
-    started: Instant,
+    /// Watched from the Server's start, not from the first who asks, who
+    /// would be told nothing.
+    #[cfg(windows)]
+    queue: queue::Queue,
     /// The last reading, and when it was measured.
     last: Option<(Instant, MachineLoad)>,
 }
@@ -253,7 +253,8 @@ impl Meter {
     fn new() -> Self {
         Self {
             system: System::new(),
-            started: Instant::now(),
+            #[cfg(windows)]
+            queue: queue::Queue::watch(),
             last: None,
         }
     }
@@ -287,9 +288,13 @@ impl Meter {
         let cores = self.system.cpus().len().max(1) as f64;
         let percent = f64::from(self.system.global_cpu_usage()).clamp(0., 100.);
         // Windows counts only what waits for a core; the others what runs too.
-        let running = if cfg!(windows) { percent / 100. } else { 0. };
-        let tasks = last_minute(System::load_average().one, self.started.elapsed())
-            .map(|tasks| tasks / cores + running);
+        #[cfg(windows)]
+        let tasks = self
+            .queue
+            .last_minute()
+            .map(|waiting| waiting / cores + percent / 100.);
+        #[cfg(not(windows))]
+        let tasks = Some(System::load_average().one / cores);
         let total = self.system.total_memory();
         let free = self.system.available_memory().min(total);
         let memory_was = was.memory.map(|gauge| gauge.pressure).unwrap_or_default();
@@ -391,18 +396,6 @@ impl Meter {
             .filter(|agent| agent.memory > 0)
             .collect()
     }
-}
-
-/// How many tasks ran or waited over the last minute, from the system's
-/// `average`. Windows keeps none: `sysinfo` begins one at zero and moves it
-/// a little every 5 s, so after `heard` it holds only part of what it
-/// heard. In its first minute it is not known.
-fn last_minute(average: f64, heard: Duration) -> Option<f64> {
-    if !cfg!(windows) {
-        return Some(average);
-    }
-    let minutes = heard.as_secs_f64() / 60.;
-    (minutes >= 1.).then(|| average / (1. - (-minutes).exp()))
 }
 
 /// macOS judges its own memory: free memory says little there.
@@ -613,25 +606,6 @@ mod tests {
         let asked = Instant::now();
         meter.read(Subject::default());
         assert!(asked.elapsed() >= sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
-    }
-
-    /// Windows' average starts at zero with the Server: it says nothing of
-    /// its first minute, then what a steady load is, not the part of it the
-    /// average has reached. The other systems keep their own.
-    #[test]
-    fn an_average_just_begun_is_not_said_to_be_the_last_minutes() {
-        let after = |seconds: u64| {
-            let reached = 8. * (1. - (-(seconds as f64) / 60.).exp());
-            last_minute(reached, Duration::from_secs(seconds)).map(f64::round)
-        };
-        if cfg!(windows) {
-            assert_eq!(
-                [after(5), after(60), after(600)],
-                [None, Some(8.), Some(8.)]
-            );
-        } else {
-            assert_eq!(last_minute(8., Duration::from_secs(5)), Some(8.));
-        }
     }
 
     /// This computer has a CPU, memory and the disk its temp folder is on.

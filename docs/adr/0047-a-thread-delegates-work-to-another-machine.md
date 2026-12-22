@@ -380,8 +380,8 @@ its own computer's load (`MachineLoad`).
   given again for a second from when it was measured, however often it is
   asked for.
 - **What it does not know yet it leaves out.** Tasks per core are the last
-  minute's. Windows keeps no such average, so the Server begins one as it
-  starts. Until that is a minute old a CPU over 90% busy has no pressure
+  minute's. Windows keeps no such average, so the Server samples its
+  processor queue every 5 s from its start. Until that is a minute old a CPU over 90% busy has no pressure
   said of it, nor has the machine unless another part is pressed. A less
   busy one is not pressed whatever its tasks.
 - **Its pressure** is T3 Code's `elevated` and `severe`. A disk under the

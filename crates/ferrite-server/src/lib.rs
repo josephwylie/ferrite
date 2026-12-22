@@ -753,7 +753,7 @@ impl Server {
             subagents: Default::default(),
             settings_dir,
             // Nor does it read the operator's computer.
-            loads: machine_load::Loads::new(Box::new(|_| Default::default())),
+            loads: machine_load::Loads::new(Box::new(|_| ferrite_core::machine_load::MachineLoad::default().judged())),
             // Nor does it hold the operator's computer awake.
             keep_awake: keep_awake::KeepAwake::new(Box::new(|| Err(io::Error::other("a test's machine")))),
             pace: PACE,

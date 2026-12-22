@@ -403,7 +403,11 @@ impl Link for InProcess {
     /// fixture's.
     fn machine_load(&mut self) -> io::Result<Receiver<io::Result<MachineLoad>>> {
         let load = self.machine_load.clone().ok_or(io::ErrorKind::Unsupported)?;
-        Ok(read_here(move || Ok::<_, String>(load)))
+        // Answered at once: a thread of its own lands whenever it runs,
+        // while a test's clock moves on.
+        let (answer, answered) = ferrite_core::doorbell::channel();
+        let _ = answer.send(Ok(load));
+        Ok(answered)
     }
 
     fn repositories(&mut self) -> io::Result<Receiver<io::Result<ferrite_core::protocol::Repositories>>> {
