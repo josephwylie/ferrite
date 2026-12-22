@@ -9,6 +9,7 @@ history stays) and revives it later in place.
 - `thread-start` starts a Claude Thread in the Project and shows it in the sidebar and Pane.
 - `thread-prompt` sends a prompt; the reply appears in the transcript and attention goes `done`.
 - `thread-read` returns the transcript tail as text.
+- `thread-effort` steps the Thread's or the draft's effort from the keyboard.
 - `thread-rename` changes the title in the sidebar and Pane header.
 - `thread-park` removes it from the open list; it shows under `Parked`.
 - `thread-revive` restarts the parked Thread with the same id and its history.
@@ -17,6 +18,7 @@ history stays) and revives it later in place.
 
 - `cmd-t` / `cmd-n` or `New thread` in the sidebar, then type in the prompt box.
 - `cmd-w` parks, `cmd-o` brings back the last parked.
+- `ctrl-<` / `ctrl->` (Ctrl+Shift+`,` and `.`) lower and raise the effort a rung.
 - Double-click the Pane title to rename. A single click opens the Thread's menu under
   the title's chevron, clear of the title, so the second click reaches it.
 - Scripting: `ferrite thread start|rename|close|revive`, `ferrite agent prompt|read|wait`.
@@ -33,6 +35,7 @@ Preconditions:
 - **Prompt from the keyboard.** With the Thread focused, `fv click --selector composer-block`, `fv type "…"`, `fv key enter`; settle with `fv cli -- agent wait <id>`.
 - **Prompt (scripting).** Run `fv cli -- agent prompt 1 "Reply with exactly the word PINEAPPLE and nothing else. Use no tools." --wait --timeout-ms 90000`. Exit 0, `attention: done`, `provider_session` set.
 - **Read.** Run `fv cli -- agent read 1 --lines 20`. `text` holds the prompt line and `PINEAPPLE`. `fv shot thread-replied`: the bubble and `PINEAPPLE` are visible in the Pane.
+- **Effort from the keyboard.** Haiku takes no effort, so start with `--args=--model --args=sonnet`; nothing has to be sent. `fv click --selector composer-block`, `fv key "ctrl->"`: the footer chip's level goes up one (`fv shot effort-raised`), with no picker. `fv key "ctrl-<"` takes it down; at `Low` it stays. While a turn runs the chip holds and a toast says why.
 - **Rename.** Run `fv cli -- thread rename 1 "Renamed probe"`. Answer `title: "Renamed probe"`; `fv shot thread-renamed` shows the new title in the sidebar and header (Linux: `fv text view-title` reads `Renamed probe`, and `fv text nav-list` lists it under `verify`).
 - **Park.** Run `fv cli -- thread close 1`, then `fv cli -- thread list`. List is `[]`; `fv shot thread-parked`: sidebar `Parked` shows `1` and `No open threads`; the Pane shows `What should we build in verify?`.
 - **Revive.** Run `fv cli -- thread revive 1 --args=--model --args=haiku --ready --timeout-ms 60000`. Same id `1`, `attention: idle` (Windows answered `done`, the state of its last turn). `fv cli -- agent read 1` still holds the PINEAPPLE exchange.

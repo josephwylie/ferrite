@@ -337,6 +337,11 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
         // it stays the walk's reverse step.
         ("tab".into(), "cockpit::BandCycle", Some(COCKPIT)),
         ("shift-tab".into(), "status::CycleMode", Some(COCKPIT)),
+        // Effort, a rung down and up: T3's ⌃⇧, and ⌃⇧. as their shifted
+        // faces, which is how both platforms report them. Ctrl on macOS
+        // too: ⌘⇧. is the system's and ⌘. denies.
+        ("ctrl-<".into(), "status::LowerEffort", Some(COCKPIT)),
+        ("ctrl->".into(), "status::RaiseEffort", Some(COCKPIT)),
         (
             "shift-tab".into(),
             "cockpit::ToolCyclePrevious",
