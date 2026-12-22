@@ -21,6 +21,9 @@ const SEARCH_LIMIT: usize = 20_000;
 /// The most rows the tree draws.
 const ROW_LIMIT: usize = 1_000;
 
+const SEARCHING: &str = "Searching…";
+const NO_MATCHES: &str = "No matches";
+
 /// What git says of a path (`git status`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -120,7 +123,8 @@ struct Search {
 }
 
 struct RemoteSnapshot {
-    files: Vec<Entry>,
+    /// Every file, for the filter; none until it is asked for.
+    files: Option<Vec<Entry>>,
     note: Option<String>,
 }
 
@@ -140,7 +144,7 @@ impl FileTree {
     pub(crate) fn remote(root: PathBuf) -> Self {
         let mut tree = Self::new(root);
         tree.remote = Some(RemoteSnapshot {
-            files: Vec::new(),
+            files: None,
             note: Some("Loading remote files…".into()),
         });
         tree
@@ -157,6 +161,7 @@ impl FileTree {
         &mut self,
         result: Result<ferrite_core::file_operations::Snapshot, String>,
     ) {
+        let (_, searched) = self.remote_request();
         let Some(remote) = &mut self.remote else {
             return;
         };
@@ -172,7 +177,7 @@ impl FileTree {
                     .into_iter()
                     .map(|dir| (dir.path, dir.entries.into_iter().map(convert).collect()))
                     .collect();
-                remote.files = snapshot.files.into_iter().map(convert).collect();
+                remote.files = searched.then(|| snapshot.files.into_iter().map(convert).collect());
                 remote.note = snapshot.truncated.then(|| {
                     "Some remote files were omitted. Collapse folders or narrow the workspace."
                         .into()
@@ -284,6 +289,10 @@ impl FileTree {
                     "Searched the first {SEARCH_LIMIT} files only, so some matches may be missing."
                 ));
             }
+            if rows.is_empty() && notes.is_empty() {
+                let looking = self.remote.as_ref().is_some_and(|remote| remote.files.is_none());
+                notes.push(if looking { SEARCHING } else { NO_MATCHES }.into());
+            }
             rows
         };
         if rows.len() > ROW_LIMIT {
@@ -298,7 +307,7 @@ impl FileTree {
 
     fn found(&self, search: &Search) -> Listing {
         let (rows, note) = match &search.answer {
-            None => (Vec::new(), (!search.query.is_empty()).then(|| "Searching…".to_string())),
+            None => (Vec::new(), (!search.query.is_empty()).then(|| SEARCHING.to_string())),
             Some(Err(error)) => (Vec::new(), Some(error.clone())),
             Some(Ok(results)) => {
                 let rows: Vec<Row> = results.code.iter().map(|hit| {
@@ -316,7 +325,7 @@ impl FileTree {
                     }
                 }).collect();
                 let note = if rows.is_empty() {
-                    Some("No matches".to_string())
+                    Some(NO_MATCHES.to_string())
                 } else {
                     results.code_more.then(|| format!("Showing the first {} matches.", rows.len()))
                 };
@@ -361,6 +370,7 @@ impl FileTree {
             let mut found: Vec<_> = remote
                 .files
                 .iter()
+                .flatten()
                 .filter_map(|entry| {
                     let relative = entry.path.strip_prefix(&self.root).unwrap_or(&entry.path);
                     ferrite_ui::fuzzy::matches(&self.filter, &relative.to_string_lossy())
@@ -554,6 +564,26 @@ mod tests {
         );
         tree.collapse_all();
         assert_eq!(tree.rows().rows.len(), 2);
+    }
+
+    /// A machine's files are not here to look through until it answers.
+    #[test]
+    fn a_filter_on_a_machine_says_no_matches_only_once_it_has_looked() {
+        use ferrite_core::file_operations::{Entry, Snapshot};
+        let root = PathBuf::from("/srv/app");
+        let file = Entry { path: root.join("a.rs"), name: "a.rs".into(), directory: false };
+        let snapshot = |files: Vec<Entry>| {
+            Ok(Snapshot { directories: Vec::new(), files, status: Vec::new(), truncated: false })
+        };
+        let mut tree = FileTree::remote(root.clone());
+        tree.set_remote(snapshot(Vec::new()));
+        tree.set_filter("zz".into());
+        assert_eq!(tree.rows().note.as_deref(), Some("Searching…"));
+        tree.set_remote(snapshot(vec![file]));
+        assert_eq!(tree.rows().note.as_deref(), Some("No matches"));
+        tree.set_filter("a".into());
+        let found = tree.rows();
+        assert_eq!((names(&found.rows), found.note), (vec![("a.rs".into(), 0)], None));
     }
 
     #[test]

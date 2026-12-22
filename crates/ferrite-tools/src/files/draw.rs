@@ -2,7 +2,7 @@
 //! file.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use ferrite_core::ThreadKey;
 use ferrite_pane::preview::open_original;
@@ -12,7 +12,7 @@ use ferrite_ui::icons::{self, icon};
 use ferrite_ui::resize::{resize_edge, ResizeEdge};
 use ferrite_ui::stop::focusable;
 use ferrite_ui::surface_head::{surface_head, SurfaceHead};
-use ferrite_ui::tab_scroll::{self, Side};
+use ferrite_ui::tab_scroll::{self, Shown, Side};
 use ferrite_ui::theme;
 use gpui::component::button::Button;
 use gpui::prelude::*;
@@ -162,7 +162,8 @@ impl FilesView {
         if files.strip().is_empty() {
             return None;
         }
-        files.tab_scroll.settle(cx);
+        let shown = files.active.map(|at| Shown { thread, at, tabs: files.tabs.len() });
+        let tail = files.tab_scroll.settle(shown, cx);
         // A tab's most is `SURFACE_TAB_MAX_W`, its close button and padding in it.
         let name_most = SURFACE_TAB_MAX_W - S4 - 2. * S2 - IconSize::Compact.side();
         let tabs = files.strip().iter().zip(files.stops()).enumerate().map(|(at, (tab, (_, semantics)))| {
@@ -253,7 +254,7 @@ impl FilesView {
                             },
                         ))
                         .children(tabs)
-                        .children(files.tab_scroll.tail()),
+                        .child(tail),
                 )
                 .children(chevron(Side::Right)),
         )
@@ -480,7 +481,7 @@ impl FilesView {
                     }),
             );
         let listing = files.tree.rows();
-        let active = files.active_path().map(Path::to_path_buf);
+        let shown = files.active.map(|at| &files.tabs[at]);
         let body = div()
             .id("files-tree-scroll")
             .debug_selector(|| "files-tree".into())
@@ -493,7 +494,13 @@ impl FilesView {
                     .rows
                     .into_iter()
                     .enumerate()
-                    .map(|(at, row)| self.tree_row(thread, at, row, active.as_deref(), cx)),
+                    .map(|(at, row)| {
+                        // Among a search's matches, the one the file was opened at.
+                        let picked = shown.is_some_and(|tab| {
+                            tab.path == row.entry.path && row.hit.as_ref().is_none_or(|hit| tab.line == Some(hit.line))
+                        });
+                        self.tree_row(thread, at, row, picked, cx)
+                    }),
             )
             .children(listing.note.map(|note| {
                 div()
@@ -537,16 +544,12 @@ impl FilesView {
         thread: ThreadKey,
         at: usize,
         row: TreeRow,
-        active: Option<&Path>,
+        picked: bool,
         cx: &mut Context<Self>,
     ) -> Button {
         use theme::*;
         let path = row.entry.path.clone();
-        let state = if active == Some(path.as_path()) {
-            FileRowState::Picked
-        } else {
-            FileRowState::Rest
-        };
+        let state = if picked { FileRowState::Picked } else { FileRowState::Rest };
         // A changed file's name is inked as git sees it.
         let ink = match row.status {
             Some(Status::Added) => OK,
@@ -623,10 +626,14 @@ impl FilesView {
 const TREE_EDGE: &str = "files-tree-edge";
 
 impl Render for FilesView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        match self.inputs.read(&(), cx) {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pane = match self.inputs.read(&(), cx) {
             Some(inputs) => self.pane(inputs, cx),
             None => div().flex_1(),
+        };
+        if self.tabs_scrolling(cx) {
+            window.request_animation_frame();
         }
+        pane
     }
 }

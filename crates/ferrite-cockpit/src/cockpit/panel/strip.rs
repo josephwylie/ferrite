@@ -21,7 +21,7 @@
 
 use super::*;
 use crate::cockpit::menu_button::{Door, Edge};
-use ferrite_ui::tab_scroll::{self, Side};
+use ferrite_ui::tab_scroll::{self, Shown, Side};
 use ferrite_ui::components::{IconSize, Tip as _};
 use ferrite_ui::icons;
 
@@ -355,7 +355,8 @@ impl CockpitView {
                 view.toggle_panel_maximized(thread, cx);
             }));
         let scroll = &self.panel.tabs_scroll;
-        scroll.settle(cx);
+        let shown = shown.map(|at| Shown { thread, at, tabs: tabs.len() });
+        let tail = scroll.settle(shown, cx);
         let chevron = |side: Side| {
             tab_scroll::chevron(
                 "panel-tabs",
@@ -407,7 +408,7 @@ impl CockpitView {
                                 },
                             ))
                             .children(strip)
-                            .children(scroll.tail()),
+                            .child(tail),
                     )
                     .children(chevron(Side::Right))
                     .child(plus),
@@ -417,7 +418,7 @@ impl CockpitView {
 
     /// Whether the strip is mid-ease: the frame must be drawn again.
     pub(in crate::cockpit) fn tabs_scrolling(&self, cx: &gpui::App) -> bool {
-        self.panel.tabs_scroll.running(cx) || self.tools.files.read(cx).tabs_scrolling(cx)
+        self.panel.tabs_scroll.running(cx)
     }
 
     /// One tab (see the module doc).

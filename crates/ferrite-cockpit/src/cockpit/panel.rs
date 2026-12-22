@@ -57,8 +57,6 @@ pub(crate) struct Panel {
     pub(crate) working_sets: super::tools::WorkingSets,
     /// The head row's tabs' own horizontal scroll.
     pub(crate) tabs_scroll: ferrite_ui::tab_scroll::TabScroll,
-    /// The strip the shown tab was last scrolled into view for.
-    strip: Option<Strip>,
     /// The window's width as of the last frame, what the floors and the
     /// maximized width are reckoned from.
     window_w: f32,
@@ -175,7 +173,6 @@ impl Panel {
             persistence,
             working_sets,
             tabs_scroll: Default::default(),
-            strip: None,
             window_w: 0.,
             shown: None,
             picked: None,
@@ -194,16 +191,6 @@ impl Panel {
             deleted: Vec::new(),
         }
     }
-}
-
-/// What decides where the shown tab stands in its strip: whichever changes,
-/// the strip scrolls it back into view.
-#[derive(Clone, Copy, PartialEq)]
-struct Strip {
-    thread: ThreadKey,
-    shown_at: usize,
-    tabs: usize,
-    width: f32,
 }
 
 /// A tab under a held button: where the press began, and whether it has
@@ -554,28 +541,6 @@ impl CockpitView {
         self.panel.shown = shown;
     }
 
-    /// The strip scrolls the shown tab into view as it comes to show, and
-    /// again as the tabs around it or the Panel's width change.
-    fn tend_strip(&mut self, cx: &gpui::App) {
-        let strip = self.panel_thread(cx).and_then(|thread| {
-            let state = self.panel.surfaces.get(thread)?;
-            let shown_at = state.tabs.iter().position(|tab| state.active.as_ref() == Some(tab))?;
-            Some(Strip {
-                thread,
-                shown_at,
-                tabs: state.tabs.len(),
-                width: self.panel_target_w(cx),
-            })
-        });
-        if strip == self.panel.strip {
-            return;
-        }
-        self.panel.strip = strip;
-        if let Some(strip) = strip {
-            self.panel.tabs_scroll.reveal(strip.shown_at);
-        }
-    }
-
     /// Once per frame, before anything measures the board: tend the
     /// previews (`tend_previews`), disarm a Merge no longer in view, read
     /// the diff of the PRs' open PR once Code shows, give the shown
@@ -594,7 +559,6 @@ impl CockpitView {
         }
         self.panel.window_w = f32::from(window.viewport_size().width);
         self.tend_tab_pick(window, cx);
-        self.tend_strip(cx);
         if let Some(thread) = self.panel_thread(cx) {
             let active = self.active_surface(thread);
             match active {

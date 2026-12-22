@@ -333,6 +333,43 @@ fn the_tab_that_first_overflows_the_row_sits_whole_in_it(cx: &mut TestAppContext
     panic!("twenty tabs never overflowed the row");
 }
 
+/// Whatever room the tabs have, the row comes to rest within a few frames
+/// of showing one, with a whole tab at its start: never asking for another
+/// frame without end.
+#[gpui::test]
+fn the_file_tabs_settle_at_every_width(cx: &mut TestAppContext) {
+    let (view, thread, checkout, cx) = files_window("files-tabs-settle", cx);
+    let files: Vec<_> = ["a.rs", "long.js", "other.md", "doc.md", "fresh.rs"].map(|name| checkout.join(name)).into();
+    for file in &files {
+        std::fs::write(file, "x\n").unwrap();
+        open(&view, thread, file, true, cx);
+    }
+    let mut overflowed = 0;
+    for width in (1200..1900).step_by(10) {
+        cx.simulate_resize(gpui::size(px(width as f32), px(900.)));
+        for shown in [&files[4], &files[0], &files[3]] {
+            open(&view, thread, shown, true, cx);
+            let frames = (0..12)
+                .take_while(|_| {
+                    let asked = cx.update(|window, cx| window.simulate_next_frame(cx));
+                    cx.run_until_parked();
+                    asked > 0
+                })
+                .count();
+            assert!(frames < 12, "at {width} the row still asks for frames");
+        }
+        if cx.debug_bounds("files-tabs-left").is_none() && cx.debug_bounds("files-tabs-left-spent").is_none() {
+            continue;
+        }
+        overflowed += 1;
+        let row = cx.debug_bounds("files-tabs").unwrap();
+        let starts = ["files-tab-0", "files-tab-1", "files-tab-2", "files-tab-3", "files-tab-4"]
+            .map(|tab| cx.debug_bounds(tab).unwrap().left() - row.left());
+        assert!(starts.iter().any(|start| start.abs() < px(1.)), "at {width} no tab of {starts:?} is at the row's start");
+    }
+    assert!(overflowed > 5, "the widths include rows that overflow: {overflowed}");
+}
+
 #[gpui::test]
 fn a_file_the_preview_opens_opens_here_instead(cx: &mut TestAppContext) {
     let (view, thread, checkout, cx) = files_window("files-redirect", cx);
