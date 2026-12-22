@@ -10,6 +10,7 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use ferrite_core::prompt_queue::FollowUp;
 use ferrite_core::provider::Provider;
 use ferrite_core::settings::{ReadingSize, ServerDefaults, Settings};
 use ferrite_core::sound::Sound;
@@ -416,6 +417,16 @@ impl SettingsView {
             new_thread_groups.push(provider_group(provider).rows(rows));
         }
         let behaviour = vec![
+            settings::choices(
+                "settings-follow-up",
+                "Message while an agent works",
+                "does the other",
+                [("Steer", FollowUp::Steer), ("Queue", FollowUp::Queue)]
+                    .map(|(label, value)| (label.into(), settings.follow_up == value, value))
+                    .to_vec(),
+                Self::change(cx, |s, v| s.follow_up = v),
+            )
+            .bound_keys("cockpit::CommandEnter"),
             settings::toggle(
                 "settings-confirm-delete",
                 "Confirm before deleting a thread",
@@ -1140,6 +1151,8 @@ mod tests {
         let effort = edited(cx, &heard, "settings-claude-effort-option-0", &settings);
         assert_eq!(effort.effort_for(Provider::Claude), None, "the CLI's default");
         assert_eq!(effort.effort_for(Provider::Codex), settings.effort_for(Provider::Codex));
+        reach_setting(cx, "settings-follow-up-1");
+        assert_eq!(edited(cx, &heard, "settings-follow-up-1", &settings).follow_up, FollowUp::Queue);
         reach_setting(cx, "settings-confirm-delete");
         assert_eq!(edited(cx, &heard, "settings-confirm-delete", &settings).confirm_delete, !settings.confirm_delete);
         reach_setting(cx, "settings-nav-collapsed");

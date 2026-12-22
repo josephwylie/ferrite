@@ -9,7 +9,7 @@ use gpui::{div, prelude::*, px, AnyElement, App, Context, Entity, MouseButton, S
 use super::actions::{actions_listener, answer_first, message_actions, message_time, MESSAGE_GROUP};
 use super::divider::{compaction_divider, date_divider, earlier_boundary, note_line, parent_divider};
 use super::rows::{live_anchor, Held, RowKind, TranscriptRow};
-use super::{message_menu, turns, LineDisclosure, TranscriptEvent, TranscriptView};
+use super::{message_menu, turns, LineDisclosure, TranscriptEvent, TranscriptView, Unread};
 use crate::pane::{self, DisclosureId, DisclosureState};
 use crate::select::TextRuns;
 use ferrite_ui::theme;
@@ -59,8 +59,8 @@ fn next_step_buttons(
             let id = SharedString::from(format!("next-step-{}-{index}", steps.call));
             let button = if index == 0 {
                 let keys = crate::decision::chord_keys(
-                    "cockpit::SendNextStep",
-                    ferrite_ui::keymap::NEXT_STEPS_EMPTY,
+                    "cockpit::CommandEnter",
+                    ferrite_ui::keymap::COCKPIT,
                 );
                 ferrite_ui::components::text_button_face(id.clone(), ferrite_ui::components::ButtonKind::Primary, false, cx)
                     .child(crate::decision::labelled(step.clone(), keys))
@@ -117,6 +117,53 @@ impl TranscriptView {
         })
     }
 
+    /// A message its agent has not read yet: what it says of that, and its
+    /// acts, stand under it.
+    fn render_unread(
+        &self,
+        row: &TranscriptRow,
+        unread: &Unread,
+        view: Option<Entity<Self>>,
+        cx: &App,
+    ) -> AnyElement {
+        use crate::cell::QueuedAct;
+        let sources = self.quote_sources(&unread.text, view.as_ref());
+        let clamp = self.prompt_clamp(&unread.text, DisclosureId::Unread(unread.id.clone()), view.clone());
+        let acts = [
+            (unread.sends_now, "unread-send-now", ferrite_ui::icons::ARROW_UP, "Send now", QueuedAct::SendNow),
+            (unread.takes_back, "unread-edit", ferrite_ui::icons::PENCIL, "Edit", QueuedAct::Edit),
+            (unread.takes_back, "unread-remove", ferrite_ui::icons::CLOSE, "Remove", QueuedAct::Remove),
+        ];
+        let acts = view.into_iter().flat_map(|view| {
+            acts.into_iter()
+                .filter(|(offered, ..)| *offered)
+                .map(move |(_, selector, glyph, label, act)| {
+                    let id = unread.id.to_string();
+                    self.message_door(
+                        row.id(),
+                        (selector, glyph, label),
+                        &Ok(()),
+                        false,
+                        view.clone(),
+                        move |_, _, cx| cx.emit(TranscriptEvent::Unread(id.clone(), act)),
+                        cx,
+                    )
+                })
+        });
+        let foot = div().w_full().h(px(self.foot())).flex().justify_end().child(
+            message_actions(1., theme::ACTIONS_H)
+                .text_size(px(theme::T_XS))
+                .text_color(gpui::rgb(theme::TEXT_3))
+                .child(
+                    div()
+                        .debug_selector(|| "unread-state".into())
+                        .child("Not read yet"),
+                )
+                .children(acts),
+        );
+        pane::prompt::unread_row(unread, sources, clamp, &self.input.body.preview, foot.into_any_element())
+    }
+
     /// A settled turn's fold (`pane::turn_fold`): a press toggles it
     /// (`DisclosureId::Turn`), opening the turn's work in place under it.
     fn render_fold(&self, fold: &turns::Fold, view: Option<Entity<Self>>, cx: &App) -> AnyElement {
@@ -171,6 +218,7 @@ impl TranscriptView {
                     let disclosure = view.and_then(|view| self.line_disclosure(view));
                     working.live(row.blocks(), disclosure, cx)
                 }
+                Held::Unread(unread) => self.render_unread(row, unread, view, cx),
                 Held::Tail(tail) => div()
                     .debug_selector(|| "transcript-tail".into())
                     .w_full()
@@ -363,14 +411,7 @@ impl TranscriptView {
             let face = pane::prompt::PromptFace {
                 sources: self.quote_sources(line, view.as_ref()),
                 foot: self.foot(),
-                clamp: pane::prompt::prompt_clamps(line).then(|| {
-                    let clamp = DisclosureId::Prompt(block.id);
-                    let open = self.tool_state(&clamp) == DisclosureState::Expanded;
-                    pane::prompt::PromptClamp {
-                        open,
-                        toggle: self.clamp_toggle(clamp, open, view.clone()),
-                    }
-                }),
+                clamp: self.prompt_clamp(line, DisclosureId::Prompt(block.id), view.clone()),
             };
             return div()
                 .id(id.clone())

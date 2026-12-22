@@ -16,6 +16,7 @@ use ferrite_core::SessionEvent;
 use ferrite_core::transcript::Input;
 use ferrite_engine::engine::*;
 use crate::cockpit::Cockpit;
+use ferrite_core::prompt_queue::FollowUp;
 use ferrite_core::roster::PaneIdentity;
 use ferrite_core::ThreadKey;
 use std::cell::RefCell;
@@ -3462,7 +3463,7 @@ fn send_now_steers_a_queued_prompt_into_the_running_turn() {
 /// Claude's queue folds into the running turn at its next tool round
 /// (`claude-steer-2.1.318`): while a turn runs, a queued prompt says
 /// `Steering` yet can still be taken back, and send now hands it over
-/// again — never an interrupt. Idle, it is queued as ever.
+/// again — never an interrupt.
 #[test]
 fn a_queue_that_folds_says_steering_and_send_now_never_interrupts() {
     let (mut cockpit, fake) = cockpit("send-now-folds");
@@ -3483,6 +3484,97 @@ fn a_queue_that_folds_says_steering_and_send_now_never_interrupts() {
     assert_eq!(*fake.interrupts.borrow(), 0, "nothing was stopped");
     let native = fake.native.borrow().clone();
     assert_eq!(native.last().unwrap().1, "also this", "handed over again");
+}
+
+/// Texts of `thread`'s chat not read yet, and of its queue strip.
+fn unread_and_waiting(cockpit: &Cockpit, thread: ThreadKey) -> (Vec<String>, Vec<String>) {
+    let open = cockpit.thread(thread).unwrap();
+    let texts = |items: &mut dyn Iterator<Item = &ferrite_core::prompt_queue::QueueItem>| {
+        items.map(|item| item.text.clone()).collect()
+    };
+    (texts(&mut open.unread()), texts(&mut open.waiting_turns()))
+}
+
+/// Of two messages sent mid-turn, the one to steer is at the provider and
+/// in the chat at once; the one to queue stays with Ferrite until the turn
+/// ends, then opens a turn of its own, once.
+#[test]
+fn a_message_to_queue_waits_for_the_turn_a_steer_joins() {
+    let (mut cockpit, fake) = cockpit("follow-up-queue");
+    *fake.steers.borrow_mut() = true;
+    *fake.folds.borrow_mut() = true;
+    let thread = cockpit.open(cockpit.first_machine(), Provider::Claude, main_choice()).unwrap();
+    let _ = cockpit.send(thread, "start".into());
+    fake.streams.borrow()[0].send(text("working")).unwrap();
+    cockpit.pump();
+    for (text, follow_up) in [("after", FollowUp::Queue), ("now", FollowUp::Steer)] {
+        assert_eq!(cockpit.follow_up(thread, text.into(), follow_up).now().unwrap(), ferrite_core::prompt_queue::Admission::Delivered);
+    }
+    cockpit.pump();
+    assert_eq!(unread_and_waiting(&cockpit, thread), (vec!["now".into()], vec!["after".into()]));
+    let native = fake.native.borrow().clone();
+    assert_eq!(native.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>(), ["now"]);
+
+    fake.streams.borrow()[0]
+        .send(SessionEvent::Queue(ferrite_core::QueueEvent::Started {
+            historical: false,
+            client_id: native[0].0.clone(),
+            text: Some("now".into()),
+        }))
+        .unwrap();
+    cockpit.pump();
+    assert_eq!(unread_and_waiting(&cockpit, thread), (vec![], vec!["after".into()]));
+
+    fake.streams.borrow()[0].send(ended()).unwrap();
+    for _ in 0..3 {
+        cockpit.pump();
+    }
+    let handed: Vec<String> = fake
+        .native
+        .borrow()
+        .iter()
+        .map(|(_, text)| text.clone())
+        .chain(fake.sent.borrow().iter().cloned())
+        .filter(|text| text == "after")
+        .collect();
+    assert_eq!(handed, ["after"], "handed over once the turn ended");
+}
+
+/// A provider that takes nothing mid-turn queues what was meant to steer.
+#[test]
+fn a_steer_queues_where_the_turn_takes_none() {
+    let (mut cockpit, fake) = cockpit("follow-up-no-steer");
+    let thread = cockpit.open(cockpit.first_machine(), Provider::Claude, main_choice()).unwrap();
+    let _ = cockpit.send(thread, "start".into());
+    fake.streams.borrow()[0].send(text("working")).unwrap();
+    cockpit.pump();
+    let _ = cockpit.follow_up(thread, "also".into(), FollowUp::Steer);
+    cockpit.pump();
+    assert_eq!(cockpit.thread(thread).unwrap().follow_up(FollowUp::Steer), FollowUp::Queue);
+    assert_eq!(unread_and_waiting(&cockpit, thread), (vec![], vec!["also".into()]));
+}
+
+/// A Session that goes away gives the messages it never read back.
+#[test]
+fn messages_not_read_come_back_when_the_session_goes() {
+    let (mut cockpit, fake) = cockpit("follow-up-session-gone");
+    *fake.steers.borrow_mut() = true;
+    *fake.folds.borrow_mut() = true;
+    let thread = cockpit.open(cockpit.first_machine(), Provider::Claude, main_choice()).unwrap();
+    let _ = cockpit.send(thread, "start".into());
+    fake.streams.borrow()[0].send(text("working")).unwrap();
+    cockpit.pump();
+    assert_eq!(cockpit.follow_up(thread, "after".into(), FollowUp::Queue).now().unwrap(), ferrite_core::prompt_queue::Admission::Delivered);
+    cockpit.pump();
+    fake.streams.borrow()[0]
+        .send(SessionEvent::Closed { reason: "gone".into() })
+        .unwrap();
+    cockpit.pump();
+    assert_eq!(unread_and_waiting(&cockpit, thread), (vec![], vec![]));
+    assert_eq!(
+        cockpit.take_retrieved_prompt(thread).and_then(|ask| ask.now().unwrap()).map(|(text, _)| text),
+        Some("after".into())
+    );
 }
 
 /// On a provider that cannot steer, send now stops the running turn, as

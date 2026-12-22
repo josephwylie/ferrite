@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::prompt_queue::FollowUp;
 use crate::provider::Provider;
 use crate::sound::Sound;
 use crate::{MachineKey, SavedThread, ThreadId};
@@ -82,6 +83,9 @@ pub struct Settings {
     /// machine's titler, and in this window's lists before a title lands.
     /// Default: true.
     pub auto_title: bool,
+    /// What Enter does with a message while a turn runs; ⌘Enter does the
+    /// other. Default: steer.
+    pub follow_up: FollowUp,
     /// Whether Ferrite predicts a follow-up prompt in the empty Composer.
     /// Default: true.
     pub placeholder_suggestions: bool,
@@ -425,6 +429,7 @@ impl Default for Settings {
             open_shelves: Vec::new(),
             confirm_delete: true,
             auto_title: true,
+            follow_up: FollowUp::Steer,
             placeholder_suggestions: true,
             reading_size: ReadingSize::STANDARD,
             auto_update_clis: true,
@@ -781,6 +786,7 @@ mod tests {
             open_shelves: vec![NavShelf::Working, NavShelf::Parked],
             confirm_delete: false,
             auto_title: false,
+            follow_up: FollowUp::Queue,
             placeholder_suggestions: false,
             reading_size: ReadingSize(18),
             auto_update_clis: false,

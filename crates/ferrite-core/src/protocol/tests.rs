@@ -273,6 +273,7 @@ fn state() -> ThreadState {
         working: true,
         tuning: false,
         native_queue_pending: false,
+        steers: None,
         queued: vec!["and then the tests".into()],
         queue: vec![],
         suggestion: None,
@@ -623,6 +624,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                     thread,
                     text: "and then the tests".into(),
                     prompt_id: None,
+                    follow_up: Default::default(),
                 },
             ),
         ),
@@ -634,6 +636,19 @@ fn samples() -> Vec<(&'static str, Sample)> {
                     thread,
                     text: "and then the tests".into(),
                     prompt_id: Some("6a1b3c5d-7e9f-4012-8345-6789abcdef01".into()),
+                    follow_up: Default::default(),
+                },
+            ),
+        ),
+        (
+            "command_queue_follow_up",
+            command(
+                4,
+                Op::Queue {
+                    thread,
+                    text: "and then the tests".into(),
+                    prompt_id: Some("6a1b3c5d-7e9f-4012-8345-6789abcdef01".into()),
+                    follow_up: crate::prompt_queue::FollowUp::Queue,
                 },
             ),
         ),
@@ -3146,6 +3161,16 @@ fn samples() -> Vec<(&'static str, Sample)> {
                         agent: "claude:root:agent-1".into(),
                         error: "the log is gone".into(),
                     }],
+                    ..state()
+                },
+            }),
+        ),
+        (
+            "thread_steers",
+            Sample::Server(ServerMessage::Thread {
+                revision: 15,
+                state: ThreadState {
+                    steers: Some(true),
                     ..state()
                 },
             }),

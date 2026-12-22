@@ -1432,6 +1432,7 @@ fn held_acts_go_out_in_order_before_what_follows() {
         thread: ThreadId::new(1),
         text: "second".into(),
         prompt_id: Some("00000000-0000-4000-8000-000000000005".into()),
+        follow_up: Default::default(),
     };
     let third = prompt("third", "00000000-0000-4000-8000-000000000006");
     for op in [first.clone(), second.clone()] {

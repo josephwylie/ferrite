@@ -559,7 +559,8 @@ order.
   `welcome_instance_uptime.json`. `send`'s and `queue`'s `prompt_id` are
   others, with `command_send_prompt_id.json` and
   `command_queue_prompt_id.json`, and `Capability::PromptIds` has
-  `welcome_prompt_ids.json`.
+  `welcome_prompt_ids.json`. `queue`'s `follow_up` and a Thread's `steers`
+  are others, with `command_queue_follow_up.json` and `thread_steers.json`.
 - A restart can take up to 10 s longer, and refuses new starts during
   that wait.
 - The Engine's tests continue a frozen Thread in place and in a second

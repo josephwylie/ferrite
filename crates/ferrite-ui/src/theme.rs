@@ -1177,8 +1177,9 @@ pub const WINDOW_MIN_H: f32 = 26.0 * S6;
 /// 512 wide, one section per task 20px apart.
 pub const BACKGROUND_DIALOG_W: f32 = 32.0 * S6;
 pub const BACKGROUND_DIALOG_MAX_H: f32 = 35.0 * S6;
-/// What follows the title (`label: activity`) reads at 60% of the muted ink.
-pub const BACKGROUND_LINE_DETAIL_OPACITY: f32 = 0.6;
+/// What stands back from the words beside it: a dialog title's activity, a
+/// message in the chat its agent has not read yet.
+pub const QUIET_OPACITY: f32 = 0.6;
 /// The checks card (`open_checks`, a palette command): wide enough for a
 /// matrix job's own name — `test (windows-latest, stable)` — beside its
 /// state word, which is the whole reason the card exists.
