@@ -405,6 +405,21 @@ struct Record {
     /// The newest Block this record wrote. Trimming the record drops every
     /// Block up to the newest that any trimmed record wrote.
     reach: Option<BlockId>,
+    /// Set once two names of the Subject join, on what settled one of them:
+    /// the calls the other still ran, which it did not end.
+    spares: Option<BTreeSet<String>>,
+}
+
+impl Record {
+    /// Another name of the Subject joins, running `calls`.
+    fn spare(&mut self, calls: &BTreeSet<String>) {
+        if matches!(
+            self.input,
+            Input::Retired | Input::Event(SessionEvent::TurnEnded { .. })
+        ) {
+            self.spares.get_or_insert_default().extend(calls.iter().cloned());
+        }
+    }
 }
 
 /// What trimming the records to their limits asks of the projection.
@@ -729,6 +744,7 @@ impl SubjectState {
                 bytes,
                 serial: self.serials,
                 reach: None,
+                spares: None,
             });
             self.serials += 1;
             self.records.len() - 1
@@ -919,7 +935,7 @@ impl SubjectState {
     }
 
     /// Nothing this Subject ran runs any more. Kept even when nothing did:
-    /// another name's records may yet join these (`Input::Joined`).
+    /// another name's records may yet join these (`Record::spares`).
     fn retire(&mut self, sequence: u64) -> transcript::Update {
         let update = self.transcript.apply(Input::Retired);
         if self.retained {
@@ -939,24 +955,14 @@ impl SubjectState {
             bytes,
             serial: self.serials,
             reach,
+            spares: None,
         });
         self.serials += 1;
         self.bytes += bytes;
     }
 
     fn rebuild(&mut self, limits: ActivityLimits) -> transcript::Update {
-        self.rebuild_with(limits, BTreeSet::new())
-    }
-
-    /// `running`: calls another name of this Subject runs, whose records
-    /// have joined these.
-    fn rebuild_with(
-        &mut self,
-        limits: ActivityLimits,
-        running: BTreeSet<String>,
-    ) -> transcript::Update {
-        let mut runtime = self.transcript.runtime();
-        runtime.running_calls.extend(running);
+        let runtime = self.transcript.runtime();
         let evicted = self
             .transcript
             .blocks()
@@ -971,7 +977,10 @@ impl SubjectState {
             let serial = at as u64;
             let record = &mut self.records[at];
             let newest = self.transcript.blocks().last().map(|block| block.id);
-            let update = self.transcript.apply(record.input.clone());
+            let update = match &record.spares {
+                Some(spares) => self.transcript.apply_sparing(record.input.clone(), spares),
+                None => self.transcript.apply(record.input.clone()),
+            };
             let rewound = matches!(record.input, Input::Rewind { .. });
             if !rewound && !update.evicted.is_empty() {
                 self.truncated = true;
@@ -1059,6 +1068,7 @@ impl SubjectState {
                             bytes,
                             serial: 0,
                             reach: None,
+                            spares: None,
                         });
                     }
                     if record.stream.as_ref() != Some(identity) {
@@ -2346,11 +2356,20 @@ impl Activity {
             if let Some(target) = self.agents.get_mut(&to) {
                 target.discovered = target.discovered.min(source.discovered);
                 let source_is_newer = source.last_live > target.last_live;
-                let mut running = source.state.transcript.running();
-                running.extend(target.state.transcript.running());
-                let mut runtime = source_is_newer.then(|| RuntimeState::capture(&source.state));
-                if let Some(runtime) = &mut runtime {
-                    runtime.transcript.running_calls.extend(running.iter().cloned());
+                let (newer, older) = if source_is_newer {
+                    (&source.state, &target.state)
+                } else {
+                    (&target.state, &source.state)
+                };
+                let mut runtime = RuntimeState::capture(newer);
+                runtime.transcript.join(older.transcript.runtime());
+                let running = target.state.transcript.running();
+                for record in &mut source.state.records {
+                    record.spare(&running);
+                }
+                let running = source.state.transcript.running();
+                for record in &mut target.state.records {
+                    record.spare(&running);
                 }
                 target.ran = if source_is_newer {
                     source.ran.or(target.ran)
@@ -2386,22 +2405,18 @@ impl Activity {
                 records.sort_by_key(|record| record.sequence);
                 target.state.records = records.into();
                 target.state.bytes = target.state.records.iter().map(|record| record.bytes).sum();
-                let joined = Input::Joined { running: running.clone() };
-                target.state.record(joined, self.sequence, None);
                 target.state.trim(self.limits);
-                let blocks = target.state.rebuild_with(self.limits, running);
+                let blocks = target.state.rebuild(self.limits);
                 for (id, timing) in source.state.timings {
                     if source_is_newer || !target.state.timings.contains_key(&id) {
                         target.state.timings.insert(id, timing);
                     }
                 }
-                if let Some(runtime) = runtime {
-                    // Keep timings from both provisional observations while choosing
-                    // the latest provider runtime state, independent of key ordering.
-                    let timings = std::mem::take(&mut target.state.timings);
-                    runtime.restore(&mut target.state);
-                    target.state.timings = timings;
-                }
+                // Keep timings from both provisional observations while choosing
+                // the latest provider runtime state, independent of key ordering.
+                let timings = std::mem::take(&mut target.state.timings);
+                runtime.restore(&mut target.state);
+                target.state.timings = timings;
                 update.blocks.push((Subject::Subagent(to.clone()), blocks));
             } else {
                 source.info.key = to.clone();

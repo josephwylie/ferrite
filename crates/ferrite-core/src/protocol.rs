@@ -3384,7 +3384,7 @@ fn main_outgoing(input: &Input, duration: Option<Duration>) -> Outgoing {
             replayed: false,
         },
         Input::Revived => Live::Revived,
-        Input::Retired | Input::Joined { .. } => return Outgoing::Local,
+        Input::Retired => return Outgoing::Local,
         Input::Event(SessionEvent::ToolDraft { id, name, input }) => {
             return Outgoing::ToolDraft {
                 id: id.clone(),

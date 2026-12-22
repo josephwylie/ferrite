@@ -547,6 +547,15 @@ fn a_rebuild_after_a_rewind_reads_as_before_it() {
     assert_eq!(read(&rebuilt), read(&spoken[..spoken.len() - 1]));
 }
 
+/// What first tells of the agent `key` names: a log's word of one nothing
+/// introduced is not taken for an agent's (`Activity::only_a_call`).
+fn introduced(key: &AgentKey) -> ActivityEvent {
+    ActivityEvent::Discovered(AgentInfo {
+        description: Some("build it".into()),
+        ..AgentInfo::new(key.clone())
+    })
+}
+
 /// A turn that ends under one name of a Subagent, between a call of the
 /// other name and what that call says next.
 #[test]
@@ -583,6 +592,7 @@ fn joined_names_read_the_same_live_replayed_and_rebuilt() {
         key: b.clone(),
         state: AgentStatus::Interrupted,
     };
+    let known = introduced(&b);
     let words = say(&a, Some("words"), ExecutionEvent::Text { text: "words".into() });
     let unsaid = say(&a, None, ExecutionEvent::Retract { ids: vec!["words".into()] });
     let row = |activity: &Activity| {
@@ -606,7 +616,7 @@ fn joined_names_read_the_same_live_replayed_and_rebuilt() {
                 from: from.clone(),
                 to: to.clone(),
             };
-            let heard = [started.clone(), ended.clone()]
+            let heard = [known.clone(), started.clone(), ended.clone()]
                 .into_iter()
                 .chain(before.clone())
                 .chain([alias])
@@ -629,6 +639,91 @@ fn joined_names_read_the_same_live_replayed_and_rebuilt() {
             let shown = row(&replayed);
             replayed.apply(ActivityInput::ReplayEvent(unsaid.clone()));
             assert_eq!(row(&replayed), shown, "rebuilt: {case}");
+        }
+    }
+}
+
+/// One name of a Subagent settles while a call of the other prints on. Once
+/// the two join, the call still shows all it printed, and prints on.
+#[test]
+fn a_join_keeps_what_a_running_call_has_printed() {
+    use crate::thread_log::LogRecord;
+    let [a, b] = ["a", "b"].map(|id| AgentKey::new(Provider::Claude, "root", id));
+    let say = |id: Option<&str>, event| ActivityEvent::Content {
+        key: a.clone(),
+        id: id.map(str::to_owned),
+        event,
+    };
+    let prints = |text: &str| {
+        let id = "call".into();
+        say(None, ExecutionEvent::ToolOutputDelta { id, text: text.into() })
+    };
+    let prompt = |text: &str| say(None, ExecutionEvent::Prompt { text: text.into() });
+    let started = say(
+        None,
+        ExecutionEvent::ToolStarted {
+            id: "call".into(),
+            name: "Bash".into(),
+            input: serde_json::json!({ "command": "make" }),
+        },
+    );
+    let hear = |live: &mut Activity, replayed: &mut Activity, event: ActivityEvent| {
+        live.apply(ActivityInput::Observe {
+            generation: 1,
+            event: event.clone(),
+            at: Instant::now(),
+        });
+        let line = LogRecord::of(&Input::Event(SessionEvent::Activity(event)), None);
+        replayed.apply(ActivityInput::Replay(line.unwrap().input().unwrap()));
+    };
+    let rows = |activity: &Activity| -> Vec<(Body, bool)> {
+        let subject = activity.view().subject(&Subject::Subagent(a.clone())).unwrap();
+        let blocks = subject.transcript().blocks().iter();
+        blocks.map(|block| (block.body.clone(), block.steer)).collect()
+    };
+    let call = |activity: &Activity| {
+        let subject = activity.view().subject(&Subject::Subagent(a.clone())).unwrap();
+        subject.transcript().tool("call").map(|tool| {
+            let output = tool.output.as_ref().map(|output| output.text.clone());
+            (tool.state.clone(), output, tool.result_line.clone())
+        })
+    };
+    let shows = |state, output: &str, line: &str| Some((state, Some(output.into()), Some(line.into())));
+    let settled = [
+        AgentStatus::NotLoaded,
+        AgentStatus::Unknown,
+        AgentStatus::Idle,
+        AgentStatus::Interrupted,
+    ];
+    for state in settled {
+        for (from, to) in [(&a, &b), (&b, &a)] {
+            let case = format!("{state:?}, then {from:?} is {to:?}");
+            let (mut live, mut replayed) = (Activity::default(), Activity::default());
+            live.apply(ActivityInput::Connect { generation: 1 });
+            let mut both = |event| {
+                hear(&mut live, &mut replayed, event);
+                assert_eq!(rows(&live), rows(&replayed), "{case}");
+                (rows(&live), call(&live))
+            };
+            both(introduced(&a));
+            both(introduced(&b));
+            both(prompt("build it"));
+            both(started.clone());
+            both(ActivityEvent::Status { key: b.clone(), state });
+            both(prints("one\ntw"));
+            both(prints("o\nthr"));
+            let before = both(prompt("quickly"));
+            let joined = both(ActivityEvent::Alias { from: from.clone(), to: to.clone() });
+            assert_eq!(joined.1, shows(ToolState::Running, "one\ntwo\nthr", "thr"), "{case}");
+            if !matches!(state, AgentStatus::Idle | AgentStatus::Interrupted) {
+                assert_eq!(joined, before, "{case}");
+            }
+            let printed = both(prints("ee"));
+            assert_eq!(printed.1, shows(ToolState::Running, "one\ntwo\nthree", "three"), "{case}");
+            both(say(Some("words"), ExecutionEvent::Text { text: "words".into() }));
+            let ids = vec!["words".into()];
+            let rebuilt = both(say(None, ExecutionEvent::Retract { ids }));
+            assert_eq!(rebuilt, printed, "rebuilt: {case}");
         }
     }
 }

@@ -934,12 +934,6 @@ pub enum Input {
     /// Nothing the Subject ran runs any more: it settled, went away or lost
     /// its Session. Never recorded: the log holds what said so.
     Retired,
-    /// Another name of the Subject brought its records in among these, and a
-    /// turn that ended under one name leaves what the other ran, `running`,
-    /// running. Never recorded: the log holds the alias.
-    Joined {
-        running: std::collections::BTreeSet<String>,
-    },
     /// A highlighter's answer, arriving whenever it is ready.
     Highlighted {
         block: BlockId,
@@ -1106,6 +1100,9 @@ pub struct Transcript {
     /// The oldest Blocks were dropped, by the Block limit or the owner's
     /// content budget: what shows is not where the conversation began.
     earlier_dropped: bool,
+    /// While an input that settled another name of this Subject applies
+    /// (`apply_sparing`): the calls it does not end.
+    spared: Option<std::collections::BTreeSet<String>>,
 }
 
 /// A test runner's progress, read off its output one complete line at a
@@ -1332,7 +1329,7 @@ fn tail_of(text: &str, bytes: usize) -> &str {
 pub(crate) struct Runtime {
     progress: Progress,
     output_tails: std::collections::BTreeMap<String, OutputTail>,
-    pub(crate) running_calls: std::collections::BTreeSet<String>,
+    running_calls: std::collections::BTreeSet<String>,
     status: Status,
     model: Option<String>,
     session_id: Option<String>,
@@ -1355,6 +1352,14 @@ pub(crate) struct Runtime {
     mcp_authorizations: std::collections::BTreeMap<String, String>,
     rate_limits: RateLimits,
     plan: Option<String>,
+}
+
+impl Runtime {
+    /// Another name of the same Subject joins: what it runs runs on here.
+    pub(crate) fn join(&mut self, other: Runtime) {
+        self.running_calls.extend(other.running_calls);
+        self.output_tails.extend(other.output_tails);
+    }
 }
 
 /// Blocks a long-running Thread keeps in memory. Generous enough that a Pane
@@ -1422,6 +1427,7 @@ impl Transcript {
             pending_next_steps: None,
             clock: None,
             earlier_dropped: false,
+            spared: None,
         }
     }
 
@@ -1516,7 +1522,7 @@ impl Transcript {
         }
     }
 
-    /// The calls and visuals still running here, for a Subject this one joins.
+    /// The calls and visuals still running here.
     pub(crate) fn running(&self) -> std::collections::BTreeSet<String> {
         use crate::visual::Status;
         self.blocks
@@ -1529,31 +1535,6 @@ impl Transcript {
                     Some(visual.id.clone())
                 }
                 _ => None,
-            })
-            .collect()
-    }
-
-    fn resume(&mut self, running: &std::collections::BTreeSet<String>) -> Vec<BlockId> {
-        use crate::visual::Status;
-        self.blocks
-            .iter_mut()
-            .filter_map(|block| {
-                match &mut block.body {
-                    Body::Tool(tool)
-                        if matches!(tool.state, ToolState::Unavailable | ToolState::Stopped)
-                            && running.contains(&tool.call) =>
-                    {
-                        tool.state = ToolState::Running
-                    }
-                    Body::Visual(visual)
-                        if matches!(&visual.status, Status::Failed(why) if why == VISUAL_UNFINISHED)
-                            && running.contains(&visual.id) =>
-                    {
-                        visual.status = Status::Checking
-                    }
-                    _ => return None,
-                }
-                Some(block.id)
             })
             .collect()
     }
@@ -1848,6 +1829,19 @@ impl Transcript {
             _ => {}
         }
         self.advance_revision();
+        update
+    }
+
+    /// Apply what settled another name of this Subject: it ends none of
+    /// `calls`, and says nothing of whether this one's turn runs.
+    pub(crate) fn apply_sparing(
+        &mut self,
+        input: Input,
+        calls: &std::collections::BTreeSet<String>,
+    ) -> Update {
+        self.spared = Some(calls.clone());
+        let update = self.apply(input);
+        self.spared = None;
         update
     }
 
@@ -2437,21 +2431,19 @@ impl Transcript {
                 }
             }
             Input::Retired => {
-                if matches!(self.status, Status::Streaming | Status::Blocked) {
-                    self.status = Status::Idle;
+                if self.spared.is_none() {
+                    if matches!(self.status, Status::Streaming | Status::Blocked) {
+                        self.status = Status::Idle;
+                    }
+                    // A closed Session stays closed, and its turn is over too.
+                    self.turn_started = None;
+                    self.progress.disconnected();
                 }
-                // A closed Session stays closed, and its turn is over too.
-                self.turn_started = None;
-                self.progress.disconnected();
                 Update {
                     dirty: self.retire_tools(Retire::All),
                     ..Update::default()
                 }
             }
-            Input::Joined { running } => Update {
-                dirty: self.resume(&running),
-                ..Update::default()
-            },
             Input::Revived => {
                 self.mcp_servers.clear();
                 self.mcp_authorizations.clear();
@@ -2995,7 +2987,7 @@ impl Transcript {
     /// leaves background work running (`Retire::Foreground`); the Session's
     /// end does not.
     fn retire_tools(&mut self, retire: Retire) -> Vec<BlockId> {
-        let background: std::collections::HashSet<String> = match retire {
+        let mut kept: std::collections::HashSet<String> = match retire {
             Retire::Foreground | Retire::Stopped => self
                 .background_calls()
                 .filter(|tool| tool.in_background())
@@ -3003,13 +2995,16 @@ impl Transcript {
                 .collect(),
             Retire::All => Default::default(),
         };
-        self.output_tails.retain(|call, _| background.contains(call));
-        self.test_counts.retain(|call, _| background.contains(call));
+        if let Some(spared) = &self.spared {
+            kept.extend(spared.iter().cloned());
+        }
+        self.output_tails.retain(|call, _| kept.contains(call));
+        self.test_counts.retain(|call, _| kept.contains(call));
         self.blocks
             .iter_mut()
             .filter_map(|block| match &mut block.body {
                 Body::Tool(tool)
-                    if tool.state == ToolState::Running && !background.contains(&tool.call) =>
+                    if tool.state == ToolState::Running && !kept.contains(&tool.call) =>
                 {
                     tool.state = if matches!(retire, Retire::Stopped) {
                         ToolState::Stopped
@@ -3022,7 +3017,7 @@ impl Transcript {
                     if matches!(
                         visual.status,
                         crate::visual::Status::Drawing | crate::visual::Status::Checking
-                    ) =>
+                    ) && !kept.contains(&visual.id) =>
                 {
                     visual.status = crate::visual::Status::Failed(VISUAL_UNFINISHED.into());
                     Some(block.id)
