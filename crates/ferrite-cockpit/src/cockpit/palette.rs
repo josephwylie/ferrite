@@ -117,6 +117,12 @@ impl CockpitView {
         .on_action(
             cx.listener(|view, _: &status::CycleMode, window, cx| view.cycle_mode(window, cx)),
         )
+        .on_action(
+            cx.listener(|view, _: &status::LowerEffort, window, cx| view.step_effort(-1, window, cx)),
+        )
+        .on_action(
+            cx.listener(|view, _: &status::RaiseEffort, window, cx| view.step_effort(1, window, cx)),
+        )
     }
 
     /// Whether a float holds the keyboard this frame (the palette's line,

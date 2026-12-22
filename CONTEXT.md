@@ -204,8 +204,8 @@ Told to the Session where the Provider takes one.
 **Effort**
 A Thread's reasoning depth, one rung of the ladder its model announces
 (Claude and every self-hosted model: low…max; Codex: low…ultra, per
-model). Chosen per Thread by the
-effort chip or `/effort`, defaulting to Settings. A Claude Session starts at
+model). Chosen per Thread by the effort chip, `/effort`, or a rung at a
+time with Ctrl+Shift+`,` and Ctrl+Shift+`.`, defaulting to Settings. A Claude Session starts at
 it (`--effort`, as T3 Code starts one). Changes apply to the next turn on the
 same Session; they never restart it or consume a pending Handover.
 
