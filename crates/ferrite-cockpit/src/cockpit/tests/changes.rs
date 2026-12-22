@@ -57,8 +57,10 @@ fn changes_follow_the_agents_edits_without_a_refresh(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(cx, |view, cx| view.tools.changes.read(cx).files_read(Diff::Changes(thread))), Some(2));
     std::fs::remove_file(repo.join("b.rs")).unwrap();
     agent_worked(&view, &fake, 0, cx);
-    wait_for_changes(&view, thread, cx, |changes, diff| changes.files_read(diff) == Some(1));
-    assert_eq!(view.read_with(cx, |view, cx| view.tools.changes.read(cx).files_read(Diff::Changes(thread))), Some(1));
+    // macOS tells of the edit a moment after it, so a sweep may be what finds it.
+    until_swept(cx, |cx| {
+        view.read_with(cx, |view, cx| view.tools.changes.read(cx).files_read(Diff::Changes(thread))) == Some(1)
+    });
 }
 
 /// With no agent at work: the operator edits a file, then commits in a
