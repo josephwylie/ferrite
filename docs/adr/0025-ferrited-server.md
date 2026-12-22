@@ -703,7 +703,10 @@ because the Sessions are: a window may be on another computer, or closed.
   turn no Decision stops, a Subagent working after its turn, or a PR watch
   whose checks still run (ADR 0046). A Subagent hosted for another machine
   counts too. A Decision of a Subagent behind Main does not stop Main's
-  turn. A Decision waiting, a watch kept `until: merged`, a
+  turn. Nor does any Decision while another call of Main's runs beside it,
+  known by the call's own progress (Claude times one every 30 s): a call
+  that Claude keeps back behind the question reads as running too, and
+  would hold for days. A Decision waiting, a watch kept `until: merged`, a
   background shell or monitor, and a Delegate on another machine do not:
   each can last for days, or runs elsewhere. A Delegate here is a Thread
   here, and counts as one.

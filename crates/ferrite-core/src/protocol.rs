@@ -674,6 +674,11 @@ pub enum Op {
         thread: ThreadId,
         delegate: crate::delegate::DelegateId,
     },
+    /// The servers `thread`'s agent has listening on the Server's
+    /// computer, read now. Replied `local_servers`.
+    LocalServers {
+        thread: ThreadId,
+    },
     Restart {
         when: When,
     },
@@ -732,6 +737,7 @@ impl Op {
             | Op::SearchFiles { thread, .. }
             | Op::WatchPr { thread, .. }
             | Op::CancelDelegate { thread, .. }
+            | Op::LocalServers { thread }
             | Op::Composing { thread, .. } => Some(*thread),
             Op::Open { .. }
             | Op::Bootstrap { .. }
@@ -2371,6 +2377,11 @@ pub enum Done {
     /// A `watch_pr`'s outcome: whether the PR is watched now.
     PrWatch {
         watching: bool,
+    },
+    /// A `local_servers`' reading, by port.
+    LocalServers {
+        #[serde(default)]
+        servers: Vec<crate::local_server::LocalServer>,
     },
     #[serde(other)]
     Unknown,

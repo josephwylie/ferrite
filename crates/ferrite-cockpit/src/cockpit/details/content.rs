@@ -44,10 +44,17 @@ impl CockpitView {
                 }),
             context: open
                 .filter(|_| shown(Item::Context))
-                .and_then(|open| open.transcript().usage())
-                .map(|usage| ContextUse {
-                    tokens: usage.total_tokens,
-                    window: usage.context_window,
+                .and_then(|open| {
+                    let transcript = open.transcript();
+                    let usage = transcript.usage()?;
+                    let details = transcript.context_details();
+                    Some(ContextUse {
+                        tokens: usage.total_tokens,
+                        window: pane::context_window(
+                            usage.context_window,
+                            details.map_or(&[][..], |details| &details.categories),
+                        ),
+                    })
                 }),
             previous_pages,
         }

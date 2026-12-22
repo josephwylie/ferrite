@@ -20,6 +20,7 @@ pub use ferrite_engine::engine::{AgentLaunch, Engine, Preparation, RssSampler, S
 use ferrite_core::checkout::WorkspaceChoice;
 use ferrite_core::clock::ServerClock;
 use ferrite_engine::engine::Launch;
+use ferrite_core::local_server::LocalServer;
 use ferrite_core::machine::Bridge;
 use ferrite_core::protocol::{
     CliAction, ClientMessage, Command, Done, GitHubAsk, Op, ReviewPullRequest, ReviewPullRequests,
@@ -538,6 +539,11 @@ impl Link for InProcess {
     fn cancel_delegate(&mut self, op: Op) -> io::Result<Receiver<io::Result<()>>> {
         let done = self.execute(op);
         Ok(read_here(move || done.map(drop).map_err(|error| error.message)))
+    }
+
+    fn local_servers(&mut self, thread: ThreadId) -> io::Result<Receiver<io::Result<Vec<LocalServer>>>> {
+        let owner = self.engine.local_servers(thread);
+        Ok(read_here(move || owner.servers().map_err(|error| error.to_string())))
     }
 
     /// Its fixture world's GitHub login, else `gh` on this computer.
