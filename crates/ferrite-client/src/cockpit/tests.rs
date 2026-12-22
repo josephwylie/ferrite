@@ -4662,7 +4662,7 @@ fn effort_changes_in_place_and_persists() {
     let blocks = cockpit.thread(thread).unwrap().transcript().blocks();
     assert!(matches!(
         &blocks.last().unwrap().body,
-        Body::Notice(line) if line == "effort changed to max"
+        Body::Notice(line) if line == "effort changed to Max"
     ));
     // The same choice again is a no-op.
     let attempts = *fake.attempts.borrow();
@@ -4760,7 +4760,7 @@ fn an_effort_change_commits_when_the_provider_accepts_it() {
         cockpit.engine().store().peek(thread.thread()).unwrap().effort.as_deref(),
         Some("high")
     );
-    assert_eq!(last_notice(&cockpit, thread), "effort changed to high");
+    assert_eq!(last_notice(&cockpit, thread), "effort changed to High");
 }
 
 /// A change the provider refuses, or never answers, changes nothing,

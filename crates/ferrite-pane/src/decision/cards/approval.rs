@@ -235,8 +235,8 @@ impl Cards {
                 })
                 .into_any_element()
         });
-        // The menu hangs from `Allow once`'s left edge, `S3` under it,
-        // deferred so it escapes the card's clip.
+        // The menu hangs from `Allow once`'s left edge, `S3` under it, kept
+        // in the window, deferred so it escapes the card's clip.
         let allow = div()
             .relative()
             .flex()
@@ -250,7 +250,11 @@ impl Cards {
                         .top(gpui::relative(1.))
                         .left_0()
                         .mt(px(theme::S3))
-                        .child(menu),
+                        .child(
+                            gpui::anchored()
+                                .snap_to_window_with_margin(px(theme::WINDOW_PAD))
+                                .child(menu),
+                        ),
                 )
                 .with_priority(ferrite_ui::layer::MENU)
             }));
