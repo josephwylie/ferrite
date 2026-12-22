@@ -92,14 +92,14 @@ pub(super) fn rows(load: &MachineLoad) -> Vec<AnyElement> {
                 .map(|tasks| format!("{tasks:.1} tasks per core, last minute")),
         )
     });
-    let memory = load.tightest_memory().map(|(_, gauge)| {
+    let memory = load.tightest_memory().map(|(name, gauge)| {
         let facts: Vec<_> = load
             .memories()
             .map(|(name, gauge)| free(name, gauge, MEMORY_GB))
             .collect();
         row(
             "memory",
-            "Memory".into(),
+            name.into(),
             of(gauge, MEMORY_GB),
             gauge.share(),
             gauge.pressure,

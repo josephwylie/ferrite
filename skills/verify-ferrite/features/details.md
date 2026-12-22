@@ -29,7 +29,8 @@ Preconditions:
   (`context-menu-row-5`, counted from 0). Within a second `fv text details-load-cpu`,
   `details-load-memory` and `details-load-disk` read the machine; again 5 s later and
   the CPU has moved. Compare with Task Manager's Performance page (Windows: the
-  row is Memory's "Committed" once that is the shorter), Activity Monitor or `free`.
+  row reads "Virtual memory", Memory's "Committed", once that is the shorter), Activity
+  Monitor or `free`.
 - **Its colours.** The disk row is amber under 20 GB (or 15%) free and red under 5 GB
   (or 5%): on a machine that full, `fv shot`.
 - **From a script.** `fv cli -- machine load`: the same numbers in bytes, `pressure`
