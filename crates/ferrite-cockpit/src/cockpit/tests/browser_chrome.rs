@@ -494,7 +494,7 @@ fn a_right_click_on_a_link_offers_the_page_menu(cx: &mut TestAppContext) {
     until(cx, |cx| tab_count(&view, thread, cx) == 2);
 }
 
-fn open_second_page(
+pub(super) fn open_second_page(
     view: &Entity<CockpitView>,
     first: ThreadKey,
     url: &str,
