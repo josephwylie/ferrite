@@ -5,11 +5,12 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use ferrite_core::spawn::NoConsoleWindow;
-use ferrite_reviewr::search::SearchResults;
+use ferrite_reviewr::search::{CodeHit, SearchResults};
 
 /// Never listed: git's own store.
 const HIDDEN: &[&str] = &[".git"];
@@ -50,7 +51,47 @@ pub(crate) struct Row {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Hit {
     pub line: u32,
+    /// The whole line, trimmed.
     pub text: String,
+    /// The line from just before its first match, which a narrow row has
+    /// room for, and where in it the matches are.
+    pub excerpt: String,
+    pub matched: Vec<Range<usize>>,
+}
+
+impl Hit {
+    /// How many characters an excerpt keeps before the match.
+    const LEAD: usize = 4;
+
+    fn new(hit: &CodeHit) -> Self {
+        let text = hit.text.trim_end();
+        let mut matched: Vec<Range<usize>> = hit
+            .spans
+            .iter()
+            .map(|&(start, end)| start as usize..(end as usize).min(text.len()))
+            .filter(|range| range.start < range.end && text.get(range.clone()).is_some())
+            .collect();
+        let indent = text.len() - text.trim_start().len();
+        let first = matched.iter().map(|range| range.start).min().unwrap_or(indent);
+        let from = text[..first]
+            .char_indices()
+            .rev()
+            .take(Self::LEAD)
+            .last()
+            .map_or(first, |(at, _)| at)
+            .max(indent)
+            .min(first);
+        let cut = if from > indent { "…" } else { "" };
+        for range in &mut matched {
+            *range = range.start - from + cut.len()..range.end - from + cut.len();
+        }
+        Self {
+            line: u32::try_from(hit.line).unwrap_or(u32::MAX),
+            text: text.trim_start().to_string(),
+            excerpt: format!("{cut}{}", &text[from..]),
+            matched,
+        }
+    }
 }
 
 /// The rows to draw, and what they leave out.
@@ -271,10 +312,7 @@ impl FileTree {
                         },
                         depth: 0,
                         expanded: false,
-                        hit: Some(Hit {
-                            line: u32::try_from(hit.line).unwrap_or(u32::MAX),
-                            text: hit.text.trim().to_string(),
-                        }),
+                        hit: Some(Hit::new(hit)),
                     }
                 }).collect();
                 let note = if rows.is_empty() {
@@ -467,6 +505,22 @@ mod tests {
 
     fn names(rows: &[Row]) -> Vec<(String, usize)> {
         rows.iter().map(|row| (row.entry.name.clone(), row.depth)).collect()
+    }
+
+    /// A row is narrow: what it shows starts just before the match.
+    #[test]
+    fn an_excerpt_starts_just_before_its_match() {
+        let excerpt = |text: &str, spans: &[(u32, u32)]| {
+            let hit = Hit::new(&CodeHit { path: "a.rs".into(), line: 2, text: text.into(), spans: spans.to_vec() });
+            let marked: Vec<String> = hit.matched.iter().map(|range| hit.excerpt[range.clone()].to_string()).collect();
+            (hit.excerpt, marked)
+        };
+        let of = |excerpt: &str, marked: &[&str]| (excerpt.to_string(), marked.iter().map(ToString::to_string).collect());
+        assert_eq!(excerpt("    println!(\"needle one\");\n", &[(14, 20)]), of("…n!(\"needle one\");", &["needle"]));
+        assert_eq!(excerpt("    needle, needle", &[(4, 10), (12, 18)]), of("needle, needle", &["needle", "needle"]));
+        assert_eq!(excerpt("éééééé needle", &[(13, 19)]), of("…ééé needle", &["needle"]));
+        assert_eq!(excerpt("  a line", &[]), of("a line", &[]));
+        assert_eq!(excerpt("short", &[(3, 99), (50, 60)]), of("short", &["rt"]), "spans past the line");
     }
 
     #[test]

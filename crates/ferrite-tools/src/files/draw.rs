@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use ferrite_core::ThreadKey;
 use ferrite_pane::preview::open_original;
-use ferrite_ui::components::{fold_chevron, icon_button, icon_button_as, ContextPress as _, IconSize, IconState, MenuDoor, Tip as _};
+use ferrite_ui::components::{fold_chevron, icon_button, icon_button_as, match_highlights, ContextPress as _, IconSize, IconState, MenuDoor, Tip as _};
 use ferrite_ui::file_row::{file_row, FileRowState};
 use ferrite_ui::icons::{self, icon};
 use ferrite_ui::resize::{resize_edge, ResizeEdge};
@@ -18,7 +18,7 @@ use gpui::component::button::Button;
 use gpui::prelude::*;
 use gpui::{
     div, px, rgb, ClickEvent, Context, Div, DragMoveEvent, Entity, FocusHandle, MouseButton,
-    MouseUpEvent, ScrollWheelEvent, SharedString, Window,
+    MouseUpEvent, ScrollWheelEvent, SharedString, StyledText, Window,
 };
 
 use super::save::SaveState;
@@ -561,16 +561,23 @@ impl FilesView {
             .text_color(rgb(ink))
             .child(SharedString::from(name))
             .into_any_element();
-        let matched = row.hit.map(|hit| SharedString::from(hit.text));
-        let parts = std::iter::once(name).chain(matched.clone().map(|text| {
-            div().flex_1().min_w_0().truncate().text_color(rgb(TEXT_3)).child(text).into_any_element()
+        let whole = row.hit.as_ref().map(|hit| SharedString::from(hit.text.clone()));
+        let parts = std::iter::once(name).chain(row.hit.map(|hit| {
+            let marks = match_highlights(&hit.matched, false);
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(rgb(TEXT_3))
+                .child(StyledText::new(hit.excerpt).with_highlights(marks))
+                .into_any_element()
         }));
         let fold = div().flex().flex_shrink_0().w(px(ICON_SM)).children(
             dir.then(|| fold_chevron(SharedString::from(format!("files-fold-{}", press.display())), row.expanded, ICON_SM, TEXT_3)),
         );
         let parts = std::iter::once(fold.into_any_element()).chain(parts);
         file_row(id.clone(), state, parts, cx)
-            .when_some(matched, |row, text| row.tip(text))
+            .when_some(whole, |row, line| row.tip(line))
             .debug_selector(move || id.to_string())
             .flex_shrink_0()
             .pl(px(S4 + row.depth as f32 * S5))
