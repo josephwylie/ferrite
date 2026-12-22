@@ -361,7 +361,7 @@ impl Element for Blocks {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
+    use std::{cell::Cell, sync::Mutex, time::Duration};
 
     use gpui::{
         AppContext as _, Context, Entity, ParentElement as _, Render, Styled as _, TestAppContext,
@@ -500,6 +500,29 @@ mod tests {
         assert_eq!(frame(&scroller, cx).len(), BLOCKS + 1);
     }
 
+    /// Another width wraps the words on more lines, on screen or not.
+    #[gpui::test]
+    fn another_width_measures_every_block_again(cx: &mut TestAppContext) {
+        let (scroller, cx) = scroller(&format!("{}\n\n", "words ".repeat(40)).repeat(BLOCKS), cx);
+        for _ in 0..3 {
+            frame(&scroller, cx);
+        }
+        let wide = text_size(&scroller, cx).height;
+        change(&scroller, cx, |scroller| scroller.width = px(200.));
+        for _ in 0..3 {
+            frame(&scroller, cx);
+        }
+        let narrow = text_size(&scroller, cx).height;
+        assert!(narrow > wide * 1.5, "{wide:?} then {narrow:?}");
+
+        // Whole, no block stands as a height it had.
+        scroller.update(cx, |scroller, cx| {
+            scroller.text.update(cx, |text, cx| text.select_all(cx));
+        });
+        frame(&scroller, cx);
+        assert_eq!(text_size(&scroller, cx).height, narrow);
+    }
+
     /// A prompt's bubble is as wide as its words, on screen or not.
     #[gpui::test]
     fn a_host_that_fits_its_text_keeps_its_width(cx: &mut TestAppContext) {
@@ -544,5 +567,37 @@ mod tests {
             frame(&scroller, cx);
             assert!(on_link(cx), "reached off screen");
         }
+    }
+
+    /// The words that fade in are the new ones, wherever the text before
+    /// them stands.
+    #[gpui::test]
+    fn a_streamed_word_fades_after_blocks_that_stand(cx: &mut TestAppContext) {
+        // The first block holds more text than all that shows at the end.
+        let first = "words ".repeat(40) + "\n\n";
+        let (scroller, cx) = scroller(&(first + &numbered(0..BLOCKS) + "The last"), cx);
+        let faded = Rc::new(Cell::new(0));
+        let fresh = TextFresh {
+            fade: Duration::from_secs(3600),
+            ease: Rc::new(|progress| progress),
+            paint: {
+                let faded = faded.clone();
+                Rc::new(move |_, _, _| faded.set(faded.get() + 1))
+            },
+            land: None,
+        };
+        change(&scroller, cx, |scroller| scroller.fresh = Some(fresh));
+        let end = text_size(&scroller, cx).height - px(150.);
+        change(&scroller, cx, |scroller| scroller.scrolled = end);
+        frame(&scroller, cx);
+        assert!(!frame(&scroller, cx).contains(&0), "the first block stands");
+        append(&scroller, "word", cx);
+        assert_eq!(faded.replace(0), 4);
+
+        // Words that stood are not new when they are built again.
+        let above = change(&scroller, cx, |scroller| scroller.scrolled = px(0.));
+        assert!(above.contains(&0), "{above:?}");
+        frame(&scroller, cx);
+        assert_eq!(faded.get(), 0);
     }
 }
