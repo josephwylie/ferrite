@@ -447,9 +447,11 @@ A read that fails because the account must sign in again says so. Codex
 0.171.0 answers with an error whose text quotes the service's body, and only
 the codes `token_expired` and `token_revoked` there count: any other failure
 stays "Not reported". The Server lists the account with `sign_in_expired`,
-the Usage page says "Sign in again" where it has no windows, a button that
-opens the account in Settings, and Settings says "Expired" beside its sign-in button, though `codex login status` still
-says signed in. Such an account is read at every opening, fresh or not,
+the Usage page says "Sign in again", a button that opens the account in
+Settings, and Settings says "Expired" beside its sign-in button, though
+`codex login status` still says signed in. Windows read before it expired
+stay on the page, with the button under the account's name; a reading by
+another computer whose sign-in works needs no button. Such an account is read at every opening, fresh or not,
 since the operator may have signed in elsewhere. A read that works, a
 Thread's reading or a sign-in from Ferrite takes the word away.
 

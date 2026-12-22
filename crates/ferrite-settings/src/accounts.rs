@@ -136,7 +136,8 @@ struct Listed {
     limits: RateLimits,
     /// A Machine it counts is reading its usage now.
     reading: bool,
-    /// It is a CLI sign-in that expired on a Machine.
+    /// It is a CLI sign-in that expired on a Machine, and none that works
+    /// has read it.
     expired: bool,
     machines: Vec<Standing>,
 }
@@ -770,10 +771,12 @@ fn listed(inputs: &AccountsInputs, now: SystemTime) -> Vec<Listed> {
             };
             let limits = readings(inputs, provider, &Account::Cli, signed_in_as);
             let reading = being_read(inputs, provider, &Account::Cli, signed_in_as);
-            let expired = inputs
-                .machines
-                .iter()
-                .any(|machine| signed_in_as(machine) && machine.sign_ins.contains(&(provider, SignIn::Expired)));
+            // A reading by a sign-in that works stands for the account.
+            let is = |machine: &MachineFacts, sign_in| {
+                signed_in_as(machine) && machine.sign_ins.contains(&(provider, sign_in))
+            };
+            let expired = inputs.machines.iter().any(|machine| is(machine, SignIn::Expired))
+                && readings(inputs, provider, &Account::Cli, |machine| is(machine, SignIn::SignedIn)).is_empty();
             let plan = inputs
                 .machines
                 .iter()
@@ -855,7 +858,8 @@ pub(crate) struct AccountUsage {
     pub limits: RateLimits,
     /// A Machine is reading it now.
     pub reading: bool,
-    /// It is a CLI sign-in that expired on a Machine.
+    /// It is a CLI sign-in that expired on a Machine, and none that works
+    /// has read it.
     pub expired: bool,
 }
 

@@ -34,7 +34,8 @@ Preconditions:
 - **Expired sign-in.** With a CLI sign-in the provider refuses (Codex says
   `token_expired` or `token_revoked`), its account has `usage-codex-0-sign-in`, "Sign in
   again", which opens it in Settings > Accounts: "Expired" for that computer, with
-  `account-sign-in-<n>`.
+  `account-sign-in-<n>`. Windows read before
+  it expired stay, with the button under the account's name.
 - **Cost and Tokens.** `fv key c`, `t` and `l` (or `usage-show-cost`, `-tokens`, `-limits`)
   change what shows. The run's home has no history, so write one first: a Claude session is
   `home/.claude/projects/x/a.jsonl` under the run, a line for each message as
