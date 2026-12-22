@@ -192,16 +192,15 @@ that happened to touch it, and nothing in the code said whose a field was.
   (`cockpit/background_work.rs`) owns every Thread's background work as
   the window keeps it: each stop sent, by Thread, Session generation and
   what it ends, where it stands and the count that tells one send's timer
-  from another's, and the Background Surface's cards turned from how they
-  start. One view for the window, with no render of its own: the root
-  draws it wherever it shows, as the line under Main's transcript, the
-  Overview's `Background tasks` section and the Background Surface's body,
-  and the `Background work` dialog reads its `Stop` from it. Each reads
+  from another's, the lines opened on their tree, and the Background
+  Surface's cards turned from how they start. One view for the window, with
+  no render of its own: the root draws it wherever it shows, as the line
+  under Main's transcript and the tree under it, the Overview's `Background
+  tasks` section and the Background Surface's body. Each reads
   the Thread's running and finished work, the refusals of its stops and
   whether the Session can stop a command through `background_inputs`. It
-  emits `BackgroundEvent`: `Details`, a row of the section, an agent
-  card's `Open`, the line's `Stop`, a stop square; the dialog's `Open
-  subagent` is its own `BackgroundDialogEvent::OpenThread`. A stop is a Server call, so
+  emits `BackgroundEvent`: a row of the section, an agent's row or
+  branch, the line's `Stop`, a stop square. A stop is a Server call, so
   the root checks the Session still runs the work, tells the view it was
   sent, sends it and tells the view of a refusal; the view's own timer
   offers `Retry`. Each frame the root's pump has the view forget the
@@ -1360,8 +1359,7 @@ Cockpit, and each of its tests opened a Cockpit window.
   `read(&Q, &App) -> Option<T>`, `None` once its owner is gone. The root
   makes it over itself as it makes the view
   (`Source::of(&root, |root, query, cx| root.archive_inputs(query, cx))`).
-  `Q` is what the view asks to be answered: the Archive's search, the
-  `Background work` dialog's Thread.
+  `Q` is what the view asks to be answered: the Archive's search.
 - **The read cannot write.** It takes `&App`, so a draw through it cannot
   update the root. It reads the root as an entity, so a root notify still
   redraws the view, as the read through the handle did (`tracking_reads`);
@@ -1378,14 +1376,12 @@ Cockpit, and each of its tests opened a Cockpit window.
   window of its own. The test hands it a `Source` over an entity of its
   own and notifies that entity as the root would; `record` hears what the
   view emits. Whole-window tests stay for what the root wires: one
-  journey through the Archive, the dialog's opening, closing and `Stop`.
-- **The first two.** The Archive's list is `ferrite_factory::archive`, a
+  journey through the Archive.
+- **The first.** The Archive's list is `ferrite_factory::archive`, a
   crate that builds and tests without the Cockpit, the Engine and the
   Server: `cargo tree -p ferrite-factory` reaches none of them, and
   `scripts/ci_scope.py` forbids it the Cockpit. The search's matching is
-  core's (`Task::matches`). The `Background work` dialog reads through a
-  `Source` where it is, in the Cockpit, until the background work's own
-  crate exists. The other root handles (19 files) move one view at a
+  core's (`Task::matches`). The other root handles (19 files) move one view at a
   time, each keeping its handle until it does.
 - **The Factory's leaves follow.** The New task sheet, the Rework and
   Direct this task sheets, a Task's say in its Overview, the start's

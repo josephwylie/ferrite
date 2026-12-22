@@ -25,8 +25,8 @@ mod work_row;
 pub(crate) use agents::{is_agent, render_agent, render_agent_steps, AgentStepsCx, AgentRowCx};
 pub use agents::{AgentClock, AgentFace, AgentFaces, AgentRun, Elsewhere};
 pub use background_work::{
-    background_work_line, inline_action, inline_button, now_line, present as present_background_work,
-    BackgroundTask, NowLine, WorkKind,
+    background_tree, background_work_line, inline_action, inline_button, now_line,
+    present as present_background_work, BackgroundTask, Branch, BranchPress, NowLine, WorkKind,
 };
 pub use block::{code, Grid};
 #[cfg(any(test, feature = "test-support"))]
@@ -41,7 +41,7 @@ use composer::{composer_card, head_face, ComposerStack};
 pub use composer::in_column;
 pub use menus::{menu_popover, menu_row, picker_row, MenuRow};
 use output::{call_body, render_diff, running_tests, step_diff, step_diff_lines};
-pub use output::{diff_number_cells, test_elbow, trail_diff_stat, DiffKind, DiffPaint, TestElbow};
+pub use output::{diff_number_cells, shell, test_elbow, trail_diff_stat, DiffKind, DiffPaint, Shell, TestElbow};
 pub use prompt::{prompt_text, PromptText};
 pub(crate) use text::{
     collect_block_text, collect_group_text, group_live, group_tools, is_agent_steps, FileNames, LONE_FILE,
