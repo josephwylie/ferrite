@@ -1027,6 +1027,8 @@ pub struct Transcript {
     highlighter: Arc<dyn Highlighter>,
     /// How many Blocks a Pane keeps before the oldest fall away.
     capacity: usize,
+    /// The turn that runs has its prompt, here or fallen away.
+    prompted: bool,
     status: Status,
     model: Option<String>,
     session_id: Option<String>,
@@ -1398,6 +1400,7 @@ impl Transcript {
             section: OpenSection::default(),
             highlighter,
             capacity,
+            prompted: false,
             status: Status::default(),
             model: None,
             session_id: None,
@@ -1918,6 +1921,38 @@ impl Transcript {
         update
     }
 
+    /// Whether the turn that runs has its prompt, here or fallen away.
+    pub(crate) fn prompted(&self) -> bool {
+        self.prompted
+    }
+
+    /// Keep what `prompted` said before these Blocks were drawn again, when
+    /// none of them tells.
+    pub(crate) fn keep_prompted(&mut self, prompted: bool) {
+        let tells = |block: &Block| matches!(block.body, Body::Prompt(_) | Body::TurnEnd(_));
+        if !self.blocks.iter().any(tells) {
+            self.prompted = prompted;
+        }
+    }
+
+    /// `other` was this Subject all along, and its turn is this one's.
+    pub(crate) fn share_turn(&mut self, other: &Transcript) {
+        self.prompted |= other.prompted;
+    }
+
+    /// Whether `input`, just applied, is a prompt that joined a turn.
+    pub(crate) fn steered(&self, input: &Input) -> bool {
+        matches!(input, Input::Prompt(_) | Input::Wake(_))
+            && self.blocks.last().is_some_and(|block| block.steer)
+    }
+
+    /// The prompt just applied joined a turn whose own prompt is gone.
+    pub(crate) fn mark_steer(&mut self) {
+        if let Some(block) = self.blocks.last_mut() {
+            block.steer = true;
+        }
+    }
+
     /// Drop every Block up to `through`, oldest first: the history its
     /// owner trimmed by its own limit. Ids, Markdown runs and the
     /// presentation of what remains are untouched, exactly as for the
@@ -1991,6 +2026,7 @@ impl Transcript {
         self.pending_next_steps = None;
         self.turn_diff = None;
         self.turn_outcome = None;
+        self.prompted = false;
         self.forget_evicted();
         self.advance_revision();
     }
@@ -2547,12 +2583,7 @@ impl Transcript {
             // ran before any prompt (a subagent, working before its brief
             // lands) takes the first as its own prompt, not a steer.
             Input::Prompt(line) if self.status == Status::Streaming => {
-                let steer = self
-                    .blocks
-                    .iter()
-                    .rev()
-                    .take_while(|block| !matches!(block.body, Body::TurnEnd(_)))
-                    .any(|block| matches!(block.body, Body::Prompt(_)));
+                let steer = self.prompted;
                 let id = self.push(Body::Prompt(line));
                 if let Some(block) = self.blocks.last_mut() {
                     block.steer = steer;
@@ -3427,6 +3458,11 @@ impl Transcript {
     fn push(&mut self, body: Body) -> BlockId {
         if matches!(body, Body::TurnEnd(_)) {
             self.settle_compaction();
+        }
+        match body {
+            Body::Prompt(_) => self.prompted = true,
+            Body::TurnEnd(_) => self.prompted = false,
+            _ => {}
         }
         self.thinking_open = false;
         let id = self.mint();

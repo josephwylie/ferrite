@@ -409,6 +409,95 @@ fn trimmed_histories_read_as_rebuilds(seeds: u64) {
     );
 }
 
+/// A steer joined a turn whose own prompt then fell away. Redrawn from what
+/// is left, it still does not begin a turn, and nor does the next.
+#[test]
+fn a_steer_outlives_the_prompt_of_the_turn_it_joined() {
+    let mut activity = Activity::new(ActivityLimits {
+        content_bytes_per_subject: 300,
+        ..ActivityLimits::default()
+    });
+    let prompt = |text: &str| ActivityInput::Replay(Input::Prompt(text.into()));
+    let words = |event| {
+        let id = Some("words".into());
+        let said = SessionEvent::Activity(ActivityEvent::MainContent { id, event });
+        ActivityInput::Replay(Input::Event(said))
+    };
+    let snapshot = |text: String| words(ExecutionEvent::TextSnapshot { text });
+    let prompts = |activity: &Activity| -> Vec<_> {
+        let blocks = activity.main.transcript.blocks().iter();
+        let prompts = blocks.filter_map(|block| match &block.body {
+            Body::Prompt(text) => Some((text.clone(), block.steer)),
+            _ => None,
+        });
+        prompts.collect()
+    };
+    activity.apply(prompt(&"a".repeat(200)));
+    activity.apply(prompt("and"));
+    let text = "b".repeat(150);
+    activity.apply(words(ExecutionEvent::TextDelta { text }));
+    assert_eq!(prompts(&activity), [("and".into(), true)]);
+    activity.apply(snapshot("c".repeat(150)));
+    assert_eq!(prompts(&activity), [("and".into(), true)]);
+
+    activity.apply(snapshot("d".repeat(299)));
+    assert!(prompts(&activity).is_empty());
+    activity.apply(prompt("!"));
+    assert_eq!(prompts(&activity), [("!".into(), true)]);
+}
+
+/// Two names of one Subagent join, and the prompt that began its turn falls
+/// away. The steer sent under one name is there once, and still a steer.
+#[test]
+fn a_steer_under_one_name_stays_one_once_two_join() {
+    let [a, b] = ["a", "b"].map(|id| AgentKey::new(Provider::Claude, "root", id));
+    let say = |key: &AgentKey, id: &str, event| ActivityEvent::Content {
+        key: key.clone(),
+        id: Some(id.into()),
+        event,
+    };
+    let prompt = |key, text: &str| {
+        let text = text.to_owned();
+        say(key, &text.clone(), ExecutionEvent::Prompt { text })
+    };
+    let text = "b".repeat(150);
+    let words = say(&b, "words", ExecutionEvent::TextDelta { text });
+    let text = "c".repeat(150);
+    let again = say(&b, "words", ExecutionEvent::TextSnapshot { text });
+    for (from, to) in [(&a, &b), (&b, &a)] {
+        let alias = ActivityEvent::Alias {
+            from: from.clone(),
+            to: to.clone(),
+        };
+        let mut activity = Activity::new(ActivityLimits {
+            content_bytes_per_subject: 300,
+            ..ActivityLimits::default()
+        });
+        activity.apply(ActivityInput::Connect { generation: 1 });
+        let mut prompts = |event: &ActivityEvent| -> Vec<_> {
+            let update = activity.apply(ActivityInput::Observe {
+                generation: 1,
+                event: event.clone(),
+                at: Instant::now(),
+            });
+            assert!(!update.rejected, "{event:?}");
+            let subject = activity.view().subject(&Subject::Subagent(a.clone())).unwrap();
+            let blocks = subject.transcript().blocks().iter();
+            let prompts = blocks.filter_map(|block| match &block.body {
+                Body::Prompt(text) => Some((text.len(), block.steer)),
+                _ => None,
+            });
+            prompts.collect()
+        };
+        prompts(&prompt(&a, &"a".repeat(200)));
+        assert_eq!(prompts(&prompt(&a, "and")), [(200, false), (3, true)]);
+        prompts(&words);
+        assert_eq!(prompts(&alias), [(3, true)], "{from:?} is {to:?}");
+        assert_eq!(prompts(&again), [(3, true)], "rebuilt: {from:?} is {to:?}");
+        assert_eq!(prompts(&prompt(&b, "!")), [(3, true), (1, true)]);
+    }
+}
+
 #[test]
 fn a_record_streaming_into_a_trimmed_block_is_rebuilt_not_lost() {
     // The answer's paragraph opens in one record, another call's output

@@ -396,6 +396,8 @@ pub struct ActivityUpdate {
 
 struct Record {
     sequence: u64,
+    /// This prompt joined a turn that had one.
+    steer: bool,
     stream: Option<(String, bool)>, // item identity, thinking versus answer
     content_id: Option<String>,
     input: Input,
@@ -710,6 +712,7 @@ impl SubjectState {
         {
             return update;
         }
+        let steer = self.transcript.steered(&input);
         let bytes = input_bytes(&input);
         // A streamed item is retained as one growing record, not one allocation per token,
         // even with reports between its deltas: they write no Block, so the item's
@@ -738,6 +741,7 @@ impl SubjectState {
         } else {
             self.records.push_back(Record {
                 sequence,
+                steer,
                 stream,
                 content_id,
                 input,
@@ -950,6 +954,7 @@ impl SubjectState {
         let bytes = input_bytes(&input);
         self.records.push_back(Record {
             sequence,
+            steer: false,
             stream: None,
             content_id: None,
             input,
@@ -970,6 +975,7 @@ impl SubjectState {
             .iter()
             .map(|block| block.id)
             .collect();
+        let prompted = self.transcript.prompted();
         let (lexer, highlights) = Lexer::new();
         self.transcript = Transcript::with_capacity(Arc::new(lexer), limits.blocks_per_subject);
         self.highlights = highlights; // drops answers for the old content revision
@@ -985,6 +991,9 @@ impl SubjectState {
             let rewound = matches!(record.input, Input::Rewind { .. });
             if !rewound && !update.evicted.is_empty() {
                 self.truncated = true;
+            }
+            if record.steer {
+                self.transcript.mark_steer();
             }
             record.serial = serial;
             record.reach = attribute(
@@ -1005,6 +1014,9 @@ impl SubjectState {
             self.transcript.mark_earlier_dropped();
         }
         self.transcript.restore_runtime(runtime);
+        if self.retained {
+            self.transcript.keep_prompted(prompted);
+        }
         self.revision = self.revision.wrapping_add(1);
         transcript::Update {
             dirty: self
@@ -1065,6 +1077,7 @@ impl SubjectState {
                         // Serials and reach are renumbered by the rebuild below.
                         kept.push_back(Record {
                             sequence: old_sequence,
+                            steer: false,
                             stream: stream.clone(),
                             content_id: id.clone(),
                             input: input.clone(),
@@ -2385,6 +2398,7 @@ impl Activity {
                 target.state.retained |= source.state.retained;
                 target.state.rehydrated |= source.state.rehydrated;
                 target.state.truncated |= source.state.truncated;
+                target.state.transcript.share_turn(&source.state.transcript);
                 if target.state.coverage == TranscriptCoverage::Unavailable {
                     target.state.coverage = source.state.coverage;
                 }
