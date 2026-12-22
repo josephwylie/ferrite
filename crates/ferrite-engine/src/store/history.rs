@@ -195,4 +195,6 @@ fn read(mut file: &File, lines: &[Run]) -> io::Result<Vec<Line>> {
 }
 
 #[cfg(test)]
+mod lived;
+#[cfg(test)]
 mod tests;

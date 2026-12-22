@@ -1,7 +1,7 @@
 //! An Activity over a history it holds only the newest pages of: opened from
 //! a log's outline and newest page, then given older pages one at a time.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +33,9 @@ struct Known {
 struct Stands {
     coverage: TranscriptCoverage,
     runtime: RuntimeState,
+    /// What it was told by id, and what was taken back, oldest first.
+    seen: VecDeque<String>,
+    retracted: VecDeque<String>,
 }
 
 impl Stands {
@@ -43,12 +46,18 @@ impl Stands {
         Self {
             coverage: state.coverage,
             runtime,
+            seen: state.seen_order.clone(),
+            retracted: state.retracted_order.clone(),
         }
     }
 
     fn seat(self, state: &mut SubjectState) {
         state.coverage = self.coverage;
         self.runtime.restore(state);
+        state.seen = self.seen.iter().cloned().collect();
+        state.seen_order = self.seen;
+        state.retracted = self.retracted.iter().cloned().collect();
+        state.retracted_order = self.retracted;
     }
 }
 
@@ -164,7 +173,7 @@ impl Activity {
             return rejected;
         };
         let blocks = if held.retained {
-            held.prepend(page, shown, limits)
+            held.prepend(page, shown)
         } else {
             held.adopt(page, limits)
         };
@@ -250,17 +259,10 @@ impl SubjectState {
         runtime.timings.extend(std::mem::take(&mut self.timings));
         runtime.restore(self);
         self.coverage = held.coverage;
-        // What it was told before this page counts as told.
         self.seen = held.seen;
-        for delivery in std::mem::replace(&mut self.seen_order, held.seen_order) {
-            self.remember(delivery, usize::MAX);
-        }
+        self.seen_order = held.seen_order;
         self.retracted = held.retracted;
-        for id in std::mem::replace(&mut self.retracted_order, held.retracted_order) {
-            if self.retracted.insert(id.clone()) {
-                self.retracted_order.push_back(id);
-            }
-        }
+        self.retracted_order = held.retracted_order;
         self.revision = held.revision.wrapping_add(1);
         let evicted = self.transcript.keep_at_most(limits.blocks_per_subject);
         if !evicted.is_empty() {
@@ -281,15 +283,7 @@ impl SubjectState {
         }
     }
 
-    fn prepend(
-        &mut self,
-        page: SubjectState,
-        shown: usize,
-        limits: ActivityLimits,
-    ) -> crate::transcript::Update {
-        for delivery in page.seen_order {
-            self.remember(delivery, limits.dedup_ids_per_subject);
-        }
+    fn prepend(&mut self, page: SubjectState, shown: usize) -> crate::transcript::Update {
         // A row still held has heard more; any other timing came with a page
         // that only carried part of the call.
         for (call, timing) in page.timings {
