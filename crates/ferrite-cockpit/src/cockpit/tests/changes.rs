@@ -350,3 +350,51 @@ fn a_comment_on_a_changed_line_waits_in_the_threads_prompt(cx: &mut TestAppConte
     let prompt = view.read_with(cx, |view, cx| view.panes[0].read(cx).composer.read(cx).text().to_string());
     assert_eq!(prompt, "go", "Escape hands the keyboard back to the prompt");
 }
+
+/// A comment waits in the prompt while its file changes with no diff open
+/// to show it: it is sent at the line it stands on by then.
+#[gpui::test]
+fn a_waiting_comment_follows_its_line_with_no_diff_shown(cx: &mut TestAppContext) {
+    let (view, _fake, repo, thread, cx) = window_with_agent("changes-comment-follows", cx);
+    opened(&view, thread, cx);
+    let line = cx.debug_bounds("diff-row-0-2").expect("the edited line");
+    cx.simulate_click(line.center(), gpui::Modifiers::none());
+    tick(cx);
+    cx.simulate_keystrokes("c");
+    tick(cx);
+    cx.simulate_input("keep this");
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    let sent = |cx: &mut gpui::VisualTestContext| {
+        view.read_with(cx, |view, cx| view.panes[0].read(cx).composer.read(cx).prompt())
+    };
+    assert_eq!(sent(cx), "a.rs:2\n+2\nkeep this");
+    view.update(cx, |view, cx| view.upsert_surface(thread, SurfaceId::Files, cx));
+    tick(cx);
+    assert!(cx.debug_bounds("changes").is_none(), "Files shows in the Panel");
+    std::fs::write(repo.join("a.rs"), "zero\none\n2\n").unwrap();
+    until_swept(cx, |cx| sent(cx) == "a.rs:3\n+2\nkeep this");
+    std::fs::remove_file(repo.join("a.rs")).unwrap();
+    until_swept(cx, |cx| sent(cx) == "a.rs (the quoted lines have since changed or gone)\n+2\nkeep this");
+}
+
+/// From the Changes tab ↓ goes into its lines, where the arrows walk.
+#[gpui::test]
+fn down_from_the_tab_goes_into_the_lines(cx: &mut TestAppContext) {
+    let (view, thread, cx) = window("changes-down", cx);
+    opened(&view, thread, cx);
+    cx.simulate_keystrokes("f6");
+    tick(cx);
+    assert!(super::panel_focus::focused_control(&view, cx).is_some(), "the keyboard is on the tab");
+    let picked = |cx: &mut gpui::VisualTestContext| {
+        view.read_with(cx, |view, cx| {
+            view.tools.changes.read(cx).view_for_test(Diff::Changes(thread)).unwrap().read(cx).picked_lines()
+        })
+    };
+    cx.simulate_keystrokes("down");
+    tick(cx);
+    assert_eq!(picked(cx), Some((1, 1)), "the first line");
+    cx.simulate_keystrokes("down");
+    tick(cx);
+    assert_eq!(picked(cx), Some((2, 2)));
+}

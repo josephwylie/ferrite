@@ -30,8 +30,9 @@ Changed from upstream:
   theme — Ferrite colours code with its own lexer.
 - `diff.rs`: `collapse_context` is public: Ferrite folds a diff again once
   its whitespace-only changes are left out.
-- `model.rs`: a `Comment` keeps the text it was made on (`read`), so that it
-  is found again once the file has changed (`ferrite::ends_on`).
+- `model.rs`: a `Comment` keeps the text it was made on (`read`) and where its
+  lines stand in the file as read since (`now`, found by `ferrite::stands`),
+  which its `location` names. One made on a commit's diff names the commit.
 - `export.rs`: keeps the comment formatting (`format_comment`, `format_all`)
   and its tests; the export destinations (`ExportTarget`, the clipboard, the
   herdr agent) and `send_failure` are gone. Ferrite's destination is the

@@ -8,7 +8,7 @@
 
 use std::path::PathBuf;
 
-use ferrite_reviewr::model::{Author, Comment, CommitPick, Reply as ReviewReply, Rev, Side};
+use ferrite_reviewr::model::{Author, Comment, CommitPick, Reply as ReviewReply, Rev, Side, Stands};
 use serde::{Deserialize, Serialize};
 
 use crate::browser_annotations::{self, Annotation};
@@ -63,6 +63,9 @@ pub struct ReviewNote {
     side: NoteSide,
     start: u32,
     end: u32,
+    /// Its lines had changed or gone: the place that reads them may be another.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    gone: bool,
     lines: String,
     text: String,
     diff_anchored: bool,
@@ -91,14 +94,20 @@ struct NoteReply {
 
 impl From<&Comment> for ReviewNote {
     fn from(comment: &Comment) -> Self {
+        let stands = comment.stands();
+        let (start, end) = match stands {
+            Stands::On { start, end, .. } | Stands::About { start, end } => (start, end),
+            Stands::Gone { .. } => (comment.start, comment.end),
+        };
         Self {
             file: comment.file.clone(),
             side: match comment.side {
                 Side::New => NoteSide::New,
                 Side::Old => NoteSide::Old,
             },
-            start: comment.start,
-            end: comment.end,
+            start,
+            end,
+            gone: matches!(stands, Stands::Gone { .. }),
             lines: comment.lines.clone(),
             text: comment.text.clone(),
             diff_anchored: comment.diff_anchored,
@@ -142,6 +151,7 @@ impl From<ReviewNote> for Comment {
                 NoteRev::Commit { oldest, newest } => Rev::Commit(CommitPick { oldest, newest }),
             },
             read: None,
+            now: note.gone.then(|| ("".into(), Stands::Gone { after: 0 })),
             replies: note
                 .replies
                 .into_iter()
@@ -169,6 +179,7 @@ pub(crate) mod tests {
             diff_anchored: true,
             rev: Rev::Commit(CommitPick::single("abc")),
             read: None,
+            now: None,
             replies: vec![
                 ReviewReply {
                     author: Author::You,
@@ -188,6 +199,17 @@ pub(crate) mod tests {
         let json = serde_json::to_string(&ReviewNote::from(&comment)).unwrap();
         let back: ReviewNote = serde_json::from_str(&json).unwrap();
         assert_eq!(Comment::from(back), comment);
+    }
+
+    #[test]
+    fn a_saved_comment_keeps_where_its_lines_stood() {
+        let mut moved = Comment { side: Side::New, rev: Rev::Worktree, ..comment() };
+        (moved.lines, moved.read) = ("+a\n+b\n+c".into(), Some("x\ny\na\nb\nc\n".into()));
+        let saved = |comment: &Comment| Comment::from(ReviewNote::from(comment)).location();
+        moved.follow(&"x\ny\nz\na\nb\nc\n".into());
+        assert_eq!(saved(&moved), "src/lib.rs:4-6");
+        moved.follow(&"x\ny\n".into());
+        assert_eq!(saved(&moved), "src/lib.rs (the quoted lines have since changed or gone)");
     }
 
     #[test]

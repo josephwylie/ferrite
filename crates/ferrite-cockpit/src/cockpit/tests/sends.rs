@@ -72,6 +72,7 @@ pub(super) fn review_comment() -> Comment {
         diff_anchored: true,
         rev: Rev::Worktree,
         read: None,
+        now: None,
         replies: Vec::new(),
     }
 }

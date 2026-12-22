@@ -129,7 +129,7 @@ pub fn washed(
 
 /// One occurrence: the host's unit it lies in, and its ordinal among that
 /// unit's occurrences.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Hit {
     pub unit: usize,
     pub ordinal: usize,
@@ -241,10 +241,10 @@ impl Find {
         changed
     }
 
-    /// Stay on `hit` when it is still found: the text moved under the
-    /// same query.
+    /// Stay on `hit`, the text having moved under the same query; with it
+    /// gone, go on to the next one after.
     pub(crate) fn keep(&mut self, hit: Hit) {
-        if let Some(at) = self.hits.iter().position(|found| *found == hit) {
+        if let Some(at) = self.hits.iter().position(|found| *found >= hit) {
             self.active = Some(at);
         }
     }
@@ -296,6 +296,8 @@ impl Find {
                 .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
         };
         let bar = glass(Glass::Menu)
+            // A renderer that cannot blur would let the text under it through.
+            .bg(rgb(FLOAT))
             .debug_selector(|| "find-bar".into())
             .occlude()
             .cursor_default()
