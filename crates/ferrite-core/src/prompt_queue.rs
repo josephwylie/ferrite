@@ -10,17 +10,55 @@ pub enum Delivery {
     Holding,
     /// Handed to the provider, which has not acknowledged it yet.
     Sending,
-    /// In the provider's queue, for after the running turn.
+    /// Waiting for the running turn to end, held by Ferrite or in the
+    /// provider's queue.
     Queued,
     /// Folded into the running turn at its next tool boundary (Codex).
     Steering,
     /// In the provider's queue while a turn runs, joining that turn at its
     /// next tool round and still to be taken back until then (Claude,
-    /// `Session::queue_folds`). The strip says `Steering`.
+    /// `Session::queue_folds`).
     Folding,
     /// A state this build does not know, or a Server too old to say.
     #[serde(other)]
     Unknown,
+}
+
+impl Delivery {
+    /// Whether a prompt standing here is said in the chat, on its way to
+    /// the agent, rather than in the queue strip. `steers`: its Session
+    /// folds what is sent mid-turn into that turn.
+    pub fn in_chat(self, steers: bool) -> bool {
+        match self {
+            Self::Holding | Self::Steering | Self::Folding => true,
+            Self::Sending => steers,
+            Self::Queued | Self::Unknown => false,
+        }
+    }
+}
+
+/// What a message sent while a turn runs does: joins that turn, or waits
+/// for it to end. A provider that cannot steer queues either.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FollowUp {
+    Queue,
+    #[default]
+    #[serde(other)]
+    Steer,
+}
+
+impl FollowUp {
+    pub fn other(self) -> Self {
+        match self {
+            Self::Queue => Self::Steer,
+            Self::Steer => Self::Queue,
+        }
+    }
+
+    pub fn is_steer(&self) -> bool {
+        *self == Self::Steer
+    }
 }
 
 /// One queued prompt, as the Composer shows it.

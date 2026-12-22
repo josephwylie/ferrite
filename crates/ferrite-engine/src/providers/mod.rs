@@ -580,6 +580,15 @@ pub struct UsageRead {
     pub turn: Option<&'static str>,
 }
 
+/// Whether `provider`'s Sessions steer (`Session::steers`), before one runs.
+pub(crate) fn steers(provider: ferrite_core::provider::Provider) -> bool {
+    use ferrite_core::provider::Provider;
+    match provider {
+        Provider::Claude | Provider::Codex => true,
+        Provider::Grok | Provider::Gemini => acp::dialect(provider).steers,
+    }
+}
+
 /// How `provider`'s usage is read, or `None` if it cannot be: Grok's CLI
 /// has no read and its turns report none.
 pub fn usage_read(provider: ferrite_core::provider::Provider) -> Option<UsageRead> {

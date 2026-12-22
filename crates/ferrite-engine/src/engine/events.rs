@@ -94,14 +94,10 @@ impl Hearing<'_> {
         // or account name of Claude's to report.
         match &event {
             _ if thread.on_endpoint() => {}
-            SessionEvent::RateLimits { five_hour, weekly } => {
-                let limits = ferrite_core::transcript::RateLimits {
-                    five_hour: *five_hour,
-                    weekly: *weekly,
-                };
+            SessionEvent::RateLimits(limits) => {
                 let warnings = self
                     .limit_cache
-                    .hear(provider, account, limits, self.allowance_thresholds);
+                    .hear(provider, account, limits.clone(), self.allowance_thresholds);
                 self.allowance_warnings.extend(warnings);
             }
             SessionEvent::AccountLabel(label) => {

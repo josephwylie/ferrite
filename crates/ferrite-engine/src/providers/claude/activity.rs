@@ -86,10 +86,7 @@ pub(super) struct Decoder {
     /// Main's last provider-reported occupancy. Result aggregates account for
     /// a turn but do not always carry a new occupancy snapshot.
     usage: Usage,
-    rate_limits: (
-        Option<ferrite_core::RateLimitWindow>,
-        Option<ferrite_core::RateLimitWindow>,
-    ),
+    rate_limits: ferrite_core::RateLimits,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -211,22 +208,13 @@ impl Decoder {
                 self.root = root.to_owned();
             }
         }
-        if let Some(SessionEvent::RateLimits { five_hour, weekly }) = wire::parse_rate_limits(value)
-        {
+        if let Some(limits) = wire::parse_rate_limits(value) {
             if value["rate_limit_info"]["unifiedWindows"].is_object() {
-                self.rate_limits = (five_hour, weekly);
+                self.rate_limits = limits;
             } else {
-                if five_hour.is_some() {
-                    self.rate_limits.0 = five_hour;
-                }
-                if weekly.is_some() {
-                    self.rate_limits.1 = weekly;
-                }
+                self.rate_limits.merge(limits);
             }
-            events.push(SessionEvent::RateLimits {
-                five_hour: self.rate_limits.0,
-                weekly: self.rate_limits.1,
-            });
+            events.push(SessionEvent::RateLimits(self.rate_limits.clone()));
         }
         if wire::schedules_work(value) {
             events.push(SessionEvent::ScheduledWork { pending: true });
@@ -1977,7 +1965,7 @@ mod tests {
                 .flat_map(|line| {
                     wire::parse_usage(line)
                         .into_iter()
-                        .chain(wire::parse_rate_limits(&serde_json::from_str(line).unwrap()))
+                        .chain(wire::parse_rate_limits(&serde_json::from_str(line).unwrap()).map(SessionEvent::RateLimits))
                         .chain(wire::parse_line(line))
                 })
                 .collect();

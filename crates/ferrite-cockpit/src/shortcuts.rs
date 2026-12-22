@@ -98,6 +98,7 @@ pub(crate) fn label(action: &str, context: Option<&str>) -> Option<Entry> {
         "cockpit::ToggleNotifications" => Row(Threads, "Inbox"),
         "nav::Focus" => Row(Threads, "Focus sidebar"),
         "cockpit::OpenSettings" => Row(Threads, "Settings"),
+        "cockpit::OpenUsage" => Row(Threads, "Usage"),
         "cockpit::RefreshPrStatus" => Row(Threads, "Refresh PR status"),
         "cockpit::OpenPrInBrowser" => Row(Threads, "Open PR in browser"),
         "ferrite::Quit" => Row(Threads, "Quit"),
@@ -123,6 +124,7 @@ pub(crate) fn label(action: &str, context: Option<&str>) -> Option<Entry> {
         "pull_requests::Next" => Row(Board, "Pull requests: next"),
         "pull_requests::Open" => Row(Board, "Pull requests: open"),
         "pull_requests::Back" => Row(Board, "Pull requests: back"),
+        "usage::Back" => Row(Board, "Usage: back"),
         // A Decision row.
         "cockpit::Allow" => Row(Decision, "Allow, on a subagent's request"),
         "cockpit::Deny" => Row(Decision, "Deny, on a subagent's request"),
@@ -142,6 +144,7 @@ pub(crate) fn label(action: &str, context: Option<&str>) -> Option<Entry> {
         "decision::Amend" => Row(Decision, "Amend (a note with the answer)"),
         // The Composer.
         "cockpit::Submit" => Row(Composer, "Send"),
+        "cockpit::CommandEnter" => Row(Composer, "Allow, take the next step, or queue instead of steer"),
         "cockpit::SendNextStep" => Row(Composer, "Send the first next step, from an empty line"),
         "cockpit::AttachFiles" => Row(Composer, "Attach files or photos"),
         "composer::Newline" => Row(Composer, "New line"),
@@ -486,7 +489,7 @@ mod tests {
                 .all(|row| !(row.place == Place::Decision && row.label == "Allow")),
             "no bare letter answers an approval"
         );
-        assert!(find(Place::Decision, "Allow once, from any line").contains("cmd"));
+        assert!(find(Place::Composer, "Allow, take the next step, or queue instead of steer").contains("cmd"));
         assert_eq!(find(Place::Decision, "Pick 1\u{2013}3"), "1\u{2026}3");
         assert_eq!(
             find(Place::Decision, "Amend (a note with the answer)"),

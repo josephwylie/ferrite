@@ -1,14 +1,15 @@
-//! The Panel's head row and its empty body (ADR 0039), the prototype's
-//! `.tabs`: one strip of Surface tabs, the `+` after the last, and
-//! maximize at the row's end. The prototype draws no maximize: it stays
-//! clear until the pointer or the keyboard comes to it, and stands while
-//! the Panel is maximized; every tab's menu offers it too.
+//! The Panel's head row and its empty body (ADR 0039): one strip of Surface
+//! tabs, the `+` after the last, and maximize at the row's end.
 //!
-//! A tab is the shared `controls::tab`, its title cut at
-//! `SURFACE_TAB_MAX_W`; the shown one carries the selection. A middle
-//! click closes it; a right click opens its menu (Close, Close others,
-//! Close to the right, Close all, Maximize panel or Restore panel size,
-//! and a File's Copy path). Dragged
+//! A tab is the shared `controls::tab`: its Surface's icon, its title cut at
+//! `SURFACE_TAB_MAX_W`, and a × (at the shown tab's end; in the icon's place
+//! under the pointer on any other). The shown one carries the selection.
+//! Short of room, the others' titles are cut down to `TITLED_MIN_W`; short
+//! of that too, each is its icon alone, named by its tooltip, and the strip
+//! scrolls once those overflow. A middle click closes a tab too; a right
+//! click opens its menu (Close, Close others, Close to the right, Close
+//! all, Maximize panel or Restore panel size, and a File's Copy path).
+//! Dragged
 //! sideways past `S3` and let go over another tab, it moves there; a
 //! shorter move is still a click. On overflow a chevron stands at each end
 //! with more to show, easing by `tab_scroll_step` (snapping under reduced
@@ -23,6 +24,34 @@ use crate::cockpit::menu_button::{Door, Edge};
 use ferrite_ui::tab_scroll::{self, Side};
 use ferrite_ui::components::{IconSize, Tip as _};
 use ferrite_ui::icons;
+
+/// The least a tab not shown gives way to with its title: the icon and
+/// about six letters, under which a title says nothing.
+const TITLED_MIN_W: f32 = 3.0 * ferrite_ui::theme::CTL;
+
+/// How a tab that is not shown draws, by the room the strip has.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Face {
+    /// Its icon and title, the title cut until the tab is this wide.
+    Titled(f32),
+    Icon,
+}
+
+/// Each tab's face, `titles` their titles' widths, in a head whose tabs
+/// have `room`. The tab at `shown` always has its title whole.
+fn faces(titles: &[f32], shown: Option<usize>, room: f32) -> Vec<Face> {
+    use ferrite_ui::theme::*;
+    let whole = |title: &f32| title.min(SURFACE_TAB_MAX_W).ceil() + CTL_XS + 2. * S2;
+    let least = |title: &f32| whole(title).min(TITLED_MIN_W);
+    let gaps = S1 * titles.len().saturating_sub(1) as f32;
+    let needs: f32 = titles
+        .iter()
+        .enumerate()
+        .map(|(at, title)| if shown == Some(at) { whole(title) + S1 + CTL_XS } else { least(title) })
+        .sum();
+    let titled = needs + gaps <= room;
+    titles.iter().map(|title| if titled { Face::Titled(least(title)) } else { Face::Icon }).collect()
+}
 
 /// One row of the `+` menu and of "Open a surface", in T3's order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +121,21 @@ pub(crate) fn surface_selector(id: &SurfaceId) -> String {
         SurfaceId::Terminal(number) => format!("panel-tab-Terminal-{number}"),
         SurfaceId::SideChat(tab) => format!("panel-tab-SideChat-{tab}"),
         SurfaceId::PullRequest(number) => format!("panel-tab-PullRequest-{number}"),
+    }
+}
+
+/// A tab's icon: its Surface's kind.
+fn surface_glyph(id: &SurfaceId) -> &'static str {
+    match id {
+        SurfaceId::Overview => icons::LIST,
+        SurfaceId::Changes => icons::DIFF,
+        SurfaceId::Files => icons::FOLDER,
+        SurfaceId::Background => icons::LAYERS,
+        SurfaceId::File(_) => icons::FILE,
+        SurfaceId::Browser => icons::GLOBE,
+        SurfaceId::Terminal(_) => icons::TERMINAL,
+        SurfaceId::SideChat(_) => icons::MESSAGES_SQUARE,
+        SurfaceId::PullRequest(_) => icons::GIT_PULL_REQUEST,
     }
 }
 
@@ -267,7 +311,7 @@ impl CockpitView {
         }
     }
 
-    /// The head row, the prototype's `.tabs`: `HEAD` high, `S4` in, the
+    /// The head row: `HEAD` high, `S4` in, the
     /// tabs `S1` apart in a strip that scrolls sideways, the `+` after it,
     /// then maximize at the row's end. The gaps drag the window.
     pub(super) fn surface_head(&self, thread: ThreadKey, cx: &mut Context<Self>) -> Div {
@@ -279,11 +323,18 @@ impl CockpitView {
         };
         let active = self.active_surface(thread);
         let maximized = state.is_some_and(|state| state.maximized);
+        // What the head holds beside the tabs: its sides, the `+`, maximize
+        // and the gaps before them.
+        let beside = 2. * S4 + CAPTION_ALLOWANCE + 2. * (CTL + S1) + HAIRLINE_W;
+        let titles: Vec<f32> = tabs.iter().map(|id| title_w(&self.surface_title(thread, id, cx), cx)).collect();
+        let shown = tabs.iter().position(|id| active.as_ref() == Some(id));
+        let faces = faces(&titles, shown, self.panel_target_w(cx) - beside);
         // The scroll's own children, so `reveal` finds each by its index.
         let strip: Vec<AnyElement> = tabs
             .iter()
+            .zip(faces)
             .enumerate()
-            .map(|(at, id)| self.surface_tab(thread, at, id, active.as_ref() == Some(id), cx))
+            .map(|(at, (id, face))| self.surface_tab(thread, at, id, face, shown == Some(at), cx))
             .collect();
         // Built before maximize: the keyboard's stops run in build order.
         let plus = self.surface_plus(thread, cx);
@@ -296,14 +347,7 @@ impl CockpitView {
         };
         let semantics = Semantics::button(name);
         let handle = self.panel.focus.register(PanelControl::Maximize, semantics.clone(), cx);
-        let shown = if maximized {
-            1.
-        } else {
-            ferrite_ui::motion::hover_t(&ferrite_ui::pointer::hover_key(&id.into()))
-        };
         let maximize = controls::icon_stop(id, glyph, IconSize::Standard, &handle, &semantics, cx)
-            .opacity(shown)
-            .focus_visible(|style| ferrite_ui::components::control_focus(style).opacity(1.))
             .occlude()
             .tip(name)
             .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
@@ -362,7 +406,8 @@ impl CockpitView {
                                     }
                                 },
                             ))
-                            .children(strip),
+                            .children(strip)
+                            .children(scroll.tail()),
                     )
                     .children(chevron(Side::Right))
                     .child(plus),
@@ -381,6 +426,7 @@ impl CockpitView {
         thread: ThreadKey,
         at: usize,
         id: &SurfaceId,
+        face: Face,
         active: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -395,12 +441,47 @@ impl CockpitView {
         let title = self.surface_title(thread, id, cx);
         let semantics = Semantics::tab(title.clone(), active);
         let handle = self.panel.focus.register(control.clone(), semantics.clone(), cx);
-        let label = div().max_w(px(SURFACE_TAB_MAX_W)).truncate().child(title);
+        let group = SharedString::from(format!("panel-tab-{at}"));
+        let close = self.surface_tab_close(thread, at, id, &title, cx);
+        let icon = div()
+            .relative()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .size(px(CTL_XS));
+        let glyph = icons::icon(surface_glyph(id), ICON_SM, TEXT_3);
+        let name = div().min_w_0().max_w(px(SURFACE_TAB_MAX_W)).truncate().child(title.clone());
+        let label = div().flex().items_center().min_w_0();
+        let label = if active {
+            label.child(icon.child(glyph.text_color(rgb(TEXT)))).child(name).child(close.ml(px(S1)))
+        } else if face == Face::Icon {
+            // All of it shows the Surface: a × here would leave no place to
+            // press for that.
+            label.child(icon.child(glyph))
+        } else {
+            let close = div()
+                .absolute()
+                .top_0()
+                // Its ground clear of the title.
+                .right(px(S1))
+                .invisible()
+                .group_hover(group.clone(), |close| close.visible())
+                .child(close);
+            let glyph = div().group_hover(group.clone(), |glyph| glyph.invisible()).child(glyph);
+            label.child(icon.child(glyph).child(close)).child(name)
+        };
         let view = cx.entity().downgrade();
         ferrite_ui::controls::tab(element, label, active, cx)
             .debug_selector(move || selector.clone())
-            .flex_shrink_0()
+            .group(group)
+            .px(px(S2))
+            .map(|tab| match face {
+                Face::Titled(least) if !active => tab.flex_shrink_1().min_w(px(least)),
+                _ => tab.flex_shrink_0(),
+            })
             .occlude()
+            .tip(title)
             .map(|tab| controls::button_stop(tab, &handle, &semantics))
             .child(self.panel.focus.measured(control))
             .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
@@ -436,6 +517,37 @@ impl CockpitView {
                 });
             })
             .into_any_element()
+    }
+
+    /// The × of tab `at`. A press on it neither shows the tab nor drags it,
+    /// and one gesture closes at most one tab.
+    fn surface_tab_close(
+        &self,
+        thread: ThreadKey,
+        at: usize,
+        id: &SurfaceId,
+        title: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let closed = id.clone();
+        div()
+            .flex_shrink_0()
+            .child(
+                ferrite_ui::components::icon_button(
+                    format!("panel-tab-close-{at}"),
+                    icons::CLOSE,
+                    IconSize::Inline,
+                    format!("Close {title}"),
+                    cx,
+                )
+                .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    // Its first click may have put this × under the pointer.
+                    if event.click_count() == 1 {
+                        view.close_surface(thread, &closed, cx);
+                    }
+                })),
+            )
     }
 
     /// The `+` after the last tab: the opener menu under it.
@@ -567,4 +679,33 @@ impl CockpitView {
 /// The `+`'s menu, hung from its left edge.
 pub(super) fn plus_door(thread: ThreadKey) -> Door {
     Door::new(MenuTarget::SurfaceMenu(thread), Edge::Left)
+}
+
+/// How wide a tab draws `title`.
+fn title_w(title: &str, cx: &gpui::App) -> f32 {
+    use ferrite_ui::theme::*;
+    let text = cx.text_system();
+    let font = text.resolve_font(&gpui::Font { weight: W_LABEL, ..gpui::font(FONT_UI) });
+    title
+        .chars()
+        .map(|ch| text.advance(font, px(T_MD), ch).map_or(T_MD, |advance| f32::from(advance.width)))
+        .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Titles stand while each still says something, a short one whole; then
+    /// every tab but the shown one is its icon.
+    #[test]
+    fn tabs_give_up_their_titles_all_at_once() {
+        let titles = [56., 30., 56., 200.];
+        let titled = faces(&titles, Some(0), 1000.);
+        assert_eq!(titled[..3], [Face::Titled(84.), Face::Titled(58.), Face::Titled(84.)]);
+        // The shown tab whole with its ×, the others at their least, the gaps.
+        let least = 106. + 58. + 84. + 84. + 6.;
+        assert_eq!(faces(&titles, Some(0), least), titled);
+        assert_eq!(faces(&titles, Some(0), least - 1.), [Face::Icon; 4]);
+    }
 }

@@ -12,6 +12,7 @@
 //! effort a chip says.
 
 use ferrite_client::cockpit::{Cockpit, ThreadView};
+use ferrite_core::prompt_queue::FollowUp;
 use ferrite_core::provider::Provider;
 use ferrite_core::roster::PaneIdentity;
 use ferrite_core::ThreadKey;
@@ -155,6 +156,10 @@ pub(super) fn toolbar(
         Kind::Draft(draft) if draft.starting.is_some() => (true, true),
         _ => running_and_empty(identity.thread(), pane, model, cx),
     };
+    let follow_up = identity
+        .thread()
+        .and_then(|thread| model.read(cx).thread(thread))
+        .map_or(controls.follow_up, |open| open.follow_up(controls.follow_up));
     let queue = identity
         .thread()
         .map_or_else(Vec::new, |thread| queue_acts(thread, model, running, asks, cx));
@@ -232,11 +237,12 @@ pub(super) fn toolbar(
     let blocked = pane.read(cx).composer.read(cx).has_blocked_attachment();
     pane::ComposerControls {
         attach: Some(attach),
+        follow_up,
         mode,
         ring,
         model: model_chip,
         // A draft waiting on a copy is sent there once it is in.
-        primary: (!waits).then(|| primary_button(running, line_empty, blocked, asks, cx)),
+        primary: (!waits).then(|| primary_button(running, line_empty, blocked, follow_up, asks, cx)),
         head,
         queue,
     }
@@ -426,7 +432,7 @@ fn model_chip(
 
 /// The queue strip's acts on `thread`'s Pane, each row's own, aimed at its
 /// message by its id: send now sends it next (`send_queued_now`), edit is
-/// ↑'s act and remove ⌫'s — neither while Codex steers it.
+/// ↑'s act and remove ⌫'s.
 fn queue_acts(
     thread: ThreadKey,
     model: &Entity<Cockpit>,
@@ -439,8 +445,7 @@ fn queue_acts(
         .read(cx)
         .thread(thread)
         .map(|open| {
-            open.queue()
-                .iter()
+            open.waiting_turns()
                 .map(|item| {
                     (item.id.clone(), pane::queued_takes_back(item), pane::queued_sends_now(item, running))
                 })
@@ -467,15 +472,16 @@ fn queue_acts(
         .collect()
 }
 
-/// The primary button, pressed: Stop is Esc's act, Send and Steer Enter's.
+/// The primary button, pressed: Stop is Esc's act, the others Enter's.
 fn primary_button(
     running: bool,
     empty: bool,
     blocked: bool,
+    follow_up: FollowUp,
     asks: &PaneAsks,
     cx: &App,
 ) -> AnyElement {
-    let primary = pane::Primary::of(running, empty);
+    let primary = pane::Primary::of(running, empty, follow_up);
     let ask = if primary == pane::Primary::Stop {
         PaneAsk::Stop
     } else {

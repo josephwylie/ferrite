@@ -24,7 +24,6 @@ use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
 use ferrite_core::provider::Provider;
-use ferrite_core::transcript::RateLimits;
 use ferrite_core::{MachineId, ProjectKey, ThreadKey};
 use ferrite_pane::composer::Composer;
 use ferrite_ui::components::{MenuButton, MenuDoor};
@@ -197,7 +196,6 @@ pub struct NavInputs {
     pub door_up: Option<NavMenu>,
     pub open: HashMap<ThreadKey, OpenThread>,
     pub rename: Option<(ThreadKey, Entity<Composer>)>,
-    pub limits: RateLimits,
     pub free_disk: Option<u64>,
     /// The update door's tip, while a release waits.
     pub update: Option<SharedString>,
@@ -228,6 +226,8 @@ pub enum NavScreen {
     Settings,
     /// The PRs: the foot's Pull requests button.
     PullRequests,
+    /// Usage: the foot's Usage button.
+    Usage,
 }
 
 /// What a menu the nav asks the window for is on.
@@ -283,6 +283,7 @@ pub enum NavEvent {
     NewThread,
     Settings,
     PullRequests,
+    Usage,
     Update,
 }
 

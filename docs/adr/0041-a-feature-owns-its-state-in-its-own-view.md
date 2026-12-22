@@ -85,7 +85,9 @@ that happened to touch it, and nothing in the code said whose a field was.
   `PrsEvent`: the root asks the forge for a list and hands the answer to the
   view to wait on, reads an opened PR, gives the board back, or opens the
   Project card. Whether the PRs stand in the board's place stays the root's
-  `destination`, shared with the Factory. An open PR's body is the PR
+  `destination`, shared with the Factory and Usage
+  (`ferrite_settings::usage`, made anew at each visit; it reads what
+  Settings › Accounts reads and emits only its leaving). An open PR's body is the PR
   reader's (the eighth, below), which the view holds as its child and
   draws.
 - **The Side chat is the sixth.** `SideChatView` (`ferrite_prs::side_chat`
@@ -375,7 +377,8 @@ that happened to touch it, and nothing in the code said whose a field was.
   note. Answering is a Server call, so the root asks the view for the
   note, tells the Server and, for option 2, hands the view the rule to
   keep; each frame it answers the approvals a rule covers. The chords
-  (⌘⏎, ⇧⌘⏎, ⌘.) and ↵ on an empty line stay the root's: they read none of
+  (⌘⏎, whose act is one table over where the Composer stands,
+  `cockpit/sends/command_enter.rs`; ⇧⌘⏎, ⌘.) and ↵ on an empty line stay the root's: they read none of
   the view's state but a ready question's answers, and answer the Server,
   ⌘⏎ from across the room too. The open Decision is core's, and its reply
   error the Pane's. A gone Thread's rules go with it.

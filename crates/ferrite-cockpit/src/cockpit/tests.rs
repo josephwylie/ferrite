@@ -159,6 +159,7 @@ struct Scripted {
     file_searches: Rc<RefCell<Vec<(String, ferrite_engine::providers::FileSearchReply)>>>,
     native_files: Rc<RefCell<bool>>,
     effort_answers: EffortAnswers,
+    folds: Rc<RefCell<bool>>,
 }
 
 /// While `Some`, the provider answers each effort change when the test
@@ -166,6 +167,14 @@ struct Scripted {
 type EffortAnswers = Rc<RefCell<Option<Vec<ferrite_core::doorbell::SyncSender<std::io::Result<()>>>>>>;
 
 impl Session for Scripted {
+    fn steers(&self) -> bool {
+        *self.folds.borrow()
+    }
+
+    fn queue_folds(&self) -> bool {
+        *self.folds.borrow()
+    }
+
     fn search_files(
         &mut self,
         query: &str,
@@ -326,6 +335,9 @@ struct Fake {
     file_searches: Rc<RefCell<Vec<(String, ferrite_engine::providers::FileSearchReply)>>>,
     native_files: Rc<RefCell<bool>>,
     effort_answers: EffortAnswers,
+    /// Whether what is queued joins the running turn at its next tool
+    /// round, as Claude's does.
+    folds: Rc<RefCell<bool>>,
 }
 
 impl Spawner for Fake {
@@ -411,6 +423,7 @@ impl Spawner for Fake {
             file_searches: self.file_searches.clone(),
             native_files: self.native_files.clone(),
             effort_answers: self.effort_answers.clone(),
+            folds: self.folds.clone(),
         }))
     }
 }
