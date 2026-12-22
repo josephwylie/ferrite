@@ -2,7 +2,8 @@
 //! row and the Files tool's file tabs share it. The wheel's vertical turn
 //! scrolls the row, a chevron at each end with more to show eases it by
 //! `tab_scroll_step` (it jumps under reduced motion), and `reveal` brings a
-//! tab into view. Once the row overflows both chevron slots stay in the
+//! tab into view. Both rest with a whole tab at the row's start; `tail`
+//! after the last tab gives the row's end room to. Once the row overflows both chevron slots stay in the
 //! layout, the end with nothing more dimmed and inert, so the viewport
 //! never changes width as a chevron comes and goes.
 
@@ -64,6 +65,8 @@ pub struct TabScroll {
     tween: Cell<Option<Tween>>,
     /// Whether the chevron slots are in the layout, settled once a frame.
     slotted: Cell<bool>,
+    /// How wide `tail` is drawn, settled once a frame.
+    tail: Cell<f32>,
     /// The tab `reveal` asked for, until a frame draws the row where it
     /// was aimed. An aim lands in the next frame's layout, but a row can
     /// move or narrow after it (the chevron slots come in a frame later,
@@ -120,8 +123,11 @@ impl TabScroll {
     /// the last frame drew.
     pub fn settle(&self, cx: &gpui::App) {
         let slots = if self.slotted.get() { 2. * CHEVRON.side() } else { 0. };
-        let slotted = self.most() > slots + 0.5;
-        let resized = self.slotted.replace(slotted) != slotted;
+        let most = self.most() - self.tail.get();
+        let slotted = most > slots + 0.5;
+        let tail = if slotted { self.start_from(most).map_or(0., |start| start - most) } else { 0. };
+        let moved = (self.tail.replace(tail) - tail).abs() > 0.5;
+        let resized = self.slotted.replace(slotted) != slotted || moved;
         match self.revealing.take() {
             Some(reveal) if reveal.stage == Stage::Asked => {
                 self.revealing.set(Some(Reveal { stage: Stage::Drawn, ..reveal }));
@@ -131,7 +137,12 @@ impl TabScroll {
             Some(reveal) if resized || self.handle.bounds() != reveal.aimed => {
                 self.aim(reveal.ix, Stage::Drawn);
             }
-            _ => {}
+            Some(_) => {
+                if let Some(start) = self.start_from(self.at()) {
+                    self.set(start);
+                }
+            }
+            None => {}
         }
         let Some(tween) = self.tween.get() else {
             return;
@@ -142,6 +153,29 @@ impl TabScroll {
         if !tween.running(now, reduced) {
             self.tween.set(None);
         }
+    }
+
+    /// Where the tabs start, as the last frame laid them out.
+    fn starts(&self) -> impl Iterator<Item = f32> + '_ {
+        let row = self.handle.bounds();
+        let end = f32::from(row.size.width) + self.most() - self.tail.get();
+        (0..self.handle.children_count())
+            .filter_map(|ix| self.handle.bounds_for_item(ix))
+            .map(move |tab| f32::from(tab.left() - row.left()))
+            .filter(move |start| *start < end - 0.5)
+    }
+
+    /// The first tab's start at or past `at`.
+    fn start_from(&self, at: f32) -> Option<f32> {
+        self.starts().find(|start| *start >= at - 0.5)
+    }
+
+    /// The room after the last tab that lets the row rest on a whole tab
+    /// at its end too: the row's last child.
+    pub fn tail(&self) -> Option<gpui::Div> {
+        let tail = self.tail.get();
+        // The row's gap stands before it.
+        (tail > 0.5).then(|| gpui::div().flex_shrink_0().ml(px(-S1)).w(px(tail)))
     }
 
     /// Whether the row is mid-ease or owes a reveal the frame that checks
@@ -164,7 +198,20 @@ impl TabScroll {
     /// what shows.
     pub fn ease(&self, side: Side, cx: &gpui::App) {
         let visible = f32::from(self.handle.bounds().size.width);
-        self.ease_to(self.at() + side.toward() * tab_scroll_step(visible), cx);
+        let at = self.at();
+        let to = at + side.toward() * tab_scroll_step(visible);
+        // Short of the step, so that no tab is passed over; a tab wider
+        // than it is passed whole.
+        let rest = match side {
+            Side::Left => self.start_from(to).filter(|start| *start < at - 0.5),
+            Side::Right => self
+                .starts()
+                .take_while(|start| *start <= to + 0.5)
+                .filter(|start| *start > at + 0.5)
+                .last()
+                .or_else(|| self.start_from(to)),
+        };
+        self.ease_to(rest.unwrap_or(to), cx);
     }
 
     /// The keyboard came to `stop`, drawn in the row: the row eases until
@@ -188,7 +235,7 @@ impl TabScroll {
         } else if to >= most - chevron {
             most
         } else {
-            to
+            self.start_from(to).unwrap_or(to)
         };
         self.ease_to(to, cx);
     }

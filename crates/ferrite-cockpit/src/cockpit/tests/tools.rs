@@ -317,7 +317,8 @@ fn the_tabs_survive_a_restart(cx: &mut TestAppContext) {
 }
 
 /// On overflow a chevron stands at the end with more to show, and scrolls
-/// by three quarters of the strip, at least 120.
+/// by three quarters of the strip, at least 120, less what brings it to rest
+/// on a whole tab.
 #[gpui::test]
 fn overflowing_tabs_show_chevrons_that_scroll_the_strip(cx: &mut TestAppContext) {
     let (view, thread, cx) = solo("surfaces-overflow", cx);
@@ -337,7 +338,8 @@ fn overflowing_tabs_show_chevrons_that_scroll_the_strip(cx: &mut TestAppContext)
     tick(cx);
     let scrolled = view.read_with(cx, |view, _| -f32::from(view.panel.tabs_scroll.offset().x));
     let step = crate::cockpit::panel::tab_scroll_step(visible);
-    assert!((scrolled - step).abs() < 1., "{scrolled} by {step}");
+    assert!(scrolled > step / 2. && scrolled < step + 1., "{scrolled} by {step}");
+    rests_on_a_tab(&view, thread, cx);
     assert!(cx.debug_bounds("panel-tabs-left").is_some(), "now more to the left");
     assert_eq!(crate::cockpit::panel::tab_scroll_step(100.), SURFACE_TAB_SCROLL_MIN);
     assert_eq!(crate::cockpit::panel::tab_scroll_step(400.), 300.);
@@ -392,10 +394,27 @@ fn the_plus_stays_in_view_past_overflowing_tabs(cx: &mut TestAppContext) {
     );
 }
 
-/// Four tabs all stand in the strip at the Panel's default width. The shown
-/// tab is never left out of view in a strip that overflows: each Surface opened shows whole between the chevrons, the one whose
-/// opening brings the chevrons in too, and so does the first tab picked
-/// again once the Panel has ridden back to its width.
+/// The strip's first tab in view stands whole at its start.
+fn rests_on_a_tab(view: &Entity<CockpitView>, thread: ThreadKey, cx: &mut gpui::VisualTestContext) {
+    let strip = view.read_with(cx, |view, _| view.panel.tabs_scroll.bounds());
+    let tabs = panel_tabs(view, thread, cx).0.len();
+    let lefts: Vec<Pixels> = view.read_with(cx, |view, _| {
+        let scroll = &view.panel.tabs_scroll;
+        (0..tabs).map(|at| scroll.bounds_for_item(at).unwrap().left() + scroll.offset().x).collect()
+    });
+    assert!(
+        lefts.iter().any(|left| (*left - strip.left()).abs() < px(1.)),
+        "no tab of {lefts:?} starts at {:?}",
+        strip.left()
+    );
+}
+
+/// Six tabs all stand in the strip at the Panel's default width, those not
+/// shown as their icons alone once their titles would say nothing. The shown
+/// tab is never left out of view in a strip that overflows: each Surface
+/// opened shows whole between the chevrons, the one whose opening brings the
+/// chevrons in too, and so does the first tab picked again once the Panel
+/// has ridden back to its width. The strip rests on a whole tab.
 #[gpui::test]
 fn the_shown_tab_scrolls_into_view(cx: &mut TestAppContext) {
     ferrite_ui::motion::testing::drive();
@@ -420,11 +439,14 @@ fn the_shown_tab_scrolls_into_view(cx: &mut TestAppContext) {
         upsert(&view, thread, id, cx);
         settles(cx);
         shows(&view, &selector, cx);
-        if at == 2 {
+        rests_on_a_tab(&view, thread, cx);
+        if at == 4 {
             assert_eq!(cx.debug_bounds("panel").unwrap().size.width, px(SIDE_PANEL_DEFAULT_W));
-            for four in ["Overview", "Background", "Changes", "File-shown-tab-0.rs"] {
-                shows(&view, &format!("panel-tab-{four}"), cx);
+            for one in ["Overview", "Background", "Changes", "File-shown-tab-0.rs", "File-shown-tab-1.rs"] {
+                shows(&view, &format!("panel-tab-{one}"), cx);
             }
+            let icon = cx.debug_bounds("panel-tab-Overview").unwrap().size.width;
+            assert_eq!(icon, px(ferrite_ui::theme::CTL), "its icon alone");
         }
     }
     assert!(cx.debug_bounds("panel-tabs-right-spent").is_some(), "the strip overflows");
@@ -499,7 +521,8 @@ fn a_chevron_eases_the_strip(cx: &mut TestAppContext) {
     let midway = scrolled(cx);
     assert!(midway > 0. && midway < step - 1., "on its way: {midway} of {step}");
     frames(cx, MOTION_TAB_SCROLL.ms);
-    assert!((scrolled(cx) - step).abs() < 1., "landed");
+    assert!(scrolled(cx) > midway && scrolled(cx) < step + 1., "landed");
+    rests_on_a_tab(&view, thread, cx);
 }
 
 /// #236: "Open a surface" is the Panel's focus target: a press in it takes
