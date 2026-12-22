@@ -682,12 +682,30 @@ impl ClaudeSession {
     /// are read. Should this fail, dropping `process` ends it.
     fn run(
         process: Process,
-        (stdin, stdout, stderr): (ChildStdin, ChildStdout, ChildStderr),
+        pipes: (ChildStdin, ChildStdout, ChildStderr),
         unread: Vec<u8>,
         carried: Carried,
         config: ClaudeConfig,
         waiter: Option<SyncSender<ClaudeCapabilities>>,
     ) -> io::Result<Self> {
+        let (mut session, reader, stderr) =
+            Self::open(process, pipes, unread, carried, config, waiter)?;
+        session.readers = Some(Readers {
+            stdout: reader.start(),
+            stderr: stderr.start("ferrite-claude-err"),
+        });
+        Ok(session)
+    }
+
+    /// `run`, its readers not yet started.
+    fn open(
+        process: Process,
+        (stdin, stdout, stderr): (ChildStdin, ChildStdout, ChildStderr),
+        unread: Vec<u8>,
+        carried: Carried,
+        config: ClaudeConfig,
+        waiter: Option<SyncSender<ClaudeCapabilities>>,
+    ) -> io::Result<(Self, Reader, Stderr)> {
         let process = Arc::new(Mutex::new(process));
         let stdout = Lines::new(stdout, unread)?;
         let stderr_tail = Arc::new(Mutex::new(carried.stderr));
@@ -729,11 +747,8 @@ impl ClaudeSession {
             shells: carried.shells,
             server,
         };
-        Ok(Self {
-            readers: Some(Readers {
-                stdout: reader.start(),
-                stderr: stderr.start("ferrite-claude-err"),
-            }),
+        let session = Self {
+            readers: None,
             shared,
             cwd: carried.cwd,
             events,
@@ -741,7 +756,8 @@ impl ClaudeSession {
             next_request_id: carried.next_request_id,
             frozen: false,
             place: None,
-        })
+        };
+        Ok((session, reader, stderr))
     }
 
     /// Hold `place` for as long as it runs.
@@ -1215,6 +1231,20 @@ impl ClaudeSession {
         }
         write_stdin_line(&self.shared.stdin, value)
     }
+}
+
+/// A Session past its handshake, its reader fed by hand (`LineProbe`).
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn probe() -> io::Result<super::line_probe::LineProbe> {
+    let (process, pipes) = super::line_probe::no_cli()?;
+    let config = ClaudeConfig::default();
+    let (mut session, mut reader, _) =
+        ClaudeSession::open(process, pipes, Vec::new(), Carried::default(), config, None)?;
+    session.frozen = true;
+    let events = std::mem::replace(&mut session.events, sync_channel(0).1);
+    Ok(super::line_probe::LineProbe::new(events, move |line| {
+        reader.take(line).is_ok()
+    }))
 }
 
 impl Drop for ClaudeSession {

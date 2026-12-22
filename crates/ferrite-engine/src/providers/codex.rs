@@ -516,13 +516,32 @@ impl CodexSession {
     /// it.
     fn run(
         process: Process,
-        (stdin, stdout, stderr): (ChildStdin, ChildStdout, ChildStderr),
+        pipes: (ChildStdin, ChildStdout, ChildStderr),
         unread: Vec<u8>,
         carried: Carried,
         config: &CodexConfig,
         handshake: Option<Handshake>,
         skills_ready: Option<SyncSender<Result<(), String>>>,
     ) -> io::Result<Self> {
+        let (mut session, reader, stderr) =
+            Self::open(process, pipes, unread, carried, config, handshake, skills_ready)?;
+        session.readers = Some(Readers {
+            stdout: reader.start(),
+            stderr: stderr.start("ferrite-codex-err"),
+        });
+        Ok(session)
+    }
+
+    /// `run`, its readers not yet started.
+    fn open(
+        process: Process,
+        (stdin, stdout, stderr): (ChildStdin, ChildStdout, ChildStderr),
+        unread: Vec<u8>,
+        carried: Carried,
+        config: &CodexConfig,
+        handshake: Option<Handshake>,
+        skills_ready: Option<SyncSender<Result<(), String>>>,
+    ) -> io::Result<(Self, Reader, Stderr)> {
         let stdout = Lines::new(stdout, unread)?;
         let stderr_tail = Arc::new(Mutex::new(carried.stderr));
         let stderr = Stderr::new(stderr, carried.stderr_unread, Arc::clone(&stderr_tail))?;
@@ -557,11 +576,8 @@ impl CodexSession {
             browser: config.browser.clone(),
             api_tools: config.api_tools.clone(),
         };
-        Ok(Self {
-            readers: Some(Readers {
-                stdout: reader.start(),
-                stderr: stderr.start("ferrite-codex-err"),
-            }),
+        let session = Self {
+            readers: None,
             shared,
             events,
             capabilities: carried.capabilities,
@@ -574,7 +590,8 @@ impl CodexSession {
             sandbox: carried.sandbox,
             next_request_id: carried.next_request_id,
             frozen: false,
-        })
+        };
+        Ok((session, reader, stderr))
     }
 
     /// Whether `freeze` would hand this Session over now
@@ -1159,6 +1176,34 @@ fn write_request(stdin: &Mutex<ChildStdin>, value: &serde_json::Value) -> io::Re
     let mut stdin = lock(stdin);
     stdin.write_all(line.as_bytes())?;
     stdin.flush()
+}
+
+/// A Session awaiting its handshake, its reader fed by hand (`LineProbe`):
+/// the answers to `initialize` and `thread/start` come first.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn probe() -> io::Result<super::line_probe::LineProbe> {
+    let (process, pipes) = super::line_probe::no_cli()?;
+    let (steps, answered) = sync_channel(2);
+    let handshake = Handshake {
+        steps,
+        awaiting: 1,
+        resumed: false,
+    };
+    let (mut session, mut reader, _) = CodexSession::open(
+        process,
+        pipes,
+        Vec::new(),
+        Carried::default(),
+        &CodexConfig::default(),
+        Some(handshake),
+        None,
+    )?;
+    session.frozen = true;
+    let events = std::mem::replace(&mut session.events, sync_channel(0).1);
+    Ok(super::line_probe::LineProbe::new(events, move |line| {
+        let _ = &answered;
+        reader.take(line).is_ok()
+    }))
 }
 
 impl Drop for CodexSession {

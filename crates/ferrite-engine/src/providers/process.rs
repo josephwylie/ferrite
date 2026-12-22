@@ -90,6 +90,23 @@ impl Process {
         }
     }
 
+    /// No process at all, for a Session whose lines are given by hand
+    /// (`line_probe`). Dropping it ends nothing.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn none(#[cfg(windows)] handle: OwnedHandle) -> Self {
+        Self {
+            pid: 0,
+            #[cfg(windows)]
+            handle,
+            #[cfg(windows)]
+            job: None,
+            #[cfg(unix)]
+            group: false,
+            status: None,
+            released: true,
+        }
+    }
+
     /// Spawn `command` with all it will start: in a process group of its
     /// own on Unix, in a job on Windows when one can be had. Its pipes are
     /// taken, for the caller.
