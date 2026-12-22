@@ -1023,3 +1023,43 @@ fn a_side_chat_requests_alert_opens_its_tab(cx: &mut TestAppContext) {
     });
     assert!(cx.debug_bounds("question-island").is_some(), "its request shows");
 }
+
+/// With the Panel shut on a side chat that waits, its Thread's nav row
+/// says so, and a press on the row opens the side chat.
+#[gpui::test]
+fn a_waiting_side_chat_shows_on_its_threads_row(cx: &mut TestAppContext) {
+    let (view, fake, cx) = answered("side-chat-row", cx);
+    asked_back(&view, &fake, super::decision_box::bash("ask", "ls"), cx);
+    let owner = owner(&view, cx);
+    let id = side_tabs(&view, owner, cx)[0];
+    view.update(cx, |view, cx| view.toggle_panel_now(cx));
+    tick(cx);
+    view.update(cx, |view, cx| {
+        let status = view.thread_row(owner, cx).status;
+        assert!(matches!(status, ferrite_pane::status::ThreadState::Waiting(_)), "{status:?}");
+        view.open_nav_row(owner, cx);
+    });
+    tick(cx);
+    tick(cx);
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.shown_surface(0, cx), Some(crate::cockpit::surfaces::SurfaceId::SideChat(id)));
+    });
+}
+
+/// The next-Decision key reaches a side chat's request as a Pane's.
+#[gpui::test]
+fn the_next_decision_key_opens_a_waiting_side_chat(cx: &mut TestAppContext) {
+    let (view, fake, cx) = answered("side-chat-next", cx);
+    asked_back(&view, &fake, super::decision_box::bash("ask", "ls"), cx);
+    let owner = owner(&view, cx);
+    let id = side_tabs(&view, owner, cx)[0];
+    view.update(cx, |view, cx| view.toggle_panel_now(cx));
+    tick(cx);
+    cx.dispatch_action(crate::cockpit::NextDecision);
+    tick(cx);
+    tick(cx);
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.shown_surface(0, cx), Some(crate::cockpit::surfaces::SurfaceId::SideChat(id)));
+    });
+    assert!(cx.debug_bounds("question-island").is_some(), "its request shows");
+}
