@@ -1834,6 +1834,16 @@ impl Cockpit {
         asked
     }
 
+    /// The servers `key`'s agent has listening on its machine, read there
+    /// now. A Server from before the ask refuses it.
+    pub fn local_servers(
+        &mut self,
+        key: ThreadKey,
+    ) -> io::Result<Receiver<io::Result<Vec<ferrite_core::local_server::LocalServer>>>> {
+        let (machine, thread) = self.at_mut(key).ok_or_else(|| io::Error::from(gone()))?;
+        machine.link.local_servers(thread)
+    }
+
     /// What a GitHub start's picker lists, read by `gh` where the Server
     /// runs (or here, when this window runs its agents itself).
     pub fn github_names(

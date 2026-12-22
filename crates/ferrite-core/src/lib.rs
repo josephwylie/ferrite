@@ -39,6 +39,7 @@ pub mod git_read;
 pub mod header;
 pub mod layout;
 pub mod link;
+pub mod local_server;
 pub mod login_shell;
 pub mod machine;
 pub mod machine_load;

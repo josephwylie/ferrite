@@ -2585,10 +2585,7 @@ impl Engine {
                     state.apply(Input::Notice(format!("model changed to {label}")));
                 }
                 if state.effort != effort {
-                    state.apply(Input::Notice(format!(
-                        "effort changed to {}",
-                        effort.as_deref().unwrap_or("default")
-                    )));
+                    state.apply(Input::Notice(ferrite_core::models::effort_notice(effort.as_deref())));
                 }
             }
         }
@@ -3467,6 +3464,25 @@ impl Engine {
             .is_some_and(Thread::sync_server_holds)
         {
             self.published.entry(thread).or_default().digest_owed = true;
+        }
+    }
+
+    /// Whose servers `thread`'s are, to be read away from here: a system
+    /// can take a while to list them.
+    pub fn local_servers(&self, thread: ThreadId) -> crate::providers::local_servers::Owner {
+        let session = self
+            .threads
+            .get(&thread)
+            .and_then(|state| state.session.as_ref())
+            .and_then(SessionLifecycle::session);
+        crate::providers::local_servers::Owner {
+            cli: session.and_then(|session| session.pid()),
+            #[cfg(windows)]
+            job: session.and_then(|session| session.job()),
+            #[cfg(not(windows))]
+            thread,
+            #[cfg(not(windows))]
+            socket: ferrite_core::link::api_address(self.store.dir()),
         }
     }
 
@@ -4829,10 +4845,7 @@ impl Engine {
                     state.announced.models()
                 )
             ),
-            Tune::Effort(_) => format!(
-                "effort changed to {}",
-                effort.as_deref().unwrap_or("default")
-            ),
+            Tune::Effort(_) => ferrite_core::models::effort_notice(effort.as_deref()),
         };
         state.apply(Input::Notice(notice));
         state.model = model;
