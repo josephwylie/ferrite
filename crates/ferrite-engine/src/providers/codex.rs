@@ -1035,6 +1035,10 @@ impl CodexSession {
         result
     }
 
+    pub fn sign_in_expired(&self) -> bool {
+        lock(&self.shared.controls).sign_in_expired()
+    }
+
     /// Rename the thread server-side (`thread/name/set`), so the server's
     /// own thread list carries the Thread's title. A refusal is reported as
     /// a Main notice without ending its turn.

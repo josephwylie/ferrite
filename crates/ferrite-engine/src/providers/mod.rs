@@ -93,6 +93,11 @@ pub trait Session {
             "this Session cannot read its account's usage",
         ))
     }
+    /// Whether the last `read_limits` found nothing because the account's
+    /// sign-in expired or was revoked, where the provider says so.
+    fn sign_in_expired(&self) -> bool {
+        false
+    }
     /// The bounded event stream. The pump drains this per frame.
     fn events(&self) -> &Receiver<SessionEvent>;
     fn send(&mut self, text: &str) -> io::Result<()>;
@@ -463,6 +468,9 @@ impl Session for CodexSession {
     }
     fn read_limits(&mut self) -> io::Result<()> {
         CodexSession::read_limits(self)
+    }
+    fn sign_in_expired(&self) -> bool {
+        CodexSession::sign_in_expired(self)
     }
     fn enqueue(&mut self, client_id: &str, text: &str) -> io::Result<()> {
         CodexSession::enqueue(self, client_id, text)
