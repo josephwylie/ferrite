@@ -60,13 +60,19 @@ build_dir() {
 FROM="$(build_dir "$MAIN")"
 TO="$(build_dir "$HERE")"
 [ "$FROM" != "$TO" ] || exit 0
+# A profile cargo has built into holds `deps`. One without it (cargo makes
+# `debug/` for a build script alone) has nothing to give.
 profiles=()
 for profile in debug release; do
-  if [ -d "$FROM/$profile" ] && [ ! -e "$TO/$profile" ]; then
+  if [ -d "$FROM/$profile/deps" ] && [ ! -e "$TO/$profile" ]; then
     profiles+=("$profile")
   fi
 done
-[ ${#profiles[@]} -gt 0 ] || exit 0
+if [ ${#profiles[@]} -eq 0 ]; then
+  [ -e "$TO/debug" ] ||
+    echo "warm-worktree: $MAIN has no build to give, so the first build here starts cold; run scripts/warm-main.sh there" >&2
+  exit 0
+fi
 
 cd "$HERE"
 python3 - "$MAIN" <<'STAMP'
