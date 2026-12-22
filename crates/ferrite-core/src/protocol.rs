@@ -551,6 +551,9 @@ pub enum Op {
     ListRepo {
         project: ProjectId,
     },
+    /// How loaded the Server's computer is, read there. Replied
+    /// `machine_load`.
+    MachineLoad,
     /// Which repository each of the Server's Projects is, read where it
     /// runs: how a window finds a Project's counterpart on a machine
     /// (ADR 0048). Replied `repositories`.
@@ -669,6 +672,11 @@ pub enum Op {
         thread: ThreadId,
         delegate: crate::delegate::DelegateId,
     },
+    /// The servers `thread`'s agent has listening on the Server's
+    /// computer, read now. Replied `local_servers`.
+    LocalServers {
+        thread: ThreadId,
+    },
     Restart {
         when: When,
     },
@@ -727,6 +735,7 @@ impl Op {
             | Op::SearchFiles { thread, .. }
             | Op::WatchPr { thread, .. }
             | Op::CancelDelegate { thread, .. }
+            | Op::LocalServers { thread }
             | Op::Composing { thread, .. } => Some(*thread),
             Op::Open { .. }
             | Op::Bootstrap { .. }
@@ -754,6 +763,7 @@ impl Op {
             | Op::Tree { .. }
             | Op::Changes { .. }
             | Op::ListRepo { .. }
+            | Op::MachineLoad
             | Op::Repositories
             | Op::ListCommands { .. }
             | Op::ListSessions { .. }
@@ -2202,6 +2212,9 @@ pub enum Done {
         worktrees: Vec<WireWorktree>,
         branches: Vec<String>,
     },
+    MachineLoad {
+        load: crate::machine_load::MachineLoad,
+    },
     /// A `repositories`' Projects that are git checkouts with a remote,
     /// each with `repository::repository_key` of its root.
     Repositories {
@@ -2361,6 +2374,11 @@ pub enum Done {
     /// A `watch_pr`'s outcome: whether the PR is watched now.
     PrWatch {
         watching: bool,
+    },
+    /// A `local_servers`' reading, by port.
+    LocalServers {
+        #[serde(default)]
+        servers: Vec<crate::local_server::LocalServer>,
     },
     #[serde(other)]
     Unknown,

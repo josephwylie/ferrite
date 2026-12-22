@@ -44,6 +44,7 @@ impl Engine {
                 | Op::CancelQueued { .. }
                 | Op::TakeRecovered { .. }
                 | Op::Recall { .. }
+                | Op::LocalServers { .. }
         );
         if let Some(thread) = op.thread().filter(|_| !routine) {
             self.hold(thread);
@@ -211,6 +212,11 @@ impl Engine {
             } => Err(failed("Watching a pull request needs the Ferrite server.")),
             // Only a Server follows Delegates (ADR 0047).
             Op::CancelDelegate { .. } => Err(failed("Cancelling a Delegate needs the Ferrite server.")),
+            Op::LocalServers { thread } => self
+                .local_servers(*thread)
+                .servers()
+                .map(|servers| Some(Done::LocalServers { servers }))
+                .map_err(failed),
             Op::WatchPr {
                 thread,
                 url,
@@ -303,6 +309,7 @@ impl Engine {
             | Op::Tree { .. }
             | Op::Changes { .. }
             | Op::ListRepo { .. }
+            | Op::MachineLoad
             | Op::Repositories
             | Op::ListCommands { .. }
             | Op::ListSessions { .. }

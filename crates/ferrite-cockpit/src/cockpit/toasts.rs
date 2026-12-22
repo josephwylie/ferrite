@@ -76,6 +76,7 @@ impl CockpitView {
             self.visible_indices(cx)
                 .into_iter()
                 .filter_map(|index| self.panes[index].thread())
+                .chain(self.side_chat_drawn(cx))
                 .collect()
         };
         let standing = asked
@@ -282,6 +283,9 @@ fn toast_foot(
     }
 }
 
+/// An asked toast that stays until dismissed, by its title.
+struct LeftUp;
+
 type FreshNotice = (NoticeId, ThreadKey, bool);
 type LiveRequest = (DecisionNoticeId, ThreadKey, bool);
 
@@ -355,15 +359,26 @@ impl CockpitView {
                 });
             }
             Asked::Notification {
+                machine,
                 title,
                 body,
                 sound,
                 important,
             } => {
+                let title = match self.machine_label(machine, cx) {
+                    Some(machine) => format!("{machine} \u{203a} {title}"),
+                    None => title,
+                };
+                let title = SharedString::from(title);
                 let mut toast = Notification::new()
-                    .title(title)
+                    .title(title.clone())
                     .with_type(NotificationType::Info)
                     .autohide(!important);
+                // One left up is what holds now: said again, it takes the
+                // place of the last.
+                if important {
+                    toast = toast.id1::<LeftUp>(title);
+                }
                 if let Some(body) = body {
                     toast = toast.message(body);
                 }
@@ -480,15 +495,16 @@ impl CockpitView {
             Verb::OpenThread(thread) => self.land_on_thread(thread, cx),
             Verb::Open(machine, id) => {
                 self.drop_toast(machine, &ferrite_nav::notifications::RowTarget::Notice(id), cx);
-                if let Some((_, landed)) = self
+                if let Some((thread, landed)) = self
                     .cockpit
                     .update(cx, |cockpit, _| cockpit.open_notice(machine, id))
                 {
                     self.when_answered(
                         landed,
-                        |view, landed, cx| {
+                        move |view, landed, cx| {
                             if landed.is_ok() {
                                 view.sync_panes(cx);
+                                view.land_on_side_chat(thread, cx);
                                 cx.notify();
                             }
                         },
@@ -545,6 +561,7 @@ impl CockpitView {
                         move |view, landed, cx| {
                             if landed.is_ok() {
                                 view.sync_panes(cx);
+                                view.land_on_side_chat(thread, cx);
                                 view.select_subject_from_notice(thread, subject, cx);
                             } else {
                                 pending(view, cx);

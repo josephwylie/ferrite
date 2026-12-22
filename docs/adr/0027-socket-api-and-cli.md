@@ -105,6 +105,7 @@ stay, as any agent driving others uses them:
 | `worktree.create` | `git worktree add -b branch` from `base` in the registry's layout, for a Thread to start in; `{worktree {path, branch}, project}` |
 | `worktree.remove` | by `path`: `worktree_not_found` unless a linked worktree is there; refuse `dirty_worktree_requires_force` unless `git status` is clean, then park its open Threads, `git worktree remove` (never forced), bind its Threads to the main checkout; the branch stays |
 | `machine.list` | this machine's `server_id` and the enabled saved machines, `{id, label, target, expires_at}` by name (`expires_at`: when a paired link's session ends there, RFC 3339; `null` for ssh); with `reach`, each asked at once and given 3 s, as T3 Code lists linked environments: `status` (`reachable`, `unreachable`, `expired` for a session ended or revoked there, `sign_in`) and the `problem`. Refused `linked_machines_off` with `reach` while this machine's Labs gate is off |
+| `machine.load` | this machine's `load`, or with `machine` a linked one's: `pressure` (`none`, `elevated`, `severe`) over `cpu`, `memory`, `virtual_memory` (Windows) and `disks`, each with its own, and under pressure the `heaviest` agents (ADR 0047). `machine.list` with `reach` holds each reached machine's and, beside `server_id`, this one's |
 | `identity.get` | `{server_id}`: the Server's `ServerId` (ADR 0025), the same over every route to it, for a Peer to check (below) |
 
 Added for Delegates, copied from T3 Code's linked environments: a

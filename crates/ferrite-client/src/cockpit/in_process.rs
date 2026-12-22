@@ -20,7 +20,9 @@ pub use ferrite_engine::engine::{AgentLaunch, Engine, Preparation, RssSampler, S
 use ferrite_core::checkout::WorkspaceChoice;
 use ferrite_core::clock::ServerClock;
 use ferrite_engine::engine::Launch;
+use ferrite_core::local_server::LocalServer;
 use ferrite_core::machine::Bridge;
+use ferrite_core::machine_load::MachineLoad;
 use ferrite_core::protocol::{
     CliAction, ClientMessage, Command, Done, GitHubAsk, Op, ReviewPullRequest, ReviewPullRequests,
     ServerMessage, WirePrFilter,
@@ -68,6 +70,8 @@ pub(super) struct InProcess {
     /// What its disk says is free (`fixture_free_disk`), in place of the
     /// volume.
     free_disk: Option<u64>,
+    /// What its Server says of its load (`fixture_machine_load`).
+    machine_load: Option<MachineLoad>,
     /// Where its sessions to import are (`fixture_session_roots`): none
     /// until a test gives it some.
     session_roots: Vec<(Provider, PathBuf)>,
@@ -93,6 +97,7 @@ impl InProcess {
             forge_held: HashSet::new(),
             held_reads: Vec::new(),
             free_disk: None,
+            machine_load: None,
             session_roots: Vec::new(),
             browser_accepts: false,
             factory: Default::default(),
@@ -395,6 +400,17 @@ impl Link for InProcess {
         }))
     }
 
+    /// The Server's to read: an Engine in the window has none but a
+    /// fixture's.
+    fn machine_load(&mut self) -> io::Result<Receiver<io::Result<MachineLoad>>> {
+        let load = self.machine_load.clone().ok_or(io::ErrorKind::Unsupported)?;
+        // Answered at once: a thread of its own lands whenever it runs,
+        // while a test's clock moves on.
+        let (answer, answered) = ferrite_core::doorbell::channel();
+        let _ = answer.send(Ok(load));
+        Ok(answered)
+    }
+
     fn repositories(&mut self) -> io::Result<Receiver<io::Result<ferrite_core::protocol::Repositories>>> {
         let read = self.engine.repositories();
         Ok(read_here(move || Ok(read())))
@@ -533,6 +549,11 @@ impl Link for InProcess {
     fn cancel_delegate(&mut self, op: Op) -> io::Result<Receiver<io::Result<()>>> {
         let done = self.execute(op);
         Ok(read_here(move || done.map(drop).map_err(|error| error.message)))
+    }
+
+    fn local_servers(&mut self, thread: ThreadId) -> io::Result<Receiver<io::Result<Vec<LocalServer>>>> {
+        let owner = self.engine.local_servers(thread);
+        Ok(read_here(move || owner.servers().map_err(|error| error.to_string())))
     }
 
     /// Its fixture world's GitHub login, else `gh` on this computer.
@@ -953,6 +974,11 @@ impl Cockpit {
     /// reads `bytes` (`free_disk_fixture`) instead of the volume.
     pub fn fixture_free_disk(&mut self, bytes: u64) {
         self.fixture().free_disk = Some(bytes);
+    }
+
+    /// A fixture world's load, as its Server would read it.
+    pub fn fixture_machine_load(&mut self, load: MachineLoad) {
+        self.fixture().machine_load = Some(load);
     }
 
     /// A fixture world's sessions to import: the files under `roots`,

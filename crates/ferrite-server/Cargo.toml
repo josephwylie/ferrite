@@ -31,6 +31,9 @@ portable-pty = "0.9"
 keyring = { version = "3.6", features = ["apple-native", "windows-native", "linux-native-sync-persistent", "crypto-rust"] }
 sha2 = "0.10"
 subtle = "2"
+# The CPU, the memory and the processes (`machine_load`). Already in the
+# tree via gpui.
+sysinfo = { version = "0.31", default-features = false, features = ["system"] }
 
 # Stopping on a signal (`signals`), and waiting out the Server it replaces.
 [target.'cfg(unix)'.dependencies]
@@ -44,7 +47,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_Graphics_Gdi",
     "Win32_System_Console",
     "Win32_System_LibraryLoader",
+    "Win32_System_Performance",
     "Win32_System_Power",
+    "Win32_System_SystemInformation",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",

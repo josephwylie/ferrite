@@ -328,6 +328,11 @@ prompt was taken, rather than when the turn ends:
 "$F" agent prompt 14 "Go on." --until working --until blocked --timeout-ms 8000
 ```
 
+`"$F" machine load` says how loaded this machine is, and `--machine
+build-box` a linked one: its `pressure` is `none`, `elevated` or `severe`.
+Before heavy work, pick a machine that is not under pressure; `machine list
+--reach` lists every one's.
+
 `"$F" machine list` names the saved machines `--machine` can ask
 (`--reach`: whether each answers now),
 `"$F" provider list` the providers, models and efforts a Thread here can

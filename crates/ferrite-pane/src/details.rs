@@ -4,11 +4,13 @@
 
 pub mod content;
 pub mod lineage;
+mod load;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Instant;
 
+use ferrite_client::cockpit::Cockpit;
 use ferrite_core::ThreadKey;
 use ferrite_ui::components;
 use ferrite_ui::glass::Glass;
@@ -46,6 +48,7 @@ pub struct DetailsCard {
     /// How many `Show more` presses the open card's finished agents have
     /// had: back to none when the card opens or its Subject changes.
     previous_pages: Cell<usize>,
+    load: Entity<load::LoadReads>,
 }
 
 impl DetailsCard {
@@ -58,6 +61,7 @@ impl DetailsCard {
             drawn: Rc::default(),
             opener: Rc::default(),
             previous_pages: Cell::new(0),
+            load: cx.new(|_| Default::default()),
         }
     }
 
@@ -121,6 +125,7 @@ const DETAILS_ORIGIN: motion::ScaleFrom = (1.0, 0.0);
 pub(crate) fn card(
     thread: ThreadKey,
     pane: &Entity<PaneView>,
+    model: &Entity<Cockpit>,
     choosing: bool,
     details: &DetailsRead,
     asks: &PaneAsks,
@@ -134,13 +139,21 @@ pub(crate) fn card(
         cx.background_executor().now(),
         motion::reduced_motion(cx),
     );
+    let reads = pane.read(cx).details.load.clone();
     if showing == Showing::Hidden {
+        reads.update(cx, |reads, _| reads.hidden());
         pane.read(cx).details.drawn.set(None);
         return None;
     }
     let content = {
         let view = pane.read(cx);
         details(thread, &view.selected, view.details.previous_pages(), cx)?
+    };
+    let load = if content.load {
+        reads.update(cx, |reads, cx| reads.drawn(thread.machine(), model, cx))
+    } else {
+        reads.update(cx, |reads, _| reads.hidden());
+        None
     };
     let scroll = pane.read(cx).details.scroll.clone();
     let body = div()
@@ -160,7 +173,7 @@ pub(crate) fn card(
                 .p(px(S2))
                 .overflow_y_scroll()
                 .track_scroll(&scroll)
-                .child(content.render(asks, cx)),
+                .child(content.render(load.as_ref(), asks, cx)),
         )
         .child(components::scrollbar_layer().child(
             components::scrollbar_bar("details-scrollbar", &scroll),

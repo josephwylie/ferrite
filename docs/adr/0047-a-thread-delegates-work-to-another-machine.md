@@ -356,3 +356,53 @@ Nothing here fences the link itself, and T3 does not either.
   environment it is not connected to through the linking one (`Read the
   thread on pc`). Ferrite's window opens only a machine it reaches, and
   sees a Delegate waiting only there.
+
+## Amendment (2026-12-22): a machine says how loaded it is
+
+With many agents running a machine slows down, and neither the operator
+nor an agent choosing where to work could tell why. Each Server now reads
+its own computer's load (`MachineLoad`).
+
+- **One reading** (`ferrite-server/src/machine_load.rs`), on a thread of its
+  own, answers everyone who asks: the details card's Machine load group
+  (`Op::MachineLoad`), `machine.load`, `machine.list` with `reach` and
+  through it the agents' `machine_list`, and the Server's own check. A
+  Server from before it answers `unsupported`: the group stays away, and
+  `machine_list` says `load: null`.
+- **What it reads.** The CPU's busy share and its tasks per core, memory,
+  and the volumes of the Store, the temp folder and every open Thread's
+  checkout. On Windows its commit too, called virtual memory ("commit" is
+  git's word here): an allocation fails once that is out, with physical
+  memory still free, so the shorter of the two is what is shown and warned
+  of.
+- **What it says is of now.** The busy share is over the time since the
+  last reading, or over half a second once that is 10 s old. An answer is
+  given again for a second from when it was measured, however often it is
+  asked for.
+- **What it does not know yet it leaves out.** Tasks per core are the last
+  minute's. Windows keeps no such average, so the Server samples its
+  processor queue every 5 s from its start. Until that is a minute old a CPU over 90% busy has no pressure
+  said of it, nor has the machine unless another part is pressed.
+- **Its pressure** is T3 Code's `elevated` and `severe`. A disk under the
+  less of 20 GB and 15%, then of 5 GB and 5% (`disk::LOW` and
+  `disk::SHORT`, the nav foot's own). Memory under 10%, then 5% available;
+  macOS's own word for it there. A CPU with 1.5, then 3 tasks a core,
+  however busy: Windows keeps a windowless agent's work on its efficiency
+  cores, which queued 5.9 tasks a core with the CPU 56% busy. Linux counts a
+  wait on a disk as a task, so there the CPU must be over 90% busy too. A pressure ends only once its reading is a quarter
+  back past its threshold, so it does not flap.
+- **The bars** are off until the card's menu shows them, and are asked for
+  every 5 s by the card as it draws: a shut card or a window that draws
+  nothing reads nothing.
+- **The warning** needs a look of its own. Every 30 s, while a window is
+  attached and an agent runs, the Server reads the load; severe pressure
+  that stands at two looks is said once in every window, left up, until
+  that pressure has ended. Only under pressure does it walk the processes,
+  to name the agents that take the most with all they started. Each warning
+  names at most three by what it warns of, memory or CPU, and none under
+  half a gigabyte or half a core; `heaviest` is both lists as one. The
+  walk takes 0.2 s of CPU a look with 480 processes on Windows, under 1% of a core. The
+  memory watchdog's own reading is of one Session's process, not of the
+  builds under it.
+- **Not taken from T3**: Linux's PSI, I/O pressure, and dismissing a
+  warning for an hour or a day.

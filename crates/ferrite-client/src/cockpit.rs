@@ -25,6 +25,7 @@ pub use ferrite_core::prompt_history::HistoryDirection;
 pub use ferrite_core::provider::ProviderChoice;
 use ferrite_core::checkout::WorkspaceChoice;
 use ferrite_core::header::LoadError;
+use ferrite_core::machine_load::MachineLoad;
 use ferrite_core::notifications::{DecisionNoticeId, NoticeId, Notifications};
 use ferrite_core::project::{ProjectId, Projects};
 use ferrite_core::prompt_queue::{mint_prompt_id, Admission, FollowUp};
@@ -1654,6 +1655,12 @@ impl Cockpit {
             .list_repo(project.project())
     }
 
+    /// How loaded `machine` is, read by its Server (`protocol::Op::MachineLoad`).
+    /// Answered later, as `list_dir`.
+    pub fn machine_load(&mut self, machine: MachineId) -> io::Result<Receiver<io::Result<MachineLoad>>> {
+        self.held_mut(machine)?.link.machine_load()
+    }
+
     /// Which repository each of `machine`'s Projects is, read where its
     /// Server runs, or here, off this thread, when this window runs its
     /// agents itself. Answered later, as `list_dir`.
@@ -1825,6 +1832,16 @@ impl Cockpit {
         let asked = machine.link.cancel_delegate(Op::CancelDelegate { thread, delegate });
         self.settle(key.machine());
         asked
+    }
+
+    /// The servers `key`'s agent has listening on its machine, read there
+    /// now. A Server from before the ask refuses it.
+    pub fn local_servers(
+        &mut self,
+        key: ThreadKey,
+    ) -> io::Result<Receiver<io::Result<Vec<ferrite_core::local_server::LocalServer>>>> {
+        let (machine, thread) = self.at_mut(key).ok_or_else(|| io::Error::from(gone()))?;
+        machine.link.local_servers(thread)
     }
 
     /// What a GitHub start's picker lists, read by `gh` where the Server
@@ -2684,6 +2701,7 @@ pub enum Asked {
     /// Show a toast (`notification.show`), ringing its chime; an
     /// important one stays up until dismissed.
     Notification {
+        machine: MachineId,
         title: String,
         body: Option<String>,
         sound: Option<ferrite_core::sound::Sound>,
