@@ -23,20 +23,20 @@ fn limits() -> ActivityLimits {
     }
 }
 
-struct Rng(u64);
+pub(super) struct Rng(pub u64);
 
 impl Rng {
-    fn next(&mut self) -> u64 {
+    pub fn next(&mut self) -> u64 {
         self.0 = self
             .0
             .wrapping_mul(6364136223846793005)
             .wrapping_add(1442695040888963407);
         self.0 >> 33
     }
-    fn below(&mut self, n: u64) -> u64 {
+    pub fn below(&mut self, n: u64) -> u64 {
         self.next() % n
     }
-    fn text(&mut self, max: u64) -> String {
+    pub fn text(&mut self, max: u64) -> String {
         let words = [
             "log", "mark", "base", "turn", "carry", "retain", "café", "naïve", "\n", "**bold**",
         ];
@@ -50,7 +50,7 @@ impl Rng {
 /// A seeded long Thread written through the store: turns of text and
 /// tools, usage cards, progress, model and session changes, child agents
 /// with aliases, queued prompts, resets, parks and a provider switch.
-fn write_thread(store: &Store, seed: u64, turns: usize) -> ThreadId {
+pub(super) fn write_thread(store: &Store, seed: u64, turns: usize) -> ThreadId {
     let binding = WorkspaceBinding::Main {
         checkout: "/fixture/repo".into(),
     };

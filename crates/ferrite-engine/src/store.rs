@@ -25,7 +25,9 @@ use ferrite_core::{transcript::Input, ThreadId};
 
 mod activity;
 mod base;
+pub mod history;
 use base::Tracker;
+pub use history::History;
 mod worker;
 #[cfg(any(test, feature = "test-support"))]
 pub use worker::lock as worker_lock;
@@ -2825,20 +2827,7 @@ impl ThreadSnapshot {
         > = std::collections::BTreeMap::new();
         let aliases = activity::Aliases::new(&self.records);
         for record in &self.records {
-            let timing = match record {
-                Record::Activity { observation } => observation.tool_duration(),
-                Record::ToolCompleted {
-                    id,
-                    duration_ms: Some(ms),
-                    ..
-                } => Some((
-                    Subject::Main,
-                    id.clone(),
-                    std::time::Duration::from_millis(*ms),
-                )),
-                _ => None,
-            };
-            if let Some((subject, id, duration)) = timing {
+            if let Some((subject, id, duration)) = record.tool_duration() {
                 timings
                     .entry(aliases.subject(subject))
                     .or_default()
