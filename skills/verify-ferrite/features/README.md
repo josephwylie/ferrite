@@ -74,3 +74,4 @@ exactly four H2s in order: `Sub-features`, `How to get to it (user POV)`,
 - [Sheets](./sheets.md): the five full-window dialogs, one at a time, and a cheap Factory Task.
 - [Popups](./popups.md): the five menus and cards in one slot, the keyboard and Escape.
 - [Files](./files.md): file tabs, moved along, shown and closed with the keyboard.
+- [Changes](./changes.md): the checkout's diff and a pull request's Code, each following what it shows.
