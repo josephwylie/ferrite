@@ -284,3 +284,41 @@ fn the_model_picker_opens_placed_and_its_cursor_follows_the_arrows(cx: &mut Test
     frames(b.cx, 50);
     assert_eq!(cursor(&b.view, b.cx), start, "and ↑ back");
 }
+
+/// The pointer rests on a prompt while an answer streams under it for
+/// longer than any redraw of the prompt's own: the row's controls stay
+/// shown when something at last draws every row again.
+#[gpui::test]
+fn a_resting_hover_outlives_a_stream_into_another_row(cx: &mut TestAppContext) {
+    let _clock = hold_wall_clock();
+    let b = solo("stale-row-hover", true, cx);
+    let shown = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, _| window.debug_text("prompt-sent-at"))
+            .is_some_and(|text| !text.is_empty())
+    };
+    b.send(0, SessionEvent::TextDelta { text: "The answer".into() });
+    tick(b.cx);
+    frames(b.cx, 300);
+    let time = b.cx.debug_bounds("prompt-sent-at").expect("the prompt's send time");
+    assert!(!shown(b.cx), "hidden at rest");
+    let beside = gpui::point(time.left() - px(60.), time.center().y);
+    b.cx.simulate_mouse_move(beside, None, gpui::Modifiers::none());
+    frames(b.cx, 300);
+    assert!(shown(b.cx), "shown under the pointer");
+    for _ in 0..30 {
+        b.send(0, SessionEvent::TextDelta { text: " goes on".into() });
+        tick(b.cx);
+        frames(b.cx, 100);
+    }
+    b.send(
+        0,
+        SessionEvent::ToolStarted {
+            id: "after-the-words".into(),
+            name: "Bash".into(),
+            input: serde_json::json!({ "command": "echo hi" }),
+        },
+    );
+    tick(b.cx);
+    frames(b.cx, 100);
+    assert!(shown(b.cx), "the pointer never left it");
+}

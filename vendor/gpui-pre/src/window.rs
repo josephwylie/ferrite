@@ -1266,6 +1266,28 @@ enum InputModality {
     Touch,
 }
 
+/// Ferrite's patch: the element an `on_hover` listener is on.
+#[derive(Clone, Debug)]
+pub struct HoverSource {
+    pub(crate) view: EntityId,
+    /// The element's own hover state, which the window drops with it.
+    pub(crate) element: std::rc::Weak<RefCell<bool>>,
+}
+
+impl HoverSource {
+    /// The view that painted the element: the one to notify for a change the
+    /// hover makes, rather than refreshing every view in the window.
+    pub fn view(&self) -> EntityId {
+        self.view
+    }
+
+    /// Whether the last frame still held the element listening, drawn afresh
+    /// or reused with a cached view. One that is gone never hears its leave.
+    pub fn is_mounted(&self) -> bool {
+        self.element.strong_count() > 0
+    }
+}
+
 /// Holds the state for a specific window.
 pub struct Window {
     pub(crate) handle: AnyWindowHandle,
@@ -1292,9 +1314,8 @@ pub struct Window {
     pub(crate) element_id_stack: SmallVec<[ElementId; 32]>,
     pub(crate) text_style_stack: Vec<TextStyleRefinement>,
     pub(crate) rendered_entity_stack: Vec<EntityId>,
-    /// Ferrite's patch: the view that painted the `on_hover` listener now
-    /// running (`hover_listener_view`).
-    pub(crate) hover_listener_view: Option<EntityId>,
+    /// Ferrite's patch: the element whose `on_hover` listener now runs.
+    pub(crate) hover_source: Option<HoverSource>,
     pub(crate) element_offset_stack: Vec<Point<Pixels>>,
     /// Ferrite's patch: translations applied after rounding (`with_transform_offset`).
     pub(crate) transform_offset_stack: Vec<Point<Pixels>>,
@@ -2154,7 +2175,7 @@ impl Window {
             element_id_stack: SmallVec::default(),
             text_style_stack: Vec::new(),
             rendered_entity_stack: Vec::new(),
-            hover_listener_view: None,
+            hover_source: None,
             element_offset_stack: Vec::new(),
             transform_offset_stack: Vec::new(),
             content_mask_stack: Vec::new(),
@@ -5625,11 +5646,10 @@ impl Window {
         self.rendered_entity_stack.last().copied().unwrap()
     }
 
-    /// Ferrite's patch: while an `on_hover` listener runs, the view that
-    /// painted it — the one to notify for a change the hover makes, rather
-    /// than refreshing every view in the window. `None` anywhere else.
-    pub fn hover_listener_view(&self) -> Option<EntityId> {
-        self.hover_listener_view
+    /// Ferrite's patch: while an `on_hover` listener runs, the element it is
+    /// on. `None` anywhere else.
+    pub fn hover_source(&self) -> Option<&HoverSource> {
+        self.hover_source.as_ref()
     }
 
     /// Ferrite's patch: whether a tooltip was drawn within `within` of now
