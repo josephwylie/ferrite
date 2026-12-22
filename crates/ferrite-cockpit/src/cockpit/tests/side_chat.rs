@@ -6,6 +6,21 @@ use super::*;
 use crate::cockpit::surfaces::SurfaceId;
 use ferrite_core::ThreadKey;
 
+/// A window on `core`, its settings and Panels in `dir`.
+fn window<'a>(
+    core: Cockpit,
+    dir: std::path::PathBuf,
+    cx: &'a mut TestAppContext,
+) -> (Entity<CockpitView>, &'a mut gpui::VisualTestContext) {
+    let prefs = Preferences {
+        dir,
+        ..Preferences::ephemeral()
+    };
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new_with_settings(core, Provider::Claude, prefs, cx));
+    cx.simulate_resize(gpui::size(px(1600.), px(700.)));
+    (view, cx)
+}
+
 /// One Thread whose agent can fork, holding a finished answer.
 fn answered<'a>(
     name: &str,
@@ -23,8 +38,7 @@ fn answered_among<'a>(
     let (core, fake) = cockpit(name, threads);
     *fake.native_controls.borrow_mut() = true;
     bind_production_keys(cx);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    cx.simulate_resize(gpui::size(px(1600.), px(700.)));
+    let (view, cx) = window(core, Preferences::ephemeral().dir, cx);
     fake.streams.borrow()[0]
         .send(SessionEvent::TextDelta {
             text: "alpha\n\n".into(),
@@ -1126,14 +1140,9 @@ fn a_side_chat_comes_back_after_a_restart(cx: &mut TestAppContext) {
     *fake.native_controls.borrow_mut() = true;
     let store = std::env::temp_dir().join(format!("ferrite-view-{}-side-chat-restart", std::process::id()));
     let dir = super::scratch("side-chat-restart-prefs");
-    let prefs = || Preferences {
-        dir: dir.clone(),
-        ..Preferences::ephemeral()
-    };
     bind_production_keys(cx);
     let ids = {
-        let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new_with_settings(core, Provider::Claude, prefs(), cx));
-        cx.simulate_resize(gpui::size(px(1600.), px(700.)));
+        let (view, cx) = window(core, dir.clone(), cx);
         tick(cx);
         let say = |at: usize, text: &str| {
             let stream = fake.streams.borrow()[at].clone();
@@ -1166,8 +1175,7 @@ fn a_side_chat_comes_back_after_a_restart(cx: &mut TestAppContext) {
     parked.sort();
     assert_eq!(parked.len(), 2, "the Thread and its fork");
     let _ = core.reopen(parked[0]);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new_with_settings(core, Provider::Claude, prefs(), cx));
-    cx.simulate_resize(gpui::size(px(1600.), px(700.)));
+    let (view, cx) = window(core, dir, cx);
     for _ in 0..4 {
         tick(cx);
     }
