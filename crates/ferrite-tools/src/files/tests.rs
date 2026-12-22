@@ -997,6 +997,18 @@ fn a_page_shows_every_part_of_a_line_taller_than_the_view(cx: &mut TestAppContex
     assert!(editor.read_with(cx, |editor, _| editor.caret_drawn_in_view_for_test()));
 }
 
+/// Undo before anything is typed leaves the file as it was opened.
+#[gpui::test]
+fn undo_with_nothing_typed_leaves_the_file_alone(cx: &mut TestAppContext) {
+    let (_view, _kept, file, editor, cx) = open_editor("undo-nothing", cx);
+    let before = std::fs::read_to_string(&file).unwrap();
+    type_into("", cx);
+    cx.simulate_keystrokes("cmd-z");
+    pause_and_settle(cx);
+    assert_eq!(editor.read_with(cx, |editor, _| editor.text().to_string()), before);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+}
+
 /// What is typed in the middle of the view leaves the view where it is.
 #[gpui::test]
 fn typing_moves_the_view_only_when_the_caret_leaves_it(cx: &mut TestAppContext) {

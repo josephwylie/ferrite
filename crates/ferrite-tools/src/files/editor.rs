@@ -129,6 +129,7 @@ impl Editor {
         let mut text = Line::default();
         let on_disk = save::fingerprint(source.as_bytes());
         text.set(source);
+        text.forget_edits();
         text.place_caret(0);
         let mut editor = Self {
             path: path.to_path_buf(),
