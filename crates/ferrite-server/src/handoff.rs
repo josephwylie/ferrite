@@ -42,7 +42,8 @@ use ferrite_engine::store::Store;
 
 use self::predecessor::Predecessor;
 use super::wake::Wakes;
-use super::{launch_threads, revive_launch, Server};
+use super::launch::{launch_threads, Launch};
+use super::Server;
 
 /// The hand-off this build writes, and the only one it takes on.
 const VERSION: u32 = 1;
@@ -405,8 +406,9 @@ impl Server {
         self.tools.hold_for_restart(pending);
     }
 
-    /// Take up what the Server this one replaces carried, then reopen the
-    /// Threads it did not hand over.
+    /// Take up what the Server this one replaces carried, then open the
+    /// Threads it did not hand over. Their logs are replayed while the
+    /// Server already welcomes its windows (`finish_launch`).
     pub(super) fn boot(&mut self, carried: Option<Carried>, reopen: Vec<ThreadId>) {
         if let Some(Carried {
             server:
@@ -437,11 +439,8 @@ impl Server {
                 })
                 .unwrap_or_default();
             self.thaw_hosted(hosted);
-            // What a thaw that failed published goes into its ring before
-            // the reopening below lets the rest go untold.
-            self.broadcast();
         }
-        revive_launch(&mut self.engine, reopen);
+        self.launch = Some(Launch::start(&mut self.engine, reopen, &self.heard));
     }
 }
 

@@ -247,6 +247,7 @@ impl Facts {
             delegated_from: self.delegated_from,
             request: self.request,
             cap: self.cap,
+            pin: self.pin,
             pr_watch: self.pr_watch,
             delegates: self.delegates,
             summary: None,

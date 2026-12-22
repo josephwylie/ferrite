@@ -635,51 +635,64 @@ impl Seek for LogRead {
     }
 }
 
-/// A log's lines read from its end backwards (`Store::backwards`).
+/// One log's lines from its end back (`Store::backwards`), read a chunk at a
+/// time into one buffer.
 struct Backwards {
     file: LogRead,
     floor: u64,
-    /// Where the bytes in `pending` begin in the file.
+    /// `buffer[from..to]` is what was read and not yet answered, `from` at
+    /// the log's offset `start`.
+    buffer: Vec<u8>,
+    from: usize,
+    to: usize,
     start: u64,
-    /// Bytes read but not yet yielded: the tail of an unfinished line.
-    pending: Vec<u8>,
     done: bool,
 }
 
-impl Iterator for Backwards {
-    type Item = (u64, Vec<u8>);
+impl Backwards {
+    const CHUNK: usize = 64 * 1024;
 
-    fn next(&mut self) -> Option<Self::Item> {
-        const CHUNK: u64 = 64 * 1024;
+    /// The line before the last one answered, with its offset.
+    fn next_line(&mut self) -> Option<(u64, &[u8])> {
         if self.done {
             return None;
         }
+        let mut unsearched = self.to;
         loop {
-            if let Some(at) = self.pending.iter().rposition(|byte| *byte == b'\n') {
-                let line = self.pending.split_off(at + 1);
-                self.pending.pop(); // the newline before it
-                return Some((self.start + at as u64 + 1, line));
+            if let Some(newline) = memchr::memrchr(b'\n', &self.buffer[self.from..unsearched]) {
+                let line = self.from + newline + 1..std::mem::replace(&mut self.to, self.from + newline);
+                return Some((self.start + newline as u64 + 1, &self.buffer[line]));
             }
             if self.start <= self.floor {
                 self.done = true;
-                return Some((self.floor, std::mem::take(&mut self.pending)));
+                return Some((self.floor, &self.buffer[self.from..self.to]));
             }
-            // Read the chunk before what is pending; a line longer than any
-            // chunk just takes more of them.
-            let from = self.start.saturating_sub(CHUNK).max(self.floor);
-            let mut chunk = vec![0; (self.start - from) as usize];
-            let read = self
-                .file
-                .seek(io::SeekFrom::Start(from))
-                .and_then(|_| self.file.read_exact(&mut chunk));
-            if read.is_err() {
+            if self.read_chunk().is_err() {
                 self.done = true;
                 return None;
             }
-            chunk.extend_from_slice(&self.pending);
-            self.pending = chunk;
-            self.start = from;
+            unsearched = self.from + Self::CHUNK.min(self.to - self.from);
         }
+    }
+
+    /// Read the chunk before what is held; a line longer than any chunk
+    /// just takes more of them.
+    fn read_chunk(&mut self) -> io::Result<()> {
+        let chunk = (self.start - self.floor).min(Self::CHUNK as u64) as usize;
+        if self.from < chunk {
+            let held = self.to - self.from;
+            let size = self.buffer.len().max(2 * (held + chunk));
+            let mut buffer = std::mem::take(&mut self.buffer);
+            buffer.resize(size, 0);
+            buffer.copy_within(self.from..self.to, size - held);
+            (self.buffer, self.from, self.to) = (buffer, size - held, size);
+        }
+        let start = self.start - chunk as u64;
+        self.file.seek(io::SeekFrom::Start(start))?;
+        self.file.read_exact(&mut self.buffer[self.from - chunk..self.from])?;
+        self.from -= chunk;
+        self.start = start;
+        Ok(())
     }
 }
 
@@ -1370,13 +1383,13 @@ impl Store {
     /// no known activity: `None`, so never listed as recent.
     pub fn last_activity(&self, id: ThreadId) -> Option<SystemTime> {
         let touched = self.last_used(id)?;
-        let lines = self.backwards(id, 0).ok()?;
+        let mut lines = self.backwards(id, 0).ok()?;
         let end = fs::metadata(self.log_path(id)).map_or(0, |meta| meta.len());
-        for (at, line) in lines {
+        while let Some((at, line)) = lines.next_line() {
             if end.saturating_sub(at) > ACTIVITY_SCAN {
                 break;
             }
-            let Ok(record) = serde_json::from_slice::<serde_json::Value>(&line) else {
+            let Ok(record) = serde_json::from_slice::<serde_json::Value>(line) else {
                 continue;
             };
             let stamp = match record.get("type").and_then(serde_json::Value::as_str) {
@@ -1418,7 +1431,8 @@ impl Store {
         let mut after = Summary::default();
         let mut reset = false;
         let mut marked = None;
-        for (_, line) in self.backwards(id, first.len() as u64)? {
+        let mut lines = self.backwards(id, first.len() as u64)?;
+        while let Some((_, line)) = lines.next_line() {
             let kinds = [
                 &br#"{"type":"prompt","#[..],
                 br#"{"type":"wake","#,
@@ -1431,7 +1445,7 @@ impl Store {
                 continue;
             }
             // A crash's fragment may start like a record; it is not one.
-            let Ok(record) = serde_json::from_slice::<Record>(&line) else {
+            let Ok(record) = serde_json::from_slice::<Record>(line) else {
                 continue;
             };
             if facts.is_none() {
@@ -1603,8 +1617,10 @@ impl Store {
         Ok(Backwards {
             file,
             floor,
+            buffer: Vec::new(),
+            from: 0,
+            to: 0,
             start: end.max(floor),
-            pending: Vec::new(),
             done: len <= floor,
         })
     }
@@ -1920,20 +1936,23 @@ impl Store {
         let header: Header = serde_json::from_slice(first).map_err(|_| LoadError::Corrupt {
             detail: format!("thread {id} has no readable header"),
         })?;
-        let mark = self.backwards(id, header_end)?.find_map(|(at, line)| {
+        let mut lines = self.backwards(id, header_end)?;
+        let mut mark = None;
+        while let Some((at, line)) = lines.next_line() {
             if !line.starts_with(br#"{"type":"mark""#) {
-                return None;
+                continue;
             }
-            match serde_json::from_slice::<Record>(&line) {
-                Ok(Record::Mark {
-                    facts,
-                    summary,
-                    base,
-                    ..
-                }) => Some((at, line.len() as u64 + 1, facts, summary, base)),
-                _ => None,
+            if let Ok(Record::Mark {
+                facts,
+                summary,
+                base,
+                ..
+            }) = serde_json::from_slice::<Record>(line)
+            {
+                mark = Some((at, line.len() as u64 + 1, facts, summary, base));
+                break;
             }
-        });
+        }
         let (from, mut facts, mut summary) = match &mark {
             Some((at, _, facts, summary, _)) => (*at, facts.clone(), summary.clone()),
             // Read from the header on, so the counts are exact.

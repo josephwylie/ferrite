@@ -5,7 +5,8 @@ Status: accepted 2026-10-15 (Herdr benchmark, Hygiene). Amended
 to stagger; `revive_after` and `LAUNCH_STAGGER` are gone. The
 preparation still runs ahead of every start. Amended 2026-11-17: a first
 send's new Thread prepares its checkout this way too. Amended 2026-12-02:
-a Server's launch reads its open Threads side by side (below).
+a Server's launch reads its open Threads side by side (below). Amended
+2026-12-22: it welcomes its windows before their logs are replayed (below).
 
 ## Context
 
@@ -98,15 +99,45 @@ Thread and 439 ms with twenty.
   them in in launch order, which is the roster's, whichever read finishes
   first. Only the Threads being read are held whole. Each one is let go to
   its digest once taken in, as before.
-- Nothing is answered before every open Thread is taken in. The Server
-  serves once the launch is done. Connections are accepted from the
-  start, and what they ask waits in arrival order. No reply can then omit
-  an open Thread, and nothing can act on one not yet open: a snapshot,
-  `thread.list`, the Factory, a PR watch or a Delegate would otherwise see
-  a Thread still being read as closed. The launch lasts about as long as
+- Nothing is answered before every open Thread is taken in (amended below:
+  the welcome is). The Server serves once the launch is done. Connections are
+  accepted from the start, and what they ask waits in arrival order. No
+  reply can then omit an open Thread, and nothing can act on one not yet
+  open: a snapshot, `thread.list`, the Factory, a PR watch or a Delegate
+  would otherwise see a Thread still being read as closed. The launch lasts about as long as
   its slowest read while there are no more Threads than cores.
 - A launch's replay goes out to nobody. No window has attached and no ring
   holds the Thread, so its journal is settled before it is taken in. The
   pump no longer encodes every replayed input only to drop it.
 - Every other reopening (`revive`, `thread.revive`) reads and takes in on
   the pump, in the order it always did.
+
+## Amendment (2026-12-22): a window is welcomed before the logs are replayed
+
+The window opens once its Server has answered it, so the slowest replay was
+part of every start of the app: a Thread whose log names no replay base is
+read whole, and one log of 180 MB held the window back for as long as that
+took.
+
+- The launch lists every open Thread before the Server hears anyone
+  (`Launch::start`, from `Server::boot`), then starts the replays and takes
+  each in as it lands (`Server::finish_launch`). The order they are listed in
+  is the roster's, whichever replay lands first.
+- A Thread not replayed yet is a `Listed` in the Engine, beside its Threads
+  and never among them, so nothing that walks the Threads meets a half-made
+  one. It is what the log's header and tail say: a `ThreadState` marked
+  `replaying`, and an outline digest with what the nav names and orders a row
+  by (its first prompt, when it was last used, its turn and Subagent counts).
+  How its last turn ended, its Wall card and its changed files come with the
+  digest its replay is folded into, and taking the replay in removes the
+  `Listed`.
+- Not chosen: opening each log's writer before the welcome and replaying
+  after it. The writer checks up to 1 MB of tail records per Thread, which
+  with twenty Threads was most of what the welcome then waited for.
+- Only the welcome and the snapshot are answered early. Every other thing a
+  client or an API caller asks waits for the last replay, in the order it
+  came, and the Factory, the PR watches and the Delegates take no step
+  before it. So `thread.list` still names every open Thread, and a prompt
+  never reaches a Thread whose conversation is not known yet.
+- A log that lists but will not replay parks its Thread, as one that did not
+  open was left parked before. The windows see it leave the roster.

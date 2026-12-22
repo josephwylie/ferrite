@@ -95,6 +95,8 @@ pub struct ThreadMeta {
     pub request: Option<String>,
     /// The most its agent may do without asking.
     pub cap: Option<crate::runtime_mode::RuntimeMode>,
+    /// The account it is pinned to (ADR 0055).
+    pub pin: Option<crate::account::Account>,
     pub pr_watch: crate::pull_request::WatchFact,
     pub delegates: crate::delegate::Delegates,
     /// The counts a parked row shows, read off the log's tail; `None` for

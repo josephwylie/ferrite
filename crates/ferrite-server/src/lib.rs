@@ -13,7 +13,7 @@
 #[path = "../../ferrite-core/src/test_temp.rs"]
 mod test_temp;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::io;
 use std::path::PathBuf;
@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use ferrite_engine::api::tools::Tools;
 use ferrite_engine::api::Api;
-use ferrite_engine::engine::{Engine, Reopened};
+use ferrite_engine::engine::Engine;
 use ferrite_engine::connection::{self, ClientId, Connection, Heard, Ring};
 use ferrite_core::doorbell::{self, Hears};
 use ferrite_core::link;
@@ -32,7 +32,6 @@ use ferrite_core::protocol::{
     self, Capability, ClientMessage, ClosedBy, Command, Done, ErrorCode, Op, ServerInfo,
     ServerMessage, When, WireError, WireFile, WireHandle,
 };
-use ferrite_core::header::LoadError;
 use ferrite_core::provider::Provider;
 use ferrite_core::roster::DraftId;
 use ferrite_engine::providers::clis::{Clis, Host};
@@ -55,6 +54,7 @@ mod drive;
 mod factory;
 mod github;
 mod handoff;
+mod launch;
 pub mod peers;
 mod places;
 mod pr_watch;
@@ -382,72 +382,6 @@ pub fn fixture_browser_machine(
     }))
 }
 
-/// The Threads whose Panes were open when the last Server stopped — after
-/// a crash, a reboot or a restart — which resume without a window. A store
-/// from before open-state persistence falls back once to its most recently
-/// used Thread, creation order breaking ties; an intentionally all-parked
-/// store opens none, and a window offers a Draft instead (#29).
-fn launch_threads(store: &Store) -> Vec<ThreadId> {
-    if store.tracks_open_state() {
-        return store.open_threads().unwrap_or_default();
-    }
-    store
-        .thread_ids()
-        .unwrap_or_default()
-        .into_iter()
-        .max_by_key(|thread| (store.last_used(*thread), *thread))
-        .into_iter()
-        .collect()
-}
-
-/// Reopen each Thread with nothing running in it (ADR 0032, 0018). No
-/// window is attached yet. Each log is read and replayed on a thread of its
-/// own, as many at once as there are cores, and taken in in launch order,
-/// the roster's: only the Threads being read are held whole, and each is
-/// let go to its digest as soon as it is taken in. The Server serves once
-/// every one is, so whoever asks meanwhile waits and is answered about all
-/// of them.
-fn revive_launch(engine: &mut Engine, threads: Vec<ThreadId>) {
-    engine.set_watched(BTreeSet::new());
-    let at_once = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-    let mut threads = threads.into_iter();
-    let mut reading = VecDeque::new();
-    loop {
-        let room = at_once - reading.len();
-        let next = threads.by_ref().take(room);
-        reading.extend(next.map(|thread| (thread, read_later(engine, thread))));
-        let Some((thread, read)) = reading.pop_front() else {
-            return;
-        };
-        let read = read
-            .recv()
-            .unwrap_or_else(|_| Err(LoadError::Io(io::Error::other("its read panicked"))));
-        match read {
-            Ok(reopened) => engine.take_unwatched(reopened),
-            Err(error) => ferrite_core::log!("thread {thread} could not be revived: {error:?}"),
-        }
-        // Nobody to tell: a window attaching reads the snapshot.
-        drop(engine.take_messages());
-    }
-}
-
-/// `thread`'s reopening, read on a thread of its own.
-fn read_later(engine: &Engine, thread: ThreadId) -> Receiver<Result<Reopened, LoadError>> {
-    let (read, reopened) = mpsc::sync_channel(1);
-    match engine.reopen_later(thread) {
-        Ok(reopen) => {
-            std::thread::spawn(move || {
-                ferrite_core::spawn::serve_the_operator();
-                let _ = read.send(reopen.read());
-            });
-        }
-        Err(error) => {
-            let _ = read.send(Err(error));
-        }
-    }
-    reopened
-}
-
 struct Client {
     connection: Connection,
     /// Said hello in a generation this Server speaks.
@@ -525,6 +459,9 @@ struct Server {
     info: ServerInfo,
     id: ServerId,
     clients: BTreeMap<ClientId, Client>,
+    /// The open Threads whose logs are still being replayed (`boot`), until
+    /// every one is.
+    launch: Option<launch::Launch>,
     /// Each watched open Thread's recent inputs, for a client that
     /// reconnects. A Thread no client has watched has none: nobody holds a
     /// `seq` to resume from, so a boot's replay never fills one.
@@ -683,6 +620,7 @@ impl Server {
             info,
             id,
             clients: BTreeMap::new(),
+            launch: None,
             rings: HashMap::new(),
             decisions: BTreeSet::new(),
             told_watched: None,
@@ -755,6 +693,7 @@ impl Server {
     fn serve(mut self, hear: Receiver<Heard>) -> i32 {
         ferrite_core::spawn::serve_the_operator();
         self.accounts_to_engine();
+        self.finish_launch(&hear);
         let mut bell = Bell::new(self.heard.clone());
         let mut wait = self.pace.busy;
         loop {

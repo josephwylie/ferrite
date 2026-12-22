@@ -84,6 +84,7 @@ impl Parked {
             delegated_from: None,
             request: None,
             cap: None,
+            pin: None,
             pr_watch: Default::default(),
             delegates: Default::default(),
             summary: None,

@@ -2589,6 +2589,12 @@ pub struct ThreadState {
     /// The Server's titler is writing its title from its first prompt.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub titling: bool,
+    /// The Server started a moment ago and still replays its log: it is
+    /// open, its digest says what the log's tail does, and how its last turn
+    /// ended, its Wall card and its changed files come with the next one.
+    /// What is asked of the Server waits until no Thread says so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replaying: bool,
     /// The account its Session runs on, or with none, the one its next
     /// turn runs on. Absent from a Server before accounts, whose Sessions
     /// all ran on the CLI's own sign-in.

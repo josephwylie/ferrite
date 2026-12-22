@@ -60,6 +60,7 @@ mod history;
 #[cfg(any(test, feature = "test-support"))]
 mod probe;
 mod launch_args;
+mod listed;
 mod parked;
 mod queue;
 mod reopen;
@@ -76,6 +77,7 @@ use threads::Threads;
 pub use handoff::{
     BootIdentity, EngineHandoff, Frozen, Given, ThawFailure, ThreadHandoff, Unfreezable,
 };
+pub use listed::Listed;
 pub use reopen::{Reopen, Reopened};
 pub use subagents::{ManagedStatus, ManagedSubagentInfo, ManagedSubagentSpec};
 pub use windows::WindowId;
@@ -1031,6 +1033,7 @@ impl Thread {
                 errors
             },
             titling: self.titling.writing(),
+            replaying: false,
         }
     }
 
@@ -1369,6 +1372,9 @@ impl Thread {
 
 pub struct Engine {
     threads: Threads,
+    /// The open Threads a launch still replays the logs of. None of them is
+    /// in `threads`, so nothing can be asked of one, until it is taken in.
+    listed: BTreeMap<ThreadId, Listed>,
     store: Store,
     /// The workspace registry (#29): registered projects and their
     /// worktrees, living beside the Thread logs. The selector reads it; the
@@ -1487,6 +1493,7 @@ impl Engine {
         let limit_cache = crate::providers::limits::LimitCache::load(store.dir());
         Ok(Self {
             threads: Threads::default(),
+            listed: BTreeMap::new(),
             store,
             registry,
             open: Vec::new(),
@@ -3188,7 +3195,7 @@ impl Engine {
     /// Threads the store holds that no Pane is showing — what a restart finds,
     /// and what "reopen" reopens.
     pub fn parked(&self) -> io::Result<Vec<ThreadId>> {
-        parked_ids(&self.store, &self.threads)
+        parked_ids(&self.store, &self.threads, &self.listed)
     }
 
     /// A parked Thread's binding, read from its log's header; `None` for an
@@ -5065,6 +5072,7 @@ impl Engine {
                 .threads
                 .iter()
                 .map(|(&id, _)| self.thread_state(id))
+                .chain(self.listed.values().map(|listed| listed.state.clone()))
                 .collect(),
             roster: SharedRoster {
                 open: self.open.clone(),
@@ -5083,6 +5091,10 @@ impl Engine {
                         let digest = self.published.get(&thread)?.digest.clone()?;
                         Some(protocol::ThreadDigest { thread, digest })
                     })
+                    .chain(self.listed.iter().map(|(&thread, listed)| protocol::ThreadDigest {
+                        thread,
+                        digest: listed.digest.clone(),
+                    }))
                     .collect(),
             ),
             factory: None,
@@ -5649,8 +5661,8 @@ impl Engine {
     /// Publish the parked Threads' rows once they are all read: only the
     /// rows of Threads that changed are read again.
     fn publish_parked(&mut self) {
-        let (store, threads) = (&self.store, &self.threads);
-        let parked = || parked_ids(store, threads).unwrap_or_default();
+        let (store, threads, listed) = (&self.store, &self.threads, &self.listed);
+        let parked = || parked_ids(store, threads, listed).unwrap_or_default();
         let Some(rows) = self.parked_listing.poll(store, parked) else {
             return;
         };
@@ -6544,11 +6556,15 @@ fn apply_move(store: &Store, id: ThreadId, state: &mut Thread, moved: Move) -> b
 }
 
 /// The Threads `store` holds that are not `open`, in creation order.
-fn parked_ids(store: &Store, open: &Threads) -> io::Result<Vec<ThreadId>> {
+fn parked_ids(
+    store: &Store,
+    open: &Threads,
+    listed: &BTreeMap<ThreadId, Listed>,
+) -> io::Result<Vec<ThreadId>> {
     Ok(store
         .thread_ids()?
         .into_iter()
-        .filter(|id| !open.contains_key(id))
+        .filter(|id| !open.contains_key(id) && !listed.contains_key(id))
         .collect())
 }
 

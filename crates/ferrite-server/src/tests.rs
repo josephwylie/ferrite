@@ -10,7 +10,9 @@ use std::sync::mpsc::Sender;
 use ferrite_core::doorbell;
 use std::time::Instant;
 
+use super::launch::launch_threads;
 use super::*;
+use ferrite_core::header::LoadError;
 use ferrite_client::cockpit::mirror::Mirrors;
 use ferrite_engine::engine::{SpawnRequest, Spawner};
 use ferrite_core::link::{Attached, Client};
@@ -1993,6 +1995,21 @@ pub(super) fn spawn() -> (Box<dyn Spawner>, Receiver<doorbell::Sender<SessionEve
     (Box::new(spawner), providers)
 }
 
+/// Reopen every Thread the last Server on `store` left open, as a boot does.
+fn reopen_all(engine: &mut Engine, store: &Path) {
+    let (heard, _hear) = mpsc::channel();
+    let threads = launch_threads(&Store::open(store).unwrap());
+    let mut launch = launch::Launch::start(engine, threads, &heard);
+    take_in_all(&mut launch, engine);
+}
+
+fn take_in_all(launch: &mut launch::Launch, engine: &mut Engine) {
+    while launch.left > 0 {
+        launch.take_in(engine);
+        std::thread::yield_now();
+    }
+}
+
 /// A Thread an earlier Server left open, and this one's Engine on the same
 /// Store after its boot reopened it, its agents started by `spawner`.
 fn restored(name: &str, spawner: Box<dyn Spawner>) -> (Engine, ThreadId) {
@@ -2016,7 +2033,7 @@ fn restored_after(
     first.halt_sessions();
     drop(first);
     let mut next = engine(&store, spawner);
-    revive_launch(&mut next, launch_threads(&Store::open(&store).unwrap()));
+    reopen_all(&mut next, &store);
     // A window shows it.
     next.set_watched([thread].into());
     (next, thread)
@@ -2036,7 +2053,7 @@ fn restored_unwatched(name: &str) -> (Engine, ThreadId) {
     drop(first);
     let (spawner, _providers) = spawn();
     let mut next = engine(&store, spawner);
-    revive_launch(&mut next, launch_threads(&Store::open(&store).unwrap()));
+    reopen_all(&mut next, &store);
     (next, thread)
 }
 
@@ -2120,7 +2137,7 @@ fn a_boot_reopens_every_open_thread_without_starting_its_agent() {
 
     let (spawner, resumed) = spawn();
     let mut next = engine(&store, spawner);
-    revive_launch(&mut next, launch_threads(&Store::open(&store).unwrap()));
+    reopen_all(&mut next, &store);
     assert_eq!(next.threads(), vec![one, two]);
     assert!(resumed.try_recv().is_err(), "no agent started");
 }
@@ -2153,7 +2170,7 @@ fn a_boot_starts_the_agent_of_a_thread_with_queued_prompts() {
 
     let (spawner, resumed) = spawn();
     let mut next = engine(&store, spawner);
-    revive_launch(&mut next, launch_threads(&Store::open(&store).unwrap()));
+    reopen_all(&mut next, &store);
     assert_eq!(next.threads(), vec![idle, queued]);
     resumed
         .recv_timeout(PATIENCE)
@@ -2201,7 +2218,7 @@ fn a_boot_keeps_the_roster_order_whatever_order_the_logs_are_read_in() {
 
     let (spawner, _resumed) = spawn();
     let mut next = engine(&store, spawner);
-    revive_launch(&mut next, launch_threads(&Store::open(&store).unwrap()));
+    reopen_all(&mut next, &store);
     assert_eq!(next.open_threads(), threads.as_slice());
     let titles: BTreeMap<ThreadId, Option<String>> = next
         .snapshot()
@@ -2220,7 +2237,70 @@ fn a_boot_keeps_the_roster_order_whatever_order_the_logs_are_read_in() {
     );
 }
 
-/// A caller who asks while the launch is still reading the open Threads
+/// A Server on `store` as its boot leaves it, whose replays land only once
+/// the Sender answered is used or dropped.
+fn boot_replaying(store: PathBuf, heard: mpsc::Sender<Heard>, hear: Receiver<Heard>) -> mpsc::Sender<()> {
+    let (land, landing) = mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let id = server_id::open(&store).unwrap();
+        let opened = Store::open(&store).unwrap();
+        let reopen = launch_threads(&opened);
+        let (spawner, _sessions) = spawn();
+        let engine = Engine::try_new(opened, spawner).unwrap();
+        let info = ServerInfo {
+            version: "0.9.0".into(),
+            executable: "/bin/ferrite".into(),
+        };
+        let (_, renders) = render::remote();
+        let settings_dir = store.parent().unwrap().to_path_buf();
+        let mut server = Server::new(engine, info, id, renders, Arc::default(), settings_dir, heard);
+        server.boot(None, reopen);
+        let launch = server.launch.as_mut().unwrap();
+        let (forward, held) = mpsc::channel();
+        let landed = std::mem::replace(&mut launch.replays, held);
+        let heard = server.heard.clone();
+        std::thread::spawn(move || {
+            let _ = landing.recv();
+            for replayed in landed {
+                forward.send(replayed).unwrap();
+                heard.send(Heard::Rang).unwrap();
+            }
+        });
+        server.serve(hear)
+    });
+    land
+}
+
+/// A window is welcomed before any open Thread's log is replayed: it lists
+/// each by its first prompt, says it is still replaying, and hears of its
+/// history once that has landed.
+#[test]
+fn a_window_is_welcomed_while_the_open_threads_are_still_replaying() {
+    let (store, threads) = left_open("launch-welcome", 3);
+    let address = link::address(&store);
+    let (heard, hear) = mpsc::channel();
+    connection::accept_all(link::listen(&address).unwrap(), heard.clone(), link::LAGGED_BYTES).unwrap();
+    let land = boot_replaying(store, heard, hear);
+
+    let mut window = attach(&address);
+    for (nth, &thread) in threads.iter().enumerate() {
+        let shown = window.digest(thread).unwrap();
+        assert_eq!(shown.prompt_title, Some(asked(nth)));
+        assert_eq!(shown.turns, 1);
+        assert_eq!(shown.outcome, None, "no replay has said how it ended");
+    }
+    window.watch(threads[0], None);
+
+    drop(land);
+    window.until(|window| window.mirrors.view(threads[0]).unwrap().history_loaded());
+    assert_eq!(
+        window.digest(threads[0]).unwrap().outcome,
+        Some(ferrite_core::protocol::WireOutcome::Completed)
+    );
+    assert!(window.said(threads[0])[0].contains(&asked(0)));
+}
+
+/// A caller who asks while the launch is still replaying the open Threads
 /// waits for it: the first answer names every one of them, in order.
 #[test]
 fn a_request_made_during_the_launch_is_answered_about_every_open_thread() {
@@ -2231,22 +2311,9 @@ fn a_request_made_during_the_launch_is_answered_about_every_open_thread() {
     ferrite_engine::api::accept_all(link::listen(&api).unwrap(), &api, heard.clone()).unwrap();
     let mut caller = caller(&api);
     caller.ask("1", "thread.list", serde_json::json!({}));
+    let land = boot_replaying(store, heard, hear);
 
-    std::thread::spawn(move || {
-        let id = server_id::open(&store).unwrap();
-        let opened = Store::open(&store).unwrap();
-        let reopen = launch_threads(&opened);
-        let (spawner, _sessions) = spawn();
-        let mut engine = Engine::try_new(opened, spawner).unwrap();
-        revive_launch(&mut engine, reopen);
-        let info = ServerInfo {
-            version: "0.9.0".into(),
-            executable: "/bin/ferrite".into(),
-        };
-        let (_, renders) = render::remote();
-        let settings_dir = store.parent().unwrap().to_path_buf();
-        Server::new(engine, info, id, renders, Arc::default(), settings_dir, heard).serve(hear)
-    });
+    drop(land);
     let listed = caller.next();
     assert_eq!(listed["id"], "1", "{listed}");
     let named: Vec<serde_json::Value> = listed["result"]["threads"]
@@ -2256,6 +2323,31 @@ fn a_request_made_during_the_launch_is_answered_about_every_open_thread() {
         .map(|thread| thread["thread"].clone())
         .collect();
     assert_eq!(serde_json::Value::Array(named), serde_json::json!(threads));
+}
+
+/// A Thread whose log will not replay leaves the roster it was welcomed in,
+/// and the others stay.
+#[test]
+fn a_thread_whose_log_will_not_replay_is_parked_once_the_launch_knows() {
+    let (store, threads) = left_open("launch-corrupt", 2);
+    let (spawner, _sessions) = spawn();
+    let mut next = engine(&store, spawner);
+    let (heard, _hear) = mpsc::channel();
+    let mut launch = launch::Launch::start(&mut next, threads.clone(), &heard);
+    let landed: Vec<_> = launch.replays.iter().collect();
+    let (replay, replays) = mpsc::channel();
+    launch.replays = replays;
+    for (thread, replayed) in landed {
+        let replayed = match thread == threads[0] {
+            true => Err(LoadError::Corrupt { detail: "torn".into() }),
+            false => replayed,
+        };
+        replay.send((thread, replayed)).unwrap();
+    }
+    assert_eq!(next.open_threads(), threads.as_slice());
+    take_in_all(&mut launch, &mut next);
+    assert_eq!(next.open_threads(), &threads[1..]);
+    assert_eq!(next.parked().unwrap(), vec![threads[0]]);
 }
 
 /// What an agent was started with.

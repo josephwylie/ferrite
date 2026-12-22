@@ -261,7 +261,9 @@ impl Engine {
         state.first_prompt_sent = revival.prompted();
         state.read_back_at = read_at;
 
+        state.sync_server_holds();
         let owes_delivery = state.native_queue.holds_unsent();
+        self.listed.remove(&thread);
         self.threads.insert(thread, state);
         self.note_open(thread);
         // Queued prompts the provider keeps are sent only by a running agent.

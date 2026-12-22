@@ -296,6 +296,7 @@ fn state() -> ThreadState {
         wants_listing: false,
         history_errors: vec![],
         titling: false,
+        replaying: false,
         account: WireAccount::Cli,
         pin: None,
     }
@@ -3188,6 +3189,16 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 state: ThreadState {
                     title: None,
                     titling: true,
+                    ..state()
+                },
+            }),
+        ),
+        (
+            "thread_replaying",
+            Sample::Server(ServerMessage::Thread {
+                revision: 18,
+                state: ThreadState {
+                    replaying: true,
                     ..state()
                 },
             }),
