@@ -262,6 +262,15 @@ impl Editor {
         self.closing && !self.is_dirty()
     }
 
+    /// A close that waits on an answer in the status bar.
+    pub fn is_closing_stuck(&self) -> bool {
+        self.closing
+            && matches!(
+                self.save,
+                SaveState::Failed(_) | SaveState::Conflict | SaveState::ReloadFailed(_)
+            )
+    }
+
     fn begin_save(&mut self, overwrite: bool, cx: &mut Context<Self>) {
         self.pause = None;
         let blocked = matches!(self.save, SaveState::Saving(_))

@@ -533,6 +533,7 @@ impl FilesView {
                 editor::Event::Edited => files.tabs[at].preview = false,
                 editor::Event::Settled if !editor.read(cx).is_closing_clean() => {
                     files.tabs[at].follow_text(editor.read(cx), cx);
+                    view.show_question(thread, at, cx);
                 }
                 editor::Event::Settled | editor::Event::Discard => {
                     let path = files.tabs[at].path.clone();
@@ -654,10 +655,23 @@ impl FilesView {
         };
         if let TabBody::Code(editor) = &files.tabs[at].body {
             if !editor.update(cx, |editor, cx| editor.request_close(cx)) {
-                return;
+                return self.show_question(thread, at, cx);
             }
         }
         self.remove_tab(thread, at, cx);
+    }
+
+    /// A close that needs an answer brings its tab's source forward: the
+    /// status bar that asks is the editor's.
+    fn show_question(&mut self, thread: ThreadKey, at: usize, cx: &mut Context<Self>) {
+        let Some(files) = self.files_of(thread) else {
+            return;
+        };
+        let tab = &mut files.tabs[at];
+        if matches!(&tab.body, TabBody::Code(editor) if editor.read(cx).is_closing_stuck()) {
+            tab.show_source();
+            self.select_tab(thread, at, cx);
+        }
     }
 
     fn reload_tab(&mut self, thread: ThreadKey, at: usize, cx: &mut Context<Self>) {

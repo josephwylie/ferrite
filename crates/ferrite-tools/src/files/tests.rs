@@ -981,6 +981,28 @@ fn an_external_edit_is_not_overwritten_until_the_user_chooses(cx: &mut TestAppCo
     assert_eq!(save_state(&editor, cx), SaveState::Saved);
 }
 
+/// The question a refused close asks is the source's, so a rendered tab
+/// turns to it.
+#[gpui::test]
+fn closing_a_rendered_file_that_changed_on_disk_shows_the_question(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("prose-conflict", 1200., cx);
+    let file = root.join("README.md");
+    open(&view, &file, true, cx);
+    click(cx, "files-show-source");
+    std::fs::write(&file, "agent\n").unwrap();
+    type_into("mine", cx);
+    pause_and_settle(cx);
+    click(cx, "files-show-rendered");
+    open(&view, &root.join("src/lib.rs"), true, cx);
+    close(&view, 0, cx);
+    assert_eq!(view.read_with(cx, |view, _| view.active_path(thread())), Some(file.clone()));
+    assert!(shows(cx, "editor-overwrite"), "the question shows");
+    click(cx, "editor-overwrite");
+    pause_and_settle(cx);
+    assert!(std::fs::read_to_string(&file).unwrap().contains("mine"));
+    assert_eq!(tab_names(&view, cx), [("lib.rs".to_string(), false)], "answered, it closes");
+}
+
 #[gpui::test]
 fn a_failed_reload_says_so_and_keeps_the_buffer(cx: &mut TestAppContext) {
     let (_view, _kept, file, editor, cx) = open_editor("reload-fails", cx);
