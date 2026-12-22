@@ -996,6 +996,7 @@ impl SubjectState {
                     .rposition(|record| matches!(record.input, Input::Prompt(_) | Input::Wake(_)))
             })
             .unwrap_or(0);
+        self.forget_after(&prompt);
         let input = Input::Rewind { prompt, dropped };
         let update = self.transcript.apply(input.clone());
         self.forget_authors(&update);

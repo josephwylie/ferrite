@@ -604,6 +604,19 @@ fn a_rewind_to_a_prompt_loaded_by_scrolling_back_leaves_what_came_before_it() {
 }
 
 #[test]
+fn a_message_that_a_rewind_dropped_unloaded_shows_when_told_again() {
+    let text = "told again".to_owned();
+    let prompt = "ask 2".to_owned();
+    Story::new()
+        .turns(5)
+        .then([Step::Open, Step::Connect])
+        .input(Input::Rewind { prompt, dropped: 3 })
+        .prompt("again")
+        .main(Some("answer 3"), ExecutionEvent::TextSnapshot { text })
+        .lives();
+}
+
+#[test]
 fn a_subagent_goes_on_while_no_page_of_it_is_loaded() {
     let (outcome, cost_usd) = (TurnOutcome::Completed, None);
     Story::new()

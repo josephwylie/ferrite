@@ -371,6 +371,15 @@ impl SubjectState {
         self.opened() && self.placed(&Names::item(kind, id)).is_some()
     }
 
+    /// A rewind to prompt `prompt` drops what began after it, here or not.
+    pub(super) fn forget_after(&mut self, prompt: &str) {
+        let prompt = Names::item("prompt", prompt);
+        for before in &mut self.before {
+            let at = before.names.place(&prompt).unwrap_or(before.end);
+            before.end = before.end.min(at);
+        }
+    }
+
     /// Whether `input` speaks only of a row that is not here.
     pub(super) fn reaches_back(&self, input: &Input) -> bool {
         if !self.opened() {

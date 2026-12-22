@@ -88,6 +88,10 @@ impl Track {
             let kind = if call.tool { "tool" } else { "call" };
             (Names::item(kind, &id), call.start.at)
         }));
+        names.extend(self.turns.iter().filter_map(|(at, turn)| {
+            let id = turn.prompt_id.as_ref()?;
+            Some((Names::item("prompt", id), *at))
+        }));
         self.named = Arc::new(Names::new(names));
     }
 
