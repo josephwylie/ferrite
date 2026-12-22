@@ -197,6 +197,93 @@ pub fn stream(transcript: Transcript, parked: usize) -> Sample {
     sample
 }
 
+const LETTERS: usize = 200;
+
+const TYPED: &str = "the row that moved is the only one the window should draw again ";
+
+/// A fast typist's.
+const TYPING_PACE: Duration = Duration::from_millis(60);
+
+const PROMPT: &str = "focused-prompt-editor";
+
+/// Types into the prompt box of the one Thread in `kept`. A letter that
+/// never shows ends the run with a panic, so no number is reported for it.
+pub fn typing(kept: PathBuf) -> Sample {
+    let built = Built::load(&kept);
+    let (thread, marker, log_bytes) = built.threads[0].clone();
+    let store = fixture::scratch("typing").join("threads");
+    fixture::copy_dir(&kept.join("threads"), &store);
+    let _server = ServerProcess::start(&store);
+    window_welcome(&store, Instant::now()).expect("the Server never answered");
+    let mut core = window::attach(&store);
+    let key = ferrite_core::ThreadKey::new(core.first_machine(), thread);
+    core.revive_and_wait(key).expect("revive the Thread");
+    core.focus_thread(key);
+    let mut window = Window::open(core);
+    assert!(
+        wait_for(&mut window, &marker, Duration::from_secs(120)),
+        "the reply's last line was never drawn"
+    );
+    assert!(window.click(PROMPT), "the prompt box does not hold the keyboard");
+    settle(&mut window);
+    window.shot("typing-before");
+
+    let (mut to_frame, mut grew, mut busy) = (Vec::new(), Vec::new(), Duration::ZERO);
+    let mut height = window.height(PROMPT);
+    let mut typed = String::new();
+    let drawn_before = window.draws();
+    for letter in TYPED.chars().cycle().take(LETTERS) {
+        typed.push(letter);
+        let name = if letter == ' ' { "space".to_string() } else { letter.to_string() };
+        let key = gpui::Keystroke::parse(&name).expect("a letter is a key");
+        let pressed = Instant::now();
+        busy += window.key_down(&key);
+        loop {
+            let drawn = pressed.elapsed();
+            if window.text(PROMPT).concat().contains(&typed) {
+                to_frame.push(ms(drawn));
+                let now = window.height(PROMPT);
+                if std::mem::replace(&mut height, now) != now {
+                    grew.push(ms(drawn));
+                }
+                break;
+            }
+            assert!(
+                drawn < Duration::from_secs(10),
+                "letter {} never showed: the prompt box holds {:?}",
+                typed.len(),
+                window.text(PROMPT)
+            );
+            busy += window.step().busy();
+        }
+        busy += window.key_up(&key);
+        loop {
+            busy += window.step().busy();
+            if pressed.elapsed() >= TYPING_PACE {
+                break;
+            }
+            std::thread::sleep(Duration::from_micros(500));
+        }
+    }
+    let draws = window.draws() - drawn_before;
+    window.shot("typing-after");
+    assert!(!grew.is_empty(), "the prompt box never grew a line");
+    let mut sample = Sample::default();
+    sample.set("key_to_frame_ms", median(&to_frame));
+    sample.set("key_to_frame_p95_ms", percentile(&to_frame, 0.95));
+    sample.set("key_to_frame_max_ms", to_frame.iter().copied().fold(0.0, f64::max));
+    sample.set("first_key_to_frame_ms", to_frame[0]);
+    sample.set("grown_key_to_frame_ms", median(&grew));
+    sample.set("window_ms_per_letter", ms(busy) / LETTERS as f64);
+    sample.set("draws_per_letter", draws as f64 / LETTERS as f64);
+    sample.work = format!(
+        "{} of {LETTERS} letters drawn, {} of them on a new line of the prompt box, log {log_bytes} bytes",
+        to_frame.len(),
+        grew.len()
+    );
+    sample
+}
+
 fn percentile(values: &[f64], at: f64) -> f64 {
     let mut sorted = values.to_vec();
     sorted.sort_by(|a, b| a.total_cmp(b));

@@ -89,6 +89,22 @@ const METRICS: &[Metric] = &[
         ],
     },
     Metric {
+        name: "typing",
+        what: "time from a key going down in the prompt box to the frame that shows its letter",
+        cases: &[
+            Case {
+                name: "long",
+                what: "under one finished reply of 3,000 lines of Markdown",
+                run: || scenarios::typing(fixture::long_reply()),
+            },
+            Case {
+                name: "short",
+                what: "under one finished reply of 30 lines",
+                run: || scenarios::typing(fixture::short_reply()),
+            },
+        ],
+    },
+    Metric {
         name: "switch",
         what: "time from a click on a Thread's nav row to its transcript drawn",
         cases: &[
@@ -286,8 +302,8 @@ fn main() {
             vec![Side::new("base", Path::new(base), case), Side::new("new", &exe, case)]
         }
         (Some(case), None) => {
+            let _cleared = fixture::ForgetOnDrop;
             (case.run)().print();
-            fixture::forget(std::process::id());
             return;
         }
         (None, None) => metric.cases.iter().map(|case| Side::new(case.name, &exe, case)).collect(),

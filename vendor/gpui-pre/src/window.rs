@@ -1315,6 +1315,8 @@ pub struct Window {
     pub(crate) next_frame: Frame,
     next_hitbox_id: HitboxId,
     pub(crate) next_tooltip_id: TooltipId,
+    #[cfg(any(test, feature = "test-support"))]
+    debug_draws: usize,
     pub(crate) tooltip_bounds: Option<TooltipBounds>,
     /// Ferrite's patch: the last frame a tooltip was drawn, on the
     /// executor's clock (`tooltip_shown_within`).
@@ -2168,6 +2170,8 @@ impl Window {
             tooltip_seen_at: None,
             dirty_views: FxHashSet::default(),
             notified_entities: FxHashSet::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            debug_draws: 0,
             deferred_depth: 0,
             deferred_priority: None,
             focus_listeners: SubscriberSet::new(),
@@ -2709,6 +2713,12 @@ impl Window {
             callback(self, cx);
         }
         count
+    }
+
+    /// Ferrite's patch: how many frames this window has drawn.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn debug_draws(&self) -> usize {
+        self.debug_draws
     }
 
     /// The bounds the last drawn frame recorded for an element's
@@ -3271,6 +3281,10 @@ impl Window {
         // Set up the per-App arena for element allocation during this draw.
         // This ensures that multiple test Apps have isolated arenas.
         let arena_scope = ElementArenaScope::enter(&cx.element_arena);
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.debug_draws += 1;
+        }
 
         self.invalidate_entities();
         cx.entities.clear_accessed();

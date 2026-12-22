@@ -397,6 +397,7 @@ browser does, so the same CSS geometry lands on the same device pixels:
   patch to it already gives each scope exactly its own reads at the cost of
   those reads. Ferrite's `vendored_gpui` test in `ferrite-ui` carries
   upstream's. Remove when the vendored GPUI includes it.
+- **Draws counted** (`window.rs`, test support only). `Window::debug_draws`.
 - **Debug bounds on a window** (`window.rs`, test support only).
   `Window::debug_bounds` reads the last frame's `debug_selector` bounds,
   which upstream exposes only through `VisualTestContext`: the live
