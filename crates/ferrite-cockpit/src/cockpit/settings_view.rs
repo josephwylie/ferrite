@@ -91,7 +91,7 @@ impl CockpitView {
                     .accounts(machine)
                     .filter_map(|(provider, state)| {
                         let account = Account::try_from(&state.account).ok()?;
-                        Some((provider, account, state.label.clone(), state.limits))
+                        Some((provider, account, state.label.clone(), state.limits.clone()))
                     })
                     .collect(),
                 reading: cockpit
@@ -129,7 +129,7 @@ impl CockpitView {
             AccountsEvent::Renew(id, name) => return self.account_sheet(Some((id, name)), cx),
             AccountsEvent::SignIn(machine, provider) => return self.sign_in_cli(machine, provider, cx),
             AccountsEvent::Shown => {
-                self.cockpit.update(cx, |cockpit, _| cockpit.read_missing_usage());
+                self.cockpit.update(cx, |cockpit, _| cockpit.refresh_usage());
                 return;
             }
             AccountsEvent::Activate(provider, account) => self

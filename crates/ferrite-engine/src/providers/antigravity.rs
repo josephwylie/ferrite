@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use ferrite_core::doorbell::SyncSender;
 use ferrite_core::spawn::{AgentEnvironment, NoConsoleWindow};
-use ferrite_core::{ModelInfo, RateLimitWindow, SessionEvent};
+use ferrite_core::{LimitWindow, ModelInfo, RateLimitWindow, RateLimits, SessionEvent};
 use serde_json::{json, Value};
 
 use super::acp::activity::Router;
@@ -164,49 +164,48 @@ fn list_models(program: &str) -> io::Result<Vec<ModelInfo>> {
     Ok(models)
 }
 
-/// `agy usage --json` on 1.5.23: quota groups with `5h` and `weekly` buckets
-/// reporting `remaining_fraction` and RFC3339 `reset_time`.
-fn parse_usage(text: &str) -> Option<(Option<RateLimitWindow>, Option<RateLimitWindow>)> {
+/// `agy usage --json` on 1.6.1: groups of models, each with a `5h` and a
+/// `weekly` bucket reporting `remaining_fraction` and an RFC 3339
+/// `reset_time`, absent (1970 on 1.5.23) while the bucket is unused. The
+/// Gemini models' windows are the account's; another group's go by the
+/// name `agy` gives it.
+fn parse_usage(text: &str) -> Option<RateLimits> {
     let value: Value = serde_json::from_str(text).ok()?;
     let groups = value.pointer("/command/data/groups")?.as_array()?;
-    let group = groups
+    let limits: RateLimits = groups
         .iter()
-        .find(|group| {
-            group
-                .get("name")
-                .and_then(Value::as_str)
-                .is_some_and(|name| name.to_ascii_lowercase().contains("gemini"))
+        .flat_map(|group| {
+            let name = group["name"].as_str().unwrap_or_default();
+            let own = name.to_ascii_lowercase().contains("gemini") || groups.len() == 1;
+            let buckets = group["buckets"].as_array().into_iter().flatten();
+            buckets.filter_map(move |bucket| {
+                let window = match bucket["window"].as_str()? {
+                    "5h" => LimitWindow::five_hour(),
+                    "weekly" => LimitWindow::weekly(),
+                    _ => return None,
+                };
+                let resets_at = bucket["reset_time"]
+                    .as_str()
+                    .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                    .and_then(|at| u64::try_from(at.timestamp()).ok())
+                    .filter(|at| *at > 0);
+                let window = match name {
+                    _ if own => window,
+                    "" => return None,
+                    name => window.of(name.strip_suffix(" models").unwrap_or(name)),
+                };
+                Some(RateLimitWindow::new(
+                    window,
+                    (1.0 - bucket["remaining_fraction"].as_f64()? as f32).clamp(0.0, 1.0),
+                    resets_at,
+                ))
+            })
         })
-        .or_else(|| groups.first())?;
-    let buckets = group.get("buckets")?.as_array()?;
-    let mut five_hour = None;
-    let mut weekly = None;
-    for bucket in buckets {
-        let Some(remaining) = bucket.get("remaining_fraction").and_then(Value::as_f64) else {
-            continue;
-        };
-        let used_fraction = (1.0 - remaining as f32).clamp(0.0, 1.0);
-        let resets_at = bucket
-            .get("reset_time")
-            .and_then(Value::as_str)
-            .and_then(|ts| chrono::DateTime::parse_from_rfc3339(ts).ok())
-            .map(|dt| dt.timestamp())
-            .filter(|ts| *ts > 0)
-            .map(|ts| ts as u64);
-        let window = RateLimitWindow {
-            used_fraction,
-            resets_at,
-        };
-        match bucket.get("window").and_then(Value::as_str) {
-            Some("5h") => five_hour = Some(window),
-            Some("weekly") => weekly = Some(window),
-            _ => {}
-        }
-    }
-    (five_hour.is_some() || weekly.is_some()).then_some((five_hour, weekly))
+        .collect();
+    (!limits.is_empty()).then_some(limits)
 }
 
-fn fetch_limits(program: &str) -> Option<(Option<RateLimitWindow>, Option<RateLimitWindow>)> {
+fn fetch_limits(program: &str) -> Option<RateLimits> {
     let output = Command::new(ferrite_core::spawn::spawnable_program(program))
         .args(["usage", "--json"])
         .current_dir(std::env::temp_dir())
@@ -316,17 +315,21 @@ mod tests {
         assert!(parse_models(said).is_empty());
     }
 
-    /// `agy usage --json` on 1.5.23, signed in.
+    /// `agy usage --json` on 1.6.1, signed in, its descriptions cut: the
+    /// second group unused, so its buckets name no reset.
     #[test]
-    fn usage_json_reads_gemini_5h_and_weekly_quota_windows() {
-        let text = r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.937677,"reset_time":"2026-12-11T03:10:35Z"},{"id":"gemini-5h","window":"5h","remaining_fraction":0.750708,"reset_time":"2026-12-04T08:10:35Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}"#;
-        let (five_hour, weekly) = parse_usage(text).expect("usage windows");
-        let five_hour = five_hour.expect("5h window");
-        let weekly = weekly.expect("weekly window");
-        assert!((five_hour.used_fraction - 0.249292).abs() < 0.001);
-        assert!(five_hour.resets_at.is_some());
-        assert!((weekly.used_fraction - 0.062323).abs() < 0.001);
-        assert!(weekly.resets_at.is_some());
+    fn usage_json_reads_each_groups_quota_windows() {
+        let text = r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.75,"reset_time":"2026-12-28T01:09:39Z"},{"id":"gemini-5h","window":"5h","remaining_fraction":0.5,"reset_time":"2026-12-22T05:00:30Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":1},{"id":"3p-5h","window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}"#;
+        let other = "Claude and GPT";
+        assert_eq!(
+            parse_usage(text).expect("usage windows"),
+            RateLimits::from([
+                RateLimitWindow::new(LimitWindow::five_hour(), 0.5, Some(1_797_915_630)),
+                RateLimitWindow::new(LimitWindow::weekly(), 0.25, Some(1_798_420_179)),
+                RateLimitWindow::new(LimitWindow::five_hour().of(other), 0., None),
+                RateLimitWindow::new(LimitWindow::weekly().of(other), 0., None),
+            ])
+        );
         assert!(parse_usage("").is_none());
     }
 }

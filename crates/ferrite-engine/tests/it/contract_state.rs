@@ -349,8 +349,8 @@ fn claude_flat_rate_limit_updates_preserve_the_other_window() {
     );
     let a = fold(r.drain());
     let limits = a.view().main().transcript().rate_limits();
-    assert!((limits.five_hour.unwrap().used_fraction - 0.72).abs() < 0.0001);
-    assert!((limits.weekly.unwrap().used_fraction - 0.21).abs() < 0.0001);
+    assert!((limits.get(&ferrite_core::LimitWindow::five_hour()).unwrap().used_fraction - 0.72).abs() < 0.0001);
+    assert!((limits.get(&ferrite_core::LimitWindow::weekly()).unwrap().used_fraction - 0.21).abs() < 0.0001);
 }
 #[test]
 fn codex_thread_warning_is_visible_without_finishing_the_turn() {
