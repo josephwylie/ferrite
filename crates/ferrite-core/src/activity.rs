@@ -3064,6 +3064,8 @@ fn merge_updates(mut first: transcript::Update, second: transcript::Update) -> t
 }
 
 #[cfg(test)]
+mod replay_tests;
+#[cfg(test)]
 mod retention_tests;
 #[cfg(test)]
 mod running_tests;

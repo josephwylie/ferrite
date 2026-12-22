@@ -1773,6 +1773,8 @@ mod tests {
         include_str!("../../../tests/fixtures/subagents/claude-reuse-2.1.261.jsonl");
     const DECISIONS: &str =
         include_str!("../../../tests/fixtures/subagents/claude-decisions-2.1.261.jsonl");
+    const HEARTBEAT: &str =
+        include_str!("../../../tests/fixtures/subagents/claude-heartbeat-2.1.354.jsonl");
 
     fn replay(fixture: &str) -> (Decoder, Vec<SessionEvent>) {
         let mut decoder = Decoder::default();
@@ -2051,6 +2053,71 @@ mod tests {
             .values()
             .all(|state| *state == AgentStatus::Idle));
         assert!(decoder.tools.is_empty());
+    }
+
+    /// A call's elapsed time in `events`, as its Subject's transcript has it.
+    fn elapsed(events: &[SessionEvent], call: &str) -> Vec<(Subject, Option<u64>)> {
+        use ferrite_core::progress::ProgressEvent;
+        events
+            .iter()
+            .filter_map(|event| match event {
+                SessionEvent::Progress {
+                    event: ProgressEvent::Tool { id, elapsed_ms, .. },
+                } if id == call => Some((Subject::Main, *elapsed_ms)),
+                SessionEvent::Activity(ActivityEvent::Content {
+                    key,
+                    event:
+                        ExecutionEvent::Progress {
+                            event: ProgressEvent::Tool { id, elapsed_ms, .. },
+                        },
+                    ..
+                }) if id == call => Some((Subject::Subagent(key.clone()), *elapsed_ms)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_long_calls_heartbeat_times_the_call_and_is_no_agent() {
+        let (_, events) = replay(HEARTBEAT);
+        assert_eq!(
+            elapsed(&events, "toolu_01EcN8yhhGQaWqbKvbvp7vNm"),
+            [
+                (Subject::Main, Some(30_000)),
+                (Subject::Main, Some(60_000))
+            ]
+        );
+        let observed: Vec<_> = events
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    SessionEvent::Activity(
+                        ActivityEvent::Discovered(_)
+                            | ActivityEvent::Content { .. }
+                            | ActivityEvent::Status { .. }
+                    )
+                )
+            })
+            .collect();
+        assert!(observed.is_empty(), "{observed:?}");
+    }
+
+    #[test]
+    fn a_heartbeat_belongs_to_the_agent_whose_call_it_times() {
+        let heartbeat = |call: &str| {
+            json!({"type":"tool_progress","tool_use_id":format!("{call}-heartbeat-0"),"tool_name":"Bash","parent_tool_use_id":call,"elapsed_time_seconds":30,"heartbeat":true,"session_id":"root","uuid":format!("beat-{call}")}).to_string()
+        };
+        let mut decoder = Decoder::default();
+        decoder.decode(&json!({"type":"assistant","session_id":"root","uuid":"one","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"agent","name":"Agent","input":{"description":"Look"}}]}}).to_string());
+        decoder.decode(&json!({"type":"assistant","session_id":"root","uuid":"two","parent_tool_use_id":"agent","message":{"content":[{"type":"tool_use","id":"shell","name":"Bash","input":{"command":"sleep 40"}}]}}).to_string());
+        let agent = Subject::Subagent(decoder.native_key("agent"));
+
+        let events = decoder.decode(&heartbeat("shell"));
+        assert_eq!(elapsed(&events, "shell"), [(agent, Some(30_000))]);
+        let events = decoder.decode(&heartbeat("agent"));
+        assert_eq!(elapsed(&events, "agent"), [(Subject::Main, Some(30_000))]);
+        assert!(decoder.decode(&heartbeat("unseen")).is_empty());
     }
 
     #[test]
