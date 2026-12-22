@@ -10,6 +10,8 @@ use ferrite_core::activity::DecisionHandle;
 use gpui::component::input::InputState;
 use gpui::{Entity, FocusHandle, Focusable, ScrollHandle};
 
+use super::ApprovalChoice;
+
 /// A Pane's Decision state, shared with the cards it draws: each question
 /// or MCP form's answers, and each Decision's cursor and amend note.
 #[derive(Clone, Default)]
@@ -27,6 +29,18 @@ pub struct DecisionCursor {
     pub note: Option<Entity<crate::composer::Composer>>,
     /// The approval's split-button menu is open.
     pub menu: bool,
+}
+
+impl DecisionCursor {
+    /// Only the menu shows the lasting answer, so a menu that shuts takes
+    /// the cursor off it.
+    fn set_menu(&mut self, open: bool) {
+        let shuts = self.menu && !open;
+        if shuts && self.index == Some(ApprovalChoice::AllowForThread.index()) {
+            self.index = None;
+        }
+        self.menu = open;
+    }
 }
 
 impl RequestForms {
@@ -48,13 +62,13 @@ impl RequestForms {
     }
 
     pub fn set_menu(&self, handle: &DecisionHandle, open: bool) {
-        self.1.borrow_mut().entry(handle.clone()).or_default().menu = open;
+        self.1.borrow_mut().entry(handle.clone()).or_default().set_menu(open);
     }
 
     /// Close every Decision's split-button menu.
     pub fn close_menus(&self) {
         for cursor in self.1.borrow_mut().values_mut() {
-            cursor.menu = false;
+            cursor.set_menu(false);
         }
     }
 
