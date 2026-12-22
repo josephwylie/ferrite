@@ -19,16 +19,39 @@ pub fn tool_has_details(tool: &ToolBlock) -> bool {
 /// Whether a call's argument is a file path (`Read crates/x.rs`): a path
 /// target.
 pub(crate) fn argument_is_path(tool: &ToolBlock) -> bool {
+    named_file(tool).is_some_and(|(_, more)| more.is_empty())
+}
+
+/// The path a call on files names, as either platform spells it, and what
+/// follows it: the ` +2` of a patch on more files, else nothing.
+pub(crate) fn named_file(tool: &ToolBlock) -> Option<(&str, &str)> {
+    use ferrite_core::attachment_transfer::{file_name_any, has_any_root};
     use ferrite_core::transcript::tools::{self, ToolKind};
     let file_tool = matches!(
         tools::policy(&tool.name).kind,
         ToolKind::Read | ToolKind::Edit | ToolKind::Write
     );
-    !tool.summary.is_empty()
-        && tool.title.is_none()
-        && !tool.summary.contains(char::is_whitespace)
-        && !tools::is_command_run(&tool.name)
-        && (file_tool || !tool.diffs.is_empty())
+    if tool.summary.is_empty()
+        || tool.title.is_some()
+        || tools::is_command_run(&tool.name)
+        || !(file_tool || !tool.diffs.is_empty())
+    {
+        return None;
+    }
+    let summary = tool.summary.as_str();
+    let (path, more) = match summary.rsplit_once(" +") {
+        Some((path, count)) if count.parse::<usize>().is_ok() => summary.split_at(path.len()),
+        _ => (summary, ""),
+    };
+    // Words with a space in them are a path only where they read as one.
+    let spaced = |path: &str| {
+        !path.contains(['\n', '\r'])
+            && (has_any_root(std::path::Path::new(path))
+                || file_name_any(std::path::Path::new(path))
+                    .and_then(|name| name.rsplit_once('.'))
+                    .is_some_and(|(_, extension)| !extension.contains(char::is_whitespace)))
+    };
+    (!path.contains(char::is_whitespace) || spaced(path)).then_some((path, more))
 }
 
 /// An activity row's line (a visual's call, a turn's stamp): plain words a
@@ -264,7 +287,7 @@ pub(crate) fn render_tool(
             .min_w_0()
             .child(edge_cut(theme::LH_TX, TEXT_2, run(markdown)))
     };
-    let label = match text::call_pieces(tool) {
+    let label = match text::call_pieces(tool, row_cx.names) {
         text::CallPieces::Whole(call) => div().flex().min_w_0().child(cut(call)),
         text::CallPieces::File { verb, path } => div()
             .flex()

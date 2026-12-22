@@ -27,7 +27,7 @@ struct Cancelling {
 
 /// A prompt Ferrite holds until its Session can take it, under the
 /// client id it will be handed to the provider with.
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Held {
     pub id: String,
     pub text: String,
@@ -37,6 +37,10 @@ pub(super) struct Held {
 struct Metadata {
     pending: HashMap<String, String>,
     consumed: Vec<String>,
+    /// Prompts for once the running turn ends, oldest first, which no
+    /// provider has seen. Saved, so a Server that dies gives them back.
+    #[serde(default)]
+    after_turn: VecDeque<Held>,
 }
 /// A restart carries it whole (`handoff`): what the provider holds goes on
 /// holding there.
@@ -103,8 +107,42 @@ impl Queue {
     pub fn holds_unsent(&self) -> bool {
         !self.metadata.pending.is_empty()
     }
+    /// Whether any prompt waits: for the running turn's end, or at the
+    /// provider.
     pub fn pending(&self) -> bool {
+        !self.metadata.after_turn.is_empty() || self.at_provider()
+    }
+    /// Whether the provider holds a prompt, or is still taking one.
+    pub fn at_provider(&self) -> bool {
         !self.items.is_empty() || !self.admitting.is_empty()
+    }
+    /// Hold `held` until the running turn ends.
+    pub fn wait(&mut self, held: Held) -> io::Result<()> {
+        self.metadata.after_turn.push_back(held);
+        self.save().inspect_err(|_| {
+            self.metadata.after_turn.pop_back();
+        })
+    }
+    pub fn after_turn(&self) -> &VecDeque<Held> {
+        &self.metadata.after_turn
+    }
+    /// The oldest prompt that waited for the turn to end, now it has.
+    pub fn turn_over(&mut self) -> Option<Held> {
+        let held = self.metadata.after_turn.pop_front()?;
+        self.save_removal();
+        Some(held)
+    }
+    /// Take back the prompt `target` names from those that wait for the
+    /// turn's end, else the latest.
+    pub fn take_waiting(&mut self, target: Option<&str>) -> Option<Held> {
+        let waiting = &mut self.metadata.after_turn;
+        let at = match target {
+            Some(target) => waiting.iter().position(|held| held.id == target)?,
+            None => waiting.len().checked_sub(1)?,
+        };
+        let held = waiting.remove(at);
+        self.save_removal();
+        held
     }
     /// Whether a prompt went to the provider under client id `id`: queued,
     /// on its way into the queue, or picked up or sent as a turn.
@@ -112,6 +150,7 @@ impl Queue {
         self.metadata.pending.contains_key(id)
             || self.admitting.iter().any(|admitting| admitting == id)
             || self.metadata.consumed.iter().any(|consumed| consumed == id)
+            || self.metadata.after_turn.iter().any(|held| held.id == id)
             || self.items.iter().any(|item| item.client_id == id)
     }
     pub fn prepare(&mut self, id: &str, text: &str) -> io::Result<()> {
@@ -124,9 +163,16 @@ impl Queue {
         self.metadata.pending.remove(id);
         self.save_removal();
     }
-    /// Every prompt not yet picked up, newest first: what Ferrite holds,
-    /// then what the provider is taking, then what it has queued.
-    pub fn listing(&self, held: &VecDeque<Held>) -> Vec<QueueItem> {
+    /// Every prompt not yet picked up, the last to go first: what waits for
+    /// the turn's end, what Ferrite holds for the Session, what the
+    /// provider is taking, then what it has queued. `folds`: its queue
+    /// joins the running turn (`Session::queue_folds`).
+    pub fn listing(&self, held: &VecDeque<Held>, folds: bool) -> Vec<QueueItem> {
+        let after_turn = self.metadata.after_turn.iter().rev().map(|held| QueueItem {
+            id: held.id.clone(),
+            text: held.text.clone(),
+            delivery: Delivery::Queued,
+        });
         let held = held.iter().rev().map(|held| QueueItem {
             id: held.id.clone(),
             text: held.text.clone(),
@@ -149,11 +195,13 @@ impl Queue {
             text: item.text.clone(),
             delivery: if crate::providers::is_steer_id(&item.id) {
                 Delivery::Steering
+            } else if folds {
+                Delivery::Folding
             } else {
                 Delivery::Queued
             },
         });
-        held.chain(sending).chain(queued).collect()
+        after_turn.chain(held).chain(sending).chain(queued).collect()
     }
     /// Ask to take back the queued prompt `target` names, else the latest,
     /// to become what `then` says once the provider confirms. Answers the
@@ -206,11 +254,18 @@ impl Queue {
             self.metadata.consumed.remove(0);
         }
     }
+    /// The Session went, and the provider's queue with it. What waited for
+    /// its turn goes back to the Composer.
     pub fn disconnect(&mut self, durable: bool) -> Option<String> {
         self.cancel = None;
         self.dropped.clear();
         self.admitting.clear();
         self.items.clear();
+        let waited = std::mem::take(&mut self.metadata.after_turn);
+        if !waited.is_empty() {
+            self.recovered.extend(waited.into_iter().map(|held| (held.text, false)));
+            self.save_removal();
+        }
         if durable || self.metadata.pending.is_empty() {
             return None;
         }
@@ -387,7 +442,7 @@ mod tests {
         }));
         let delivery = |queue: &Queue| {
             queue
-                .listing(&held)
+                .listing(&held, false)
                 .into_iter()
                 .map(|item| (item.id, item.delivery))
                 .collect::<Vec<_>>()
@@ -421,6 +476,25 @@ mod tests {
             Some("steer:steered"),
             "cancel takes the prompt it names, not the latest"
         );
+        let _ = std::fs::remove_file(path);
+    }
+    /// What waits for its turn is on disk: a Server that died hands it back
+    /// to the Composer when the Thread opens again.
+    #[test]
+    fn a_prompt_that_waits_for_its_turn_outlives_the_server() {
+        let path =
+            std::env::temp_dir().join(format!("ferrite-queue-waits-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let held = Held {
+            id: "waits".into(),
+            text: "then this".into(),
+        };
+        Queue::open(path.clone()).wait(held).unwrap();
+        let mut reopened = Queue::open(path.clone());
+        assert_eq!(reopened.listing(&VecDeque::new(), true)[0].delivery, Delivery::Queued);
+        reopened.disconnect(false);
+        assert_eq!(reopened.recovered, [("then this".to_string(), false)]);
+        assert!(!Queue::open(path.clone()).pending(), "given back once");
         let _ = std::fs::remove_file(path);
     }
     /// A confirmed take-back becomes what was asked: dropped, back to the

@@ -27,6 +27,10 @@ impl AgentKey {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+    fn is_claudes(&self) -> bool {
+        serde_json::from_str::<(Provider, String, String)>(&self.0)
+            .is_ok_and(|(provider, ..)| provider == Provider::Claude)
+    }
     /// The provider's own id this key was made from (`new`'s `native`):
     /// for a Claude agent, the tool call that started it.
     fn native(&self) -> Option<String> {
@@ -395,6 +399,10 @@ pub struct ActivityUpdate {
 
 struct Record {
     sequence: u64,
+    /// This prompt joined a turn that had one.
+    steer: bool,
+    /// Said by history content (`SubjectState::past`).
+    past: bool,
     stream: Option<(String, bool)>, // item identity, thinking versus answer
     content_id: Option<String>,
     input: Input,
@@ -404,6 +412,22 @@ struct Record {
     /// The newest Block this record wrote. Trimming the record drops every
     /// Block up to the newest that any trimmed record wrote.
     reach: Option<BlockId>,
+    /// Set once two names of the Subject join, on what settled one of them:
+    /// the calls of the other, which it did not end.
+    spares: Option<BTreeSet<String>>,
+}
+
+impl Record {
+    /// Another name of the Subject joins, which started `calls`.
+    fn spare(&mut self, calls: &BTreeSet<String>) {
+        match &mut self.input {
+            Input::Retired | Input::Event(SessionEvent::TurnEnded { .. }) => {
+                self.spares.get_or_insert_default().extend(calls.iter().cloned());
+            }
+            Input::Joined { status } => *status = None,
+            _ => {}
+        }
+    }
 }
 
 /// What trimming the records to their limits asks of the projection.
@@ -440,8 +464,14 @@ struct SubjectState {
     status: AgentStatus,
     fresh: bool,
     busy: bool,
+    /// It has said more since `status` was last told. Live that makes it
+    /// work again; a replay leaves the status as told.
+    went_on: bool,
     coverage: TranscriptCoverage,
     last_outcome: Option<TurnOutcome>,
+    /// What is said now happened before all this, and leaves how the Subject
+    /// stands as it is (`ActivityEvent::HistoryContent`).
+    past: bool,
     timings_revision: u64,
     /// History-rebuild generation. It is intentionally distinct from the
     /// transcript and timing presentation revisions.
@@ -477,8 +507,10 @@ impl SubjectState {
             status: AgentStatus::Unknown,
             fresh: false,
             busy: false,
+            went_on: false,
             coverage: TranscriptCoverage::Unavailable,
             last_outcome: None,
+            past: false,
             timings_revision: 0,
             revision: 0,
             retained: true,
@@ -502,6 +534,15 @@ impl SubjectState {
         true
     }
 
+    /// It goes on: its turn, if settled, runs again.
+    fn goes_on(&mut self, status: AgentStatus, live: bool) {
+        self.went_on = true;
+        if live {
+            self.status = status;
+            self.busy = true;
+        }
+    }
+
     fn bookkeeping(&mut self, input: &Input, at: Instant, live: bool) {
         match input {
             Input::Prompt(_)
@@ -512,34 +553,23 @@ impl SubjectState {
             | Input::Event(SessionEvent::ReasoningSummaryPart {
                 snapshot: false, ..
             })
-            | Input::Answered { .. } => {
-                if live {
-                    self.status = AgentStatus::Working;
-                    self.busy = true;
-                }
-            }
+            | Input::Answered { .. } => self.goes_on(AgentStatus::Working, live),
             Input::Event(SessionEvent::ToolOutputDelta { id, .. }) => {
                 // Background work's output is not the agent working.
-                if live && !self.in_background(id) && self.transcript.tool(id).is_some_and(|tool| tool.state == transcript::ToolState::Running) {
-                    self.status = AgentStatus::Working;
-                    self.busy = true;
+                if !self.in_background(id) && self.transcript.tool(id).is_some_and(|tool| tool.state == transcript::ToolState::Running) {
+                    self.goes_on(AgentStatus::Working, live);
                 }
             }
             Input::Event(SessionEvent::Progress { event: crate::progress::ProgressEvent::Phase { phase, .. } }) => {
-                if live {
-                    self.status = if *phase == crate::progress::Phase::Waiting { AgentStatus::Waiting } else { AgentStatus::Working };
-                    self.busy = true;
-                }
+                let waits = *phase == crate::progress::Phase::Waiting;
+                self.goes_on(if waits { AgentStatus::Waiting } else { AgentStatus::Working }, live);
             }
             Input::Event(SessionEvent::ToolStarted { id, .. }) => {
-                if live {
-                    self.status = AgentStatus::Working;
-                    self.busy = true;
-                    if self.retained {
-                        self.timings
-                            .entry(id.clone())
-                            .or_insert(ToolTiming::Running(at));
-                    }
+                self.goes_on(AgentStatus::Working, live);
+                if live && self.retained {
+                    self.timings
+                        .entry(id.clone())
+                        .or_insert(ToolTiming::Running(at));
                 }
             }
             // A launch into the background: its clock runs on to the handback.
@@ -564,6 +594,7 @@ impl SubjectState {
                 }
             }
             Input::Event(SessionEvent::TurnEnded { outcome, .. }) => {
+                self.went_on = false;
                 self.status = match outcome {
                     TurnOutcome::Completed => AgentStatus::Idle,
                     TurnOutcome::Interrupted => AgentStatus::Interrupted,
@@ -574,6 +605,7 @@ impl SubjectState {
                 self.stop_timings(at, Timings::Foreground);
             }
             Input::Event(SessionEvent::RunState { state }) => {
+                self.went_on = false;
                 self.status = match state {
                     crate::RunState::Running => AgentStatus::Working,
                     crate::RunState::RequiresAction => AgentStatus::Waiting,
@@ -588,6 +620,7 @@ impl SubjectState {
             }
             Input::Event(SessionEvent::Closed { .. }) => {
                 self.status = AgentStatus::Unknown;
+                self.went_on = false;
                 self.fresh = false;
                 self.busy = false;
                 self.stop_timings(at, Timings::All);
@@ -703,6 +736,7 @@ impl SubjectState {
         {
             return update;
         }
+        let steer = self.transcript.steered(&input);
         let bytes = input_bytes(&input);
         // A streamed item is retained as one growing record, not one allocation per token,
         // even with reports between its deltas: they write no Block, so the item's
@@ -718,6 +752,7 @@ impl SubjectState {
         let merged = at
             .and_then(|at| self.records.get_mut(at))
             .filter(|last| last.stream == stream && last.content_id == content_id)
+            .filter(|last| last.past == self.past)
             .is_some_and(|last| {
                 if append_delta(&mut last.input, &input) {
                     last.bytes += bytes;
@@ -731,12 +766,15 @@ impl SubjectState {
         } else {
             self.records.push_back(Record {
                 sequence,
+                steer,
+                past: self.past,
                 stream,
                 content_id,
                 input,
                 bytes,
                 serial: self.serials,
                 reach: None,
+                spares: None,
             });
             self.serials += 1;
             self.records.len() - 1
@@ -828,7 +866,8 @@ impl SubjectState {
                 trimmed = Trimmed::Oversized;
             }
         }
-        if !matches!(trimmed, Trimmed::Nothing) {
+        // Records that drew no row take nothing away from what shows.
+        if !matches!(trimmed, Trimmed::Nothing | Trimmed::Front { reach: None, .. }) {
             self.truncated = true;
             self.older = None;
             self.coverage = TranscriptCoverage::Partial;
@@ -942,36 +981,29 @@ impl SubjectState {
         let bytes = input_bytes(&input);
         self.records.push_back(Record {
             sequence,
+            steer: false,
+            past: false,
             stream: None,
             content_id: None,
             input,
             bytes,
             serial: self.serials,
             reach,
+            spares: None,
         });
         self.serials += 1;
         self.bytes += bytes;
     }
 
     fn rebuild(&mut self, limits: ActivityLimits) -> transcript::Update {
-        self.rebuild_with(limits, BTreeSet::new())
-    }
-
-    /// `running`: calls another name of this Subject runs, whose records
-    /// have joined these.
-    fn rebuild_with(
-        &mut self,
-        limits: ActivityLimits,
-        running: BTreeSet<String>,
-    ) -> transcript::Update {
-        let mut runtime = self.transcript.runtime();
-        runtime.running_calls.extend(running);
+        let runtime = self.transcript.runtime();
         let evicted = self
             .transcript
             .blocks()
             .iter()
             .map(|block| block.id)
             .collect();
+        let prompted = self.transcript.prompted();
         let (lexer, highlights) = Lexer::new();
         let mut settled = Some(self.transcript.settled().to_vec()).filter(|_| self.page_start > 0);
         self.transcript = Transcript::with_capacity(Arc::new(lexer), limits.blocks_per_subject);
@@ -985,11 +1017,18 @@ impl SubjectState {
             }
             let serial = at as u64;
             let record = &mut self.records[at];
+            let stood = record.past.then(|| self.transcript.runtime());
             let newest = self.transcript.blocks().last().map(|block| block.id);
-            let update = self.transcript.apply(record.input.clone());
+            let update = match &record.spares {
+                Some(spares) => self.transcript.apply_sparing(record.input.clone(), spares),
+                None => self.transcript.apply(record.input.clone()),
+            };
             let rewound = matches!(record.input, Input::Rewind { .. });
             if !rewound && !update.evicted.is_empty() {
                 self.truncated = true;
+            }
+            if record.steer {
+                self.transcript.mark_steer();
             }
             record.serial = serial;
             record.reach = attribute(
@@ -1000,6 +1039,9 @@ impl SubjectState {
                 &update,
                 newest,
             );
+            if let Some(stood) = stood {
+                self.transcript.restore_runtime(stood);
+            }
             adopt_orphans(&mut self.records, at);
             if rewound {
                 self.forget_authors(&update);
@@ -1012,6 +1054,9 @@ impl SubjectState {
         self.transcript
             .set_earlier_dropped(self.truncated || self.older.is_some());
         self.transcript.restore_runtime(runtime);
+        if self.retained {
+            self.transcript.keep_prompted(prompted);
+        }
         self.revision = self.revision.wrapping_add(1);
         transcript::Update {
             dirty: self
@@ -1064,24 +1109,31 @@ impl SubjectState {
                     return transcript::Update::default();
                 }
                 let bytes = input_bytes(&input);
+                let own = self.records.iter().filter(|record| record.stream.as_ref() == Some(identity));
+                let reach = own.filter_map(|record| record.reach).max();
                 let mut kept = VecDeque::new();
                 for (index, record) in self.records.drain(..).enumerate() {
                     if index == first {
                         // Serials and reach are renumbered by the rebuild below.
                         kept.push_back(Record {
                             sequence: old_sequence,
+                            steer: false,
+                            past: self.past,
                             stream: stream.clone(),
                             content_id: id.clone(),
                             input: input.clone(),
                             bytes,
                             serial: 0,
                             reach: None,
+                            spares: None,
                         });
                     }
                     if record.stream.as_ref() != Some(identity) {
                         kept.push_back(record);
                     }
                 }
+                // Whether trimming it takes a row away.
+                kept[first].reach = reach;
                 self.records = kept;
                 self.bytes = self.records.iter().map(|record| record.bytes).sum();
                 self.bookkeeping(&input, at, live);
@@ -1130,6 +1182,8 @@ struct RuntimeState {
     status: AgentStatus,
     fresh: bool,
     busy: bool,
+    #[serde(default)]
+    went_on: bool,
     outcome: Option<TurnOutcome>,
     timings: HashMap<String, ToolTiming>,
 }
@@ -1140,6 +1194,7 @@ impl RuntimeState {
             status: state.status,
             fresh: state.fresh,
             busy: state.busy,
+            went_on: state.went_on,
             outcome: state.last_outcome.clone(),
             timings: state.timings.clone(),
         }
@@ -1149,6 +1204,7 @@ impl RuntimeState {
         state.status = self.status;
         state.fresh = self.fresh;
         state.busy = self.busy;
+        state.went_on = self.went_on;
         state.last_outcome = self.outcome;
         state.timings = self.timings;
     }
@@ -1410,6 +1466,12 @@ impl Activity {
     }
 
     fn replay_event(&mut self, event: ActivityEvent) -> ActivityUpdate {
+        if self.only_a_call(&event) {
+            return ActivityUpdate {
+                rejected: true,
+                ..ActivityUpdate::default()
+            };
+        }
         let subject = match &event {
             ActivityEvent::Content { key, .. }
             | ActivityEvent::HistoryContent { key, .. }
@@ -1689,8 +1751,9 @@ impl Activity {
                 }
                 let subject = Subject::Subagent(key.clone());
                 let agent = self.agents.get_mut(&key).expect("ensured child");
-                let previous = agent.state.status;
+                let settled = agent.state.status == *state && !agent.state.went_on;
                 agent.state.status = *state;
+                agent.state.went_on = false;
                 agent.state.fresh = live && *state != AgentStatus::NotLoaded;
                 agent.state.busy =
                     live && matches!(state, AgentStatus::Working | AgentStatus::Pending);
@@ -1708,7 +1771,7 @@ impl Activity {
                             },
                         }));
                 }
-                if previous != *state {
+                if !settled {
                     if let Some(outcome) = state.turn_outcome() {
                         let blocks = agent.state.append(
                             Input::Event(SessionEvent::TurnEnded {
@@ -1754,7 +1817,9 @@ impl Activity {
             ActivityEvent::HistoryContent { key, id, event } => {
                 let key = self.resolve(key);
                 self.ensure_agent(key.clone());
-                let old = RuntimeState::capture(&self.agents[&key].state);
+                let state = &mut self.agents.get_mut(&key).expect("ensured child").state;
+                let old = RuntimeState::capture(state);
+                state.past = true;
                 update = self.execution(
                     Subject::Subagent(key.clone()),
                     id.clone(),
@@ -1763,7 +1828,9 @@ impl Activity {
                     false,
                     false,
                 );
-                old.restore(&mut self.agents.get_mut(&key).expect("ensured child").state);
+                let state = &mut self.agents.get_mut(&key).expect("ensured child").state;
+                state.past = false;
+                old.restore(state);
             }
             ActivityEvent::Coverage { key, coverage } => {
                 let key = self.resolve(key);
@@ -2092,6 +2159,45 @@ impl Activity {
         update
     }
 
+    /// Whether a saved `event` names an agent nothing has shown to be one.
+    /// Ferrite once took a Claude call's heartbeat for an agent's word, and
+    /// logs keep what it wrote then: a key with nothing said of it, the
+    /// heartbeat, and the end of the call's own task. An agent's first word,
+    /// its work or a fact about it is none of these, and introduces it.
+    fn only_a_call(&self, event: &ActivityEvent) -> bool {
+        let key = match event {
+            ActivityEvent::Discovered(info) if *info == AgentInfo::new(info.key.clone()) => {
+                &info.key
+            }
+            ActivityEvent::Status { key, state }
+                if !matches!(
+                    state,
+                    AgentStatus::Pending | AgentStatus::Working | AgentStatus::Waiting
+                ) =>
+            {
+                key
+            }
+            ActivityEvent::Content { key, event, .. }
+            | ActivityEvent::HistoryContent { key, event, .. }
+                if matches!(
+                    event,
+                    ExecutionEvent::Notice { .. }
+                        | ExecutionEvent::Progress {
+                            event: crate::progress::ProgressEvent::Tool { .. }
+                        }
+                ) =>
+            {
+                key
+            }
+            ActivityEvent::CompletionObservation {
+                subject: Subject::Subagent(key),
+                ..
+            } => key,
+            _ => return false,
+        };
+        !self.agents.contains_key(&self.resolve(key)) && key.is_claudes()
+    }
+
     fn ensure_agent(&mut self, key: AgentKey) -> bool {
         if self.agents.contains_key(&key) {
             return true;
@@ -2318,11 +2424,21 @@ impl Activity {
             if let Some(target) = self.agents.get_mut(&to) {
                 target.discovered = target.discovered.min(source.discovered);
                 let source_is_newer = source.last_live > target.last_live;
-                let mut running = source.state.transcript.running();
-                running.extend(target.state.transcript.running());
-                let mut runtime = source_is_newer.then(|| RuntimeState::capture(&source.state));
-                if let Some(runtime) = &mut runtime {
-                    runtime.transcript.running_calls.extend(running.iter().cloned());
+                let (newer, older) = if source_is_newer {
+                    (&source.state, &target.state)
+                } else {
+                    (&target.state, &source.state)
+                };
+                let status = Some(newer.transcript.status());
+                let mut runtime = RuntimeState::capture(newer);
+                runtime.transcript.join(older.transcript.runtime());
+                let calls = target.state.transcript.calls();
+                for record in &mut source.state.records {
+                    record.spare(&calls);
+                }
+                let calls = source.state.transcript.calls();
+                for record in &mut target.state.records {
+                    record.spare(&calls);
                 }
                 target.ran = if source_is_newer {
                     source.ran.or(target.ran)
@@ -2333,6 +2449,7 @@ impl Activity {
                 target.state.retained |= source.state.retained;
                 target.state.rehydrated |= source.state.rehydrated;
                 target.state.truncated |= source.state.truncated;
+                target.state.transcript.share_turn(&source.state.transcript);
                 if target.state.coverage == TranscriptCoverage::Unavailable {
                     target.state.coverage = source.state.coverage;
                 }
@@ -2358,22 +2475,20 @@ impl Activity {
                 records.sort_by_key(|record| record.sequence);
                 target.state.records = records.into();
                 target.state.bytes = target.state.records.iter().map(|record| record.bytes).sum();
-                let joined = Input::Joined { running: running.clone() };
+                let joined = Input::Joined { status };
                 target.state.record(joined, self.sequence, None);
                 target.state.trim(self.limits);
-                let blocks = target.state.rebuild_with(self.limits, running);
+                let blocks = target.state.rebuild(self.limits);
                 for (id, timing) in source.state.timings {
                     if source_is_newer || !target.state.timings.contains_key(&id) {
                         target.state.timings.insert(id, timing);
                     }
                 }
-                if let Some(runtime) = runtime {
-                    // Keep timings from both provisional observations while choosing
-                    // the latest provider runtime state, independent of key ordering.
-                    let timings = std::mem::take(&mut target.state.timings);
-                    runtime.restore(&mut target.state);
-                    target.state.timings = timings;
-                }
+                // Keep timings from both provisional observations while choosing
+                // the latest provider runtime state, independent of key ordering.
+                let timings = std::mem::take(&mut target.state.timings);
+                runtime.restore(&mut target.state);
+                target.state.timings = timings;
                 update.blocks.push((Subject::Subagent(to.clone()), blocks));
             } else {
                 source.info.key = to.clone();
@@ -2969,7 +3084,7 @@ fn reports(input: &Input) -> bool {
                 | SessionEvent::UsageDetails { .. }
                 | SessionEvent::ContextUsage { .. }
                 | SessionEvent::ContextDetails { .. }
-                | SessionEvent::RateLimits { .. }
+                | SessionEvent::RateLimits(_)
                 | SessionEvent::ThinkingTokens { .. }
                 | SessionEvent::AccountLabel(_)
                 | SessionEvent::Handshake { .. }
@@ -3180,6 +3295,8 @@ fn merge_updates(mut first: transcript::Update, second: transcript::Update) -> t
     first
 }
 
+#[cfg(test)]
+mod replay_tests;
 #[cfg(test)]
 mod retention_tests;
 #[cfg(test)]

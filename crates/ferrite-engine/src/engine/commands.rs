@@ -75,8 +75,9 @@ impl Engine {
                 thread,
                 text,
                 prompt_id,
+                follow_up,
             } => {
-                if self.queue_as(*thread, text.clone(), prompt_id.as_deref()) {
+                if self.queue_as(*thread, text.clone(), prompt_id.as_deref(), *follow_up) {
                     Ok(None)
                 } else {
                     Err(failed("the provider did not take the prompt"))

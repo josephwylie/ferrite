@@ -44,13 +44,14 @@ fn card_right(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> f
 #[gpui::test]
 fn the_panel_never_hides_for_width(cx: &mut TestAppContext) {
     use crate::cockpit::panel::least_w;
-    use ferrite_ui::theme::{WINDOW_MIN_H, WINDOW_MIN_W, WINDOW_PAD};
+    use ferrite_ui::theme::{SIDE_PANEL_DEFAULT_W, WINDOW_MIN_H, WINDOW_MIN_W, WINDOW_PAD};
     let (view, cx) = solo("panel-any-width", 1, 1600., cx);
     for width in [1600., 1150., 900., WINDOW_MIN_W] {
         cx.simulate_resize(gpui::size(px(width), px(900.)));
         tick(cx);
-        assert!(cx.debug_bounds("panel").is_some(), "shown at {width}");
-        assert_eq!(card_right(&view, cx), width - WINDOW_PAD - least_w(), "at {width}");
+        let panel = f32::from(cx.debug_bounds("panel").expect("shown").size.width);
+        assert!((least_w()..=SIDE_PANEL_DEFAULT_W).contains(&panel), "at {width}: {panel}");
+        assert_eq!(card_right(&view, cx), width - WINDOW_PAD - panel, "at {width}");
     }
     cx.simulate_resize(gpui::size(px(WINDOW_MIN_W), px(WINDOW_MIN_H)));
     tick(cx);
@@ -152,13 +153,13 @@ fn toggle_sits_in_one_place(
     cx: &mut gpui::VisualTestContext,
     which: &str,
 ) {
-    use crate::cockpit::panel::least_w;
+    use ferrite_ui::theme::SIDE_PANEL_DEFAULT_W;
     use ferrite_ui::theme::{CAPTION_W, S4, WINDOW_PAD};
     let panel = cx.debug_bounds("panel").expect("shown");
     let tools = cx.debug_bounds("title-tools").expect("the tools");
     assert!(cx.debug_bounds("panel-toggle").is_some(), "{which}: the rail's door");
     let head = cx.debug_bounds("view-head").expect("the view head");
-    assert_eq!(head.right(), px(1600. - WINDOW_PAD - least_w()), "{which}: head stops");
+    assert_eq!(head.right(), px(1600. - WINDOW_PAD - SIDE_PANEL_DEFAULT_W), "{which}: head stops");
     assert_eq!(head.right(), panel.left(), "{which}: at the panel");
     assert_eq!(tools.right(), head.right() - px(S4), "{which}: at the head's end");
     view.update(cx, |view, cx| view.toggle_panel_now(cx));
@@ -239,7 +240,7 @@ fn the_overview_is_one_scroll_of_sections(cx: &mut TestAppContext) {
 /// frame.
 #[gpui::test]
 fn the_pull_request_is_a_row_in_changes(cx: &mut TestAppContext) {
-    use crate::cockpit::panel::least_w;
+    use ferrite_ui::theme::SIDE_PANEL_DEFAULT_W;
     let (view, cx) = solo("panel-pr-row", 1, 1600., cx);
     let thread = view.read_with(cx, |view, cx| view.cockpit.read(cx).threads()[0]);
     view.update(cx, |view, cx| {
@@ -257,7 +258,7 @@ fn the_pull_request_is_a_row_in_changes(cx: &mut TestAppContext) {
     view.update(cx, |view, cx| view.toggle_panel_now(cx));
     cx.run_until_parked();
     let panel = cx.debug_bounds("panel").expect("open at once");
-    assert_eq!(panel.size.width, px(least_w()));
+    assert_eq!(panel.size.width, px(SIDE_PANEL_DEFAULT_W));
 }
 
 /// The Context section reads the shown Thread's context, live: another

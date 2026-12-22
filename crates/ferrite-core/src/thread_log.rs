@@ -1395,7 +1395,7 @@ impl Record {
             | SessionEvent::Models { .. }
             | SessionEvent::McpServers { .. } => return None,
             SessionEvent::Queue(_) => return None,
-            SessionEvent::RateLimits { .. } => return None,
+            SessionEvent::RateLimits(_) => return None,
             SessionEvent::McpAuthorization { .. } => return None,
             // An estimate for the live line; the turn's usage is its record.
             SessionEvent::ThinkingTokens { .. } => return None,

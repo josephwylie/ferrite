@@ -929,7 +929,7 @@ pub fn allow_button(
         .pr(px(theme::S4 - (theme::CTL_XS - theme::ICON_SM) / 2.0))
         .when(stacked, |button| button.w_full())
         .child(
-            labelled(label, chord_keys("cockpit::AllowOnce", "Decision"))
+            labelled(label, chord_keys("cockpit::CommandEnter", ferrite_ui::keymap::COCKPIT))
                 // `more`'s glyph, not its square, stands `S3` from the keys.
                 .child(div().ml(px(-(theme::CTL_XS - theme::ICON_SM) / 2.0)).child(more)),
         )

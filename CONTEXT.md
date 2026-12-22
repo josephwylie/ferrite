@@ -76,6 +76,13 @@ Usage windows and their warnings are a subscription's, not a Thread's
 (ADR 0055).
 _Avoid_: login, profile, user; sign-in (how a CLI keeps its credential).
 
+**Usage**
+The page, in the board's place, with every Account's windows: how much of
+each is used and when it resets. A window is named by its length and, where
+it meters some models alone, by those (`Weekly · Opus`). The **pace mark** on
+its bar stands where even spending would be now.
+_Avoid_: limits, quota (a provider's own words); plan usage.
+
 **Endpoint**
 A model server the operator hosts, held as an Account of Claude: a name,
 an address and a key where a subscription has a token. A model it serves
@@ -204,8 +211,8 @@ Told to the Session where the Provider takes one.
 **Effort**
 A Thread's reasoning depth, one rung of the ladder its model announces
 (Claude and every self-hosted model: low…max; Codex: low…ultra, per
-model). Chosen per Thread by the
-effort chip or `/effort`, defaulting to Settings. A Claude Session starts at
+model). Chosen per Thread by the effort chip, `/effort`, or a rung at a
+time with Ctrl+Shift+`,` and Ctrl+Shift+`.`, defaulting to Settings. A Claude Session starts at
 it (`--effort`, as T3 Code starts one). Changes apply to the next turn on the
 same Session; they never restart it or consume a pending Handover.
 
@@ -253,6 +260,16 @@ reads as open and shows no tooltip.
 The prompt box at the bottom of a Pane: text that wraps and
 grows a row per line, keyboard-driven menus, queue-while-busy.
 _Avoid_: chat box, input field.
+
+**Steer**
+A message sent while a turn runs that joins that turn: the agent reads it
+at its next tool round. It stands in the chat at once with a steer mark,
+`Not read yet` under it until the agent takes it, and can be edited or
+removed until then (Codex's cannot: its app-server has no way to take one
+back). Its opposite is a queued message, which waits in the strip over the
+Composer and opens the next turn. Settings picks which one Enter sends;
+Cmd+Enter (Ctrl+Enter) sends the other. Grok takes nothing mid-turn, so
+there both queue.
 
 **Decision**
 A live request that only the operator can answer: tool permission, plan
@@ -425,6 +442,12 @@ _Avoid_: session (that is a Provider's process), uptime.
 One Server process, named in its `welcome`. A restart keeps the Boot and
 changes the Instance, so a window can tell a restart from a reconnect.
 _Avoid_: boot (a restart keeps it), Session.
+
+**Awake hold**
+What keeps a Server's computer from idling to sleep while its agents work,
+and for a minute after. Waiting on the operator is not work, and closing
+the lid still sleeps it (ADR 0025).
+_Avoid_: caffeinate, wake lock, Server wake (that starts a turn).
 
 **Hand-off**
 What a restarting Server gives the Instance that replaces it: its frozen

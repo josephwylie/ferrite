@@ -425,21 +425,6 @@ impl MenuDoor {
     }
 }
 
-/// A Surface's own row of tools under the Panel's head: `SURFACE_BAR_H`
-/// tall, a hairline under it.
-pub fn surface_bar() -> Div {
-    use theme::*;
-    div()
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .gap(px(S2))
-        .h(px(SURFACE_BAR_H))
-        .px(px(S4))
-        .border_b(px(HAIRLINE_W))
-        .border_color(LINE)
-}
-
 /// A row's context menu, as a right click opens one on macOS: `press` runs
 /// as the right button goes down, given where, and the press goes no
 /// further, so a row under it opens no menu of its own.
@@ -1682,6 +1667,45 @@ pub fn meter(fraction: f32, ink: u32) -> Div {
                 .w(gpui::relative(fraction.clamp(0., 1.)))
                 .bg(rgb(ink)),
         )
+}
+
+/// `meter` with its pace mark, as T3 Code draws one: a tick where even
+/// spending would stand now (`pace`), in a gap cut from the bar in
+/// `ground`, the surface it lies on. The tick says its share under the
+/// pointer. With no `pace`, the bar alone.
+pub fn paced_meter(id: impl Into<SharedString>, fraction: f32, ink: u32, pace: Option<f32>, ground: u32) -> Div {
+    let id = id.into();
+    let selector = id.to_string();
+    let mark = pace.map(|pace| {
+        let share = (pace.clamp(0., 1.) * 100.).round() as u32;
+        div()
+            .id(id)
+            .debug_selector(move || selector)
+            .absolute()
+            .left(gpui::relative(pace.clamp(0., 1.)))
+            .ml(px(-theme::S2))
+            .w(px(2. * theme::S2))
+            .h_full()
+            .flex()
+            .justify_center()
+            .tip(format!("Even spend {share}%"))
+            .child(
+                div()
+                    .h_full()
+                    .px(px(theme::S1))
+                    .bg(rgb(ground))
+                    .child(div().w(px(theme::S1)).h_full().bg(rgb(theme::TEXT))),
+            )
+    });
+    div().relative().w_full().child(meter(fraction, ink)).children(mark.map(|mark| {
+        div()
+            .absolute()
+            .top(px(-theme::S1))
+            .bottom(px(-theme::S1))
+            .left(px(theme::S1))
+            .right(px(theme::S1))
+            .child(mark)
+    }))
 }
 
 /// How far something has come, as a bar across what holds it: the kit's

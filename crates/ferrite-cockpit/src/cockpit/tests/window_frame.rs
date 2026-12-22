@@ -151,7 +151,7 @@ fn a_file_opens_in_the_panel_and_closes(cx: &mut TestAppContext) {
     assert_eq!(line, Some(3));
     assert_eq!(
         view.read_with(cx, |view, cx| view.panel_column_w(cx)),
-        crate::cockpit::panel::least_w(),
+        ferrite_ui::theme::SIDE_PANEL_DEFAULT_W,
         "every tab at the Thread's width"
     );
     assert!((narrowed - whole).abs() <= 0.5, "the board unmoved: {narrowed} of {whole}");
@@ -175,7 +175,7 @@ fn a_file_opens_in_the_panel_and_closes(cx: &mut TestAppContext) {
 /// at the mockups' 1600×960.
 #[gpui::test]
 fn the_solo_card_sits_on_the_frame(cx: &mut TestAppContext) {
-    use crate::cockpit::panel::least_w;
+    use ferrite_ui::theme::SIDE_PANEL_DEFAULT_W;
     use ferrite_ui::theme::{HEAD, WINDOW_PAD};
     let (core, _fake) = cockpit("frame-solo-card", 1);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
@@ -185,14 +185,14 @@ fn the_solo_card_sits_on_the_frame(cx: &mut TestAppContext) {
     let rects = cx.update(|window, cx| view.read(cx).pane_rects(window, cx));
     let card = rects[0].1;
     assert_eq!((card.x, card.y), (nav::WIDTH, WINDOW_PAD + HEAD));
-    assert_eq!(card.x + card.w, 1600. - WINDOW_PAD - least_w());
+    assert_eq!(card.x + card.w, 1600. - WINDOW_PAD - SIDE_PANEL_DEFAULT_W);
     assert_eq!(card.y + card.h, 960. - WINDOW_PAD, "no gutter under it");
     let panel = cx.debug_bounds("panel").expect("the panel");
     assert_eq!(
         panel,
         gpui::Bounds::new(
-            gpui::point(px(1600. - WINDOW_PAD - least_w()), px(WINDOW_PAD)),
-            gpui::size(px(least_w()), px(960. - 2. * WINDOW_PAD))
+            gpui::point(px(1600. - WINDOW_PAD - SIDE_PANEL_DEFAULT_W), px(WINDOW_PAD)),
+            gpui::size(px(SIDE_PANEL_DEFAULT_W), px(960. - 2. * WINDOW_PAD))
         )
     );
     let key = view.read_with(cx, |view, _| view.panes[0].thread().unwrap().thread().get());

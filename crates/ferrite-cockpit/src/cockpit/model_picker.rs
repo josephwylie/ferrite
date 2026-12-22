@@ -26,10 +26,16 @@ use ferrite_core::endpoint::{EndpointName, Served};
 use ferrite_core::factory_board::Agent;
 use ferrite_core::settings::FavouriteModel;
 use ferrite_factory::picker::Trigger;
+use ferrite_pane::cell::footer::TUNING_BUSY_HINT;
 use ferrite_pane::composer::Role;
 use ferrite_ui::components::MenuItem;
 use ferrite_ui::provider::Origin;
 use ferrite_ui::theme::*;
+use gpui::component::notification::Notification;
+use gpui::component::WindowExt as _;
+
+/// Tags the toast `step_effort` raises, so a second press replaces it.
+struct EffortHeld;
 
 gpui::actions!(
     model_picker,
@@ -1577,6 +1583,42 @@ impl CockpitView {
     pub(super) fn pick_effort(&mut self, thread: ThreadKey, effort: Option<String>, cx: &mut Context<Self>) {
         let asked = self.cockpit.update(cx, |cockpit, _| cockpit.set_effort(thread, effort));
         self.when_tuned(thread, asked, "effort", cx);
+    }
+
+    /// ⌃< and ⌃>: the focused Thread's or draft's effort, `step` rungs along
+    /// its model's ladder. Nothing past an end, or while the last change
+    /// waits on the provider; a running turn holds it, and a toast says so.
+    pub(super) fn step_effort(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let index = self.focused(cx);
+        let Some(pane) = self.panes.get(index).map(|pane| pane.identity) else {
+            return;
+        };
+        let ladder = match pane {
+            PaneIdentity::Thread(thread) => self.effort_ladder(thread, cx),
+            PaneIdentity::Draft(_) => self.draft_effort_ladder(index, cx),
+        };
+        let Some(level) = ladder.and_then(|(steps, _, chosen)| {
+            steps.into_iter().nth(chosen?.checked_add_signed(step)?)
+        }) else {
+            return;
+        };
+        let Some(thread) = pane.thread() else {
+            let composer = self.panes[index].read(cx).composer.clone();
+            self.pick_band(&BandChoice::Effort(Some(level)), &composer, cx);
+            return;
+        };
+        let hold = self.cockpit.read(cx).thread(thread).and_then(|open| tuning_hold(&open));
+        match hold {
+            None => self.pick_effort(thread, Some(level), cx),
+            Some(TUNING_BUSY_HINT) => window.push_notification(
+                Notification::new()
+                    .id::<EffortHeld>()
+                    .title("Effort")
+                    .message(TUNING_BUSY_HINT),
+                cx,
+            ),
+            Some(_) => {}
+        }
     }
 }
 

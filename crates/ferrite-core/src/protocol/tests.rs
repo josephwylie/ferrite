@@ -273,6 +273,7 @@ fn state() -> ThreadState {
         working: true,
         tuning: false,
         native_queue_pending: false,
+        steers: None,
         queued: vec!["and then the tests".into()],
         queue: vec![],
         suggestion: None,
@@ -375,6 +376,7 @@ fn server_defaults() -> crate::settings::ServerDefaults {
         codex_sandbox: Some("workspace-write".into()),
         placeholder_suggestions: true,
         auto_title: true,
+        keep_awake: true,
         factory_tasks_at_once: 3,
         linked_machines: false,
     }
@@ -622,6 +624,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                     thread,
                     text: "and then the tests".into(),
                     prompt_id: None,
+                    follow_up: Default::default(),
                 },
             ),
         ),
@@ -633,6 +636,19 @@ fn samples() -> Vec<(&'static str, Sample)> {
                     thread,
                     text: "and then the tests".into(),
                     prompt_id: Some("6a1b3c5d-7e9f-4012-8345-6789abcdef01".into()),
+                    follow_up: Default::default(),
+                },
+            ),
+        ),
+        (
+            "command_queue_follow_up",
+            command(
+                4,
+                Op::Queue {
+                    thread,
+                    text: "and then the tests".into(),
+                    prompt_id: Some("6a1b3c5d-7e9f-4012-8345-6789abcdef01".into()),
+                    follow_up: crate::prompt_queue::FollowUp::Queue,
                 },
             ),
         ),
@@ -1484,6 +1500,19 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 ok: Some(Done::ServerDefaults {
                     defaults: crate::settings::ServerDefaults {
                         auto_title: false,
+                        ..server_defaults()
+                    },
+                }),
+                error: None,
+            }),
+        ),
+        (
+            "reply_server_defaults_keep_awake_off",
+            Sample::Server(ServerMessage::Reply {
+                id: 238,
+                ok: Some(Done::ServerDefaults {
+                    defaults: crate::settings::ServerDefaults {
+                        keep_awake: false,
                         ..server_defaults()
                     },
                 }),
@@ -2552,14 +2581,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                     provider: Provider::Claude,
                     live_sessions: 1,
                     models: vec![],
-                    limits: Some(WireRateLimits {
-                        five_hour: Some(WireRateWindow {
-                            used_fraction: 0.5,
-                            resets_at: Some(1_760_003_600),
-                            saved_at: None,
-                        }),
-                        weekly: None,
-                    }),
+                    limits: Some(crate::RateLimits::from([crate::RateLimitWindow::new(crate::LimitWindow::five_hour(), 0.5, Some(1_760_003_600))])),
                     accounts: vec![],
                 }]),
                 parked: None,
@@ -3137,6 +3159,16 @@ fn samples() -> Vec<(&'static str, Sample)> {
             }),
         ),
         (
+            "thread_steers",
+            Sample::Server(ServerMessage::Thread {
+                revision: 15,
+                state: ThreadState {
+                    steers: Some(true),
+                    ..state()
+                },
+            }),
+        ),
+        (
             "thread_held_account",
             Sample::Server(ServerMessage::Thread {
                 revision: 18,
@@ -3222,6 +3254,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 account: WireAccount::Cli,
                 name: None,
                 window: WireLimitWindow::FiveHour,
+                other: None,
                 threshold: 80,
                 used_fraction: 0.5,
             }),
@@ -3233,6 +3266,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 account: held_account(),
                 name: Some("work@example.com".into()),
                 window: WireLimitWindow::Weekly,
+                other: None,
                 threshold: 95,
                 used_fraction: 0.96,
             }),
@@ -3373,26 +3407,12 @@ fn samples() -> Vec<(&'static str, Sample)> {
                     provider: Provider::Claude,
                     live_sessions: 2,
                     models: vec![],
-                    limits: Some(WireRateLimits {
-                        five_hour: Some(WireRateWindow {
-                            used_fraction: 0.5,
-                            resets_at: Some(1_760_003_600),
-                            saved_at: Some(1_760_000_000),
-                        }),
-                        weekly: None,
-                    }),
+                    limits: Some(crate::RateLimits::from([crate::RateLimitWindow { saved_at: Some(1_760_000_000), ..crate::RateLimitWindow::new(crate::LimitWindow::five_hour(), 0.5, Some(1_760_003_600)) }])),
                     accounts: vec![
                         WireAccountState {
                             account: WireAccount::Cli,
                             label: crate::account::AccountLabel::default(),
-                            limits: WireRateLimits {
-                                five_hour: Some(WireRateWindow {
-                                    used_fraction: 0.5,
-                                    resets_at: Some(1_760_003_600),
-                                    saved_at: Some(1_760_000_000),
-                                }),
-                                weekly: None,
-                            },
+                            limits: crate::RateLimits::from([crate::RateLimitWindow { saved_at: Some(1_760_000_000), ..crate::RateLimitWindow::new(crate::LimitWindow::five_hour(), 0.5, Some(1_760_003_600)) }]),
                             reading: false,
                         },
                         WireAccountState {
@@ -3401,14 +3421,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                                 name: Some("work@example.com".into()),
                                 plan: Some("Max".into()),
                             },
-                            limits: WireRateLimits {
-                                five_hour: None,
-                                weekly: Some(WireRateWindow {
-                                    used_fraction: 0.9,
-                                    resets_at: None,
-                                    saved_at: Some(1_760_000_100),
-                                }),
-                            },
+                            limits: crate::RateLimits::from([crate::RateLimitWindow { saved_at: Some(1_760_000_100), ..crate::RateLimitWindow::new(crate::LimitWindow::weekly(), 0.9, None) }]),
                             reading: false,
                         },
                     ],
@@ -3423,17 +3436,11 @@ fn samples() -> Vec<(&'static str, Sample)> {
                     provider: Provider::Codex,
                     live_sessions: 0,
                     models: vec![],
-                    limits: Some(WireRateLimits {
-                        five_hour: None,
-                        weekly: None,
-                    }),
+                    limits: Some(crate::RateLimits::default()),
                     accounts: vec![WireAccountState {
                         account: WireAccount::Cli,
                         label: crate::account::AccountLabel::default(),
-                        limits: WireRateLimits {
-                            five_hour: None,
-                            weekly: None,
-                        },
+                        limits: crate::RateLimits::default(),
                         reading: true,
                     }],
                 }],
@@ -3920,14 +3927,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
             live(
                 18,
                 Live::RateLimits {
-                    limits: WireRateLimits {
-                        five_hour: None,
-                        weekly: Some(WireRateWindow {
-                            used_fraction: 0.25,
-                            resets_at: None,
-                            saved_at: None,
-                        }),
-                    },
+                    limits: crate::RateLimits::from([crate::RateLimitWindow::new(crate::LimitWindow::weekly(), 0.25, None)]),
                 },
             ),
         ),
@@ -4200,8 +4200,7 @@ fn a_server_before_accounts_has_its_limits_read_as_the_cli_accounts() {
     };
     let cli = crate::account::Account::Cli;
     let held = crate::account::Account::Held(crate::account::AccountId::new("work"));
-    let five_hour = |limits: Option<WireRateLimits>| limits.and_then(|limits| limits.five_hour);
-    let window = five_hour(providers[0].limits_of(&cli)).unwrap();
+    let window = providers[0].limits_of(&cli).and_then(|limits| limits.get(&crate::LimitWindow::five_hour())).unwrap();
     assert_eq!((window.used_fraction, window.saved_at), (0.4, None));
     assert_eq!(providers[0].limits_of(&held), None);
 }
@@ -4220,12 +4219,13 @@ fn each_account_reads_its_own_limits() {
     };
     let held = crate::account::Account::Held(crate::account::AccountId::new("work"));
     let state = &providers[0];
+    let weekly = crate::LimitWindow::weekly();
     assert_eq!(
-        state.limits_of(&held).and_then(|limits| limits.weekly).map(|window| window.used_fraction),
+        state.limits_of(&held).and_then(|limits| limits.get(&weekly)).map(|window| window.used_fraction),
         Some(0.9)
     );
     assert_eq!(
-        state.limits_of(&crate::account::Account::Cli).and_then(|limits| limits.weekly),
+        state.limits_of(&crate::account::Account::Cli).and_then(|limits| limits.get(&weekly)),
         None
     );
     let other = crate::account::Account::Held(crate::account::AccountId::new("home"));
@@ -4583,13 +4583,7 @@ fn applied_inputs_survive_the_wire() {
         main(SessionEvent::Models {
             models: vec![model("opus")],
         }),
-        main(SessionEvent::RateLimits {
-            five_hour: Some(crate::RateLimitWindow {
-                used_fraction: 0.5,
-                resets_at: Some(9),
-            }),
-            weekly: None,
-        }),
+        main(SessionEvent::RateLimits(crate::RateLimits::from([crate::RateLimitWindow::new(crate::LimitWindow::five_hour(), 0.5, Some(9))]))),
         main(SessionEvent::McpServers {
             servers: vec![crate::McpServer {
                 name: "github".into(),
