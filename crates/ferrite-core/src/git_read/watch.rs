@@ -225,8 +225,11 @@ fn ignored(root: &Path, common: &Path) -> Gitignore {
 
 #[cfg(test)]
 mod tests {
-    use super::super::git;
+    use super::super::{branch_diff, git};
     use super::*;
+    use crate::checkout::{BranchDiff, DiffBase};
+    use crate::clock::ThreadFixture;
+    use notify::event::{CreateKind, EventKind};
 
     fn checkout(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!("ferrite-watch-{}-{name}", std::process::id()));
@@ -273,6 +276,115 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         panic!("the checkout never rested");
+    }
+
+    /// A clock only the test moves, so nothing counts because time passed.
+    fn stopped() -> ThreadFixture {
+        ThreadFixture::install(crate::clock::now())
+    }
+
+    /// A Details card's Changes row, kept as the window keeps it: counted
+    /// again only when its checkout says it moved.
+    struct Card {
+        root: PathBuf,
+        watch: CheckoutWatch,
+        work: Option<BranchDiff>,
+    }
+
+    impl Card {
+        /// A card open on `root` for long enough to have come to rest, its
+        /// first count included: that may refresh the index.
+        fn on(root: &Path) -> Self {
+            let mut watch = CheckoutWatch::open(root).expect("a checkout");
+            rests(&mut watch);
+            let work = branch_diff(root);
+            rests(&mut watch);
+            Self {
+                root: root.to_path_buf(),
+                watch,
+                work,
+            }
+        }
+
+        /// What the row says after one more look.
+        fn reads(&mut self) -> BranchDiff {
+            if self.watch.moved() {
+                self.work = branch_diff(&self.root);
+            }
+            self.work.clone().expect("a counted checkout")
+        }
+
+        /// The watcher as its buffer overflows: these files' events are the
+        /// last it hands on, and nothing says the rest were lost.
+        fn overflows_after(&mut self, files: &[&str]) {
+            let root = self.watch.root.clone();
+            let heard = self.watch.files.as_mut().expect("a heard checkout");
+            let _ = heard._watcher.unwatch(&root);
+            for file in files {
+                let event = notify::Event::new(EventKind::Create(CreateKind::Any)).add_path(root.join(file));
+                heard.heard.hear(&root, Ok(event));
+            }
+        }
+    }
+
+    /// A build floods an ignored folder as a source file is saved, and the
+    /// edit's event is lost with the flood's: the card counts it all the
+    /// same, then asks git no more.
+    #[test]
+    fn an_edit_lost_in_a_build_flood_is_counted() {
+        let clock = stopped();
+        let root = checkout("flood");
+        let mut card = Card::on(&root);
+        assert_eq!(card.reads().added, 0);
+        card.overflows_after(&["target/a.o", "target/b.o"]);
+        fs::write(root.join("src").join("lib.rs"), "fn a() {}\nfn b() {}\n").unwrap();
+        card.reads();
+        clock.advance(UNHEARD_EVERY);
+        assert_eq!(card.reads().added, 1);
+        clock.advance(UNHEARD_EVERY);
+        assert!(!card.watch.moved(), "the flood is over");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The base picked in a linked worktree is the one its card shows.
+    #[test]
+    fn a_base_picked_in_a_linked_worktree_is_shown() {
+        let _clock = stopped();
+        let root = checkout("pick");
+        let tree = root.with_extension("tree");
+        let _ = fs::remove_dir_all(&tree);
+        git(&root, &["branch", "dev"]).unwrap();
+        git(&root, &["worktree", "add", "-q", "-b", "side", &tree.to_string_lossy()]).unwrap();
+        let mut card = Card::on(&tree);
+        assert_eq!(card.reads().against, DiffBase::Branch("main".into()));
+        ferrite_reviewr::git::write_base_pick(&tree, "dev").unwrap();
+        assert_eq!(card.reads().against, DiffBase::Branch("dev".into()));
+        drop(card);
+        let _ = fs::remove_dir_all(&tree);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A folder's own `.gitignore` takes back a file the top one ignores,
+    /// so an edit to it is counted.
+    #[test]
+    fn an_edit_to_a_file_a_nested_gitignore_takes_back_is_counted() {
+        let _clock = stopped();
+        let root = checkout("nested");
+        let sub = root.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(root.join(".gitignore"), "target/\n*.log\n").unwrap();
+        fs::write(sub.join(".gitignore"), "!keep.log\n").unwrap();
+        fs::write(sub.join("keep.log"), "one\n").unwrap();
+        git(&root, &["add", "-A"]).unwrap();
+        git(&root, &["commit", "-q", "-m", "logs"]).unwrap();
+        let mut card = Card::on(&root);
+        assert_eq!(card.reads().added, 0);
+        fs::write(sub.join("keep.log"), "one\ntwo\n").unwrap();
+        assert!(moves(&mut card.watch), "the edit is heard");
+        card.work = branch_diff(&root);
+        assert_eq!(card.reads().added, 1);
+        drop(card);
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// A changed file, a new one, one git tracks under an ignored folder, a

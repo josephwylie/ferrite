@@ -261,6 +261,13 @@ mod tests {
         assert_eq!(listed(&[2], false), Some(vec![]));
         assert_eq!(listed(&[1, 2], false), Some(vec![2]), "back, the first is told again");
         assert_eq!(listed(&[1, 2], true), Some(vec![2, 2]));
+
+        let config = repo.join(".git").join("config");
+        let good = std::fs::read(&config).unwrap();
+        std::fs::write(&config, "[").unwrap();
+        assert_eq!(listed(&[1], true), Some(vec![]), "git could not list them");
+        std::fs::write(&config, good).unwrap();
+        assert_eq!(listed(&[1], false), Some(vec![2]), "so it is asked again");
         let _ = std::fs::remove_dir_all(&repo);
     }
 }
