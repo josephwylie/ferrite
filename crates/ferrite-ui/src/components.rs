@@ -1228,6 +1228,7 @@ pub fn picker(id: impl Into<ElementId>, label: impl IntoElement, open: bool, cx:
         .h(px(theme::CTL_SM))
         .px(px(theme::S4))
         .text_size(px(theme::T_SM))
+        .line_height(px(theme::LH_SM))
         .font_weight(theme::W_LABEL)
         .text_color(ink)
         .child(
@@ -1266,6 +1267,7 @@ pub fn row_button(
         .h(px(theme::ROW))
         .px(px(theme::S4))
         .text_size(px(theme::T_MD))
+        .line_height(px(theme::LH_MD))
         .font_weight(theme::W_BODY)
         .text_color(ink)
         .child(
@@ -2699,6 +2701,30 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         cx.update(|cx| assert!(motion::pulse_parked(cx), "no loop leased the clock"));
+    }
+
+    /// A button's own line is its font's size, and words that may be cut clip
+    /// to their line: a control's words stand on a line that holds the tails
+    /// of `y` and `p`.
+    #[gpui::test]
+    fn a_controls_cut_words_keep_their_tails(cx: &mut gpui::TestAppContext) {
+        struct Controls;
+        impl gpui::Render for Controls {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                let words = |selector: &'static str| {
+                    div().min_w_0().truncate().debug_selector(move || selector.into()).child("Bypass permissions")
+                };
+                div()
+                    .child(picker("picker", words("picker-words"), false, cx))
+                    .child(row_button("row", words("row-words"), false, cx))
+            }
+        }
+        cx.update(theme::init_components);
+        let (_, cx) = cx.add_window_view(|_, _| Controls);
+        cx.run_until_parked();
+        for (selector, line) in [("picker-words", theme::LH_SM), ("row-words", theme::LH_MD)] {
+            assert_eq!(cx.debug_bounds(selector).unwrap().size.height, px(line), "{selector}");
+        }
     }
 
     /// Lit, a shine steps: it declares its next step on the pulse clock and
