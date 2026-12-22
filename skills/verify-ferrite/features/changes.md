@@ -13,6 +13,10 @@ same kind of diff of what was pushed, and follows the pull request's head.
 
 - `changes-read` a file's changes show with line numbers, syntax colour and the changed
   words marked, and the unchanged runs between them open with a press.
+- `changes-scope` the picker reads the uncommitted changes, everything since the base, the
+  last turn, or one commit of the branch.
+- `changes-buttons` split, wrap, fold and Refresh stand in the row. Split sets the old side
+  beside the new.
 - `changes-comment` a comment on a line waits in the Thread's prompt and goes with the next
   one.
 
@@ -34,6 +38,13 @@ Preconditions:
 - **Reading.** With two changes far apart in one file, open it: `fv click --selector
   diff-file-<n>`. A row `⋯ N lines` stands between them; `fv click --selector
   diff-row-<n>-0` opens the first one. A shot shows the numbers and the colours.
+- **A commit's diff.** Commit twice on a branch. `fv click --selector changes-scope`, press
+  `Commits`, then a subject: the diff is that commit's, and the picker says its subject,
+  cut short when it is long.
+- **The last turn.** Pick `Last turn` with no turn run yet: the tab says so in words. With a
+  signed-in agent, have it edit a file next to an edit of yours: only its own shows.
+- **The buttons.** `fv click --selector changes-split`, `changes-wrap`, `changes-fold`,
+  `changes-refresh`.
 - **A comment.** `fv click --selector diff-row-0-1`, then `diff-add-comment`. `fv type
   "keep this"`, `fv key enter`: `fv find diff-comment` finds it under its line, and the
   prompt shows a chip with one comment.

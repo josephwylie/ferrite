@@ -3,16 +3,18 @@
 //!
 //! - **Its row** (under the Panel's head): the scope picker at the left —
 //!   `All changes` (against the base branch), `Uncommitted changes` (the
-//!   default) or `Compare against ›` a branch — and the total `+N −M` at
-//!   the right. The picker's menu also holds the view's verbs: Collapse
-//!   and Expand all files, Word wrap, Hide whitespace changes, Hide test
-//!   files, Refresh. Against a branch, `Comparing <head> against <base>`
-//!   follows, the base a dropdown of its own.
+//!   default), `Last turn`, `Commits ›` one of the branch's, or `Compare
+//!   against ›` a branch — and at the right the total `+N −M`, then a
+//!   button each to split the lines in two columns, wrap them, fold or
+//!   open every file, and read again. The picker's menu also hides
+//!   whitespace changes and test files. Against a branch, `Comparing <head>
+//!   against <base>` follows, the base a dropdown of its own.
 //! - **Its files**, as the one diff view draws them (`ferrite_pane::diff`),
 //!   each with its stage and `↗` to open it in Files. A comment on its lines
 //!   waits in the Composer of the Thread's Pane.
 //!
-//! The diff is the Review core's (`ferrite_reviewr::ferrite::review_against`),
+//! The diff is the Review core's (`ferrite_reviewr::ferrite`), the last
+//! turn's and a commit's read as the Review reads them,
 //! read off the UI thread when the pane opens, the scope changes or Refresh
 //! is pressed, and again whenever what it is of moves (`at`): the checkout,
 //! or the pull request's head.
@@ -37,15 +39,17 @@ use ferrite_core::pull_request::{PrSource, PrTarget};
 use ferrite_core::ThreadKey;
 use ferrite_pane::composer::Composer;
 use ferrite_pane::diff::{self, DiffEvent, DiffFile, DiffView, Doors};
-use ferrite_reviewr::model::Rev;
+use ferrite_reviewr::ferrite::Read as ReviewRead;
+use ferrite_reviewr::git::CommitRow;
+use ferrite_reviewr::model::{CommitPick, Rev};
 use ferrite_ui::answer::answered;
-use ferrite_ui::components::MenuDoor;
+use ferrite_ui::components::{self, IconSize, IconState, MenuDoor, Tip as _};
 use ferrite_ui::source::Source;
 use ferrite_ui::theme;
 use ferrite_ui::{icons, menu};
 use gpui::prelude::*;
 use gpui::{
-    div, px, rgb, App, ClickEvent, Context, Div, Entity, EventEmitter, Pixels, Point, SharedString,
+    div, px, rgb, AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, Pixels, Point, SharedString,
     Window,
 };
 
@@ -58,6 +62,18 @@ pub enum Scope {
     Uncommitted,
     /// A branch picked by name, in `All changes`' place.
     Against(String),
+    /// Since the Thread's checkout stood before its last turn.
+    LastTurn,
+    /// One commit, by its hash and its subject.
+    Commit { sha: String, subject: String },
+}
+
+/// What git is asked for a scope: what the Changes read, or what the
+/// Review does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reading {
+    Changes(ReadScope),
+    Review(ReviewRead),
 }
 
 impl Scope {
@@ -66,14 +82,26 @@ impl Scope {
             Scope::All => "All changes".into(),
             Scope::Uncommitted => "Uncommitted changes".into(),
             Scope::Against(branch) => format!("Compared with {branch}"),
+            Scope::LastTurn => "Last turn".into(),
+            Scope::Commit { subject, .. } => subject.clone(),
         }
     }
 
-    fn read(&self) -> ReadScope {
+    fn read(&self) -> Reading {
         match self {
-            Scope::All => ReadScope::All,
-            Scope::Uncommitted => ReadScope::Uncommitted,
-            Scope::Against(branch) => ReadScope::Against(branch.clone()),
+            Scope::All => Reading::Changes(ReadScope::All),
+            Scope::Uncommitted => Reading::Changes(ReadScope::Uncommitted),
+            Scope::Against(branch) => Reading::Changes(ReadScope::Against(branch.clone())),
+            Scope::LastTurn => Reading::Review(ReviewRead::LastTurn),
+            Scope::Commit { sha, .. } => Reading::Review(ReviewRead::Commits(CommitPick::single(sha))),
+        }
+    }
+
+    /// Where a comment made in it is anchored.
+    fn rev(&self) -> Rev {
+        match self {
+            Scope::Commit { sha, .. } => Rev::Commit(CommitPick::single(sha)),
+            _ => Rev::Worktree,
         }
     }
 }
@@ -128,29 +156,38 @@ impl Diff {
 pub enum Verb {
     All,
     Uncommitted,
+    LastTurn,
+    /// The commit at this place in the listed commits.
+    Commit(usize),
     /// The branch at this place in the listed branches.
     Compare(usize),
     CollapseAll,
     ExpandAll,
     ToggleWrap,
+    ToggleSplit,
     ToggleWhitespace,
     ToggleTests,
     Refresh,
 }
 
-/// A parent row's submenu: the branches to compare against.
+/// A parent row's submenu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Sub;
+pub enum Sub {
+    /// The branches to compare against.
+    Branches,
+    /// The branch's newest commits, to read one.
+    Commits,
+}
 
-/// A row of the scope dropdown: a verb, or `Compare against ›`'s submenu.
+/// A row of the scope dropdown: a verb, or a submenu's parent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Row {
     Verb(Verb),
     Sub(Sub),
 }
 
-/// How many branches `Compare against ›` lists.
-const BRANCHES_LISTED: usize = 20;
+/// How many branches `Compare against ›` lists, and commits `Commits ›`.
+const LISTED: usize = 20;
 
 enum Load {
     Reading,
@@ -165,6 +202,9 @@ pub struct Changes {
     view: Entity<DiffView>,
     /// The branches `Compare against ›` lists, as of the last read.
     branches: Vec<String>,
+    /// The commits `Commits ›` lists, newest first, as of the menu's last
+    /// opening.
+    commits: Vec<CommitRow>,
     /// Bumped by every read, so a late answer for an old scope is dropped.
     generation: u64,
     stage_generation: u64,
@@ -195,6 +235,7 @@ impl Changes {
             load: Load::Reading,
             view,
             branches: Vec::new(),
+            commits: Vec::new(),
             generation: 0,
             stage_generation: 0,
             stage_failure: None,
@@ -210,7 +251,8 @@ impl Changes {
         let files: Vec<_> = files.into_iter().map(Arc::new).collect();
         let waited = !matches!(self.load, Load::Read(_));
         self.load = Load::Read(files.clone());
-        self.view.update(cx, |view, cx| view.show(files, Rev::Worktree, cx)) || waited
+        let rev = self.scope.rev();
+        self.view.update(cx, |view, cx| view.show(files, rev, cx)) || waited
     }
 }
 
@@ -371,7 +413,7 @@ impl ChangesView {
         diff: Diff,
         keep_shown: bool,
         cx: &mut Context<Self>,
-    ) -> Option<(u64, ReadScope)> {
+    ) -> Option<(u64, Reading)> {
         let changes = self.diffs.get_mut(&diff)?;
         changes.generation += 1;
         changes.reading = true;
@@ -448,9 +490,35 @@ impl ChangesView {
     }
 
     /// Whether the revision of `diff`'s checkout is to be asked for: neither
-    /// a read nor another ask is out.
+    /// a read nor another ask is out, and what it shows can move (a commit
+    /// cannot).
     pub fn wants_look(&self, diff: Diff) -> bool {
-        self.follows(diff) && self.diffs.get(&diff).is_some_and(|changes| !changes.reading && !changes.looking)
+        self.follows(diff)
+            && self.diffs.get(&diff).is_some_and(|changes| {
+                !changes.reading && !changes.looking && !matches!(changes.scope, Scope::Commit { .. })
+            })
+    }
+
+    /// Wait on git's `answer` for the commits `Commits ›` lists. A failure
+    /// lists none.
+    pub fn wait_commits(
+        &mut self,
+        diff: Diff,
+        answer: std::io::Result<std::sync::mpsc::Receiver<std::io::Result<Vec<CommitRow>>>>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |view, cx| {
+            let mut commits = answered(answer, cx).await.unwrap_or_default();
+            commits.truncate(LISTED);
+            view.update(cx, |view, cx| {
+                if let Some(changes) = view.diffs.get_mut(&diff) {
+                    changes.commits = commits;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Wait on the `answer` to where a Thread's checkout stands.
@@ -503,7 +571,7 @@ impl ChangesView {
                             DiffFile::of(sides, staged)
                         })
                         .collect::<Vec<_>>();
-                    (files, snapshot.branches.into_iter().take(BRANCHES_LISTED).collect::<Vec<_>>(), snapshot.revision)
+                    (files, snapshot.branches.into_iter().take(LISTED).collect::<Vec<_>>(), snapshot.revision)
                 })
             }).await;
             view.update(cx, |view, cx| {
@@ -526,8 +594,9 @@ impl ChangesView {
         }).detach();
     }
 
-    /// Wait on the forge's `answer` for a pull request's published files.
-    pub fn wait_published(
+    /// Wait on the `answer` for files alone: a pull request's published
+    /// ones, a last turn's or a commit's.
+    pub fn wait_files(
         &mut self,
         diff: Diff,
         generation: u64,
@@ -622,9 +691,14 @@ impl ChangesView {
             return;
         };
         match verb {
-            Verb::All | Verb::Uncommitted | Verb::Compare(_) => {
+            Verb::All | Verb::Uncommitted | Verb::LastTurn | Verb::Commit(_) | Verb::Compare(_) => {
                 changes.scope = match verb {
                     Verb::All => Scope::All,
+                    Verb::LastTurn => Scope::LastTurn,
+                    Verb::Commit(at) => match changes.commits.get(at) {
+                        Some(commit) => Scope::Commit { sha: commit.sha.clone(), subject: commit.subject.clone() },
+                        None => return,
+                    },
                     Verb::Uncommitted => Scope::Uncommitted,
                     Verb::Compare(at) => match changes.branches.get(at) {
                         Some(branch) => Scope::Against(branch.clone()),
@@ -632,7 +706,12 @@ impl ChangesView {
                     },
                     _ => unreachable!(),
                 };
-                changes.view.update(cx, DiffView::clear);
+                // Git's index is not what a turn or a commit changed.
+                let stage = matches!(changes.scope.read(), Reading::Changes(_));
+                changes.view.update(cx, |view, cx| {
+                    view.set_doors(Doors { stage, open: true });
+                    view.clear(cx);
+                });
                 cx.emit(ChangesEvent::Read { diff, keep_shown: false });
                 cx.notify();
                 return;
@@ -640,11 +719,12 @@ impl ChangesView {
             Verb::CollapseAll => changes.view.update(cx, |view, cx| view.set_all_open(false, cx)),
             Verb::ExpandAll => changes.view.update(cx, |view, cx| view.set_all_open(true, cx)),
             Verb::ToggleWrap => changes.view.update(cx, DiffView::toggle_wrap),
+            Verb::ToggleSplit => changes.view.update(cx, DiffView::toggle_split),
             Verb::ToggleWhitespace => changes.view.update(cx, DiffView::toggle_whitespace),
             Verb::ToggleTests => changes.view.update(cx, DiffView::toggle_tests),
             Verb::Refresh => {
                 changes.stage_failure = None;
-                cx.emit(ChangesEvent::Read { diff, keep_shown: false });
+                cx.emit(ChangesEvent::Read { diff, keep_shown: true });
                 cx.notify();
                 return;
             }
@@ -652,8 +732,7 @@ impl ChangesView {
         cx.notify();
     }
 
-    /// The scope picker's menu: a Thread's scopes (a pull request has the
-    /// one), then the view's verbs.
+    /// The scope picker's menu: the scopes, then what the view hides.
     pub fn menu_rows(&self, diff: Diff, cx: &App) -> Vec<Option<(menu::Item, Row)>> {
         let Some(changes) = self.diffs.get(&diff) else {
             return Vec::new();
@@ -664,33 +743,32 @@ impl ChangesView {
             item.checked = checked;
             Some((item, Row::Verb(verb)))
         };
-        let mut rows = Vec::new();
-        if diff.local_thread().is_some() {
-            rows.extend([
-                row("All changes", changes.scope == Scope::All, Verb::All),
-                row("Uncommitted changes", changes.scope == Scope::Uncommitted, Verb::Uncommitted),
-                Some((menu::Item::new("Compare against"), Row::Sub(Sub))),
-                None,
-            ]);
-        }
-        rows.extend([
-            row("Collapse all files", false, Verb::CollapseAll),
-            row("Expand all files", false, Verb::ExpandAll),
+        vec![
+            row("All changes", changes.scope == Scope::All, Verb::All),
+            row("Uncommitted changes", changes.scope == Scope::Uncommitted, Verb::Uncommitted),
+            row("Last turn", changes.scope == Scope::LastTurn, Verb::LastTurn),
+            Some((menu::Item::new("Commits").disabled(changes.commits.is_empty()), Row::Sub(Sub::Commits))),
+            Some((menu::Item::new("Compare against"), Row::Sub(Sub::Branches))),
             None,
-            row("Word wrap", view.wraps(), Verb::ToggleWrap),
             row("Hide whitespace changes", view.hides_whitespace(), Verb::ToggleWhitespace),
             row("Hide test files", view.hides_tests(), Verb::ToggleTests),
-            None,
-            row("Refresh", false, Verb::Refresh),
-        ]);
-        rows
+        ]
     }
 
-    /// `Compare against ›`: the branches, the standing one ticked.
-    pub fn branch_rows(&self, diff: Diff) -> Vec<(menu::Item, Verb)> {
+    /// `sub`'s rows, the standing scope's ticked: the branches to compare
+    /// against, or the commits to read one of.
+    pub fn sub_rows(&self, diff: Diff, sub: Sub) -> Vec<(menu::Item, Verb)> {
         let Some(changes) = self.diffs.get(&diff) else {
             return Vec::new();
         };
+        if sub == Sub::Commits {
+            let row = |(at, commit): (usize, &CommitRow)| {
+                let mut item = menu::Item::new(commit.subject.clone());
+                item.checked = matches!(&changes.scope, Scope::Commit { sha, .. } if *sha == commit.sha);
+                (item, Verb::Commit(at))
+            };
+            return changes.commits.iter().enumerate().map(row).collect();
+        }
         changes
             .branches
             .iter()
@@ -714,7 +792,7 @@ impl ChangesView {
         changes.view.update(cx, |view, _| view.set_composer(inputs.composer.clone()));
         let body = match &changes.load {
             Load::Reading => note("Reading changes\u{2026}").into_any_element(),
-            Load::Failed(why) => note(why.clone()).into_any_element(),
+            Load::Failed(why) => note(sentence(why)).into_any_element(),
             Load::Read(files) if files.is_empty() => Self::empty(diff, &changes.scope, cx).into_any_element(),
             Load::Read(_) => {
                 let list = if hides_all {
@@ -742,16 +820,6 @@ impl ChangesView {
             .flex_1()
             .min_h_0()
             .child(Self::head(diff, changes, total, inputs, cx))
-            .when(diff.local_thread().is_none() && changes.reading && matches!(changes.load, Load::Read(_)), |pane| {
-                pane.child(
-                    div()
-                        .debug_selector(|| "pr-code-refreshing".into())
-                        .px(px(theme::S4))
-                        .py(px(theme::S2))
-                        .text_color(rgb(theme::TEXT_2))
-                        .child("Refreshing changes…"),
-                )
-            })
             .children(changes.refresh_failure.as_ref().map(|why| {
                 div()
                     .debug_selector(|| "pr-code-refresh-failure".into())
@@ -797,6 +865,7 @@ impl ChangesView {
         cx: &mut Context<Self>,
     ) -> Div {
         use theme::*;
+        let verbs = Self::verb_buttons(diff, changes, cx);
         let ChangesInputs { head, default_branch, scope, .. } = inputs;
         let press = cx.listener(move |_, _: &(), _, cx| cx.emit(ChangesEvent::Scope { diff }));
         // A published PR cannot switch to a local checkout scope.
@@ -805,12 +874,12 @@ impl ChangesView {
             scope.button(
                 ferrite_ui::components::picker(
                     "changes-scope",
-                    SharedString::from(changes.scope.label()),
+                    div().min_w_0().truncate().line_height(px(CTL_SM)).child(SharedString::from(changes.scope.label())),
                     open,
                     cx,
                 )
                 .debug_selector(|| "changes-scope".into()),
-                "Scope and view",
+                "Scope",
                 move |window, cx| press(&(), window, cx),
             )
         });
@@ -822,7 +891,7 @@ impl ChangesView {
                 .child(ferrite_pane::pane::trail_diff_stat(added as usize, removed as usize))
         });
         let base = match &changes.scope {
-            Scope::Uncommitted => None,
+            Scope::Uncommitted | Scope::LastTurn | Scope::Commit { .. } => None,
             Scope::All => Some(
                 default_branch
                     .as_ref()
@@ -885,11 +954,38 @@ impl ChangesView {
                     .pb(px(S4))
                     .pl(px(S2))
                     .pr(px(S5))
-                    .children(picker)
-                    .child(div().flex_1())
-                    .children(total),
+                    .child(div().flex().flex_1().min_w_0().children(picker))
+                    .children(total)
+                    .child(div().flex().flex_shrink_0().gap(px(S1)).children(verbs)),
             )
             .children(comparing)
+    }
+
+    /// The row's buttons: the lines split, wrapped, every file folded or
+    /// opened, and the diff read again.
+    fn verb_buttons(diff: Diff, changes: &Changes, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let view = changes.view.read(cx);
+        let (split, wrap, open) = (view.splits(), view.wraps(), view.all_open());
+        let read = matches!(changes.load, Load::Read(_));
+        let toggle = |on: bool| if read { IconState::Toggle(on) } else { IconState::Disabled(None) };
+        let (fold, folds, fold_verb) = match open {
+            true => (icons::COLLAPSE_ALL, "Collapse all files", Verb::CollapseAll),
+            false => (icons::EXPAND_ALL, "Expand all files", Verb::ExpandAll),
+        };
+        [
+            ("changes-split", icons::COLUMNS, "Split view", toggle(split), Verb::ToggleSplit),
+            ("changes-wrap", icons::TEXT_WRAP, "Wrap lines", toggle(wrap), Verb::ToggleWrap),
+            ("changes-fold", fold, folds, IconState::live(read), fold_verb),
+            ("changes-refresh", icons::REFRESH, "Refresh", IconState::live(!matches!(changes.load, Load::Reading)), Verb::Refresh),
+        ]
+        .map(|(id, glyph, label, state, verb)| {
+            components::icon_button_as(id, glyph, IconSize::Standard, label, state, cx)
+                .debug_selector(move || id.into())
+                .tip(label)
+                .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.run_verb(diff, verb, cx)))
+                .into_any_element()
+        })
+        .into()
     }
 }
 
@@ -924,6 +1020,12 @@ fn stage_failure_note(failure: &StageFailure) -> Div {
                 &failure.message
             },
         )))
+}
+
+/// `why` with a capital, as a note starts.
+fn sentence(why: &str) -> String {
+    let mut chars = why.chars();
+    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
 }
 
 fn note(note: impl Into<SharedString>) -> Div {

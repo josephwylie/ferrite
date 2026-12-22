@@ -6,7 +6,7 @@
 //! says as a `ChangesEvent`. Git and the forge are the window's, so the root
 //! asks them and hands the answers to the view.
 
-use ferrite_tools::changes::{ChangesEvent, ChangesInputs, ChangesView, Diff, Origin};
+use ferrite_tools::changes::{ChangesEvent, ChangesInputs, ChangesView, Diff, Origin, Reading};
 use ferrite_ui::source::Source;
 use gpui::{App, AppContext as _, Context, Div, Entity};
 
@@ -103,14 +103,20 @@ impl CockpitView {
         let Some(origin) = self.changes_origin(diff, cx) else {
             return;
         };
-        let Some((generation, scope)) = self
+        let Some((generation, reading)) = self
             .tools.changes
             .update(cx, |changes, cx| changes.begin_read(diff, keep_shown, cx))
         else {
             return;
         };
-        match diff {
-            Diff::Changes(_) => {
+        match (diff, reading) {
+            (Diff::Changes(_), Reading::Review(read)) => {
+                let answer = self
+                    .cockpit
+                    .update(cx, |cockpit, _| cockpit.review_diff(diff.machine(), origin.root(), read));
+                self.tools.changes.update(cx, |changes, cx| changes.wait_files(diff, generation, origin, answer, cx));
+            }
+            (Diff::Changes(_), Reading::Changes(scope)) => {
                 let answer = self
                     .cockpit
                     .update(cx, |cockpit, _| cockpit.changes(diff.machine(), origin.root(), scope));
@@ -118,7 +124,7 @@ impl CockpitView {
                     changes.wait_local(diff, generation, origin, answer, cx)
                 });
             }
-            Diff::PullRequest(target) => {
+            (Diff::PullRequest(target), _) => {
                 let answer = if !crate::cockpit::reads_forge(self.cockpit.read(cx), origin.root()) {
                     Err(std::io::Error::other(
                         "No published diff fixture for this pull request",
@@ -129,7 +135,7 @@ impl CockpitView {
                     })
                 };
                 self.tools.changes.update(cx, |changes, cx| {
-                    changes.wait_published(diff, generation, origin, answer, cx)
+                    changes.wait_files(diff, generation, origin, answer, cx)
                 });
             }
         }
@@ -182,6 +188,12 @@ impl CockpitView {
                 }
             }
             ChangesEvent::Scope { diff } => {
+                if let Some(origin) = self.changes_origin(*diff, cx) {
+                    let commits = self
+                        .cockpit
+                        .update(cx, |cockpit, _| cockpit.review_commits(diff.machine(), origin.root()));
+                    self.tools.changes.update(cx, |changes, cx| changes.wait_commits(*diff, commits, cx));
+                }
                 self.toggle_door(Door::new(MenuTarget::ChangesScope(*diff), Edge::Left), cx)
             }
             ChangesEvent::Base { diff, at } => {

@@ -528,7 +528,7 @@ impl CockpitView {
                     .collect()
             }
             MenuTarget::ChangesBase(diff) => {
-                rows = (self.tools.changes.read(cx).branch_rows(diff).into_iter())
+                rows = (self.tools.changes.read(cx).sub_rows(diff, ferrite_tools::changes::Sub::Branches).into_iter())
                     .map(|(item, verb)| Some((item, MenuVerb::Changes(verb))))
                     .collect()
             }
@@ -737,7 +737,7 @@ impl CockpitView {
                 .map(|(item, verb)| (item, MenuVerb::Files(verb)))
                 .collect(),
             (Submenu::Files(_), _) => Vec::new(),
-            (Submenu::Changes(_), MenuTarget::ChangesScope(diff)) => (self.tools.changes.read(cx).branch_rows(diff).into_iter())
+            (Submenu::Changes(sub), MenuTarget::ChangesScope(diff)) => (self.tools.changes.read(cx).sub_rows(diff, sub).into_iter())
                 .map(|(item, verb)| (item, MenuVerb::Changes(verb)))
                 .collect(),
             (Submenu::Changes(_), _) => Vec::new(),

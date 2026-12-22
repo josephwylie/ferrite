@@ -115,22 +115,23 @@ fn the_menus_hold_what_the_spec_names_and_a_scope_rereads(cx: &mut TestAppContex
         [
             ("All changes".into(), false),
             ("Uncommitted changes".into(), true),
+            ("Last turn".into(), false),
+            ("Commits".into(), false),
             ("Compare against".into(), false),
-            ("Collapse all files".into(), false),
-            ("Expand all files".into(), false),
-            ("Word wrap".into(), true),
             ("Hide whitespace changes".into(), false),
             ("Hide test files".into(), false),
-            ("Refresh".into(), false),
         ]
     );
     press("changes-scope", cx);
     assert_eq!(names(&view, cx), None, "a second press shuts it");
     press("changes-scope", cx);
-    let branches = view.read_with(cx, |view, cx| {
-        view.context_submenu_rows_for_test(MenuTarget::ChangesScope(Diff::Changes(thread)), Submenu::Changes(ChangesSub), cx)
-    });
-    assert!(!branches.is_empty(), "the checkout's branches");
+    let sub = |sub: ChangesSub, cx: &mut gpui::VisualTestContext| {
+        view.read_with(cx, |view, cx| {
+            view.context_submenu_rows_for_test(MenuTarget::ChangesScope(Diff::Changes(thread)), Submenu::Changes(sub), cx)
+        })
+    };
+    assert!(!sub(ChangesSub::Branches, cx).is_empty(), "the checkout's branches");
+    until(cx, |cx| !sub(ChangesSub::Commits, cx).is_empty());
     press("context-menu-row-0", cx);
     assert_eq!(
         view.read_with(cx, |view, cx| view.tools.changes.read(cx).scope_label(Diff::Changes(thread))).as_deref(),
@@ -139,6 +140,16 @@ fn the_menus_hold_what_the_spec_names_and_a_scope_rereads(cx: &mut TestAppContex
     wait_for_changes(&view, thread, cx, |changes, _| changes.lists(thread, "c.rs"));
     assert_eq!(listed(&view, cx), ["a.rs", "b.rs", "c.rs"], "all changes: the branch's commit too");
     assert!(cx.debug_bounds("changes-comparing").is_some(), "against the base, it says so");
+    let run = |verb, cx: &mut gpui::VisualTestContext| {
+        view.update(cx, |view, cx| {
+            view.tools.changes.update(cx, |changes, cx| changes.run_verb(Diff::Changes(thread), verb, cx))
+        })
+    };
+    run(ferrite_tools::changes::Verb::Commit(0), cx);
+    wait_for_changes(&view, thread, cx, |changes, diff| changes.files_read(diff) == Some(1));
+    assert_eq!(listed(&view, cx), ["c.rs"], "the newest commit alone");
+    run(ferrite_tools::changes::Verb::All, cx);
+    wait_for_changes(&view, thread, cx, |changes, diff| changes.files_read(diff) == Some(3));
     let c = (0..3)
         .find(|at| {
             let head: &'static str = Box::leak(format!("diff-file-{at}").into_boxed_str());

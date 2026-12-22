@@ -17,10 +17,13 @@ use super::*;
 
 #[test]
 fn a_scope_says_what_it_reads() {
-    assert_eq!(Scope::Uncommitted.read(), ReadScope::Uncommitted);
-    assert_eq!(Scope::All.read(), ReadScope::All);
-    assert_eq!(Scope::Against("dev".into()).read(), ReadScope::Against("dev".into()));
-    assert_eq!(Scope::All.label(), "All changes");
+    assert_eq!(Scope::Uncommitted.read(), Reading::Changes(ReadScope::Uncommitted));
+    assert_eq!(Scope::All.read(), Reading::Changes(ReadScope::All));
+    assert_eq!(Scope::Against("dev".into()).read(), Reading::Changes(ReadScope::Against("dev".into())));
+    assert_eq!(Scope::LastTurn.read(), Reading::Review(ReviewRead::LastTurn));
+    let commit = Scope::Commit { sha: "abc".into(), subject: "fix: it".into() };
+    assert_eq!(commit.read(), Reading::Review(ReviewRead::Commits(CommitPick::single("abc"))));
+    assert_eq!(commit.label(), "fix: it");
 }
 
 fn thread() -> ThreadKey {
@@ -285,7 +288,9 @@ fn the_row_holds_the_scope_picker_and_the_total(cx: &mut TestAppContext) {
     assert_eq!(scope.size.height, px(theme::CTL_SM));
     assert_eq!(scope.left() - bar.left(), px(theme::S2), "the picker at the left");
     let total = bounds("changes-total", cx).expect("the total");
-    assert_eq!(bar.right() - total.right(), px(theme::S5), "the total at the right");
+    assert!(total.right() < bounds("changes-split", cx).unwrap().left(), "the total before the buttons");
+    let refresh = bounds("changes-refresh", cx).unwrap();
+    assert_eq!(bar.right() - refresh.right(), px(theme::S5), "the buttons at the right");
     assert_eq!(text("changes-total", cx), ["+4 \u{2212}2"]);
     assert!(!shows(cx, "changes-comparing"), "uncommitted compares nothing");
     let menu = changes.read_with(cx, |changes, cx| labels(changes.menu_rows(diff(), cx)));
@@ -295,13 +300,11 @@ fn the_row_holds_the_scope_picker_and_the_total(cx: &mut TestAppContext) {
         [
             "All changes",
             "Uncommitted changes",
+            "Last turn",
+            "Commits",
             "Compare against",
-            "Collapse all files",
-            "Expand all files",
-            "Word wrap",
             "Hide whitespace changes",
             "Hide test files",
-            "Refresh",
         ]
     );
     assert_eq!(laid_out(3, cx), [0, 1, 2]);
@@ -315,7 +318,7 @@ fn the_row_holds_the_scope_picker_and_the_total(cx: &mut TestAppContext) {
     settle(cx);
     assert!(shows(cx, "diff-row-0-0"), "and expanded again");
     changes.update(cx, |changes, cx| changes.run_verb(diff(), Verb::Refresh, cx));
-    assert_eq!(heard.take(), [ChangesEvent::Read { diff: diff(), keep_shown: false }]);
+    assert_eq!(heard.take(), [ChangesEvent::Read { diff: diff(), keep_shown: true }]);
     changes.update(cx, |changes, cx| changes.run_verb(diff(), Verb::All, cx));
     assert_eq!(heard.take(), [ChangesEvent::Read { diff: diff(), keep_shown: false }], "a new scope reads again");
     read(&changes, two_files(), cx);
@@ -406,32 +409,81 @@ fn the_menus_hold_what_the_spec_names_and_tick_what_stands(cx: &mut TestAppConte
         [
             ("All changes".into(), false),
             ("Uncommitted changes".into(), true),
+            ("Last turn".into(), false),
+            ("Commits".into(), false),
             ("Compare against".into(), false),
-            ("Collapse all files".into(), false),
-            ("Expand all files".into(), false),
-            ("Word wrap".into(), true),
             ("Hide whitespace changes".into(), false),
             ("Hide test files".into(), false),
-            ("Refresh".into(), false),
         ]
     );
     let rows = changes.read_with(cx, |changes, cx| changes.menu_rows(diff(), cx));
-    assert_eq!(rows[2].clone().map(|(_, row)| row), Some(Row::Sub(Sub)), "Compare against ›");
-    let branches = changes.read_with(cx, |changes, _| changes.branch_rows(diff()));
+    assert_eq!(rows[4].clone().map(|(_, row)| row), Some(Row::Sub(Sub::Branches)), "Compare against ›");
+    let branches = changes.read_with(cx, |changes, _| changes.sub_rows(diff(), Sub::Branches));
     assert_eq!(
         branches.iter().map(|(item, verb)| (item.label.to_string(), *verb)).collect::<Vec<_>>(),
         [("main".into(), Verb::Compare(0)), ("dev".into(), Verb::Compare(1))]
     );
     changes.update(cx, |changes, cx| {
         changes.run_verb(diff(), Verb::Compare(1), cx);
-        changes.run_verb(diff(), Verb::ToggleWrap, cx);
         changes.run_verb(diff(), Verb::ToggleTests, cx);
     });
     assert_eq!(scope_label(&changes, cx).as_deref(), Some("Compared with dev"));
-    let ticked = changes.read_with(cx, |changes, _| changes.branch_rows(diff()));
+    let ticked = changes.read_with(cx, |changes, _| changes.sub_rows(diff(), Sub::Branches));
     assert_eq!(ticked.iter().map(|(item, _)| item.checked).collect::<Vec<_>>(), [false, true]);
-    assert_eq!(menu(cx)[5], ("Word wrap".into(), false));
-    assert_eq!(menu(cx)[7], ("Hide test files".into(), true));
+    assert_eq!(menu(cx)[6], ("Hide test files".into(), true));
+}
+
+/// The row's buttons set the lines and read again; a commit has nothing to
+/// stage, and is not asked after once it is read.
+#[gpui::test]
+fn the_rows_buttons_set_the_diff_and_read_it_again(cx: &mut TestAppContext) {
+    let (_, changes, cx) = open(cx);
+    read(&changes, two_files(), cx);
+    let set = |cx: &mut VisualTestContext| {
+        changes.read_with(cx, |changes, cx| {
+            let view = changes.view_for_test(diff()).unwrap().read(cx);
+            (view.splits(), view.wraps(), view.all_open())
+        })
+    };
+    assert_eq!(set(cx), (false, true, false));
+    for button in ["changes-split", "changes-wrap", "changes-fold"] {
+        click(cx, button);
+        settle(cx);
+    }
+    assert_eq!(set(cx), (true, false, true), "split, not wrapped, every file open");
+    let heard = record(cx, &changes, ChangesEvent::clone);
+    click(cx, "changes-refresh");
+    assert_eq!(heard.take(), [ChangesEvent::Read { diff: diff(), keep_shown: true }]);
+
+    let commit = CommitRow {
+        sha: "abc".into(),
+        subject: "fix: it".into(),
+        time: 0,
+        author: "sam".into(),
+        refs: Vec::new(),
+        merge: false,
+    };
+    let no_commits = |cx: &mut VisualTestContext| {
+        changes.read_with(cx, |changes, cx| changes.menu_rows(diff(), cx)[3].clone().unwrap().0.disabled)
+    };
+    assert!(no_commits(cx), "a branch with no commits of its own opens no list of them");
+    let (send, answer) = mpsc::channel();
+    send.send(Ok(vec![commit])).unwrap();
+    changes.update(cx, |changes, cx| changes.wait_commits(diff(), Ok(answer), cx));
+    settle(cx);
+    assert!(!no_commits(cx));
+    changes.update(cx, |changes, cx| {
+        let rows = changes.sub_rows(diff(), Sub::Commits);
+        assert_eq!(rows.iter().map(|(item, _)| item.label.to_string()).collect::<Vec<_>>(), ["fix: it"]);
+        changes.run_verb(diff(), rows[0].1, cx);
+        let (_, reading) = changes.begin_read(diff(), false, cx).unwrap();
+        assert_eq!(reading, Reading::Review(ReviewRead::Commits(CommitPick::single("abc"))));
+    });
+    read(&changes, two_files(), cx);
+    press_head(0, cx);
+    assert!(!shows(cx, "diff-stage-0"));
+    changes.update(cx, |changes, cx| changes.at(diff(), "moved", cx));
+    assert!(!changes.read_with(cx, |changes, _| changes.wants_look(diff())), "a commit stays as it is");
 }
 
 #[gpui::test]
@@ -637,7 +689,7 @@ fn a_failures_words_stay_in_the_pane(cx: &mut TestAppContext) {
     changes.update(cx, |changes, cx| {
         let (generation, _) = changes.begin_read(diff(), true, cx).expect("made");
         let refused = Err(std::io::Error::other(why.clone()));
-        changes.wait_published(diff(), generation, Origin::new(checkout(), None), refused, cx);
+        changes.wait_files(diff(), generation, Origin::new(checkout(), None), refused, cx);
     });
     settle(cx);
     let failure = bounds("pr-code-refresh-failure", cx).unwrap();
