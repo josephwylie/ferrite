@@ -3432,6 +3432,88 @@ mod tests {
         });
     }
 
+    /// A document's row in a view of its own.
+    struct DocumentRow {
+        document: TextSelectionDocument,
+        selection: TextSelectionHandle,
+    }
+
+    impl Render for DocumentRow {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let (document, selection) = (self.document.clone(), self.selection.clone());
+            let view = cx.entity_id();
+            div().size_full().on_prepaint(move |bounds, window, cx| {
+                let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+                let registration = TextSelectionRegistration::new(hitbox, bounds)
+                    .with_text_bounds(vec![bounds]);
+                document.register_visible(selection, registration, view, window, cx);
+            })
+        }
+    }
+
+    /// `first` and `second`, each cached, 20px tall, one under the other.
+    struct DocumentRows {
+        document: TextSelectionDocument,
+        rows: Vec<Entity<DocumentRow>>,
+    }
+
+    impl Render for DocumentRows {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let rows = self.rows.iter().map(|row| {
+                gpui::AnyView::from(row.clone())
+                    .cached(gpui::StyleRefinement::default().w_full().h(px(20.)))
+            });
+            div().size_full().child(TextSelectionLayer).child(
+                TextSelectionDocumentOwner::new(self.document.clone())
+                    .child(div().size_full().children(rows)),
+            )
+        }
+    }
+
+    /// A drag that starts under the rows starts from the last one on
+    /// screen: one reused from its cache counts, one that left does not.
+    #[gpui::test]
+    fn a_drag_reaches_reused_rows_and_none_that_left(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            GlobalState::init(cx);
+            let document = TextSelectionDocument::new(TextSelectionScopeId::default(), cx);
+            let names = ["first", "second"];
+            document.sync_members(
+                names
+                    .map(|name| TextSelectionDocumentMember::new(name, move |_| name.to_string()))
+                    .into(),
+                cx,
+            );
+            let rows = names.map(|name| {
+                let selection = TextSelectionHandle::new(name, cx);
+                document.bind(name.into(), &selection, None, cx);
+                let document = document.clone();
+                cx.new(|_| DocumentRow { document, selection })
+            });
+            DocumentRows { document, rows: rows.into() }
+        });
+        let drag_up = |cx: &mut gpui::VisualTestContext| {
+            let (under, first) = (point(px(5.), px(60.)), point(px(8.), px(5.)));
+            cx.simulate_mouse_down(under, MouseButton::Left, gpui::Modifiers::none());
+            cx.simulate_mouse_move(first, MouseButton::Left, gpui::Modifiers::none());
+            cx.simulate_mouse_up(first, MouseButton::Left, gpui::Modifiers::none());
+            cx.update(TextSelection::selected_text)
+        };
+        cx.run_until_parked();
+        for _ in 0..2 {
+            view.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        }
+        assert_eq!(drag_up(cx), "first\nsecond");
+
+        view.update(cx, |view, cx| {
+            view.rows.pop();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(drag_up(cx), "first");
+    }
+
     #[gpui::test]
     fn document_recreated_endpoint_keeps_partial_projection_and_copy(cx: &mut TestAppContext) {
         cx.update(|cx| {

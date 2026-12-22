@@ -2118,24 +2118,26 @@ mod tests {
         say(&mut transcript, "The last");
         drawn(cx);
         show_live(&view, &transcript, 1, cx);
-        assert_eq!(drawn(cx), 4, "every answer, first drawn in place");
+        assert_eq!(drawn(cx).len(), 4, "every answer, first drawn in place");
         say(&mut transcript, " step");
         show_live(&view, &transcript, 2, cx);
-        assert_eq!(drawn(cx), 4, "then drawn into its cache");
+        assert_eq!(drawn(cx).len(), 4, "then drawn into its cache");
+        let grew = view.read_with(cx, |view, _| view.texts.last().unwrap().1.key.clone());
+        let mut said = String::from("The last step");
         for revision in 3..6 {
             say(&mut transcript, " reads");
+            said.push_str(" reads");
             show_live(&view, &transcript, revision, cx);
-            assert_eq!(drawn(cx), 1, "the answer that grew");
+            assert_eq!(drawn(cx), [grew.clone()], "the answer that grew");
+            let newest = cx.update(|window, _| window.debug_text("transcript-answer"));
+            assert_eq!(newest.expect("an answer on screen").concat(), said);
         }
-        assert!(
-            view.read_with(cx, |view, _| view.texts.last().unwrap().1.source.ends_with("reads reads reads")),
-        );
 
         transcript.apply(Input::Event(SessionEvent::TurnEnded {
             outcome: ferrite_core::TurnOutcome::Completed,
             cost_usd: None,
         }));
         show_live(&view, &transcript, 6, cx);
-        assert!(drawn(cx) > 1, "the turn's end reaches the other answers");
+        assert!(drawn(cx).len() > 1, "the turn's end reaches the other answers");
     }
 }
