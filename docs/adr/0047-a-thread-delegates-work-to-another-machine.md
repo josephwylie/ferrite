@@ -356,3 +356,40 @@ Nothing here fences the link itself, and T3 does not either.
   environment it is not connected to through the linking one (`Read the
   thread on pc`). Ferrite's window opens only a machine it reaches, and
   sees a Delegate waiting only there.
+
+## Amendment (2026-12-22): a machine says how loaded it is
+
+With many agents running a machine slows down, and neither the operator
+nor an agent choosing where to work could tell why. Each Server now reads
+its own computer's load (`MachineLoad`).
+
+- **One reading** (`ferrite-server/src/machine_load.rs`), on a thread of its
+  own, answers everyone who asks: the details card's Machine load group
+  (`Op::MachineLoad`), `machine.load`, `machine.list` with `reach` and
+  through it the agents' `machine_list`, and the Server's own check. A
+  Server from before it answers `unsupported`: the group stays away, and
+  `machine_list` says `load: null`.
+- **What it reads.** The CPU's busy share and its queue, memory, and the
+  volumes of the Store, the temp folder and every open Thread's checkout.
+  On Windows commit too: an allocation fails once that is out, with
+  physical memory still free, so the shorter of the two is what is shown
+  and warned of.
+- **Its pressure** is T3 Code's `elevated` and `severe`. A disk under the
+  less of 20 GB and 15%, then of 5 GB and 5% (`disk::LOW` and
+  `disk::SHORT`, the nav foot's own). Memory under 10%, then 5% available;
+  macOS's own word for it there. A CPU over 90% busy with work for 1.5,
+  then 3 cores a core. A pressure ends only once its reading is a quarter
+  back past its threshold, so it does not flap.
+- **The bars** are off until the card's menu shows them, and are asked for
+  every 5 s by the card as it draws: a shut card or a window that draws
+  nothing reads nothing.
+- **The warning** needs a look of its own. Every 30 s, while a window is
+  attached and an agent runs, the Server reads the load; severe pressure
+  that stands at two looks is said once in every window, left up, until
+  that pressure has ended. Only under pressure does it walk the processes,
+  to name the three agents holding the most with all they started: 0.2 s
+  of CPU a look with 480 processes on Windows, under 1% of a core. The
+  memory watchdog's own reading is of one Session's process, not of the
+  builds under it.
+- **Not taken from T3**: Linux's PSI, I/O pressure, and dismissing a
+  warning for an hour or a day.
