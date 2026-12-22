@@ -119,10 +119,9 @@ struct TextSelectionDocumentState {
     scope: TextSelectionScopeId,
     members: Vec<(SharedString, DocumentMember)>,
     member_indices: HashMap<SharedString, usize>,
-    /// Geometry from the last real viewport paint. The owner replays this on
-    /// cache hits; a host calls `begin_viewport_update` before a real virtual
-    /// viewport update to make absent rows disappear from this list.
-    visible: HashMap<EntityId, (TextSelectionHandle, TextSelectionRegistration)>,
+    /// Geometry from each text's last real paint, and the view that painted
+    /// it. The owner replays what its frame still draws, from a cache or not.
+    visible: HashMap<EntityId, (TextSelectionHandle, TextSelectionRegistration, EntityId)>,
 }
 
 impl Default for TextSelectionDocumentState {
@@ -160,7 +159,7 @@ impl TextSelectionDocument {
         }
         self.0.update(cx, |state, _| {
             state.scope = scope;
-            for (_, registration) in state.visible.values_mut() {
+            for (_, registration, _) in state.visible.values_mut() {
                 *registration = registration.clone().with_scope(scope);
             }
         });
@@ -229,7 +228,7 @@ impl TextSelectionDocument {
                 .map(|(index, (key, _))| (key.clone(), index))
                 .collect();
             state.members = next;
-            state.visible.retain(|_, (selection, _)| {
+            state.visible.retain(|_, (selection, ..)| {
                 selection
                     .0
                     .read(cx)
@@ -267,12 +266,6 @@ impl TextSelectionDocument {
             }
         }
         dispatch_clear_handlers(handlers, cx);
-    }
-
-    /// Marks that this frame will supply a fresh virtual viewport. Call this
-    /// immediately before rendering a non-cached virtual row set.
-    pub fn begin_viewport_update(&self, cx: &mut App) {
-        self.0.update(cx, |state, _| state.visible.clear());
     }
 
     pub(crate) fn bind(
@@ -318,6 +311,7 @@ impl TextSelectionDocument {
         &self,
         selection: TextSelectionHandle,
         registration: TextSelectionRegistration,
+        view: EntityId,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -335,7 +329,7 @@ impl TextSelectionDocument {
                 .unwrap_or_else(|| registration.clone().with_scope(state.scope));
             state
                 .visible
-                .insert(id, (selection.clone(), registration.clone()));
+                .insert(id, (selection.clone(), registration.clone(), view));
             registration
         });
         selection.register(registration, window, cx);
@@ -346,14 +340,13 @@ impl TextSelectionDocument {
     }
 
     fn replay_visible(&self, window: &mut Window, cx: &mut App) {
-        let visible = self
-            .0
-            .read(cx)
-            .visible
-            .values()
-            .cloned()
-            .collect::<Vec<_>>();
-        for (selection, registration) in visible {
+        let visible = self.0.update(cx, |state, _| {
+            state
+                .visible
+                .retain(|_, (_, _, view)| window.is_view_drawn(*view));
+            state.visible.values().cloned().collect::<Vec<_>>()
+        });
+        for (selection, registration, _) in visible {
             selection.register(registration, window, cx);
         }
     }
@@ -599,9 +592,8 @@ impl<E: Element> Element for TextSelectionDocumentOwner<E> {
         let prepaint = self
             .child
             .prepaint(id, inspector_id, bounds, request_layout, window, cx);
-        // A cached child may discover a miss while it prepaints and call the
-        // host's `begin_viewport_update`. Replay only after that decision so
-        // old viewport geometry never survives a real row repaint.
+        // What the child reused is known once it has prepainted. A text it
+        // drew again registers over its old geometry as it paints.
         self.document.replay_visible(window, cx);
         prepaint
     }
@@ -3437,31 +3429,6 @@ mod tests {
             state.finish_frame(cx);
             assert!(state.snapshot().is_none());
             assert!(only.selection.snapshot(cx).is_none());
-        });
-    }
-
-    #[gpui::test]
-    fn viewport_update_discards_cached_geometry_before_replay(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            let document = TextSelectionDocument::new(TextSelectionScopeId::default(), cx);
-            let selection = TextSelectionHandle::new("row", cx);
-            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(100.), px(10.)));
-            let registration = TextSelectionRegistration::new(
-                Hitbox {
-                    id: HitboxId::placeholder(),
-                    bounds,
-                    content_mask: ContentMask { bounds },
-                    behavior: HitboxBehavior::Normal,
-                },
-                bounds,
-            );
-            document.0.update(cx, |state, _| {
-                state
-                    .visible
-                    .insert(selection.entity_id(), (selection.clone(), registration));
-            });
-            document.begin_viewport_update(cx);
-            assert!(document.0.read(cx).visible.is_empty());
         });
     }
 

@@ -30,6 +30,11 @@ hover sweep built each Pane 135 times in 5s.
   watchdog sweep is precise only when nothing shared moved (account
   limits, needs-you, unread, attention, restarts, models); otherwise it
   notifies the Cockpit.
+- A transcript's rows are parts of it the same way
+  (`ferrite_pane::transcript::row_view`): each reads the transcript, whose
+  notify rebuilds them all, and a stream delta that changes rows in place
+  notifies those rows alone. The streaming answer's row asks for its own
+  fade's frames.
 - Each clock rider rides the view that shows it: a working Pane's clock
   its Pane, the nav's rows the nav, the focused clock, notices and the
   bottom bar's wall-clock minute the frame.

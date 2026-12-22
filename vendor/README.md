@@ -365,10 +365,18 @@ browser does, so the same CSS geometry lands on the same device pixels:
   rendered was notified since (`Window::notified_entities`; the reads are
   recorded exactly, so an entity something earlier in the frame had read —
   the kit Root — still counts), and when it is redrawn the cached views
-  inside it keep their caches instead of being redrawn with it. The
+  inside it keep their caches instead of being redrawn with it. A notify
+  sent while the frame renders, before the view is reached, counts in that
+  frame (`Window::view_changed`): it asks for no frame of its own. The
   Cockpit is cached this way under the loops overlay
   (`crates/ferrite/src/loops_overlay.rs`), and so are its nav and Panes
   inside it (`crates/ferrite/src/cockpit/parts.rs`).
+- **A cached view at its content's size** (`view.rs`).
+  `ViewElement::cached_at_content_size` caches a view whose composer does not
+  know its size, `tracking_reads`: the frame that changes the view draws it
+  in place and records its size, the next draws it into the cache at that
+  size. Upstream's cached view is laid out from a style alone. A transcript's
+  rows are cached this way.
 - **Nested caches moved with a reused parent** (`window.rs`, `view.rs`,
   `text_system/line_layout.rs`). When a cached view's prepaint or paint is
   reused at a new place in the frame, the cached views inside it have the

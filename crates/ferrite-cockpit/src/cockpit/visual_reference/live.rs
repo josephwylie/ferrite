@@ -433,16 +433,19 @@ fn shoot_running_suite(live: &mut Live, thread: ThreadKey, turn: usize, name: &s
     false
 }
 
-/// The pointer on the first laid-out target naming `path` in `thread`'s
-/// transcript: the real hover the card opens on. False when none is drawn.
+/// The pointer on the drawn target naming `path` in `thread`'s checkout:
+/// the real hover the card opens on. `None` when none is drawn.
 fn hover_path(live: &mut Live, thread: ThreadKey, path: &str) -> Option<Point<gpui::Pixels>> {
-    let path = PathBuf::from(path);
-    let anchor = live.driver.read(|view, cx| {
-        let index = view.pane_for(thread)?;
-        let transcript = view.panes[index].read(cx).transcript()?;
-        let scope = transcript.read(cx).namespace();
-        ferrite_pane::file_links::laid_out(&scope, &path, cx)
+    let path = live.read(|view, cx| {
+        view.cockpit
+            .read(cx)
+            .thread(thread)
+            .and_then(|open| Some(open.workspace()?.cwd().join(path)))
+            .unwrap_or_else(|| PathBuf::from(path))
     });
+    let anchor = live
+        .driver
+        .update(|_, window, _| window.debug_bounds(&format!("file-attachment-{}", path.display())));
     let Some(anchor) = anchor else {
         live.note(format!(
             "FAIL hover: no target naming {} laid out",
