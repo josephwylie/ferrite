@@ -293,10 +293,7 @@ impl Controls {
                     .is_none()
                     .then(|| super::wire::parse_rate_limits(&frame["result"]))
                     .flatten()
-                    .unwrap_or(SessionEvent::RateLimits {
-                        five_hour: None,
-                        weekly: None,
-                    }),
+                    .unwrap_or(SessionEvent::RateLimits(ferrite_core::RateLimits::default())),
             ),
             Purpose::Reload | Purpose::Permission => {
                 if let Some(error) = error {
@@ -389,7 +386,6 @@ fn runtime_status(row: &Value) -> McpStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferrite_core::RateLimitWindow;
 
     /// `account/rateLimits/read` answers as `account/rateLimits/updated`
     /// tells; a refusal (0.171.0 with a revoked sign-in) is no reading.
@@ -406,13 +402,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             read.events,
-            [SessionEvent::RateLimits {
-                five_hour: Some(RateLimitWindow {
-                    used_fraction: 0.14,
-                    resets_at: Some(11),
-                }),
-                weekly: None,
-            }]
+            [SessionEvent::RateLimits(ferrite_core::RateLimits::from([ferrite_core::RateLimitWindow::new(ferrite_core::LimitWindow::five_hour(), 0.14, Some(11))]))]
         );
         controls.read_limits(json!("r2")).unwrap();
         let refused = controls
@@ -423,10 +413,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             refused.events,
-            [SessionEvent::RateLimits {
-                five_hour: None,
-                weekly: None,
-            }]
+            [SessionEvent::RateLimits(ferrite_core::RateLimits::default())]
         );
     }
 }

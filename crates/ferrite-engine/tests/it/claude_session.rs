@@ -19,7 +19,9 @@ use ferrite_core::{
     activity::{Activity, ActivityInput, ExecutionEvent},
     transcript::{Body, Input},
 };
-use ferrite_core::{Decision, DecisionAnswer, RateLimitWindow, SessionEvent, TurnOutcome};
+use ferrite_core::{
+    Decision, DecisionAnswer, LimitWindow, RateLimitWindow, RateLimits, SessionEvent, TurnOutcome,
+};
 
 const VERSION_CASE: &str = "case \"$1\" in --version) echo '2.1.243 (Claude Code)'; exit 0;; esac";
 
@@ -331,21 +333,10 @@ fn the_reader_thread_delivers_the_captured_stream() {
         .collect();
     assert_eq!(thinking, ["The user is asking me to say exactly \"hello ferrite\". This is a straightforward request to output a specific string. I should just output that exactly as requested."]);
 
-    assert!(all.iter().any(|event| {
-        matches!(
-            event,
-            SessionEvent::RateLimits {
-                five_hour: Some(RateLimitWindow {
-                    used_fraction: 0.52,
-                    resets_at: Some(1_787_635_800),
-                }),
-                weekly: Some(RateLimitWindow {
-                    used_fraction: 0.08,
-                    resets_at: Some(1_788_174_000),
-                }),
-            }
-        )
-    }));
+    assert!(all.contains(&SessionEvent::RateLimits(RateLimits::from([
+        RateLimitWindow::new(LimitWindow::five_hour(), 0.52, Some(1_787_635_800)),
+        RateLimitWindow::new(LimitWindow::weekly(), 0.08, Some(1_788_174_000)),
+    ]))));
     assert_eq!(
         all.last(),
         Some(&SessionEvent::TurnEnded {

@@ -9,13 +9,7 @@ fn a_window_crossing_its_threshold_toasts_once(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("allowance-warning", 1);
     let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     tick(cx);
-    let report = |used_fraction: f32| SessionEvent::RateLimits {
-        five_hour: Some(ferrite_core::RateLimitWindow {
-            used_fraction,
-            resets_at: None,
-        }),
-        weekly: None,
-    };
+    let report = |used_fraction: f32| SessionEvent::RateLimits(ferrite_core::RateLimits::from([ferrite_core::RateLimitWindow::new(ferrite_core::LimitWindow::five_hour(), used_fraction, None)]));
     let toasts = |cx: &mut gpui::VisualTestContext| {
         cx.update(|window, cx| {
             use gpui::component::WindowExt as _;
