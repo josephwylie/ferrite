@@ -630,6 +630,32 @@ fn prose_edits_in_its_source_saves_and_reads_the_edit_rendered(cx: &mut TestAppC
     }
 }
 
+/// A rendered file reads what the disk holds now, as its source does, an
+/// open find bar's count with it.
+#[gpui::test]
+fn a_rendered_file_follows_the_disk(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("prose-follow", 1200., cx);
+    let file = root.join("README.md");
+    std::fs::write(&file, "one draft\n").unwrap();
+    open(&view, &file, false, cx);
+    view.update_in(cx, |view, window, cx| view.open_find(thread(), true, window, cx));
+    tick(cx);
+    cx.simulate_input("draft");
+    tick(cx);
+    let count = |cx: &mut VisualTestContext| {
+        view.update(cx, |view, _| view.prose_find_for_test(thread()).and_then(|(count, _)| count))
+    };
+    assert_eq!(count(cx).as_deref(), Some("1 of 1"));
+
+    std::fs::write(&file, "one draft\n\nanother draft\n").unwrap();
+    view.update(cx, |view, cx| view.follow_disk(thread(), cx));
+    tick(cx);
+    assert!(shows(cx, "files-prose"), "it still reads rendered");
+    let markup = view.read_with(cx, |view, _| view.rendered_markup(thread()));
+    assert_eq!(markup.as_deref(), Some("one draft\n\nanother draft\n"));
+    assert_eq!(count(cx).as_deref(), Some("1 of 2"), "the bar searches the new text");
+}
+
 #[gpui::test]
 fn a_line_for_a_markdown_file_opens_its_source_there(cx: &mut TestAppContext) {
     let (view, _kept, root, cx) = files_window("prose-line", 1200., cx);
