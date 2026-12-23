@@ -17,6 +17,7 @@ target/release/ferrite-bench.exe server-start   # suspect 3
 target/release/ferrite-bench.exe nav-parked     # suspect 4
 target/release/ferrite-bench.exe stamp          # suspect 5
 target/release/ferrite-bench.exe provider-lines
+target/release/ferrite-bench.exe pages
 ```
 
 Run it with no arguments for the metrics and their cases (`METRICS` in
@@ -46,9 +47,10 @@ together with its `ferrited`.
 | `nav-parked` | `parked500` and `parked0` parked Threads | The `stream-delta` measurement on the easy transcript. Work done once at window start is timed apart, as `settle_ms`. |
 | `stamp` | `files100k` and `files10` tracked files | One `git_read::checkout_stamp` on a warm cache. `git status` is timed alongside it for scale. |
 | `provider-lines` | `claude-stream`, `codex-stream`: 4,000 text deltas of a word each. `claude-tool`, `codex-tool`: 60 tool results of 16 KB to 1.5 MB of text, the median 64 KB | One line as the CLI prints it, taken in by the Session's reader up to the events it sends (`us_per_line_*`), with the allocations that took. The lines are the providers' own captures (`crates/ferrite-engine/tests/fixtures`) with other words, ids and outputs. |
+| `pages` | `older20` and `older1` older pages of 200 Blocks (settled turns of a prompt, two Reads and a long answer), over a newest page of `stream-delta heavy`'s 200 Blocks | A transcript view alone in the window, with no Cockpit and no Server. First the older pages come in one at a time, each above those held (`page_added_ms`, with the frame it drew). Then 120 words stream into the newest page: handing the view its pages and drawing the frame (`delta_ms`), and the view's own part before that frame (`delta_reconcile_ms`). The words are applied to the core transcript outside the timing. |
 
 How each metric checks that the work really ran:
-- `stream-delta` and `nav-parked`: every delta must be drawn (read from the frame's text).
+- `stream-delta`, `nav-parked` and `pages`: every delta must be drawn (read from the frame's text).
 - `switch`: the last answer must be absent before the click and drawn after it. In a cold case the Server must open the Thread after the click, not before.
 - `server-start`: the API must list N Threads.
 - `stamp`: moving a file's mtime back must change the stamp.

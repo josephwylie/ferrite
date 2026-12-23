@@ -1,5 +1,6 @@
 mod fixture;
 mod lines;
+mod pages;
 mod scenarios;
 mod window;
 
@@ -89,6 +90,22 @@ const METRICS: &[Metric] = &[
                 name: "long-answer",
                 what: "into one answer that already holds 40 KB of Markdown prose",
                 run: || scenarios::stream(Transcript::LongAnswer, 0),
+            },
+        ],
+    },
+    Metric {
+        name: "pages",
+        what: "window-thread time per stream delta in a transcript, by how many older pages it holds",
+        cases: &[
+            Case {
+                name: "older20",
+                what: "20 older pages of 200 Blocks each",
+                run: || pages::stream(20),
+            },
+            Case {
+                name: "older1",
+                what: "1 older page of 200 Blocks",
+                run: || pages::stream(1),
             },
         ],
     },
