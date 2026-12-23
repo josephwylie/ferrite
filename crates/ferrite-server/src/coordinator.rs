@@ -30,23 +30,23 @@ impl Server {
         prompt: String,
     ) {
         let agent = agent.unwrap_or_else(|| self.factory_agent.clone());
+        // Whoever says something meanwhile waits for it too.
+        self.hails.entry(project).or_default();
         let opened = self.owing(|server| server.open_coordinator(project, agent, prompt));
-        match opened.given().clone() {
-            Err(why) => self.report(Command::CoordinatorFailed { project, why }, Vec::new()),
-            Ok(thread) => {
-                // On disk only after its Thread is.
-                let made = self.engine.unsaved(thread).into_iter().collect();
-                self.report(Command::CoordinatorStarted { project, thread }, made);
-                self.answer(opened, move |server, made| {
-                    if let Err(why) = made {
-                        server.report(Command::CoordinatorFailed { project, why }, Vec::new());
-                    }
-                });
+        if let Ok(thread) = *opened.given() {
+            // On disk only after its Thread is.
+            let made = self.engine.unsaved(thread).into_iter().collect();
+            self.report(Command::CoordinatorStarted { project, thread }, made);
+        }
+        self.answer(opened, move |server, made| {
+            if let Err(why) = made {
+                server.report(Command::CoordinatorFailed { project, why }, Vec::new());
             }
-        }
-        for (caller, id) in self.hails.remove(&project).unwrap_or_default() {
-            self.api.reply(caller, id, Ok(self.coordinator_json(project)));
-        }
+            for (caller, id) in server.hails.remove(&project).unwrap_or_default() {
+                let said = server.coordinator_said(project);
+                server.api.reply(caller, id, said);
+            }
+        });
     }
 
     fn open_coordinator(
@@ -321,8 +321,18 @@ impl Server {
         json!({ "coordinator": board.coordinator(project) })
     }
 
+    /// The Coordinator that was told something, or why it could not start.
+    fn coordinator_said(&self, project: ProjectId) -> Result<Value, ApiError> {
+        let board = self.factory.board();
+        match board.coordinator(project).and_then(|found| found.error.as_ref()) {
+            Some(why) => Err(ApiError::new(Code::Failed, why.clone())),
+            None => Ok(self.coordinator_json(project)),
+        }
+    }
+
     /// Say it, and answer `id` with the Coordinator: one that has to be
-    /// started, once it is, since only this names its Thread.
+    /// started, once it is and the disk has its Thread, since only this names
+    /// that.
     pub(super) fn api_coordinator_say(&mut self, caller: CallerId, id: String, params: CoordinatorSayParams) {
         let said = self.owing(|server| {
             let project = server.project_of(params.project.as_deref(), params.cwd.as_deref())?;
@@ -330,11 +340,14 @@ impl Server {
             Ok(project)
         });
         self.answer(said, move |server, said| match said {
-            Ok(project) if server.factory.board().coordinator(project).is_some_and(|found| found.starting) => {
+            Ok(project)
+                if server.hails.contains_key(&project)
+                    || server.factory.board().coordinator(project).is_some_and(|found| found.starting) =>
+            {
                 server.hails.entry(project).or_default().push((caller, id));
             }
             said => {
-                let said = said.map(|project| server.coordinator_json(project));
+                let said = said.and_then(|project| server.coordinator_said(project));
                 server.api.reply(caller, id, said);
             }
         });

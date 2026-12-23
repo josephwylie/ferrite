@@ -599,7 +599,8 @@ struct Server {
     /// How many Workers each Task has asked for since boot: only the last
     /// one asked for is opened.
     hires: HashMap<String, u64>,
-    /// Who said something to a Coordinator that is being started.
+    /// Who said something to a Coordinator that is being started, until the
+    /// disk has its Thread.
     hails: BTreeMap<ProjectId, Vec<(ferrite_engine::api::CallerId, String)>>,
     /// The board revision the windows were last told.
     told_factory: Option<u64>,
