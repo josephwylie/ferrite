@@ -26,7 +26,7 @@ pub struct Roster {
 struct Known {
     info: AgentInfo,
     discovered: u64,
-    last_live: u64,
+    last_heard: u64,
     ran: Option<AgentRan>,
     stands: Stands,
 }
@@ -59,7 +59,7 @@ impl Roster {
         let known = |agent: &AgentState| Known {
             info: agent.info.clone(),
             discovered: agent.discovered,
-            last_live: agent.last_live,
+            last_heard: agent.last_heard,
             ran: agent.ran,
             stands: Stands::of(&agent.state),
         };
@@ -76,7 +76,7 @@ impl Roster {
         for Known {
             info,
             discovered,
-            last_live,
+            last_heard,
             ran,
             stands,
         } in self.agents
@@ -89,7 +89,7 @@ impl Roster {
                 info,
                 state,
                 discovered,
-                last_live,
+                last_heard,
                 sorted_working: false,
                 ran,
             };

@@ -938,10 +938,15 @@ pub enum Input {
     Retired,
     /// Another name of the Subject brought its records in among these. What
     /// one name still ran when the other's turn ended runs no more from
-    /// here, and the Subject stands as the name heard from last did. `None`
-    /// once a third name joins: this says nothing of how that one stood.
+    /// here, and the Subject stands as the name heard from last did, in a
+    /// turn that has its prompt or not. `None` once a third name joins: this
+    /// says nothing of how that one stood. `join` tells this join from the
+    /// Subject's others.
     /// Never recorded: the log holds the alias.
-    Joined { status: Option<Status> },
+    Joined {
+        stood: Option<(Status, bool)>,
+        join: u64,
+    },
     /// A highlighter's answer, arriving whenever it is ready.
     Highlighted {
         block: BlockId,
@@ -1040,6 +1045,8 @@ pub struct Transcript {
     capacity: usize,
     /// The turn that runs has its prompt, here or fallen away.
     prompted: bool,
+    /// The same of the turn last heard of among what is over (`swap_past`).
+    past_prompted: bool,
     status: Status,
     model: Option<String>,
     session_id: Option<String>,
@@ -1118,11 +1125,13 @@ pub struct Transcript {
     /// content budget: what shows is not where the conversation began.
     earlier_dropped: bool,
     /// While an input that settled another name of this Subject applies
-    /// (`apply_sparing`): the calls it does not end.
-    spared: Option<std::collections::BTreeSet<String>>,
-    /// Calls that ran on under one name when another's turn ended, and what
-    /// each reads once the two join, if no result has settled it by then.
-    cut: std::collections::BTreeMap<String, ToolState>,
+    /// (`apply_sparing`): the calls it does not end, each with the join that
+    /// brings the two names together.
+    spared: Option<std::collections::BTreeMap<String, u64>>,
+    /// Calls that ran on under one name when another's turn ended, by the
+    /// join of the two, and what each reads from there if nothing has
+    /// settled it by then.
+    cut: std::collections::BTreeMap<(u64, String), ToolState>,
     /// The calls a join ended (`cut`): a later result still settles them.
     cut_off: std::collections::BTreeSet<String>,
 }
@@ -1353,6 +1362,9 @@ pub(crate) struct Runtime {
     output_tails: std::collections::BTreeMap<String, OutputTail>,
     running_calls: std::collections::BTreeSet<String>,
     status: Status,
+    /// `None` from a Server that did not say: the log's replay does.
+    #[serde(default)]
+    prompted: Option<bool>,
     model: Option<String>,
     session_id: Option<String>,
     last_cost: Option<f64>,
@@ -1377,8 +1389,15 @@ pub(crate) struct Runtime {
 }
 
 impl Runtime {
-    /// Another name of the same Subject joins: what it runs runs on here.
+    /// Its status, and whether the turn that runs has its prompt.
+    pub(crate) fn stands(&self) -> (Status, bool) {
+        (self.status, self.prompted == Some(true))
+    }
+
+    /// Another name of the same Subject joins: what it runs runs on here, and
+    /// its turn is this one's.
     pub(crate) fn join(&mut self, other: Runtime) {
+        self.prompted = self.prompted.max(other.prompted);
         self.running_calls.extend(other.running_calls);
         self.output_tails.extend(other.output_tails);
     }
@@ -1414,6 +1433,7 @@ impl Transcript {
             highlighter,
             capacity,
             prompted: false,
+            past_prompted: false,
             status: Status::default(),
             model: None,
             session_id: None,
@@ -1526,6 +1546,7 @@ impl Transcript {
                 })
                 .collect(),
             status: self.status,
+            prompted: Some(self.prompted),
             model: self.model.clone(),
             session_id: self.session_id.clone(),
             last_cost: self.last_cost,
@@ -1578,23 +1599,23 @@ impl Transcript {
             .collect()
     }
 
-    /// The names have joined: what the end of one's turn cut short under
-    /// the other ends, keeping what it said until now.
-    fn end_cut(&mut self) -> Vec<BlockId> {
+    /// Two names have joined at `join`: what the end of one's turn cut short
+    /// under the other ends, keeping what it said until now.
+    fn end_cut(&mut self, join: u64) -> Vec<BlockId> {
         use crate::visual::Status;
-        let cut = std::mem::take(&mut self.cut);
+        let cut = &self.cut;
         let cut_off = &mut self.cut_off;
         self.blocks
             .iter_mut()
             .filter_map(|block| {
                 match &mut block.body {
                     Body::Tool(tool) if tool.state == ToolState::Running => {
-                        tool.state = cut.get(&tool.call)?.clone();
+                        tool.state = cut.get(&(join, tool.call.clone()))?.clone();
                         cut_off.insert(tool.call.clone());
                     }
                     Body::Visual(visual)
                         if matches!(visual.status, Status::Drawing | Status::Checking)
-                            && cut.contains_key(&visual.id) =>
+                            && cut.contains_key(&(join, visual.id.clone())) =>
                     {
                         visual.status = Status::Failed(VISUAL_UNFINISHED.into())
                     }
@@ -1625,6 +1646,7 @@ impl Transcript {
             }
         }
         self.status = runtime.status;
+        self.prompted = runtime.prompted.unwrap_or(self.prompted);
         self.model = runtime.model;
         self.session_id = runtime.session_id;
         self.last_cost = runtime.last_cost;
@@ -1881,7 +1903,9 @@ impl Transcript {
     }
 
     pub fn apply(&mut self, input: Input) -> Update {
+        let prompted = self.prompts(&input);
         let mut update = self.apply_inner(input);
+        self.prompted = prompted.unwrap_or(self.prompted);
         // Activity can resume without a prompt in this window (replay or a
         // revived Session). The previous turn's result must not follow it.
         if matches!(self.status, Status::Streaming | Status::Blocked) {
@@ -1912,7 +1936,7 @@ impl Transcript {
     pub(crate) fn apply_sparing(
         &mut self,
         input: Input,
-        calls: &std::collections::BTreeSet<String>,
+        calls: &std::collections::BTreeMap<String, u64>,
     ) -> Update {
         self.spared = Some(calls.clone());
         let update = self.apply(input);
@@ -1941,23 +1965,40 @@ impl Transcript {
         self.evict()
     }
 
-    /// Whether the turn that runs has its prompt, here or fallen away.
+    /// Whether a turn that has its prompt runs after `input`. `None`: it says
+    /// nothing of that.
+    fn prompts(&self, input: &Input) -> Option<bool> {
+        match input {
+            Input::Prompt(_) | Input::Wake(_) => Some(true),
+            // Of another name's turn alone (`apply_sparing`).
+            Input::Retired if self.spared.is_some() => None,
+            Input::Retired
+            | Input::Revived
+            | Input::Event(SessionEvent::TurnEnded { .. } | SessionEvent::Closed { .. }) => Some(false),
+            Input::Joined { stood, .. } => stood.map(|(_, prompted)| prompted),
+            _ => None,
+        }
+    }
+
+    /// Whether a prompt is out here with its turn not yet ended.
     pub(crate) fn prompted(&self) -> bool {
         self.prompted
     }
 
-    /// Keep what `prompted` said before these Blocks were drawn again, when
-    /// none of them tells.
-    pub(crate) fn keep_prompted(&mut self, prompted: bool) {
-        let tells = |block: &Block| matches!(block.body, Body::Prompt(_) | Body::TurnEnd(_));
-        if !self.blocks.iter().any(tells) {
-            self.prompted = prompted;
-        }
+    /// The turn that runs has its prompt (`ActivityInput::Prompted`).
+    pub(crate) fn mark_prompted(&mut self) {
+        self.prompted = true;
     }
 
-    /// `other` was this Subject all along, and its turn is this one's.
-    pub(crate) fn share_turn(&mut self, other: &Transcript) {
-        self.prompted |= other.prompted;
+    /// Hear `input` of a Subject whose rows are not kept.
+    pub(crate) fn hear_unshown(&mut self, input: &Input) {
+        self.prompted = self.prompts(input).unwrap_or(self.prompted);
+    }
+
+    /// Turn to the turn that what is over tells of, and back: its prompts and
+    /// ends are not those of the turn that runs.
+    pub(crate) fn swap_past(&mut self) {
+        std::mem::swap(&mut self.prompted, &mut self.past_prompted);
     }
 
     /// Whether `input`, just applied, is a prompt that joined a turn.
@@ -2574,10 +2615,12 @@ impl Transcript {
                     ..Update::default()
                 }
             }
-            Input::Joined { status } => {
-                self.status = status.unwrap_or(self.status);
+            Input::Joined { stood, join } => {
+                if let Some((status, _)) = stood {
+                    self.status = status;
+                }
                 Update {
-                    dirty: self.end_cut(),
+                    dirty: self.end_cut(join),
                     ..Update::default()
                 }
             }
@@ -3139,11 +3182,13 @@ impl Transcript {
         if let Some(spared) = &self.spared {
             // Only a turn's end cuts calls short, and the first one does.
             if !matches!(retire, Retire::All) {
-                for call in self.running().intersection(spared) {
-                    self.cut.entry(call.clone()).or_insert(ended.clone());
+                for call in self.running() {
+                    if let Some(join) = spared.get(&call) {
+                        self.cut.entry((*join, call)).or_insert(ended.clone());
+                    }
                 }
             }
-            kept.extend(spared.iter().cloned());
+            kept.extend(spared.keys().cloned());
         }
         self.output_tails.retain(|call, _| kept.contains(call));
         self.test_counts.retain(|call, _| kept.contains(call));
@@ -3508,11 +3553,6 @@ impl Transcript {
             let settled = self.settle_compaction();
             let held = settled.filter(|id| self.hidden > 0 && id.held());
             self.landed.extend(held);
-        }
-        match body {
-            Body::Prompt(_) => self.prompted = true,
-            Body::TurnEnd(_) => self.prompted = false,
-            _ => {}
         }
         self.thinking_open = false;
         let id = self.mint();

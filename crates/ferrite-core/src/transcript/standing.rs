@@ -25,6 +25,7 @@ pub(crate) struct Standing {
     clock: Option<String>,
     /// The turn that runs has its prompt, so another only steers it.
     prompted: bool,
+    past_prompted: bool,
     compacting: bool,
     /// The calls still held that a turn or a Session ended without.
     unfinished: Vec<String>,
@@ -66,6 +67,7 @@ impl Transcript {
             detail: self.progress.detail.clone(),
             clock: self.clock.clone(),
             prompted: self.prompted,
+            past_prompted: self.past_prompted,
             compacting: self.compacting(),
             unfinished: visuals.chain(stands(ToolState::Unavailable)).collect(),
             stopped: stands(ToolState::Stopped).collect(),
@@ -80,6 +82,7 @@ impl Transcript {
         self.progress.detail = standing.detail;
         self.clock = standing.clock;
         self.prompted = standing.prompted;
+        self.past_prompted = standing.past_prompted;
         if !standing.compacting {
             while self.settle_compaction().is_some() {}
         }
@@ -214,6 +217,7 @@ impl Transcript {
         let steps = self.pending_next_steps.as_ref().map(|steps| &steps.call);
         vec![
             ("prompted", format!("{:?}", self.prompted)),
+            ("past_prompted", format!("{:?}", self.past_prompted)),
             ("last_report", format!("{:?}", self.last_report)),
             ("last_input_report", format!("{:?}", self.last_input_report)),
             ("live output", format!("{:?}", self.live)),
@@ -242,7 +246,6 @@ impl Transcript {
                 "open section",
                 format!("{:?}", self.section.block().is_some()),
             ),
-            ("cut", format!("{:?}", self.cut)),
             (
                 "cut_off",
                 format!("{:?}", self.cut_off.intersection(calls).collect::<Vec<_>>()),
