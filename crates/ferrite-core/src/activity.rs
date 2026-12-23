@@ -540,6 +540,9 @@ struct SubjectState {
     /// It has said more since `status` was last told. Live that makes it
     /// work again; a replay leaves the status as told.
     went_on: bool,
+    /// The item it said last, and whether that is a thought. Its whole text
+    /// may yet come where its rows are not held.
+    last_item: Option<(String, bool)>,
     coverage: TranscriptCoverage,
     last_outcome: Option<TurnOutcome>,
     /// What is said now is of what is over, not of the turn that runs, and
@@ -584,6 +587,7 @@ impl SubjectState {
             fresh: false,
             busy: false,
             went_on: false,
+            last_item: None,
             coverage: TranscriptCoverage::Unavailable,
             last_outcome: None,
             past: false,
@@ -809,6 +813,9 @@ impl SubjectState {
             );
         }
         self.bookkeeping(&input, at, live);
+        if stream.is_some() {
+            self.last_item.clone_from(&stream);
+        }
         if !self.retained {
             if !self.past {
                 self.transcript.hear_unshown(&input);
@@ -1324,6 +1331,11 @@ impl SubjectState {
                 self.trim(limits);
                 return self.rebuild(limits);
             }
+            // Its row is of a page not here.
+            if self.last_item == stream {
+                self.bookkeeping(&input, at, live);
+                return transcript::Update::default();
+            }
         } else {
             self.coverage = TranscriptCoverage::Partial;
         }
@@ -1368,6 +1380,8 @@ struct RuntimeState {
     busy: bool,
     #[serde(default)]
     went_on: bool,
+    #[serde(default)]
+    last_item: Option<(String, bool)>,
     outcome: Option<TurnOutcome>,
     timings: HashMap<String, ToolTiming>,
 }
@@ -1379,6 +1393,7 @@ impl RuntimeState {
             fresh: state.fresh,
             busy: state.busy,
             went_on: state.went_on,
+            last_item: state.last_item.clone(),
             outcome: state.last_outcome.clone(),
             timings: state.timings.clone(),
         }
@@ -1389,6 +1404,7 @@ impl RuntimeState {
         state.fresh = self.fresh;
         state.busy = self.busy;
         state.went_on = self.went_on;
+        state.last_item = self.last_item;
         state.last_outcome = self.outcome;
         state.timings = self.timings;
     }

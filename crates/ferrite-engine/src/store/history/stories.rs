@@ -234,3 +234,15 @@ fn a_message_taken_back_before_the_thread_opened_stays_gone() {
         .main(Some("hello"), ExecutionEvent::TextDelta { text })
         .lives();
 }
+
+#[test]
+fn a_subagent_nobody_reads_stays_at_rest_as_its_words_are_told_whole() {
+    let part = "part".to_owned();
+    let whole = "all of it".to_owned();
+    Story::new()
+        .prompt("ask")
+        .agent(Some("words"), ExecutionEvent::TextDelta { text: part })
+        .then([Step::Open, Step::Connect])
+        .agent(Some("words"), ExecutionEvent::TextSnapshot { text: whole })
+        .lives();
+}

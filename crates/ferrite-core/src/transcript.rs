@@ -2981,8 +2981,7 @@ impl Transcript {
             }
             Input::Event(SessionEvent::ToolStarted { id, name, input }) => {
                 // A completed-message snapshot can repeat an already streamed
-                // tool. Its native id owns one row and one lifecycle. A row its
-                // draft opened (HD39) takes the settled input's words.
+                // tool. Its native id owns one row and one lifecycle.
                 if let Some(block) = self
                     .blocks
                     .iter_mut()

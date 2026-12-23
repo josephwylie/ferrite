@@ -236,7 +236,10 @@ impl Reader {
 
     /// Every row it shows of `subject`, oldest first. One that a line may
     /// still land on is the Activity's own, wherever it stands, so that it is
-    /// drawn once and as it is now.
+    /// drawn once and as it is now. A `RowKey` names its row for good. A
+    /// Block's `id` and `markdown_run` name nothing outside its own page:
+    /// other pages number theirs from the same start, and no run of words
+    /// crosses from one page into the next.
     pub fn rows(&self, subject: &Subject) -> Vec<(RowKey, &Block)> {
         let subject = self.now(subject);
         let Some(shown) = self.shown.get(&subject) else {
