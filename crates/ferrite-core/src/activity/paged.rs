@@ -1,13 +1,13 @@
 //! An Activity that lives on from the newest page of its log, and the older
 //! pages, which are rows to read and nothing it holds.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
 use super::{
-    drafts, Activity, ActivityInput, ActivityLimits, ActivityUpdate, AgentInfo, AgentKey, AgentRan,
-    AgentState, RowKey, RuntimeState, Start, Subject, SubjectState, ToolTiming, TranscriptCoverage,
+    Activity, ActivityInput, ActivityLimits, ActivityUpdate, AgentInfo, AgentKey, AgentRan,
+    AgentState, Record, RowKey, RuntimeState, Start, Subject, SubjectState, ToolTiming, TranscriptCoverage,
 };
 use crate::thread_log::page::{Line, Opening, Page, Place, Span, Stretch};
 use crate::transcript::{Block, BlockId};
@@ -215,7 +215,7 @@ impl Activity {
         let limits = self.limits;
         if let Some(state) = self.state_mut(subject) {
             state.hidden = true;
-            state.cut(at, limits);
+            state.cut(at, state.unread(), limits);
         }
     }
 
@@ -382,12 +382,7 @@ impl SubjectState {
             .iter()
             .map(|block| block.id)
             .collect();
-        for draft in held.records {
-            if drafts(&draft.input).is_some_and(|call| held.drafts.contains(call)) {
-                let at = crate::clock::instant();
-                self.append(draft.input, None, None, draft.sequence, at, true, limits);
-            }
-        }
+        self.redraw(held.records, held.transcript.drafts(), limits);
         self.transcript
             .set_earlier_dropped(self.truncated || self.start.is_some());
         crate::transcript::Update {
@@ -400,6 +395,31 @@ impl SubjectState {
             evicted,
             ..Default::default()
         }
+    }
+}
+
+impl SubjectState {
+    /// Draw again the calls still being written, `drafts` among `records`,
+    /// where they stood: no page has them.
+    fn redraw(
+        &mut self,
+        records: VecDeque<Record>,
+        drafts: &BTreeSet<String>,
+        limits: ActivityLimits,
+    ) {
+        if drafts.is_empty() {
+            return;
+        }
+        let of_a_draft = |record: &Record| {
+            let call = super::drafted(&record.input);
+            call.is_some_and(|call| drafts.contains(call))
+        };
+        for draft in records.into_iter().filter(of_a_draft) {
+            let at = self.records.partition_point(|it| it.sequence < draft.sequence);
+            self.bytes += draft.bytes;
+            self.records.insert(at, draft);
+        }
+        self.rebuild(limits);
     }
 }
 

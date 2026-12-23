@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::provider::Provider;
 use crate::thread_log::page::Place;
-use crate::transcript::{self, BlockId, Input, Lexer, Transcript};
+use crate::transcript::{self, BlockId, Input, Lexer, Stood, Transcript};
 use crate::{Decision, SessionEvent, ToolResult, TurnOutcome};
 
 mod paged;
@@ -445,19 +445,21 @@ struct Record {
     /// Set once two names of the Subject join, on what settled one of them:
     /// what of the other it did not end.
     spares: Option<transcript::Spared>,
+    /// How the Subject stood after it.
+    stood: Stood,
 }
 
 impl Record {
     /// Another name of the Subject joins at `join`, which started `calls`.
-    /// `prompted`: whether its turn had its prompt when this was said.
-    fn spare(&mut self, calls: &BTreeSet<String>, prompted: impl Fn(u64) -> bool, join: u64) {
+    /// `stood`: how it stood once the line at a place was heard.
+    fn spare(&mut self, calls: &BTreeSet<String>, stood: impl Fn(u64) -> Stood, join: u64) {
         match &mut self.input {
             Input::Retired | Input::Event(SessionEvent::TurnEnded { .. }) => {
                 let spares = self.spares.get_or_insert_default();
                 for call in calls {
                     spares.calls.entry(call.clone()).or_insert(join);
                 }
-                spares.prompted |= prompted(self.sequence);
+                spares.stood = spares.stood.and(stood(self.sequence));
             }
             Input::Joined { stood, .. } => *stood = None,
             _ => {}
@@ -527,8 +529,6 @@ struct SubjectState {
     /// Transcript's own eviction until the record that began the Block is
     /// trimmed: a later record's part of it outlives the Block itself.
     authors: BTreeMap<BlockId, Author>,
-    /// The calls still being written: their rows are of no line yet.
-    drafts: BTreeSet<String>,
     seen: BTreeSet<String>,
     seen_order: VecDeque<String>,
     retracted: BTreeSet<String>,
@@ -575,7 +575,6 @@ impl SubjectState {
             bytes: 0,
             serials: 0,
             authors: BTreeMap::new(),
-            drafts: BTreeSet::new(),
             seen: BTreeSet::new(),
             seen_order: VecDeque::new(),
             retracted: BTreeSet::new(),
@@ -599,16 +598,23 @@ impl SubjectState {
         }
     }
 
-    /// Each line that began or ended a turn with a prompt, and which it did.
-    fn turns(&self) -> Vec<(u64, bool)> {
-        let start = self.start.iter();
-        let stood = start.map(|start| (start.at, start.standing.transcript.prompted()));
-        let said = self.records.iter().filter(|record| !record.past);
-        let said = said.filter_map(|record| {
-            let prompted = transcript::prompts(&record.input, record.spares.as_ref())?;
-            Some((record.sequence, prompted))
-        });
-        stood.chain(said).collect()
+    /// How it stands now that the record at `at` is applied. What is said of
+    /// what is over leaves that as it was.
+    fn stood_after(&self, at: usize) -> Stood {
+        match at.checked_sub(1) {
+            _ if !self.records[at].past => self.transcript.stood(),
+            Some(before) => self.records[before].stood,
+            None => Stood::default(),
+        }
+    }
+
+    /// How it stood once the line at `at` was heard.
+    fn stood_at(&self, at: u64) -> Stood {
+        let heard = self.records.partition_point(|record| record.sequence <= at);
+        let before = heard.checked_sub(1).map(|last| self.records[last].stood);
+        let start = self.start.as_ref().filter(|start| start.at <= at);
+        let start = start.map(|start| start.standing.transcript.stood());
+        before.or(start).unwrap_or_default()
     }
 
     fn remember(&mut self, id: String, limit: usize) -> bool {
@@ -786,8 +792,8 @@ impl SubjectState {
         limits: ActivityLimits,
     ) -> transcript::Update {
         let separates_item = stream.as_ref().is_some_and(|stream| {
-            self.records
-                .back()
+            let mut said = self.records.iter().rev();
+            said.find(|record| record.reach.is_some() || !reports(&record.input))
                 .and_then(|record| record.stream.as_ref())
                 .is_some_and(|previous| previous != stream)
         });
@@ -822,9 +828,6 @@ impl SubjectState {
             self.truncated = true;
         }
         update.evicted.extend(undrafted);
-        if let Some(call) = drafts(&input).filter(|_| !update.dirty.is_empty()) {
-            self.drafts.insert(call.clone());
-        }
         if matches!(input, Input::Highlighted { .. }) || unlogged(&input) {
             return update;
         }
@@ -882,11 +885,14 @@ impl SubjectState {
                 serial: self.serials,
                 reach: None,
                 spares: None,
+                stood: Stood::default(),
             });
             self.serials += 1;
             self.records.len() - 1
         };
+        let stood = self.stood_after(at);
         let record = &mut self.records[at];
+        record.stood = stood;
         let reach = attribute(
             &mut self.authors,
             &self.transcript,
@@ -1120,22 +1126,23 @@ impl SubjectState {
     /// none, so that the row stands where a replay draws it. Answers the
     /// rows that went.
     fn settle_drafts(&mut self, input: &Input) -> Vec<BlockId> {
-        if self.drafts.is_empty() || self.past {
+        let drafts = self.transcript.drafts();
+        if drafts.is_empty() || self.past {
             return Vec::new();
         }
         let settled: Vec<String> = match input {
             Input::Event(SessionEvent::ToolStarted { id, .. }) => {
-                self.drafts.take(id).into_iter().collect()
+                drafts.get(id).into_iter().cloned().collect()
             }
             Input::Retired
             | Input::Revived
             | Input::Event(SessionEvent::TurnEnded { .. } | SessionEvent::Closed { .. }) => {
-                std::mem::take(&mut self.drafts).into_iter().collect()
+                drafts.iter().cloned().collect()
             }
             _ => return Vec::new(),
         };
         self.records.retain(|record| {
-            let gone = drafts(&record.input).is_some_and(|id| settled.contains(id));
+            let gone = drafted(&record.input).is_some_and(|id| settled.contains(id));
             self.bytes -= if gone { record.bytes } else { 0 };
             !gone
         });
@@ -1159,6 +1166,7 @@ impl SubjectState {
             serial: self.serials,
             reach,
             spares: None,
+            stood: self.transcript.stood(),
         });
         self.serials += 1;
         self.bytes += bytes;
@@ -1214,6 +1222,7 @@ impl SubjectState {
                 self.transcript.swap_past();
                 self.transcript.restore_runtime(stood);
             }
+            self.records[at].stood = self.stood_after(at);
             adopt_orphans(&mut self.records, at);
             if rewound {
                 self.forget_authors(&update);
@@ -1299,6 +1308,8 @@ impl SubjectState {
                             serial: 0,
                             reach: None,
                             spares: None,
+                            // The rebuild below says.
+                            stood: Stood::default(),
                         });
                     }
                     if record.stream.as_ref() != Some(identity) {
@@ -2157,12 +2168,6 @@ impl Activity {
                             self.ensure_agent(key.clone());
                         }
                         self.refresh_waiting(&owner);
-                        if let Subject::Subagent(key) = &owner {
-                            self.agents
-                                .get_mut(key)
-                                .expect("decision owner exists")
-                                .last_heard = self.sequence;
-                        }
                         if let Some(state) = self.state_mut(&owner) {
                             state.fresh = true;
                         }
@@ -2258,10 +2263,6 @@ impl Activity {
         if !update.rejected && self.is_now(live) {
             let key = match &event {
                 ActivityEvent::Content { key, .. } | ActivityEvent::Status { key, .. } => Some(key),
-                ActivityEvent::Decision {
-                    subject: Some(Subject::Subagent(key)),
-                    ..
-                } => Some(key),
                 _ => None,
             };
             if let Some(key) = key {
@@ -2491,6 +2492,11 @@ impl Activity {
         let said = self.execution(subject.clone(), None, event.clone(), at, true, false);
         update.blocks.extend(said.blocks);
         update.changed.push(subject.clone());
+        if let Subject::Subagent(key) = subject {
+            if let Some(agent) = self.agents.get_mut(&self.resolve(key)) {
+                agent.last_heard = self.sequence;
+            }
+        }
         update.accepted.push(match subject {
             Subject::Main => ActivityEvent::MainContent { id: None, event },
             Subject::Subagent(key) => ActivityEvent::Content {
@@ -2643,14 +2649,13 @@ impl Activity {
                 };
                 let mut runtime = RuntimeState::capture(newer);
                 runtime.transcript.join(older.transcript.runtime());
-                let stood = Some(runtime.transcript.stands());
+                let stood = Some(runtime.transcript.stood());
                 let calls = [&target.state, &source.state].map(|state| state.transcript.calls());
-                let turns = [&target.state, &source.state].map(SubjectState::turns);
                 for record in &mut source.state.records {
-                    record.spare(&calls[0], |at| prompted_at(&turns[0], at), self.sequence);
+                    record.spare(&calls[0], |at| target.state.stood_at(at), self.sequence);
                 }
                 for record in &mut target.state.records {
-                    record.spare(&calls[1], |at| prompted_at(&turns[1], at), self.sequence);
+                    record.spare(&calls[1], |at| source.state.stood_at(at), self.sequence);
                 }
                 target.ran = if source_is_newer {
                     source.ran.or(target.ran)
@@ -3312,13 +3317,6 @@ fn adopt_orphans(records: &mut VecDeque<Record>, at: usize) {
 /// How many reports a streamed delta may fold past into its item's record.
 const REPORTS_BETWEEN_DELTAS: usize = 8;
 
-/// Whether a turn had its prompt once the line at `at` was heard, by the
-/// lines that say so (`SubjectState::turns`).
-fn prompted_at(turns: &[(u64, bool)], at: u64) -> bool {
-    let turns = turns.iter().rev();
-    turns.skip_while(|(said, _)| *said > at).next().is_some_and(|(_, prompted)| *prompted)
-}
-
 /// What a live Session says and no log keeps, that draws no row. It is no
 /// record either: a rebuild goes on without it, as a reload does.
 fn unlogged(input: &Input) -> bool {
@@ -3375,7 +3373,7 @@ fn extends(input: &Input) -> bool {
 }
 
 /// The call `input` says is being written.
-fn drafts(input: &Input) -> Option<&String> {
+fn drafted(input: &Input) -> Option<&String> {
     match input {
         Input::Event(SessionEvent::ToolDraft { id, .. }) => Some(id),
         _ => None,
@@ -3385,7 +3383,7 @@ fn drafts(input: &Input) -> Option<&String> {
 /// Take `next` in place of `previous`, when both are drafts of one call: each
 /// is all that is written so far.
 fn redraft(previous: &mut Input, next: &Input) -> bool {
-    let same = drafts(previous).is_some() && drafts(previous) == drafts(next);
+    let same = drafted(previous).is_some() && drafted(previous) == drafted(next);
     if same {
         previous.clone_from(next);
     }

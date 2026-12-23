@@ -111,6 +111,17 @@ pub enum Body {
     Compaction(Compaction),
 }
 
+impl Body {
+    /// The call the row shows, a page's included.
+    fn call(&self) -> Option<&String> {
+        match self {
+            Body::Tool(tool) => Some(&tool.call),
+            Body::Visual(visual) => Some(&visual.id),
+            _ => None,
+        }
+    }
+}
+
 /// A context compaction: running until the provider moves on, then what
 /// it reported. A count it did not report stays `None`, never guessed.
 #[derive(Debug, Clone, PartialEq)]
@@ -944,7 +955,7 @@ pub enum Input {
     /// Subject's others.
     /// Never recorded: the log holds the alias.
     Joined {
-        stood: Option<(Status, bool)>,
+        stood: Option<Stood>,
         join: u64,
     },
     /// A highlighter's answer, arriving whenever it is ready.
@@ -1036,6 +1047,9 @@ pub struct Transcript {
     /// The held rows that changed (`landed`).
     landed: std::collections::BTreeSet<BlockId>,
     last_id: u64,
+    /// The calls still being written: no line has their rows yet, nor says
+    /// that a turn runs.
+    drafts: std::collections::BTreeSet<String>,
     /// Monotonic presentation version for cached transcript renderers.
     revision: u64,
     /// The answer section still growing, and its Block.
@@ -1403,8 +1417,11 @@ pub(crate) struct Runtime {
 
 impl Runtime {
     /// Its status, and whether the turn that runs has its prompt.
-    pub(crate) fn stands(&self) -> (Status, bool) {
-        (self.status, self.prompted == Some(true))
+    pub(crate) fn stood(&self) -> Stood {
+        Stood {
+            status: self.status,
+            prompted: self.prompted == Some(true),
+        }
     }
 
     /// Another name of the same Subject joins: what it runs runs on here, and
@@ -1421,8 +1438,30 @@ impl Runtime {
 pub(crate) struct Spared {
     /// Its calls, each with the join (its sequence) that brought it in.
     pub(crate) calls: std::collections::BTreeMap<String, u64>,
-    /// Its turn had its prompt, and goes on.
+    /// How it stood, and goes on.
+    pub(crate) stood: Stood,
+}
+
+/// What of a turn runs.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Stood {
+    pub(crate) status: Status,
+    /// It has its prompt, so another only steers it.
     pub(crate) prompted: bool,
+}
+
+impl Stood {
+    pub(crate) fn runs(self) -> bool {
+        matches!(self.status, Status::Streaming | Status::Blocked)
+    }
+
+    /// How two names of one Subject stand together.
+    pub(crate) fn and(self, other: Self) -> Self {
+        Self {
+            status: if self.runs() { self.status } else { other.status },
+            prompted: self.prompted || other.prompted,
+        }
+    }
 }
 
 /// Whether a turn that has its prompt runs after `input`, which ended one
@@ -1431,10 +1470,10 @@ pub(crate) struct Spared {
 pub(crate) fn prompts(input: &Input, spared: Option<&Spared>) -> Option<bool> {
     match input {
         Input::Prompt(_) | Input::Wake(_) => Some(true),
-        Input::Retired => Some(spared.is_some_and(|spared| spared.prompted)),
+        Input::Retired => Some(spared.is_some_and(|spared| spared.stood.prompted)),
         Input::Revived
         | Input::Event(SessionEvent::TurnEnded { .. } | SessionEvent::Closed { .. }) => Some(false),
-        Input::Joined { stood, .. } => stood.map(|(_, prompted)| prompted),
+        Input::Joined { stood, .. } => stood.map(|stood| stood.prompted),
         _ => None,
     }
 }
@@ -1464,6 +1503,7 @@ impl Transcript {
             hidden: 0,
             landed: Default::default(),
             last_id: 0,
+            drafts: Default::default(),
             revision: 0,
             section: OpenSection::default(),
             highlighter,
@@ -1562,6 +1602,13 @@ impl Transcript {
         self.advance_revision();
     }
 
+    pub(crate) fn stood(&self) -> Stood {
+        Stood {
+            status: self.status,
+            prompted: self.prompted,
+        }
+    }
+
     pub(crate) fn runtime(&self) -> Runtime {
         Runtime {
             progress: self.progress.clone(),
@@ -1617,11 +1664,7 @@ impl Transcript {
     pub(crate) fn calls(&self) -> std::collections::BTreeSet<String> {
         self.blocks
             .iter()
-            .filter_map(|block| match &block.body {
-                Body::Tool(tool) => Some(tool.call.clone()),
-                Body::Visual(visual) => Some(visual.id.clone()),
-                _ => None,
-            })
+            .filter_map(|block| block.body.call().cloned())
             .collect()
     }
 
@@ -2105,13 +2148,22 @@ impl Transcript {
             .collect()
     }
 
-    /// Take out the rows of `calls`, answering those that showed.
-    pub(crate) fn undraw(&mut self, calls: &[String]) -> Vec<BlockId> {
-        let of = |block: &Block| match &block.body {
-            Body::Tool(tool) => calls.contains(&tool.call),
-            Body::Visual(visual) => calls.contains(&visual.id),
-            _ => false,
-        };
+    /// The calls still being written.
+    pub(crate) fn drafts(&self) -> &std::collections::BTreeSet<String> {
+        &self.drafts
+    }
+
+    /// What the last line that wrote a row wrote.
+    fn last_said(&self) -> Option<&Body> {
+        let written = |body: &&Body| !body.call().is_some_and(|call| self.drafts.contains(call));
+        self.blocks.iter().rev().map(|block| &block.body).find(written)
+    }
+
+    /// The calls of `settled` are no longer being written: take out their
+    /// rows, answering those that showed.
+    pub(crate) fn undraw(&mut self, settled: &[String]) -> Vec<BlockId> {
+        self.drafts.retain(|call| !settled.contains(call));
+        let of = |block: &Block| block.body.call().is_some_and(|call| settled.contains(call));
         let mut shown = Vec::new();
         while let Some(at) = self.blocks.iter().rposition(of) {
             shown.extend(self.drop_blocks(at..at + 1));
@@ -2619,7 +2671,7 @@ impl Transcript {
                 }
             }
             Input::Retired => {
-                if self.spared.is_none() {
+                if !self.spared.as_ref().is_some_and(|spared| spared.stood.runs()) {
                     if matches!(self.status, Status::Streaming | Status::Blocked) {
                         self.status = Status::Idle;
                     }
@@ -2633,8 +2685,8 @@ impl Transcript {
                 }
             }
             Input::Joined { stood, join } => {
-                if let Some((status, _)) = stood {
-                    self.status = status;
+                if let Some(stood) = stood {
+                    self.status = stood.status;
                 }
                 Update {
                     dirty: self.end_cut(join),
@@ -2673,7 +2725,7 @@ impl Transcript {
             // The same notice again, nothing between, says nothing new: a
             // start that fails the same way on every send shows it once.
             Input::Notice(line)
-                if matches!(self.blocks.last(), Some(Block { body: Body::Notice(last), .. }) if *last == line) =>
+                if matches!(self.last_said(), Some(Body::Notice(last)) if *last == line) =>
             {
                 Update::default()
             }
@@ -2685,7 +2737,7 @@ impl Transcript {
             // on, its clock, count, plan and diff still its own. A turn that
             // ran before any prompt (a subagent, working before its brief
             // lands) takes the first as its own prompt, not a steer.
-            Input::Prompt(line) if self.status == Status::Streaming => {
+            Input::Prompt(line) if self.stood().runs() => {
                 let steer = self.prompted;
                 let id = self.push(Body::Prompt(line));
                 if let Some(block) = self.blocks.last_mut() {
@@ -2705,9 +2757,8 @@ impl Transcript {
                 self.progress.end_turn();
                 self.latest_reasoning_part = None;
                 self.progress.phase(Phase::Working);
-                // A Closed session stays closed and a Blocked one stays
-                // blocked: nothing is streaming in either.
-                if let Status::Idle | Status::Streaming = self.status {
+                // A Closed session stays closed: nothing streams in it.
+                if self.status == Status::Idle {
                     self.status = Status::Streaming;
                     self.turn_started = Some(crate::clock::instant());
                     self.turn_output_tokens = 0;
@@ -2886,25 +2937,20 @@ impl Transcript {
                     ..Update::default()
                 }
             }
-            Input::Event(SessionEvent::ToolDraft { id, name, input }) if drafts_edit(&name) => {
-                self.status = Status::Streaming;
-                self.progress.phase(Phase::Working);
-                Update {
-                    dirty: self.draft_edit(id, name, &input).into_iter().collect(),
-                    ..Update::default()
-                }
-            }
             Input::Event(SessionEvent::ToolDraft { id, name, input }) => {
-                if !crate::visual::is_tool(&name) {
+                let drawn = if drafts_edit(&name) {
+                    self.draft_edit(id.clone(), name, &input)
+                } else if crate::visual::is_tool(&name) {
+                    self.draw_visual(&id, &input, crate::visual::Status::Drawing)
+                } else {
                     return Update::default();
-                }
-                self.status = Status::Streaming;
+                };
                 self.progress.phase(Phase::Working);
+                if drawn.is_some() {
+                    self.drafts.insert(id);
+                }
                 Update {
-                    dirty: self
-                        .draw_visual(&id, &input, crate::visual::Status::Drawing)
-                        .into_iter()
-                        .collect(),
+                    dirty: drawn.into_iter().collect(),
                     ..Update::default()
                 }
             }

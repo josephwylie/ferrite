@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Block, BlockId, Body, Compacted, Input, Progress, Runtime, Status, ToolState, Transcript,
+    Block, BlockId, Body, Compacted, Input, Progress, Runtime, Status, Stood, ToolState, Transcript,
     TurnOutcome, VISUAL_UNFINISHED,
 };
 use crate::progress::Phase;
@@ -44,9 +44,11 @@ pub(crate) struct Open {
 }
 
 impl Standing {
-    /// Whether the turn that runs has its prompt.
-    pub(crate) fn prompted(&self) -> bool {
-        self.prompted
+    pub(crate) fn stood(&self) -> Stood {
+        Stood {
+            status: self.status,
+            prompted: self.prompted,
+        }
     }
 }
 
@@ -162,6 +164,12 @@ impl Transcript {
         let held = self.pending_next_steps.iter();
         open.calls.extend(held.map(|steps| steps.call.clone()));
         open
+    }
+
+    /// The thought still being written: its heading tells what goes on.
+    pub(crate) fn thinks(&self) -> Option<BlockId> {
+        let last = self.blocks.last().filter(|_| self.thinking_open);
+        last.map(|block| block.id).or(self.latest_reasoning_part)
     }
 
     /// Whether call `id` has left its row here, or its next steps.

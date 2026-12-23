@@ -28,6 +28,8 @@ pub struct Told {
     pub changes: Vec<String>,
     /// Whether it says how the Subject stands.
     pub stands: bool,
+    /// Whether a turn that has its prompt runs after it, if it says.
+    pub prompts: Option<bool>,
     /// What its Transcript takes, unless it is of the Subject alone.
     pub input: Option<Input>,
 }
@@ -39,6 +41,7 @@ impl Told {
             adds: Vec::new(),
             changes: Vec::new(),
             stands,
+            prompts: None,
             input: None,
         }
     }
@@ -66,6 +69,7 @@ impl Told {
                             | SessionEvent::Closed { .. }
                     )
             ),
+            prompts: transcript::prompts(&input, None),
             input: Some(input),
         }
     }
@@ -222,7 +226,7 @@ impl Pass {
     pub fn cut(&mut self, subject: &Subject, at: Place) -> Option<Carried> {
         let limits = self.0.limits;
         let state = self.0.state_mut(subject)?;
-        let carried = state.cut(at, limits);
+        let carried = state.cut(at, state.open(), limits);
         let runs = |call: &String| state.transcript.holds(call);
         state.timings.retain(|call, _| runs(call));
         Some(carried)
@@ -231,7 +235,7 @@ impl Pass {
     /// What a page of `subject` would carry over a cut where the log ends now.
     pub fn carried(&self, subject: &Subject) -> Option<Carried> {
         let state = self.state(subject)?;
-        Some(state.carried(&state.open()))
+        Some(state.carried(&state.unread()))
     }
 
     /// What `subject` was told by id so far.
@@ -292,6 +296,13 @@ impl SubjectState {
         open
     }
 
+    /// What is open where nobody reads on, in the middle of whatever it says.
+    pub(super) fn unread(&self) -> Open {
+        let mut open = self.open();
+        open.rows.extend(self.transcript.thinks());
+        open
+    }
+
     fn carried(&self, open: &Open) -> Carried {
         Carried {
             standing: Standing {
@@ -328,6 +339,7 @@ impl SubjectState {
 
     /// Whether `record` made any of what is `open`.
     fn made(&self, record: &Record, open: &Open) -> bool {
+        let authors = || open.rows.iter().filter_map(|row| self.authors.get(row));
         match &record.input {
             Input::Event(
                 SessionEvent::ToolStarted { id, .. }
@@ -342,17 +354,23 @@ impl SubjectState {
                 row.is_some_and(|row| open.rows.contains(&row))
             }
             // A compaction's row.
-            Input::Event(SessionEvent::Progress { .. }) => open.rows.iter().any(|row| {
-                let author = self.authors.get(row);
-                author.is_some_and(|author| author.last == record.serial)
+            Input::Event(SessionEvent::Progress { .. }) => {
+                authors().any(|author| author.last == record.serial)
+            }
+            // A thought, which more than one may have written.
+            Input::Event(
+                SessionEvent::ThinkingDelta { .. }
+                | SessionEvent::ReasoningSummaryDelta { .. }
+                | SessionEvent::ReasoningSummaryPart { .. },
+            ) => authors().any(|author| {
+                author.key.line.offset() <= record.sequence && record.serial <= author.last
             }),
             _ => false,
         }
     }
 
-    /// Hold nothing from before `at` but what is still open, unseen.
-    pub(super) fn cut(&mut self, at: Place, limits: ActivityLimits) -> Carried {
-        let open = self.open();
+    /// Hold nothing from before `at` but what is `open`, unseen.
+    pub(super) fn cut(&mut self, at: Place, open: Open, limits: ActivityLimits) -> Carried {
         let carried = self.carried(&open);
         let kept = self.kept(&open);
         let records = std::mem::take(&mut self.records).into_iter().enumerate();

@@ -72,6 +72,8 @@ pub(super) struct Track {
     items: HashMap<String, u64>,
     /// The line that last said how the Subject stands.
     stood: Option<Run>,
+    /// The prompt of the turn that runs.
+    prompt: Option<Run>,
     turns: Vec<(u64, Turn)>,
     /// The line that last made two names of it one.
     pub joined: u64,
@@ -86,6 +88,7 @@ impl Track {
             calls: HashMap::new(),
             items: HashMap::new(),
             stood: None,
+            prompt: None,
             turns: Vec::new(),
             joined: 0,
         }
@@ -231,6 +234,7 @@ impl Track {
 
     /// Forget what a rewind to before `at` drops.
     fn rewind(&mut self, at: u64, by: u64) {
+        self.prompt = None;
         self.turns.retain(|(turn, _)| *turn < at);
         self.items.retain(|_, item| *item < at);
         self.calls.retain(|_, call| call.start.at < at);
@@ -261,15 +265,19 @@ impl Track {
         };
         // Whether it ends a turn depends on how the Subject stood.
         let stood = self.stood.filter(|_| told.stands);
+        let prompt = self.prompt.filter(|_| told.stands);
         for row in landed {
             let home = self.piece_of(row.offset());
-            if let Some(stood) = stood {
+            for stood in stood.into_iter().chain(prompt) {
                 self.owe(home, stood, None, by);
             }
             self.owe(home, line, call, by);
         }
         if told.stands {
             self.stood = Some(line);
+        }
+        if let Some(prompted) = told.prompts {
+            self.prompt = prompted.then_some(line);
         }
         self.note(line, told);
     }
@@ -278,6 +286,7 @@ impl Track {
     /// `landed`.
     pub fn connected(&mut self, line: Run, landed: Vec<Place>) {
         self.take(line);
+        self.prompt = None;
         for row in landed {
             let home = self.piece_of(row.offset());
             self.owe(home, line, None, Landing::Settles);

@@ -351,7 +351,8 @@ impl Report {
         for page in &mut pages {
             page.retain(|(key, _)| reloaded.lines.contains(&key.line()));
         }
-        let Some(left) = self.rows(who, view.transcript().blocks(), &pages) else {
+        let reloaded_as = format!("{who} reloaded");
+        let Some(left) = self.rows(&reloaded_as, view.transcript().blocks(), &pages) else {
             return;
         };
         let names = &reloaded.activity.keys(subject)[left..];

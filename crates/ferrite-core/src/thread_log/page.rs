@@ -191,13 +191,11 @@ impl Stretch {
             .iter()
             .rposition(|line| line.record.0.quiet_phase());
         let mut kept: Vec<Line> = Vec::with_capacity(self.lines.len());
-        let mut dropped: Option<Line> = None;
         let mut reports = Reports::Matter;
         for (at, line) in std::mem::take(&mut self.lines).into_iter().enumerate() {
             let record = &line.record.0;
             if record.quiet_phase() {
                 if reports == Reports::Repeat && newest_report != Some(at) {
-                    dropped = Some(line);
                     continue;
                 }
                 if reports == Reports::Matter {
@@ -212,12 +210,6 @@ impl Stretch {
             {
                 continue;
             }
-            // The fold runs one item into the next where a report came
-            // anywhere after the first of the item's deltas.
-            let told =
-                record.quiet_phase() || kept.last().is_some_and(|last| last.record.0.quiet_phase());
-            let dropped = dropped.take().filter(|_| !told);
-            kept.extend(dropped);
             kept.push(line);
         }
         self.lines = kept;
