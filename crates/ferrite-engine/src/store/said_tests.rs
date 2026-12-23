@@ -1,14 +1,21 @@
 //! Search across past Threads: what counts as said, in what order it is
 //! listed, and a log that moved between two searches.
 
+use std::sync::{mpsc, Arc, Mutex};
+
 use ferrite_core::activity::{Activity, ActivityEvent, ActivityInput, AgentKey, ExecutionEvent, Subject};
+use ferrite_core::checkout::WorkspaceChoice;
+use ferrite_core::prompt_queue::Admission;
 use ferrite_core::protocol::WireRecord;
 use ferrite_core::search::{Hit, Passage, Reply, Request, Who};
 use ferrite_core::thread_log::{Handed, LogRecord};
 use ferrite_core::transcript::Body;
+use ferrite_core::DecisionAnswer;
 
 use super::compat_tests::{plant, scratch};
 use super::*;
+use crate::engine::{Engine, SpawnRequest, Spawner};
+use crate::providers::Session;
 
 const HEADER: &str = r#"{"schema":20,"provider":"claude"}"#;
 
@@ -464,6 +471,79 @@ fn a_prompt_is_found_once_when_an_agent_has_it() {
     let passage = searched.around(&hits[0]).expect("still said");
     assert_eq!(drawn(&passage.records[passage.message.clone()]), ["needle read"]);
     assert_eq!(drawn(&passage.records), ["go", "the harbour gate", "needle read"]);
+}
+
+/// Starts agents that say nothing, and keeps what each was sent.
+#[derive(Clone, Default)]
+struct Listeners(Arc<Mutex<Vec<String>>>);
+
+struct Listener {
+    heard: Listeners,
+    events: mpsc::Receiver<SessionEvent>,
+    _open: mpsc::Sender<SessionEvent>,
+}
+
+impl Spawner for Listeners {
+    fn spawn(&mut self, _: SpawnRequest) -> io::Result<Box<dyn Session>> {
+        let (_open, events) = mpsc::channel();
+        Ok(Box::new(Listener { heard: self.clone(), events, _open }))
+    }
+}
+
+impl Session for Listener {
+    fn events(&self) -> &mpsc::Receiver<SessionEvent> {
+        &self.events
+    }
+    fn send(&mut self, text: &str) -> io::Result<()> {
+        self.heard.0.lock().unwrap().push(text.into());
+        Ok(())
+    }
+    fn interrupt(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+    fn respond_to_decision(&mut self, _: &str, _: DecisionAnswer) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A Thread parked before its agent had the prompt has said nothing: the
+/// prompt is the Composer's again, and is said once it is sent from there.
+#[test]
+fn a_prompt_parked_before_an_agent_had_it_is_found_once_one_does() {
+    let searched = Searched::new("said-parked", &[]);
+    let agents = Listeners::default();
+    let heard = || agents.0.lock().unwrap().clone();
+    let mut engine = Engine::try_new(searched.store.clone(), Box::new(agents.clone())).unwrap();
+    let main = WorkspaceChoice::Main { checkout: searched.dir.clone() };
+    let thread = engine.saved(io::Error::other, |engine| engine.open(Provider::Claude, main)).unwrap();
+    let revive = |engine: &mut Engine| {
+        engine.saved(|why| why, |engine| engine.revive(thread, None).map_err(|error| error.to_string())).unwrap();
+    };
+
+    // Both before the Engine hears that the disk has the prompt.
+    let parked = engine.saved(io::Error::other, |engine| {
+        assert_eq!(engine.send_as(thread, "needle".into(), None), Admission::Held);
+        engine.park(thread)
+    });
+    parked.unwrap();
+    assert_eq!(heard(), Vec::<String>::new());
+    assert_eq!(searched.ask("needle"), (Vec::new(), 0), "no agent has it");
+
+    revive(&mut engine);
+    let mut back = None;
+    ferrite_core::doorbell::until("the Composer never had it again", || {
+        engine.pump();
+        back = engine.take_retrieved_prompt(thread);
+        back.is_some()
+    });
+    assert_eq!(engine.send(thread, back.unwrap().0), Admission::Delivered);
+    assert_eq!(heard(), ["needle"]);
+    engine.park(thread).unwrap();
+    // A revive waits for the park to be on the disk.
+    revive(&mut engine);
+    let (hits, total) = searched.ask("needle");
+    assert_eq!((hits.len(), total), (1, 1));
+    assert_eq!((hits[0].thread, hits[0].line.as_str()), (thread, "needle"));
 }
 
 /// Going to a message opens its Thread, which upgrades an older log under
