@@ -20,7 +20,8 @@ const PAGE_BLOCKS: usize = 200;
 
 const DELTAS: usize = 120;
 
-/// The Subagents still running, whose calls are in view.
+/// The Subagents still running, each on a row of its own in view. The last
+/// is the one that reports.
 const RUNNING: usize = 4;
 
 struct Plain;
@@ -62,6 +63,8 @@ struct History {
     /// Every Subagent its calls started, and what stands open.
     agents: AgentFaces,
     open: Option<DisclosureId>,
+    /// How often `open` changed.
+    opened: u64,
 }
 
 impl History {
@@ -72,6 +75,7 @@ impl History {
             calls: 0,
             agents: AgentFaces::default(),
             open: None,
+            opened: 0,
         }
     }
 
@@ -109,11 +113,11 @@ impl History {
         }
         this.transcript.apply(Input::Prompt("Hand the rest over.".into()));
         this.page(older);
-        for paragraph in 0..98 {
+        for paragraph in 0..95 {
             this.read();
             this.say(&format!("{}\n\n", fixture::answer_paragraph(paragraph)));
         }
-        (0..RUNNING).for_each(|_| this.agent(AgentRun::Running));
+        this.running_agents();
         this.say("SEEDEND waiting");
         this
     }
@@ -122,12 +126,12 @@ impl History {
     fn one_turn(older: usize) -> Self {
         let mut this = Self::empty();
         this.transcript.apply(Input::Prompt("Walk every step.".into()));
-        while this.transcript.blocks().len() < (older + 1) * PAGE_BLOCKS - 10 {
+        while this.transcript.blocks().len() < (older + 1) * PAGE_BLOCKS - 14 {
             this.say(&format!("{}\n\n", fixture::answer_paragraph(this.calls)));
             this.read();
         }
         this.page(older);
-        (0..RUNNING).for_each(|_| this.agent(AgentRun::Running));
+        this.running_agents();
         this.say("SEEDEND settled");
         this.end();
         this
@@ -174,6 +178,13 @@ impl History {
             result: ToolResult::Opaque,
         });
         self.calls += 1;
+    }
+
+    fn running_agents(&mut self) {
+        for _ in 0..RUNNING {
+            self.say("One more.\n\n");
+            self.agent(AgentRun::Running);
+        }
     }
 
     /// A background Subagent, whose call returned at once.
@@ -224,6 +235,7 @@ impl History {
                 TranscriptPresentation {
                     content_revision: (self.transcript.revision(), older as u64),
                     agents: self.agents.clone(),
+                    display_revision: self.opened,
                     working: working_tail(WorkingFacts {
                         transcript: &self.transcript,
                         thread: shown.presentation.thread,
@@ -344,11 +356,11 @@ pub fn stream(older: usize) -> Sample {
 /// turns that started others held. Then a call in view opens and shuts.
 pub fn agents(older: usize) -> Sample {
     let mut stage = Stage::new(History::delegating(older));
-    let first = stage.history.calls - RUNNING;
-    stage.time("progress", |history, at| progress(history, first, at));
-    let read = DisclosureId::Tool(format!("toolu_{}", first - 1));
+    stage.time("progress", progress);
+    let read = DisclosureId::Tool(format!("toolu_{}", stage.history.calls - RUNNING - 1));
     stage.time("open", |history, at| {
         history.open = (at % 2 == 0).then(|| read.clone());
+        history.opened += 1;
         ("transcript-answer", "SEEDEND".into())
     });
     stage.done("progress lines")
@@ -357,13 +369,12 @@ pub fn agents(older: usize) -> Sample {
 /// The same with one settled turn over all the pages, its fold shut.
 pub fn turn(older: usize) -> Sample {
     let mut stage = Stage::new(History::one_turn(older));
-    let first = stage.history.calls - RUNNING;
-    stage.time("progress", |history, at| progress(history, first, at));
+    stage.time("progress", progress);
     stage.done("progress lines")
 }
 
-fn progress(history: &mut History, first: usize, at: usize) -> (&'static str, String) {
+fn progress(history: &mut History, at: usize) -> (&'static str, String) {
     let line = format!("Reading part {at:04}");
-    history.stands(format!("toolu_{}", first + at % RUNNING), AgentRun::Running, &line);
+    history.stands(format!("toolu_{}", history.calls - 1), AgentRun::Running, &line);
     ("agent-detail", line)
 }
