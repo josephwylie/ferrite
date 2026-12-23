@@ -28,8 +28,12 @@ fn log(title: &str, turns: impl IntoIterator<Item = (String, String)>) -> String
 
 /// `turns` turns, the answer of turn `at` saying the words looked for.
 fn long(turns: usize, at: usize) -> String {
+    saying(turns, at, "The harbour gate opens at dawn.")
+}
+
+fn saying(turns: usize, at: usize, words: &str) -> String {
     let turn = |turn| {
-        let answered = if turn == at { "The harbour gate opens at dawn.".into() } else { format!("answer {turn}") };
+        let answered = if turn == at { words.into() } else { format!("answer {turn}") };
         (format!("question {turn}"), answered)
     };
     log("Long ago", (0..turns).map(turn))
@@ -180,6 +184,24 @@ fn a_message_the_transcript_no_longer_holds_is_still_read(cx: &mut TestAppContex
     settled(&view, cx);
     assert_eq!(fake.sent.borrow().as_slice(), ["carry on"]);
     assert!(!in_passage(&view, cx));
+}
+
+/// An answer longer than the window is opened where it says the words, not
+/// at its top, in the live rows and in a passage alike.
+#[gpui::test]
+fn a_long_answer_is_opened_where_it_says_the_words(cx: &mut TestAppContext) {
+    let padding = "A paragraph that only pads the answer.\n\n".repeat(40);
+    let answer = format!("## The gates\n\n{padding}- The harbour gate opens at dawn.\n\n```rust\nfn gate() {{}}\n```\n\n{padding}");
+    let logs = [saying(20, 15, &answer), saying(400, 150, &answer.replace("harbour", "quayside"))];
+    let (view, _fake, _dir, cx) = over("search-long", &logs, cx);
+    look_for("harbour gate", cx);
+    go(&view, cx);
+    assert_landed(&view, cx);
+    assert!(!in_passage(&view, cx));
+    look_for("quayside gate", cx);
+    go(&view, cx);
+    assert_landed(&view, cx);
+    assert!(in_passage(&view, cx));
 }
 
 #[gpui::test]

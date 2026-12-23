@@ -357,6 +357,7 @@ pub fn search(kept: PathBuf) -> Sample {
     let store = fixture::scratch("search").join("threads");
     fixture::copy_dir(&kept.join("threads"), &store);
     let server = ServerProcess::start(&store);
+    window_welcome(&store, Instant::now()).expect("the Server never answered");
     let mut core = window::attach(&store);
     let shown = core
         .open(core.first_machine(), Provider::Claude, WorkspaceChoice::Main { checkout: fixture::checkout() })

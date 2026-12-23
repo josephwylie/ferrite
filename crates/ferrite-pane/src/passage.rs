@@ -3,6 +3,7 @@
 //! 0060). The Blocks it holds are its own (`Block::apart`), so nothing done
 //! to one is taken for the Thread's.
 
+use std::ops::Range;
 use std::rc::Rc;
 
 use ferrite_core::activity::{Activity, ActivityInput, Subject};
@@ -15,8 +16,8 @@ use gpui::SharedString;
 use crate::transcript::{Earlier, TranscriptPresentation, TranscriptTail};
 
 pub struct Passage {
-    /// The message it was read for begins with this Block.
-    pub message: BlockId,
+    /// Where the message it was read for is in `blocks`.
+    message: Range<usize>,
     pub blocks: Vec<Block>,
     namespace: SharedString,
     earlier: bool,
@@ -46,10 +47,14 @@ impl Passage {
     /// `read` round the message at `at` in `thread`'s log; `None` when a
     /// transcript draws nothing of that message.
     pub fn of(thread: ThreadId, at: u64, read: search::Passage) -> Option<Self> {
-        let message = replayed(read.records.get(..read.message.start)?).len();
         let blocks: Vec<_> = replayed(&read.records).into_iter().map(Block::apart).collect();
+        let before = |records: Range<usize>| Some(replayed(read.records.get(records)?).len().min(blocks.len()));
+        let message = before(0..read.message.start)?..before(0..read.message.end)?;
+        if message.is_empty() {
+            return None;
+        }
         Some(Self {
-            message: blocks.get(message)?.id,
+            message,
             blocks,
             namespace: format!("{}-passage-{at}", thread.get()).into(),
             earlier: read.earlier,
@@ -57,16 +62,21 @@ impl Passage {
         })
     }
 
-    /// The Block the message begins with in the Thread's own `live` rows,
-    /// when it is there and nothing else there can be taken for it.
-    pub fn in_live(&self, live: &[Block]) -> Option<BlockId> {
-        let own = self.blocks.iter().position(|block| block.id == self.message)?;
+    /// The message's Blocks here.
+    pub fn message(&self) -> Vec<BlockId> {
+        self.blocks[self.message.clone()].iter().map(|block| block.id).collect()
+    }
+
+    /// The message's Blocks in the Thread's own `live` rows, when it is
+    /// there and nothing else there can be taken for it.
+    pub fn in_live(&self, live: &[Block]) -> Option<Vec<BlockId>> {
+        let own = self.message.start;
         let turn = turn_of(&self.blocks, own);
         let mut same = live.iter().enumerate().filter(|(at, block)| {
             block.body == self.blocks[own].body && (turn.is_none() || turn_of(live, *at) == turn)
         });
-        let (_, found) = same.next()?;
-        same.next().is_none().then_some(found.id)
+        let (at, _) = same.next()?;
+        same.next().is_none().then(|| live[at..].iter().take(self.message.len()).map(|block| block.id).collect())
     }
 
     /// `presentation` of the Thread's live rows, as this passage's: what

@@ -475,12 +475,14 @@ impl CockpitView {
             Ok(passage) => passage,
             Err(why) => return self.cockpit.update(cx, |cockpit, _| cockpit.say(thread, why)),
         };
-        let block = live.flatten().unwrap_or(passage.message);
-        let passage = live.flatten().is_none().then(|| Rc::new(passage));
+        let (message, passage) = match live.flatten() {
+            Some(message) => (message, None),
+            None => (passage.message(), Some(Rc::new(passage))),
+        };
         self.panes[index].update(cx, |pane, _| pane.passage = passage);
         self.sync_transcript(index, cx);
         if let Some(transcript) = self.panes[index].read(cx).transcript() {
-            transcript.update(cx, |transcript, cx| transcript.land_on(block, words, cx));
+            transcript.update(cx, |transcript, cx| transcript.land_on(message, words, cx));
         }
         cx.notify();
     }
