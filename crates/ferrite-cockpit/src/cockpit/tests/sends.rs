@@ -71,6 +71,8 @@ pub(super) fn review_comment() -> Comment {
         text: "Name these".into(),
         diff_anchored: true,
         rev: Rev::Worktree,
+        read: None,
+        now: None,
         replies: Vec::new(),
     }
 }

@@ -856,6 +856,7 @@ impl CockpitView {
         Some(
             div()
                 .debug_selector(|| "panel".into())
+                .on_action(cx.listener(Self::panel_control_into))
                 .relative()
                 .flex_shrink_0()
                 .w(px(drawn))
