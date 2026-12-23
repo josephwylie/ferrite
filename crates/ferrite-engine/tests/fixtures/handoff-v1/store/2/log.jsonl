@@ -1,0 +1,7 @@
+{"schema":20,"provider":"codex","workspace":{"kind":"main","checkout":"/work/ferrite"},"session_project_root":null,"model":null,"project_id":null,"title":null,"effort":null}
+{"type":"prompt","text":"asked long ago"}
+{"type":"tool_started","id":"earlier-0","name":"shell","input":{"command":"ls"}}
+{"type":"tool_completed","id":"earlier-0","output":"src","is_error":false,"result":{"kind":"opaque"},"duration_ms":3000}
+{"type":"text","text":"answered: asked long ago"}
+{"type":"turn_ended","outcome":"completed","cost_usd":null}
+{"type":"mark","facts":{"provider":"codex","workspace":{"kind":"main","checkout":"/work/ferrite"},"session_project_root":null,"model":null,"project_id":null,"title":null,"effort":null},"summary":{"turns":1,"prompted":true}}
