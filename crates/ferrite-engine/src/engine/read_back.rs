@@ -8,7 +8,6 @@ use std::sync::mpsc::TryRecvError;
 use super::*;
 use ferrite_core::activity::ActivityView;
 
-/// A let-go Thread being read back.
 pub(super) struct Reading {
     read: Receiver<Result<ReadThread, LoadError>>,
     told: Settles,
@@ -33,8 +32,8 @@ impl Engine {
         open
     }
 
-    /// `waits_for`, its reading back begun here for a let-go Thread: what must be over before
-    /// `thread` is acted on or watched.
+    /// What must be over before `thread` is acted on or watched
+    /// (`waits_for`). A let-go Thread begins to be read back here.
     pub fn ready(&mut self, thread: ThreadId) -> Option<Receipt> {
         if let Some(turn) = self.waits_for(thread) {
             return Some(turn);
@@ -45,7 +44,6 @@ impl Engine {
         Some(over)
     }
 
-    /// Hold each Thread that was read back.
     pub(super) fn settle_readings(&mut self) {
         for (thread, mut reading) in std::mem::take(&mut self.readings) {
             let failed = match reading.read.try_recv() {
@@ -155,7 +153,6 @@ pub struct ReadBack {
 }
 
 impl ReadBack {
-    /// `read`, on a thread of its own.
     fn begin(self) -> Receiver<Result<ReadThread, LoadError>> {
         let (told, read) = ferrite_core::doorbell::channel();
         std::thread::spawn(move || {

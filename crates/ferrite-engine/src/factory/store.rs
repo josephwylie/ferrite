@@ -81,7 +81,6 @@ struct Part {
     archive_retry_ms: i64,
 }
 
-/// One change of a board, handed over.
 struct Saving {
     state: State,
     /// What it set off, once it is on disk.
@@ -91,7 +90,6 @@ struct Saving {
     receipt: Receipt,
 }
 
-/// The files the parts are saved to.
 #[derive(Clone)]
 struct Files {
     dir: PathBuf,
@@ -169,7 +167,6 @@ pub struct Factory {
     /// Where the parts are saved; `None` keeps them in memory (tests).
     files: Option<Files>,
     ids: Ids,
-    /// The ids file.
     ids_kept: Document<Ids>,
     revision: u64,
     /// Moves only when an Archive changes.

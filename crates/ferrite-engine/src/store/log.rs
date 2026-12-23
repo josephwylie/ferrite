@@ -42,7 +42,6 @@ struct Pending {
     entries: VecDeque<Entry>,
     /// Records accepted so far: whether a log has grown.
     accepted: u64,
-    /// The size of the records not on disk.
     unwritten: usize,
     /// When the oldest record its lane was not told of was accepted.
     since: Option<Instant>,
@@ -67,7 +66,6 @@ struct Pending {
     closed: Option<String>,
 }
 
-/// A change of a Thread's facts.
 type Amendment = Box<dyn FnOnce(&mut Facts) + Send>;
 
 /// The Thread's facts, as far as anyone has read them.
@@ -118,15 +116,12 @@ pub(super) struct Disk {
     /// An unsuccessful append retains both its records and exact byte offset.
     /// A retry writes only bytes not accepted yet.
     pending_flush: Option<PendingFlush>,
-    /// The longest written records wait for a full sync.
     full_sync_interval: Duration,
-    /// When the log last had one.
     fully_synced: Instant,
     path: PathBuf,
     /// The Thread's facts as this log now has them: what every mark
     /// restates.
     pub(super) facts: Facts,
-    /// The log's length, as far as it is written.
     pub(super) len: u64,
     written: SystemTime,
     /// Where the newest mark starts, and how long it is.
@@ -139,7 +134,6 @@ pub(super) struct Disk {
     /// unknown (a log whose last mark predates them).
     pub(super) summary: Option<Summary>,
     mark_spacing: u64,
-    /// See `Tail`.
     pub(super) tracker: Option<Tracker>,
     pub(super) inherited: Option<Base>,
     /// How much of the log is synced behind a barrier, and through the
@@ -232,7 +226,6 @@ impl ThreadWriter {
         self.log.accept(Record::Prompt { text: text.into() });
     }
 
-    /// Accept a prompt the Server sent on its own (`ferrite_core::wake`).
     pub fn record_wake(&mut self, wake: &ferrite_core::wake::Wake) {
         self.log.accept(Record::Wake {
             text: wake.text.clone(),
@@ -272,7 +265,6 @@ impl ThreadWriter {
         receipt
     }
 
-    /// Point the next Session at `point` (`ThreadSnapshot::resume_at`).
     pub fn record_resume_at(&mut self, point: &super::ResumePoint) -> io::Result<Receipt> {
         self.log.commit(point.record())
     }
@@ -294,7 +286,6 @@ impl ThreadWriter {
         });
     }
 
-    /// The Thread's facts, as they were last changed.
     pub fn facts(&self) -> Facts {
         self.log.facts().expect("read before it is appended to")
     }
@@ -508,7 +499,6 @@ impl Log {
         Ok(())
     }
 
-    /// Append to `file` from here on, which ends as `tail` says.
     pub(super) fn open(&self, store: &Store, file: File, tail: Tail) -> io::Result<()> {
         self.place(&mut self.disk(), store, file, tail)
     }
@@ -726,7 +716,6 @@ impl Log {
         Ok(receipt)
     }
 
-    /// Hand `entry` over and have its lane write.
     fn hand(self: &Arc<Self>, entry: Entry) {
         let closed = {
             let mut pending = lock(&self.pending);
@@ -742,7 +731,6 @@ impl Log {
         entry.refuse(&closed);
     }
 
-    /// Have the log's lane write what waits.
     pub(super) fn wake(self: &Arc<Self>) {
         {
             let mut pending = lock(&self.pending);
@@ -865,7 +853,7 @@ impl Log {
 
     /// The process quits: write what waits, or keep it beside the log for
     /// the next revive to report, and end the log in a mark (`Store::quit`).
-    /// Whether there is a log yet.
+    /// False for one whose file is not made yet.
     pub(super) fn quit(&self) -> bool {
         let written = self.write();
         let mut slot = self.disk();
@@ -1163,7 +1151,6 @@ impl Entry {
     }
 }
 
-/// Counts what is written to it.
 struct Size(usize);
 
 impl Write for Size {
@@ -1342,7 +1329,6 @@ impl Disk {
         Ok(Some((self.synced_through.clone(), self.len, level)))
     }
 
-    /// Whether `next_sync` has something to do.
     fn due(&self) -> bool {
         self.unmark.is_some()
             || self.synced < self.len
@@ -1375,7 +1361,6 @@ impl Disk {
             && (!self.ending() || self.marked() && self.full_synced >= self.len)
     }
 
-    /// Whether it ends in a mark.
     fn marked(&self) -> bool {
         self.since_mark() == 0
     }
@@ -1385,13 +1370,11 @@ impl Disk {
         self.since_mark() >= self.mark_spacing.max(16 * self.mark_len as u64)
     }
 
-    /// Bytes written since the newest mark (or the header).
     fn since_mark(&self) -> u64 {
         let marked = self.last_mark.map_or(0, |at| at + self.mark_len as u64);
         self.len.saturating_sub(marked)
     }
 
-    /// Append a mark restating the facts as they are now.
     fn mark(&mut self) -> io::Result<()> {
         // A fresh base when one is far enough back; else the newest one a
         // mark named, still valid, only further back.
@@ -1490,7 +1473,6 @@ impl Disk {
         Ok(())
     }
 
-    /// Refuse to append while broken (`commit`).
     fn usable(&self) -> io::Result<()> {
         match &self.broken {
             Some(why) => Err(io::Error::other(format!(

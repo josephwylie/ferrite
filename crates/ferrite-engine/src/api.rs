@@ -868,8 +868,8 @@ pub struct Api {
     /// Callers that ask nothing more, kept while a wait, a subscription
     /// or an answer still owes them lines.
     hung_up: BTreeSet<CallerId>,
-    /// The requests not answered yet ([`Api::owe`]), by caller and request
-    /// id.
+    /// The requests not answered yet ([`Api::hold`]), by caller and
+    /// request id.
     owed: BTreeSet<(CallerId, String)>,
 }
 

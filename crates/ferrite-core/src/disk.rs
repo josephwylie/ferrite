@@ -77,8 +77,8 @@ pub fn least_free<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Option<u64> 
 /// directory. A symlinked file is written through to its target, so the
 /// link the operator made survives.
 ///
-/// Each document has one writer (the UI thread), so its temp file has one
-/// fixed name: one a crash left behind is simply written over next time.
+/// Each document has one writer at a time, so its temp file has one fixed
+/// name: one a crash left behind is simply written over next time.
 /// Once the rename is done the new file is the answer; a directory that
 /// will not sync is logged, not returned, so a caller never rolls back to
 /// a state the disk no longer holds.

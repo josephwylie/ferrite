@@ -535,8 +535,8 @@ fn dir_key(dir: &Path) -> io::Result<DirKey> {
     dunce::canonicalize(dir)
 }
 
-/// The id the next Thread in `dir` takes: the high-water mark, or, for a
-/// store from before it, past the Threads it holds.
+/// The id the next Thread in `dir` takes: the high-water mark, or one past
+/// the Threads it holds where that is higher.
 fn next_id(dir: &Path) -> io::Result<u64> {
     let path = dir.join(NEXT_ID);
     let marked = match fs::read_to_string(&path) {
@@ -2241,8 +2241,9 @@ impl Store {
         activity::read_agent_inputs(file, thread, key, through, self.activity_limits)
     }
 
-    /// Read only what `log` held when it was asked for. Later appends belong to the caller's live-event buffer, so streamed
-    /// deltas are replayed exactly once when an evicted cache is restored.
+    /// Read only what `log` held when it was asked for. Later appends belong
+    /// to the caller's live-event buffer, so streamed deltas are replayed
+    /// exactly once when an evicted cache is restored.
     /// The caller invalidates this work on a header rewrite or Thread change.
     pub fn agent_inputs_at(
         &self,

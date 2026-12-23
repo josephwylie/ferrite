@@ -20,7 +20,6 @@ pub(super) const WAITING: usize = 64;
 pub(super) const BEHIND: &str =
     "the disk is not keeping up: nothing more can be saved until it does";
 
-/// Every way a document changes on disk.
 pub enum Change {
     Whole(Vec<u8>),
     /// In a file only this user may read.
@@ -44,7 +43,6 @@ struct Save {
 #[derive(Default)]
 struct Lane {
     promised: VecDeque<Save>,
-    /// A Thread's log with something to write.
     log: Option<Arc<Log>>,
     /// What nobody waits for: the newest bytes alone.
     derived: Option<Vec<u8>>,
@@ -60,7 +58,6 @@ enum Next {
 pub(super) struct Lanes {
     /// The lanes with work, each served by its thread.
     lanes: Mutex<BTreeMap<PathBuf, Lane>>,
-    /// Notified after every save.
     moved: Condvar,
 }
 
@@ -86,7 +83,6 @@ impl Lanes {
         Ok(receipt)
     }
 
-    /// Write what waits for `log`.
     pub(super) fn append(&self, shared: &Arc<Shared>, log: &Arc<Log>) -> io::Result<()> {
         self.hand(shared, log.path().to_path_buf(), |lane| {
             lane.log = Some(log.clone());

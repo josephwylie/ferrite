@@ -626,8 +626,7 @@ impl Engine {
         taken: Taken,
     ) -> Result<ThreadHandoff, (Taken, Unfreezable)> {
         let thread = self.threads.get_mut(&id).expect("an open Thread");
-        // Its Sessions stopped, and the pump with them: this is the one place
-        // that waits for the disk.
+        // It may wait for the disk: no window is served any more.
         if let Err(error) = thread.writer.write_now() {
             thread.heed_store();
             return Err((taken, Unfreezable::Store(error.to_string())));

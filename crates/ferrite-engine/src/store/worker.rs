@@ -40,12 +40,10 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Queue {
-    /// Every log, its owner's or held.
     pub(super) fn logs(&self) -> Vec<Arc<Log>> {
         self.live.iter().filter_map(Weak::upgrade).collect()
     }
 
-    /// The Thread's one log at `path`.
     fn log(&self, path: &Path) -> Option<Arc<Log>> {
         self.live
             .iter()
@@ -85,7 +83,6 @@ impl Worker {
         self.queue().held.clone()
     }
 
-    /// The log followed at `path`, if any is.
     pub(super) fn log(&self, path: &Path) -> Option<Arc<Log>> {
         self.queue().log(path)
     }

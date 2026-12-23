@@ -10,7 +10,6 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use super::*;
 use crate::store::{LogAt, ResumePoint, Revival};
 
-/// A parked Thread's read, on its own thread.
 pub type Reading = Receiver<Result<Reopened, LoadError>>;
 
 /// A parked Thread being read (`Engine::revive`).
@@ -55,7 +54,6 @@ pub struct Reopened {
 }
 
 impl Reopen {
-    /// `read`, on a thread of its own.
     pub fn begin(self) -> Reading {
         read_apart(move || self.read())
     }
@@ -218,7 +216,6 @@ impl Engine {
         Ok(())
     }
 
-    /// Take in each Thread that is read.
     pub(super) fn settle_openings(&mut self) {
         for (thread, opening) in std::mem::take(&mut self.openings) {
             match opening.read.try_recv() {
@@ -231,7 +228,6 @@ impl Engine {
         }
     }
 
-    /// `settle_openings`, waiting for every read.
     pub(super) fn await_openings(&mut self) {
         ferrite_core::disk::pump::waits();
         for (_, opening) in std::mem::take(&mut self.openings) {
