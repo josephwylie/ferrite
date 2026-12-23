@@ -32,6 +32,7 @@ pub(crate) mod listeners;
 pub mod local_servers;
 pub(crate) mod model_cache;
 pub(crate) mod oneshot;
+mod outbox;
 mod plugins;
 pub(crate) mod process;
 pub use process::within;

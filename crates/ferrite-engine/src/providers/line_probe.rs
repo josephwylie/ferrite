@@ -61,6 +61,21 @@ pub(super) fn no_cli() -> io::Result<(Process, (ChildStdin, ChildStdout, ChildSt
     Ok((process, (null()?.into(), null()?.into(), null()?.into())))
 }
 
+/// `no_cli`, and what is written to it.
+#[cfg(test)]
+pub(super) fn no_cli_heard() -> (Process, (ChildStdin, ChildStdout, ChildStderr), impl Iterator<Item = serde_json::Value>) {
+    use std::io::BufRead;
+    let (process, (_, stdout, stderr)) = no_cli().unwrap();
+    let (heard, stdin) = io::pipe().unwrap();
+    #[cfg(windows)]
+    let stdin = std::os::windows::io::OwnedHandle::from(stdin);
+    #[cfg(unix)]
+    let stdin = std::os::fd::OwnedFd::from(stdin);
+    let lines = io::BufReader::new(heard).lines();
+    let said = lines.map(|line| serde_json::from_str(&line.unwrap()).unwrap());
+    (process, (stdin.into(), stdout, stderr), said)
+}
+
 #[cfg(test)]
 mod tests {
     use ferrite_core::SessionEvent;

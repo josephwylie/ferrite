@@ -359,7 +359,7 @@ fn respond_mcp(
 /// A write that fails means the CLI is gone; the reader is already turning
 /// that into the Session's close.
 fn respond(stdin: &Mutex<std::process::ChildStdin>, request_id: &str, body: Value) {
-    let _ = super::write_stdin_line(
+    let _ = super::write_line(
         stdin,
         &json!({
             "type": "control_response",
