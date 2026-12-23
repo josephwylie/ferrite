@@ -6,7 +6,7 @@ use ferrite_core::progress::{Phase, ProgressEvent};
 use ferrite_core::provider::Provider;
 use ferrite_core::thread_log::LogRecord;
 use ferrite_core::transcript::{Input, Status};
-use ferrite_core::{DecisionDelivery, RunState, SessionControl, SessionEvent, TurnOutcome};
+use ferrite_core::{DecisionDelivery, RunState, SessionControl, SessionEvent, ToolResult, TurnOutcome};
 
 use super::lived::{live, Lived, Step, LINKS};
 use crate::store::compat_tests::scratch;
@@ -175,6 +175,31 @@ fn a_message_that_a_rewind_dropped_unloaded_shows_when_told_again() {
         .input(Input::Rewind { prompt, dropped: 3 })
         .prompt("again")
         .main(Some("answer 3"), ExecutionEvent::TextSnapshot { text })
+        .lives();
+}
+
+#[test]
+fn a_visual_replaces_the_same_one_where_an_older_one_still_draws() {
+    let visual = |call: &str, replace: bool| ExecutionEvent::ToolStarted {
+        id: call.into(),
+        name: "mcp__ferrite__show_visual".into(),
+        input: serde_json::json!({ "title": "t", "html": "<p>", "replace": replace }),
+    };
+    let shown = |call: &str| ExecutionEvent::ToolCompleted {
+        id: call.into(),
+        output: String::new(),
+        is_error: false,
+        result: ToolResult::Opaque,
+    };
+    Story::new()
+        .prompt("ask")
+        .main(None, visual("still draws", false))
+        .main(None, visual("first", false))
+        .main(None, shown("first"))
+        .main(None, visual("second", true))
+        .main(None, shown("second"))
+        .turns(3)
+        .then([Step::Open, Step::Connect])
         .lives();
 }
 

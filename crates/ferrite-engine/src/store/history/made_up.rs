@@ -24,8 +24,9 @@ fn made_up(seed: u64) -> Vec<Step> {
     let mut started = BTreeSet::new();
     for (at, line) in lines.into_iter().enumerate() {
         if at == open {
-            // A crash can lose the last newline.
-            if let Some(Step::Line(last)) = steps.last_mut().filter(|_| rng.below(4) == 0) {
+            // A crash can lose the last newline, once the header is there.
+            let torn = at > 1 && rng.below(4) == 0;
+            if let Some(Step::Line(last)) = steps.last_mut().filter(|_| torn) {
                 last.pop();
             }
             steps.push(Step::Open);

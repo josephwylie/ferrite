@@ -401,12 +401,15 @@ impl Reader {
         // it stands, so that it is drawn as it is now.
         let live = self.activity.unseen(&subject).iter();
         let live: BTreeMap<_, _> = live.map(|row| (row.id, row)).collect();
+        let live = &live;
         let older = shown.older.iter().rev().flat_map(|page| {
             let drawn = page.drawn.as_ref();
             let rows = page.rows.iter().enumerate();
-            rows.map(move |(at, row)| (*row, drawn.map(|drawn| &drawn.blocks[at])))
+            rows.map(move |(at, row)| {
+                let block = drawn.map(|drawn| &drawn.blocks[at]);
+                (*row, block.map(|block| *live.get(row).unwrap_or(&block)))
+            })
         });
-        let older = older.map(|(row, block)| (row, live.get(&row).copied().or(block)));
         let here = self.activity.here(&subject).iter();
         older.chain(here.map(|row| (row.id, Some(row)))).collect()
     }

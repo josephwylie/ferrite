@@ -120,6 +120,15 @@ impl Transcript {
         // A visual may yet be replaced by the next to come, and by the one
         // after it that has not shown so far.
         let mut replaceable = true;
+        // Past one that still draws every visual stays: what replaced one of
+        // them would replace that one, were it not here.
+        let draws = |block: &Block| {
+            matches!(&block.body, Body::Visual(visual) if matches!(
+                visual.status,
+                visual::Status::Drawing | visual::Status::Checking
+            ))
+        };
+        let first_drawn = self.blocks.iter().position(draws);
         // The one that a report yet to come lands on.
         let mut last_compaction = true;
         for (at, block) in self.blocks.iter().enumerate().rev() {
@@ -138,11 +147,8 @@ impl Transcript {
                     Some(&tool.call)
                 }
                 Body::Visual(visual) => {
-                    let draws = matches!(
-                        visual.status,
-                        visual::Status::Drawing | visual::Status::Checking
-                    );
-                    if !draws && (visual.replaced || !replaceable) {
+                    let past = first_drawn.is_some_and(|first| first <= at);
+                    if !past && (visual.replaced || !replaceable) {
                         continue;
                     }
                     replaceable = visual.status != visual::Status::Shown;

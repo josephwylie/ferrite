@@ -540,6 +540,8 @@ struct SubjectState {
     /// an update says so.
     stopped: Vec<(String, Duration)>,
     status: AgentStatus,
+    /// The status it has but for a question that waits, while one does.
+    covered: Option<AgentStatus>,
     fresh: bool,
     busy: bool,
     /// The status it was last told to have, until it says more. Live that
@@ -590,6 +592,7 @@ impl SubjectState {
             timings: HashMap::new(),
             stopped: Vec::new(),
             status: AgentStatus::Unknown,
+            covered: None,
             fresh: false,
             busy: false,
             told: None,
@@ -730,11 +733,6 @@ impl SubjectState {
                     crate::RunState::Idle => AgentStatus::Idle,
                 });
                 self.busy = live && !matches!(state, crate::RunState::Idle);
-            }
-            Input::Event(SessionEvent::DecisionRequested { decision }) => {
-                if live && decision.blocks_execution() {
-                    self.status = AgentStatus::Waiting;
-                }
             }
             Input::Event(SessionEvent::Closed { .. }) => {
                 self.tell(AgentStatus::Unknown);
@@ -1421,6 +1419,8 @@ impl SubjectState {
 struct RuntimeState {
     transcript: transcript::Runtime,
     status: AgentStatus,
+    #[serde(default)]
+    covered: Option<AgentStatus>,
     fresh: bool,
     busy: bool,
     #[serde(default)]
@@ -1435,6 +1435,7 @@ impl RuntimeState {
         Self {
             transcript: state.transcript.runtime(),
             status: state.status,
+            covered: state.covered,
             fresh: state.fresh,
             busy: state.busy,
             told: state.told,
@@ -1446,12 +1447,15 @@ impl RuntimeState {
     fn restore(self, state: &mut SubjectState) {
         state.transcript.restore_runtime(self.transcript);
         state.status = self.status;
+        state.covered = self.covered;
         state.fresh = self.fresh;
         state.busy = self.busy;
         state.told = self.told;
         state.last_item = self.last_item;
         state.last_outcome = self.outcome;
         state.timings = self.timings;
+        // They run on, as the timings say.
+        state.stopped.clear();
     }
 }
 
@@ -2317,6 +2321,7 @@ impl Activity {
                         );
                         update.blocks.push((subject.clone(), blocks));
                     }
+                    self.refresh_waiting(&subject);
                     update.changed.push(subject);
                 }
                 update.attention_changed = true;
@@ -2614,15 +2619,11 @@ impl Activity {
         let Some(state) = self.state_mut(subject) else {
             return;
         };
-        let told = state.told.unwrap_or(match state.busy {
-            true => AgentStatus::Working,
-            false => AgentStatus::Unknown,
-        });
         if state.status == AgentStatus::Waiting {
-            state.status = told;
+            state.status = state.covered.take().unwrap_or(AgentStatus::Unknown);
         }
         state.transcript.set_attention(false, state.busy);
-        if told != AgentStatus::Waiting {
+        if state.told != Some(AgentStatus::Waiting) {
             return;
         }
         let (sequence, limits) = (self.sequence, self.limits);
@@ -2651,12 +2652,19 @@ impl Activity {
     }
 
     fn refresh_waiting(&mut self, subject: &Subject) {
-        if self.asks(subject) {
-            if let Some(state) = self.state_mut(subject) {
-                state.status = AgentStatus::Waiting;
-                state.transcript.set_attention(true, state.busy);
-            }
+        let asks = self.asks(subject);
+        let Some(state) = self.state_mut(subject) else {
+            return;
+        };
+        if !asks {
+            state.covered = None;
+            return;
         }
+        if state.status != AgentStatus::Waiting || state.covered.is_none() {
+            state.covered = Some(state.status);
+        }
+        state.status = AgentStatus::Waiting;
+        state.transcript.set_attention(true, state.busy);
     }
 
     fn state_mut(&mut self, subject: &Subject) -> Option<&mut SubjectState> {

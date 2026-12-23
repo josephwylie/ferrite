@@ -354,8 +354,13 @@ impl Report {
             AgentStatus::Working | AgentStatus::Waiting | AgentStatus::Pending
         );
         let untold = runs || reloaded.status() == AgentStatus::Unknown;
+        let rows = reader.rows(subject).into_iter();
+        let mut rows = rows.filter_map(|(_, block)| block);
+        let drafts = rows.any(|block| reader.is_draft(subject, block));
         let live = |name: &str| match name {
             "fresh" | "busy" | "turn_started" => true,
+            // A call still being written has a phase, and no line.
+            "progress" => drafts,
             "status" => untold,
             "transcript_status" | "turn_outcome" => asks,
             _ => false,

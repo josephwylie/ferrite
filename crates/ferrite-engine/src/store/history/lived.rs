@@ -360,18 +360,20 @@ impl Paged {
                 continue;
             }
             let rows = reader.rows(&subject);
-            let drawn = self.window.get(&subject);
-            let differs = drawn.is_none_or(|drawn| {
-                let same = |((row, has), (drawn, block)): (
-                    &(BlockId, Option<&Block>),
-                    (&BlockId, &Option<Block>),
-                )| {
-                    row == drawn && has.is_none_or(|has| block.as_ref() == Some(has))
-                };
-                rows.len() != drawn.len() || !rows.iter().zip(drawn).all(same)
-            });
-            if differs {
-                report.differ("a row changed and no update said so".into(), &rows, &drawn);
+            let drawn = self.window.get(&subject).into_iter().flatten();
+            let drawn: Vec<_> = drawn.collect();
+            let names = |rows: &[(BlockId, Option<&Block>)]| -> Vec<_> {
+                rows.iter().map(|(row, _)| *row).collect()
+            };
+            let drawn_names: Vec<_> = drawn.iter().map(|(row, _)| **row).collect();
+            if names(&rows) != drawn_names {
+                let what = "a row came or went and no update said so";
+                report.differ(what.into(), names(&rows), drawn_names);
+            }
+            for ((_, has), (_, drawn)) in rows.iter().zip(drawn) {
+                if has.is_some() && *has != drawn.as_ref() {
+                    report.differ("a row changed and no update said so".into(), has, drawn);
+                }
             }
             let whole = whole.view().subject(&subject).expect("listed");
             let now = whole.transcript().blocks().len().saturating_sub(rows.len());
@@ -398,6 +400,8 @@ struct Lives {
     writer: ThreadWriter,
     whole: Activity,
     paged: Vec<Paged>,
+    /// How many questions the Thread asked.
+    asked: usize,
     clock: Rc<ThreadFixture>,
 }
 
@@ -426,6 +430,7 @@ impl Lives {
         Self {
             whole: whole(&paged[0].history),
             paged,
+            asked: 0,
             id,
             store,
             writer,
@@ -476,8 +481,8 @@ impl Lives {
             Step::Disconnect => self.hear(ActivityInput::Disconnect),
             Step::Ask(at, delivery) => {
                 let subject = Some(self.subject(*at));
-                let waiting = self.whole.view().pending_decisions().len();
-                let decision = decision(waiting, *delivery);
+                self.asked += 1;
+                let decision = decision(self.asked, *delivery);
                 self.event(ActivityEvent::Decision { subject, decision })
             }
             Step::Answer(allowed) => {
@@ -627,12 +632,12 @@ fn whole(history: &History) -> Activity {
     whole
 }
 
-fn decision(waiting: usize, delivery: DecisionDelivery) -> Decision {
+fn decision(nth: usize, delivery: DecisionDelivery) -> Decision {
     Decision {
         delivery,
         kind: Default::default(),
         policy: Default::default(),
-        id: format!("decision {waiting}"),
+        id: format!("decision {nth}"),
         tool_use_id: "call".into(),
         tool_name: "Write".into(),
         description: "May it?".into(),
