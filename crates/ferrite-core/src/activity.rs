@@ -252,6 +252,11 @@ pub enum ExecutionEvent {
     Notice {
         text: String,
     },
+    /// The operator's answer to a Decision that held the work.
+    Answered {
+        allowed: bool,
+        tool_name: String,
+    },
     ToolStarted {
         id: String,
         name: String,
@@ -397,6 +402,7 @@ impl Default for ActivityLimits {
 pub struct ActivityUpdate {
     pub changed: Vec<Subject>,
     pub blocks: Vec<(Subject, transcript::Update)>,
+    /// What was live and taken, and what Ferrite said of it: the Store logs it.
     pub accepted: Vec<ActivityEvent>,
     /// Duration of this input's accepted live tool completion, for persistence.
     /// It survives removal of the completed clock from the transcript cache.
@@ -410,6 +416,9 @@ pub struct ActivityUpdate {
     pub attention_changed: bool,
     pub order_changed: bool,
     pub rejected: bool,
+    /// A live Session is over and this ended what it still ran: the line that
+    /// says so to a replay (`Input::Retired`, `Input::Revived`).
+    pub over: Option<Input>,
     pub redirects: Vec<(AgentKey, AgentKey)>,
 }
 
@@ -450,6 +459,13 @@ impl Record {
             _ => {}
         }
     }
+}
+
+/// What the end of a Session did to one Subject (`SubjectState::retire`).
+struct Retired {
+    update: transcript::Update,
+    /// Whether anything still ran.
+    ended: bool,
 }
 
 /// What trimming the records to their limits asks of the projection.
@@ -656,9 +672,7 @@ impl SubjectState {
         if live
             && !matches!(
                 input,
-                Input::Highlighted { .. }
-                    | Input::Revived
-                    | Input::Event(SessionEvent::Closed { .. })
+                Input::Highlighted { .. } | Input::Event(SessionEvent::Closed { .. })
             )
         {
             self.fresh = true;
@@ -758,7 +772,7 @@ impl SubjectState {
         if !update.evicted.is_empty() {
             self.truncated = true;
         }
-        if matches!(input, Input::Highlighted { .. } | Input::Revived) {
+        if matches!(input, Input::Highlighted { .. }) {
             return update;
         }
         let input = held_input(input, &self.transcript);
@@ -991,7 +1005,8 @@ impl SubjectState {
                         | SessionEvent::Closed { .. }
                         | SessionEvent::Progress { .. },
                     )
-                    | Input::Retired => true,
+                    | Input::Retired
+                    | Input::Revived => true,
                     // Without the row it captioned it would find another.
                     Input::Event(SessionEvent::ToolSummary { .. }) => {
                         record.reach.is_some() && !gone(record.reach)
@@ -1019,14 +1034,27 @@ impl SubjectState {
         }
     }
 
-    /// Nothing this Subject ran runs any more. Kept even when nothing did:
-    /// another name's records may yet join these (`Input::Joined`).
-    fn retire(&mut self, sequence: u64) -> transcript::Update {
-        let update = self.transcript.apply(Input::Retired);
+    /// Nothing this Subject ran runs any more, as `over` says. Kept even when
+    /// nothing did: another name's records may yet join these
+    /// (`Input::Joined`).
+    fn retire(&mut self, over: Input, sequence: u64) -> Retired {
+        let ran = self.transcript.ran();
+        let newest = self.transcript.blocks().last().map(|block| block.id);
+        let update = self.transcript.apply(over.clone());
+        let ended = !update.dirty.is_empty() || update.held.is_some() || self.transcript.ran() != ran;
         if self.retained {
-            self.record(Input::Retired, sequence, update.dirty.iter().copied().max());
+            let serial = self.serials;
+            let reach = attribute(
+                &mut self.authors,
+                &self.transcript,
+                serial,
+                &over,
+                &update,
+                newest,
+            );
+            self.record(over, sequence, reach);
         }
-        update
+        Retired { update, ended }
     }
 
     /// Keep an input the Transcript has taken, for a rebuild to take again.
@@ -1453,11 +1481,11 @@ impl Activity {
             ActivityInput::Connect { generation } => {
                 self.generation = generation;
                 self.connected = true;
-                self.invalidate()
+                self.session_over(Input::Retired, true)
             }
             ActivityInput::Disconnect => {
                 self.connected = false;
-                self.invalidate()
+                self.session_over(Input::Retired, true)
             }
             ActivityInput::Prompted(subject) => {
                 if let Some(state) = self.state_mut(&subject) {
@@ -1632,21 +1660,23 @@ impl Activity {
         live || !self.connected
     }
 
-    fn invalidate(&mut self) -> ActivityUpdate {
+    /// Nothing of the last Session runs any more, as `over` says.
+    fn session_over(&mut self, over: Input, live: bool) -> ActivityUpdate {
         let mut changed = vec![Subject::Main];
         let at = crate::clock::instant();
         self.main.fresh = false;
         self.main.busy = false;
         self.main.stop_timings(at, Timings::All);
-        let mut blocks = vec![(Subject::Main, self.main.retire(self.sequence))];
+        let main = self.main.retire(over.clone(), self.sequence);
+        let mut ended = main.ended;
+        let mut blocks = vec![(Subject::Main, main.update)];
         for (key, agent) in &mut self.agents {
             agent.state.fresh = false;
             agent.state.busy = false;
             agent.state.stop_timings(at, Timings::All);
-            blocks.push((
-                Subject::Subagent(key.clone()),
-                agent.state.retire(self.sequence),
-            ));
+            let retired = agent.state.retire(Input::Retired, self.sequence);
+            ended |= retired.ended;
+            blocks.push((Subject::Subagent(key.clone()), retired.update));
             changed.push(Subject::Subagent(key.clone()));
         }
         let attention_changed = !self.pending.is_empty();
@@ -1655,6 +1685,7 @@ impl Activity {
             changed,
             blocks,
             attention_changed,
+            over: (live && ended).then_some(over),
             ..ActivityUpdate::default()
         }
     }
@@ -1663,9 +1694,8 @@ impl Activity {
         if let Input::Event(SessionEvent::ConversationReset { session_id }) = input {
             return self.conversation_reset(session_id, at, live);
         }
-        // A Session started: nothing of the last one runs any more.
-        if matches!(input, Input::Retired) {
-            return self.invalidate();
+        if matches!(input, Input::Retired | Input::Revived) {
+            return self.session_over(input, live);
         }
         if let Input::Rewind { prompt, dropped } = input {
             let blocks = self.main.rewind(prompt, dropped, self.sequence);
@@ -1719,7 +1749,7 @@ impl Activity {
         // is still running, so a mid-turn close ends that turn as failed.
         // A replay hears the close too, and nothing runs on after it either.
         if closed && self.is_now(live) {
-            let invalid = self.invalidate();
+            let invalid = self.session_over(Input::Retired, false);
             update.changed.extend(invalid.changed);
             update.blocks.extend(invalid.blocks);
             update.attention_changed |= invalid.attention_changed;
@@ -1863,7 +1893,7 @@ impl Activity {
                     AgentStatus::Working | AgentStatus::Pending | AgentStatus::Waiting
                 ) {
                     agent.state.stop_timings(at, Timings::All);
-                    let blocks = agent.state.retire(self.sequence);
+                    let blocks = agent.state.retire(Input::Retired, self.sequence).update;
                     if !blocks.dirty.is_empty() {
                         update.blocks.push((subject.clone(), blocks));
                     }
@@ -1916,7 +1946,7 @@ impl Activity {
                     agent.state.fresh = false;
                     agent.state.busy = false;
                     agent.state.coverage = TranscriptCoverage::Unavailable;
-                    let blocks = agent.state.retire(self.sequence);
+                    let blocks = agent.state.retire(Input::Retired, self.sequence).update;
                     update.blocks.push((Subject::Subagent(key.clone()), blocks));
                     update.changed.push(Subject::Subagent(key));
                 }
@@ -2063,6 +2093,10 @@ impl Activity {
                     }
                     let sequence = self.sequence;
                     let limits = self.limits;
+                    if !decision.blocks_execution() {
+                        let text = decision.description.clone();
+                        self.say(&subject, ExecutionEvent::Notice { text }, at, &mut update);
+                    }
                     if let Some(state) = self.state_mut(&subject) {
                         let blocks = state.append(
                             Input::Event(SessionEvent::DecisionRequested {
@@ -2333,31 +2367,42 @@ impl Activity {
         };
         let blocking = pending.decision.blocks_execution();
         if let Some(subject) = pending.subject {
-            let sequence = self.sequence;
-            let limits = self.limits;
-            if let Some(state) = self.state_mut(&subject) {
-                let blocks = state.append(
-                    if blocking {
-                        Input::Answered {
-                            allowed,
-                            tool_name: pending.decision.tool_name,
-                        }
-                    } else {
-                        Input::Notice("Answer delivered".into())
-                    },
-                    None,
-                    None,
-                    sequence,
-                    at,
-                    true,
-                    limits,
-                );
-                update.blocks.push((subject.clone(), blocks));
-            }
+            let event = if blocking {
+                ExecutionEvent::Answered {
+                    allowed,
+                    tool_name: pending.decision.tool_name,
+                }
+            } else {
+                ExecutionEvent::Notice {
+                    text: "Answer delivered".into(),
+                }
+            };
+            self.say(&subject, event, at, &mut update);
             self.refresh_waiting(&subject);
-            update.changed.push(subject);
         }
         update
+    }
+
+    /// Say `event`, which is Ferrite's own word and not a provider's, in the
+    /// conversation of `subject`.
+    fn say(
+        &mut self,
+        subject: &Subject,
+        event: ExecutionEvent,
+        at: Instant,
+        update: &mut ActivityUpdate,
+    ) {
+        let said = self.execution(subject.clone(), None, event.clone(), at, true, false);
+        update.blocks.extend(said.blocks);
+        update.changed.push(subject.clone());
+        update.accepted.push(match subject {
+            Subject::Main => ActivityEvent::MainContent { id: None, event },
+            Subject::Subagent(key) => ActivityEvent::Content {
+                key: key.clone(),
+                id: None,
+                event,
+            },
+        });
     }
 
     fn refresh_waiting(&mut self, subject: &Subject) {
@@ -3028,6 +3073,9 @@ impl ExecutionEvent {
             },
             Self::Prompt { text } => return Input::Prompt(text),
             Self::Notice { text } => return Input::Notice(text),
+            Self::Answered { allowed, tool_name } => {
+                return Input::Answered { allowed, tool_name }
+            }
             Self::ToolStarted { id, name, input } => SessionEvent::ToolStarted { id, name, input },
             Self::ToolCompleted {
                 id,
@@ -3073,7 +3121,7 @@ fn delivery_id(event: &ExecutionEvent, id: Option<&str>) -> Option<String> {
         ExecutionEvent::Text { .. } => "text",
         ExecutionEvent::Thinking { .. } => "thinking",
         ExecutionEvent::Prompt { .. } => "prompt",
-        ExecutionEvent::Notice { .. } => "notice",
+        ExecutionEvent::Notice { .. } | ExecutionEvent::Answered { .. } => "notice",
         ExecutionEvent::ToolStarted { .. } => "tool-start",
         ExecutionEvent::ToolCompleted { .. } => "tool-end",
         ExecutionEvent::TurnEnded { .. } => "turn-end",

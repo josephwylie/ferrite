@@ -237,7 +237,7 @@ impl Reports {
             | Record::Closed { .. }
             | Record::RunState { .. }
             | Record::Rewind { .. }
-            | Record::Connected
+            | Record::ContentBoundary { over: Some(_) }
             | Record::ConversationReset { .. } => Self::Matter,
             Record::Activity { observation } => match observation {
                 PersistedActivity::BackgroundTurnEnded { .. }

@@ -19,7 +19,9 @@ use ferrite_core::header::{LoadError, ThreadMeta, ThreadSummary};
 use ferrite_core::project::ProjectId;
 use ferrite_core::provider::Provider;
 use ferrite_core::thread_log::activity::{Execution as PersistedExecution, PersistedActivity};
-use ferrite_core::thread_log::{Base, Facts, Header, PersistedBinding, Record, Summary, SCHEMA_VERSION};
+use ferrite_core::thread_log::{
+    Base, Facts, Header, LogRecord, PersistedBinding, Record, Summary, SCHEMA_VERSION,
+};
 use ferrite_core::SessionEvent;
 use ferrite_core::{transcript::Input, ThreadId};
 
@@ -2953,6 +2955,15 @@ impl ThreadWriter {
         duration: Option<std::time::Duration>,
     ) -> io::Result<()> {
         self.lock().record_event(event, duration)
+    }
+
+    /// Buffer what no Session said: a notice of Ferrite's own, or that a
+    /// Session is over.
+    pub fn record_input(&mut self, input: &Input) -> io::Result<()> {
+        match LogRecord::of(input, None) {
+            Some(line) => self.lock().push(line.into()),
+            None => Ok(()),
+        }
     }
 
     /// Persist the values observed at a live completion.

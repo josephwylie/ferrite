@@ -7,8 +7,8 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Block, BlockId, Body, Compacted, Input, Runtime, Status, ToolState, Transcript, TurnOutcome,
-    VISUAL_UNFINISHED,
+    Block, BlockId, Body, Compacted, Input, Progress, Runtime, Status, ToolState, Transcript,
+    TurnOutcome, VISUAL_UNFINISHED,
 };
 use crate::progress::Phase;
 use crate::visual;
@@ -183,6 +183,12 @@ impl Transcript {
             }
             _ => false,
         }
+    }
+
+    /// What of a turn runs, and what the end of its Session ends beside rows.
+    pub(crate) fn ran(&self) -> (bool, bool, Progress) {
+        let streams = matches!(self.status, Status::Streaming | Status::Blocked);
+        (streams, self.prompted, self.progress.clone())
     }
 
     /// Take the next phase for a new one: it is known to change a row here.

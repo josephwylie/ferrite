@@ -4,6 +4,7 @@ use super::{Outcome, PersistedProgress, PersistedToolResult};
 use crate::activity::{
     ActivityEvent, AgentInfo, AgentKey, AgentStatus, ExecutionEvent, Subject, TranscriptCoverage,
 };
+use crate::transcript;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -112,6 +113,12 @@ pub enum Status {
     NotLoaded,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Answer {
+    allowed: bool,
+    tool: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Execution {
@@ -167,6 +174,10 @@ pub enum Execution {
     },
     Notice {
         text: String,
+        /// The operator's answer to a Decision, which `text` puts in words
+        /// for a Ferrite that knows notices only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answer: Option<Answer>,
     },
     ToolStarted {
         id: String,
@@ -369,7 +380,17 @@ impl Execution {
             }
             ExecutionEvent::Retract { ids } => Self::Retract { ids: ids.clone() },
             ExecutionEvent::Prompt { text } => Self::Prompt { text: text.clone() },
-            ExecutionEvent::Notice { text } => Self::Notice { text: text.clone() },
+            ExecutionEvent::Notice { text } => Self::Notice {
+                text: text.clone(),
+                answer: None,
+            },
+            ExecutionEvent::Answered { allowed, tool_name } => Self::Notice {
+                text: transcript::answered(*allowed, tool_name),
+                answer: Some(Answer {
+                    allowed: *allowed,
+                    tool: tool_name.clone(),
+                }),
+            },
             ExecutionEvent::ToolStarted { id, name, input } => Self::ToolStarted {
                 id: id.clone(),
                 name: name.clone(),
@@ -480,7 +501,14 @@ impl Execution {
             }
             Self::Retract { ids } => ExecutionEvent::Retract { ids: ids.clone() },
             Self::Prompt { text } => ExecutionEvent::Prompt { text: text.clone() },
-            Self::Notice { text } => ExecutionEvent::Notice { text: text.clone() },
+            Self::Notice {
+                answer: Some(answer),
+                ..
+            } => ExecutionEvent::Answered {
+                allowed: answer.allowed,
+                tool_name: answer.tool.clone(),
+            },
+            Self::Notice { text, answer: None } => ExecutionEvent::Notice { text: text.clone() },
             Self::ToolStarted { id, name, input } => ExecutionEvent::ToolStarted {
                 id: id.clone(),
                 name: name.clone(),

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::activity::Subject;
+use crate::activity::{ActivityEvent, ExecutionEvent, Subject};
 use crate::checkout::WorkspaceBinding;
 use crate::header::{ThreadMeta, ThreadSummary};
 use crate::project::ProjectId;
@@ -369,7 +369,13 @@ pub enum Record {
         turn_id: String,
         diff: String,
     },
-    ContentBoundary,
+    /// `over`: what else ended here (`Input::Retired`, `Input::Revived`). A
+    /// Ferrite from before it reads the boundary alone, and ends the turn
+    /// itself when it reopens the Thread.
+    ContentBoundary {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        over: Option<Over>,
+    },
     /// Schema 9: a durable attributed fact, never a pending request handle.
     Activity {
         observation: PersistedActivity,
@@ -515,9 +521,6 @@ pub enum Record {
     Closed {
         reason: String,
     },
-    /// A Session starts: whatever the last one still ran is over. (Prototype:
-    /// no schema names it yet.)
-    Connected,
     /// The Thread moved to another provider after its first prompt (schema
     /// 8+). Everything before this line was said to `from`; the Session
     /// that follows is `to`'s, started fresh, so the Init before this line
@@ -556,7 +559,29 @@ pub enum Record {
     },
 }
 
+/// What a Session that is gone left running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Over {
+    /// Its calls and turns.
+    Session,
+    /// Those, and Main's turn reads as interrupted.
+    Turn,
+}
+
 impl Record {
+    fn over(over: Over) -> Self {
+        Self::ContentBoundary { over: Some(over) }
+    }
+
+    /// `event` in Main's conversation, which no provider said.
+    fn said(event: ExecutionEvent) -> Self {
+        let event = ActivityEvent::MainContent { id: None, event };
+        Self::Activity {
+            observation: PersistedActivity::from_live(&event, None).expect("content is kept"),
+        }
+    }
+
     /// The facts this record restates, when it carries them.
     pub fn facts(&self) -> Option<&Facts> {
         match self {
@@ -593,6 +618,12 @@ impl Record {
 #[serde(transparent)]
 pub struct LogRecord(Record);
 
+impl From<LogRecord> for Record {
+    fn from(line: LogRecord) -> Self {
+        line.0
+    }
+}
+
 impl LogRecord {
     /// The line a live transcript input is logged as, or `None` for what
     /// the log never keeps. `duration` is as `ThreadWriter::record_event`'s.
@@ -615,7 +646,13 @@ impl LogRecord {
                 dropped: *dropped,
             },
             Input::ClockObservation { at } => Record::Clock { at: at.clone() },
-            Input::Retired => Record::Connected,
+            Input::Retired => Record::over(Over::Session),
+            Input::Revived => Record::over(Over::Turn),
+            Input::Notice(text) => Record::said(ExecutionEvent::Notice { text: text.clone() }),
+            Input::Answered { allowed, tool_name } => Record::said(ExecutionEvent::Answered {
+                allowed: *allowed,
+                tool_name: tool_name.clone(),
+            }),
             Input::CompletionObservation {
                 elapsed_ms,
                 completed_at,
@@ -629,11 +666,7 @@ impl LogRecord {
                 output_tokens: *output_tokens,
                 account: account.clone(),
             },
-            Input::Notice(_)
-            | Input::Answered { .. }
-            | Input::Revived
-            | Input::Joined { .. }
-            | Input::Highlighted { .. } => return None,
+            Input::Joined { .. } | Input::Highlighted { .. } => return None,
         }))
     }
 
@@ -1301,7 +1334,7 @@ impl Record {
                 turn_id: turn_id.clone(),
                 diff: diff.clone(),
             },
-            SessionEvent::ContentBoundary => Record::ContentBoundary,
+            SessionEvent::ContentBoundary => Record::ContentBoundary { over: None },
             SessionEvent::Activity(observation) => Record::Activity {
                 observation: PersistedActivity::from_live(observation, duration)?,
             },
@@ -1458,7 +1491,9 @@ impl Record {
                 turn_id: turn_id.clone(),
                 diff: diff.clone(),
             }),
-            Record::ContentBoundary => Input::Event(SessionEvent::ContentBoundary),
+            Record::ContentBoundary { over: None } => Input::Event(SessionEvent::ContentBoundary),
+            Record::ContentBoundary { over: Some(Over::Session) } => Input::Retired,
+            Record::ContentBoundary { over: Some(Over::Turn) } => Input::Revived,
             Record::Activity { observation } => {
                 Input::Event(SessionEvent::Activity(observation.live()))
             }
@@ -1585,7 +1620,6 @@ impl Record {
             Record::Closed { reason } => Input::Event(SessionEvent::Closed {
                 reason: reason.clone(),
             }),
-            Record::Connected => Input::Retired,
             Record::Handover { to, model, .. } => {
                 Input::Notice(handover_notice(*to, model.as_deref()))
             }

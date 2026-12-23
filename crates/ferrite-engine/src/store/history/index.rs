@@ -153,17 +153,10 @@ impl Index {
                 self.tracks.main.pieces[0].changed = line.at;
                 return Ok(());
             }
-            Input::Retired => {
-                self.pass.hear(record, None);
-                for (subject, landed) in self.pass.landed() {
-                    self.tracks.of_mut(&subject).connected(line, landed);
-                }
-                return Ok(());
-            }
             Input::Event(SessionEvent::Activity(ActivityEvent::Alias { from, to })) => {
                 return self.alias(line, record, from, to);
             }
-            Input::Event(SessionEvent::Closed { .. }) => {
+            Input::Retired | Input::Revived | Input::Event(SessionEvent::Closed { .. }) => {
                 let told = self.pass.told(input).expect("Main hears it");
                 self.reach(&told, line)?;
                 self.part(&told, place);

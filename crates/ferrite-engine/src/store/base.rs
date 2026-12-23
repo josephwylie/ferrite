@@ -82,6 +82,7 @@ fn classify(record: &Record) -> Carry {
         Record::TurnEnded { .. } => latest("turn_ended"),
         Record::TurnDiff { .. } => latest("turn_diff"),
         Record::Closed { .. } => latest("closed"),
+        Record::ContentBoundary { over: Some(_) } => latest("session_over"),
         Record::ResumeAt { .. } => latest("resume_at"),
         Record::Progress { event } => progress(event),
         Record::Prompt { .. } => Carry::Prompt,
@@ -210,9 +211,10 @@ impl Tracker {
         }
         match record {
             Record::Prompt { .. } => self.busy = true,
-            Record::TurnEnded { .. } | Record::Closed { .. } | Record::ConversationReset { .. } => {
-                self.busy = false
-            }
+            Record::TurnEnded { .. }
+            | Record::Closed { .. }
+            | Record::ContentBoundary { over: Some(_) }
+            | Record::ConversationReset { .. } => self.busy = false,
             Record::Activity {
                 observation:
                     PersistedActivity::MainContent {

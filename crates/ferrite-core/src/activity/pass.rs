@@ -57,11 +57,13 @@ impl Told {
             changes: part,
             stands: matches!(
                 input,
-                Input::Event(
-                    SessionEvent::TurnEnded { .. }
-                        | SessionEvent::RunState { .. }
-                        | SessionEvent::Closed { .. }
-                )
+                Input::Retired
+                    | Input::Revived
+                    | Input::Event(
+                        SessionEvent::TurnEnded { .. }
+                            | SessionEvent::RunState { .. }
+                            | SessionEvent::Closed { .. }
+                    )
             ),
             input: Some(input),
         }

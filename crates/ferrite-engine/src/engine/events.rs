@@ -76,7 +76,7 @@ impl Hearing<'_> {
             if let Some(notice) = change.notice {
                 update
                     .dirty
-                    .extend(thread.apply(Input::Notice(notice)).dirty);
+                    .extend(thread.say(notice).dirty);
             }
             // Taken back to be sent now: it waits at the front of
             // what Ferrite holds, handed over on this frame's
@@ -160,18 +160,14 @@ impl Hearing<'_> {
                 {
                     thread.buffer_history(accepted, applied.completed_tool_duration);
                 }
-                let event = SessionEvent::Activity(accepted.clone());
-                let duration = applied.completed_tool_duration;
-                if let Err(error) = thread.writer.record_event(&event, duration) {
-                    thread.report_store_error(error);
-                }
             }
-        } else {
-            let duration = applied.completed_tool_duration;
-            if let Err(error) = thread.writer.record_event(&event, duration) {
-                thread.report_store_error(error);
-            }
+        } else if let Err(error) = thread
+            .writer
+            .record_event(&event, applied.completed_tool_duration)
+        {
+            thread.report_store_error(error);
         }
+        thread.log_accepted(&applied);
         // An agent blocked on the operator may wait for hours:
         // everything it did before it asked is on disk meanwhile.
         if changes_decisions(&event) {
@@ -254,11 +250,11 @@ impl Thread {
             .native_queue
             .disconnect(self.provider == Provider::Codex)
         {
-            update.dirty.extend(self.apply(Input::Notice(notice)).dirty);
+            update.dirty.extend(self.say(notice).dirty);
         }
         self.end_session();
         self.history.clear();
-        self.activity.apply(ActivityInput::Disconnect);
+        self.session_over(ActivityInput::Disconnect);
         update.activity_changed = true;
     }
 }

@@ -465,8 +465,8 @@ impl Engine {
         self.published.entry(id).or_default().digest_owed = true;
         let thread = self.threads.get_mut(&id).expect("an open Thread");
         if thread.session.is_some() {
-            thread.session_closed(&mut PaneUpdate::new(id));
             thread.apply(Input::Revived);
+            thread.session_closed(&mut PaneUpdate::new(id));
             self.visible_subjects.remove(&id);
         }
     }
@@ -816,6 +816,7 @@ impl Engine {
             limits,
             boot: self.boot,
             applied: Vec::new(),
+            unlogged: Vec::new(),
             reset: false,
         };
         if let Some(runtime) = runtime {

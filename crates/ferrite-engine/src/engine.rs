@@ -40,7 +40,7 @@ use ferrite_core::roster::{BootstrapResult, Bootstrapped, DraftId};
 use crate::session::SessionLifecycle;
 use crate::store::{Store, ThreadWriter};
 use crate::suggest::Suggestion;
-use ferrite_core::transcript::{Input, Transcript, Update};
+use ferrite_core::transcript::{Body, Input, Transcript, Update};
 use crate::workspace;
 use crate::workspace::follow::{Follow, Move};
 use crate::workspace::registry::{self, Registry};
@@ -476,6 +476,9 @@ struct Journaled {
     limits: ActivityLimits,
     boot: Instant,
     applied: Vec<ActivityInput>,
+    /// What Ferrite itself said or ended here that the log does not say yet
+    /// (`Thread::log_unlogged`).
+    unlogged: Vec<Input>,
     /// The Activity was replaced since the last publish: mirrors start over.
     reset: bool,
 }
@@ -488,6 +491,7 @@ impl Journaled {
             limits,
             boot,
             applied: Vec::new(),
+            unlogged: Vec::new(),
             reset: true,
         }
     }
@@ -500,11 +504,22 @@ impl Journaled {
             *at = ferrite_core::protocol::instant_at(ferrite_core::protocol::ms_since(*at, self.boot), self.boot);
         }
         let update = self.activity.apply(input.clone());
+        self.unlogged.extend(update.over.clone());
         // The highlighter is each side's own: a mirror drains its own.
         if !matches!(input, ActivityInput::DrainHighlights) {
             self.applied.push(input);
         }
         update
+    }
+
+    /// Say `notice` in Main's transcript.
+    fn say(&mut self, notice: String) -> ActivityUpdate {
+        let input = Input::Notice(notice);
+        self.unlogged.push(input.clone());
+        self.apply(ActivityInput::Main {
+            input,
+            at: ferrite_core::clock::instant(),
+        })
     }
 
     fn view(&self) -> ActivityView<'_> {
@@ -787,7 +802,7 @@ impl Thread {
             native_queue,
             announced,
         } = start;
-        Self {
+        let mut thread = Self {
             activity,
             generation,
             store_error: None,
@@ -841,7 +856,9 @@ impl Thread {
             resume_at: None,
             rewinding: None,
             reserved_worktree: None,
-        }
+        };
+        thread.log_unlogged();
+        thread
     }
 }
 
@@ -872,12 +889,14 @@ impl Start {
         start
     }
 
-    /// Say `notice` in Main's transcript, as `Thread::apply` would.
+    /// Say `notice`, unless its Thread was told it already: what is still so
+    /// at each reopening is said at the first.
     fn say(&mut self, notice: String) {
-        self.activity.apply(ActivityInput::Main {
-            input: Input::Notice(notice),
-            at: ferrite_core::clock::instant(),
-        });
+        let view = self.activity.view();
+        let mut said = view.main().transcript().blocks().iter();
+        if !said.any(|block| matches!(&block.body, Body::Notice(text) if *text == notice)) {
+            self.activity.say(notice);
+        }
     }
 }
 
@@ -1027,6 +1046,43 @@ impl Thread {
             input,
             at: ferrite_core::clock::instant(),
         });
+        self.log_unlogged();
+        Self::of_main(applied)
+    }
+
+    /// Say `notice` in Main's transcript, and in the log.
+    fn say(&mut self, notice: String) -> Update {
+        let applied = self.activity.say(notice);
+        self.log_unlogged();
+        Self::of_main(applied)
+    }
+
+    /// A Session starts, or none runs any more (`Connect`, `Disconnect`).
+    fn session_over(&mut self, input: ActivityInput) {
+        self.activity.apply(input);
+        self.log_unlogged();
+    }
+
+    fn log_unlogged(&mut self) {
+        for input in std::mem::take(&mut self.activity.unlogged) {
+            if let Err(error) = self.writer.record_input(&input) {
+                self.report_store_error(error);
+            }
+        }
+    }
+
+    /// Log what `applied` took, and what Ferrite said of it.
+    fn log_accepted(&mut self, applied: &ActivityUpdate) {
+        for event in &applied.accepted {
+            let event = SessionEvent::Activity(event.clone());
+            let duration = applied.completed_tool_duration;
+            if let Err(error) = self.writer.record_event(&event, duration) {
+                self.report_store_error(error);
+            }
+        }
+    }
+
+    fn of_main(applied: ActivityUpdate) -> Update {
         let mut update = Update::default();
         for (subject, changed) in applied.blocks {
             if subject == Subject::Main {
@@ -1177,7 +1233,7 @@ impl Thread {
     /// the operator can send it again; nothing retries it unasked.
     fn undelivered(&mut self, text: String, error: io::Error) -> Update {
         self.native_queue.recovered.push((text, false));
-        self.apply(Input::Notice(format!("send failed: {error}")))
+        self.say(format!("send failed: {error}"))
     }
 
     /// Whether a prompt sent now would wait behind a turn: one runs, or
@@ -1282,7 +1338,7 @@ impl Thread {
     pub(super) fn ensure_activity_connected(&mut self) {
         if self.generation == 0 {
             self.generation = 1;
-            self.activity.apply(ActivityInput::Connect {
+            self.session_over(ActivityInput::Connect {
                 generation: self.generation,
             });
         }
@@ -1382,31 +1438,29 @@ impl Thread {
             .native_queue
             .disconnect(self.provider == Provider::Codex)
         {
-            self.apply(Input::Notice(notice));
+            self.say(notice);
         }
         if let Some(tuning) = self.tuning.take() {
-            self.apply(Input::Notice(format!(
+            self.say(format!(
                 "{} unchanged: the session restarted before accepting it",
                 tuning.change.noun()
-            )));
+            ));
         }
         self.invalidate_suggestion();
         self.history.clear();
         self.history_errors.clear();
         self.generation = next_generation();
-        self.activity.apply(ActivityInput::Connect {
+        self.session_over(ActivityInput::Connect {
             generation: self.generation,
         });
     }
 
     fn report_store_error(&mut self, error: io::Error) {
         let message = error.to_string();
-        if self.store_error.as_ref() != Some(&message) {
-            self.apply(Input::Notice(format!(
-                "history could not be saved: {message}"
-            )));
+        // Said once: this too may not be saved.
+        if self.store_error.replace(message.clone()).as_ref() != Some(&message) {
+            self.say(format!("history could not be saved: {message}"));
         }
-        self.store_error = Some(message);
     }
 }
 
@@ -1688,7 +1742,7 @@ impl Engine {
             };
             ferrite_core::log!("thread {id}: session {note}");
             if let Some(thread) = self.threads.get_mut(&id) {
-                thread.apply(Input::Notice(note));
+                thread.say(note);
             }
             restarts.push(Restart { thread: id, rss });
         }
@@ -2224,11 +2278,11 @@ impl Engine {
     fn finish_bootstrap(&mut self, id: ThreadId, pending: &PendingBootstrap) -> io::Result<()> {
         let state = self.threads.get_mut(&id).expect("pending Thread exists");
         if let Some(binding) = &state.workspace {
-            state.apply(Input::Notice(format!(
+            state.say(format!(
                 "{}{}",
                 ferrite_core::transcript::OPENED_IN,
                 binding.cwd().display()
-            )));
+            ));
         }
         let said = Said::Operator {
             text: pending.prompt.clone(),
@@ -2561,10 +2615,10 @@ impl Engine {
                 state.carry = Some(carry_digest(handover.from, &handover.exchanges));
                 state.resume = None;
                 state.resume_lost = false;
-                state.apply(Input::Notice(ferrite_core::thread_log::handover_notice(
-                    provider,
-                    model.as_deref(),
-                )));
+                // The switch, already in the log, says it.
+                let notice =
+                    ferrite_core::thread_log::handover_notice(provider, model.as_deref());
+                state.apply(Input::Notice(notice));
             }
             ReplacementKind::Retune => {
                 if state.model != model {
@@ -2572,13 +2626,13 @@ impl Engine {
                         model.as_deref().unwrap_or("default"),
                         state.announced.models(),
                     );
-                    state.apply(Input::Notice(format!("model changed to {label}")));
+                    state.say(format!("model changed to {label}"));
                 }
                 if state.effort != effort {
-                    state.apply(Input::Notice(format!(
+                    state.say(format!(
                         "effort changed to {}",
                         effort.as_deref().unwrap_or("default")
-                    )));
+                    ));
                 }
             }
         }
@@ -2819,7 +2873,7 @@ impl Engine {
         if self.bootstraps.contains_key(&thread) {
             let refusal = "the Thread is still starting; nothing was sent".to_string();
             if let Some(state) = self.threads.get_mut(&thread) {
-                state.apply(Input::Notice(refusal.clone()));
+                state.say(refusal.clone());
             }
             return Admission::Refused(refusal);
         }
@@ -2839,7 +2893,7 @@ impl Engine {
         // fresh provider process behind. `deliver` guards again for the
         // sends that never pass through here.
         if let Some(refusal) = vanished_root_refusal(state) {
-            state.apply(Input::Notice(refusal.clone()));
+            state.say(refusal.clone());
             return Admission::Refused(refusal);
         }
         if let Err(refusal) = self.start_session_or_say(thread, "send failed") {
@@ -2855,7 +2909,7 @@ impl Engine {
             Ok(_) => Admission::Delivered,
             Err(error) => {
                 let refusal = format!("send failed: {error}");
-                state.apply(Input::Notice(refusal.clone()));
+                state.say(refusal.clone());
                 Admission::Refused(refusal)
             }
         }
@@ -2876,7 +2930,7 @@ impl Engine {
         // A Thread whose resume is lost already has its offer on screen:
         // the refusal of a send says nothing the offer has not.
         if let Some(state) = self.threads.get_mut(&thread).filter(|state| !state.resume_lost) {
-            state.apply(Input::Notice(words.clone()));
+            state.say(words.clone());
         }
         Err(words)
     }
@@ -2984,7 +3038,7 @@ impl Engine {
                         state.provider == Provider::Codex && state.native_queue.pending();
                 }
                 Err(e) => {
-                    state.apply(Input::Notice(format!("interrupt failed: {e}")));
+                    state.say(format!("interrupt failed: {e}"));
                 }
             }
         }
@@ -3036,7 +3090,7 @@ impl Engine {
             }
         };
         if let Err(error) = delivery {
-            state.apply(Input::Notice(format!("answer failed: {error}")));
+            state.say(format!("answer failed: {error}"));
             return Err(error);
         }
         if !pending.decision.blocks_execution() {
@@ -3045,11 +3099,12 @@ impl Engine {
             });
             return Ok(true);
         }
-        state.activity.apply(ActivityInput::Answered {
+        let answered = state.activity.apply(ActivityInput::Answered {
             handle: handle.clone(),
             allowed,
             at: ferrite_core::clock::instant(),
         });
+        state.log_accepted(&answered);
         if let Err(error) = state.writer.flush() {
             state.report_store_error(error);
         }
@@ -3059,7 +3114,10 @@ impl Engine {
     /// Something Ferrite itself needs to say in a Pane.
     pub fn apply_input(&mut self, thread: ThreadId, input: Input) {
         if let Some(state) = self.threads.get_mut(&thread) {
-            state.apply(input);
+            match input {
+                Input::Notice(notice) => state.say(notice),
+                input => state.apply(input),
+            };
         }
     }
 
@@ -3154,7 +3212,7 @@ impl Engine {
             }
         }
         for error in failed {
-            state.apply(Input::Notice(format!("control failed: {error}")));
+            state.say(format!("control failed: {error}"));
         }
     }
 
@@ -3175,7 +3233,7 @@ impl Engine {
             return;
         };
         if let Err(e) = session.stop_subagent(key) {
-            state.apply(Input::Notice(format!("stop failed: {e}")));
+            state.say(format!("stop failed: {e}"));
         }
     }
 
@@ -3610,7 +3668,7 @@ impl Engine {
             Ok(_) => WakeTaken::Taken,
             Err(error) => {
                 let refusal = format!("wake failed: {error}");
-                state.apply(Input::Notice(refusal.clone()));
+                state.say(refusal.clone());
                 WakeTaken::Refused(refusal)
             }
         }
@@ -3733,7 +3791,7 @@ impl Engine {
                     self.threads
                         .get_mut(&id)
                         .expect("exists")
-                        .apply(Input::Notice(format!("Session change failed: {error}")));
+                        .say(format!("Session change failed: {error}"));
                 }
                 changed.push(id);
             }
@@ -3809,7 +3867,7 @@ impl Engine {
                             }
                             None => format!("could not start: {error}"),
                         };
-                        state.apply(Input::Notice(notice));
+                        state.say(notice);
                         state.give_up_awaiting();
                     }
                 }
@@ -4115,7 +4173,7 @@ impl Engine {
         };
         state.prompt_history.reset();
         if let Some(refusal) = vanished_root_refusal(state) {
-            state.apply(Input::Notice(refusal));
+            state.say(refusal);
             return false;
         }
         if !self.start_or_say(thread, "queue failed") {
@@ -4133,7 +4191,7 @@ impl Engine {
             state.invalidate_suggestion();
             let waits = state.native_queue.wait(queue::Held { id, text });
             if let Err(error) = &waits {
-                state.apply(Input::Notice(format!("the message could not be queued: {error}")));
+                state.say(format!("the message could not be queued: {error}"));
             }
             return waits.is_ok();
         }
@@ -4146,7 +4204,7 @@ impl Engine {
             Enqueued::Taken => true,
             Enqueued::NotYet(error) => {
                 let state = self.threads.get_mut(&thread).expect("checked");
-                state.apply(Input::Notice(format!("native queue failed: {error}")));
+                state.say(format!("native queue failed: {error}"));
                 false
             }
             Enqueued::Failed => false,
@@ -4158,9 +4216,9 @@ impl Engine {
         let state = self.threads.get_mut(&thread).expect("checked by caller");
         if let Err(error) = state.native_queue.prepare(id, text) {
             state.native_queue.refused(id);
-            state.apply(Input::Notice(format!(
+            state.say(format!(
                 "queue metadata could not be saved: {error}"
-            )));
+            ));
             return Enqueued::Failed;
         }
         let result = state
@@ -4187,9 +4245,9 @@ impl Engine {
             }
             // A partial pipe write might have reached the provider. Keep its
             // correlation metadata and never turn uncertainty into a resend.
-            state.apply(Input::Notice(format!(
+            state.say(format!(
                 "native queue delivery is uncertain; not retried: {error}\n{text}"
-            )));
+            ));
         }
         state.invalidate_suggestion();
         Enqueued::Taken
@@ -4371,9 +4429,9 @@ impl Engine {
             .and_then(|session| session.cancel_queued(&id));
         if let Err(error) = result {
             state.native_queue.cancel_failed();
-            state.apply(Input::Notice(format!(
+            state.say(format!(
                 "native cancellation failed: {error}"
-            )));
+            ));
         }
     }
 
@@ -4825,7 +4883,7 @@ impl Engine {
                 effort.as_deref().unwrap_or("default")
             ),
         };
-        state.apply(Input::Notice(notice));
+        state.say(notice);
         state.model = model;
         state.effort = effort;
         Ok(())
@@ -4863,7 +4921,7 @@ impl Engine {
                 .and_then(|()| self.commit_tuning(id, change));
             let state = self.threads.get_mut(&id).expect("listed above");
             if let Err(error) = result {
-                state.apply(Input::Notice(format!("{noun} unchanged: {error}")));
+                state.say(format!("{noun} unchanged: {error}"));
             }
             let mut update = PaneUpdate::new(id);
             update.activity_changed = true;
@@ -5592,7 +5650,7 @@ impl Engine {
             }
         };
         state.read_back(replay.activity_inputs());
-        state.activity.apply(ActivityInput::Connect {
+        state.session_over(ActivityInput::Connect {
             generation: state.generation,
         });
         state.activity.settle();
@@ -5629,7 +5687,8 @@ impl Engine {
             return;
         }
         state.activity.activity = read.activity.activity;
-        state.activity.apply(ActivityInput::Connect {
+        state.activity.unlogged = read.activity.unlogged;
+        state.session_over(ActivityInput::Connect {
             generation: state.generation,
         });
         state.activity.settle();

@@ -1237,14 +1237,8 @@ fn record_activity(
         if !matches!(accepted, ActivityEvent::Status { .. }) || !applied.blocks.is_empty() {
             thread.buffer_history(accepted, applied.completed_tool_duration);
         }
-        let session_event = SessionEvent::Activity(accepted.clone());
-        if let Err(err) = thread
-            .writer
-            .record_event(&session_event, applied.completed_tool_duration)
-        {
-            thread.report_store_error(err);
-        }
     }
+    thread.log_accepted(&applied);
     if let Some(update) = update {
         update.absorb(applied, true);
     }

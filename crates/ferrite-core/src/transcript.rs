@@ -1277,6 +1277,12 @@ pub fn is_decision_record(text: &str) -> bool {
     })
 }
 
+/// Those words.
+pub(crate) fn answered(allowed: bool, tool_name: &str) -> String {
+    let verb = if allowed { ANSWER_ALLOWED } else { ANSWER_DENIED };
+    format!("{verb} {tool_name}")
+}
+
 const ANSWER_ALLOWED: &str = "allowed";
 const ANSWER_DENIED: &str = "denied";
 
@@ -2574,11 +2580,6 @@ impl Transcript {
             }
             Input::Answered { allowed, tool_name } => {
                 self.status = Status::Streaming;
-                let verb = if allowed {
-                    ANSWER_ALLOWED
-                } else {
-                    ANSWER_DENIED
-                };
                 // A denied call never ran: the call the request held is the
                 // newest one of its name still going.
                 let denied = (!allowed)
@@ -2594,7 +2595,7 @@ impl Transcript {
                         })
                     })
                     .flatten();
-                let mut dirty = vec![self.push(Body::Meta(format!("{verb} {tool_name}")))];
+                let mut dirty = vec![self.push(Body::Meta(answered(allowed, &tool_name)))];
                 dirty.extend(denied);
                 Update {
                     dirty,
@@ -3047,10 +3048,8 @@ impl Transcript {
                     self.status = Status::Blocked;
                     return Update::default();
                 }
-                Update {
-                    dirty: vec![self.push(Body::Notice(decision.description))],
-                    ..Update::default()
-                }
+                // What it tells the operator is a notice (`Activity::event`).
+                Update::default()
             }
             // The Session's command menu, permission mode and model menu are
             // cockpit state for the Composer's chrome, not conversation: no

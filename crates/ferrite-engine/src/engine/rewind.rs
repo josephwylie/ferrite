@@ -181,7 +181,7 @@ impl Engine {
             let pending = state.rewinding.take().expect("listed above");
             match outcome {
                 Err(error) => {
-                    state.apply(Input::Notice(format!("{} failed: {error}", pending.noun())));
+                    state.say(format!("{} failed: {error}", pending.noun()));
                 }
                 Ok(Outcome::Rewound(rewound)) => {
                     self.finish_rewind(id, pending, rewound, &mut update)
@@ -253,7 +253,7 @@ impl Engine {
                 let kept = files
                     .map(|files| format!("; {files} stay restored"))
                     .unwrap_or_default();
-                state.apply(Input::Notice(format!("rewind refused: {reason}{kept}")));
+                state.say(format!("rewind refused: {reason}{kept}"));
                 return;
             }
             Cut::InPlace => {}
@@ -265,7 +265,7 @@ impl Engine {
                     drops: Some(request.prompt.clone()),
                 };
                 if let Err(error) = state.writer.record_resume_at(&point) {
-                    state.apply(Input::Notice(format!("rewind failed: {error}")));
+                    state.say(format!("rewind failed: {error}"));
                     return;
                 }
                 // The next Session takes the conversation up before the
@@ -293,10 +293,10 @@ impl Engine {
         let restored = files
             .map(|files| format!(" · {files} restored"))
             .unwrap_or_default();
-        state.apply(Input::Notice(format!(
+        state.say(format!(
             "rewound to before \u{201c}{}\u{201d}{restored}",
             title_from_prompt(&text)
-        )));
+        ));
     }
 
     /// The agent said where the fork's conversation comes from: the new
@@ -341,14 +341,14 @@ impl Engine {
             self.ask_focus(fork, Some(thread));
         }
         let state = self.threads.get_mut(&thread).expect("checked by caller");
-        state.apply(Input::Notice(match (made, &pending.text) {
+        state.say(match (made, &pending.text) {
             (Ok(_), Some(text)) => format!(
                 "forked into a new Thread before \u{201c}{}\u{201d}",
                 title_from_prompt(text)
             ),
             (Ok(_), None) => "forked into a new Thread".to_string(),
             (Err(error), _) => format!("fork failed: {error}"),
-        }));
+        });
     }
 }
 

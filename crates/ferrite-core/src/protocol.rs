@@ -3382,16 +3382,24 @@ pub fn outgoing(input: &ActivityInput, duration: Option<Duration>) -> Outgoing {
 }
 
 fn main_outgoing(input: &Input, duration: Option<Duration>) -> Outgoing {
+    // The log keeps these in words an older Ferrite reads; live they have
+    // their own.
+    let live = match input {
+        Input::Notice(text) => Some(Live::Notice {
+            text: text.clone(),
+            replayed: false,
+        }),
+        Input::Revived => Some(Live::Revived),
+        _ => None,
+    };
+    if let Some(live) = live {
+        return Outgoing::Input(WireInput::Live(live));
+    }
     if let Some(record) = LogRecord::of(input, duration) {
         return Outgoing::Input(WireInput::Record(WireRecord::Known(Box::new(record))));
     }
     let live = match input {
-        Input::Notice(text) => Live::Notice {
-            text: text.clone(),
-            replayed: false,
-        },
-        Input::Revived => Live::Revived,
-        Input::Retired | Input::Joined { .. } => return Outgoing::Local,
+        Input::Joined { .. } => return Outgoing::Local,
         Input::Event(SessionEvent::ToolDraft { id, name, input }) => {
             return Outgoing::ToolDraft {
                 id: id.clone(),
@@ -3444,11 +3452,9 @@ fn main_outgoing(input: &Input, duration: Option<Duration>) -> Outgoing {
             message: message.clone(),
         },
         // Queue acknowledgements and scheduled work are the Thread's state,
-        // not its Activity's; the highlighter is each side's own; `Answered`
-        // is Activity's.
+        // not its Activity's; the highlighter is each side's own.
         Input::Event(SessionEvent::Queue(_) | SessionEvent::ScheduledWork { .. })
-        | Input::Highlighted { .. }
-        | Input::Answered { .. } => return Outgoing::Local,
+        | Input::Highlighted { .. } => return Outgoing::Local,
         // Named, not caught: an event added to `SessionEvent` must be
         // placed here, kept by the log, live or local, before it builds.
         Input::Event(
@@ -3477,6 +3483,10 @@ fn main_outgoing(input: &Input, duration: Option<Duration>) -> Outgoing {
             | SessionEvent::ContextDetails { .. }
             | SessionEvent::Closed { .. },
         )
+        | Input::Notice(_)
+        | Input::Answered { .. }
+        | Input::Retired
+        | Input::Revived
         | Input::Prompt(_)
         | Input::Wake(_)
         | Input::PromptObservation { .. }
