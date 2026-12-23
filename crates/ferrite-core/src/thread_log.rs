@@ -515,6 +515,9 @@ pub enum Record {
     Closed {
         reason: String,
     },
+    /// A Session starts: whatever the last one still ran is over. (Prototype:
+    /// no schema names it yet.)
+    Connected,
     /// The Thread moved to another provider after its first prompt (schema
     /// 8+). Everything before this line was said to `from`; the Session
     /// that follows is `to`'s, started fresh, so the Init before this line
@@ -612,6 +615,7 @@ impl LogRecord {
                 dropped: *dropped,
             },
             Input::ClockObservation { at } => Record::Clock { at: at.clone() },
+            Input::Retired => Record::Connected,
             Input::CompletionObservation {
                 elapsed_ms,
                 completed_at,
@@ -628,7 +632,6 @@ impl LogRecord {
             Input::Notice(_)
             | Input::Answered { .. }
             | Input::Revived
-            | Input::Retired
             | Input::Joined { .. }
             | Input::Highlighted { .. } => return None,
         }))
@@ -1582,6 +1585,7 @@ impl Record {
             Record::Closed { reason } => Input::Event(SessionEvent::Closed {
                 reason: reason.clone(),
             }),
+            Record::Connected => Input::Retired,
             Record::Handover { to, model, .. } => {
                 Input::Notice(handover_notice(*to, model.as_deref()))
             }

@@ -199,7 +199,75 @@ impl Transcript {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl Transcript {
+    /// What a later input reads that neither a row nor a reader shows.
+    /// `started`: the calls that did, which take no refusal and no result that
+    /// came before them any more (`SubjectState::cut` forgets both).
+    pub(crate) fn carried(
+        &self,
+        calls: &BTreeSet<String>,
+        started: &BTreeSet<String>,
+    ) -> Vec<(&'static str, String)> {
+        let orphans = self.orphan_results.iter().map(|(call, _)| call);
+        let orphans: Vec<_> = orphans.filter(|call| !started.contains(*call)).collect();
+        let steps = self.pending_next_steps.as_ref().map(|steps| &steps.call);
+        vec![
+            ("prompted", format!("{:?}", self.prompted)),
+            ("last_report", format!("{:?}", self.last_report)),
+            ("last_input_report", format!("{:?}", self.last_input_report)),
+            ("live output", format!("{:?}", self.live)),
+            (
+                "denied",
+                format!(
+                    "{:?}",
+                    self.denied
+                        .iter()
+                        .filter(|call| !started.contains(*call))
+                        .collect::<Vec<_>>()
+                ),
+            ),
+            ("orphan results", format!("{orphans:?}")),
+            ("next steps", format!("{steps:?}")),
+            ("running", format!("{:?}", self.running())),
+            ("compacting", format!("{:?}", self.compacting())),
+            ("output tails", format!("{:?}", self.output_tails.keys())),
+            ("test counts", format!("{:?}", self.test_counts.keys())),
+            (
+                "summary_index",
+                format!("{:?}", self.summary_index.filter(|_| self.thinking_open)),
+            ),
+            ("thinking_open", format!("{:?}", self.thinking_open)),
+            (
+                "open section",
+                format!("{:?}", self.section.block().is_some()),
+            ),
+            ("cut", format!("{:?}", self.cut)),
+            (
+                "cut_off",
+                format!("{:?}", self.cut_off.intersection(calls).collect::<Vec<_>>()),
+            ),
+        ]
+    }
+}
+
 impl Runtime {
+    /// This, which a log says, with what no log says from `live`.
+    pub(crate) fn live_as(self, live: Runtime) -> Self {
+        let blocked = live.status == Status::Blocked && self.status == Status::Streaming;
+        Self {
+            status: if blocked { live.status } else { self.status },
+            turn_started: live.turn_started,
+            settled_at: live.settled_at,
+            live: live.live,
+            mcp_servers: live.mcp_servers,
+            mcp_authorizations: live.mcp_authorizations,
+            rate_limits: live.rate_limits,
+            plan: live.plan,
+            ..self
+        }
+    }
+
     /// Take the calls that run in `transcript` for those that do.
     pub(crate) fn run_calls_of(&mut self, transcript: &Transcript) {
         self.running_calls = transcript.runtime().running_calls;

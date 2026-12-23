@@ -3,8 +3,8 @@
 //! whole log shows, in Blocks, in the Subagents and in state.
 
 use ferrite_core::activity::{
-    Activity, ActivityEvent, ActivityLimits, AgentInfo, AgentKey, AgentStatus, ExecutionEvent,
-    Subject, TranscriptCoverage,
+    ActivityEvent, ActivityLimits, AgentInfo, AgentKey, AgentStatus, ExecutionEvent, Subject,
+    TranscriptCoverage,
 };
 use ferrite_core::progress::{Phase, ProgressEvent};
 use ferrite_core::provider::Provider;
@@ -34,7 +34,7 @@ struct Speaker {
 /// A Thread made up line by line, with the shapes that cross a cut: results
 /// that land long after their call, work in the background, retractions,
 /// repeated messages, Subagents renamed halfway, rewinds and resets.
-struct World {
+pub(super) struct World {
     writer: ThreadWriter,
     rng: Rng,
     minted: u64,
@@ -44,7 +44,7 @@ struct World {
 }
 
 impl World {
-    fn write(store: &Store, seed: u64, turns: usize) -> ThreadId {
+    pub(super) fn write(store: &Store, seed: u64, turns: usize) -> ThreadId {
         let binding = WorkspaceBinding::Main {
             checkout: "/fixture/repo".into(),
         };
@@ -653,15 +653,13 @@ fn check(store: &Store, id: ThreadId, seed: u64) -> usize {
         dedup_ids_per_subject: 256,
     };
     let mut pages = 0;
-    let mut replays = None;
+    let mut whole = None;
     for (piece, page) in [(1, 1), (300, 1), (300, 2_000), (2_000, 9_000)] {
-        let history = read(store, id, Cuts { page, piece });
-        let replays = replays.get_or_insert_with(|| {
-            [ActivityLimits::NONE, few].map(|limits| (limits, history.replay(limits).unwrap()))
-        });
-        let (_, whole) = &replays[0];
-        for (limits, least) in &*replays {
-            let report = history.compare(whole, least, *limits).unwrap();
+        let mut history = read(store, id, Cuts { page, piece });
+        let whole = whole.get_or_insert_with(|| history.replay().unwrap());
+        for limits in [ActivityLimits::NONE, few] {
+            let (back, report) = history.compare(whole, limits).unwrap();
+            history = back;
             if let Some(first) = report.differences.first() {
                 let whats = report.differences.iter().map(|it| &it.what);
                 panic!(
@@ -804,197 +802,4 @@ fn pages_loaded_newest_first_show_what_a_full_replay_shows() {
 #[ignore = "soak: the full seed sweep"]
 fn pages_loaded_newest_first_show_what_a_full_replay_shows_across_many_seeds() {
     pages_show_the_whole_log(0..500);
-}
-
-/// A Thread that says each of `items` around a call, cut so that a page
-/// holds one of them.
-struct Told {
-    store: Store,
-    id: ThreadId,
-    writer: ThreadWriter,
-}
-
-impl Told {
-    fn new(name: &str, items: &[&str]) -> Self {
-        let store = Store::open(scratch(name)).unwrap();
-        let binding = WorkspaceBinding::Main {
-            checkout: "/fixture/repo".into(),
-        };
-        let (id, writer) = store.create(Provider::Claude, None, binding).unwrap();
-        let mut told = Self { store, id, writer };
-        for item in items {
-            told.main(
-                None,
-                ExecutionEvent::ToolStarted {
-                    id: format!("before {item}"),
-                    name: "Bash".into(),
-                    input: serde_json::json!({ "command": "ls" }),
-                },
-            );
-            let text = (*item).to_owned();
-            told.main(Some(item), ExecutionEvent::TextDelta { text });
-        }
-        told
-    }
-
-    fn main(&mut self, id: Option<&str>, event: ExecutionEvent) {
-        let id = id.map(str::to_owned);
-        let event = SessionEvent::Activity(ActivityEvent::MainContent { id, event });
-        self.writer.record_event(&event, None).unwrap();
-    }
-
-    fn history(&mut self) -> History {
-        self.writer.flush_fully().unwrap();
-        read(&self.store, self.id, Cuts { page: 1, piece: 1 })
-    }
-}
-
-/// What Main says, a line for each row that says something.
-fn said(activity: &Activity) -> Vec<String> {
-    let blocks = activity.view().main().transcript().blocks();
-    let said = blocks.iter().filter_map(|block| block.markdown.as_deref());
-    said.map(|text| text.trim().to_owned()).collect()
-}
-
-fn next(history: &History, activity: &Activity) -> Option<Page> {
-    let at = activity.next_page(&Subject::Main)?;
-    history.page(&Subject::Main, at).unwrap()
-}
-
-/// A log grows under an Activity that has asked for its next page, and a
-/// retraction joins what is on both sides of that page's end.
-#[test]
-fn a_place_that_later_lines_ran_across_has_no_page() {
-    let mut told = Told::new("history-grown", &["one", "two", "three"]);
-    let before = told.history();
-    let mut activity = Activity::open(ActivityLimits::default(), before.opening().unwrap());
-    assert_eq!(said(&activity), ["three"]);
-
-    let ids = vec!["two".into()];
-    told.main(None, ExecutionEvent::Retract { ids });
-    let grown = told.history();
-    assert_eq!(next(&grown, &activity), None);
-
-    // The log as it was read first still answers.
-    while let Some(page) = next(&before, &activity) {
-        assert!(!activity.prepend(page).rejected);
-    }
-    assert_eq!(said(&activity), ["one", "two", "three"]);
-
-    let mut afresh = Activity::open(ActivityLimits::default(), grown.opening().unwrap());
-    while let Some(page) = next(&grown, &afresh) {
-        assert!(!afresh.prepend(page).rejected);
-    }
-    assert_eq!(said(&afresh), ["one", "three"]);
-}
-
-#[test]
-fn an_activity_takes_only_the_page_it_asks_for() {
-    let mut told = Told::new("history-joins", &["one", "two", "three"]);
-    let history = told.history();
-    let mut activity = Activity::open(ActivityLimits::default(), history.opening().unwrap());
-    let mut older = Vec::new();
-    let mut ahead = Activity::open(ActivityLimits::default(), history.opening().unwrap());
-    while let Some(page) = next(&history, &ahead) {
-        older.push(page.clone());
-        ahead.prepend(page);
-    }
-
-    let gap = older.pop().unwrap();
-    assert!(activity.prepend(gap).rejected, "it leaves a gap");
-    let page = older.remove(0);
-    assert!(!activity.prepend(page.clone()).rejected);
-    let held = activity.view().main().transcript().blocks().to_vec();
-    assert!(activity.prepend(page).rejected, "it is here already");
-    let newest = history
-        .page(&Subject::Main, PageAt::Newest)
-        .unwrap()
-        .unwrap();
-    assert!(activity.prepend(newest).rejected, "Main shows its newest");
-    assert_eq!(activity.view().main().transcript().blocks(), held);
-}
-
-/// More calls run across a page's start than its limits hold records. None
-/// of them shows there, so nothing says history is gone, and the page before
-/// is still offered.
-#[test]
-fn rows_a_page_only_holds_fall_away_unsaid() {
-    let items: Vec<String> = (0..40).map(|at| format!("item {at}")).collect();
-    let items: Vec<&str> = items.iter().map(String::as_str).collect();
-    let mut told = Told::new("history-held", &items);
-    let limits = ActivityLimits {
-        blocks_per_subject: 4,
-        ..ActivityLimits::NONE
-    };
-    let history = told.history();
-    let mut activity = Activity::open(limits, history.opening().unwrap());
-    assert_eq!(said(&activity), ["item 39"]);
-    let older = next(&history, &activity).expect("the page before is still there");
-    assert!(!activity.prepend(older).rejected);
-    assert_eq!(said(&activity), ["item 38", "item 39"]);
-}
-
-/// Where the front fell away, a run that crossed it may begin later than the
-/// log's. The run after it may not.
-#[test]
-fn only_the_run_that_crosses_what_fell_away_may_begin_later() {
-    let mut told = Told::new("history-runs", &["a\n\nb\n\nc", "d\n\ne\n\nf"]);
-    let whole = told.history().replay(ActivityLimits::NONE).unwrap();
-    let whole = whole.view().main().transcript().blocks();
-    let left = 2;
-    let shown = whole[left..].to_vec();
-    let differ = |shown: &[_], fell| check::differences(whole, left, shown, fell).len();
-    assert_eq!(differ(&shown, true), 0);
-    assert_eq!(differ(&shown, false), 2, "b and c, had nothing fallen away");
-
-    let mut parted = shown;
-    let last = parted.last_mut().unwrap();
-    last.markdown_run = Some(last.id);
-    assert_eq!(differ(&parted, true), 1, "f no longer goes on from e");
-}
-
-/// Blocks fell away, and the Subject says so in two places. Nothing else it
-/// says may differ for that.
-#[test]
-fn what_fell_away_excuses_only_saying_so() {
-    let mut told = Told::new("history-dropped", &["one", "two"]);
-    let whole = told.history().replay(ActivityLimits::NONE).unwrap();
-    let whole = check::state(whole.view().main(), &Default::default());
-    let mut excused = whole.clone();
-    check::say_dropped(&mut excused);
-    let excused: Vec<_> = excused
-        .iter()
-        .zip(&whole)
-        .filter(|(excused, whole)| excused != whole)
-        .map(|((name, value), _)| (*name, value.as_str()))
-        .collect();
-    assert_eq!(
-        excused,
-        [("coverage", "Partial"), ("earlier_dropped", "true")]
-    );
-}
-
-/// Pages may keep more Blocks than a replay under the same limits, never
-/// fewer.
-#[test]
-fn fewer_blocks_than_a_replay_keeps_differ() {
-    let mut told = Told::new("history-fewer", &["one", "two"]);
-    let history = told.history();
-    let limits = ActivityLimits {
-        blocks_per_subject: 2,
-        ..ActivityLimits::NONE
-    };
-    let whole = history.replay(ActivityLimits::NONE).unwrap();
-    let differ = |least| {
-        let report = history.compare(&whole, least, limits).unwrap();
-        let whats = report.differences.into_iter().map(|it| it.what);
-        whats.collect::<Vec<_>>()
-    };
-    let least = history.replay(limits).unwrap();
-    assert_eq!(differ(&least), Vec::<String>::new());
-
-    let text = "three".to_owned();
-    told.main(Some("three"), ExecutionEvent::TextDelta { text });
-    let longer = told.history().replay(ActivityLimits::NONE).unwrap();
-    assert_eq!(differ(&longer), ["Main: fewer Blocks than the log"]);
 }

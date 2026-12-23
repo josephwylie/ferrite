@@ -1,7 +1,7 @@
-//! An Activity over a history it holds only the newest pages of: opened from
-//! a log's outline and newest page, then given older pages one at a time.
+//! An Activity that lives on from the newest page of its log, and the older
+//! pages, which are rows to read and nothing it holds.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
@@ -9,7 +9,8 @@ use super::{
     Activity, ActivityLimits, ActivityUpdate, AgentInfo, AgentKey, AgentRan, AgentState,
     RuntimeState, Start, Subject, SubjectState, ToolTiming, TranscriptCoverage,
 };
-use crate::thread_log::page::{Line, Opening, Page, PageAt, Stretch};
+use crate::thread_log::page::{Line, Opening, Page, Place, Stretch};
+use crate::transcript::Block;
 
 /// Who a Thread's Subagents are, and how each Subject stands where its log
 /// ends: all an Activity holds of it but the content.
@@ -17,20 +18,21 @@ use crate::thread_log::page::{Line, Opening, Page, PageAt, Stretch};
 pub struct Roster {
     main: Stands,
     agents: Vec<Known>,
-    /// Each name a Subagent gave up, with the one it took.
-    names: Vec<(AgentKey, AgentKey)>,
+    /// The names each Subagent gave up, by the one it goes by now.
+    names: BTreeMap<AgentKey, Vec<AgentKey>>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Known {
     info: AgentInfo,
     discovered: u64,
+    last_live: u64,
     ran: Option<AgentRan>,
     stands: Stands,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-struct Stands {
+pub(super) struct Stands {
     coverage: TranscriptCoverage,
     runtime: RuntimeState,
 }
@@ -57,29 +59,15 @@ impl Roster {
         let known = |agent: &AgentState| Known {
             info: agent.info.clone(),
             discovered: agent.discovered,
+            last_live: agent.last_live,
             ran: agent.ran,
             stands: Stands::of(&agent.state),
         };
-        let names = activity.aliases.iter();
         Self {
             main: Stands::of(&activity.main),
             agents: activity.agents.values().map(known).collect(),
-            names: names.map(|(from, to)| (from.clone(), to.clone())).collect(),
+            names: activity.aliased_by.clone(),
         }
-    }
-
-    /// Every Subagent, by the name it goes by now.
-    pub fn agents(&self) -> impl Iterator<Item = &AgentKey> {
-        self.agents.iter().map(|agent| &agent.info.key)
-    }
-
-    /// The name the Subagent once called `key` goes by now.
-    pub fn resolve(&self, key: &AgentKey) -> AgentKey {
-        let mut key = key;
-        while let Ok(at) = self.names.binary_search_by(|(from, _)| from.cmp(key)) {
-            key = &self.names[at].1;
-        }
-        key.clone()
     }
 
     /// Know what this says, in an Activity that knows nothing yet.
@@ -88,6 +76,7 @@ impl Roster {
         for Known {
             info,
             discovered,
+            last_live,
             ran,
             stands,
         } in self.agents
@@ -100,74 +89,95 @@ impl Roster {
                 info,
                 state,
                 discovered,
-                last_live: 0,
+                last_live,
                 sorted_working: false,
                 ran,
             };
             activity.agents.insert(agent.info.key.clone(), agent);
         }
-        activity.aliases = self.names.into_iter().collect();
-        let mut aliased_by: BTreeMap<_, Vec<_>> = BTreeMap::new();
-        for from in activity.aliases.keys() {
-            let to = activity.resolve(from);
-            aliased_by.entry(to).or_default().push(from.clone());
+        for (now, given_up) in &self.names {
+            let aliases = given_up.iter().map(|name| (name.clone(), now.clone()));
+            activity.aliases.extend(aliases);
         }
-        activity.aliased_by = aliased_by;
+        activity.aliased_by = self.names;
         activity.tree_changed = true;
     }
 }
 
+/// How a Subject stands where its log ends, and what it was told by id and
+/// what was taken back, oldest first: what its newest page goes on from
+/// beside its rows.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ToldIds {
+    stands: Stands,
+    pub(super) seen: VecDeque<String>,
+    pub(super) retracted: VecDeque<String>,
+}
+
+/// One page's rows as the log told them when it was `read` long. Nothing
+/// changes them: when a later line lands here the page is read again.
+pub struct Rows {
+    pub subject: Subject,
+    pub start: Place,
+    /// Where the page after it starts; `None` for the newest.
+    pub end: Option<Place>,
+    pub read: Place,
+    pub blocks: Vec<Block>,
+    pub timings: HashMap<String, ToolTiming>,
+}
+
+impl Page {
+    /// The rows this page draws: a function of the lines in it alone.
+    pub fn rows(self) -> Option<Rows> {
+        let (subject, start) = (self.subject.clone(), self.start);
+        let (end, read) = (self.end, self.read);
+        let (mut state, shown) = Activity::alone(self)?;
+        while let Ok(answer) = state.highlights.try_recv() {
+            state.transcript.apply(answer);
+        }
+        let blocks = state.transcript.blocks()[..shown].to_vec();
+        let timings = std::mem::take(&mut state.timings);
+        Some(Rows {
+            subject,
+            start,
+            end,
+            read,
+            blocks,
+            timings,
+        })
+    }
+}
+
 impl Activity {
-    /// The Thread as its log leaves it, showing Main's newest page. Every
-    /// Subagent is known, and holds no content until `prepend` brings some.
+    /// The Thread as its log leaves it, living on from Main's newest page.
+    /// Every Subagent is known, and holds no content until `show`.
     pub fn open(limits: ActivityLimits, opening: Opening) -> Self {
         let Opening { outline, newest } = opening;
         let mut activity = Self::new(limits);
         activity.sequence = outline.end.offset();
         outline.roster.seat(&mut activity);
-        if let Some((newest, _)) = Self::alone(newest) {
-            activity.main.adopt(newest, limits);
-        }
+        activity.show(newest);
         activity.settle_order();
         activity
     }
 
-    /// The page to load next to show more of `subject`: its newest while it
-    /// holds no content, then the one before what it shows. `None` when what
-    /// shows begins the conversation, or when Blocks already fell away to
-    /// the limits.
-    pub fn next_page(&self, subject: &Subject) -> Option<PageAt> {
-        let state = match subject {
-            Subject::Main => &self.main,
-            Subject::Subagent(key) => &self.agents.get(&self.resolve(key))?.state,
-        };
-        if !state.retained {
-            return Some(PageAt::Newest);
-        }
-        state.older.map(PageAt::Before)
-    }
-
-    /// Put `page` before everything its Subject shows. Rejected unless it is
-    /// the page `next_page` asks for, so none lands twice or leaves a gap.
-    pub fn prepend(&mut self, page: Page) -> ActivityUpdate {
-        let rejected = ActivityUpdate {
-            rejected: true,
-            ..ActivityUpdate::default()
-        };
+    /// Live on from `page`, the newest of its Subject, read once every line
+    /// this Activity heard was in the log. Whatever rows it had go.
+    pub fn show(&mut self, page: Page) -> ActivityUpdate {
         let subject = self.resolve_subject(&page.subject);
-        if self.next_page(&subject) != Some(page.at) {
-            return rejected;
-        }
-        let limits = self.limits;
+        let (limits, read) = (self.limits, page.read.offset());
+        let stands = page.told.as_ref().map(|told| told.stands.clone());
         let page = Self::alone(page);
-        let (Some((page, shown)), Some(held)) = (page, self.state_mut(&subject)) else {
-            return rejected;
+        let (Some(stands), Some((page, _)), Some(held)) = (stands, page, self.state_mut(&subject))
+        else {
+            return ActivityUpdate {
+                rejected: true,
+                ..ActivityUpdate::default()
+            };
         };
-        let blocks = if held.retained {
-            held.prepend(page, shown, limits)
-        } else {
-            held.adopt(page, limits)
-        };
+        let blocks = held.adopt(page, stands, limits);
+        // What is heard from now on comes after it.
+        self.sequence = self.sequence.max(read);
         ActivityUpdate {
             changed: vec![subject.clone()],
             blocks: vec![(subject, blocks)],
@@ -175,10 +185,33 @@ impl Activity {
         }
     }
 
+    /// Hold no rows of `subject`, a Subagent, until `show`. How long its
+    /// calls took stays: of one that a turn's end cut short no line says it.
+    pub fn hide(&mut self, subject: &Subject) -> ActivityUpdate {
+        let held = self.state_mut(subject);
+        let timings = held.map(|held| held.timings.clone()).unwrap_or_default();
+        let update = self.apply(super::ActivityInput::Evict(subject.clone()));
+        if let (false, Some(state)) = (update.rejected, self.state_mut(subject)) {
+            state.timings = timings;
+        }
+        update
+    }
+
+    /// Where the page `subject` lives on from starts in the log. The rows
+    /// before it are pages to read. `None` while it shows nothing.
+    pub fn starts_at(&self, subject: &Subject) -> Option<Place> {
+        let state = match subject {
+            Subject::Main => &self.main,
+            Subject::Subagent(key) => &self.agents.get(&self.resolve(key))?.state,
+        };
+        let start = state.start.as_ref().map_or(0, |start| start.at);
+        state.retained.then_some(Place::at(start))
+    }
+
     /// Fold `page` by itself, answering how many Blocks its own lines draw.
     /// It is only as long as its reader made it, so nothing limits it here.
     pub(super) fn alone(page: Page) -> Option<(SubjectState, usize)> {
-        let older = page.older();
+        let goes_on = page.goes_on();
         let mut alone = Self::new(ActivityLimits::NONE);
         let Stretch {
             standing,
@@ -194,11 +227,10 @@ impl Activity {
             alone.ensure_agent(alone.resolve(key));
         }
         let state = alone.state_mut(&page.known_as)?;
-        if older.is_some() {
+        if goes_on {
             state.status = standing.status;
             state.went_on = standing.went_on;
-            state.older = older;
-            state.transcript.hide(Vec::new());
+            state.transcript.hide();
             state.transcript.stand(standing.transcript.clone());
             state.start = Some(Start {
                 at: page.start.offset(),
@@ -214,10 +246,16 @@ impl Activity {
         for line in owed {
             alone.line(line);
         }
-        let state = match alone.resolve_subject(&page.known_as) {
+        let mut state = match alone.resolve_subject(&page.known_as) {
             Subject::Main => alone.main,
             Subject::Subagent(key) => alone.agents.remove(&key)?.state,
         };
+        if let Some(told) = page.told {
+            state.seen = told.seen.iter().cloned().collect();
+            state.seen_order = told.seen;
+            state.retracted = told.retracted.iter().cloned().collect();
+            state.retracted_order = told.retracted;
+        }
         Some((state, shown))
     }
 
@@ -236,40 +274,49 @@ impl Activity {
     }
 }
 
+impl ToldIds {
+    pub(super) fn stands(&self) -> Stands {
+        self.stands.clone()
+    }
+}
+
 impl SubjectState {
-    /// Show `page`, this Subject's newest, and nothing else. How the Subject
-    /// stands is held already: `page` says it only of its own lines.
+    pub(super) fn told(&self) -> ToldIds {
+        ToldIds {
+            stands: Stands::of(self),
+            seen: self.seen_order.clone(),
+            retracted: self.retracted_order.clone(),
+        }
+    }
+
+    /// Hold `page`, this Subject's newest, and nothing else. `stands` says how
+    /// the log leaves it, and what is held, what only a live Subject knows.
     pub(super) fn adopt(
         &mut self,
         page: SubjectState,
+        stands: Stands,
         limits: ActivityLimits,
     ) -> crate::transcript::Update {
         let held = std::mem::replace(self, page);
         let mut runtime = RuntimeState::capture(&held);
+        runtime.transcript = stands.runtime.transcript.live_as(runtime.transcript);
         runtime.transcript.run_calls_of(&self.transcript);
         runtime.timings.extend(std::mem::take(&mut self.timings));
         runtime.restore(self);
-        self.coverage = held.coverage;
-        // What it was told before this page counts as told.
-        self.seen = held.seen;
-        for delivery in std::mem::replace(&mut self.seen_order, held.seen_order) {
-            self.remember(delivery, usize::MAX);
-        }
-        self.retracted = held.retracted;
-        for id in std::mem::replace(&mut self.retracted_order, held.retracted_order) {
-            if self.retracted.insert(id.clone()) {
-                self.retracted_order.push_back(id);
-            }
-        }
+        self.coverage = stands.coverage;
         self.revision = held.revision.wrapping_add(1);
-        let evicted = self.transcript.keep_at_most(limits.blocks_per_subject);
-        if !evicted.is_empty() {
-            self.truncated = true;
-            self.older = None;
-        }
+        let mut evicted: Vec<_> = held
+            .transcript
+            .blocks()
+            .iter()
+            .map(|block| block.id)
+            .collect();
+        let over = self.transcript.keep_at_most(limits.blocks_per_subject);
+        self.truncated |= !over.is_empty();
+        evicted.extend(over);
         self.keep_to(limits, Default::default());
         self.transcript
-            .set_earlier_dropped(self.truncated || self.older.is_some());
+            .set_earlier_dropped(self.truncated || self.start.is_some());
         crate::transcript::Update {
             dirty: self
                 .transcript
@@ -277,30 +324,44 @@ impl SubjectState {
                 .iter()
                 .map(|block| block.id)
                 .collect(),
+            evicted,
             ..Default::default()
         }
     }
+}
 
-    fn prepend(
-        &mut self,
-        page: SubjectState,
-        shown: usize,
-        limits: ActivityLimits,
-    ) -> crate::transcript::Update {
-        for delivery in page.seen_order {
-            self.remember(delivery, limits.dedup_ids_per_subject);
-        }
-        // A row still held has heard more; any other timing came with a page
-        // that only carried part of the call.
-        for (call, timing) in page.timings {
-            if !self.transcript.draws(&call) {
-                self.timings.insert(call, timing);
-            }
-        }
-        self.timings_revision = self.timings_revision.saturating_add(1);
-        self.older = page.older;
-        let update = self.transcript.prepend(page.transcript, shown);
-        self.transcript.set_earlier_dropped(self.older.is_some());
-        update
+#[cfg(any(test, feature = "test-support"))]
+impl Activity {
+    /// Everything of `subject` that a later event reads and no row shows,
+    /// for a check that two Activities go on alike.
+    /// `than`: the one of the two that holds fewer calls.
+    pub fn carried(
+        &self,
+        subject: &Subject,
+        than: &Activity,
+        started: &std::collections::BTreeSet<String>,
+    ) -> Vec<(&'static str, String)> {
+        let calls = match subject {
+            Subject::Main => than.main.transcript.calls(),
+            Subject::Subagent(key) => than.agents[&than.resolve(key)].state.transcript.calls(),
+        };
+        let state = match subject {
+            Subject::Main => &self.main,
+            Subject::Subagent(key) => &self.agents[&self.resolve(key)].state,
+        };
+        let running: std::collections::BTreeSet<_> = state
+            .timings
+            .iter()
+            .filter(|(_, timing)| matches!(timing, ToolTiming::Running(_)))
+            .map(|(call, _)| call)
+            .collect();
+        let mut carried = vec![
+            ("went_on", format!("{:?}", state.went_on)),
+            ("seen", format!("{:?}", state.seen_order)),
+            ("retracted", format!("{:?}", state.retracted_order)),
+            ("running clocks", format!("{running:?}")),
+        ];
+        carried.extend(state.transcript.carried(&calls, started));
+        carried
     }
 }

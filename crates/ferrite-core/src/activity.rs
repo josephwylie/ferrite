@@ -8,14 +8,13 @@ use std::sync::{mpsc::Receiver, Arc};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::provider::Provider;
-use crate::thread_log::page::Place;
 use crate::transcript::{self, BlockId, Input, Lexer, Transcript};
 use crate::{Decision, SessionEvent, ToolResult, TurnOutcome};
 
 mod paged;
 mod pass;
 
-pub use paged::Roster;
+pub use paged::{Roster, Rows, ToldIds};
 pub use pass::{Carried, Heard, Pass, Standing, Told};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
@@ -507,8 +506,6 @@ struct SubjectState {
     /// Where the content held begins, when the history before it is not
     /// here: records before it draw unseen rows, there for what lands on them.
     start: Option<Start>,
-    /// The history before what is loaded (`Activity::next_page`).
-    older: Option<Place>,
 }
 
 impl SubjectState {
@@ -539,7 +536,6 @@ impl SubjectState {
             rehydrated: false,
             truncated: false,
             start: None,
-            older: None,
         }
     }
 
@@ -744,7 +740,6 @@ impl SubjectState {
         let update = self.transcript.apply(input.clone());
         if !update.evicted.is_empty() {
             self.truncated = true;
-            self.older = None;
         }
         if matches!(input, Input::Highlighted { .. } | Input::Revived) {
             return update;
@@ -911,7 +906,6 @@ impl SubjectState {
         };
         if dropped {
             self.truncated = true;
-            self.older = None;
             self.coverage = TranscriptCoverage::Partial;
         }
         trimmed
@@ -1049,15 +1043,13 @@ impl SubjectState {
         let prompted = self.transcript.prompted();
         let (lexer, highlights) = Lexer::new();
         let mut start = self.start.clone();
-        let settled = start.is_some().then(|| self.transcript.settled().to_vec());
-        let mut settled = settled.unwrap_or_default();
         self.transcript = Transcript::with_capacity(Arc::new(lexer), limits.blocks_per_subject);
         self.highlights = highlights; // drops answers for the old content revision
         self.authors.clear();
         for at in 0..self.records.len() {
             let sequence = self.records[at].sequence;
             if let Some(start) = start.take_if(|start| start.at <= sequence) {
-                self.transcript.hide(std::mem::take(&mut settled));
+                self.transcript.hide();
                 self.transcript.stand(start.standing.transcript);
             }
             let serial = at as u64;
@@ -1093,12 +1085,12 @@ impl SubjectState {
             }
         }
         if let Some(start) = start {
-            self.transcript.hide(settled);
+            self.transcript.hide();
             self.transcript.stand(start.standing.transcript);
         }
         self.serials = self.records.len() as u64;
         self.transcript
-            .set_earlier_dropped(self.truncated || self.older.is_some());
+            .set_earlier_dropped(self.truncated || self.start.is_some());
         self.transcript.restore_runtime(runtime);
         // Nothing lands on a held row by being drawn again.
         self.transcript.landed();
@@ -1650,6 +1642,10 @@ impl Activity {
         if let Input::Event(SessionEvent::ConversationReset { session_id }) = input {
             return self.conversation_reset(session_id, at, live);
         }
+        // A Session started: nothing of the last one runs any more.
+        if matches!(input, Input::Retired) {
+            return self.invalidate();
+        }
         if let Input::Rewind { prompt, dropped } = input {
             let blocks = self.main.rewind(prompt, dropped, self.sequence);
             return ActivityUpdate {
@@ -1701,12 +1697,13 @@ impl Activity {
         update.blocks.push((Subject::Main, blocks));
         // After the append: the transcript must see the close while its turn
         // is still running, so a mid-turn close ends that turn as failed.
-        if live && closed {
+        // A replay hears the close too, and nothing runs on after it either.
+        if closed {
             let invalid = self.invalidate();
             update.changed.extend(invalid.changed);
             update.blocks.extend(invalid.blocks);
             update.attention_changed |= invalid.attention_changed;
-            self.connected = false;
+            self.connected &= !live;
         }
         update
     }
@@ -1806,8 +1803,7 @@ impl Activity {
                 agent.state.fresh = live && *state != AgentStatus::NotLoaded;
                 agent.state.busy =
                     live && matches!(state, AgentStatus::Working | AgentStatus::Pending);
-                if live
-                    && matches!(state, AgentStatus::Working | AgentStatus::Pending)
+                if matches!(state, AgentStatus::Working | AgentStatus::Pending)
                     && agent.state.transcript.progress().phase.is_none()
                 {
                     agent
@@ -2103,7 +2099,9 @@ impl Activity {
             }
             ActivityEvent::Alias { from, to } => update = self.alias(from, to),
         }
-        if live && !update.rejected {
+        // Which of two names was heard last decides how they join: a replay
+        // must know it as the live Thread did.
+        if !update.rejected {
             let key = match &event {
                 ActivityEvent::Content { key, .. } | ActivityEvent::Status { key, .. } => Some(key),
                 ActivityEvent::Decision {
@@ -2118,7 +2116,9 @@ impl Activity {
                     agent.last_live = self.sequence;
                 }
             }
-            update.accepted.push(event);
+            if live {
+                update.accepted.push(event);
+            }
         }
         update
     }
@@ -2499,7 +2499,6 @@ impl Activity {
                 target.state.rehydrated |= source.state.rehydrated;
                 target.state.truncated |= source.state.truncated;
                 target.state.start = target.state.start.take().or(source.state.start.take());
-                target.state.older = target.state.older.or(source.state.older);
                 target.state.transcript.share_turn(&source.state.transcript);
                 if target.state.coverage == TranscriptCoverage::Unavailable {
                     target.state.coverage = source.state.coverage;

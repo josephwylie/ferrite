@@ -5,24 +5,28 @@
 //! `Activity` asks for.
 //!
 //! What a page draws is what a replay of the whole log draws there, however
-//! the log is cut: `ferrite_core::Activity::open` and `prepend` fold them.
+//! the log is cut. The newest page of a Subject is what an Activity lives on
+//! from (`Activity::open`, `show`); an older one is only rows (`Page::rows`).
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::ops::Range;
 
-use ferrite_core::activity::{AgentKey, Subject};
+use ferrite_core::activity::{AgentKey, Rows, Subject};
 use ferrite_core::header::LoadError;
 use ferrite_core::thread_log::page::{Line, Opening, Outline, Page, PageAt, Place};
 use ferrite_core::thread_log::{Header, LogRecord, SCHEMA_VERSION};
 use ferrite_core::ThreadId;
 use serde::de::DeserializeOwned;
 
-use index::{Index, Tracks};
+use index::Index;
 use track::Track;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod check;
 mod index;
+#[cfg(any(test, feature = "test-support"))]
+pub mod reader;
 mod track;
 
 /// How much of a Subject's log one page aims to hold.
@@ -55,12 +59,12 @@ impl Run {
     }
 }
 
-/// One log as it stood when opened, ready to read a page of.
+/// One log, indexed as far as it was read, ready to read a page of.
 pub struct History {
-    file: File,
+    index: Index,
     page_bytes: u64,
-    tracks: Tracks,
-    outline: Outline,
+    /// Where the lines read so far end.
+    end: u64,
 }
 
 impl super::Store {
@@ -72,9 +76,8 @@ impl super::Store {
 
 impl History {
     fn read(id: ThreadId, file: File, cuts: Cuts) -> Result<Self, LoadError> {
-        let mut lines = BufReader::with_capacity(256 * 1024, &file);
         let mut line = Vec::new();
-        lines.read_until(b'\n', &mut line)?;
+        BufReader::new(&file).read_until(b'\n', &mut line)?;
         let header: Header = serde_json::from_slice(&line).map_err(|_| LoadError::Corrupt {
             detail: format!("thread {id} has no readable header"),
         })?;
@@ -84,62 +87,56 @@ impl History {
                 supported: SCHEMA_VERSION,
             });
         }
-        let mut index = Index::new(&file, cuts.piece);
-        let mut at = line.len() as u64;
-        // The first line that does not parse is where the log ends.
-        while let Some((line, record)) = next(&mut lines, &mut line, at)? {
-            index.take(line, record)?;
-            at = line.end();
-        }
-        let (tracks, roster) = index.finish();
-        let outline = Outline {
-            end: Place::at(at),
-            roster,
-            turns: tracks.main.turns().cloned().collect(),
-        };
-        Ok(Self {
-            file,
+        let mut history = Self {
+            index: Index::new(file, cuts.piece),
             page_bytes: cuts.page,
-            tracks,
-            outline,
-        })
+            end: line.len() as u64,
+        };
+        history.catch_up()?;
+        Ok(history)
+    }
+
+    /// Read what was written since. The first line that does not parse is
+    /// where the log ends.
+    pub fn catch_up(&mut self) -> io::Result<()> {
+        let mut file = self.index.file.try_clone()?;
+        let more = file.metadata()?.len().saturating_sub(self.end);
+        file.seek(SeekFrom::Start(self.end))?;
+        let mut lines = BufReader::with_capacity(more.clamp(1, 256 * 1024) as usize, file);
+        let mut bytes = Vec::new();
+        while let Some((line, record)) = next(&mut lines, &mut bytes, self.end)? {
+            self.index.take(line, record)?;
+            self.end = line.end();
+        }
+        Ok(())
     }
 
     /// What opens the Thread.
     pub fn opening(&self) -> io::Result<Opening> {
-        let main = &self.tracks.main;
-        let newest = self.page_to(Subject::Main, main, main.pieces.len())?;
-        Ok(Opening::new(self.outline.clone(), newest))
+        let outline = Outline {
+            end: Place::at(self.end),
+            roster: self.index.pass.roster(),
+            turns: self.index.tracks.main.turns().cloned().collect(),
+        };
+        let newest = self.page(&Subject::Main, PageAt::Newest)?;
+        Ok(Opening::new(outline, newest.expect("Main has a page")))
     }
 
-    /// The page of `subject` at `at`. `None` when there is none: the log
-    /// names no such Subject, or has grown since `at` was asked for and what
-    /// came joined the history on both sides of it, or dropped it. Then what
-    /// is loaded is out of date too, and the caller starts over from the
-    /// newest.
+    /// The page of `subject` at `at`, about as long as pages aim to be.
+    /// `None` when the log has no such place, or lost it since.
     pub fn page(&self, subject: &Subject, at: PageAt) -> io::Result<Option<Page>> {
-        let subject = match subject {
-            Subject::Main => Subject::Main,
-            Subject::Subagent(key) => Subject::Subagent(self.resolve(key)),
-        };
-        let Some(track) = self.tracks.of(&subject) else {
-            return Ok(None);
-        };
-        let end = match at {
-            PageAt::Newest => Ok(track.pieces.len()),
-            PageAt::Before(place) => track
-                .pieces
-                .binary_search_by_key(&place.offset(), |piece| piece.start),
-        };
-        match end {
-            Ok(end) if end > 0 => self.page_to(subject, track, end).map(Some),
-            _ => Ok(None),
-        }
+        self.pieces_of(subject, |track| {
+            let end = match at {
+                PageAt::Newest => track.pieces.len(),
+                PageAt::Before(place) => starts(track, place)?,
+            };
+            Some(self.start_of(track, end)?..end)
+        })
     }
 
-    /// The page that ends with the piece before `end`.
-    fn page_to(&self, subject: Subject, track: &Track, end: usize) -> io::Result<Page> {
-        let mut start = end - 1;
+    /// The first piece of the page that ends before the piece at `end`.
+    fn start_of(&self, track: &Track, end: usize) -> Option<usize> {
+        let mut start = end.checked_sub(1)?;
         let mut bytes = track.pieces[start].bytes();
         while start > 0 {
             bytes += track.pieces[start - 1].bytes();
@@ -148,16 +145,110 @@ impl History {
             }
             start -= 1;
         }
-        let resolve = |key: &AgentKey| self.resolve(key);
-        let page = self
-            .tracks
-            .page(&self.file, subject, track, start..end, resolve)?;
-        Ok(page.compact())
+        Some(start)
     }
 
-    fn resolve(&self, key: &AgentKey) -> AgentKey {
-        self.outline.roster.resolve(key)
+    /// Where the newest page of `subject` starts now.
+    pub fn newest_start(&self, subject: &Subject) -> Place {
+        let track = self.index.tracks.of(&self.resolve(subject));
+        let start = track.and_then(|track| {
+            let start = self.start_of(track, track.pieces.len())?;
+            Some(track.pieces[start].start)
+        });
+        Place::at(start.unwrap_or_default())
     }
+
+    /// The page from `start` to `end`, or to where the log ends.
+    pub fn span(
+        &self,
+        subject: &Subject,
+        start: Place,
+        end: Option<Place>,
+    ) -> io::Result<Option<Page>> {
+        self.pieces_of(subject, |track| {
+            let start = starts(track, start)?;
+            let end = end.map_or(Some(track.pieces.len()), |end| starts(track, end))?;
+            (start < end).then_some(start..end)
+        })
+    }
+
+    fn pieces_of(
+        &self,
+        subject: &Subject,
+        pieces: impl FnOnce(&Track) -> Option<Range<usize>>,
+    ) -> io::Result<Option<Page>> {
+        let subject = self.resolve(subject);
+        let empty;
+        let track = match self.index.tracks.of(&subject) {
+            Some(track) => track,
+            None if self.index.pass.knows(&subject) => {
+                empty = Track::new(subject.clone());
+                &empty
+            }
+            None => return Ok(None),
+        };
+        let Some(pieces) = pieces(track) else {
+            return Ok(None);
+        };
+        let (index, told) = (&self.index, subject.clone());
+        let resolve = |key: &AgentKey| index.pass.resolve(key);
+        let told = || index.pass.told_ids(&told);
+        let page =
+            index
+                .tracks
+                .page(&index.file, subject, track, pieces, resolve, self.end, told)?;
+        Ok(Some(page.compact()))
+    }
+
+    fn resolve(&self, subject: &Subject) -> Subject {
+        match subject {
+            Subject::Main => Subject::Main,
+            Subject::Subagent(key) => Subject::Subagent(self.index.pass.resolve(key)),
+        }
+    }
+
+    /// Whether a page can still start at `place`, and whose rows from there
+    /// on are the rows an Activity that read it at `read` lives on from.
+    pub fn goes_on_from(&self, subject: &Subject, place: Place, read: Place) -> bool {
+        let track = self.index.tracks.of(&self.resolve(subject));
+        track.is_none_or(|track| {
+            starts(track, place).is_some() && (track.joined == 0 || track.joined < read.offset())
+        })
+    }
+
+    /// The last place at or before `place` a page can start.
+    pub fn start_before(&self, subject: &Subject, place: Place) -> Place {
+        let track = self.index.tracks.of(&self.resolve(subject));
+        Place::at(track.map_or(0, |track| {
+            track.pieces[track.piece_of(place.offset())].start
+        }))
+    }
+
+    /// Whether no line since `rows` were read changed them.
+    pub fn is_current(&self, rows: &Rows) -> bool {
+        let Some(track) = self.index.tracks.of(&self.resolve(&rows.subject)) else {
+            return false;
+        };
+        let end = rows.end.map(|end| starts(track, end));
+        let (Some(start), Some(Some(end))) = (starts(track, rows.start), end) else {
+            return false;
+        };
+        let mut held = track.pieces[start..end].iter();
+        held.all(|piece| piece.changed < rows.read.offset())
+    }
+
+    /// Where the lines read so far end.
+    pub fn end(&self) -> Place {
+        Place::at(self.end)
+    }
+}
+
+/// The piece that starts at `place`.
+fn starts(track: &Track, place: Place) -> Option<usize> {
+    let pieces = &track.pieces;
+    pieces
+        .binary_search_by_key(&place.offset(), |piece| piece.start)
+        .ok()
 }
 
 /// The line at `at`, read into `bytes`.
@@ -194,5 +285,7 @@ fn read(mut file: &File, lines: &[Run]) -> io::Result<Vec<Line>> {
     Ok(read)
 }
 
+#[cfg(test)]
+mod lived;
 #[cfg(test)]
 mod tests;

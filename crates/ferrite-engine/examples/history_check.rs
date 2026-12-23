@@ -36,6 +36,20 @@ unsafe impl GlobalAlloc for Counted {
 
 fn main() -> ExitCode {
     let logs: Vec<String> = std::env::args().skip(1).collect();
+    if let [live, log, copy, share, pages] = &logs[..] {
+        assert_eq!(
+            live, "live",
+            "usage: history-check live <log> <copy> <share> <pages>"
+        );
+        let (share, pages) = (share.parse().unwrap(), pages.parse().unwrap());
+        let lived = ferrite_engine::store::history::reader::live_through(
+            Path::new(log),
+            Path::new(copy),
+            share,
+            pages,
+        );
+        return lived.map_or(ExitCode::FAILURE, |()| ExitCode::SUCCESS);
+    }
     if logs.is_empty() {
         eprintln!("usage: history-check <log.jsonl>...");
         return ExitCode::from(2);

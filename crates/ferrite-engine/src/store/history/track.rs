@@ -21,6 +21,9 @@ pub(super) struct Piece {
     pub before: Vec<Run>,
     pub lines: Vec<Run>,
     pub owed: Vec<Owed>,
+    /// The last line that changed what its rows show, but by going on. A
+    /// page read before that line is out of date.
+    pub changed: u64,
 }
 
 /// A later line that lands in a piece.
@@ -61,6 +64,8 @@ pub(super) struct Track {
     /// The line that last said how the Subject stands.
     stood: Option<Run>,
     turns: Vec<(u64, Turn)>,
+    /// The line that last made two names of it one.
+    pub joined: u64,
 }
 
 impl Track {
@@ -73,6 +78,7 @@ impl Track {
             items: HashMap::new(),
             stood: None,
             turns: Vec::new(),
+            joined: 0,
         }
     }
 
@@ -87,7 +93,7 @@ impl Track {
     }
 
     /// The piece the line at `at` is in.
-    fn piece_of(&self, at: u64) -> usize {
+    pub fn piece_of(&self, at: u64) -> usize {
         let after = self.pieces.partition_point(|piece| piece.start <= at);
         after.saturating_sub(1)
     }
@@ -111,13 +117,14 @@ impl Track {
             start: at,
             standing: carried.standing,
             before,
+            changed: at,
             ..Piece::default()
         });
         self.bytes = 0;
     }
 
     /// Make one piece of `home` and every one after it.
-    pub fn fuse(&mut self, home: usize) {
+    pub fn fuse(&mut self, home: usize, by: u64) {
         let fused = self.pieces.drain(home..);
         let whole = fused.reduce(|mut whole, piece| {
             whole.lines.extend(piece.lines);
@@ -131,6 +138,7 @@ impl Track {
         whole.lines.sort_unstable();
         whole.lines.dedup();
         self.bytes = whole.bytes();
+        whole.changed = by;
         self.pieces.push(whole);
     }
 
@@ -144,6 +152,7 @@ impl Track {
         let lines = start.into_iter().chain([line]);
         let owed = lines.map(|line| Owed { line, call });
         self.pieces[home].owed.extend(owed);
+        self.pieces[home].changed = line.at;
     }
 
     /// The call whose row `input` says something of.
@@ -203,14 +212,18 @@ impl Track {
     }
 
     /// Forget what a rewind to before `at` drops.
-    fn rewind(&mut self, at: u64) {
+    fn rewind(&mut self, at: u64, by: u64) {
         self.turns.retain(|(turn, _)| *turn < at);
         self.items.retain(|_, item| *item < at);
         self.calls.retain(|_, call| call.start.at < at);
         for piece in &mut self.pieces {
+            let owed = piece.owed.len();
             piece
                 .owed
                 .retain(|owed| owed.call.is_none_or(|call| call < at));
+            if piece.owed.len() < owed {
+                piece.changed = by;
+            }
         }
     }
 
@@ -219,7 +232,7 @@ impl Track {
     pub fn hear(&mut self, line: Run, told: Told, landed: Vec<Place>) {
         self.take(line);
         if let Some(Input::Rewind { prompt, .. }) = &told.input {
-            self.rewind(self.prompted_at(prompt));
+            self.rewind(self.prompted_at(prompt), line.at);
             return;
         }
         let call = told.input.as_ref().and_then(|input| self.call_of(input));
@@ -237,6 +250,15 @@ impl Track {
             self.stood = Some(line);
         }
         self.note(line, told);
+    }
+
+    /// A Session started at `line`, which ended the calls whose rows began at
+    /// `landed`.
+    pub fn connected(&mut self, line: Run, landed: Vec<Place>) {
+        self.take(line);
+        for row in landed {
+            self.owe(self.piece_of(row.offset()), line, None);
+        }
     }
 
     /// Note what `line` names, for a later line to name again.
@@ -266,10 +288,11 @@ impl Track {
 
     /// The other Subject was this one all along. Its history is read as one
     /// from the start.
-    pub fn join(&mut self, other: Self) {
+    pub fn join(&mut self, other: Self, by: u64) {
         self.pieces.extend(other.pieces);
         self.pieces[0].start = 0;
-        self.fuse(0);
+        self.fuse(0, by);
+        self.joined = by;
         self.calls.extend(other.calls);
         for (item, at) in other.items {
             let first = self.items.entry(item).or_insert(at);

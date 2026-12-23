@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{self, Seek, SeekFrom};
 
-use ferrite_core::activity::{ActivityEvent, AgentKey, Pass, Roster, Subject, Told};
-use ferrite_core::thread_log::page::{Line, Page, PageAt, Place, Stretch};
+use ferrite_core::activity::{ActivityEvent, AgentKey, Pass, Subject, Told, ToldIds};
+use ferrite_core::thread_log::page::{Line, Page, Place, Stretch};
 use ferrite_core::thread_log::LogRecord;
 use ferrite_core::transcript::Input;
 use ferrite_core::SessionEvent;
@@ -62,9 +62,10 @@ impl Tracks {
         track: &Track,
         pieces: std::ops::Range<usize>,
         resolve: impl Fn(&AgentKey) -> AgentKey,
+        read_at: u64,
+        told: impl FnOnce() -> Option<ToldIds>,
     ) -> io::Result<Page> {
         let next = track.pieces.get(pieces.end).map(|piece| piece.start);
-        let at = next.map_or(PageAt::Newest, |next| PageAt::Before(Place::at(next)));
         let end = next.unwrap_or(u64::MAX);
         let goes_on = pieces.start > 0;
         let held = &track.pieces[pieces];
@@ -106,40 +107,36 @@ impl Tracks {
         };
         let known_as = track.known_as(first.start).clone();
         let start = Place::at(first.start);
-        Ok(Page::new(subject, known_as, at, start, stretch, goes_on))
+        Ok(Page::new(
+            subject,
+            known_as,
+            [start, Place::at(read_at)],
+            next.map(Place::at),
+            stretch,
+            goes_on,
+            next.is_none().then(told).flatten(),
+        ))
     }
 }
 
 /// The log so far, line by line.
-pub(super) struct Index<'a> {
+pub(super) struct Index {
     /// Read again where a line reaches back past a cut.
-    file: &'a File,
+    pub file: File,
     /// How long a piece grows before the next begins.
     piece: u64,
-    pass: Pass,
-    tracks: Tracks,
+    pub pass: Pass,
+    pub tracks: Tracks,
 }
 
-impl<'a> Index<'a> {
-    pub fn new(file: &'a File, piece: u64) -> Self {
+impl Index {
+    pub fn new(file: File, piece: u64) -> Self {
         Self {
             file,
             piece,
             pass: Pass::default(),
             tracks: Tracks::new(),
         }
-    }
-
-    /// Every Subject the fold knows has a history, if an empty one.
-    pub fn finish(mut self) -> (Tracks, Roster) {
-        let roster = self.pass.roster();
-        let mut told = std::mem::take(&mut self.tracks.agents);
-        for key in roster.agents() {
-            let track = told.remove(key);
-            let track = track.unwrap_or_else(|| Track::new(Subject::Subagent(key.clone())));
-            self.tracks.agents.insert(key.clone(), track);
-        }
-        (self.tracks, roster)
     }
 
     pub fn take(&mut self, line: Run, record: LogRecord) -> io::Result<()> {
@@ -153,10 +150,31 @@ impl<'a> Index<'a> {
                 self.tracks = Tracks::new();
                 self.pass.hear(record, None);
                 self.tracks.main.take(line);
+                self.tracks.main.pieces[0].changed = line.at;
+                return Ok(());
+            }
+            Input::Retired => {
+                self.pass.hear(record, None);
+                for (subject, landed) in self.pass.landed() {
+                    self.tracks.of_mut(&subject).connected(line, landed);
+                }
                 return Ok(());
             }
             Input::Event(SessionEvent::Activity(ActivityEvent::Alias { from, to })) => {
                 return self.alias(line, record, from, to);
+            }
+            Input::Event(SessionEvent::Closed { .. }) => {
+                let told = self.pass.told(input).expect("Main hears it");
+                self.reach(&told, line)?;
+                self.part(&told, place);
+                self.pass.hear(record, None);
+                for (subject, landed) in self.pass.landed() {
+                    match subject {
+                        Subject::Main => self.tracks.main.hear(line, told.clone(), landed),
+                        _ => self.tracks.of_mut(&subject).connected(line, landed),
+                    }
+                }
+                return Ok(());
             }
             _ => {}
         }
@@ -167,7 +185,7 @@ impl<'a> Index<'a> {
             self.pass.hear(record, None);
             return Ok(());
         };
-        self.reach(&told)?;
+        self.reach(&told, line)?;
         self.part(&told, place);
         let heard = self.pass.hear(record, Some(&told.subject));
         if heard.taken {
@@ -178,13 +196,13 @@ impl<'a> Index<'a> {
     }
 
     /// Hold whole again the pieces that `told` changes something in.
-    fn reach(&mut self, told: &Told) -> io::Result<()> {
+    fn reach(&mut self, told: &Told, line: Run) -> io::Result<()> {
         let subject = &told.subject;
         let track = self.tracks.of_mut(subject);
         let home = track.reaches(told, |call| self.pass.holds(subject, call));
         match home {
             Some(home) if home + 1 < track.pieces.len() => {
-                track.fuse(home);
+                track.fuse(home, line.at);
                 self.resume(subject)
             }
             _ => Ok(()),
@@ -210,12 +228,18 @@ impl<'a> Index<'a> {
         };
         let last = track.pieces.len() - 1;
         // The pass over the log reads on from where it was.
-        let mut file = self.file;
+        let mut file = &self.file;
         let reading = file.stream_position()?;
         let resolve = |key: &AgentKey| self.pass.resolve(key);
-        let page = self
-            .tracks
-            .page(file, subject.clone(), track, last..last + 1, resolve)?;
+        let page = self.tracks.page(
+            file,
+            subject.clone(),
+            track,
+            last..last + 1,
+            resolve,
+            0,
+            || self.pass.told_ids(subject),
+        )?;
         file.seek(SeekFrom::Start(reading))?;
         self.pass.resume(page);
         Ok(())
@@ -241,7 +265,7 @@ impl<'a> Index<'a> {
         };
         track.names.push((line.at, subject.clone()));
         if let Some(other) = self.tracks.agents.remove(&to) {
-            track.join(other);
+            track.join(other, line.at);
         }
         self.tracks.agents.insert(to, track);
         if joins {

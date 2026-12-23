@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::activity::{Roster, Standing, Subject};
+use crate::activity::{Roster, Standing, Subject, ToldIds};
 
 use super::activity::{Execution, PersistedActivity};
 use super::{LogRecord, PersistedProgress, Record, StoredPhase};
@@ -46,14 +46,19 @@ pub enum PageAt {
 
 /// One stretch of a Subject's history that folds complete on its own: its
 /// Blocks are the ones a replay of the whole log draws for it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Page {
     /// By the name it had when the log was read.
     pub(crate) subject: Subject,
     /// By the name it had where the page starts, which `stretch` may use.
     pub(crate) known_as: Subject,
-    pub(crate) at: PageAt,
     pub(crate) start: Place,
+    /// Where the next page starts; `None` for the newest.
+    pub(crate) end: Option<Place>,
+    /// How long the log was when this was read.
+    pub(crate) read: Place,
+    /// What the Subject was told by id, when this is its newest page.
+    pub(crate) told: Option<ToldIds>,
     pub(crate) stretch: Stretch,
     /// Whether the conversation goes on before this page.
     goes_on: bool,
@@ -84,10 +89,7 @@ pub struct Opening {
 impl Opening {
     /// Both must come from one read.
     pub fn new(outline: Outline, newest: Page) -> Self {
-        debug_assert_eq!(
-            (&newest.subject, newest.at),
-            (&Subject::Main, PageAt::Newest)
-        );
+        debug_assert_eq!((&newest.subject, newest.end), (&Subject::Main, None));
         Self { outline, newest }
     }
 
@@ -120,16 +122,19 @@ impl Page {
     pub fn new(
         subject: Subject,
         known_as: Subject,
-        at: PageAt,
-        start: Place,
+        [start, read]: [Place; 2],
+        end: Option<Place>,
         stretch: Stretch,
         goes_on: bool,
+        told: Option<ToldIds>,
     ) -> Self {
         Self {
             subject,
             known_as,
-            at,
             start,
+            end,
+            read,
+            told,
             stretch,
             goes_on,
         }
@@ -141,10 +146,9 @@ impl Page {
         self
     }
 
-    /// Where the page before this one ends; `None` where the conversation
-    /// begins.
-    pub(crate) fn older(&self) -> Option<Place> {
-        self.goes_on.then_some(self.start)
+    /// Whether the conversation goes on before this page.
+    pub(crate) fn goes_on(&self) -> bool {
+        self.goes_on
     }
 }
 
@@ -233,6 +237,7 @@ impl Reports {
             | Record::Closed { .. }
             | Record::RunState { .. }
             | Record::Rewind { .. }
+            | Record::Connected
             | Record::ConversationReset { .. } => Self::Matter,
             Record::Activity { observation } => match observation {
                 PersistedActivity::BackgroundTurnEnded { .. }

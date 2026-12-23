@@ -6,7 +6,7 @@ use std::ops::RangeInclusive;
 
 use serde::{Deserialize, Serialize};
 
-use super::paged::Roster;
+use super::paged::{Roster, ToldIds};
 use super::{
     Activity, ActivityEvent, ActivityLimits, AgentKey, AgentStatus, ExecutionEvent, Start, Subject,
     SubjectState,
@@ -18,7 +18,7 @@ use crate::SessionEvent;
 pub struct Pass(Activity);
 
 /// What a line says of one Subject's content.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Told {
     pub subject: Subject,
     /// The items it is part of.
@@ -221,13 +221,32 @@ impl Pass {
         Some(self.0.state_mut(subject)?.cut(at, limits))
     }
 
+    /// What `subject` was told by id so far.
+    pub fn told_ids(&self, subject: &Subject) -> Option<ToldIds> {
+        self.state(subject).map(SubjectState::told)
+    }
+
+    /// Which rows before the last cut of each Subject the line just heard
+    /// changed, for a line that is of none in particular.
+    pub fn landed(&mut self) -> Vec<(Subject, Vec<Place>)> {
+        let agents = self.0.agents.iter_mut();
+        let agents =
+            agents.map(|(key, agent)| (Subject::Subagent(key.clone()), agent.state.landed()));
+        let mut landed: Vec<_> = agents.collect();
+        landed.push((Subject::Main, self.0.main.landed()));
+        landed
+    }
+
     /// Hold `page`, its Subject's newest, in place of what was held of it.
     pub fn resume(&mut self, page: Page) {
         let limits = self.0.limits;
         let subject = self.0.resolve_subject(&page.subject);
+        let stands = page.told.as_ref().map(|told| told.stands());
         let page = Activity::alone(page);
-        if let (Some((page, _)), Some(held)) = (page, self.0.state_mut(&subject)) {
-            held.adopt(page, limits);
+        if let (Some(stands), Some((page, _)), Some(held)) =
+            (stands, page, self.0.state_mut(&subject))
+        {
+            held.adopt(page, stands, limits);
             // The lines of the page landed when they were first heard.
             held.transcript.landed();
         }
