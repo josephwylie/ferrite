@@ -49,6 +49,7 @@ together with its `ferrited`.
 | `nav-parked` | `parked500` and `parked0` parked Threads | The `stream-delta` measurement on the easy transcript. Work done once at window start is timed apart, as `settle_ms`; `settle_git_starts` counts the git processes the window started by then. |
 | `idle` | `files100k` and `files10` tracked files in the checkout | 10 s of a window nobody touches, one Thread's details card open: the window's busy time (its background tasks run on the same thread here), its longest step, its steps over 50 ms and the git processes it started. Then how long a file written in the checkout takes to change the card's Changes row (`edit_to_drawn_ms`). |
 | `pump-disk` | `stream`: `stream-delta heavy`. `turns`: 50 prompts, each its own turn of 40 words, 25 ms apart. `steers`: the same prompts sent into one running turn | Each call the Server's pump makes into the disk (`sync`, `rename`, `create`, `log_write`, and `look`, a file asked its time or length): count, median, p95, worst, and how many passed 100 ms (`_stalls`). Also the disk's share of the pump's busy time and of the wall clock, and the longest pump pass. `turns` and `steers` also time each prompt from the window's send until the agent has it (`to_agent_*`). Each call also goes to stderr as `DISKCALL <pump or worker> <call> <ms> <whether a sync of the same log was running>`, and each pass over 100 ms as `SLOWPASS` with how much of it was disk. |
+| `search` | `400mb`: `child180mb`'s Thread after 200 parked ones of 1.1 MB | The first two letters typed in the palette of a Server just started, until its first message is drawn (`first_answer_ms`). Then each further letter, 120 ms apart: another client's ask of the same words, until answered (`later_answer_ms`, `later_worst_answer_ms`), and the window's longest step while typing. Then ⏎ on a message in the middle of the 180 MB log, until it is drawn (`jump_ms`). The Server process's working set before the search and after it. |
 | `provider-lines` | `claude-stream`, `codex-stream`: 4,000 text deltas of a word each. `claude-tool`, `codex-tool`: 60 tool results of 16 KB to 1.5 MB of text, the median 64 KB | One line as the CLI prints it, taken in by the Session's reader up to the events it sends (`us_per_line_*`), with the allocations that took. The lines are the providers' own captures (`crates/ferrite-engine/tests/fixtures`) with other words, ids and outputs. |
 
 How each metric checks that the work really ran:
@@ -58,6 +59,7 @@ How each metric checks that the work really ran:
 - `server-start`: the API must list N Threads.
 - `idle`: the card must show its Changes row, and the edit must change it.
 - `pump-disk`: every delta must be drawn (`stream`), or every prompt must be in the Thread's log at the end and have reached the agent once (`turns`, `steers`).
+- `search`: the message gone to is said once in the store, and must be drawn after ⏎.
 - `provider-lines`: every timed line must send one event. The work line has a digest of every event sent, so two builds that decode alike print the same one.
 
 A miss counts as an error.

@@ -379,6 +379,7 @@ impl Engine {
             | Op::Attachment { .. }
             | Op::Tree { .. }
             | Op::Changes { .. }
+            | Op::Search { .. }
             | Op::ListRepo { .. }
             | Op::MachineLoad
             | Op::Repositories

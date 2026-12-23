@@ -23,6 +23,12 @@
 //! keeps them all. Commands have no state and stay. The next letter turns
 //! the line into a search, so no key is ever lost to a filter: `debug`
 //! finds an idle Thread named so although `d` alone keeps the done ones.
+//!
+//! **Messages.** From two characters on, what past Threads say of them
+//! stands after every other row (`messages`, ADR 0060): it comes late, so it
+//! moves no row and never the cursor.
+
+mod messages;
 
 use std::ops::Range;
 
@@ -40,6 +46,8 @@ use ferrite_nav::ThreadState;
 use ferrite_pane::composer::{Composer, Edited, Role};
 use ferrite_ui::components;
 use ferrite_ui::theme::*;
+pub(crate) use messages::Message;
+use messages::Messages;
 
 gpui::actions!(
     palette,
@@ -237,6 +245,13 @@ pub(crate) enum Act {
     },
     /// No machine can take a Project: Settings › Connections.
     ConnectMachine,
+    /// Go to the message that began at `at` in the Thread's log, the words
+    /// `typed` marked in it.
+    Message {
+        thread: ThreadKey,
+        at: u64,
+        typed: String,
+    },
 }
 
 /// One palette row, ready to draw and to run.
@@ -277,6 +292,8 @@ pub(crate) enum PaletteEvent {
     Run(Act),
     /// Esc: shut the palette and touch nothing else.
     Dismiss,
+    /// Ask every machine for the messages that say what is typed.
+    Search,
     /// The machine pick's way back (esc, backspace on an empty line, its
     /// arrow): the palette it came from, its line as it was.
     Back,
@@ -318,6 +335,9 @@ pub(crate) struct Palette {
     /// the operator is already there.
     here: Option<ThreadKey>,
     shown: Vec<Shown>,
+    /// The messages after them.
+    messages: Messages,
+    /// Counts the rows of both.
     cursor: usize,
     /// What the list says while it holds no rows at all — a list the query
     /// emptied says `no matches`.
@@ -361,6 +381,7 @@ impl Palette {
             rows,
             here,
             shown: Vec::new(),
+            messages: Messages::default(),
             cursor: 0,
             empty: NO_MATCHES.into(),
             input,
@@ -428,15 +449,77 @@ impl Palette {
         self.shown = filter(&self.rows, &query, self.scope, self.here);
         self.cursor = 0;
         self.scroll.scroll_to_item(0);
+        let searches = self.scope == PaletteScope::All && status_filter(self.scope, &query).is_none();
+        if self.messages.look_for(if searches { &query } else { "" }) {
+            cx.emit(PaletteEvent::Search);
+            self.say_when_slow(cx);
+        }
         cx.notify();
+    }
+
+    /// The words to ask every machine for, while their answers are wanted.
+    pub(crate) fn searched(&self) -> Option<&str> {
+        self.messages.typed()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn messages(&self) -> impl Iterator<Item = &Message> {
+        self.messages.rows().iter().map(|(message, _)| message)
+    }
+
+    /// `machines` were asked for the words typed.
+    pub(crate) fn asked(&mut self, machines: Vec<ferrite_core::MachineId>, cx: &mut Context<Self>) {
+        self.keeping_place(cx, |messages| messages.asked(machines));
+    }
+
+    /// What `machine` said of `typed`: its messages, and how many matched.
+    /// Dropped once other words are typed.
+    pub(crate) fn answered(
+        &mut self,
+        typed: &str,
+        machine: ferrite_core::MachineId,
+        messages: Vec<Message>,
+        total: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.keeping_place(cx, |kept| kept.answered(typed, machine, messages, total));
+    }
+
+    /// Change the messages with the cursor left on the row it is on.
+    fn keeping_place(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Messages)) {
+        let on = self.cursor.checked_sub(self.shown.len());
+        let on = on.and_then(|at| self.messages.rows().get(at)).map(|(message, _)| message.place());
+        change(&mut self.messages);
+        if let Some(on) = on {
+            let now = self.messages.rows().iter().position(|(message, _)| message.place() == on);
+            self.cursor = now.map_or(self.cursor, |at| self.shown.len() + at).min(self.count().saturating_sub(1));
+        }
+        cx.notify();
+    }
+
+    /// Say it is searching only when the answer takes a moment.
+    fn say_when_slow(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |palette, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(SCROLL_END_SHOW_DELAY_MS)).await;
+            let _ = palette.update(cx, |palette, cx| {
+                palette.messages.beat();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// How many rows the cursor steps over.
+    fn count(&self) -> usize {
+        self.shown.len() + self.messages.rows().len()
     }
 
     /// ↑ / ↓: the cursor steps over the survivors, wrapping.
     pub(crate) fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if self.shown.is_empty() {
+        if self.count() == 0 {
             return;
         }
-        let count = self.shown.len() as isize;
+        let count = self.count() as isize;
         self.cursor = (self.cursor as isize + delta).rem_euclid(count) as usize;
         let headed = self.headed(&self.query(cx));
         self.scroll.scroll_to_item(self.element_index(self.cursor, headed));
@@ -445,20 +528,33 @@ impl Palette {
 
     /// ⏎: the window runs the cursor's row. Nothing surviving, nothing runs.
     fn confirm(&mut self, cx: &mut Context<Self>) {
-        if let Some(row) = self.selected() {
-            cx.emit(PaletteEvent::Run(row.act.clone()));
+        if let Some(act) = self.act() {
+            cx.emit(PaletteEvent::Run(act));
         }
     }
 
     /// Put the cursor on survivor `at` (a click).
     pub(crate) fn set_cursor(&mut self, at: usize, cx: &mut Context<Self>) {
-        if at < self.shown.len() && at != self.cursor {
+        if at < self.count() && at != self.cursor {
             self.cursor = at;
             cx.notify();
         }
     }
 
-    /// The row under the cursor, if anything survives.
+    /// What the row under the cursor does.
+    pub(crate) fn act(&self) -> Option<Act> {
+        if let Some(row) = self.selected() {
+            return Some(row.act.clone());
+        }
+        let (message, _) = self.messages.rows().get(self.cursor.checked_sub(self.shown.len())?)?;
+        Some(Act::Message {
+            thread: message.thread,
+            at: message.hit.at,
+            typed: self.messages.typed()?.to_string(),
+        })
+    }
+
+    /// The row under the cursor, unless it is a message's.
     pub(crate) fn selected(&self) -> Option<&Row> {
         self.shown
             .get(self.cursor)
@@ -509,7 +605,8 @@ impl Palette {
             }
             index += 1;
         }
-        index
+        // The messages' heading, then those before it.
+        index + 1 + at - self.shown.len()
     }
 }
 
@@ -595,6 +692,17 @@ impl Render for Palette {
                     .child(filter_word(filter)),
             );
         }
+        if self.messages.slow() {
+            field = field.child(
+                div()
+                    .debug_selector(|| "palette-searching".into())
+                    .flex_shrink_0()
+                    .text_size(px(T_SM))
+                    .whitespace_nowrap()
+                    .text_color(rgb(TEXT_3))
+                    .child("Searching\u{2026}"),
+            );
+        }
         let mut list = list("palette-rows", &self.scroll);
         let mut section = None;
         for (at, shown) in self.shown.iter().enumerate() {
@@ -609,18 +717,23 @@ impl Render for Palette {
                     );
                 }
             }
+            list = list.child(pressable(at, row_element(at, row, &shown.lit, at == self.cursor), cx));
+        }
+        if !self.messages.rows().is_empty() {
             list = list.child(
-                row_element(at, row, &shown.lit, at == self.cursor).on_click(cx.listener(
-                    move |palette, _: &gpui::ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        palette.set_cursor(at, cx);
-                        palette.confirm(cx);
-                    },
-                )),
+                ferrite_ui::menu::section("Messages", None, self.messages.cut())
+                    .debug_selector(|| "palette-section-messages".into()),
             );
         }
-        if self.shown.is_empty() {
-            let note = if self.rows.is_empty() {
+        for (index, (message, marks)) in self.messages.rows().iter().enumerate() {
+            let at = self.shown.len() + index;
+            list = list.child(pressable(at, message.element(at, marks, at == self.cursor), cx));
+        }
+        if self.count() == 0 {
+            let note = if self.messages.waiting() {
+                // Its height, so an answer moves no more than it must.
+                "".into()
+            } else if self.rows.is_empty() {
                 self.empty.clone()
             } else {
                 NO_MATCHES.into()
@@ -739,6 +852,15 @@ pub(crate) fn list(id: &'static str, scroll: &ScrollHandle) -> gpui::Stateful<gp
         .px(px(S2))
 }
 
+/// `element`, the row at `at`: a press runs it.
+fn pressable(at: usize, element: gpui::Stateful<gpui::Div>, cx: &mut Context<Palette>) -> gpui::Stateful<gpui::Div> {
+    element.on_click(cx.listener(move |palette, _: &gpui::ClickEvent, _, cx| {
+        cx.stop_propagation();
+        palette.set_cursor(at, cx);
+        palette.confirm(cx);
+    }))
+}
+
 /// A row's icon: a Thread is a recent one (the prototype's `clock`), a
 /// Project its folder, its Factory and pull requests theirs, a session one
 /// to bring back (`layers`), a command its own where it has one.
@@ -753,6 +875,7 @@ fn icon(row: &Row) -> Option<&'static str> {
         Act::Adopt { .. } => Some(LAYERS),
         Act::NewProjectOn { here, .. } => Some(machine(*here)),
         Act::ConnectMachine => Some(GEAR),
+        Act::Message { .. } => None,
     }
 }
 

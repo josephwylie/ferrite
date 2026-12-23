@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 
-use gpui::{prelude::*, AnyElement, App, Context, Window};
+use gpui::{prelude::*, AnyElement, Context, Window};
 
 use super::{Navigate, RowShape, TranscriptEvent, TranscriptRows, TranscriptView};
 use crate::pane::{DisclosureId, DisclosureState};
@@ -171,14 +171,7 @@ impl TranscriptView {
             &shape.opened(&self.input.body.blocks),
             self.grid().size,
         );
-        let selection = crate::select::TranscriptText::default()
-            .overlay_scoped(
-                self.input.presentation.thread,
-                self.input.presentation.namespace.clone(),
-                &self.input.body.blocks,
-                self.rich.clone(),
-            )
-            .with_hidden(super::rows::hidden_by(&self.input.body.blocks, &shape));
+        let selection = self.open_runs(&shape);
         let (_, texts) = selection.capture_members(|| {
             for row in open.rows() {
                 selection.begin_row();
@@ -206,6 +199,19 @@ impl TranscriptView {
                 FindUnit { text, rendered }
             })
             .collect()
+    }
+
+    /// What collects the texts of rows with every disclosure open, each
+    /// with those that hide it under `shape`.
+    pub(super) fn open_runs(&self, shape: &RowShape) -> crate::select::TextRuns {
+        crate::select::TranscriptText::default()
+            .overlay_scoped(
+                self.input.presentation.thread,
+                self.input.presentation.namespace.clone(),
+                &self.input.body.blocks,
+                self.rich.clone(),
+            )
+            .with_hidden(super::rows::hidden_by(&self.input.body.blocks, shape))
     }
 
     /// ⏎ / ⇧⏎: the next occurrence (or the previous), wrapping.

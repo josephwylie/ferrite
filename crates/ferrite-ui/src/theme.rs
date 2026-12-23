@@ -1536,7 +1536,8 @@ pub const MOTION_TAB_SCROLL: Timing = Timing { ms: 200, ease: EASE_STANDARD };
 /// Chromium's smooth-scroll length, `min(√|Δpx|, 12) / 60` s: at most this.
 pub const MOTION_SCROLL_MAX_MS: u64 = 200;
 /// Scroll to end shows this long after it is first wanted, so it never
-/// flashes through a thread switch; it hides at once.
+/// flashes through a thread switch; it hides at once. So does the palette's
+/// word that it is searching.
 pub const SCROLL_END_SHOW_DELAY_MS: u64 = 150;
 /// A toast comes in sliding its own height out from under its edge, and
 /// leaves shrinking to `MOTION_TOAST_OUT_SCALE` as it fades.

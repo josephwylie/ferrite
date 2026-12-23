@@ -122,6 +122,9 @@ pub struct PaneView {
     /// expensive row tree, scroll position and native text cache.
     pub transcripts: HashMap<Subject, Entity<crate::transcript::TranscriptView>>,
     subject_views: HashMap<Subject, TranscriptViewport>,
+    /// What Main's transcript draws in place of its live rows, once the
+    /// operator went to a message those do not hold.
+    pub passage: Option<std::rc::Rc<crate::passage::Passage>>,
     pub selection_scope: gpui::base::TextSelectionScopeId,
     pub transcript_focus: FocusHandle,
     /// A pending Decision takes the keyboard: y and n are answers, not text.
@@ -309,6 +312,7 @@ impl PaneView {
                 focus: cx.focus_handle(),
             },
             disclosure_revision: 0,
+            passage: None,
             geometry: std::rc::Rc::default(),
             details: crate::details::DetailsCard::new(cx),
         }
@@ -358,6 +362,7 @@ impl PaneView {
                 focus: cx.focus_handle(),
             },
             disclosure_revision: 0,
+            passage: None,
             geometry: std::rc::Rc::default(),
             details: crate::details::DetailsCard::new(cx),
         }
@@ -386,6 +391,11 @@ impl PaneView {
 
     pub fn is_main(&self) -> bool {
         self.selected == Subject::Main
+    }
+
+    /// The passage the shown transcript draws, if it draws one.
+    pub fn shown_passage(&self) -> Option<std::rc::Rc<crate::passage::Passage>> {
+        self.passage.clone().filter(|_| self.is_main())
     }
 
     pub fn text_namespace(&self) -> SharedString {
@@ -1869,6 +1879,7 @@ mod tests {
                     parent: None,
                     unread: Vec::new(),
                     queued: 0,
+                    passage: false,
                 },
                 crate::transcript::TranscriptBody {
                     blocks: self.blocks.clone(),

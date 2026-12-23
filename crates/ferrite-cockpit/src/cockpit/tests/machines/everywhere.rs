@@ -113,6 +113,48 @@ fn a_side_chat_on_a_machines_thread_shows_its_answer(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("start-hero").is_none(), "the tab shows the answer");
 }
 
+/// ⌘K lists what was said on every machine, and ⏎ on box's message opens
+/// its parked Thread there.
+#[gpui::test]
+fn messages_of_every_machine_are_found_and_opened_there(cx: &mut TestAppContext) {
+    bind_production_keys(cx);
+    let (mut core, _fake, machines, agents) = two_machines("messages", 1);
+    let mine = core.threads()[0];
+    let there = open_on(&mut core, machines.held(1).unwrap());
+    let _ = core.send(mine, "where is the quayside light".into());
+    let _ = core.send(there, "the quayside light is on box".into());
+    // Parked before its agent has it, a prompt is the Composer's again.
+    ferrite_core::doorbell::until("box's agent never had its prompt", || agents.sent("quayside light"));
+    let asked = core.park(there);
+    core.wait_for(asked).unwrap();
+    let (view, cx) = window_of(cx, core, machines, Preferences::ephemeral());
+    until_said(cx, "box's park never reached the window", |cx| {
+        view.read_with(cx, |view, _| view.facts.parked().contains(&there))
+    });
+    cx.simulate_keystrokes("cmd-k");
+    tick(cx);
+    cx.simulate_input("quayside light");
+    until_said(cx, "a machine never answered", |cx| {
+        view.read_with(cx, |view, cx| {
+            let palette = view.floats.palette.as_ref().unwrap().read(cx);
+            let mut threads: Vec<_> = palette.messages().map(|message| message.thread).collect();
+            threads.sort();
+            threads == [mine, there]
+        })
+    });
+    cx.simulate_input(" is on box");
+    tick(cx);
+    super::super::search_threads::go(&view, cx);
+    until_said(cx, "box's Thread never opened", |cx| {
+        view.read_with(cx, |view, cx| view.panes[view.focused(cx)].read(cx).thread() == Some(there))
+    });
+    until_said(cx, "its message was never shown", |cx| {
+        super::super::search_threads::settled(&view, cx);
+        super::super::search_threads::shown(&view, cx)
+            .read_with(cx, |transcript, _| transcript.cited_painted().is_some())
+    });
+}
+
 /// The nav's search finds box's open and parked Threads beside this
 /// computer's, its Parked shelf lists box's parked Thread and a click
 /// there revives it on box, and the shelf's Delete parked threads offers

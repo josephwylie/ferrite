@@ -2473,6 +2473,8 @@ fn remote_inbox_follows_its_status_and_another_clients_park(cx: &mut TestAppCont
             .update(cx, |cockpit, _| cockpit.send(theirs, "go".into()));
     });
     until(cx, |cx| running(&view, theirs, cx));
+    // It runs from the moment it is sent, while the disk still saves it.
+    until(cx, |_| agents.sent("go"));
     agents.say(0, SessionEvent::TextDelta { text: "working\n\n".into() });
     assert_eq!(rows(cx), 0, "at work, it needs nothing");
     agents.say(

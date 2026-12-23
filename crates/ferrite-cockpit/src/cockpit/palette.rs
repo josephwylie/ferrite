@@ -13,10 +13,14 @@
 use super::*;
 use ferrite_ui::float::{self, FloatPlace};
 use crate::palette::{
-    Act, Command, Palette, PaletteEvent, PaletteScope, Row as PaletteRow,
+    Act, Command, Message, Palette, PaletteEvent, PaletteScope, Row as PaletteRow,
     Section as PaletteSection,
 };
 use crate::shortcuts::Shortcuts;
+use ferrite_core::search::{Hit, Query, Reply, Request};
+use ferrite_pane::passage::Passage;
+use std::rc::Rc;
+use ferrite_core::MachineId;
 
 /// What the floats hold between frames: the palette and the shortcuts sheet
 /// while they are up.
@@ -25,7 +29,25 @@ pub(super) struct Floats {
     pub shortcuts: Option<Entity<Shortcuts>>,
     /// The palette or the shortcuts sheet on its way out (`sheet_floats`).
     pub exit: std::cell::RefCell<ferrite_ui::motion::Exits<gpui::AnyView>>,
+    /// The message the operator went to, until its Thread's Pane shows it.
+    landing: Option<Landing>,
 }
+
+/// A message on its way into view: read back from its log, or why it could
+/// not be, and waiting for its Thread to open.
+struct Landing {
+    thread: ThreadKey,
+    words: Rc<Query>,
+    passage: Result<Passage, String>,
+    /// When it was read.
+    since: std::time::Instant,
+}
+
+/// How long a message waits for its Thread's live rows before it is shown
+/// as the log has it.
+const LIVE_ROWS_WAIT: std::time::Duration = std::time::Duration::from_millis(400);
+/// How long it waits for the Thread to open at all.
+const OPENING_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 impl Floats {
     pub(super) fn new() -> Self {
@@ -33,6 +55,7 @@ impl Floats {
             palette: None,
             shortcuts: None,
             exit: Default::default(),
+            landing: None,
         }
     }
 }
@@ -171,6 +194,7 @@ impl CockpitView {
         let palette = cx.new(|cx| Palette::new(scope, rows, here, query, cx));
         cx.subscribe_in(&palette, window, Self::on_palette_event).detach();
         let focus = palette.read(cx).input.focus_handle(cx);
+        self.search_messages(&palette, cx);
         self.floats.palette = Some(palette);
         window.focus(&focus, cx);
         cx.notify();
@@ -304,6 +328,7 @@ impl CockpitView {
                 cx.notify();
             }
             PaletteEvent::Dismiss => self.close_palette(cx),
+            PaletteEvent::Search => self.search_messages(palette, cx),
             PaletteEvent::Back => {
                 let query = palette.read(cx).parent_query.clone();
                 self.open_palette(PaletteScope::All, &query, window, cx);
@@ -331,7 +356,135 @@ impl CockpitView {
             Act::Adopt { path, into } => self.adopt_file(into, &path, window, cx),
             Act::NewProjectOn { machine, .. } => self.open_project_creator_on(machine, cx),
             Act::ConnectMachine => self.open_connections(cx),
+            Act::Message { thread, at, typed } => self.land_on_message(thread, at, &typed, window, cx),
         }
+    }
+
+    // ----------------------------------------------- search in past Threads
+
+    /// Ask every machine the window reaches for the messages that say what
+    /// is typed. Each answers on its own; one that refuses (an older Server)
+    /// has none to list.
+    fn search_messages(&mut self, palette: &Entity<Palette>, cx: &mut Context<Self>) {
+        let Some(typed) = palette.read(cx).searched().map(str::to_string) else {
+            return;
+        };
+        let machines: Vec<_> =
+            self.cockpit.read(cx).machines().filter(|machine| self.attached(*machine, cx)).collect();
+        palette.update(cx, |palette, cx| palette.asked(machines.clone(), cx));
+        for machine in machines {
+            let request = Request::Find { query: typed.clone() };
+            let asked = self.cockpit.update(cx, |cockpit, _| cockpit.search(machine, request));
+            let (typed, palette) = (typed.clone(), palette.downgrade());
+            self.when_answered(
+                asked,
+                move |view, answer, cx| {
+                    let found = match answer {
+                        Ok(Reply::Found(found)) => found,
+                        _ => Default::default(),
+                    };
+                    let messages = view.found_messages(machine, found.hits, cx);
+                    let _ = palette
+                        .update(cx, |palette, cx| palette.answered(&typed, machine, messages, found.total, cx));
+                },
+                cx,
+            );
+        }
+    }
+
+    /// The rows of `machine`'s hits.
+    fn found_messages(&self, machine: MachineId, hits: Vec<Hit>, cx: &gpui::App) -> Vec<Message> {
+        let now = ferrite_core::clock::system_time();
+        hits.into_iter()
+            .map(|hit| {
+                let thread = ThreadKey::new(machine, hit.thread);
+                let said = hit.said_ms.and_then(|ms| u64::try_from(ms).ok());
+                let said = said.map(|ms| std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms));
+                let age = said.map_or_else(SharedString::default, |at| ferrite_ui::age::since_label(at, now));
+                Message { thread, name: self.row_title(thread, cx), age, hit }
+            })
+            .collect()
+    }
+
+    /// The operator goes to the message at `at` in `thread`'s log: the
+    /// Thread opens as from any other row, and what stood round the message
+    /// is read back, for rows that no longer hold it.
+    fn land_on_message(
+        &mut self,
+        thread: ThreadKey,
+        at: u64,
+        typed: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.floats.landing = None;
+        self.land_on_thread(thread, cx);
+        if self.pane_for(thread).is_some() {
+            self.select_subject(thread, ferrite_core::activity::Subject::Main, window, cx);
+        }
+        let Some(words) = Query::of(typed).map(Rc::new) else {
+            return;
+        };
+        let request = Request::Around { thread: thread.thread(), at };
+        let asked = self.cockpit.update(cx, |cockpit, _| cockpit.search(thread.machine(), request));
+        self.when_answered(
+            asked,
+            move |view, answer, cx| {
+                let passage = match answer {
+                    Ok(Reply::Around { passage }) => passage
+                        .and_then(|read| Passage::of(thread.thread(), at, read))
+                        .ok_or_else(|| "That message is no longer in this thread".to_string()),
+                    Ok(_) => return,
+                    Err(error) => Err(format!("That message could not be read: {error}")),
+                };
+                let since = cx.background_executor().now();
+                view.floats.landing = Some(Landing { thread, words, passage, since });
+                view.settle_landing(cx);
+                cx.spawn(async move |view, cx| {
+                    cx.background_executor().timer(LIVE_ROWS_WAIT).await;
+                    let _ = view.update(cx, |view, cx| view.settle_landing(cx));
+                })
+                .detach();
+            },
+            cx,
+        );
+    }
+
+    /// Show the message the operator went to, once its Pane can: among the
+    /// Thread's live rows where they hold it, else as its log has it. One
+    /// that could not be read back is said in the Thread.
+    pub(super) fn settle_landing(&mut self, cx: &mut Context<Self>) {
+        let Some(landing) = self.floats.landing.take() else {
+            return;
+        };
+        let waited = cx.background_executor().now().saturating_duration_since(landing.since);
+        let index = self.pane_for(landing.thread);
+        let open = self.cockpit.read(cx).thread(landing.thread).filter(|open| open.history_loaded());
+        let live = open.map(|open| {
+            let blocks = ferrite_pane::pane::rendered_window(open.transcript().blocks());
+            landing.passage.as_ref().ok().and_then(|passage| passage.in_live(blocks))
+        });
+        let Some(index) = index.filter(|_| live.is_some() || waited >= LIVE_ROWS_WAIT) else {
+            if waited < OPENING_WAIT {
+                self.floats.landing = Some(landing);
+            }
+            return;
+        };
+        let Landing { thread, words, passage, .. } = landing;
+        let passage = match passage {
+            Ok(passage) => passage,
+            Err(why) => return self.cockpit.update(cx, |cockpit, _| cockpit.say(thread, why)),
+        };
+        let (message, passage) = match live.flatten() {
+            Some(message) => (message, None),
+            None => (passage.message(), Some(Rc::new(passage))),
+        };
+        self.panes[index].update(cx, |pane, _| pane.passage = passage);
+        self.sync_transcript(index, cx);
+        if let Some(transcript) = self.panes[index].read(cx).transcript() {
+            transcript.update(cx, |transcript, cx| transcript.land_on(message, words, cx));
+        }
+        cx.notify();
     }
 
     // ------------------------------------------------------ session import
