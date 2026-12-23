@@ -531,6 +531,7 @@ impl<V: View> Element for ViewElement<V> {
                                     &unread
                                 },
                             )
+                            && !window.focus_moved_through(&element_state.prepaint_range)
                         {
                             let prepaint_start = window.prepaint_index();
                             window.reuse_prepaint(element_state.prepaint_range.clone());

@@ -9,13 +9,7 @@ fn a_window_crossing_its_threshold_toasts_once(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("allowance-warning", 1);
     let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     tick(cx);
-    let report = |used_fraction: f32| SessionEvent::RateLimits {
-        five_hour: Some(ferrite_core::RateLimitWindow {
-            used_fraction,
-            resets_at: None,
-        }),
-        weekly: None,
-    };
+    let report = |used_fraction: f32| SessionEvent::RateLimits(ferrite_core::RateLimits::from([ferrite_core::RateLimitWindow::new(ferrite_core::LimitWindow::five_hour(), used_fraction, None)]));
     let toasts = |cx: &mut gpui::VisualTestContext| {
         cx.update(|window, cx| {
             use gpui::component::WindowExt as _;
@@ -31,6 +25,34 @@ fn a_window_crossing_its_threshold_toasts_once(cx: &mut TestAppContext) {
     fake.streams.borrow()[0].send(report(0.96)).unwrap();
     tick(cx);
     assert_eq!(toasts(cx), before + 2, "then 95%");
+}
+
+/// An important toast stays up, so the same one said again takes its place;
+/// another, and one that fades, stands beside it.
+#[gpui::test]
+fn an_important_toast_said_again_replaces_the_last(cx: &mut TestAppContext) {
+    let (core, _fake) = cockpit("important-toast", 1);
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    tick(cx);
+    let mut up_after = |title: &str, important| {
+        view.update_in(cx, |view, window, cx| {
+            use gpui::component::WindowExt as _;
+            let asked = ferrite_client::cockpit::Asked::Notification {
+                machine: view.cockpit.read(cx).first_machine(),
+                title: title.into(),
+                body: None,
+                sound: None,
+                important,
+            };
+            view.present(asked, window, cx);
+            window.notifications(cx).len()
+        })
+    };
+    let up = up_after("Memory is almost full", true);
+    assert_eq!(up_after("Memory is almost full", true), up);
+    assert_eq!(up_after("CPU is overloaded", true), up + 1);
+    assert_eq!(up_after("Tests passed", false), up + 2);
+    assert_eq!(up_after("Tests passed", false), up + 3);
 }
 
 #[gpui::test]

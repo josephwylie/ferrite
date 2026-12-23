@@ -1403,7 +1403,7 @@ fn the_panel_slides_shut_when_focus_moves_to_a_draft(cx: &mut TestAppContext) {
     display_frames(cx);
     let mid = panel_width(cx).expect("still sliding");
     assert!(
-        mid > 0. && mid < crate::cockpit::panel::least_w(),
+        mid > 0. && mid < ferrite_ui::theme::SIDE_PANEL_DEFAULT_W,
         "narrowing: {mid}"
     );
     settle(cx);
@@ -1415,7 +1415,7 @@ fn the_panel_slides_shut_when_focus_moves_to_a_draft(cx: &mut TestAppContext) {
 /// sections at once.
 #[gpui::test]
 fn a_preview_opens_at_the_panels_width(cx: &mut TestAppContext) {
-    use crate::cockpit::panel::least_w;
+    use ferrite_ui::theme::SIDE_PANEL_DEFAULT_W;
     use ferrite_ui::theme::S6;
     ferrite_ui::motion::testing::drive();
     let (view, cx) = panel_window("motion-panel-preview", cx);
@@ -1430,7 +1430,7 @@ fn a_preview_opens_at_the_panels_width(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     let width = view.read_with(cx, |view, cx| view.panel_column_w(cx));
-    assert_eq!(width, least_w(), "the Thread's one width");
+    assert_eq!(width, SIDE_PANEL_DEFAULT_W, "the one width");
     assert_eq!(panel_width(cx), Some(width), "at once");
     let card_right = 1600. - ferrite_ui::theme::WINDOW_PAD - width;
     assert!((solo_card_right(&view, cx) - card_right).abs() <= 1.);
@@ -1444,7 +1444,7 @@ fn a_preview_opens_at_the_panels_width(cx: &mut TestAppContext) {
 
     view.update(cx, |view, cx| view.close_preview(0, cx));
     cx.run_until_parked();
-    assert_eq!(panel_width(cx), Some(least_w()));
+    assert_eq!(panel_width(cx), Some(SIDE_PANEL_DEFAULT_W));
     assert!(
         cx.debug_bounds("panel-sections").is_some(),
         "the sections, at once"
@@ -2312,11 +2312,13 @@ fn the_model_picker_opens_in_place_and_then_rests(cx: &mut TestAppContext) {
 
 /// A Read row's path is a link painted over the row's press overlay: a click
 /// on it opens the file in Files and leaves the row folded, while a click on
-/// the verb unfolds the row as before.
+/// the verb unfolds the row as before. Resting on the row names the whole path.
 #[gpui::test]
 fn a_read_rows_path_opens_in_files_and_its_verb_unfolds_the_row(cx: &mut TestAppContext) {
     let (core, fake, workspace) = bound_cockpit("read-row-path", Provider::Claude);
-    let file = workspace.join("notes.md");
+    let folder = workspace.join("docs").join(".notes");
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("notes.md");
     std::fs::write(&file, "notes\n").unwrap();
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     hide_panel(&view, cx);
@@ -2343,6 +2345,10 @@ fn a_read_rows_path_opens_in_files_and_its_verb_unfolds_the_row(cx: &mut TestApp
     let path = cx.debug_bounds("tool-call").expect("its path");
     assert!(path.left() > row.left() + px(8.), "the verb stands before the path");
     let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
+
+    let tip = super::machines::tooltip_at(cx, path.center()).expect("the name's tip");
+    // A long path wraps.
+    assert_eq!(tip.replace(' ', ""), file.display().to_string().replace(' ', ""));
 
     // The verb: the row's press, the path's link not reached.
     cx.simulate_click(

@@ -61,6 +61,7 @@ fn comment(kind: WirePrCommentKind, author: &str, body: &str) -> WirePrComment {
         created_at: "2026-11-11".into(),
         resolved: false,
         outdated: false,
+        thread: None,
         replies: Vec::new(),
     }
 }
@@ -82,9 +83,12 @@ fn full_pr() -> WirePr {
         deletions: None,
         state: WirePrState::Open,
         draft: false,
+        head_oid: None,
+        viewer_is_author: false,
         head: "feature/7".into(),
         base: "main".into(),
         merge: ferrite_core::protocol::WireMerge::Clean,
+        merging: Default::default(),
         sync: ferrite_core::protocol::WireSync::Unknown,
         checks: vec![WireCheck {
             name: "fmt".into(),
@@ -229,6 +233,61 @@ fn the_footer_opens_the_prs_from_an_empty_board(cx: &mut TestAppContext) {
     world.view.read_with(cx, |view, cx| {
         assert_eq!(view.prs.read(cx).project(), Some(world.project))
     });
+}
+
+/// Usage opened over the PRs gives them back on Escape, and then the PRs
+/// give back the board.
+#[gpui::test]
+fn escape_on_usage_goes_back_to_the_prs_it_opened_over(cx: &mut TestAppContext) {
+    let (_world, cx) = world("prs-under-usage", 0, two_rows(), false, cx);
+    click(cx, "nav-pull-requests");
+    lands(cx, "prs-row-7");
+    click(cx, "nav-usage");
+    assert!(shows(cx, "usage-page") && !shows(cx, "prs-board"));
+    cx.simulate_keystrokes("escape");
+    tick(cx);
+    assert!(shows(cx, "prs-row-7") && !shows(cx, "usage-page"));
+    cx.simulate_keystrokes("escape");
+    tick(cx);
+    assert!(!shows(cx, "prs-board"));
+}
+
+/// Tab on Usage reaches "Sign in again", and Enter there shows the account
+/// in Settings.
+#[gpui::test]
+fn the_keyboard_reaches_sign_in_again(cx: &mut TestAppContext) {
+    use ferrite_core::protocol::{ProviderState, ServerMessage, WireAccount, WireAccountState};
+    let (world, cx) = world("usage-keys", 1, two_rows(), false, cx);
+    let view = &world.view;
+    let expired = ServerMessage::Providers {
+        revision: 0,
+        providers: vec![ProviderState {
+            provider: Provider::Codex,
+            live_sessions: 0,
+            models: Vec::new(),
+            limits: None,
+            accounts: vec![WireAccountState {
+                account: WireAccount::Cli,
+                label: Default::default(),
+                limits: Default::default(),
+                reading: false,
+                sign_in_expired: true,
+            }],
+        }],
+    };
+    view.update(cx, |view, cx| view.cockpit.update(cx, |cockpit, _| cockpit.fixture_task_alert(expired)));
+    click(cx, "nav-usage");
+    lands(cx, "usage-codex-0-sign-in");
+    let enter = |cx: &mut gpui::VisualTestContext| {
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
+        tick(cx);
+        view.read_with(cx, |view, cx| view.settings_open(cx))
+    };
+    assert!(!enter(cx));
+    cx.simulate_keystrokes("tab");
+    tick(cx);
+    assert!(enter(cx), "Enter opens Settings");
 }
 
 /// A focused Thread whose branch has no PR no longer leaves the button
@@ -643,4 +702,113 @@ fn a_filter_reads_its_own_list(cx: &mut TestAppContext) {
     assert!(!shows(cx, "prs-row-7"));
     click(cx, "prs-filter-Open");
     lands(cx, "prs-row-7");
+}
+
+/// The PR whose detail shows.
+fn shown_pr(world: &World, cx: &mut gpui::VisualTestContext) -> Option<u64> {
+    world.view.read_with(cx, |view, cx| view.prs.read(cx).detail_shown())
+}
+
+/// The row the keyboard is on is the one ⏎ opens, whether ⇥ or an arrow
+/// reached it, and each goes on from where the other left it.
+#[gpui::test]
+fn enter_opens_the_row_the_keyboard_is_on(cx: &mut TestAppContext) {
+    use super::panel_focus::activate;
+    let (world, cx) = world("prs-enter-row", 1, two_rows(), false, cx);
+    world.view.update(cx, |view, cx| view.open_prs(Some(world.project), cx));
+    lands(cx, "prs-row-7");
+    tick(cx);
+
+    cx.simulate_keystrokes("tab");
+    activate("enter", cx);
+    assert_eq!(shown_pr(&world, cx), Some(7), "the first row, by ⇥");
+    cx.simulate_keystrokes("escape");
+    tick(cx);
+    assert!(shows(cx, "prs-rows"), "back on the list");
+
+    cx.simulate_keystrokes("tab");
+    activate("enter", cx);
+    assert_eq!(shown_pr(&world, cx), Some(3), "⇥ goes on from the row left, to the second");
+    cx.simulate_keystrokes("escape");
+    tick(cx);
+    cx.simulate_keystrokes("shift-tab");
+    activate("enter", cx);
+    assert_eq!(shown_pr(&world, cx), Some(7), "and ⇧⇥ back to the first");
+    cx.simulate_keystrokes("escape");
+    tick(cx);
+    cx.simulate_keystrokes("down");
+    activate("enter", cx);
+    assert_eq!(shown_pr(&world, cx), Some(3));
+    cx.simulate_keystrokes("escape");
+    tick(cx);
+
+    cx.simulate_keystrokes("up");
+    activate("enter", cx);
+    assert_eq!(shown_pr(&world, cx), Some(7), "↑ from the row ⇥ reached");
+    cx.simulate_keystrokes("escape");
+    tick(cx);
+    cx.simulate_keystrokes("down");
+    cx.simulate_keystrokes("shift-tab");
+    activate("enter", cx);
+    assert_eq!(shown_pr(&world, cx), Some(7), "⇧⇥ from the row ↓ reached");
+}
+
+/// ⇥ goes round what is over the Thread and ⇧⇥ goes round it the other
+/// way, from its first control to its last too.
+#[gpui::test]
+fn shift_tab_goes_round_what_is_open_as_tab_does(cx: &mut TestAppContext) {
+    let (world, cx) = world("prs-shift-tab-round", 1, two_rows(), false, cx);
+    let step = |key: &str, cx: &mut gpui::VisualTestContext| {
+        cx.simulate_keystrokes(key);
+        tick(cx);
+        cx.update(|window, cx| window.focused(cx)).expect("something has the keyboard")
+    };
+    for page in ["Settings", "the project card", "Pull requests"] {
+        let open = |cx: &mut gpui::VisualTestContext| {
+            match page {
+                "Settings" => cx.simulate_keystrokes("cmd-,"),
+                "the project card" => world.view.update(cx, |view, cx| view.open_project_creator(cx)),
+                _ => world.view.update(cx, |view, cx| view.open_prs(Some(world.project), cx)),
+            }
+            tick(cx);
+            if page == "Pull requests" {
+                lands(cx, "prs-row-7");
+                tick(cx);
+            }
+        };
+        open(cx);
+        let mut round = vec![step("tab", cx)];
+        loop {
+            let next = step("tab", cx);
+            if next == round[0] {
+                break;
+            }
+            assert!(!round.contains(&next) && round.len() < 99, "{page}: ⇥ comes round");
+            round.push(next);
+        }
+        match page {
+            // Its two rows, and Open, Closed and All.
+            "Pull requests" => assert_eq!(round.len(), 5, "{page}"),
+            "the project card" => {
+                let name = world.view.read_with(cx, |view, cx| {
+                    view.project_card(cx).unwrap().read(cx).name.read(cx).focus_handle(cx)
+                });
+                assert!(round.contains(&name), "{page}: its Name field");
+            }
+            _ => assert!(round.len() > 2, "{page}"),
+        }
+        let mut back: Vec<_> = round.iter().map(|_| step("shift-tab", cx)).collect();
+        back.reverse();
+        assert!(back == round, "{page}: ⇧⇥ from the first control goes to the last, and on");
+
+        cx.simulate_keystrokes("escape");
+        tick(cx);
+        open(cx);
+        let last = step("shift-tab", cx);
+        step("tab", cx);
+        assert!(step("shift-tab", cx) == last, "{page}: ⇧⇥ first reaches the last control");
+        cx.simulate_keystrokes("escape");
+        tick(cx);
+        assert!(!world.view.read_with(cx, |view, cx| view.thread_covered(cx)), "{page} closed");
+    }
 }

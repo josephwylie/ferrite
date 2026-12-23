@@ -623,12 +623,10 @@ fn escape_dismisses_the_cite_button(cx: &mut TestAppContext) {
     });
 }
 
-/// A selection offers Cite alone, even where the agent could fork a side
-/// chat: side chats open from the Panel's `+` menu, not a selection.
+/// A selection offers Cite alone where the agent can start no side chat.
 #[gpui::test]
-fn a_selection_offers_cite_alone(cx: &mut TestAppContext) {
+fn a_selection_offers_cite_alone_where_no_side_chat_can_start(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("selection-cite-alone", 1);
-    *fake.native_controls.borrow_mut() = true;
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     cx.simulate_resize(gpui::size(px(1000.), px(700.)));
     fake.streams.borrow()[0]
@@ -647,7 +645,7 @@ fn a_selection_offers_cite_alone(cx: &mut TestAppContext) {
     let cite = cx.debug_bounds("selection-reply-quote").expect("Cite is offered");
     let pill = cx.debug_bounds("selection-reply").unwrap();
     assert_eq!(pill, cite, "the pill is Cite alone");
-    assert!(cx.debug_bounds("selection-side-chat").is_none());
+    assert!(cx.debug_bounds("selection-reply-aside").is_none());
 }
 
 /// The Cite button goes when its selection does (a press away), and fades
@@ -857,7 +855,7 @@ fn the_cite_button_stays_under_the_pointer_and_its_press_fires(cx: &mut TestAppC
     cx.simulate_mouse_up(word, gpui::MouseButton::Left, gpui::Modifiers::none());
     tick(cx);
     cx.executor().advance_clock(Duration::from_millis(
-        ferrite_ui::theme::SELECTION_CITE_MULTI_CLICK_MS + 50,
+        ferrite_ui::theme::DOUBLE_PRESS_MS + 50,
     ));
     tick(cx);
     assert!(offered(&view, cx), "a double-click's word offers the button");

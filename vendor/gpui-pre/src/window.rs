@@ -1377,6 +1377,7 @@ pub struct Window {
     #[cfg(feature = "profiler")]
     window_profiler: profiler::WindowProfiler,
     last_input_modality: InputModality,
+    key_is_held: bool,
     touch_gestures: TouchGestureRecognizer,
     touch_prediction_enabled: bool,
     long_press_timer: Option<Task<()>>,
@@ -2218,6 +2219,7 @@ impl Window {
             #[cfg(feature = "profiler")]
             window_profiler: profiler::WindowProfiler::new(handle.window_id())?,
             last_input_modality: InputModality::Mouse,
+            key_is_held: false,
             touch_gestures: TouchGestureRecognizer::new(
                 cx.platform
                     .gestures()
@@ -3282,6 +3284,12 @@ impl Window {
         self.last_input_modality == InputModality::Keyboard
     }
 
+    /// Whether the key event now being dispatched is a held key repeating
+    /// (`KeyDownEvent::is_held`), for the actions it runs.
+    pub fn key_is_held(&self) -> bool {
+        self.key_is_held
+    }
+
     pub(crate) fn last_input_was_touch(&self) -> bool {
         self.last_input_modality == InputModality::Touch
     }
@@ -3992,6 +4000,19 @@ impl Window {
     /// elements did not paint again but are on screen all the same.
     pub fn drawn_hitboxes(&self) -> impl Iterator<Item = HitboxId> + '_ {
         self.rendered_frame.hitboxes.iter().map(|hitbox| hitbox.id)
+    }
+
+    /// Ferrite's patch: focus has moved since the last frame, from or to an
+    /// element that frame drew in `range`. `Window::focus` redraws every view,
+    /// but not for a move made while drawing.
+    pub(crate) fn focus_moved_through(&self, range: &Range<PrepaintStateIndex>) -> bool {
+        let last = &self.rendered_frame;
+        let nodes = range.start.dispatch_tree_index..range.end.dispatch_tree_index;
+        self.focus != last.focus
+            && [self.focus, last.focus].into_iter().flatten().any(|focus| {
+                let node = last.dispatch_tree.focusable_node_id(focus);
+                node.is_some_and(|node| nodes.contains(&node.index()))
+            })
     }
 
     pub(crate) fn reuse_paint(&mut self, range: Range<PaintIndex>) {
@@ -6083,7 +6104,11 @@ impl Window {
         if let Some(any_mouse_event) = event.mouse_event() {
             self.dispatch_mouse_event(any_mouse_event, cx);
         } else if let Some(any_key_event) = event.keyboard_event() {
+            self.key_is_held = any_key_event
+                .downcast_ref::<KeyDownEvent>()
+                .is_some_and(|key_down| key_down.is_held);
             self.dispatch_key_event(any_key_event, cx);
+            self.key_is_held = false;
         } else if let Some(touch_event) = event.touch_event() {
             self.dispatch_touch_event(touch_event, cx);
         }

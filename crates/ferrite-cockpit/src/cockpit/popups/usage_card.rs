@@ -8,6 +8,7 @@
 
 use ferrite_core::account::Account;
 use ferrite_core::roster::PaneIdentity;
+use ferrite_core::LimitWindow;
 use ferrite_pane::pane::{AccountChoice, AccountChoices, PlanUsage};
 use ferrite_settings::accounts::Runnable;
 
@@ -65,7 +66,7 @@ pub(super) fn thread_usage(
         .map(|each| AccountChoice {
             account: each.account.clone(),
             name: each.name.clone(),
-            weekly: each.limits.weekly.map(|weekly| weekly.used_fraction),
+            weekly: each.limits.get(&LimitWindow::weekly()).map(|weekly| weekly.used_fraction),
         })
         .collect();
     let Some(accounts) = AccountChoices::offered(active, choices, pin.cloned()) else {
@@ -77,7 +78,7 @@ pub(super) fn thread_usage(
     });
     match shown {
         Some(shown) => PlanUsage {
-            limits: shown.limits.into(),
+            limits: shown.limits,
             plan: shown.plan,
             accounts: Some(accounts),
         },

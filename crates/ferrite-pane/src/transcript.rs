@@ -187,6 +187,8 @@ pub struct TranscriptPresentation<'a> {
     /// The running turn's header and live row (`pane::working_tail`): the
     /// header under its prompt, the live row after the last row.
     pub working: Option<WorkingTail>,
+    /// The messages on their way to the agent, oldest first.
+    pub unread: Vec<Unread>,
     /// The row after the last (the pending Decision).
     pub tail: Option<TranscriptTail>,
     /// The call a pending Decision gates: hidden while it waits.
@@ -285,6 +287,22 @@ pub struct Earlier {
     pub copyable: bool,
 }
 
+/// A message in the chat that its agent has not read yet
+/// (`Delivery::in_chat`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unread {
+    /// Its id in the Thread's queue, which its acts name.
+    pub id: Rc<str>,
+    pub text: Rc<str>,
+    /// It joins the running turn, rather than opening one.
+    pub steer: bool,
+    /// It can still be edited or removed.
+    pub takes_back: bool,
+    pub sends_now: bool,
+    /// Its files are on their way to the agent's machine, and its turn waits.
+    pub uploading: bool,
+}
+
 impl TranscriptInput {
     /// What the rows are projected with.
     fn shape(&self) -> RowShape {
@@ -316,6 +334,7 @@ impl TranscriptInput {
                     _ => None,
                 })
                 .collect(),
+            unread: self.presentation.unread.clone(),
             tail: self.presentation.tail.clone(),
             pending_call: self.presentation.pending_call.clone(),
             note: self.presentation.note.clone(),
@@ -348,6 +367,9 @@ pub enum TranscriptEvent {
     /// the Block that showed the passage: a Reply chip in the Pane's tray
     /// (`Composer::reply`).
     Reply(ferrite_core::replies::Reply, Option<BlockId>, Option<gpui::base::TextSelectionAnchor>),
+    /// A selection's `Ask in side chat`: the passage, for the Thread's side
+    /// chat.
+    AskAside(ferrite_core::replies::Reply),
     /// A background call's `View live output ▸`: the Background tasks
     /// pane.
     OpenBackground,
@@ -358,6 +380,8 @@ pub enum TranscriptEvent {
     /// (`#N`, or its forge address) pressed: that PR's native detail, or
     /// its forge `url` where no Project of this repository reads it.
     OpenPullRequest { number: u64, url: String },
+    /// An act on a message the agent has not read yet, by its id.
+    Unread(String, crate::cell::QueuedAct),
     /// A next step pressed: its words, sent as the next prompt.
     Send(String),
     /// The boundary row's `Copy full history`: the whole conversation to
@@ -365,6 +389,9 @@ pub enum TranscriptEvent {
     CopyFullHistory,
     /// A Delegate's divider pressed: the Thread that delegated it.
     OpenParent,
+    /// The find bar pressed, which hides the press from the Pane: the
+    /// operator is in it.
+    FindPressed,
 }
 
 /// A stable GPUI entity for one Pane Subject's heavy transcript subtree.
@@ -443,10 +470,10 @@ pub struct TranscriptView {
     texts: Vec<(usize, RunText)>,
     /// The find bar, while it is open (⌘F).
     find: Option<find::TranscriptFind>,
-    /// The Cite button a finished selection offers (`reply`), and where
-    /// the left press that may be selecting landed.
+    /// The Cite button a finished selection offers (`reply`).
     reply: Option<reply::SelectionReply>,
-    pressed_at: Option<gpui::Point<gpui::Pixels>>,
+    /// The last left press was in here (`hold_selection`).
+    holds_selection: bool,
     /// A message's or a link's menu, while open (`message_menu`).
     message_menu: Option<message_menu::MessageMenu>,
     /// The answers pinned as chapters (`message_menu`), by last block.
@@ -490,6 +517,7 @@ impl TranscriptView {
                 focused: false,
                 reading_size: Default::default(),
                 working: None,
+                unread: Vec::new(),
                 tail: None,
                 pending_call: None,
                 workspace: None,
@@ -537,11 +565,7 @@ impl TranscriptView {
         );
         let scroll = TranscriptScroll::new(rows.len());
         scroll.scroll_to_bottom();
-        let scope = if input.presentation.focused {
-            gpui::base::TextSelectionScopeId::default()
-        } else {
-            input.presentation.selection_scope
-        };
+        let scope = input.presentation.selection_scope;
         let linked = LinkedProse::new(target_context(&input));
         let times = answer_times(&input.body.blocks);
         // Chromium came up (the first visual asked for it): draw the
@@ -586,7 +610,7 @@ impl TranscriptView {
             texts: Vec::new(),
             find: None,
             reply: None,
-            pressed_at: None,
+            holds_selection: false,
             message_menu: None,
             pinned: HashSet::new(),
             row_views: HashMap::new(),
@@ -725,7 +749,7 @@ impl TranscriptView {
                 .rows()
                 .iter()
                 .rev()
-                .find(|row| !matches!(row.kind(), RowKind::Working | RowKind::LiveTail | RowKind::Tail))
+                .find(|row| !row.kind().trails())
                 .map(|row| row.id().clone());
             let previous = self.rows.clone();
             if namespace_changed {
@@ -740,6 +764,10 @@ impl TranscriptView {
                     self.reproject();
                 }
             }
+            let read = match namespace_changed {
+                true => Vec::new(),
+                false => self.note_read(&previous),
+            };
             let send_pending = std::mem::take(&mut self.jump_to_new_prompt);
             // What was moving the old history's viewport has nothing to
             // move in the new one.
@@ -761,7 +789,7 @@ impl TranscriptView {
             {
                 self.streamed_at = Some(cx.background_executor().now());
             }
-            self.note_arrivals(tail, send_pending && !namespace_changed, cx);
+            self.note_arrivals(tail, send_pending && !namespace_changed, &previous, &read, cx);
             let live: HashSet<&str> = self
                 .input
                 .body
@@ -775,12 +803,7 @@ impl TranscriptView {
             if disclosure_changed || reading_changed || working_toggled {
                 self.scroll.remeasure_all();
             }
-            let scope = if self.input.presentation.focused {
-                gpui::base::TextSelectionScopeId::default()
-            } else {
-                self.input.presentation.selection_scope
-            };
-            self.document.set_scope(scope, cx);
+            self.document.set_scope(self.selection_scope(), cx);
             if content_changed || disclosure_changed || shape_changed || workspace_changed {
                 self.sync_members(cx);
             }
@@ -822,7 +845,7 @@ impl TranscriptView {
             .rows()
             .iter()
             .rev()
-            .find(|row| !matches!(row.kind(), RowKind::Working | RowKind::LiveTail | RowKind::Tail))
+            .find(|row| !row.kind().trails())
             .map(|row| &**row)
     }
 
@@ -1049,7 +1072,7 @@ impl TranscriptView {
                     .rows()
                     .iter()
                     .enumerate()
-                    .rfind(|(_, row)| row.kind() == RowKind::Prompt)
+                    .rfind(|(_, row)| matches!(row.kind(), RowKind::Prompt | RowKind::Unread))
                 else {
                     return;
                 };
@@ -1186,6 +1209,7 @@ impl TranscriptView {
         if matches!(
             row.kind(),
             RowKind::Tail
+                | RowKind::Unread
                 | RowKind::Working
                 | RowKind::LiveTail
                 | RowKind::TurnFold
@@ -1224,6 +1248,7 @@ impl TranscriptView {
                 expanded,
                 &self.input.presentation.skills,
                 &self.input.presentation.agents,
+                &pane::LONE_FILE,
                 selection,
             );
         }
@@ -1654,11 +1679,8 @@ impl Render for TranscriptView {
                     .id("transcript-controls-end")
                     .track_focus(&self.controls_end),
             )
-            .text_selection_scope(if self.input.presentation.focused {
-                gpui::base::TextSelectionScopeId::default()
-            } else {
-                self.input.presentation.selection_scope
-            });
+            .on_mouse_down_out(cx.listener(Self::pressed_elsewhere))
+            .text_selection_scope(self.selection_scope());
         let latest = self.scroll_to_end_pill(cx);
         let reply = self.reply_float(window, cx);
         let message_menu = self.message_menu_float(cx);

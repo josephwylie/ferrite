@@ -85,39 +85,49 @@ that happened to touch it, and nothing in the code said whose a field was.
   `PrsEvent`: the root asks the forge for a list and hands the answer to the
   view to wait on, reads an opened PR, gives the board back, or opens the
   Project card. Whether the PRs stand in the board's place stays the root's
-  `destination`, shared with the Factory. An open PR's body is the PR
+  `destination`, shared with the Factory and Usage
+  (`ferrite_settings::usage`, made anew at each visit; it reads what
+  Settings › Accounts reads and emits only its leaving). An open PR's body is the PR
   reader's (the eighth, below), which the view holds as its child and
   draws.
 - **The Side chat is the sixth.** `SideChatView` (`ferrite_prs::side_chat`
   since the 2026-11-26 amendment; the root's side is
   `cockpit/side_chat_view.rs`) owns every Thread's side chats in one
-  view: each tab's field, title and fork once it lands, the tab each
-  Panel last showed, the forks still on their way, the field's wait for
-  the keyboard, and a Trash waiting for its second press. One view, not
+  view: each chat's Composer, title and fork once it lands, its tab shown
+  or closed, the forks still on their way, and a Delete waiting for its
+  second press. One view, not
   one per Thread: a landed fork names the Thread it was made from
   (`fork_of` on the window's focus ask), and the view holds the one tab
-  each Thread's fork is on its way to, kept after the tab closes so the
-  fork is retired when it lands. A Server from before the `fork_of`
+  each Thread's fork is on its way to, kept after the chat is deleted so
+  the fork is retired when it lands. A Server from before the `fork_of`
   capability names none, and then the one Thread waiting takes the
   fork; with two waiting, neither does. The Panel draws it as
   the body of whichever side chat it shows, and the view reads which
   that is with its inputs, so the root no longer tends it every frame.
-  It emits `SideChatEvent`: a question for a fork, Bring back, Trash.
+  It emits `SideChatEvent`: Bring back, Trash.
   The fork is a Thread of the engine, so asking for it, binding it when
-  it lands and retiring it with its tab stay the root's, as does which
-  Surface the Panel shows.
+  it lands and retiring it with its chat stay the root's, as does which
+  Surface the Panel shows. The fork has a Pane of the root's, after the
+  roster's (`wanted_panes`), and the side chat draws its cell as the
+  Factory draws a Worker's (`CellSlot`): its transcript, requests,
+  Composer and menus are every Pane's, with nothing of its own. The root
+  says which Pane the keys act on (`focused`), the side chat's while the
+  operator is in it, apart from the one on the board (`board_pane`), whose
+  head and Panel the window draws. So the Decision keys, Escape and ⌘⏎ act
+  on the side chat's fork, never on the Thread beside it. The fork has no nav row, so its owner's row says that it waits, parked or not.
 - **The Terminal is the seventh.** `TerminalsView`
   (`cockpit/tools/terminal.rs`) owns every Thread's shells in one view:
-  each tab's number and its shell or why it would not start, what the
-  `⋯` menu set, the shown shell's wait for the keyboard, and whether a
+  each tab's number and its shells, or why one would not start, each
+  shell's title and find bar, what the `⋯` menu set, the shown shell's wait for the keyboard, and whether a
   right-click found a selection. One view, not one per Thread: what the
   `⋯` menu sets is the window's, not a Thread's. Each shell is
   already an entity of its own, `ferrite-terminal`'s, which the view
   hears. The Panel draws it as the body of whichever shell it shows, and
   the view reads which that is with its inputs, so the root no longer
   tends the shell's keyboard every frame. It emits `TerminalsEvent`:
-  Attach, a menu or the `⋯` Menu button, an address opened, Try again, a
-  shell ended. A shell starts in the Thread's folder, on the window's
+  Attach, a menu or the `⋯` Menu button, an address opened, New, Split,
+  Close, Try again, a title changed, a shell ended. Closing may need the
+  operator's word, so the root asks and then tells the view. A shell starts in the Thread's folder, on the window's
   machine, so the root hands the view both to start it with, and again
   for Try again. Which Surface the Panel shows, its tabs and the
   context menu stay the root's; the menu's rows it reads from the view.
@@ -186,16 +196,15 @@ that happened to touch it, and nothing in the code said whose a field was.
   (`cockpit/background_work.rs`) owns every Thread's background work as
   the window keeps it: each stop sent, by Thread, Session generation and
   what it ends, where it stands and the count that tells one send's timer
-  from another's, and the Background Surface's cards turned from how they
-  start. One view for the window, with no render of its own: the root
-  draws it wherever it shows, as the line under Main's transcript, the
-  Overview's `Background tasks` section and the Background Surface's body,
-  and the `Background work` dialog reads its `Stop` from it. Each reads
+  from another's, the lines opened on their tree, and the Background
+  Surface's cards turned from how they start. One view for the window, with
+  no render of its own: the root draws it wherever it shows, as the line
+  under Main's transcript and the tree under it, the Overview's `Background
+  tasks` section and the Background Surface's body. Each reads
   the Thread's running and finished work, the refusals of its stops and
   whether the Session can stop a command through `background_inputs`. It
-  emits `BackgroundEvent`: `Details`, a row of the section, an agent
-  card's `Open`, the line's `Stop`, a stop square; the dialog's `Open
-  subagent` is its own `BackgroundDialogEvent::OpenThread`. A stop is a Server call, so
+  emits `BackgroundEvent`: a row of the section, an agent's row or
+  branch, the line's `Stop`, a stop square. A stop is a Server call, so
   the root checks the Session still runs the work, tells the view it was
   sent, sends it and tells the view of a refusal; the view's own timer
   offers `Retry`. Each frame the root's pump has the view forget the
@@ -205,7 +214,7 @@ that happened to touch it, and nothing in the code said whose a field was.
   amendment of 2026-11-21). `AgentDrillsView` (`cockpit/agent_pane.rs`)
   held agents open in the Panel; a Subagent now has one view, its full
   chat in the Pane, so the view went. The compact transcript it shared
-  with the side chat (`sync_compact_transcript`) is the side chat's.
+  with the side chat is gone too: a side chat's is a Pane's.
 - **The Overview is the thirteenth.** `OverviewView`
   (`cockpit/panel/overview.rs`) owns what the Panel's Overview keeps for
   every Thread: the Changes section's unfolded files, the hunks each read
@@ -275,8 +284,9 @@ that happened to touch it, and nothing in the code said whose a field was.
 - **The Browser's chrome is the seventeenth, and the Browser's first
   slice.** `BrowserChromeView` (`cockpit/browser/chrome.rs`) owns what each
   Thread's Browser keeps above its page: the address field, the page
-  address it last took from the Server, which tells an edit from it, and
-  whether a new tab is being entered, while no page's controls apply. One
+  address it last took from the Server, which tells an edit from it,
+  whether a new tab is being entered, while no page's controls apply, and
+  the find bar over the page. One
   view for the window, by Thread, with no render of its own: the root has
   it draw the tab strip and the address row above the page
   (`browser_body`), reading the Thread's tabs, the active one, whether a
@@ -375,7 +385,8 @@ that happened to touch it, and nothing in the code said whose a field was.
   note. Answering is a Server call, so the root asks the view for the
   note, tells the Server and, for option 2, hands the view the rule to
   keep; each frame it answers the approvals a rule covers. The chords
-  (⌘⏎, ⇧⌘⏎, ⌘.) and ↵ on an empty line stay the root's: they read none of
+  (⌘⏎, whose act is one table over where the Composer stands,
+  `cockpit/sends/command_enter.rs`; ⇧⌘⏎, ⌘.) and ↵ on an empty line stay the root's: they read none of
   the view's state but a ready question's answers, and answer the Server,
   ⌘⏎ from across the room too. The open Decision is core's, and its reply
   error the Pane's. A gone Thread's rules go with it.
@@ -676,9 +687,10 @@ A page's right-click menu is the third. What it keeps on the root's
 the pump writes as it reads the engine (`serve_page_requests`), and where
 the pointer was (`pointer`), a cell the page area's mouse-down sets
 without reaching either view. The menu is a context menu in the popup
-slot (ADR 0043), whose rows and verbs the root builds and runs
-(`cockpit/browser/page_menu.rs`). No listener writes its state, so a view
-would add an event for a popup the root opens anyway.
+slot (ADR 0043), whose rows the root builds and whose verbs it runs with
+the Browser's keys and its row's buttons (`cockpit/browser/verbs.rs`). No
+listener writes its state, so a view would add an event for a popup the
+root opens anyway.
 
 The provider's control of the Browser's pages is the fourth. `Controls`
 (`cockpit/browser/controls.rs`) keeps the controls the Server asked for and
@@ -715,12 +727,15 @@ said (`state`), which owner it said they are for (`owner`), the live pages
 realized in the engine (`pages`), the tabs the engine refused (`failed`),
 the pages that pause together (`native_peers`), the notice (`error`), the
 Browsers to reveal (`reveal`), the revisions sent for an echo (`sent`) and
-what the pages said since the last frame (`events`). The pump writes
+what the pages said since the last frame (`events`). Each Browser also
+keeps where the keyboard is in it (`keyboard`, `cockpit/browser/keyboard.rs`),
+since only the root sees every page, field and popup. The pump writes
 nearly all of it as it reads the Server and the engine. The rest comes
 from `browser_action`, which a press reaches through the chrome's events
 and which is a Server call that ends in revealing a Surface. A view would
 pass that through events and still need the root for the Server, the
-Surfaces and the Panes. A gone Thread's Browser goes in
+Surfaces and the Panes. The recent pages an empty tab lists are a view's
+(`BrowserStartView`, `cockpit/browser/start.rs`), one for the window. A gone Thread's Browser goes in
 `forget_gone_threads`.
 
 The Review beside a Pane is the seventh. What the Review keeps is its
@@ -1350,8 +1365,7 @@ Cockpit, and each of its tests opened a Cockpit window.
   `read(&Q, &App) -> Option<T>`, `None` once its owner is gone. The root
   makes it over itself as it makes the view
   (`Source::of(&root, |root, query, cx| root.archive_inputs(query, cx))`).
-  `Q` is what the view asks to be answered: the Archive's search, the
-  `Background work` dialog's Thread.
+  `Q` is what the view asks to be answered: the Archive's search.
 - **The read cannot write.** It takes `&App`, so a draw through it cannot
   update the root. It reads the root as an entity, so a root notify still
   redraws the view, as the read through the handle did (`tracking_reads`);
@@ -1368,14 +1382,12 @@ Cockpit, and each of its tests opened a Cockpit window.
   window of its own. The test hands it a `Source` over an entity of its
   own and notifies that entity as the root would; `record` hears what the
   view emits. Whole-window tests stay for what the root wires: one
-  journey through the Archive, the dialog's opening, closing and `Stop`.
-- **The first two.** The Archive's list is `ferrite_factory::archive`, a
+  journey through the Archive.
+- **The first.** The Archive's list is `ferrite_factory::archive`, a
   crate that builds and tests without the Cockpit, the Engine and the
   Server: `cargo tree -p ferrite-factory` reaches none of them, and
   `scripts/ci_scope.py` forbids it the Cockpit. The search's matching is
-  core's (`Task::matches`). The `Background work` dialog reads through a
-  `Source` where it is, in the Cockpit, until the background work's own
-  crate exists. The other root handles (19 files) move one view at a
+  core's (`Task::matches`). The other root handles (19 files) move one view at a
   time, each keeping its handle until it does.
 - **The Factory's leaves follow.** The New task sheet, the Rework and
   Direct this task sheets, a Task's say in its Overview, the start's
@@ -1528,9 +1540,9 @@ Cockpit, and each of its tests opened a Cockpit window.
   reader's stops are handles the root enters in the Panel's row as it
   draws (`register_pr_stops`), as Files' are. The side chat asks
   `Source<SideChatInputs, Forks>` with the forks its tabs hold; the root
-  tells the shown fork's transcript what it holds from its pump
-  (`sync_visible_transcripts`), not from the side chat's draw, and a
-  fork's words still land in the frame that brings them. `PrTab` is
+  answers with the cell of the fork's Pane, which it made before the draw
+  (`make_side_chat_cell`), and tells its transcript what the fork holds as
+  it tells every Pane's (`sync_visible_transcripts`). `PrTab` is
   `ferrite_prs`'s, kept on the Surface. What the root keeps: the forge,
   the Thread's agent and a hand-off's prompt, the reads' pacing
   (`PrReads`), the PRs' place on the board, the forks, and the context

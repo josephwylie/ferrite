@@ -70,6 +70,22 @@ pub enum DecisionEvent {
     },
 }
 
+impl DecisionEvent {
+    /// The request it is about.
+    pub fn request(&self) -> (ThreadKey, &DecisionHandle) {
+        match self {
+            Self::Approve { thread, request, .. } => (*thread, &request.handle),
+            Self::Respond { thread, handle, .. }
+            | Self::SendQuestions { thread, handle }
+            | Self::SendForm { thread, handle, .. }
+            | Self::Picked { thread, handle }
+            | Self::SendNote { thread, handle }
+            | Self::CloseNote { thread, handle }
+            | Self::Answered { thread, handle, .. } => (*thread, handle),
+        }
+    }
+}
+
 /// A Decision key, as the root's element hears it.
 #[derive(Clone, Copy)]
 pub enum DecisionKey {
@@ -243,6 +259,9 @@ impl DecisionsView {
                 let handle = &target.request.handle;
                 let next = decision::step_cursor(&rows, cursor_at(&forms, handle, &rows), step);
                 forms.set_cursor(handle, Some(next));
+                if unseen(&forms, target, next) {
+                    forms.set_menu(handle, true);
+                }
                 cx.notify();
                 true
             }
@@ -279,6 +298,16 @@ fn cursor_at(forms: &RequestForms, handle: &DecisionHandle, rows: &[bool]) -> us
         .unwrap_or_else(|| rows.iter().position(|enabled| *enabled).unwrap_or(0))
 }
 
+/// Whether row `at` is an approval's lasting answer with the menu that
+/// alone shows it shut.
+fn unseen(forms: &RequestForms, target: &KeyTarget, at: usize) -> bool {
+    let request = &target.request;
+    matches!(request.decision.kind, ferrite_core::DecisionKind::Approval)
+        && pane::questions_of(&request.decision).is_none()
+        && at == ApprovalChoice::AllowForThread.index()
+        && !forms.menu(&request.handle)
+}
+
 fn approve(target: &KeyTarget, choice: ApprovalChoice) -> DecisionEvent {
     DecisionEvent::Approve {
         thread: target.thread,
@@ -291,7 +320,8 @@ fn approve(target: &KeyTarget, choice: ApprovalChoice) -> DecisionEvent {
 /// ⏎: the row under the cursor. An approval answers that option; a
 /// question sends when every question is answered, else picks the row (a
 /// lone single-select question then sends). The open note rides the
-/// answer. False when nothing here takes ⏎.
+/// answer. An answer the card does not show yet is shown, not given.
+/// False when nothing here takes ⏎.
 fn confirm(
     forms: &RequestForms,
     target: &KeyTarget,
@@ -329,7 +359,13 @@ fn confirm(
     else {
         return false;
     };
-    if rows.get(at).copied().unwrap_or(false) {
+    if !rows.get(at).copied().unwrap_or(false) {
+        return true;
+    }
+    if unseen(forms, target, at) {
+        forms.set_menu(&request.handle, true);
+        cx.notify();
+    } else {
         cx.emit(approve(target, choice));
     }
     true

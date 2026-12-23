@@ -11,7 +11,7 @@
 
 use gpui::component::button::Button;
 use gpui::prelude::*;
-use gpui::{App, FocusHandle, Role, SharedString};
+use gpui::{App, FocusHandle, Role, SharedString, Window};
 
 use crate::components::{control_focus, icon_button, IconSize};
 use crate::keymap::PANEL_CONTROL;
@@ -81,6 +81,41 @@ pub fn icon_stop(
 ) -> Button {
     debug_assert_eq!(semantics.role, Role::Button);
     stop(icon_button(id, glyph, size, semantics.name.clone(), cx), handle)
+}
+
+/// ⇥ (`back`: ⇧⇥) among the controls the last frame drew `inside` a part of
+/// the window, round from its last to its first and from its first to its
+/// last. The window's own order goes on through what is outside, so the walk
+/// does too, until it is back in. With no control inside, the keyboard stays
+/// where it was.
+pub fn walk_within(
+    back: bool,
+    inside: impl Fn(&Window, &App) -> bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let from = window.focused(cx);
+    let mut visited = Vec::new();
+    loop {
+        if back {
+            window.focus_prev(cx);
+        } else {
+            window.focus_next(cx);
+        }
+        let Some(focused) = window.focused(cx) else {
+            return;
+        };
+        if inside(window, cx) {
+            return;
+        }
+        if visited.contains(&focused) {
+            break;
+        }
+        visited.push(focused);
+    }
+    if let Some(from) = from {
+        window.focus(&from, cx);
+    }
 }
 
 fn stop<E: InteractiveElement>(element: E, handle: &FocusHandle) -> E {

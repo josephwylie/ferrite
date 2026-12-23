@@ -288,7 +288,7 @@ impl Engine {
         state.invalidate_suggestion();
         let text = pending.text.unwrap_or_default();
         if pending.edit {
-            state.native_queue.recovered.push((text.clone(), false));
+            state.native_queue.give_back(text.clone(), false);
         }
         let restored = files
             .map(|files| format!(" · {files} restored"))
@@ -333,10 +333,18 @@ impl Engine {
                 self.store
                     .fork(thread, request.before.as_deref(), native.as_ref())
             })
-            .and_then(|fork| self.revive(fork).map(|()| fork));
+            .and_then(|fork| {
+                // It has no Session of its own to ask yet: what this
+                // Thread's agent said, the permission mode among it, is the
+                // fork's until its own says otherwise.
+                self.threads[&thread]
+                    .announced
+                    .copy_to(&self.store.dir().join(fork.to_string()).join("announced.json"));
+                self.revive(fork).map(|()| fork)
+            });
         if let Ok(fork) = made {
             if let (Some(draft), Some(state)) = (draft, self.threads.get_mut(&fork)) {
-                state.native_queue.recovered.push((draft, false));
+                state.native_queue.give_back(draft, false);
             }
             self.ask_focus(fork, Some(thread));
         }
@@ -353,6 +361,11 @@ impl Engine {
 }
 
 impl Rewinding {
+    /// Whether its answer cuts this Thread: a fork leaves it whole.
+    pub(super) fn cuts(&self) -> bool {
+        matches!(self.ask, Ask::Rewind(_))
+    }
+
     /// How a Notice names this ask.
     fn noun(&self) -> &'static str {
         match self.ask {
@@ -371,7 +384,7 @@ fn refusal(state: &Thread) -> Option<&'static str> {
     if state.busy() || state.activity.view().main_operator_turn() {
         return Some("a turn is running; stop it first");
     }
-    if state.native_queue.pending() || !state.awaiting.prompts.is_empty() {
+    if state.native_queue.pending() || !state.native_queue.awaiting().is_empty() {
         return Some("prompts are queued; send or take them back first");
     }
     if !state.activity.view().decisions().is_empty() {

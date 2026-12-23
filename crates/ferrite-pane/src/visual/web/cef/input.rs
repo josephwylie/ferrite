@@ -71,7 +71,11 @@ pub(super) fn key_events(
     let flags = modifier_flags(modifiers);
     let (windows_key_code, mac_key_code) = key_codes(key);
     let native_key_code = native_key_code(windows_key_code, mac_key_code, down);
-    let unmodified = first_utf16(key);
+    let unmodified = if cfg!(target_os = "macos") {
+        appkit_character(key)
+    } else {
+        first_utf16(key)
+    };
     let character = text.map(first_utf16).unwrap_or(unmodified);
     let physical = KeyEvent {
         type_: if down {
@@ -110,11 +114,58 @@ pub(super) fn key_events(
     events
 }
 
+/// AppKit's Edit menu gives a Mac page its editing chords; a windowless
+/// browser has no menu, and Blink binds none of them to keys there.
+#[cfg(target_os = "macos")]
+pub(super) fn edit(frame: &cef::Frame, key: &str, modifiers: Modifiers) {
+    use cef::ImplFrame;
+    if !modifiers.command || modifiers.control || modifiers.alt {
+        return;
+    }
+    match (key, modifiers.shift) {
+        ("a", false) => frame.select_all(),
+        ("c", false) => frame.copy(),
+        ("v", false) => frame.paste(),
+        ("x", false) => frame.cut(),
+        ("z", false) => frame.undo(),
+        ("z", true) => frame.redo(),
+        _ => {}
+    }
+}
+
 fn first_utf16(text: &str) -> u16 {
     if text.chars().count() != 1 {
         return 0;
     }
     text.encode_utf16().next().unwrap_or(0)
+}
+
+/// The character AppKit gives a key's event, or 0 for a modifier.
+///
+/// CEF takes a key without a character for a modifier on the Mac, and tells
+/// the page of both its press and its release as a press.
+fn appkit_character(key: &str) -> u16 {
+    match key {
+        "backspace" => 0x7F,
+        "tab" => 0x09,
+        "enter" => 0x0D,
+        "escape" => 0x1B,
+        "space" => 0x20,
+        "up" => 0xF700,
+        "down" => 0xF701,
+        "left" => 0xF702,
+        "right" => 0xF703,
+        "insert" => 0xF727,
+        "delete" => 0xF728,
+        "home" => 0xF729,
+        "end" => 0xF72B,
+        "pageup" => 0xF72C,
+        "pagedown" => 0xF72D,
+        _ => match key.strip_prefix('f').and_then(|n| n.parse::<u16>().ok()) {
+            Some(n @ 1..=35) => 0xF703 + n,
+            _ => first_utf16(key),
+        },
+    }
 }
 
 /// The platform's own code for the key, which Chromium reads the DOM `code`
@@ -229,6 +280,20 @@ mod tests {
         assert_eq!(key_codes("enter"), (0x0D, 36));
         assert_eq!(key_codes("f5"), (0x74, 96));
         assert_eq!(key_codes("nonsense"), (0, 0));
+    }
+
+    #[test]
+    fn only_a_modifier_has_no_character_on_the_mac() {
+        for key in [
+            "a", "7", "/", "f", "backspace", "tab", "enter", "escape", "space", "up", "down",
+            "left", "right", "insert", "delete", "home", "end", "pageup", "pagedown", "f1", "f12",
+        ] {
+            assert_ne!(appkit_character(key), 0, "{key}");
+        }
+        for key in ["shift", "control", "alt", "platform"] {
+            assert_eq!(appkit_character(key), 0, "{key}");
+        }
+        assert_eq!(appkit_character("f12"), 0xF70F);
     }
 
     #[test]

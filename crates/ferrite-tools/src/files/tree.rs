@@ -5,10 +5,12 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use ferrite_core::spawn::NoConsoleWindow;
+use ferrite_reviewr::search::{CodeHit, SearchResults};
 
 /// Never listed: git's own store.
 const HIDDEN: &[&str] = &[".git"];
@@ -18,6 +20,9 @@ const NOT_SEARCHED: &[&str] = &[".git", "target", "node_modules", ".worktrees"];
 const SEARCH_LIMIT: usize = 20_000;
 /// The most rows the tree draws.
 const ROW_LIMIT: usize = 1_000;
+
+const SEARCHING: &str = "Searching…";
+const NO_MATCHES: &str = "No matches";
 
 /// What git says of a path (`git status`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +47,54 @@ pub(crate) struct Row {
     pub depth: usize,
     pub expanded: bool,
     pub status: Option<Status>,
+    /// The line a search inside the files matched.
+    pub hit: Option<Hit>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Hit {
+    pub line: u32,
+    /// The whole line, trimmed.
+    pub text: String,
+    /// The line from just before its first match, which a narrow row has
+    /// room for, and where in it the matches are.
+    pub excerpt: String,
+    pub matched: Vec<Range<usize>>,
+}
+
+impl Hit {
+    /// How many characters an excerpt keeps before the match.
+    const LEAD: usize = 4;
+
+    fn new(hit: &CodeHit) -> Self {
+        let text = hit.text.trim_end();
+        let mut matched: Vec<Range<usize>> = hit
+            .spans
+            .iter()
+            .map(|&(start, end)| start as usize..(end as usize).min(text.len()))
+            .filter(|range| range.start < range.end && text.get(range.clone()).is_some())
+            .collect();
+        let indent = text.len() - text.trim_start().len();
+        let first = matched.iter().map(|range| range.start).min().unwrap_or(indent);
+        let from = text[..first]
+            .char_indices()
+            .rev()
+            .take(Self::LEAD)
+            .last()
+            .map_or(first, |(at, _)| at)
+            .max(indent)
+            .min(first);
+        let cut = if from > indent { "…" } else { "" };
+        for range in &mut matched {
+            *range = range.start - from + cut.len()..range.end - from + cut.len();
+        }
+        Self {
+            line: u32::try_from(hit.line).unwrap_or(u32::MAX),
+            text: text.trim_start().to_string(),
+            excerpt: format!("{cut}{}", &text[from..]),
+            matched,
+        }
+    }
 }
 
 /// The rows to draw, and what they leave out.
@@ -58,11 +111,20 @@ pub(crate) struct FileTree {
     listed: RefCell<HashMap<PathBuf, Vec<Entry>>>,
     status: HashMap<PathBuf, Status>,
     filter: String,
+    /// The filter asks what is inside the files (`?` and words).
+    search: Option<Search>,
     remote: Option<RemoteSnapshot>,
 }
 
+struct Search {
+    query: String,
+    /// The newest answer: an earlier query's until this one's lands.
+    answer: Option<Result<SearchResults, String>>,
+}
+
 struct RemoteSnapshot {
-    files: Vec<Entry>,
+    /// Every file, for the filter; none until it is asked for.
+    files: Option<Vec<Entry>>,
     note: Option<String>,
 }
 
@@ -74,6 +136,7 @@ impl FileTree {
             listed: RefCell::default(),
             status: HashMap::new(),
             filter: String::new(),
+            search: None,
             remote: None,
         }
     }
@@ -81,7 +144,7 @@ impl FileTree {
     pub(crate) fn remote(root: PathBuf) -> Self {
         let mut tree = Self::new(root);
         tree.remote = Some(RemoteSnapshot {
-            files: Vec::new(),
+            files: None,
             note: Some("Loading remote files…".into()),
         });
         tree
@@ -91,13 +154,14 @@ impl FileTree {
         let mut directories: Vec<_> = self.open.iter().cloned().collect();
         directories.sort();
         directories.insert(0, self.root.clone());
-        (directories, !self.filter.trim().is_empty())
+        (directories, self.search.is_none() && !self.filter.trim().is_empty())
     }
 
     pub(crate) fn set_remote(
         &mut self,
         result: Result<ferrite_core::file_operations::Snapshot, String>,
     ) {
+        let (_, searched) = self.remote_request();
         let Some(remote) = &mut self.remote else {
             return;
         };
@@ -113,7 +177,7 @@ impl FileTree {
                     .into_iter()
                     .map(|dir| (dir.path, dir.entries.into_iter().map(convert).collect()))
                     .collect();
-                remote.files = snapshot.files.into_iter().map(convert).collect();
+                remote.files = searched.then(|| snapshot.files.into_iter().map(convert).collect());
                 remote.note = snapshot.truncated.then(|| {
                     "Some remote files were omitted. Collapse folders or narrow the workspace."
                         .into()
@@ -158,8 +222,22 @@ impl FileTree {
         self.status = status.into_iter().map(|(path, status)| (self.root.join(path), status)).collect();
     }
 
-    pub(crate) fn set_filter(&mut self, filter: String) {
+    /// Filter the rows by `filter`. The words to search the files for, when
+    /// it newly asks for some: their answer comes back to `land_search`.
+    pub(crate) fn set_filter(&mut self, filter: String) -> Option<String> {
         self.filter = filter;
+        let before = self.search.take();
+        let query = self.filter.trim().strip_prefix('?')?.trim().to_string();
+        let asked = !query.is_empty() && before.as_ref().is_none_or(|before| before.query != query);
+        let answer = before.and_then(|before| before.answer).filter(|_| !query.is_empty());
+        self.search = Some(Search { query: query.clone(), answer });
+        asked.then_some(query)
+    }
+
+    pub(crate) fn land_search(&mut self, query: &str, answer: Result<SearchResults, String>) {
+        if let Some(search) = self.search.as_mut().filter(|search| search.query == query) {
+            search.answer = Some(answer);
+        }
     }
 
     pub(crate) fn toggle(&mut self, dir: &Path) {
@@ -190,6 +268,9 @@ impl FileTree {
     /// Past `ROW_LIMIT` rows, or `SEARCH_LIMIT` files searched, the note
     /// says what is left out.
     pub(crate) fn rows(&self) -> Listing {
+        if let Some(search) = &self.search {
+            return self.found(search);
+        }
         let mut notes: Vec<String> = self
             .remote
             .as_ref()
@@ -208,6 +289,10 @@ impl FileTree {
                     "Searched the first {SEARCH_LIMIT} files only, so some matches may be missing."
                 ));
             }
+            if rows.is_empty() && notes.is_empty() {
+                let looking = self.remote.as_ref().is_some_and(|remote| remote.files.is_none());
+                notes.push(if looking { SEARCHING } else { NO_MATCHES }.into());
+            }
             rows
         };
         if rows.len() > ROW_LIMIT {
@@ -220,6 +305,36 @@ impl FileTree {
         Listing { rows, note: (!notes.is_empty()).then(|| notes.join(" ")) }
     }
 
+    fn found(&self, search: &Search) -> Listing {
+        let (rows, note) = match &search.answer {
+            None => (Vec::new(), (!search.query.is_empty()).then(|| SEARCHING.to_string())),
+            Some(Err(error)) => (Vec::new(), Some(error.clone())),
+            Some(Ok(results)) => {
+                let rows: Vec<Row> = results.code.iter().map(|hit| {
+                    let path = self.root.join(&hit.path);
+                    Row {
+                        status: self.status_of(&path),
+                        entry: Entry {
+                            name: path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
+                            path,
+                            dir: false,
+                        },
+                        depth: 0,
+                        expanded: false,
+                        hit: Some(Hit::new(hit)),
+                    }
+                }).collect();
+                let note = if rows.is_empty() {
+                    Some(NO_MATCHES.to_string())
+                } else {
+                    results.code_more.then(|| format!("Showing the first {} matches.", rows.len()))
+                };
+                (rows, note)
+            }
+        };
+        Listing { rows, note }
+    }
+
     fn push_children(&self, dir: &Path, depth: usize, rows: &mut Vec<Row>) {
         for entry in self.children(dir) {
             let expanded = entry.dir && self.open.contains(&entry.path);
@@ -230,6 +345,7 @@ impl FileTree {
                 depth,
                 expanded,
                 status,
+                hit: None,
             });
             if expanded {
                 self.push_children(&path, depth + 1, rows);
@@ -254,6 +370,7 @@ impl FileTree {
             let mut found: Vec<_> = remote
                 .files
                 .iter()
+                .flatten()
                 .filter_map(|entry| {
                     let relative = entry.path.strip_prefix(&self.root).unwrap_or(&entry.path);
                     ferrite_ui::fuzzy::matches(&self.filter, &relative.to_string_lossy())
@@ -269,6 +386,7 @@ impl FileTree {
                         entry,
                         depth: 0,
                         expanded: false,
+                        hit: None,
                     })
                     .collect(),
                 true,
@@ -308,6 +426,7 @@ impl FileTree {
                 entry,
                 depth: 0,
                 expanded: false,
+                hit: None,
             })
             .collect();
         (rows, searched_all)
@@ -398,6 +517,22 @@ mod tests {
         rows.iter().map(|row| (row.entry.name.clone(), row.depth)).collect()
     }
 
+    /// A row is narrow: what it shows starts just before the match.
+    #[test]
+    fn an_excerpt_starts_just_before_its_match() {
+        let excerpt = |text: &str, spans: &[(u32, u32)]| {
+            let hit = Hit::new(&CodeHit { path: "a.rs".into(), line: 2, text: text.into(), spans: spans.to_vec() });
+            let marked: Vec<String> = hit.matched.iter().map(|range| hit.excerpt[range.clone()].to_string()).collect();
+            (hit.excerpt, marked)
+        };
+        let of = |excerpt: &str, marked: &[&str]| (excerpt.to_string(), marked.iter().map(ToString::to_string).collect());
+        assert_eq!(excerpt("    println!(\"needle one\");\n", &[(14, 20)]), of("…n!(\"needle one\");", &["needle"]));
+        assert_eq!(excerpt("    needle, needle", &[(4, 10), (12, 18)]), of("needle, needle", &["needle", "needle"]));
+        assert_eq!(excerpt("éééééé needle", &[(13, 19)]), of("…ééé needle", &["needle"]));
+        assert_eq!(excerpt("  a line", &[]), of("a line", &[]));
+        assert_eq!(excerpt("short", &[(3, 99), (50, 60)]), of("short", &["rt"]), "spans past the line");
+    }
+
     #[test]
     fn porcelain_reads_each_state_and_skips_a_renames_old_path() {
         let parsed = parse_status(" M a.rs\0?? new/\0D  gone.rs\0R  to.rs\0from.rs\0A  b.rs\0");
@@ -429,6 +564,26 @@ mod tests {
         );
         tree.collapse_all();
         assert_eq!(tree.rows().rows.len(), 2);
+    }
+
+    /// A machine's files are not here to look through until it answers.
+    #[test]
+    fn a_filter_on_a_machine_says_no_matches_only_once_it_has_looked() {
+        use ferrite_core::file_operations::{Entry, Snapshot};
+        let root = PathBuf::from("/srv/app");
+        let file = Entry { path: root.join("a.rs"), name: "a.rs".into(), directory: false };
+        let snapshot = |files: Vec<Entry>| {
+            Ok(Snapshot { directories: Vec::new(), files, status: Vec::new(), truncated: false })
+        };
+        let mut tree = FileTree::remote(root.clone());
+        tree.set_remote(snapshot(Vec::new()));
+        tree.set_filter("zz".into());
+        assert_eq!(tree.rows().note.as_deref(), Some("Searching…"));
+        tree.set_remote(snapshot(vec![file]));
+        assert_eq!(tree.rows().note.as_deref(), Some("No matches"));
+        tree.set_filter("a".into());
+        let found = tree.rows();
+        assert_eq!((names(&found.rows), found.note), (vec![("a.rs".into(), 0)], None));
     }
 
     #[test]

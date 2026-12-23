@@ -27,7 +27,9 @@ use ferrite_core::checkout::{ListedWorktree, RepoListing};
 use ferrite_core::doorbell::Sender;
 use ferrite_core::folder::{DirEntry, Listing};
 use ferrite_core::link;
+use ferrite_core::local_server::LocalServer;
 use ferrite_core::machine::{self, Bridge, Failure};
+use ferrite_core::machine_load::MachineLoad;
 use ferrite_core::project::ProjectId;
 use ferrite_core::prompt_files::FileSuggestion;
 use ferrite_core::protocol::{
@@ -35,7 +37,7 @@ use ferrite_core::protocol::{
     ServerMessage, Snapshot, WireError, WirePng,
 };
 use ferrite_core::protocol::{ReviewPullRequest, ReviewPullRequests, WirePrFilter, WirePrList};
-use ferrite_core::pull_request::{parse_pr_json, PullRequest};
+use ferrite_core::pull_request::{parse_pr_json, PrWrite, PullRequest};
 use ferrite_core::roster::{BootstrapResult, Bootstrapped, DraftId};
 use ferrite_core::server::ServerId;
 use ferrite_core::visual::{RenderRequest, Renderer};
@@ -98,6 +100,12 @@ impl Held {
 /// Whether a restart holds `op`: what the operator says to an agent.
 fn kept(op: &Op) -> bool {
     matches!(op, Op::Send { .. } | Op::Queue { .. } | Op::Answer { .. })
+}
+
+/// Whether the reply to `op` carries the operator's own words, which leave
+/// the Server with it: given up as late, they would be lost.
+fn hands_back(op: &Op) -> bool {
+    matches!(op, Op::TakeRecovered { .. } | Op::Unqueue { .. })
 }
 
 /// Whether a Server takes `op` a second time as the first: an answer
@@ -267,6 +275,8 @@ struct Attachment {
     starts_pinned: bool,
     /// The Server keeps Endpoints in its set (`Capability::Endpoints`).
     holds_endpoints: bool,
+    /// It welcomed this connection with `Capability::GivesBack`.
+    gives_back: bool,
 }
 
 pub(crate) struct Remote {
@@ -900,6 +910,7 @@ impl Remote {
             prompt_ids: capabilities.contains(&Capability::PromptIds),
             starts_pinned: capabilities.contains(&Capability::BootstrapAccount),
             holds_endpoints: capabilities.contains(&Capability::Endpoints),
+            gives_back: capabilities.contains(&Capability::GivesBack),
         });
         self.backoff = RETRY_FIRST;
         self.attention = None;
@@ -1381,6 +1392,15 @@ impl Link for Remote {
             .is_some_and(|attachment| attachment.holds_endpoints)
     }
 
+    /// Whether the Server attached now gives back what no agent read
+    /// (`Capability::GivesBack`); true while detached, for the next one to
+    /// say.
+    fn gives_back(&self) -> bool {
+        self.attachment
+            .as_ref()
+            .is_none_or(|attachment| attachment.gives_back)
+    }
+
     /// One act: sent, and its reply waited for. What the Server said
     /// before the reply waits in the inbox for the next `poll`.
     fn execute(&mut self, op: Op) -> Result<Option<Done>, WireError> {
@@ -1431,7 +1451,8 @@ impl Link for Remote {
 
     /// An ask whose answer is all of the Server's reply, a refusal's code
     /// included (ADR 0041): sent now, and answered as it comes or, without
-    /// a reply in `REPLY_WAIT`, that the Server did not answer in time. It
+    /// a reply in `REPLY_WAIT`, that the Server did not answer in time,
+    /// unless the reply `hands_back` the operator's words. It
     /// never waits: a send that cannot go is answered at once.
     /// A prompt, a queued prompt or a Decision's answer made while the
     /// Server is away for a restart is held instead, looking sent, and goes
@@ -1455,13 +1476,14 @@ impl Link for Remote {
                 return;
             }
         }
+        let by = (!hands_back(&op)).then(|| ferrite_core::clock::instant() + REPLY_WAIT);
         match self.send_command(op) {
             Ok(id) => {
                 self.answers.insert(
                     id,
                     Waiting {
                         answer,
-                        by: Some(ferrite_core::clock::instant() + REPLY_WAIT),
+                        by,
                         act: None,
                     },
                 );
@@ -1534,6 +1556,17 @@ impl Link for Remote {
                 sessions: sessions.into_iter().map(Into::into).collect(),
                 roots,
             }),
+            _ => None,
+        });
+        match asked {
+            Ok(answer) => super::Ask::of(answer),
+            Err(error) => super::Ask::answered(Err(error)),
+        }
+    }
+
+    fn usage_history(&mut self) -> super::Ask<ferrite_core::usage_history::UsageHistory> {
+        let asked = self.ask(Op::UsageHistory, |done| match done {
+            Done::UsageHistory { history } => Some(history),
             _ => None,
         });
         match asked {
@@ -1670,6 +1703,13 @@ impl Link for Remote {
         })
     }
 
+    fn machine_load(&mut self) -> io::Result<Receiver<io::Result<MachineLoad>>> {
+        self.ask(Op::MachineLoad, |done| match done {
+            Done::MachineLoad { load } => Some(load),
+            _ => None,
+        })
+    }
+
     fn repositories(&mut self) -> io::Result<Receiver<io::Result<ferrite_core::protocol::Repositories>>> {
         self.ask(Op::Repositories, |done| match done {
             Done::Repositories { projects } => Some(
@@ -1767,10 +1807,12 @@ impl Link for Remote {
         &mut self,
         path: &Path,
         number: Option<u64>,
+        url: Option<&str>,
     ) -> io::Result<Receiver<io::Result<ReviewPullRequest>>> {
         let op = Op::ReviewPullRequest {
             path: path.to_path_buf(),
             number,
+            url: url.map(Into::into),
         };
         self.ask(op, |done| match done {
             Done::ReviewPullRequest {
@@ -1783,6 +1825,31 @@ impl Link for Remote {
                 pr: pr.ok_or_else(|| note.unwrap_or_default()),
                 unread,
             }),
+            _ => None,
+        })
+    }
+
+    fn write_pull_request(
+        &mut self,
+        path: &Path,
+        url: &str,
+        write: PrWrite,
+    ) -> io::Result<Receiver<io::Result<()>>> {
+        let op = Op::WritePullRequest {
+            path: path.to_path_buf(),
+            url: url.into(),
+            write,
+        };
+        self.ask(op, |done| matches!(done, Done::Changed { .. }).then_some(()))
+    }
+
+    fn check_log(&mut self, path: &Path, url: &str) -> io::Result<Receiver<io::Result<String>>> {
+        let op = Op::ReadCheckLog {
+            path: path.to_path_buf(),
+            url: url.to_string(),
+        };
+        self.ask(op, |done| match done {
+            Done::CheckLog { log } => Some(log),
             _ => None,
         })
     }
@@ -1875,6 +1942,14 @@ impl Link for Remote {
     /// A `cancel_delegate`: answered once the Server has cancelled it.
     fn cancel_delegate(&mut self, op: Op) -> io::Result<Receiver<io::Result<()>>> {
         self.ask(op, |done| matches!(done, Done::Changed { .. }).then_some(()))
+    }
+
+    /// A Server from before the ask refuses it.
+    fn local_servers(&mut self, thread: ThreadId) -> io::Result<Receiver<io::Result<Vec<LocalServer>>>> {
+        self.ask(Op::LocalServers { thread }, |done| match done {
+            Done::LocalServers { servers } => Some(servers),
+            _ => None,
+        })
     }
 
     /// What a GitHub start's picker lists (#225).

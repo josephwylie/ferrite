@@ -1,4 +1,5 @@
-//! One Session's whole process tree, held in a Win32 Job Object.
+//! Processes that end with whatever holds them, by a Win32 Job Object: a
+//! Session's whole process tree, or a terminal's shell.
 //!
 //! npm installs the provider CLIs as `.cmd` shims, so a Session's child on
 //! Windows is cmd.exe with the real CLI beneath it. `Child::kill` reaches
@@ -34,29 +35,45 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicProcessIdList,
     JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
-    TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
 };
 
-/// The job holding one Session's tree: the spawned child and everything it
-/// starts. Killing the Session goes through here, never through the wrapper
-/// alone.
+/// A job holding a spawned child: with everything it starts (`assign`), as a
+/// Session's tree is held, or alone (`assign_alone`), as a terminal's shell
+/// is. Killing a Session goes through here, never through the wrapper alone.
 ///
 /// Closing its last handle is itself the kill (`KILL_ON_JOB_CLOSE`): the
 /// backstop when terminate never ran, and the reason a hand-off carries a
 /// handle to the job as well as to the process (`handoff`).
 #[cfg(windows)]
-pub(crate) struct SessionJob {
+pub struct Job {
     handle: OwnedHandle,
 }
 
 #[cfg(windows)]
-impl SessionJob {
+impl Job {
     /// Create the job, arm `KILL_ON_JOB_CLOSE`, and put `child` in it.
     /// Called with the handle fresh from spawn: CreateProcess returns before
     /// the child has run, so membership lands before a `.cmd` shim can start
     /// the real CLI, and every process the tree ever forks inherits it.
-    /// Put `process`, and all it starts from here on, in a job of its own.
-    pub(crate) fn assign(process: &impl AsRawHandle) -> io::Result<Self> {
+    pub fn assign(process: &impl AsRawHandle) -> io::Result<Self> {
+        Self::limited(process, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+    }
+
+    /// Put a terminal's shell in a job of its own, and nothing it starts.
+    /// The console ends the programs attached to it when it closes, and a
+    /// program with a window outlives its terminal, as in any terminal. But
+    /// a console told to close before its shell has attached waits on the
+    /// shell for good: only the job ends that one.
+    pub fn assign_alone(process: &impl AsRawHandle) -> io::Result<Self> {
+        Self::limited(
+            process,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
+        )
+    }
+
+    fn limited(process: &impl AsRawHandle, limits_on: JOB_OBJECT_LIMIT) -> io::Result<Self> {
         // SAFETY: the raw process handle stays valid for the borrow; the job handle is null-checked before use.
         unsafe {
             let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
@@ -68,7 +85,7 @@ impl SessionJob {
                 handle: OwnedHandle::from_raw_handle(handle),
             };
             let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            limits.BasicLimitInformation.LimitFlags = limits_on;
             if SetInformationJobObject(
                 job.raw(),
                 JobObjectExtendedLimitInformation,
@@ -88,20 +105,20 @@ impl SessionJob {
     /// End every process in the job — the wrapper and whatever it started.
     /// Failure is ignored the way `Child::kill` failure is: the close in
     /// `Drop` is the backstop.
-    pub(crate) fn terminate(&self) {
+    pub fn terminate(&self) {
         // SAFETY: the handle is owned, so valid for `self`'s life.
         let _ = unsafe { TerminateJobObject(self.raw(), 1) };
     }
 
     /// The job a Session's process was put in by the Server before this
     /// one: the handle the hand-off carried (`handoff`).
-    pub(crate) fn adopt(handle: OwnedHandle) -> Self {
+    pub fn adopt(handle: OwnedHandle) -> Self {
         Self { handle }
     }
 
     /// For a hand-off to duplicate: another handle keeps the job, and so
     /// its processes, alive however this one closes.
-    pub(crate) fn handle(&self) -> BorrowedHandle<'_> {
+    pub fn handle(&self) -> BorrowedHandle<'_> {
         self.handle.as_handle()
     }
 
@@ -112,7 +129,7 @@ impl SessionJob {
     /// `assign`, with the failure path every caller owes: a child that
     /// cannot be jailed is reaped on the spot. Killing it here reaches only
     /// the wrapper — which is exactly why such a Session is refused.
-    pub(crate) fn assign_or_reap(child: &mut Child) -> io::Result<Self> {
+    pub fn assign_or_reap(child: &mut Child) -> io::Result<Self> {
         let assigned = Self::assign(&*child);
         if assigned.is_err() {
             let _ = child.kill();
@@ -125,7 +142,7 @@ impl SessionJob {
     /// inside the job when the wrapper is cmd.exe (a `.cmd` shim), otherwise
     /// `wrapper` itself. Resolved fresh per call, never cached — a cached pid
     /// outlives its process, and a reused pid would meter a stranger.
-    pub(crate) fn watchdog_pid(&self, wrapper: u32) -> u32 {
+    pub fn watchdog_pid(&self, wrapper: u32) -> u32 {
         choose_watchdog_pid(wrapper, &self.members(), &process_table())
     }
 
@@ -342,7 +359,7 @@ mod windows_tests {
 
     /// The grandchild's pid, via the same selection the watchdog uses. cmd
     /// needs a moment to start ping; a poll is what makes this deterministic.
-    fn resolved_cli(job: &SessionJob, wrapper: u32) -> u32 {
+    fn resolved_cli(job: &Job, wrapper: u32) -> u32 {
         let deadline = Instant::now() + Duration::from_secs(8);
         loop {
             let pid = job.watchdog_pid(wrapper);
@@ -385,7 +402,7 @@ mod windows_tests {
     #[test]
     fn terminating_the_job_kills_the_grandchild_too() {
         let mut child = shim_like_tree();
-        let job = SessionJob::assign(&child).expect("assign must succeed");
+        let job = Job::assign(&child).expect("assign must succeed");
         let cli = resolved_cli(&job, child.id());
         let cli_handle = open_limited(cli);
 
@@ -399,7 +416,7 @@ mod windows_tests {
     #[test]
     fn closing_the_last_job_handle_is_itself_the_kill() {
         let mut child = shim_like_tree();
-        let job = SessionJob::assign(&child).expect("assign must succeed");
+        let job = Job::assign(&child).expect("assign must succeed");
         let cli = resolved_cli(&job, child.id());
         let cli_handle = open_limited(cli);
 
@@ -420,7 +437,7 @@ mod windows_tests {
             .stderr(Stdio::null())
             .spawn()
             .expect("ping must spawn");
-        let job = SessionJob::assign(&child).expect("assign must succeed");
+        let job = Job::assign(&child).expect("assign must succeed");
 
         assert_eq!(job.watchdog_pid(child.id()), child.id());
 

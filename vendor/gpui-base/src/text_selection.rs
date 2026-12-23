@@ -2002,6 +2002,8 @@ impl WindowSelectionState {
         self.cursor = None;
         self.pending_extension_anchor = None;
         self.is_selecting = false;
+        // Ferrite: what is out of view paints no more to say it is unselected.
+        self.painted.clear();
         self.did_hit_text = false;
         self.prune_dead_participants();
         let handlers = self

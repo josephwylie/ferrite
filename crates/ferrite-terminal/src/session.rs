@@ -11,6 +11,8 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::thread::JoinHandle;
+#[cfg(windows)]
+use std::os::windows::io::BorrowedHandle;
 
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg, State};
@@ -21,11 +23,21 @@ use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::tty;
+#[cfg(windows)]
+use ferrite_core::job::Job;
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 /// Hands the emulator's events to whoever holds the receiver.
 #[derive(Clone)]
 pub(crate) struct Listener(Sender<Event>);
+
+#[cfg(test)]
+impl Listener {
+    /// For an emulator with no shell behind it.
+    pub(crate) fn unheard() -> Self {
+        Self(channel().0)
+    }
+}
 
 impl EventListener for Listener {
     fn send_event(&self, event: Event) {
@@ -41,12 +53,19 @@ pub struct Terminal {
     /// How a dropped Terminal ends its shell, on Unix (`hangup`).
     #[cfg(unix)]
     hangup: Option<hangup::Hangup>,
+    #[cfg(windows)]
+    shell: Option<u32>,
+    /// Ends the shell with this Terminal, or with the process holding it
+    /// however that ends.
+    #[cfg(windows)]
+    _job: Option<Job>,
     columns: u16,
     lines: u16,
 }
 
 #[cfg(unix)]
 mod hangup;
+mod jobs;
 
 impl Terminal {
     /// Start the platform shell in `directory`, keeping `scrollback`
@@ -119,6 +138,12 @@ impl Terminal {
         let pty = tty::new(&options, size, 0)?;
         #[cfg(unix)]
         let hangup = hangup::Hangup::of(&pty)?;
+        #[cfg(windows)]
+        let shell = pty.child_watcher().pid().map(std::num::NonZeroU32::get);
+        #[cfg(windows)]
+        // SAFETY: `pty` holds the handle open for this borrow. A shell that
+        // has already exited refuses the job, and needs none.
+        let job = Job::assign_alone(&unsafe { BorrowedHandle::borrow_raw(pty.child_watcher().raw_handle()) }).ok();
         let event_loop = EventLoop::new(term.clone(), listener, pty, options.drain_on_exit, false)?;
         let sender = event_loop.channel();
         let io = event_loop.spawn();
@@ -129,9 +154,26 @@ impl Terminal {
             io: Some(io),
             #[cfg(unix)]
             hangup: Some(hangup),
+            #[cfg(windows)]
+            shell,
+            #[cfg(windows)]
+            _job: job,
             columns,
             lines,
         })
+    }
+
+    /// The programs the shell runs beside itself, by name: what closing the
+    /// terminal would end.
+    pub(crate) fn jobs(&self) -> Vec<String> {
+        #[cfg(unix)]
+        return self
+            .hangup
+            .as_ref()
+            .map(hangup::Hangup::jobs)
+            .unwrap_or_default();
+        #[cfg(windows)]
+        return self.shell.map(jobs::of).unwrap_or_default();
     }
 
     /// The emulator's events, once: the view that draws this shell holds them.
@@ -399,5 +441,58 @@ mod tests {
             assert!(Instant::now() < until, "the shell outlived its terminal");
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod owner_tests {
+    use super::*;
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    const SHELLS: i32 = 8;
+
+    /// The console of a shell that has not attached to it yet does not end
+    /// the shell, so the owner dies with its shells just started.
+    #[test]
+    fn a_shell_never_outlives_the_process_that_owns_its_terminal() {
+        const OWNER: &str = "FERRITE_TERMINAL_OWNER";
+        if std::env::var_os(OWNER).is_some() {
+            own_shells_and_die();
+        }
+        let mut owner = Command::new(std::env::current_exe().unwrap())
+            .arg("session::owner_tests::a_shell_never_outlives_the_process_that_owns_its_terminal")
+            .args(["--exact", "--nocapture"])
+            .env(OWNER, "1")
+            .spawn()
+            .unwrap();
+        // Ends what the owner leaves behind, however this test ends.
+        let _leftovers = Job::assign(&owner).unwrap();
+        let started = owner.wait().unwrap().code();
+        assert_eq!(started, Some(SHELLS), "the owner started its shells");
+
+        // `owner` holds the process's id, so its children are told by it.
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            let left = jobs::of(owner.id());
+            if left.is_empty() {
+                break;
+            }
+            assert!(Instant::now() < until, "outlived their owner: {left:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Killed as a task manager kills, with no drop and no exit handler,
+    /// once every shell has started: the exit code says how many.
+    fn own_shells_and_die() -> ! {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+        let shells: Vec<_> = (0..SHELLS)
+            .map(|_| std::thread::spawn(|| Terminal::spawn(&std::env::temp_dir(), 1000, (80, 24)).unwrap()))
+            .collect();
+        let shells: Vec<_> = shells.into_iter().map(|shell| shell.join().unwrap()).collect();
+        // SAFETY: this process's pseudo-handle needs no closing.
+        unsafe { TerminateProcess(GetCurrentProcess(), shells.len() as u32) };
+        unreachable!("the owner is dead")
     }
 }

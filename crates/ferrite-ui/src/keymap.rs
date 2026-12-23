@@ -35,6 +35,10 @@ const MAC_EMACS: [(&str, &str); 3] = [
     ("ctrl-w", "composer::DeleteWordLeft"),
 ];
 
+/// Alt with an arrow goes back and forward in every Windows browser. On
+/// macOS it steps a word, in a page as in any field.
+const WINDOWS_HISTORY: [(&str, &str); 2] = [("alt-left", "browser::Back"), ("alt-right", "browser::Forward")];
+
 /// Which convention the primary modifier follows. Linux, when it arrives,
 /// sits on the ctrl side.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -81,7 +85,8 @@ pub const ROOT: &str = "Ferrite";
 /// offers its steps and no Decision waits.
 pub const NEXT_STEPS: &str = "NextSteps";
 
-/// Where the next-steps box's first step takes ⌘⏎: an empty line under it.
+/// Where the operator's own key for the box's first step acts: an empty line
+/// under it.
 pub const NEXT_STEPS_EMPTY: &str = "NextSteps > ComposerEmpty";
 
 /// The Cockpit's own key context: a row bound in it acts anywhere in the
@@ -205,10 +210,9 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
         ),
         ("shift-end".into(), "composer::SelectEnd", Some("Composer")),
         (with_primary("a"), "composer::SelectAll", Some("Composer")),
-        // The Composer's own copy and cut. Bound BEFORE the cockpit's cmd-c
-        // below and scoped to the Composer: the deeper context wins while
-        // the line has a selection, and an empty selection propagates so
-        // the transcript's copy still answers.
+        // The Composer's own copy and cut, in a deeper context than the
+        // cockpit's cmd-c below. With no selection on the line they
+        // propagate, so the transcript's copy still answers.
         (with_primary("c"), "composer::Copy", Some("Composer")),
         (with_primary("x"), "composer::Cut", Some("Composer")),
         (with_primary("z"), "composer::Undo", Some("Composer")),
@@ -217,31 +221,26 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
         // still sends the whole thing.
         ("shift-enter".into(), "composer::Newline", Some("Composer")),
         // Copy the transcript selection a drag made; with nothing selected
-        // the key does nothing (the Composer has no selection of its own).
-        (with_primary("c"), "cockpit::CopySelection", None),
+        // the key does nothing. In the Cockpit's context, for a row with none
+        // outranks the copy of whatever field holds the keyboard.
+        (with_primary("c"), "cockpit::CopySelection", Some(COCKPIT)),
         // Quote the selection into the Composer, as the Cite button does.
         (with_primary("shift-l"), "cockpit::CiteSelection", None),
         // The Cockpit's own, not every context's: a binding with none ranks
         // as deep as the deepest, so it outranked the kit's menus, popovers
         // and dialogs, whose Enter picks and Escape closes.
         ("enter".into(), "cockpit::Submit", Some(COCKPIT)),
-        // Claude's `⌘↵ to queue for later`: while a turn runs a send waits
-        // behind it, so ⌘⏎ sends too. After ⏎, so the key sheet shows ⏎;
-        // a Decision's own ⌘⏎ (`AllowOnce`, deeper) still wins over it.
-        (with_primary("enter"), "cockpit::Submit", Some(COCKPIT)),
+        // One key, whose act the Composer's state decides
+        // (`cockpit/sends/command_enter.rs`).
+        (with_primary("enter"), "cockpit::CommandEnter", Some(COCKPIT)),
         // Kit buttons synthesize clicks from Enter/Space; do not submit a prompt.
         ("enter".into(), "zed::NoAction", Some("PromptAttachment")),
         ("escape".into(), "cockpit::Interrupt", Some(COCKPIT)),
         // No bare y/n/a under a Decision: its Composer is a live text
         // field, so those are the first letters of "yes", "no", "also". The
         // approval's own keys are the chords below and its buttons.
-        // The approval card's buttons (Claude's): ⌘⏎ allows once, ⇧⌘⏎
-        // always allows — they act with text on the line too.
-        (
-            with_primary("enter"),
-            "cockpit::AllowOnce",
-            Some("Decision"),
-        ),
+        // The approval card's buttons (Claude's), with ⌘⏎ to allow once: ⇧⌘⏎
+        // always allows. They act with text on the line too.
         (
             with_primary("shift-enter"),
             "cockpit::AlwaysAllow",
@@ -249,9 +248,6 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
         ),
         // Deny, the card's other button: ⌘. (stop this).
         (with_primary("."), "cockpit::DenyOnce", Some("Decision")),
-        // A next-steps box's first step, from an empty line: deeper than the
-        // Cockpit's ⌘⏎, which still sends a line that holds text.
-        (with_primary("enter"), "cockpit::SendNextStep", Some(NEXT_STEPS_EMPTY)),
         // A Subagent's tab has no Composer; its cards' own fields still type.
         ("y".into(), "cockpit::Allow", Some(SUBAGENT_DECISION)),
         ("n".into(), "cockpit::Deny", Some(SUBAGENT_DECISION)),
@@ -304,6 +300,8 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
         (with_primary("shift-b"), "cockpit::ToggleDetails", None),
         // The platform's own Settings chord.
         (with_primary(","), "cockpit::OpenSettings", None),
+        // Usage. ⌘U attaches files, so T3 Code's chord takes a shift here.
+        (with_primary("shift-u"), "cockpit::OpenUsage", None),
         // The Inbox: what finished while the operator looked elsewhere.
         (with_primary("i"), "cockpit::ToggleNotifications", None),
         // The nav tree takes the keys (VS Code's explorer chord): ↑↓ walk
@@ -337,6 +335,11 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
         // it stays the walk's reverse step.
         ("tab".into(), "cockpit::BandCycle", Some(COCKPIT)),
         ("shift-tab".into(), "status::CycleMode", Some(COCKPIT)),
+        // Effort, a rung down and up: T3's ⌃⇧, and ⌃⇧. as their shifted
+        // faces, which is how both platforms report them. Ctrl on macOS
+        // too: ⌘⇧. is the system's and ⌘. denies.
+        ("ctrl-<".into(), "status::LowerEffort", Some(COCKPIT)),
+        ("ctrl->".into(), "status::RaiseEffort", Some(COCKPIT)),
         (
             "shift-tab".into(),
             "cockpit::ToolCyclePrevious",
@@ -452,6 +455,12 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
         ("down".into(), "pull_requests::Next", Some("PullRequests")),
         ("enter".into(), "pull_requests::Open", Some("PullRequests")),
         ("escape".into(), "pull_requests::Back", Some("PullRequests")),
+        // The Usage destination: a letter for each thing it shows, and esc
+        // closes it.
+        ("c".into(), "usage::ShowCost", Some("Usage")),
+        ("t".into(), "usage::ShowTokens", Some("Usage")),
+        ("l".into(), "usage::ShowLimits", Some("Usage")),
+        ("escape".into(), "usage::Back", Some("Usage")),
         // The floats' own keys, each in its float's context, deeper than the
         // Cockpit's: the palette (↑↓ or ⇥ select, ⏎ open, esc), the notifications list (↑↓ select, ⏎
         // open, ⌫ dismiss, esc) and the shortcuts sheet (↑↓ scroll, esc).
@@ -627,9 +636,22 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
         ("shift-enter".into(), "find::Previous", Some("Find")),
         (with_primary("shift-g"), "find::Previous", Some("Find")),
         ("escape".into(), "find::Close", Some("Find")),
+        // A shell's find starts at the newest match, so ⏎ goes up from it.
+        ("enter".into(), "find::Previous", Some(TERMINAL_FIND)),
+        ("shift-enter".into(), "find::Next", Some(TERMINAL_FIND)),
+        ("escape".into(), "find::Close", Some("FindBar")),
         ("escape".into(), "cockpit::CloseDetails", Some("ThreadDetails")),
-        // The side chat's line: ⏎ sends the question to its tab.
-        ("enter".into(), "side_chat::Ask", Some("SideChat")),
+        // Words for a pull request, public once sent: ⏎ is a new line, ⌘⏎
+        // sends them and esc gives a reply up, from their buttons too. On
+        // one, ⏎ presses it.
+        ("enter".into(), NO_ACTION, Some("PrWordsCard")),
+        (with_primary("enter"), "pr_words::Send", Some("PrWordsCard")),
+        ("escape".into(), "pr_words::Cancel", Some("PrWordsCard")),
+        ("tab".into(), "pr_words::Next", Some("PrWordsCard")),
+        ("shift-tab".into(), "pr_words::Previous", Some("PrWordsCard")),
+        ("enter".into(), "composer::Newline", Some("PrWords")),
+        (with_primary("enter"), "pr_words::Send", Some("PrWords")),
+        ("escape".into(), "pr_words::Cancel", Some("PrWords")),
     ];
     // The file editor edits as the Composer does: every key of the
     // Composer's own grammar, in its own context, then the keys only a
@@ -637,7 +659,7 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
     let editing: Vec<Binding> = table
         .iter()
         .filter(|(_, action, context)| {
-            *context == Some("Composer") && action.starts_with("composer::")
+            matches!(*context, Some("Composer" | COMPOSER_TEXT)) && action.starts_with("composer::")
         })
         .map(|(keystroke, action, _)| (keystroke.clone(), *action, Some(FILE_EDITOR)))
         .collect();
@@ -648,34 +670,57 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
         ("pageup".into(), "editor::PageUp", Some(FILE_EDITOR)),
         ("pagedown".into(), "editor::PageDown", Some(FILE_EDITOR)),
         (with_primary("s"), "editor::Save", Some(FILE_EDITOR)),
-        // The Terminal's grid: its own copy, paste, select all and attach,
-        // and the keys the window would otherwise take for its own (⏎, ⇥,
-        // ⇧⇥, esc), which the shell wants.
+        // The Terminal's grid: its own copy, paste and attach, and the keys
+        // the window would otherwise take for its own (⏎, ⇥, ⇧⇥, esc),
+        // which the shell wants.
         (with_primary("c"), "terminal::Copy", Some(TERMINAL)),
         (with_primary("v"), "terminal::Paste", Some(TERMINAL)),
-        (with_primary("a"), "terminal::SelectAll", Some(TERMINAL)),
         (with_primary("shift-l"), "terminal::Attach", Some(TERMINAL)),
         ("enter".into(), "terminal::Enter", Some(TERMINAL)),
         ("tab".into(), "terminal::Tab", Some(TERMINAL)),
         ("shift-tab".into(), "terminal::ShiftTab", Some(TERMINAL)),
         ("escape".into(), "terminal::Escape", Some(TERMINAL)),
-        // The Files tree's filter: ⏎ opens the first match.
+        // The Files tree's filter: ⏎ opens the first match, Escape empties
+        // it.
         ("enter".into(), "files::OpenFirst", Some("FilesFilter")),
+        ("escape".into(), "files::ClearFilter", Some("FilesFilter")),
         // A surface that reads its own keys: the keys the window binds
         // (⏎, ⇥, ⇧⇥, esc, and the clipboard chords) stand down, so the raw
         // key handler under them gets the keystroke. Last, so these win
         // every same-depth tie.
         ("enter".into(), NO_ACTION, Some(PANEL_EMPTY)),
-        ("enter".into(), NO_ACTION, Some(BROWSER)),
-        ("tab".into(), NO_ACTION, Some(BROWSER)),
-        ("shift-tab".into(), NO_ACTION, Some(BROWSER)),
-        ("escape".into(), NO_ACTION, Some(BROWSER)),
-        (with_primary("c"), NO_ACTION, Some(BROWSER)),
-        (with_primary("v"), NO_ACTION, Some(BROWSER)),
-        (with_primary("x"), NO_ACTION, Some(BROWSER)),
-        (with_primary("a"), NO_ACTION, Some(BROWSER)),
-        (with_primary("up"), NO_ACTION, Some(BROWSER)),
-        (with_primary("down"), NO_ACTION, Some(BROWSER)),
+        // The Browser's page reads its own, and what holds the keyboard
+        // around it, a field's own keys aside, has nothing in the rest of
+        // the window: ⌘⏎ sends no draft and ⇧⇥ changes no mode.
+        // The Browser's own keys, on its page, its address and its find bar
+        // alike. Every other chord the window binds stays the window's: F6
+        // leaves the page, ⌘K and ⌘1–⌘9 act as they do anywhere.
+        (with_primary("["), "browser::Back", Some(BROWSER_SURFACE)),
+        (with_primary("]"), "browser::Forward", Some(BROWSER_SURFACE)),
+        (with_primary("r"), "browser::Reload", Some(BROWSER_SURFACE)),
+        ("f5".into(), "browser::Reload", Some(BROWSER_SURFACE)),
+        (with_primary("l"), "browser::FocusAddress", Some(BROWSER_SURFACE)),
+        (with_primary("t"), "browser::NewTab", Some(BROWSER_SURFACE)),
+        (with_primary("w"), "browser::CloseTab", Some(BROWSER_SURFACE)),
+        (with_primary("f"), "find::Open", Some(BROWSER_SURFACE)),
+        (with_primary("g"), "find::Next", Some(BROWSER_SURFACE)),
+        (with_primary("shift-g"), "find::Previous", Some(BROWSER_SURFACE)),
+        (with_primary("="), "browser::ZoomIn", Some(BROWSER_SURFACE)),
+        (with_primary("+"), "browser::ZoomIn", Some(BROWSER_SURFACE)),
+        (with_primary("-"), "browser::ZoomOut", Some(BROWSER_SURFACE)),
+        (with_primary("0"), "browser::ZoomReset", Some(BROWSER_SURFACE)),
+        (
+            match platform {
+                Platform::Mac => "cmd-alt-i".into(),
+                Platform::Windows => "ctrl-shift-i".into(),
+            },
+            "browser::DevTools",
+            Some(BROWSER_SURFACE),
+        ),
+        ("f12".into(), "browser::DevTools", Some(BROWSER_SURFACE)),
+        // ⇥ walks the row to the page, which has its own.
+        ("tab".into(), "browser::NextControl", Some(BROWSER_BODY)),
+        ("shift-tab".into(), "browser::PreviousControl", Some(BROWSER_BODY)),
         // A Panel control (a tab, `+`, maximize, a pull request's number or
         // segment) is one stop of a roving row: ←→ ⇱ ⇲ move between stops,
         // ⏎ presses (the button's own key-up click, so ⏎ stands down), ⌫ or
@@ -692,6 +737,47 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
         ("tab".into(), "cockpit::FocusNextArea", Some(PANEL_CONTROL)),
         ("shift-tab".into(), "cockpit::FocusPreviousArea", Some(PANEL_CONTROL)),
     ]);
+    match platform {
+        Platform::Mac => table.extend([
+            (with_primary("a"), "terminal::SelectAll", Some(TERMINAL)),
+            (with_primary("f"), "find::Open", Some(TERMINAL)),
+        ]),
+        // Ctrl with a letter is what a shell and its programs read (^D ends
+        // the input, ^W cuts a word, ^F pages down in vim), so the window's
+        // own such keys stand down and the grid's own take shift, as in
+        // Windows Terminal. Ctrl-C copies a selection and is else the
+        // shell's (`TerminalView`), Ctrl-V pastes, Ctrl-J is the way out.
+        Platform::Windows => {
+            table.extend(
+                TERMINAL_CTRL
+                    .chars()
+                    .map(|key| (format!("ctrl-{key}"), NO_ACTION, Some(TERMINAL))),
+            );
+            table.extend([
+                ("ctrl-shift-c".into(), "terminal::Copy", Some(TERMINAL)),
+                ("ctrl-shift-v".into(), "terminal::Paste", Some(TERMINAL)),
+                ("ctrl-shift-a".into(), "terminal::SelectAll", Some(TERMINAL)),
+            ]);
+            // Its find bar's too: the shell it stands over is the one meant.
+            for context in [TERMINAL, TERMINAL_FIND] {
+                table.push(("ctrl-shift-w".into(), "cockpit::CloseThread", Some(context)));
+                table.push(("ctrl-shift-f".into(), "find::Open", Some(context)));
+            }
+        }
+    }
+    for keys in ["enter", "escape", "pageup", "pagedown", "home", "end"] {
+        table.extend([BROWSER, BROWSER_BODY].map(|context| (keys.into(), NO_ACTION, Some(context))));
+    }
+    for keys in ["c", "v", "x", "a", "up", "down", "enter"] {
+        table.extend([BROWSER, BROWSER_BODY].map(|context| (with_primary(keys), NO_ACTION, Some(context))));
+    }
+    // The window's in every context, a field's too.
+    for keys in ["b", "i", "u"] {
+        table.push((with_primary(keys), NO_ACTION, Some(BROWSER_SURFACE)));
+    }
+    for keys in ["tab", "shift-tab"] {
+        table.push((keys.into(), NO_ACTION, Some(BROWSER)));
+    }
     if platform == Platform::Mac {
         table.extend([
             ("cmd-h".into(), MAC_ONLY[0], None),
@@ -701,13 +787,19 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
         table.extend(
             MAC_EMACS.map(|(keys, action)| (keys.to_string(), action, Some("Composer"))),
         );
+    } else {
+        table.extend(
+            WINDOWS_HISTORY.map(|(keys, action)| (keys.to_string(), action, Some(BROWSER_SURFACE))),
+        );
     }
     table
 }
 
 /// Actions with no default key, for the operator to bind (Settings
 /// `keys`): each name and the context its key acts in.
-pub const UNBOUND: [(&str, Option<&str>); 2] = [
+pub const UNBOUND: [(&str, Option<&str>); 4] = [
+    ("cockpit::AllowOnce", Some("Decision")),
+    ("cockpit::SendNextStep", Some(NEXT_STEPS_EMPTY)),
     ("cockpit::RefreshPrStatus", None),
     ("cockpit::OpenPrInBrowser", None),
 ];
@@ -724,6 +816,14 @@ pub const READER: &str = "Reader";
 /// The embedded browser's page (`ferrite-pane`'s `WebView`): it forwards
 /// raw keys to the page, so the host's own bindings on them stand down.
 pub const BROWSER: &str = "Browser";
+/// Anywhere in the Browser's body: its page, its controls row, its find
+/// bar. It names the deepest context inside `BrowserSurface`, since a row
+/// with no context ranks as deep as the deepest and a shallower one here
+/// would lose to it.
+pub const BROWSER_SURFACE: &str = "BrowserSurface || (BrowserSurface > !Popup)";
+/// The Browser's body itself, under every field in it: a row here outranks
+/// the window's own (`COCKPIT`) and gives way to a field's.
+pub const BROWSER_BODY: &str = "BrowserSurface";
 /// A Subagent tab's body while its request pends. It has no Composer, so the
 /// bare answer letters bind there unless one of its cards' fields types.
 pub const SUBAGENT_DECISION: &str = "SubagentDecision && !Input && !Composer";
@@ -737,6 +837,13 @@ pub const FILE_EDITOR: &str = "FileEditor";
 /// The Terminal grid's key context (`ferrite_terminal::KEY_CONTEXT`'s first
 /// word).
 pub const TERMINAL: &str = "Terminal";
+/// Around the Terminal's row and shells (`ferrite_tools::terminal`).
+pub const TERMINAL_PANE: &str = "TerminalPane";
+/// The find bar over a shell.
+pub const TERMINAL_FIND: &str = "TerminalPane > Find";
+/// The keys that with ctrl are a control byte to a shell, but for the three
+/// the Terminal keeps on Windows (C, V and J).
+const TERMINAL_CTRL: &str = "abdefghiklmnopqrstuwxyz[]\\/";
 /// The lightbox around the image viewer (`cockpit/lightbox.rs`).
 pub const LIGHTBOX: &str = "Lightbox";
 /// The image viewer's key context (`image_viewer::KEY_CONTEXT`).
@@ -763,7 +870,8 @@ const NO_ACTION: &str = "zed::NoAction";
 /// Windows, one keystroke given to two actions, a key that `types` for an
 /// action bound anywhere a text field may hold the keyboard, and a key
 /// another action holds where one of the two is bound with no context —
-/// the other would act there instead, or lose its key unsaid.
+/// the other would act there instead, or lose its key unsaid. The
+/// Browser's keys are its own under any of the window's.
 pub fn with_user_keys(
     platform: Platform,
     keys: &BTreeMap<String, Option<String>>,
@@ -830,6 +938,8 @@ pub fn with_user_keys(
             *bound != action
                 && *bound != NO_ACTION
                 && !contexts.contains(context)
+                && *context != Some(BROWSER_SURFACE)
+                && !contexts.contains(&Some(BROWSER_SURFACE))
                 && (context.is_none() || contexts.contains(&None))
                 && parse(spelled, platform).ok().as_ref() == Some(&strokes)
         });
@@ -954,6 +1064,7 @@ mod tests {
             ("cockpit::TogglePanel", "alt-b"),
             ("cockpit::ToggleDetails", "shift-b"),
             ("cockpit::OpenSettings", ","),
+            ("cockpit::OpenUsage", "shift-u"),
             ("cockpit::NewWorktreeThread", "shift-n"),
             ("palette::Toggle", "k"),
             ("palette::ShowParked", "shift-p"),
@@ -990,19 +1101,78 @@ mod tests {
     }
 
     /// The two platforms differ in spelling only: same actions, same order,
-    /// same key contexts.
+    /// same key contexts. The Terminal's differ on Windows, where ctrl is
+    /// the shell's too.
     #[test]
     fn both_platforms_bind_the_same_actions_in_the_same_contexts() {
         let shape = |platform: Platform| -> Vec<(&'static str, Option<&'static str>)> {
             bindings(platform)
                 .into_iter()
-                .filter(|(keys, action, _)| {
-                    !MAC_ONLY.contains(action) && !MAC_EMACS.contains(&(keys.as_str(), *action))
+                .filter(|(keys, action, context)| {
+                    let row = (keys.as_str(), *action);
+                    !MAC_ONLY.contains(action)
+                        && !MAC_EMACS.contains(&row)
+                        && !WINDOWS_HISTORY.contains(&row)
+                        && !matches!(*context, Some(TERMINAL | TERMINAL_FIND))
                 })
                 .map(|(_, action, context)| (action, context))
                 .collect()
         };
         assert_eq!(shape(Platform::Mac), shape(Platform::Windows));
+    }
+
+    /// On Windows a ctrl key the window binds elsewhere is the shell's in
+    /// the Terminal, but for copy, paste and the way out.
+    #[test]
+    fn the_terminal_leaves_ctrl_keys_to_the_shell_on_windows() {
+        let table = bindings(Platform::Windows);
+        // A later row wins, in one context or in none.
+        let bound = |key: &str| {
+            table
+                .iter()
+                .rev()
+                .find(|(keys, _, context)| keys == key && *context == Some(TERMINAL))
+                .or_else(|| {
+                    table
+                        .iter()
+                        .rev()
+                        .find(|(keys, _, context)| keys == key && context.is_none())
+                })
+                .map(|(_, action, _)| *action)
+        };
+        for letter in 'a'..='z' {
+            let expected = match letter {
+                'c' => "terminal::Copy",
+                'v' => "terminal::Paste",
+                'j' => "cockpit::ToggleTerminal",
+                _ => NO_ACTION,
+            };
+            assert_eq!(
+                bound(&format!("ctrl-{letter}")),
+                Some(expected),
+                "ctrl-{letter}"
+            );
+        }
+        assert_eq!(bound("ctrl-shift-w"), Some("cockpit::CloseThread"));
+        assert_eq!(bound("ctrl-shift-f"), Some("find::Open"));
+        for shifted in ["ctrl-shift-w", "ctrl-shift-f"] {
+            let find = table.iter().find(|(keys, _, context)| keys == shifted && *context == Some(TERMINAL_FIND));
+            assert_eq!(find.map(|(_, action, _)| *action), bound(shifted), "{shifted} in its find bar");
+        }
+    }
+
+    /// The Files editor moves and edits by every key the Composer does.
+    #[test]
+    fn the_file_editor_takes_the_composers_caret_keys() {
+        for platform in [Platform::Mac, Platform::Windows] {
+            let table = bindings(platform);
+            for key in ["left", "right", "up", "down", "home", "end", "backspace", "delete"] {
+                assert!(
+                    table.iter().any(|(keys, _, context)| keys == key && *context == Some(FILE_EDITOR)),
+                    "{key} does nothing in an open file"
+                );
+            }
+        }
     }
 
     /// In a text field ctrl-a, ctrl-e and ctrl-w are the Emacs line keys
@@ -1363,15 +1533,6 @@ mod tests {
                 "windows is missing {key} for {action}"
             );
         }
-        // The Composer's copy sits before the cockpit's, so the tie inside
-        // the deeper context resolves toward the line's own selection.
-        let mac = bindings(Platform::Mac);
-        let at = |wanted: &str| {
-            mac.iter()
-                .position(|(_, action, _)| *action == wanted)
-                .unwrap()
-        };
-        assert!(at("composer::Copy") < at("cockpit::CopySelection"));
     }
 
     /// The Review slot's keys live in its own context — never while its
@@ -1492,6 +1653,23 @@ mod tests {
                 .any(|(_, action, _)| *action == "palette::Toggle"),
             "the palette gave cmd-k up"
         );
+    }
+
+    /// The Browser's own keys act only in it, so a key given to an action
+    /// everywhere may be one of them.
+    #[test]
+    fn a_users_key_may_be_one_of_the_browsers() {
+        for keys in ["cmd-r", "cmd-l"] {
+            let (table, refused) = with_user_keys(
+                Platform::Mac,
+                &user_keys(&[("cockpit::ToggleNav", Some(keys))]),
+            );
+            assert_eq!(refused, Vec::<String>::new());
+            assert!(table.contains(&(keys.into(), "cockpit::ToggleNav", None)));
+            assert!(table
+                .iter()
+                .any(|(bound, _, context)| bound == keys && *context == Some(BROWSER_SURFACE)));
+        }
     }
 
     /// A key another action holds where one of the two acts everywhere is

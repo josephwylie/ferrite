@@ -3,7 +3,7 @@
 use super::*;
 use crate::cockpit::panel::least_w;
 use crate::cockpit::surfaces::SurfaceId;
-use ferrite_ui::theme::{CAPTION_ALLOWANCE, DOCK_THREAD_MIN_W, FILES_TREE_W};
+use ferrite_ui::theme::{CAPTION_ALLOWANCE, DOCK_THREAD_MIN_W, FILES_TREE_W, SIDE_PANEL_DEFAULT_W};
 use std::time::Duration;
 
 fn window<'a>(
@@ -33,8 +33,8 @@ fn drawn(cx: &mut gpui::VisualTestContext) -> f32 {
     )
 }
 
-fn chosen(view: &Entity<CockpitView>, thread: ThreadKey, cx: &mut gpui::VisualTestContext) -> f32 {
-    view.read_with(cx, |view, _| view.panel.surfaces.get(thread).unwrap().width)
+fn chosen(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> Option<f32> {
+    view.read_with(cx, |view, _| view.panel.surfaces.width())
 }
 
 /// Drag the Panel's left edge until the Panel is `width` wide.
@@ -81,16 +81,41 @@ fn back_to_overview(cx: &mut gpui::VisualTestContext) {
     leap(cx, Duration::from_secs(1));
 }
 
+/// Never dragged, the Panel gives way before it folds the nav, and takes its
+/// full default back with room for it. As dragged, it gives way to nothing.
+#[gpui::test]
+fn an_undragged_panel_leaves_the_nav_its_room(cx: &mut TestAppContext) {
+    let small = 1200. + CAPTION_ALLOWANCE;
+    let (view, _, cx) = window("panel-width-yields", small, cx);
+    let nav = |cx: &mut gpui::VisualTestContext| cx.debug_bounds("nav-column").is_some();
+    let yielded = drawn(cx);
+    assert!(yielded >= least_w() && yielded < SIDE_PANEL_DEFAULT_W, "{yielded}");
+    assert!(nav(cx), "the nav stands");
+    view.update(cx, |view, cx| view.set_nav_collapsed(true, cx));
+    leap(cx, Duration::from_secs(1));
+    assert_eq!((nav(cx), drawn(cx)), (false, yielded), "folding the nav moves no edge of the Panel");
+    view.update(cx, |view, cx| view.set_nav_collapsed(false, cx));
+    leap(cx, Duration::from_secs(1));
+    cx.simulate_resize(gpui::size(px(1600.), px(900.)));
+    leap(cx, Duration::from_secs(1));
+    assert_eq!((nav(cx), drawn(cx)), (true, SIDE_PANEL_DEFAULT_W));
+    let to = 520. + CAPTION_ALLOWANCE;
+    drag_to(to, 1600., cx);
+    cx.simulate_resize(gpui::size(px(small), px(900.)));
+    leap(cx, Duration::from_secs(1));
+    assert_eq!((nav(cx), drawn(cx)), (false, to), "the operator's own width stays");
+}
+
 /// A drag made on any tab is the width every tab draws at: Files at it,
 /// and Overview after.
 #[gpui::test]
 fn a_drag_on_any_tab_is_every_tabs_width(cx: &mut TestAppContext) {
     let (view, thread, cx) = window("panel-width-drag", 1400., cx);
     show(&view, thread, SurfaceId::Files, cx);
-    assert_eq!(drawn(cx), least_w(), "Files at the Panel's width");
+    assert_eq!(drawn(cx), SIDE_PANEL_DEFAULT_W, "Files at the Panel's width");
     let to = 380. + CAPTION_ALLOWANCE;
     drag_to(to, 1400., cx);
-    assert_eq!(chosen(&view, thread, cx), to, "what the pointer chose");
+    assert_eq!(chosen(&view, cx), Some(to), "what the pointer chose");
     assert_eq!(drawn(cx), to, "Files follows the drag");
     show(&view, thread, SurfaceId::Overview, cx);
     assert_eq!(drawn(cx), to, "Overview is the width chosen");
@@ -107,8 +132,8 @@ fn every_tool_leaves_the_chosen_width_alone_at_any_window_width(cx: &mut TestApp
         let (window_w, chosen_w) = (window_w + CAPTION_ALLOWANCE + pads, chosen_w + CAPTION_ALLOWANCE);
         let (view, thread, cx) = window(&format!("panel-width-{window_w}"), window_w, cx);
         drag_to(chosen_w, window_w, cx);
-        let saved = chosen(&view, thread, cx);
-        assert!(saved >= least_w());
+        let saved = chosen(&view, cx);
+        assert!(saved >= Some(least_w()));
         let rest = drawn(cx);
         for id in [SurfaceId::Files, SurfaceId::Changes, SurfaceId::Browser] {
             show(&view, thread, id.clone(), cx);
@@ -126,13 +151,13 @@ fn every_tool_leaves_the_chosen_width_alone_at_any_window_width(cx: &mut TestApp
                 card.w
             );
             back_to_overview(cx);
-            assert_eq!(chosen(&view, thread, cx), saved, "{id:?} at {window_w}");
+            assert_eq!(chosen(&view, cx), saved, "{id:?} at {window_w}");
             assert_eq!(drawn(cx), rest, "Overview again after {id:?} at {window_w}");
         }
         view.update(cx, |view, cx| view.new_terminal_surface(thread, cx));
         tick(cx);
         show(&view, thread, SurfaceId::Overview, cx);
-        assert_eq!(chosen(&view, thread, cx), saved, "terminal at {window_w}");
+        assert_eq!(chosen(&view, cx), saved, "terminal at {window_w}");
         assert_eq!(
             drawn(cx),
             rest,

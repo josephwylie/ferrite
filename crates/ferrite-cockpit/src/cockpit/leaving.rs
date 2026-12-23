@@ -2,8 +2,9 @@
 //! an agent is working or a Decision waits: either would be cut off
 //! mid-turn. With nothing in flight it goes at once, as before. A window on
 //! the Server never asks: its agents keep running without it (ADR 0025).
-//! Unsaved file text that leaving cannot write is asked about too, and a
-//! copy under way, which runs in the window (`Copies`).
+//! Unsaved file text that leaving cannot write is asked about too, a copy
+//! under way, which runs in the window (`Copies`), and a program running
+//! in a terminal.
 
 use super::*;
 use gpui::{App, PromptLevel};
@@ -39,28 +40,49 @@ impl CockpitView {
         let Some(warning) = warning else {
             return true;
         };
-        if self.leave_asked {
-            return false;
+        self.ask_first(
+            &format!("{verb} Ferrite?"),
+            &warning,
+            verb,
+            window,
+            cx,
+            |_, window, cx| leave(window, cx),
+        );
+        false
+    }
+
+    /// Ask `question`, and `act` on a yes, which is `verb`. While one is
+    /// up, asking again asks nothing more.
+    pub(super) fn ask_first(
+        &mut self,
+        question: &str,
+        warning: &str,
+        verb: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        if self.asking {
+            return;
         }
-        self.leave_asked = true;
+        self.asking = true;
         let answer = window.prompt(
             PromptLevel::Warning,
-            &format!("{verb} Ferrite?"),
-            Some(&warning),
+            question,
+            Some(warning),
             &[verb, "Cancel"],
             cx,
         );
         cx.spawn_in(window, async move |view, cx| {
             let confirmed = answer.await == Ok(0);
             let _ = view.update_in(cx, |view, window, cx| {
-                view.leave_asked = false;
+                view.asking = false;
                 if confirmed {
-                    leave(window, cx);
+                    act(view, window, cx);
                 }
             });
         })
         .detach();
-        false
     }
 
     /// What leaving now would interrupt or lose, or `None` when nothing
@@ -89,7 +111,12 @@ impl CockpitView {
             .filter(|(_, copy)| copy.phase.live())
             .map(|(_, copy)| (copy.order.placing.title.as_ref(), copy.order.placing.machine_name.as_ref()))
             .collect();
-        let said: Vec<String> = [agents, copies_under_way(&copying), files].into_iter().flatten().collect();
+        // Another machine's shell is not asked about: whether it runs a
+        // program is not known here, and leaving is too common to guess.
+        let shells = self.tools.terminals.read(cx).all_running(cx).named();
+        let shells = shells.map(|programs| format!("{programs} still running in a terminal and would stop."));
+        let said: Vec<String> =
+            [agents, shells, copies_under_way(&copying), files].into_iter().flatten().collect();
         (!said.is_empty()).then(|| said.join(" "))
     }
 

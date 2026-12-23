@@ -5,12 +5,14 @@
 //!
 //! A reading is asked for when the operator focuses a Thread and when a
 //! Thread's worktree opens, at most once per `AUTO_EVERY`; the `refresh PR
-//! status` action asks at once. With no `gh`, no login or no PR there is
-//! no reading, and never an error.
+//! status` action asks at once. With no PR there is no reading. A read that
+//! failed (no `gh`, no network, no login) is never an error, and keeps what
+//! was known.
 
 use std::time::{Duration, Instant};
 
 use ferrite_core::pull_request::PullRequest;
+use gpui::SharedString;
 
 /// The least time between two automatic readings of one Thread's PR.
 pub const AUTO_EVERY: Duration = Duration::from_secs(30);
@@ -18,9 +20,11 @@ pub const AUTO_EVERY: Duration = Duration::from_secs(30);
 /// One Thread's PR: the last reading, and whether another is on its way.
 #[derive(Debug, Default)]
 pub struct PrReading {
-    /// What `gh` last said; `None` when it said nothing (or was never asked).
+    /// What `gh` last said; `None` for no PR (or when it was never asked).
     pub reading: Option<PullRequest>,
-    checking: bool,
+    /// The branch the checkout was on when it said so.
+    branch: Option<SharedString>,
+    pub(crate) checking: bool,
     asked: Option<Instant>,
 }
 
@@ -40,12 +44,23 @@ impl PrReading {
         true
     }
 
-    /// Adopt an answer. Whether the reading moved.
-    pub fn answered(&mut self, reading: Option<PullRequest>) -> bool {
+    /// Adopt an answer, for a checkout on `branch`. Whether the reading
+    /// moved.
+    pub fn answered(&mut self, reading: Option<PullRequest>, branch: Option<SharedString>) -> bool {
         let moved = self.checking || self.reading != reading;
         self.checking = false;
         self.reading = reading;
+        self.branch = branch;
         moved
+    }
+
+    /// The ask failed: a PR that could not be read is not a PR that is
+    /// gone, so what was known stays while the checkout is on its `branch`.
+    pub fn unanswered(&mut self, branch: Option<&SharedString>) {
+        self.checking = false;
+        if self.branch.is_some() && self.branch.as_ref() != branch {
+            self.reading = None;
+        }
     }
 }
 
@@ -74,11 +89,28 @@ mod tests {
         let now = Instant::now();
         let mut paced = PrReading::default();
         assert!(paced.ask(now, false));
-        assert!(paced.answered(Some(pr(PrState::Open, Some(CheckState::Passing)))));
+        assert!(paced.answered(Some(pr(PrState::Open, Some(CheckState::Passing))), None));
         assert_eq!(paced.reading.as_ref().map(|pr| pr.number), Some(123));
         assert!(paced.ask(now + AUTO_EVERY, false));
-        assert!(paced.answered(None), "gh had nothing to say");
+        assert!(paced.answered(None, None), "gh had nothing to say");
         assert!(paced.reading.is_none());
+    }
+
+    /// A read that failed keeps the PR that was known, until the checkout
+    /// is on another branch.
+    #[test]
+    fn a_failed_read_keeps_the_reading_on_its_branch() {
+        let now = Instant::now();
+        let mut paced = PrReading::default();
+        let fix = SharedString::from("fix");
+        assert!(paced.ask(now, false));
+        paced.answered(Some(pr(PrState::Open, None)), Some(fix.clone()));
+        assert!(paced.ask(now, true));
+        paced.unanswered(Some(&fix));
+        assert!(paced.reading.is_some());
+        assert!(paced.ask(now, true), "the failed ask is over");
+        paced.unanswered(Some(&"other".into()));
+        assert!(paced.reading.is_none(), "another branch's PR");
     }
 
     /// Automatic readings wait out thirty seconds per Thread; a manual one
@@ -89,10 +121,10 @@ mod tests {
         let mut paced = PrReading::default();
         assert!(paced.ask(now, false));
         assert!(!paced.ask(now, true), "one answer out at a time");
-        paced.answered(None);
+        paced.answered(None, None);
         assert!(!paced.ask(now + AUTO_EVERY / 2, false));
         assert!(paced.ask(now + AUTO_EVERY / 2, true));
-        paced.answered(None);
+        paced.answered(None, None);
         assert!(!paced.ask(now + AUTO_EVERY, false), "the manual ask counts");
         assert!(paced.ask(now + AUTO_EVERY / 2 + AUTO_EVERY, false));
     }

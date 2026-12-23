@@ -30,6 +30,10 @@ Requirements, provider evidence, and review findings live on
 - Claude spawn-tool, resumed-tool, task, and agent IDs can refer to the same
   child. Keep all aliases. Codex child IDs and `parentThreadId` establish
   ancestry; a child's changing `sessionId` is not a durable grouping key.
+- A Claude `tool_progress` heartbeat names the call it times as its parent, so
+  it belongs to whoever made that call and never introduces a child. Older
+  logs hold a child for each such call: on replay a Claude child begins at its
+  first word, work or stated fact, not at a bare key or an ending.
 - Reported status, latest outcome, freshness, and transcript coverage are
   separate. Completion permits later work. History or disconnection cannot
   create fresh Working status; silence never implies idle.
@@ -138,5 +142,5 @@ requests remain reachable through Decision navigation.
 
 Superseded: the Subject tab strip over the transcript (`Main`, a kit tab
 per live Subagent, an `N done ▾` menu for the rest). A Subagent is reached
-from its step row, the Background work dialog and Lineage, and the head
+from its step row, the background-work line's list and Lineage, and the head
 names it in its crumbs (ADR 0039).

@@ -5,6 +5,7 @@
 //! and where each Machine stands with it.
 
 use super::*;
+use ferrite_ui::components::Tip as _;
 use ferrite_ui::form;
 use ferrite_ui::frame::settings::{
     AccountDetail, AccountGroup, AccountMachine, AccountMenu, AccountRow, AccountsPage, DetailBody, Fact, Frees,
@@ -179,7 +180,7 @@ fn detail(detail: AccountDetail, cx: &App) -> gpui::Stateful<Div> {
             make_active,
             read,
             windows,
-        } => (plan, Some(activation(make_active, cx)), usage(read, windows)),
+        } => (plan, Some(activation(make_active, cx)), read.map(|read| usage(read, windows)).unwrap_or_default()),
         DetailBody::Endpoint {
             facts,
             frees,
@@ -262,8 +263,10 @@ fn usage(read: SharedString, windows: Vec<UsageWindow>) -> Vec<AnyElement> {
         .child(sub_line(read).debug_selector(|| "account-usage-read".into()));
     let meters = (!windows.is_empty()).then(|| {
         div()
-            .flex()
-            .gap(px(S6))
+            .grid()
+            .grid_cols(if windows.len() == 2 { 2 } else { 1 })
+            .gap_x(px(S6))
+            .gap_y(px(S5))
             .px(px(S5))
             .py(px(S4))
             .rounded(px(R_CARD))
@@ -368,11 +371,13 @@ fn usage_window(window: UsageWindow) -> Div {
     let UsageWindow {
         name,
         used,
+        pace,
         percent,
         tight,
         resets,
     } = window;
     let selector = format!("account-usage-{}", name.to_ascii_lowercase());
+    let mark = SharedString::from(format!("{selector}-pace"));
     div()
         .flex()
         .flex_col()
@@ -384,7 +389,7 @@ fn usage_window(window: UsageWindow) -> Div {
                 .flex()
                 .items_center()
                 .gap(px(S4))
-                .child(components::text_ui().flex_1().min_w_0().truncate().child(name))
+                .child(components::text_ui().id(name.clone()).flex_1().min_w_0().truncate().tip(name.clone()).child(name))
                 .child(components::tabular(
                     components::text_ui()
                         .flex_shrink_0()
@@ -392,7 +397,7 @@ fn usage_window(window: UsageWindow) -> Div {
                         .child(percent),
                 )),
         )
-        .child(components::meter(used, if tight { WARN } else { TEXT_2 }).mt(px(METER_TOP)))
+        .child(components::paced_meter(mark, used, if tight { WARN } else { TEXT_2 }, pace, SURFACE).mt(px(METER_TOP)))
         .children(resets.map(|resets| sub_line(resets).mt(px(S3))))
 }
 

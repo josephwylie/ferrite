@@ -13,6 +13,7 @@ pub mod project_editor;
 pub mod projects;
 pub mod sheet;
 pub mod sign_in;
+pub mod usage;
 
 #[cfg(test)]
 mod tests {
@@ -29,6 +30,9 @@ mod tests {
             ("projects.rs", include_str!("projects.rs")),
             ("sheet.rs", include_str!("sheet.rs")),
             ("sign_in.rs", include_str!("sign_in.rs")),
+            ("usage.rs", include_str!("usage.rs")),
+            ("usage/limits.rs", include_str!("usage/limits.rs")),
+            ("usage/spend.rs", include_str!("usage/spend.rs")),
         ]);
     }
 }

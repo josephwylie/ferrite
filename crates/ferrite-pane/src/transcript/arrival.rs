@@ -9,11 +9,19 @@ use super::rows::{RowId, RowKind, TranscriptRows};
 use super::TranscriptView;
 
 impl TranscriptView {
-    /// Stamp the content rows that now follow what was the newest: appended
-    /// live. The working row and the Decision after them are not content.
+    /// Stamp the rows that now follow what was the newest content: appended
+    /// live. The working row and the Decision after them do not arrive.
     /// An empty transcript's first rows are its first paint, unless the
-    /// operator's send put them there (`sent`).
-    pub(super) fn note_arrivals(&mut self, tail: Option<RowId>, sent: bool, cx: &App) {
+    /// operator's send put them there (`sent`). A row in `previous` was
+    /// there, and so was a prompt just `read`.
+    pub(super) fn note_arrivals(
+        &mut self,
+        tail: Option<RowId>,
+        sent: bool,
+        previous: &TranscriptRows,
+        read: &[RowId],
+        cx: &App,
+    ) {
         let now = cx.background_executor().now();
         self.arrivals.retain(|_, arrival| arrival.moving(now));
         let rows = self.rows.rows();
@@ -26,7 +34,8 @@ impl TranscriptView {
             None => return,
         };
         for row in &rows[from..] {
-            if !matches!(row.kind(), RowKind::Working | RowKind::LiveTail | RowKind::Tail) {
+            let arrives = !row.kind().trails() || row.kind() == RowKind::Unread;
+            if arrives && previous.position(row.id()).is_none() && !read.contains(row.id()) {
                 self.arrivals.insert(
                     row.id().clone(),
                     Arrival::new(Entrance::of(row.kind()).spec(), now),
@@ -43,6 +52,33 @@ impl TranscriptView {
             self.arrivals
                 .insert(fold, Arrival::new(ferrite_ui::motion::RISE_FIN, now));
         }
+    }
+
+    /// The prompts that were on their way to the agent in `previous`: it has
+    /// read them. Each keeps what its row had, its pop on the way in and its
+    /// place at the top of the view.
+    pub(super) fn note_read(&mut self, previous: &TranscriptRows) -> Vec<RowId> {
+        let read = previous
+            .rows()
+            .iter()
+            .filter(|row| row.kind() == RowKind::Unread && self.rows.position(row.id()).is_none());
+        let prompts = self
+            .rows
+            .rows()
+            .iter()
+            .filter(|row| row.kind() == RowKind::Prompt && previous.position(row.id()).is_none());
+        let mut now_prompts = Vec::new();
+        for (unread, prompt) in read.zip(prompts) {
+            let prompt = prompt.id().clone();
+            if self.send_anchor.as_ref() == Some(unread.id()) {
+                self.send_anchor = Some(prompt.clone());
+            }
+            if let Some(arrival) = self.arrivals.remove(unread.id()) {
+                self.arrivals.insert(prompt.clone(), arrival);
+            }
+            now_prompts.push(prompt);
+        }
+        now_prompts
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -203,7 +239,7 @@ pub(super) enum Entrance {
 impl Entrance {
     pub(super) fn of(kind: RowKind) -> Self {
         match kind {
-            RowKind::Prompt => Self::Pop,
+            RowKind::Prompt | RowKind::Unread => Self::Pop,
             RowKind::Activity | RowKind::Group | RowKind::Agents | RowKind::Reasoning => {
                 Self::Rise(ferrite_ui::motion::RISE_IN)
             }

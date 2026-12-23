@@ -30,13 +30,15 @@ impl CockpitView {
             self.factory_crumbs(cx)
         } else if self.prs_shown() {
             self.prs_crumbs(cx)
+        } else if self.usage_shown() {
+            vec![current_crumb("Usage".into()).debug_selector(|| "view-head-usage".into()).into_any_element()]
         } else if self.empty_board_shown(cx) {
             Vec::new()
         } else {
             self.thread_crumbs(cx)
         };
         let menu_thread = self
-            .focused_thread(cx)
+            .board_thread(cx)
             .filter(|_| !self.empty_board_shown(cx) && !self.destination_shown());
         let folded = self.columns.nav_folded();
         div()
@@ -121,7 +123,7 @@ impl CockpitView {
     /// Whether the head shows its tools: for a Thread, not a draft or the
     /// empty board.
     fn panel_toggle_shown(&self, cx: &gpui::App) -> bool {
-        !self.empty_board_shown(cx) && !self.destination_shown() && self.focused_thread(cx).is_some()
+        !self.empty_board_shown(cx) && !self.destination_shown() && self.board_thread(cx).is_some()
     }
 
     /// The Factory's crumbs: its Project, `Factory`, `Archive` while the
@@ -245,11 +247,11 @@ impl CockpitView {
     /// the Pane shows a subagent, the Thread's title as a crumb back to it
     /// and the agent's name.
     fn thread_crumbs(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let Some(thread) = self.focused_thread(cx) else {
+        let Some(thread) = self.board_thread(cx) else {
             return Vec::new();
         };
         let mut crumbs: Vec<AnyElement> = self.head_project(thread, cx).into_iter().collect();
-        if let Some(parent) = self.panel.side_chat.read(cx).owner_of(thread) {
+        if let Some((parent, _)) = self.panel.side_chat.read(cx).tab_of(thread) {
             crumbs.push(self.head_parent(parent, cx));
         }
         match self.shown_agent(thread, cx) {

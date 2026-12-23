@@ -1,6 +1,6 @@
 //! The Panel's Surfaces (ADR 0039, after T3 Code's `rightPanelStore`):
-//! each Thread keeps one ordered list of tabs, the one shown, whether its
-//! Panel is open, maximized, and its width.
+//! each Thread keeps one ordered list of tabs, the one shown, and whether
+//! its Panel is open and maximized. The width is one for every Thread.
 //!
 //! A Surface's identity is its kind plus what it shows (`SurfaceId`), and
 //! that is the dedupe key: every opener goes through one door, `upsert`,
@@ -24,7 +24,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use ferrite_core::{MachineId, MachineKey, Rehold, SavedThread, ThreadId, ThreadKey};
+use ferrite_prs::side_chat::SavedSideChat;
 use ferrite_prs::PrTab;
+use ferrite_ui::theme::SIDE_PANEL_DEFAULT_W;
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// What one tab shows. Singletons per Thread, then one per resource.
@@ -108,7 +110,7 @@ impl SurfaceId {
             Self::File(_) => Lifecycle::new(Close::Release, Restart::Restore),
             Self::Browser => Lifecycle::new(Close::End("page"), Restart::Ends),
             Self::Terminal(_) => Lifecycle::new(Close::End("shell"), Restart::Ends),
-            Self::SideChat(_) => Lifecycle::new(Close::End("side chat"), Restart::Ends),
+            Self::SideChat(_) => Lifecycle::new(Close::Hide, Restart::Restore),
         }
     }
 }
@@ -120,11 +122,12 @@ pub(crate) struct ThreadSurfaces {
     pub(crate) active: Option<SurfaceId>,
     pub(crate) tabs: Vec<SurfaceId>,
     pub(crate) maximized: bool,
-    /// The operator's width; the active kind's floor widens it.
-    pub(crate) width: f32,
     /// Each pull request's chosen view, by number: what its Surface
     /// remembers (Summary when unset).
     pub(crate) pr_tabs: BTreeMap<u64, PrTab>,
+    /// The Thread's side chats, as the side chat last said they are, their
+    /// tabs shown or closed: for the next window.
+    side_chats: Vec<SavedSideChat>,
     /// Bumped by every operator action: what `reveal` checks.
     revision: u64,
     /// Closed tabs that can come back, the last closed at the end.
@@ -140,8 +143,8 @@ impl ThreadSurfaces {
             active: Some(SurfaceId::Overview),
             tabs: vec![SurfaceId::Overview],
             maximized: false,
-            width: 0.,
             pr_tabs: BTreeMap::new(),
+            side_chats: Vec::new(),
             revision: 0,
             closed: Vec::new(),
         }
@@ -261,6 +264,23 @@ impl ThreadSurfaces {
         self.remember_all(gone);
     }
 
+    /// The tabs `close` takes away.
+    pub(crate) fn closing(&self, close: &CloseSelection) -> Vec<SurfaceId> {
+        let after = |id: &SurfaceId| {
+            let at = self.tabs.iter().position(|tab| tab == id);
+            at.map_or(&[][..], |at| &self.tabs[at + 1..]).to_vec()
+        };
+        match close {
+            CloseSelection::One(id) => self.tabs.iter().filter(|tab| *tab == id).cloned().collect(),
+            CloseSelection::Others(id) if self.tabs.contains(id) => {
+                self.tabs.iter().filter(|tab| *tab != id).cloned().collect()
+            }
+            CloseSelection::Others(_) => Vec::new(),
+            CloseSelection::Right(id) => after(id),
+            CloseSelection::All => self.tabs.clone(),
+        }
+    }
+
     /// Drag reorder: `id` to `index` (clamped); the shown tab stays shown.
     pub(crate) fn move_to(&mut self, id: &SurfaceId, index: usize) {
         let Some(from) = self.tabs.iter().position(|tab| tab == id) else {
@@ -273,6 +293,12 @@ impl ThreadSurfaces {
 
     pub(crate) fn can_reopen(&self) -> bool {
         !self.closed.is_empty()
+    }
+
+    /// The last tab closed that `wanted` takes and has not come back.
+    pub(crate) fn last_closed(&self, wanted: impl Fn(&SurfaceId) -> bool) -> Option<SurfaceId> {
+        let mut closed = self.closed.iter().rev().filter(|id| !self.tabs.contains(id));
+        closed.find(|id| wanted(id)).cloned()
     }
 
     /// Bring back the last tab closed that can come back, shown.
@@ -337,6 +363,7 @@ pub(crate) enum SurfaceAction {
     Resize(f32),
     Move { id: SurfaceId, index: usize },
     SelectPrTab { number: u64, tab: PrTab },
+    KeepSideChats(Vec<SavedSideChat>),
 }
 
 /// Every Thread's Panel. Mutations keep their persistence revision here.
@@ -353,12 +380,19 @@ pub(crate) struct Surfaces {
     /// What each machine the window let go of was held as, until it holds
     /// that machine again (`Rehold`).
     let_go: HashMap<MachineKey, MachineId>,
+    /// The width the operator dragged the Panel to, for every Thread.
+    width: Option<f32>,
     revision: u64,
 }
 
 impl Surfaces {
     pub(crate) fn get(&self, thread: ThreadKey) -> Option<&ThreadSurfaces> {
         self.threads.get(&thread)
+    }
+
+    /// How wide the operator dragged every Thread's Panel, if they did.
+    pub(crate) fn width(&self) -> Option<f32> {
+        self.width
     }
 
     /// `thread`'s Panel, made with `open` as its first state.
@@ -418,6 +452,11 @@ impl Surfaces {
         self.let_go.insert(saved_as, machine);
     }
 
+    /// Every held Thread's side chats, as saved.
+    pub(crate) fn side_chats(&self) -> impl Iterator<Item = (ThreadKey, &[SavedSideChat])> {
+        self.threads.iter().map(|(thread, state)| (*thread, &state.side_chats[..]))
+    }
+
     /// The machines whose Panels are held.
     pub(crate) fn machines(&self) -> impl Iterator<Item = MachineId> + '_ {
         self.held.keys().copied()
@@ -440,6 +479,7 @@ impl Surfaces {
     pub(crate) fn apply(&mut self, thread: ThreadKey, open: bool, action: SurfaceAction) -> bool {
         let existed = self.threads.contains_key(&thread);
         let saved = self.saved(thread);
+        let mut width = self.width;
         let state = self.entry(thread, open);
         let before = PersistedThread::of(saved.clone(), state);
         let mut accepted = true;
@@ -461,18 +501,20 @@ impl Surfaces {
             }
             SurfaceAction::SetOpen(open) => state.set_open(open),
             SurfaceAction::ToggleMaximized => state.set_maximized(!state.maximized),
-            SurfaceAction::Resize(width) => {
+            SurfaceAction::Resize(to) => {
                 if state.maximized {
                     state.set_maximized(false);
                 }
-                state.width = width;
+                width = Some(to);
             }
             SurfaceAction::Move { id, index } => state.move_to(&id, index),
             SurfaceAction::SelectPrTab { number, tab } => {
                 state.pr_tabs.insert(number, tab);
             }
+            SurfaceAction::KeepSideChats(chats) => state.side_chats = chats,
         }
-        if !existed || PersistedThread::of(saved, state) != before {
+        if !existed || PersistedThread::of(saved, state) != before || width != self.width {
+            self.width = width;
             self.revision += 1;
         }
         accepted
@@ -502,6 +544,8 @@ pub(crate) const FILE_NAME: &str = "panel.json";
 #[derive(PartialEq, Serialize, Deserialize)]
 struct Persisted {
     version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    width: Option<f32>,
     threads: Vec<PersistedThread>,
 }
 
@@ -513,9 +557,14 @@ struct PersistedThread {
     tabs: Vec<StoredTab>,
     active: Option<StoredTab>,
     maximized: bool,
-    width: f32,
+    /// A build from before the one width keeps one a Thread, 0 for never
+    /// dragged, and refuses a file without it: written as the one width.
+    #[serde(default, rename = "width")]
+    own_width: f32,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pr_tabs: BTreeMap<u64, PrTab>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    side_chats: Vec<SavedSideChat>,
 }
 
 /// A Panel saved before Threads were saved with their machine names its
@@ -554,8 +603,9 @@ impl PersistedThread {
             tabs: surfaces.tabs.iter().cloned().map(StoredTab::Known).collect(),
             active: surfaces.active.clone().map(StoredTab::Known),
             maximized: surfaces.maximized,
-            width: surfaces.width,
+            own_width: 0.,
             pr_tabs: surfaces.pr_tabs.clone(),
+            side_chats: surfaces.side_chats.clone(),
         }
     }
 }
@@ -579,6 +629,7 @@ impl Surfaces {
                 format!("panel version {} is not supported", persisted.version),
             ));
         }
+        let width = persisted.width.or_else(|| one_width(&persisted.threads));
         let elsewhere = persisted
             .threads
             .into_iter()
@@ -586,6 +637,7 @@ impl Surfaces {
             .collect();
         Ok(Self {
             elsewhere,
+            width,
             ..Self::default()
         })
     }
@@ -601,8 +653,12 @@ impl Surfaces {
             .map(|(saved, surfaces)| PersistedThread::of(saved.clone(), surfaces));
         let mut threads: Vec<PersistedThread> = here.chain(elsewhere).collect();
         threads.sort_by(|a, b| a.thread.cmp(&b.thread));
+        for thread in &mut threads {
+            thread.own_width = self.width.unwrap_or(0.);
+        }
         Persisted {
             version: SCHEMA_VERSION,
+            width: self.width,
             threads,
         }
     }
@@ -626,6 +682,17 @@ impl Surfaces {
     }
 }
 
+/// The one width out of the width each Thread kept before it: the widest
+/// the operator dragged. None where that is no wider than today's default,
+/// itself wider than the one they dragged from.
+fn one_width(threads: &[PersistedThread]) -> Option<f32> {
+    threads
+        .iter()
+        .map(|thread| thread.own_width)
+        .filter(|width| *width > SIDE_PANEL_DEFAULT_W)
+        .reduce(f32::max)
+}
+
 /// A stored Panel as it still resolves: a Surface `resolves` refuses is
 /// dropped, and a shown one dropped hands the Panel to the nearest tab left
 /// (or none).
@@ -640,22 +707,26 @@ fn restored(stored: PersistedThread, resolves: impl Fn(&SurfaceId) -> bool) -> T
         let StoredTab::Known(id) = tab else {
             continue;
         };
-        if resolves(&id) && !tabs.contains(&id) {
+        // One whose fork had not landed has no chat to come back to.
+        let lost = matches!(id, SurfaceId::SideChat(tab) if !stored.side_chats.iter().any(|chat| chat.tab == tab));
+        if !lost && resolves(&id) && !tabs.contains(&id) {
             tabs.push(id);
         }
     }
     let active = shown_at.and_then(|at| tabs.get(at.min(tabs.len().saturating_sub(1))).cloned());
     let mut pr_tabs = stored.pr_tabs;
     pr_tabs.retain(|number, _| tabs.contains(&SurfaceId::PullRequest(*number)));
+    let side_chats = stored.side_chats;
+    let closed = side_chats.iter().map(|chat| SurfaceId::SideChat(chat.tab)).filter(|id| !tabs.contains(id));
     ThreadSurfaces {
         open: stored.open,
         active,
+        closed: closed.collect(),
         tabs,
         maximized: stored.maximized,
-        width: stored.width,
         pr_tabs,
+        side_chats,
         revision: 0,
-        closed: Vec::new(),
     }
 }
 
@@ -858,7 +929,7 @@ mod tests {
     }
 
     #[test]
-    fn tabs_active_maximized_and_width_survive_a_restart() {
+    fn tabs_active_and_maximized_survive_a_restart() {
         let dir = scratch("roundtrip");
         let thread = here(ThreadId::new(7));
         let mut surfaces = Surfaces::default();
@@ -869,7 +940,6 @@ mod tests {
         panel.pr_tabs.insert(48, PrTab::Timeline);
         panel.activate(&file("a.rs"));
         panel.maximized = true;
-        panel.width = 512.;
         surfaces.save(&dir).unwrap();
 
         let loaded = held(&dir);
@@ -887,7 +957,43 @@ mod tests {
         assert_eq!(panel.pr_tab(7), PrTab::Summary);
         assert_eq!(panel.active, Some(file("a.rs")));
         assert!(panel.maximized && panel.open);
-        assert_eq!(panel.width, 512.);
+    }
+
+    /// Dragged in one Thread, the width is every Thread's, one never opened
+    /// too, and comes back with the window.
+    #[test]
+    fn one_width_serves_every_thread_and_survives_a_restart() {
+        let dir = scratch("one-width");
+        let mut surfaces = Surfaces::default();
+        assert_eq!(surfaces.width(), None);
+        surfaces.apply(here(ThreadId::new(1)), true, SurfaceAction::Resize(700.));
+        assert_eq!(surfaces.width(), Some(700.));
+        surfaces.apply(here(ThreadId::new(2)), true, SurfaceAction::Resize(480.));
+        surfaces.save(&dir).unwrap();
+        assert_eq!(held(&dir).width(), Some(480.), "the last drag, whoever's");
+        let written: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join(FILE_NAME)).unwrap()).unwrap();
+        assert_eq!(written["threads"][0]["width"], 480., "a build from before refuses a Thread without one");
+    }
+
+    /// A file from before the one width: the widest a Thread kept, if it is
+    /// over the default.
+    #[test]
+    fn widths_kept_by_thread_become_one() {
+        let read = |name: &str, widths: [f32; 2]| {
+            let dir = scratch(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let threads = [1, 2].map(|id| {
+                serde_json::json!({"thread": id, "open": true, "tabs": ["changes"], "active": "changes", "maximized": false, "width": widths[id - 1]})
+            });
+            let file = serde_json::json!({"version": 1, "threads": threads});
+            std::fs::write(dir.join(FILE_NAME), file.to_string()).unwrap();
+            let surfaces = held(&dir);
+            assert_eq!(surfaces.get(here(ThreadId::new(2))).unwrap().tabs, [SurfaceId::Changes]);
+            surfaces.width()
+        };
+        assert_eq!(read("widths-wide", [620., 800.]), Some(800.));
+        assert_eq!(read("widths-narrow", [0., 420.]), None);
+        assert_eq!(read("widths-none", [0., 0.]), None);
     }
 
     #[test]

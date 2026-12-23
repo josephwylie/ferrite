@@ -71,6 +71,18 @@ exactly four H2s in order: `Sub-features`, `How to get to it (user POV)`,
 - [Projects](./projects.md): register, list, rename and park a Project.
 - [Worktrees](./worktrees.md): create a worktree, start a Thread in it, remove it.
 - [Toasts](./toasts.md): `notification show` puts a toast in every window.
+- [Thread details](./details.md): the card over a Pane, its groups, and its machine's load.
 - [Sheets](./sheets.md): the five full-window dialogs, one at a time, and a cheap Factory Task.
+- [Background work](./background.md): the line under a transcript, its list, and how ended work reads.
+- [Sheets](./sheets.md): the full-window dialogs, one at a time, and a cheap Factory Task.
 - [Popups](./popups.md): the five menus and cards in one slot, the keyboard and Escape.
+- [Usage](./usage.md): every account's windows on one page, from the nav's foot.
 - [Files](./files.md): file tabs, moved along, shown and closed with the keyboard.
+- [Terminal](./terminal.md): the wheel, find, splits, titles and the question before a close.
+- [Machines](./machines.md): a second Server linked to the run, and a file uploading to it.
+- [Panel](./panel.md): its width, its tabs and their close, maximize, and the controls row.
+- [Drawing on images](./draw-on-images.md): mark a draft's image before it is sent.
+- [Pull requests](./pull-requests.md): merge, close, reopen and ready from the Panel, with a `gh` that changes nothing.
+- [Browser](./browser.md): its row, its keys, find, zoom and what an empty tab offers.
+- [Side chat](./side-chat.md): a side question in the Panel, its requests and its Escape.
+- [Overview](./overview.md): changes, the pull request, local servers, background work with Stop, MCP servers.

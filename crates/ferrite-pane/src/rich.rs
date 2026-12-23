@@ -970,10 +970,11 @@ pub fn style_at(rem_size: gpui::Pixels, base: gpui::Pixels) -> TextViewStyle {
         })
         .with_inline_code_font(Some(theme::FONT_CODE.into()))
         .with_inline_code_wash(Some(inline_code_wash()))
-        // A table's rules run the full column (Claude's); its first column
-        // takes the slack and every other stands `TABLE_COLUMN_W` wide, or
-        // its content's width — inline code at its own face — past that,
-        // with no room after it (the prototype's `.tbl`); every one
+        // A table's rules run the full column (Claude's); every column after
+        // its first stands `TABLE_COLUMN_W` wide or its content's width —
+        // inline code at its own face — past that, the slack before them
+        // and no room after the last (the prototype's `.tbl`). Where the
+        // contents are wider than the pane, their text wraps; every one
         // left-aligned as Claude's are — numbers too, unless the table's
         // own `---:` asks otherwise; its rules, the head's and the rows',
         // are the one `LINE`.
@@ -1508,6 +1509,9 @@ pub mod testing {
 }
 
 #[cfg(test)]
+pub(crate) use file_link_tests::WideCode;
+
+#[cfg(test)]
 mod file_link_tests {
     use super::*;
     use gpui::{div, Context, Modifiers, Render, TestAppContext, VisualTestContext};
@@ -1565,13 +1569,13 @@ mod file_link_tests {
         (view, cx)
     }
 
+    /// The card of the link to `name`, written with `/` as an agent does: the
+    /// link resolves to a path in the platform's separators.
     fn card(cx: &mut VisualTestContext, name: &str) -> gpui::Bounds<gpui::Pixels> {
+        let mut path = std::env::temp_dir();
+        path.extend(name.split('/'));
         cx.debug_bounds(Box::leak(
-            format!(
-                "file-attachment-{}",
-                std::env::temp_dir().join(name).display()
-            )
-            .into_boxed_str(),
+            format!("file-attachment-{}", path.display()).into_boxed_str(),
         ))
         .unwrap()
     }
@@ -1852,6 +1856,87 @@ mod file_link_tests {
             f32::from(track.size.height) <= one_line,
             "every cell on one line: {track:?}, at most {one_line}"
         );
+    }
+
+    /// The table track's size and the room it has, in a column `width` wide.
+    fn table_track(
+        cx: &mut TestAppContext,
+        source: &str,
+        width: f32,
+    ) -> (gpui::Size<gpui::Pixels>, gpui::Pixels) {
+        let (_view, cx) = fixture(cx, source);
+        cx.simulate_resize(gpui::size(px(width), px(900.)));
+        cx.run_until_parked();
+        let track = cx
+            .debug_bounds("markdown-table-track")
+            .expect("the table's track");
+        let viewport = cx
+            .debug_bounds("horizontal-scroll-viewport")
+            .expect("the table's viewport");
+        (track.size, viewport.size.width)
+    }
+
+    /// Prose in any column wraps inside the pane: nothing is left past its
+    /// edge to scroll to.
+    #[gpui::test]
+    fn a_table_of_sentences_wraps_inside_the_pane(cx: &mut TestAppContext) {
+        let sentence = "Moves the conversation, unpushed commits and uncommitted files over";
+        for source in [
+            format!("| What | Why |\n|---|---|\n| **{sentence}** (#1) | {sentence}. {sentence}. `git worktree add` |"),
+            format!("| # | What | Why | Cost |\n|---|---|---|---|\n| 1 | {sentence} | {sentence} | {sentence} |"),
+        ] {
+            for width in [420., 640., 1000.] {
+                let (track, room) = table_track(cx, &source, width);
+                assert!(
+                    track.width <= room + px(1.),
+                    "{track:?} in {room:?} at {width}: {source}"
+                );
+                assert!(
+                    f32::from(track.height) > theme::BAR_LG + theme::BAR + 2.0,
+                    "the sentences wrap: {track:?} at {width}"
+                );
+            }
+        }
+    }
+
+    /// A file link in a cell is drawn whole beside prose that can wrap, and
+    /// inside its cell where there is no room for that.
+    #[gpui::test]
+    fn a_file_link_in_a_table_is_not_cut(cx: &mut TestAppContext) {
+        let path = "crates/ferrite-pane/src/rich.rs";
+        let (_view, cx) = fixture(cx, &format!("See [{path}]({path})"));
+        cx.simulate_resize(gpui::size(px(1000.), px(900.)));
+        cx.run_until_parked();
+        let whole = card(cx, path).size.width;
+
+        let prose = "What changed in the file, in a sentence that needs to wrap";
+        for (cell, source) in [
+            (
+                "markdown-table-cell-1-0",
+                format!("| File | What |\n|---|---|\n| [{path}]({path}) | {prose} |"),
+            ),
+            (
+                "markdown-table-cell-1-1",
+                format!("| What | File |\n|---|---|\n| {prose} | [{path}]({path}) |"),
+            ),
+            (
+                "markdown-table-cell-1-1",
+                format!("| What | File | Why |\n|---|---|---|\n| {prose} | [{path}]({path}) | {prose} |"),
+            ),
+        ] {
+            let (_view, cx) = fixture(cx, &source);
+            for (width, fits) in [(1000., true), (600., true), (280., false)] {
+                cx.simulate_resize(gpui::size(px(width), px(900.)));
+                cx.run_until_parked();
+                let chip = card(cx, path);
+                let cell = cx.debug_bounds(cell).expect("the file's cell");
+                assert!(
+                    chip.right() <= cell.right(),
+                    "{chip:?} in {cell:?} at {width}: {source}"
+                );
+                assert_eq!(chip.size.width == whole, fits, "{chip:?} at {width}: {source}");
+            }
+        }
     }
 
     #[gpui::test]
@@ -2142,14 +2227,21 @@ let count = 2;
     }
 
     /// The test platform's text system with the code face half again as
-    /// wide as the prose's, as Geist Mono is wider than the UI face.
-    struct WideCode;
+    /// wide as the prose's, as Geist Mono is wider than the UI face, and
+    /// the UI face's `1` half as wide as its other digits without `tnum`.
+    pub(crate) struct WideCode;
 
     impl WideCode {
         const CODE: gpui::FontId = gpui::FontId(2);
+        const TABULAR: gpui::FontId = gpui::FontId(3);
 
         fn scale(font_id: gpui::FontId) -> f32 {
             if font_id == Self::CODE { 1.5 } else { 1. }
+        }
+
+        fn char_scale(font_id: gpui::FontId, ch: char) -> f32 {
+            let narrow = ch == '1' && font_id != Self::CODE && font_id != Self::TABULAR;
+            if narrow { 0.5 } else { Self::scale(font_id) }
         }
     }
 
@@ -2163,6 +2255,8 @@ let count = 2;
         fn font_id(&self, font: &gpui::Font) -> gpui::Result<gpui::FontId> {
             Ok(if font.family.as_ref() == theme::FONT_CODE {
                 Self::CODE
+            } else if font.features.tag_value_list().contains(&("tnum".into(), 1)) {
+                Self::TABULAR
             } else {
                 gpui::FontId(1)
             })
@@ -2223,7 +2317,7 @@ let count = 2;
                                 index: start + ix,
                                 is_emoji: false,
                             };
-                            x += em * Self::scale(run.font_id);
+                            x += em * Self::char_scale(run.font_id, ch);
                             glyph
                         })
                         .collect();

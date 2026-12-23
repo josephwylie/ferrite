@@ -2,8 +2,11 @@
 //! its Server last published. Nothing here reads a log — on a machine the
 //! logs are not here, and on this computer a log read per row held the UI
 //! thread for hundreds of milliseconds with a few hundred parked Threads.
+//!
+//! A Server names what it parked before it has read the rows, so which
+//! Threads are parked and what each row says are kept apart.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
 use ferrite_core::header::{LoadError, ThreadMeta};
@@ -14,35 +17,46 @@ use ferrite_core::ThreadId;
 pub(crate) struct Parked {
     /// By Thread, which is creation order.
     rows: BTreeMap<ThreadId, ParkedThread>,
+    /// Every parked Thread, as its Server last named them: with the
+    /// Roster, or with the rows. `None` until it has.
+    named: Option<BTreeSet<ThreadId>>,
     /// The rows moved since the window last asked.
     changed: bool,
-    /// Its Server has said which Threads it parked.
-    heard: bool,
 }
 
 impl Parked {
     pub(crate) fn attached(&mut self, snapshot: &Snapshot) {
+        self.name(&snapshot.roster.parked);
         if let Some(rows) = &snapshot.parked {
             self.adopt(rows);
         }
     }
 
     pub(crate) fn receive(&mut self, message: &ServerMessage) {
-        if let ServerMessage::Parked { threads, .. } = message {
-            self.adopt(threads);
+        match message {
+            ServerMessage::Roster { roster, .. } => self.name(&roster.parked),
+            ServerMessage::Parked { threads, .. } => self.adopt(threads),
+            _ => {}
         }
+    }
+
+    fn name(&mut self, parked: &[ThreadId]) {
+        self.named = Some(parked.iter().copied().collect());
     }
 
     fn adopt(&mut self, rows: &[ParkedThread]) {
         self.rows = rows.iter().map(|row| (row.thread, row.clone())).collect();
+        self.named = Some(self.rows.keys().copied().collect());
         self.changed = true;
-        self.heard = true;
     }
 
     /// The window deleted `thread`: its row goes now, not when the Server
     /// next publishes.
     pub(crate) fn forget(&mut self, thread: ThreadId) {
         self.rows.remove(&thread);
+        if let Some(named) = &mut self.named {
+            named.remove(&thread);
+        }
     }
 
     /// Whether the published rows moved since the last ask.
@@ -55,10 +69,16 @@ impl Parked {
         self.rows.keys().copied()
     }
 
+    /// Every parked Thread, its row read or not: `None` until its Server
+    /// has said which.
+    pub(crate) fn named(&self) -> Option<&BTreeSet<ThreadId>> {
+        self.named.as_ref()
+    }
+
     /// Whether `thread` is parked: `None` until its Server has said which
     /// Threads it parked.
     pub(crate) fn has(&self, thread: ThreadId) -> Option<bool> {
-        self.heard.then(|| self.rows.contains_key(&thread))
+        Some(self.named()?.contains(&thread))
     }
 
     /// A row's meta says no model, effort or summary: the window reads

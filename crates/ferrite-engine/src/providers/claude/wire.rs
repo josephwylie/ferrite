@@ -74,20 +74,19 @@ use super::ClaudeCapabilities;
 use ferrite_core::progress::{Phase, PlanTask, ProgressEvent, StepStatus, TaskStatus};
 use ferrite_core::{
     validate_form, Decision, DecisionChoice, DecisionKind, DecisionPolicy, FormField, Hunk,
-    RateLimitWindow, SessionEvent, ToolResult, TurnOutcome, UsageDetails, UsageScope,
+    LimitWindow, RateLimitWindow, RateLimits, SessionEvent, ToolResult, TurnOutcome, UsageDetails, UsageScope,
 };
 
-/// The answer to spawn's initialize control request, if this line is it.
+/// The answer to spawn's initialize control request, if this frame is it.
 ///
 /// The response carries the CLI's whole configured surface — commands,
 /// subagents, output styles, account; only the two fields Ferrite acts on are
 /// lifted out, and a response missing them yields defaults rather than an
 /// error, because an unknown capability must read as unknown.
 pub(in crate::providers) fn parse_capabilities(
-    line: &str,
+    value: &Value,
     request_id: &str,
 ) -> Option<ClaudeCapabilities> {
-    let value: Value = serde_json::from_str(line).ok()?;
     if value.get("type")?.as_str()? != "control_response" {
         return None;
     }
@@ -379,34 +378,34 @@ pub(super) fn schedules_work(value: &Value) -> bool {
     }
 }
 
-/// Decode every fact in a native SDK message. A single assistant/user
-/// snapshot can contain several tools; progress messages contain no prose delta.
+/// The call a `tool_progress` heartbeat times. The CLI sends one every 30 s
+/// a call runs, its id `<call>-heartbeat-N` and its parent the call itself,
+/// not the agent that made it.
+pub(super) fn heartbeat_call(value: &Value) -> Option<&str> {
+    let call = value["parent_tool_use_id"].as_str()?;
+    value["tool_use_id"]
+        .as_str()?
+        .strip_prefix(call)?
+        .starts_with("-heartbeat-")
+        .then_some(call)
+}
+
+/// Decode every fact in a native SDK message but an assistant or user
+/// snapshot's own blocks, which are the activity decoder's (`message`).
+/// Progress messages contain no prose delta.
 pub(super) fn parse_events_value(value: &Value) -> Vec<SessionEvent> {
     let kind = value["type"].as_str().unwrap_or("");
     let mut events = Vec::new();
-    match kind {
-        "assistant" | "user" => {
-            if let Some(blocks) = value["message"]["content"].as_array() {
-                for block in blocks {
-                    let mut single = value.clone();
-                    single["message"]["content"] = serde_json::json!([block]);
-                    events.extend(if kind == "assistant" {
-                        parse_assistant(&single)
-                    } else {
-                        parse_user(&single)
-                    });
-                }
-            }
-        }
-        _ => events.extend(parse_value(value)),
+    if !matches!(kind, "assistant" | "user") {
+        events.extend(parse_value(value));
     }
     let phase = |phase, detail| SessionEvent::Progress {
         event: ProgressEvent::Phase { phase, detail },
     };
     let string = |key| value[key].as_str().unwrap_or("").to_string();
     let extra = match kind {
-        "tool_progress" => value["tool_use_id"]
-            .as_str()
+        "tool_progress" => heartbeat_call(value)
+            .or(value["tool_use_id"].as_str())
             .map(|id| SessionEvent::Progress {
                 event: ProgressEvent::Tool {
                     id: id.into(),
@@ -799,72 +798,68 @@ pub(super) fn parse_usage_details_value(value: &Value) -> Option<SessionEvent> {
     })
 }
 
+/// The window Claude means by `key`, in a turn's `unifiedWindows` and in the
+/// answer to `get_usage`. A key with no known length is no window: many are
+/// code names (2.1.354 sends 27, most of them always `null`).
+fn window_of(key: &str) -> Option<LimitWindow> {
+    Some(match key {
+        "five_hour" => LimitWindow::five_hour(),
+        "seven_day" => LimitWindow::weekly(),
+        "seven_day_opus" => LimitWindow::weekly().of("Opus"),
+        "seven_day_sonnet" => LimitWindow::weekly().of("Sonnet"),
+        _ => return None,
+    })
+}
+
 /// Subscription windows arrive as their own line, independently of token
 /// usage. Keep their provider reset instants, but normalize utilization so
 /// both providers feed the same compact meter.
-pub(super) fn parse_rate_limits(line: &str) -> Option<SessionEvent> {
-    let value: Value = serde_json::from_str(line).ok()?;
+pub(super) fn parse_rate_limits(value: &Value) -> Option<RateLimits> {
     if value.get("type")?.as_str()? != "rate_limit_event" {
         return None;
     }
     let info = value.get("rate_limit_info")?;
-    let windows = info.get("unifiedWindows");
-    let window = |key: &str| {
-        let value = windows?.get(key)?;
-        Some(RateLimitWindow {
-            used_fraction: value.get("utilization")?.as_f64()? as f32,
-            resets_at: value.get("resetsAt").and_then(Value::as_u64),
-        })
+    let reading = |key: &str, value: &Value| {
+        Some(RateLimitWindow::new(
+            window_of(key)?,
+            value.get("utilization")?.as_f64()? as f32,
+            value.get("resetsAt").and_then(Value::as_u64),
+        ))
     };
-    if windows.is_some() {
-        return Some(SessionEvent::RateLimits {
-            five_hour: window("five_hour"),
-            weekly: window("seven_day"),
-        });
+    if let Some(windows) = info.get("unifiedWindows") {
+        let windows = windows.as_object().into_iter().flatten();
+        return Some(windows.filter_map(|(key, value)| reading(key, value)).collect());
     }
-    let flat = RateLimitWindow {
-        used_fraction: info.get("utilization")?.as_f64()? as f32,
-        resets_at: info.get("resetsAt").and_then(Value::as_u64),
-    };
-    match info.get("rateLimitType").and_then(Value::as_str) {
-        Some("five_hour") => Some(SessionEvent::RateLimits {
-            five_hour: Some(flat),
-            weekly: None,
-        }),
-        Some("seven_day") => Some(SessionEvent::RateLimits {
-            five_hour: None,
-            weekly: Some(flat),
-        }),
-        _ => None,
-    }
+    Some([reading(info["rateLimitType"].as_str()?, info)?].into())
 }
 
 /// The answer to `get_usage` (`response`, the control response's): the
-/// windows `rate_limits` names, in percent (`utilization`) with an RFC 3339
-/// `resets_at`, as 2.1.341 sends them. A refusal, `rate_limits_available`
-/// false, or a window with no use yet (`null`) reads as no window.
-pub(super) fn parse_account_usage(response: &Value) -> SessionEvent {
-    let limits = &response["response"]["rate_limits"];
-    let available = response["subtype"] == "success"
-        && response["response"]["rate_limits_available"] != false;
-    let window = |key: &str| {
-        let window = limits.get(key).filter(|_| available)?;
-        let percent = window
-            .get("utilization_precise")
-            .or_else(|| window.get("utilization"))?
-            .as_f64()?;
-        Some(RateLimitWindow {
-            used_fraction: (percent / 100.0) as f32,
-            resets_at: window["resets_at"]
-                .as_str()
-                .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
-                .and_then(|at| u64::try_from(at.timestamp()).ok()),
-        })
-    };
-    SessionEvent::RateLimits {
-        five_hour: window("five_hour"),
-        weekly: window("seven_day"),
+/// windows `rate_limits` names by key, and those `limits` lists for one
+/// model by its display name, in percent with an RFC 3339 `resets_at`. A
+/// refusal, `rate_limits_available` false, or a window with no use yet
+/// (`null`) reads as no window.
+pub(super) fn parse_account_usage(response: &Value) -> RateLimits {
+    if response["subtype"] != "success" || response["response"]["rate_limits_available"] == false {
+        return RateLimits::default();
     }
+    let limits = &response["response"]["rate_limits"];
+    let reading = |window: LimitWindow, value: &Value, percent: [&str; 2]| {
+        let percent = percent.iter().find_map(|key| value[key].as_f64())?;
+        let resets_at = value["resets_at"]
+            .as_str()
+            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+            .and_then(|at| u64::try_from(at.timestamp()).ok());
+        Some(RateLimitWindow::new(window, (percent / 100.0) as f32, resets_at))
+    };
+    let keyed = limits.as_object().into_iter().flatten().filter_map(|(key, value)| {
+        reading(window_of(key)?, value, ["utilization_precise", "utilization"])
+    });
+    let scoped = limits["limits"].as_array().into_iter().flatten().filter_map(|limit| {
+        let model = limit["scope"]["model"]["display_name"].as_str()?;
+        let window = (limit["group"] == "weekly").then(|| LimitWindow::weekly().of(model))?;
+        reading(window, limit, ["percent_precise", "percent"])
+    });
+    keyed.chain(scoped).collect()
 }
 
 /// The CLI emits one `assistant` line per completed content block, so a line
@@ -1651,6 +1646,10 @@ fn describe_error(subtype: &str, text: &str, errors: Option<&Value>) -> String {
 mod tests {
     use super::*;
 
+    fn parse_capabilities(line: &str, request_id: &str) -> Option<ClaudeCapabilities> {
+        super::parse_capabilities(&serde_json::from_str(line).ok()?, request_id)
+    }
+
     #[test]
     fn dropped_images_are_native_blocks_and_other_files_stay_references() {
         use base64::Engine;
@@ -1886,19 +1885,10 @@ mod tests {
 
     #[test]
     fn unified_rate_limit_windows_are_normalized() {
-        let event = parse_rate_limits(r#"{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":0.52,"resetsAt":11},"seven_day":{"utilization":0.08,"resetsAt":22}}}}"#).unwrap();
+        let event = parse_rate_limits(&serde_json::from_str(r#"{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":0.52,"resetsAt":11},"seven_day":{"utilization":0.08,"resetsAt":22}}}}"#).unwrap()).unwrap();
         assert_eq!(
             event,
-            SessionEvent::RateLimits {
-                five_hour: Some(RateLimitWindow {
-                    used_fraction: 0.52,
-                    resets_at: Some(11),
-                }),
-                weekly: Some(RateLimitWindow {
-                    used_fraction: 0.08,
-                    resets_at: Some(22),
-                }),
-            }
+            RateLimits::from([RateLimitWindow::new(LimitWindow::five_hour(), 0.52, Some(11)), RateLimitWindow::new(LimitWindow::weekly(), 0.08, Some(22))])
         );
     }
 
@@ -1912,13 +1902,19 @@ mod tests {
         .unwrap();
         assert_eq!(
             parse_account_usage(&answer),
-            SessionEvent::RateLimits {
-                five_hour: None,
-                weekly: Some(RateLimitWindow {
-                    used_fraction: 0.794,
-                    resets_at: Some(1_797_267_600),
-                }),
-            }
+            RateLimits::from([RateLimitWindow::new(LimitWindow::weekly(), 0.794, Some(1_797_267_600))])
+        );
+        // 2.1.354, its other keys cut: a week for one model alone.
+        let scoped: Value = serde_json::from_str(
+            r#"{"subtype":"success","response":{"rate_limits_available":true,"rate_limits":{"five_hour":null,"seven_day":{"utilization":3,"utilization_precise":2.5,"resets_at":"2026-12-28T17:00:00+00:00"},"seven_day_opus":null,"tangelo":null,"extra_usage":{"is_enabled":false,"utilization":null},"limits":[{"kind":"weekly_all","group":"weekly","percent":3,"resets_at":"2026-12-28T17:00:00+00:00","scope":null,"percent_precise":2.5},{"kind":"weekly_scoped","group":"weekly","percent":50,"resets_at":"2026-12-28T17:00:00+00:00","scope":{"model":{"id":null,"display_name":"Fable"},"surface":null},"percent_precise":50,"scope_key":"fable"}]}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            parse_account_usage(&scoped),
+            RateLimits::from([
+                RateLimitWindow::new(LimitWindow::weekly(), 0.025, Some(1_798_477_200)),
+                RateLimitWindow::new(LimitWindow::weekly().of("Fable"), 0.5, Some(1_798_477_200)),
+            ])
         );
         let unavailable: Value = serde_json::from_str(
             r#"{"subtype":"success","request_id":"req_2","response":{"rate_limits_available":false,"rate_limits":{"seven_day":{"utilization":80}}}}"#,
@@ -1929,10 +1925,7 @@ mod tests {
         for nothing in [unavailable, refused] {
             assert_eq!(
                 parse_account_usage(&nothing),
-                SessionEvent::RateLimits {
-                    five_hour: None,
-                    weekly: None,
-                }
+                RateLimits::default()
             );
         }
     }
@@ -2056,7 +2049,7 @@ mod tests {
             // `every_message_and_the_result_report_the_context_in_use`.
             SessionEvent::TokenUsage { .. } => return None,
             // Parsed alongside the ordinary event path by the reader.
-            SessionEvent::RateLimits { .. } => return None,
+            SessionEvent::RateLimits(_) => return None,
             // Rides beside the Thinking phase (`parse_events_value`), proved by
             // `a_thinking_estimate_rides_beside_the_thinking_phase`.
             SessionEvent::ThinkingTokens { .. } => return None,

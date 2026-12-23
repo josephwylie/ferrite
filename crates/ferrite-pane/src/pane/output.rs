@@ -130,7 +130,7 @@ pub fn test_elbow(tool: &ToolBlock) -> Option<TestElbow> {
 /// out of its `bash -lc` wrapper, its `cd` kept), the code a failed run
 /// exited with, and what it printed — its retained output, else a failure's
 /// message, less a leading `Exit code N` line, which the status says.
-pub(crate) struct Shell<'a> {
+pub struct Shell<'a> {
     pub command: std::borrow::Cow<'a, str>,
     pub output: Option<&'a str>,
     /// What the retained output left out.
@@ -144,7 +144,7 @@ pub(crate) struct Shell<'a> {
 }
 
 /// An open command's contents. See [`Shell`].
-pub(crate) fn shell(tool: &ToolBlock) -> Shell<'_> {
+pub fn shell(tool: &ToolBlock) -> Shell<'_> {
     let retained = text::disclosed_output(tool);
     let printed = retained
         .map(|output| output.text.as_str())

@@ -2,12 +2,11 @@
 #[allow(unused_imports)]
 use super::*;
 use ferrite_core::account::{Account, AccountId, AccountLabel, AccountSet, Held, Record, Token};
-use ferrite_core::protocol::{WireRateLimits, WireRateWindow};
 use ferrite_settings::accounts::{AccountsInputs, MachineFacts, SignIn};
 
-/// The panel's Context section reads the Session's reported context
+/// The details card's Context reads the Session's reported context
 /// window, following live readings and never inventing a window. Account
-/// windows are not the panel's: the Composer's ring reads them, and a
+/// windows are not the card's: the Composer's ring reads them, and a
 /// click opens the prototype's `Plan usage limits` float over it — its
 /// foot `S3` above the ring's box, their left edges level. One account
 /// to run on is no choice, so the card has no Account section; with three
@@ -18,7 +17,8 @@ use ferrite_settings::accounts::{AccountsInputs, MachineFacts, SignIn};
 /// choice: a press pins the draft, and its first send starts the Thread
 /// pinned, its first Session on the account.
 #[gpui::test]
-fn the_context_section_reads_the_window_and_the_ring_the_plan(cx: &mut TestAppContext) {
+fn the_details_card_reads_the_window_and_the_ring_the_plan(cx: &mut TestAppContext) {
+    use super::provider_controls::details_context;
     use ferrite_ui::theme::{S2, S3};
     let (core, fake) = cockpit("context-tab", 1);
     bind_production_keys(cx);
@@ -35,16 +35,12 @@ fn the_context_section_reads_the_window_and_the_ring_the_plan(cx: &mut TestAppCo
     // A window never named is not invented.
     fake.streams.borrow()[0].send(usage(9_000, None)).unwrap();
     tick(cx);
-    assert!(
-        cx.debug_bounds("context-usage-maximum-unknown").is_some(),
-        "unknown limit is not invented"
-    );
+    assert_eq!(details_context(&view, cx), Some((9_000, None)));
     fake.streams.borrow()[0]
         .send(usage(64_000, Some(200_000)))
         .unwrap();
     tick(cx);
-    assert!(cx.debug_bounds("context-usage-current-64000").is_some());
-    assert!(cx.debug_bounds("context-usage-context-32").is_some());
+    assert_eq!(details_context(&view, cx), Some((64_000, Some(200_000))));
     assert!(
         cx.debug_bounds("plan-usage-ring").is_none(),
         "no account window reported: no ring"
@@ -54,23 +50,12 @@ fn the_context_section_reads_the_window_and_the_ring_the_plan(cx: &mut TestAppCo
         .unwrap()
         .as_secs();
     fake.streams.borrow()[0]
-        .send(SessionEvent::RateLimits {
-            five_hour: Some(ferrite_core::RateLimitWindow {
-                used_fraction: 0.52,
-                resets_at: Some(now + 3_600),
-            }),
-            weekly: Some(ferrite_core::RateLimitWindow {
-                used_fraction: 0.08,
-                resets_at: Some(now + 2 * 86_400),
-            }),
-        })
+        .send(SessionEvent::RateLimits(ferrite_core::RateLimits::from([ferrite_core::RateLimitWindow::new(ferrite_core::LimitWindow::five_hour(), 0.52, Some(now + 3_600)), ferrite_core::RateLimitWindow::new(ferrite_core::LimitWindow::weekly(), 0.08, Some(now + 2 * 86_400))])))
         .unwrap();
     fake.streams.borrow()[0]
         .send(usage(124_000, Some(200_000)))
         .unwrap();
     tick(cx);
-    assert!(cx.debug_bounds("context-usage-current-124000").is_some());
-    assert!(cx.debug_bounds("context-usage-maximum-200000").is_some());
     let ring = cx
         .debug_bounds("plan-usage-ring")
         .expect("the ring reads the plan");
@@ -90,12 +75,9 @@ fn the_context_section_reads_the_window_and_the_ring_the_plan(cx: &mut TestAppCo
     assert_eq!(card.size.width, px(ferrite_ui::theme::USAGE_POP_W + 2. * S2));
     fake.streams.borrow()[0].send(usage(31_000, None)).unwrap();
     tick(cx);
-    assert!(
-        cx.debug_bounds("context-usage-current-31000").is_some(),
-        "the section follows live usage"
-    );
-    assert!(
-        cx.debug_bounds("context-usage-maximum-200000").is_some(),
+    assert_eq!(
+        details_context(&view, cx),
+        Some((31_000, Some(200_000))),
         "a report without a window keeps the one last named (e3543a31)"
     );
     assert!(
@@ -155,7 +137,7 @@ fn the_context_section_reads_the_window_and_the_ring_the_plan(cx: &mut TestAppCo
         view.panes[view.focused(cx)]
             .composer(cx)
             .update(cx, |composer, cx| composer.set("on the studio account".into(), cx));
-        view.bootstrap_draft(cx);
+        view.bootstrap_draft(view.focused(cx), cx);
     });
     tick(cx);
     assert_eq!(fake.spawned_accounts.borrow()[started..], [studio()], "the first Session, on the pin");
@@ -200,10 +182,7 @@ fn a_thread_on_a_served_model_wears_the_server_glyph_and_draws_on_no_plan(cx: &m
         view.accounts_shown = Some(three_accounts(thread.machine()));
     });
     fake.streams.borrow().last().unwrap()
-        .send(SessionEvent::RateLimits {
-            five_hour: Some(ferrite_core::RateLimitWindow { used_fraction: 0.52, resets_at: None }),
-            weekly: None,
-        })
+        .send(SessionEvent::RateLimits(ferrite_core::RateLimits::from([ferrite_core::RateLimitWindow::new(ferrite_core::LimitWindow::five_hour(), 0.52, None)])))
         .unwrap();
     tick(cx);
     assert!(mark_holds_the_glyph(cx), "a served model wears the server glyph");
@@ -237,22 +216,12 @@ fn three_accounts(machine: MachineId) -> AccountsInputs {
         plan: Some(plan.into()),
     };
     let read = |five_hour: f32, weekly: f32| {
-        let window = |used_fraction| {
-            Some(WireRateWindow {
-                used_fraction,
-                resets_at: None,
-                saved_at: Some(1),
-            })
-        };
-        WireRateLimits {
-            five_hour: window(five_hour),
-            weekly: window(weekly),
-        }
+        ferrite_core::RateLimits::from([
+            ferrite_core::RateLimitWindow::new(ferrite_core::LimitWindow::five_hour(), five_hour, None),
+            ferrite_core::RateLimitWindow::new(ferrite_core::LimitWindow::weekly(), weekly, None),
+        ])
     };
-    let unread = WireRateLimits {
-        five_hour: None,
-        weekly: None,
-    };
+    let unread = ferrite_core::RateLimits::default();
     AccountsInputs {
         set,
         machines: vec![MachineFacts {

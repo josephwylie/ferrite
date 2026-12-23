@@ -215,6 +215,22 @@ fn the_panels_plus_owns_its_menu(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_prs_merge_owns_its_menu(cx: &mut TestAppContext) {
+    use ferrite_core::pull_request::PrTarget;
+    let (view, thread, _fake, cx) =
+        super::pr::with_pr("menu-button-pr-merge", ferrite_core::protocol::WirePrState::Open, cx);
+    view.update(cx, |view, cx| view.open_pr_surface(thread, cx));
+    tick(cx);
+    let door = Door {
+        button: "pr-primary".into(),
+        target: MenuTarget::PrMerge(PrTarget::thread(thread, 48)),
+        rows: labels(&["Rebase onto main", "Squash into main"]),
+        edge: Edge::Right,
+    };
+    no_faults(faults(&view, door, |_| {}, cx));
+}
+
+#[gpui::test]
 fn the_prs_more_owns_its_menu(cx: &mut TestAppContext) {
     use ferrite_core::pull_request::PrTarget;
     let (view, thread, _fake, cx) =

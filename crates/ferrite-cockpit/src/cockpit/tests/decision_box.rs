@@ -9,7 +9,7 @@ fn answered(fake: &Fake) -> Vec<(String, DecisionAnswer)> {
 }
 
 /// A Claude `Bash` approval of `command`.
-fn bash(id: &str, command: &str) -> Decision {
+pub(super) fn bash(id: &str, command: &str) -> Decision {
     Decision {
         delivery: Default::default(),
         kind: Default::default(),
@@ -49,7 +49,7 @@ fn waiting<'a>(
 
 fn cursor(view: &gpui::Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> Option<usize> {
     view.read_with(cx, |view, cx| {
-        let request = view.shown_request(0, cx).expect("a Decision waits");
+        let request = view.shown_request(&view.panes[0], cx).expect("a Decision waits");
         view.decisions
             .read(cx)
             .forms(view.panes[0].identity)?
@@ -73,7 +73,7 @@ fn the_decision_box_reads_head_well_options_hint(cx: &mut TestAppContext) {
         bash("row", "gh issue close 212 --reason \"not planned\""),
     );
     let (thread, serial) = view.read_with(cx, |view, cx| {
-        let request = view.shown_request(0, cx).unwrap();
+        let request = view.shown_request(&view.panes[0], cx).unwrap();
         (view.panes[0].thread().unwrap(), request.handle.serial)
     });
     let card = cx.debug_bounds("question-island").expect("the box");
@@ -288,6 +288,85 @@ fn the_cursor_moves_and_confirm_answers_its_option(cx: &mut TestAppContext) {
     );
 }
 
+/// Where the card shows the answer ⏎ gives.
+fn chosen(cx: &mut gpui::VisualTestContext) -> gpui::Bounds<gpui::Pixels> {
+    cx.debug_bounds("decision-chosen").expect("the card shows its choice")
+}
+
+/// The card shows the answer ⏎ gives, wherever the arrows take it: a
+/// button, or the row of the menu that alone holds the lasting answer.
+#[gpui::test]
+fn the_arrows_show_the_answer_enter_gives(cx: &mut TestAppContext) {
+    let (view, fake, cx) = waiting("chosen-shown", cx, bash("chosen", "git push origin main"));
+    let id = view.read_with(cx, |view, cx| {
+        let request = view.shown_request(&view.panes[0], cx).unwrap();
+        format!("{}-{}", view.panes[0].thread().unwrap().thread().get(), request.handle.serial)
+    });
+    let allow = bounds(cx, format!("request-allow-{id}"));
+    let deny = bounds(cx, format!("request-deny-{id}"));
+    assert!(allow.contains(&chosen(cx).center()), "Allow once, before any key");
+
+    cx.simulate_keystrokes("up");
+    tick(cx);
+    assert!(deny.contains(&chosen(cx).center()), "Deny");
+    assert!(cx.debug_bounds("decision-allow-menu").is_none());
+
+    cx.simulate_keystrokes("up");
+    tick(cx);
+    let always = bounds(cx, format!("request-always-{id}"));
+    assert!(always.contains(&chosen(cx).center()), "the lasting answer, in the menu that names it");
+
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    assert!(matches!(answered(&fake).as_slice(), [(id, DecisionAnswer::Allow { .. })] if id == "chosen"));
+    view.read_with(cx, |view, cx| assert_eq!(view.decisions.read(cx).rules().len(), 1, "it was shown, and it lasts"));
+}
+
+/// The menu shut, by esc or a press outside, takes the lasting answer with
+/// it: ⏎ then allows once, as the card shows, and keeps no rule.
+#[gpui::test]
+fn a_lasting_answer_out_of_sight_is_never_given(cx: &mut TestAppContext) {
+    let (view, fake, cx) = waiting("chosen-hidden", cx, bash("hidden", "git push origin main"));
+    let card = cx.debug_bounds("question-island").unwrap();
+    let mut shut_by_press = |cx: &mut gpui::VisualTestContext| {
+        cx.simulate_click(card.origin + gpui::point(px(4.), px(4.)), gpui::Modifiers::none())
+    };
+    let shut_by_escape = |cx: &mut gpui::VisualTestContext| cx.simulate_keystrokes("escape");
+    for shut in [&mut shut_by_press as &mut dyn FnMut(&mut gpui::VisualTestContext), &mut { shut_by_escape }] {
+        cx.simulate_keystrokes("down");
+        tick(cx);
+        assert!(cx.debug_bounds("decision-allow-menu").is_some());
+        shut(cx);
+        tick(cx);
+        assert!(cx.debug_bounds("decision-allow-menu").is_none());
+    }
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    assert!(matches!(answered(&fake).as_slice(), [(id, DecisionAnswer::Allow { .. })] if id == "hidden"));
+    view.read_with(cx, |view, cx| assert!(view.decisions.read(cx).rules().is_empty(), "no lasting rule"));
+}
+
+/// Where a plain allow is forbidden, the lasting answer is the first that
+/// can act: ⏎ shows it, and only the next one gives it.
+#[gpui::test]
+fn enter_shows_a_lasting_answer_before_it_gives_it(cx: &mut TestAppContext) {
+    let mut decision = bash("lasting", "git push origin main");
+    decision.policy.interaction_required = true;
+    decision.suggestions = vec![ferrite_core::DecisionChoice {
+        label: "Allow this session".into(),
+        value: serde_json::json!("acceptForSession"),
+        standing: true,
+    }];
+    let (_view, fake, cx) = waiting("chosen-first", cx, decision);
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    assert!(answered(&fake).is_empty(), "nothing is granted unseen");
+    assert!(cx.debug_bounds("decision-allow-menu").unwrap().contains(&chosen(cx).center()));
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    assert_eq!(answered(&fake).len(), 1);
+}
+
 /// D-5: esc denies like option 3.
 #[gpui::test]
 fn dismiss_denies(cx: &mut TestAppContext) {
@@ -313,7 +392,7 @@ fn the_amend_note_rides_a_denial(cx: &mut TestAppContext) {
     tick(cx);
     assert!(cx.debug_bounds("decision-note").is_some(), "the note opens");
     let focused = view.update_in(cx, |view, window, cx| {
-        let request = view.shown_request(0, cx).unwrap();
+        let request = view.shown_request(&view.panes[0], cx).unwrap();
         view.decisions
             .read(cx)
             .forms(view.panes[0].identity)
@@ -404,7 +483,7 @@ fn esc_closes_the_note_then_denies(cx: &mut TestAppContext) {
 fn esc_closes_the_allow_menu_then_denies(cx: &mut TestAppContext) {
     let (view, fake, cx) = waiting("parity-menu-esc", cx, bash("menu-esc", "cargo test"));
     let (thread, serial) = view.read_with(cx, |view, cx| {
-        let request = view.shown_request(0, cx).unwrap();
+        let request = view.shown_request(&view.panes[0], cx).unwrap();
         (view.panes[0].thread().unwrap(), request.handle.serial)
     });
     let always = format!("request-always-{}-{serial}", thread.thread().get()).leak();
@@ -416,7 +495,7 @@ fn esc_closes_the_allow_menu_then_denies(cx: &mut TestAppContext) {
     tick(cx);
     assert!(cx.debug_bounds(always).is_none(), "esc closed the menu");
     assert!(answered(&fake).is_empty(), "closing the menu answers nothing");
-    assert!(view.read_with(cx, |view, cx| view.shown_request(0, cx).is_some()));
+    assert!(view.read_with(cx, |view, cx| view.shown_request(&view.panes[0], cx).is_some()));
     cx.simulate_keystrokes("escape");
     tick(cx);
     assert!(
@@ -435,7 +514,7 @@ fn esc_closes_the_allow_menu_then_denies(cx: &mut TestAppContext) {
 fn esc_closes_the_menu_before_the_note(cx: &mut TestAppContext) {
     let (view, fake, cx) = waiting("parity-menu-note", cx, bash("menu-note", "cargo test"));
     let (thread, serial) = view.read_with(cx, |view, cx| {
-        let request = view.shown_request(0, cx).unwrap();
+        let request = view.shown_request(&view.panes[0], cx).unwrap();
         (view.panes[0].thread().unwrap(), request.handle.serial)
     });
     let always = format!("request-always-{}-{serial}", thread.thread().get()).leak();
@@ -519,7 +598,7 @@ fn the_tail_key_follows_the_cursor(cx: &mut TestAppContext) {
     let (view, _fake, cx) = waiting("parity-tail", cx, bash("tail", "cargo test"));
     let key = |view: &gpui::Entity<CockpitView>, cx: &mut gpui::VisualTestContext| {
         view.read_with(cx, |view, cx| {
-            view.decision_tail(0, cx).map(|tail| tail.key)
+            view.decision_tail(&view.panes[0], cx).map(|tail| tail.key)
         })
     };
     let before = key(&view, cx).expect("a waiting Decision is a tail");
@@ -563,7 +642,7 @@ fn the_split_offers_the_providers_auto_mode(cx: &mut TestAppContext) {
         .unwrap();
     tick(cx);
     let switch = view.read_with(cx, |view, cx| {
-        view.decision_cards(0, cx)
+        view.decision_cards(&view.panes[0], cx)
             .and_then(|cards| cards.switch)
             .map(|(mode, label, _)| (mode, label.to_string()))
     });
@@ -576,7 +655,7 @@ fn the_split_offers_the_providers_auto_mode(cx: &mut TestAppContext) {
 fn a_press_outside_closes_the_allow_menu(cx: &mut TestAppContext) {
     let (view, fake, cx) = waiting("parity-menu-outside", cx, bash("menu-outside", "cargo test"));
     let (thread, serial) = view.read_with(cx, |view, cx| {
-        let request = view.shown_request(0, cx).unwrap();
+        let request = view.shown_request(&view.panes[0], cx).unwrap();
         (view.panes[0].thread().unwrap(), request.handle.serial)
     });
     let always = format!("request-always-{}-{serial}", thread.thread().get()).leak();
@@ -589,7 +668,7 @@ fn a_press_outside_closes_the_allow_menu(cx: &mut TestAppContext) {
     tick(cx);
     assert!(cx.debug_bounds(always).is_none(), "a press outside closed the menu");
     assert!(answered(&fake).is_empty(), "closing the menu answers nothing");
-    assert!(view.read_with(cx, |view, cx| view.shown_request(0, cx).is_some()));
+    assert!(view.read_with(cx, |view, cx| view.shown_request(&view.panes[0], cx).is_some()));
 
     cx.simulate_click(more.center(), gpui::Modifiers::none());
     tick(cx);
@@ -606,7 +685,7 @@ fn a_press_outside_closes_the_allow_menu(cx: &mut TestAppContext) {
 fn the_allow_menu_goes_as_settings_comes_up(cx: &mut TestAppContext) {
     let (view, fake, cx) = waiting("parity-menu-settings", cx, bash("menu-settings", "cargo test"));
     let (thread, serial) = view.read_with(cx, |view, cx| {
-        let request = view.shown_request(0, cx).unwrap();
+        let request = view.shown_request(&view.panes[0], cx).unwrap();
         (view.panes[0].thread().unwrap(), request.handle.serial)
     });
     let always = format!("request-always-{}-{serial}", thread.thread().get()).leak();

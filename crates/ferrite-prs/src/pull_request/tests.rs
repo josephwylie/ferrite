@@ -9,8 +9,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use ferrite_core::protocol::{
-    ReviewPullRequest, WireCheck, WireMerge, WirePrComment, WireSync,
+    ReviewPullRequest, WireMerge, WirePrComment, WireSync,
 };
+use ferrite_core::pull_request::{MergeMethod, Merging};
 use ferrite_ui::testing::{click, mount, record, shows};
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
@@ -44,9 +45,15 @@ fn snapshot(state: WirePrState) -> WirePr {
         deletions: None,
         state,
         draft: false,
+        head_oid: Some("abc".into()),
+        viewer_is_author: false,
         head: "fix/nav".into(),
         base: "main".into(),
         merge: WireMerge::Clean,
+        merging: Merging {
+            methods: vec![MergeMethod::Squash, MergeMethod::Rebase],
+            ..Default::default()
+        },
         sync: WireSync::InSync,
         checks: vec![WireCheck {
             name: "fmt".into(),
@@ -66,6 +73,7 @@ fn snapshot(state: WirePrState) -> WirePr {
             created_at: "2026-11-10".into(),
             resolved: false,
             outdated: false,
+            thread: None,
             replies: Vec::new(),
         }],
         truncated: false,
@@ -112,6 +120,7 @@ impl Host {
         PrInputs {
             shown: self.shown,
             reading: Some((PrTone::Open, None)),
+            merge: MenuDoor::new(false, |_, _, _| {}),
             more: MenuDoor::new(self.up, move |at, _, _| hung.set(Some(at))),
             stops: self.stops.clone(),
         }
@@ -182,7 +191,7 @@ fn answered(
     let (send, receive) = std::sync::mpsc::channel();
     send.send(answer).unwrap();
     reader.update(cx, |reader, cx| {
-        let request = reader.begin_read(target, true).expect("a read to wait on");
+        let request = reader.begin_read(target, PrAsk::Again).expect("a read to wait on");
         reader.wait(target, request, Ok(receive), cx);
     });
     for _ in 0..3 {
@@ -202,7 +211,8 @@ fn stop_names(reader: &Entity<PullRequestView>, shown: PrShown, cx: &mut VisualT
     })
 }
 
-/// The PR's identity and its facts stand over every view.
+/// The PR's identity and its facts stand over every view, the crumbs and
+/// the title from one left edge.
 #[gpui::test]
 fn the_header_and_identity_stay_on_every_view(cx: &mut TestAppContext) {
     let (host, reader, cx) = open(PrTab::Summary, cx);
@@ -219,6 +229,10 @@ fn the_header_and_identity_stay_on_every_view(cx: &mut TestAppContext) {
         for selector in ["pr-title", "pr-author", "pr-updated", "pr-files", "pr-additions", "pr-deletions"] {
             assert!(shows(cx, selector), "{selector} missing on {tab:?}");
         }
+        let left = |cx: &mut VisualTestContext, part: &'static str| {
+            cx.update(|window, _| window.debug_bounds(part)).unwrap().left()
+        };
+        assert_eq!(left(cx, "pr-crumbs"), left(cx, "pr-title"), "on {tab:?}");
     }
 }
 
@@ -268,23 +282,31 @@ fn a_view_fades_in_once_when_it_changes(cx: &mut TestAppContext) {
     assert_eq!(picked(cx), at, "an unrelated update does not replay");
 }
 
-/// An open PR's Merge asks once more before it asks the window to hand
-/// the merge to the agent.
+/// An open PR's Merge asks the window for its methods, and runs nothing;
+/// one GitHub cannot merge asks nothing.
 #[gpui::test]
-fn merge_arms_on_the_first_press_and_asks_on_the_second(cx: &mut TestAppContext) {
+fn merge_opens_its_methods(cx: &mut TestAppContext) {
     let (host, reader, cx) = open(PrTab::Summary, cx);
     read(&reader, snapshot(WirePrState::Open), cx);
-    let heard = record(cx, &reader, |event: &PrEvent| *event);
+    let heard = record(cx, &reader, |event: &PrEvent| event.clone());
     let shown = host.read_with(cx, |host, _| host.shown);
     assert!(stop_names(&reader, shown, cx).contains(&"Merge".to_string()));
     click(cx, "pr-primary");
-    assert_eq!(heard.take(), [], "armed, not asked");
-    assert!(
-        stop_names(&reader, shown, cx).contains(&"Confirm merge?".to_string()),
-        "it says it is armed"
-    );
-    click(cx, "pr-primary");
-    assert_eq!(heard.take(), [PrEvent::Run(target(), PrAction::MergeNow)]);
+    assert_eq!(heard.take(), [PrEvent::Merge(target())]);
+    let queued = Merging {
+        queued: true,
+        ..snapshot(WirePrState::Open).merging
+    };
+    for held in [
+        WirePr { merge: WireMerge::Conflicting, ..snapshot(WirePrState::Open) },
+        WirePr { merge: WireMerge::Blocked, ..snapshot(WirePrState::Open) },
+        WirePr { merging: queued, ..snapshot(WirePrState::Open) },
+    ] {
+        read(&reader, held, cx);
+        click(cx, "pr-primary");
+        assert_eq!(heard.take(), []);
+        assert!(shows(cx, "pr-action"), "and says why");
+    }
 }
 
 /// A merged PR shows its pill in Merge's place, and its `⋯` offers what a
@@ -317,7 +339,7 @@ fn a_merged_pr_shows_its_pill_and_its_menu_what_it_can_still_take(cx: &mut TestA
 fn the_views_and_the_more_button_ask_the_window(cx: &mut TestAppContext) {
     let (host, reader, cx) = open(PrTab::Summary, cx);
     read(&reader, snapshot(WirePrState::Open), cx);
-    let heard = record(cx, &reader, |event: &PrEvent| *event);
+    let heard = record(cx, &reader, |event: &PrEvent| event.clone());
     click(cx, "pr-tab-Guide");
     assert_eq!(heard.take(), [PrEvent::SelectTab(target(), PrTab::Guide)]);
     click(cx, "pr-more");
@@ -338,7 +360,7 @@ fn the_views_and_the_more_button_ask_the_window(cx: &mut TestAppContext) {
 fn code_is_asked_for_as_the_pointer_comes_near(cx: &mut TestAppContext) {
     let (_host, reader, cx) = open(PrTab::Summary, cx);
     read(&reader, snapshot(WirePrState::Open), cx);
-    let heard = record(cx, &reader, |event: &PrEvent| *event);
+    let heard = record(cx, &reader, |event: &PrEvent| event.clone());
     let guide = cx.update(|window, _| window.debug_bounds("pr-tab-Guide")).unwrap();
     cx.simulate_mouse_move(guide.center(), None, gpui::Modifiers::none());
     cx.run_until_parked();
@@ -355,7 +377,7 @@ fn code_is_asked_for_as_the_pointer_comes_near(cx: &mut TestAppContext) {
 fn write_guide_asks_the_window_for_the_agents_guide(cx: &mut TestAppContext) {
     let (_host, reader, cx) = open(PrTab::Guide, cx);
     read(&reader, snapshot(WirePrState::Open), cx);
-    let heard = record(cx, &reader, |event: &PrEvent| *event);
+    let heard = record(cx, &reader, |event: &PrEvent| event.clone());
     click(cx, "pr-write-guide");
     assert_eq!(heard.take(), [PrEvent::Run(target(), PrAction::WriteGuide)]);
 }
@@ -366,7 +388,7 @@ fn a_failed_read_offers_retry_which_asks_again(cx: &mut TestAppContext) {
     let (_host, reader, cx) = open(PrTab::Summary, cx);
     answered(&reader, target(), Err(std::io::Error::other("gh is not installed")), cx);
     assert!(shows(cx, "pr-failed"), "what went wrong");
-    let heard = record(cx, &reader, |event: &PrEvent| *event);
+    let heard = record(cx, &reader, |event: &PrEvent| event.clone());
     click(cx, "pr-retry");
     assert_eq!(heard.take(), [PrEvent::Read(target())]);
 }
@@ -469,10 +491,10 @@ fn each_state_offers_only_what_applies() {
             .filter(|action| action.applies(tone))
             .collect()
     };
-    assert!(offered(PrTone::Open).contains(&PrAction::MergeNow));
+    assert!(offered(PrTone::Open).contains(&PrAction::Close));
     assert!(!offered(PrTone::Open).contains(&PrAction::Revert));
     assert!(offered(PrTone::Draft).contains(&PrAction::ReadyForReview));
-    assert!(!offered(PrTone::Draft).contains(&PrAction::MergeNow));
+    assert!(offered(PrTone::Closed).contains(&PrAction::Reopen));
     let merged = offered(PrTone::Merged);
     assert!(merged.contains(&PrAction::Revert) && merged.contains(&PrAction::DeleteBranch));
     assert!(!merged.contains(&PrAction::Close));

@@ -182,6 +182,9 @@ pub struct PrSnapshot {
     pub head_oid: String,
     pub base_ref: String,
     pub merge: Merge,
+    pub merging: Merging,
+    /// Whether the reader opened it: GitHub takes no verdict from its author.
+    pub viewer_is_author: bool,
     pub sync: Sync,
     pub checks: Vec<Check>,
     pub comments: Vec<Comment>,
@@ -259,6 +262,8 @@ pub struct Comment {
     pub created_at: String,
     pub is_resolved: bool,
     pub is_outdated: bool,
+    /// A finding's thread, where its forge lets the reader act on it.
+    pub thread: Option<ReviewThread>,
     /// Replies after the root, oldest first. Empty for a single card.
     pub replies: Vec<Reply>,
 }
@@ -659,13 +664,34 @@ fn github_repository(
     }
 }
 
-/// Pull request `number` of the repository `repo` is a checkout of, whole: the checkout's branch
-/// plays no part, so it reads the same from any checkout.
+/// The repository and number in a GitHub pull request's own address,
+/// `https://HOST/OWNER/NAME/pull/NUMBER`; `None` for anything else.
+fn addressed(url: &str) -> Option<(crate::git::RepoTarget, u64)> {
+    let parts: Vec<&str> = url.strip_prefix("https://")?.split('/').collect();
+    let [host, owner, name, "pull", number] = parts[..] else { return None };
+    if !number.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let forge = crate::git::Forge::GitHub;
+    Some((crate::git::RepoTarget::with_path(forge, host, &[owner, name])?, number.parse().ok()?))
+}
+
+/// Pull request `number`, whole, of the repository its address `url` names, else of the one
+/// `repo` is a checkout of. The checkout's branch plays no part, so it reads the same from any
+/// checkout.
 #[must_use]
-pub fn fetch_numbered(repo: &Path, config: &crate::config::PluginConfig, number: u64) -> PrView {
-    let target = match github_repository(repo, config) {
-        Ok(target) => target,
-        Err(view) => return view,
+pub fn fetch_numbered(
+    repo: &Path,
+    config: &crate::config::PluginConfig,
+    number: u64,
+    url: Option<&str>,
+) -> PrView {
+    let target = match url.and_then(addressed) {
+        Some((target, of)) if of == number => target,
+        _ => match github_repository(repo, config) {
+            Ok(target) => target,
+            Err(view) => return view,
+        },
     };
     let forge = crate::git::Forge::GitHub;
     within(READ_DEADLINE, PrView::TimedOut(forge), |cancelled| {
@@ -687,6 +713,8 @@ pub fn fetch_numbered(repo: &Path, config: &crate::config::PluginConfig, number:
 
 mod code;
 pub use code::diff_numbered;
+mod write;
+pub use write::{MergeMethod, Merging, ReviewThread, failed_log, write};
 
 /// The newest of the repository's pull requests that `filter` admits, as many as one read holds.
 pub fn list(
@@ -852,7 +880,9 @@ fn read_pr(
     let pr_head = node["headRefOid"].as_str().unwrap_or_default();
     let sync = local_sync(repo, input.local.head_oid.as_deref(), pr_head)
         .map_err(|error| GhError::LocalGit(error.0))?;
-    Ok(Some(PrView::Pr(Box::new(build_snapshot(node, sync)))))
+    let mut snapshot = build_snapshot(node, sync);
+    snapshot.merging = Merging::of_github(&detail["data"]["repository"]);
+    Ok(Some(PrView::Pr(Box::new(snapshot))))
 }
 
 /// The branch's PR by head lookup; a fork clone asks both, and upstream's pick wins.
@@ -1131,14 +1161,15 @@ fn pr_detail(target: &FetchTarget<'_>, number: u64) -> Result<Value, GhError> {
 fn build_detail_query(number: u64) -> String {
     format!(
         "query($o:String!,$n:String!){{repository(owner:$o,name:$n){{\
+         squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed autoMergeAllowed viewerDefaultMergeMethod \
          pullRequest(number:{number}){{\
-         number title url body isDraft state mergeable mergeStateStatus baseRefName headRefName \
+         autoMergeRequest{{mergeMethod}} isInMergeQueue viewerDidAuthor number title url body isDraft state mergeable mergeStateStatus baseRefName headRefName \
          headRefOid isCrossRepository author{{login avatarUrl}} updatedAt changedFiles additions deletions \
          commits(last:1){{nodes{{commit{{statusCheckRollup{{contexts(first:100){{pageInfo{{hasNextPage}} nodes{{__typename \
          ... on CheckRun{{name status conclusion detailsUrl}} ... on StatusContext{{context state targetUrl}}}}}}}}}}}}}} \
          reviews(last:100){{pageInfo{{hasPreviousPage}} nodes{{id author{{login}} state body submittedAt}}}} \
          comments(last:100){{pageInfo{{hasPreviousPage}} nodes{{id author{{login}} body createdAt}}}} \
-         reviewThreads(last:100){{pageInfo{{hasPreviousPage}} nodes{{id isResolved isOutdated path \
+         reviewThreads(last:100){{pageInfo{{hasPreviousPage}} nodes{{id isResolved isOutdated viewerCanReply viewerCanResolve viewerCanUnresolve path \
          startLine line originalStartLine originalLine diffSide \
          comments(first:100){{pageInfo{{hasNextPage endCursor}} nodes{{id author{{login}} body createdAt diffHunk}}}}}}}}}}}}}}"
     )
@@ -1268,6 +1299,8 @@ fn build_snapshot(node: &Value, sync: Sync) -> PrSnapshot {
         head_oid: node["headRefOid"].as_str().unwrap_or_default().to_string(),
         base_ref: node["baseRefName"].as_str().unwrap_or_default().to_string(),
         merge: derive_merge(node["mergeable"].as_str(), node["mergeStateStatus"].as_str()),
+        merging: Merging::default(),
+        viewer_is_author: node["viewerDidAuthor"].as_bool().unwrap_or(false),
         sync,
         checks: normalize_checks(rollup),
         comments: merge_comments(
@@ -1433,6 +1466,7 @@ fn merge_comments(reviews: &Value, issues: &Value, threads: &Value) -> Vec<Comme
             created_at: root["createdAt"].as_str().unwrap_or("").to_string(),
             is_resolved: t["isResolved"].as_bool().unwrap_or(false),
             is_outdated: t["isOutdated"].as_bool().unwrap_or(false),
+            thread: ReviewThread::of_github(t),
             replies: replies_from_nodes(&nodes[root_i..]),
         });
     }
@@ -1519,6 +1553,7 @@ pub(crate) fn prose_row(
         created_at,
         is_resolved: false,
         is_outdated: false,
+        thread: None,
         replies: Vec::new(),
     }
 }
@@ -1585,6 +1620,32 @@ pub(crate) fn parse_iso(s: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
+
+    #[test]
+    fn only_a_pull_requests_own_address_names_it() {
+        let named = |url| {
+            addressed(url).map(|(repo, number)| {
+                format!("{} {} {} {number}", repo.host(), repo.owner(), repo.name())
+            })
+        };
+        assert_eq!(named("https://github.com/o/r/pull/48").as_deref(), Some("github.com o r 48"));
+        assert_eq!(named("https://ghe.example/o/r/pull/48").as_deref(), Some("ghe.example o r 48"));
+        for other in [
+            "",
+            "48",
+            "--admin",
+            "http://github.com/o/r/pull/48",
+            "https://github.com/o/r/pull/48/files",
+            "https://github.com/o/r/pull/+48",
+            "https://github.com/o/r/pull/",
+            "https://github.com/o/r/pull/48 --admin",
+            "https://github.com/o/r/pull/48?a=b",
+            "https://github.com/o/r/issues/48",
+            "https://gitlab.com/o/r/-/merge_requests/48",
+        ] {
+            assert_eq!(named(other), None, "{other}");
+        }
+    }
 
     #[test]
     fn a_read_past_its_deadline_is_stopped_and_timed_out() {
@@ -1760,6 +1821,8 @@ mod tests {
             head_oid: String::new(),
             base_ref: String::new(),
             merge: Merge::Clean,
+            merging: Merging::default(),
+            viewer_is_author: false,
             sync: Sync::InSync,
             checks: statuses
                 .iter()
@@ -2344,6 +2407,7 @@ mod tests {
             created_at: created_at.to_string(),
             is_resolved: false,
             is_outdated: false,
+            thread: None,
             replies: Vec::new(),
         };
         let mut out = vec![
