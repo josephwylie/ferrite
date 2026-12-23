@@ -616,6 +616,8 @@ impl LogFile {
 
     fn open(&self) -> io::Result<LogRead> {
         pump::waits();
+        #[cfg(any(test, feature = "test-support"))]
+        ferrite_core::disk::slow::read();
         Ok(LogRead {
             file: File::open(&self.path)?,
             #[cfg(any(test, feature = "test-support"))]

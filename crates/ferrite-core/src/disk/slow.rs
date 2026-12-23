@@ -56,6 +56,8 @@ struct Syncing {
 
 struct Disk {
     delay: Duration,
+    /// How much longer a log takes to be opened for a read.
+    reading: Duration,
     syncing: Vec<Syncing>,
     /// `None` until it is first asked for.
     took: Option<Vec<Took>>,
@@ -69,6 +71,7 @@ struct Disk {
 
 static DISK: Mutex<Disk> = Mutex::new(Disk {
     delay: Duration::ZERO,
+    reading: Duration::ZERO,
     syncing: Vec::new(),
     took: None,
     steps: None,
@@ -85,6 +88,18 @@ fn disk() -> MutexGuard<'static, Disk> {
 /// From now on, each call that waits for the drive takes `delay` more.
 pub fn delay(delay: Duration) {
     disk().delay = delay;
+}
+
+/// From now on, each log opened to be read takes `delay` more, as one that is
+/// long does.
+pub fn reading(delay: Duration) {
+    disk().reading = delay;
+}
+
+/// A log is about to be opened to be read.
+pub fn read() {
+    let delay = disk().reading;
+    std::thread::sleep(delay);
 }
 
 /// Every call that returned since this was last asked, in that order; the

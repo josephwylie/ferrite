@@ -286,3 +286,56 @@ impl<'a> SubjectView<'a> {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Activity, ActivityInput};
+    use super::*;
+    use crate::transcript::Input;
+    use crate::wake::{Outcome, Source, Wake};
+
+    fn prompt(activity: &mut Activity, text: &str, id: &str) {
+        activity.apply(ActivityInput::Replay(Input::Prompt(text.into())));
+        activity.apply(ActivityInput::Replay(Input::PromptObservation {
+            sent_at: "12:48 pm".into(),
+            prompt_id: Some(id.into()),
+        }));
+    }
+
+    fn cut(activity: &Activity, id: &str) -> (String, u64, Option<String>) {
+        let main = activity.view().main();
+        let target = main.rewind_target(id).unwrap();
+        let sent = main.transcript().prompt(target.prompt).unwrap();
+        (sent.to_string(), target.dropped, target.latest)
+    }
+
+    /// An older log's echo of a prompt shares its id and lost its skill's
+    /// `/name`: the rewind names the prompt as sent, and takes both.
+    #[test]
+    fn a_rewind_names_the_prompt_as_sent_over_its_old_echo() {
+        let mut activity = Activity::default();
+        prompt(&mut activity, "earlier", "p0");
+        prompt(&mut activity, "/skill-x just a test", "p1");
+        prompt(&mut activity, "just a test", "p1");
+        let expected = ("/skill-x just a test".into(), 2, Some("p1".into()));
+        assert_eq!(cut(&activity, "p1"), expected);
+    }
+
+    /// A wake is a prompt a rewind takes, and the latest is named by its own
+    /// id.
+    #[test]
+    fn a_rewind_takes_the_wakes_and_prompts_after_its_own() {
+        let mut activity = Activity::default();
+        prompt(&mut activity, "first", "p0");
+        prompt(&mut activity, "second", "p1");
+        activity.apply(ActivityInput::Replay(Input::Wake(Wake {
+            text: "the checks failed".into(),
+            outcome: Outcome::Failed,
+            summary: "#426: checks failed".into(),
+            source: Source::PrWatch,
+        })));
+        prompt(&mut activity, "third", "p2");
+        assert_eq!(cut(&activity, "p1"), ("second".into(), 3, Some("p2".into())));
+        assert_eq!(cut(&activity, "p2"), ("third".into(), 1, Some("p2".into())));
+    }
+}
