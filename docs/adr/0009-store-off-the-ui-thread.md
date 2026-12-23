@@ -117,7 +117,7 @@ What callers get:
 
 | Caller act | Contract after this ADR |
 |---|---|
-| `record_event`, `record_prompt`, `record_prompt_observation`, `record_completion` | Returns at once. The record is converted to the store's schema on the caller and queued. Coalescing, boundary flushes and the 5 s interval move into the worker unchanged. `Err` reports the writer's current failure. The record is still accepted, as today. |
+| `record_event`, `record_prompt`, `record_prompt_observation`, `record_completion` | Returns at once. The record is converted to the store's schema on the caller and queued. Boundary flushes and the 5 s interval move into the worker unchanged. `Err` reports the writer's current failure. The record is still accepted, as today. |
 | `set_title`, `set_workspace`, `set_provider` | Returns at once. Enqueues only the **change** (a delta). The worker applies it to its own fold of the Thread's facts and appends the full result as a `facts` record. A caller's stale view therefore cannot undo an earlier change, such as a provider switch committed just before a rename. No `writer` parameter is needed, and it is removed. The meta cache that `peek` reads is updated before returning. |
 | `peek` | Served from the in-process meta cache. The worker warms it for every Thread at open. A miss reads the header plus the tail back to the newest facts-bearing record, which section 3 bounds. A miss never waits on the worker: an amended Thread is always cached. |
 | `ThreadWriter::health()` (new) | Answers `Ok`, `Backlogged` or `Failed(message)` without blocking. |
