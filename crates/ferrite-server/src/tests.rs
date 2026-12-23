@@ -3911,6 +3911,7 @@ fn a_held_prompt_keeps_a_plain_wait_waiting() {
     caller.ask("3", "agent.wait", serde_json::json!({ "thread": thread }));
     caller.quiet();
     gate.send(()).unwrap();
+    assert_eq!(told_prompts(&harness, 1), ["review"]);
     caller.quiet();
     turn_ends(&provider);
     let settled = caller.next();
