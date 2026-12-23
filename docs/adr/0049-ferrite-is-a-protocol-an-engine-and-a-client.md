@@ -362,7 +362,9 @@ Two shapes:
 - **A. The Server's messages, and asks for the rest.** The header is the
   mirror's and an idle Thread's age is `active_ms`, the same times the
   log's tail carries. The last write is a new digest field, `written_ms`:
-  the Server reads the log's mtime each time it folds a digest. The whole
+  the time the log's writer keeps of its last write: read off the disk
+  once, as the log opens, and not again, since Windows holds that read
+  behind a running sync. The whole
   history is a new command, `read_transcript {thread}`, replied `text`,
   which the Server replays off its pump as it reads `turn_result`. The
   limits are passed in, a Store's defaults, as a Server's Store has them.
@@ -381,7 +383,7 @@ on this computer.
 What changes:
 
 - On this computer, the nav's order and ages and every header read as
-  before. `written_ms` is the mtime at the last fold, and a streaming
+  before. `written_ms` is that time at the last fold, and a streaming
   Thread folds up to four times a second (`DIGEST_REFOLD`), so it trails
   the log only by what is written after
   its last fold: up to one flush interval when a stream stops between

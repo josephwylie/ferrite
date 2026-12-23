@@ -6,6 +6,7 @@ mod inline;
 mod inline_flow;
 mod markdown_ext;
 mod node;
+mod seen_blocks;
 pub(crate) mod selection;
 mod selection_adapter;
 mod state;

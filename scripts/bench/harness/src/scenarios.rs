@@ -11,7 +11,7 @@ use crate::fixture::{self, Built, Feeds};
 use crate::window::{self, Served, ServerProcess, Window};
 use crate::{median, Sample};
 
-fn ms(duration: Duration) -> f64 {
+pub fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1_000.0
 }
 
@@ -115,6 +115,8 @@ pub fn stream(transcript: Transcript, parked: usize) -> Sample {
             text: "SEEDEND streaming".into(),
         },
     ));
+    // `pump-disk stream` counts from here.
+    ferrite_core::disk::slow::take();
     for event in events {
         Served::feed(&feeds, thread, event);
     }
@@ -128,6 +130,7 @@ pub fn stream(transcript: Transcript, parked: usize) -> Sample {
 
     let (mut carried, mut waited, mut latency, mut idle) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let (mut steps, mut probes) = (Duration::ZERO, Duration::ZERO);
+    let drawn_before = window.draws();
     let measured = Instant::now();
     for delta in 0..DELTAS {
         let word = format!("w{delta:04}");
@@ -164,6 +167,8 @@ pub fn stream(transcript: Transcript, parked: usize) -> Sample {
     }
     let wall = measured.elapsed();
     let mut sample = Sample::default();
+    sample.set("draws_per_delta", (window.draws() - drawn_before) as f64 / DELTAS as f64);
+    window.shot("stream-end");
     if !carried.is_empty() {
         sample.set("carried_step_ms", median(&carried));
         sample.set("carried_step_p90_ms", percentile(&carried, 0.9));
@@ -426,7 +431,7 @@ fn pace(window: &mut Window, since: Instant, speaker: &mut Option<Speaker>) -> D
     }
 }
 
-fn percentile(values: &[f64], at: f64) -> f64 {
+pub fn percentile(values: &[f64], at: f64) -> f64 {
     let mut sorted = values.to_vec();
     sorted.sort_by(|a, b| a.total_cmp(b));
     sorted[((sorted.len() - 1) as f64 * at).round() as usize]

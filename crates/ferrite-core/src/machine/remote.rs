@@ -565,7 +565,11 @@ fn persist_private(path: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
         }
         let mut file = options.open(&temporary)?;
         file.write_all(bytes)?;
+        #[cfg(any(test, feature = "test-support"))]
+        let syncing = crate::disk::slow::sync(&file);
         file.sync_all()?;
+        #[cfg(any(test, feature = "test-support"))]
+        drop(syncing);
         if replace {
             std::fs::rename(&temporary, path)?;
         } else {

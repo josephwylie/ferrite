@@ -14,7 +14,7 @@ use ferrite_core::activity::{
 };
 use ferrite_core::progress::{Phase, ProgressEvent};
 use ferrite_core::{
-    ControlKind, DecisionAnswer, Hunk, SessionEvent, ThreadId, ToolResult, TurnOutcome, UsageDetails, UsageScope,
+    ControlKind, DecisionAnswer, Hunk, QueueEvent, QueuedPrompt, SessionEvent, ThreadId, ToolResult, TurnOutcome, UsageDetails, UsageScope,
 };
 use ferrite_engine::engine::{Engine, SpawnRequest, Spawner};
 use ferrite_engine::providers::{ForkAck, ForkRequest, Forked, Session};
@@ -166,6 +166,24 @@ impl Session for Fed {
     }
 
     fn respond_to_decision(&mut self, _id: &str, _answer: DecisionAnswer) -> io::Result<()> {
+        Ok(())
+    }
+
+    /// Takes it into the running turn at once.
+    fn enqueue(&mut self, client_id: &str, text: &str) -> io::Result<()> {
+        let taken = QueueEvent::Accepted(QueuedPrompt {
+            id: format!("native-{client_id}"),
+            client_id: client_id.into(),
+            text: text.into(),
+        });
+        let started = QueueEvent::Started {
+            historical: false,
+            client_id: client_id.into(),
+            text: Some(text.into()),
+        };
+        for event in [taken, started] {
+            let _ = self.tx.send(SessionEvent::Queue(event));
+        }
         Ok(())
     }
 }

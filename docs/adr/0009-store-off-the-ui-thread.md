@@ -107,8 +107,8 @@ them, exactly as the synchronous calls do today. Three threads share the
 work:
 
 - **The worker** writes and coalesces.
-- **A sync thread** runs `fsync` and F_FULLFSYNC on cloned handles, so no
-  command ever waits on a drive cache.
+- **A sync thread** runs `fsync` and F_FULLFSYNC on a handle of its own, so
+  no command ever waits on a drive cache.
 - **The reader** handles long reads: revive tails, hand-over carry and child
   history. It is the existing ADR-0002 loader, generalized.
 
@@ -602,9 +602,14 @@ everything that waits on a drive:
   sync.
 
 Every stall this ADR set out to remove was a sync; a write into the page
-cache does not wait on the drive. Keeping writes on the caller means every
-reader sees what was accepted at once, the write-retry contract
-(`PendingFlush`) is unchanged, and a write failure reaches its caller
+cache does not wait on the drive. On Windows that needs the worker to sync
+through a handle it opened itself. On NTFS and on ReFS, an append waited out
+a running sync through a clone of its handle (32 of 32 on each), and did not
+wait for one through a separate handle (0 of 32 on each).
+An earlier run on ReFS saw the separate handle wait too (3 of 3); that
+difference is not explained, so ReFS is not settled.
+Keeping writes on the caller means every reader sees what was accepted at
+once, the write-retry contract (`PendingFlush`) is unchanged, and a write failure reaches its caller
 exactly as before. So there is no `Backlogged` state. A failed sync is
 reported through `ThreadWriter::failure`, and the pump holds the Session's
 events while it says anything.

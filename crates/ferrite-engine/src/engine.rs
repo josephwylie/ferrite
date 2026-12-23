@@ -1130,6 +1130,12 @@ impl Thread {
             .and_then(SessionLifecycle::session_mut)
     }
 
+    /// Whether a rewind waits on its agent: a prompt sent before the answer
+    /// would be cut away with the rest, so it waits for it too.
+    fn cutting(&self) -> bool {
+        self.rewinding.as_ref().is_some_and(rewind::Rewinding::cuts)
+    }
+
     /// Hold `text` until the Session can take it, under the client id it
     /// will be handed over with: the window's (`id`), else a new one.
     fn hold(&mut self, text: String, id: Option<&str>) {
@@ -2845,7 +2851,7 @@ impl Engine {
             return Admission::Refused(refusal);
         }
         let state = self.threads.get_mut(&thread).expect("checked");
-        if state.ready_session().is_none() || !state.native_queue.awaiting().is_empty() {
+        if state.cutting() || state.ready_session().is_none() || !state.native_queue.awaiting().is_empty() {
             state.hold(text, id);
             return Admission::Held;
         }
@@ -3621,7 +3627,7 @@ impl Engine {
             }
         }
         let state = self.threads.get_mut(&thread).expect("checked");
-        if state.ready_session().is_none() {
+        if state.cutting() || state.ready_session().is_none() {
             return WakeTaken::NotYet;
         }
         match deliver(state, Said::Server(wake.clone()), self.suggestions_enabled) {
@@ -4141,11 +4147,12 @@ impl Engine {
             return false;
         }
         let state = self.threads.get_mut(&thread).expect("checked");
-        let ready = state
-            .session
-            .as_mut()
-            .and_then(SessionLifecycle::session_mut)
-            .is_some();
+        let ready = !state.cutting()
+            && state
+                .session
+                .as_mut()
+                .and_then(SessionLifecycle::session_mut)
+                .is_some();
         let id = id.map_or_else(|| client_id(state.generation), str::to_string);
         if follow_up == FollowUp::Queue && (state.turn_ahead() || !state.native_queue.awaiting().is_empty()) {
             state.invalidate_suggestion();
@@ -4246,7 +4253,7 @@ impl Engine {
         let mut released = false;
         loop {
             let state = self.threads.get_mut(&thread).expect("checked by caller");
-            if state.ready_session().is_none() {
+            if state.cutting() || state.ready_session().is_none() {
                 return released;
             }
             let Some(held) = state.native_queue.awaiting().front().cloned() else {
@@ -5036,10 +5043,12 @@ impl Engine {
         self.hold(thread);
     }
 
-    /// Fixtures only (the mockups): fold `thread`'s digest again at the
-    /// next pump, as a world that stamped its log's time behind the
-    /// Engine's back needs it to say that time (`Digest::written_ms`).
-    pub fn fixture_refold_digest(&mut self, thread: ThreadId) {
+    /// Fixtures only (the mockups): `thread`'s log was last written at
+    /// `at`, as its digest says from the next pump (`Digest::written_ms`).
+    pub fn fixture_written(&mut self, thread: ThreadId, at: std::time::SystemTime) {
+        if let Some(state) = self.threads.get(&thread) {
+            state.writer.fixture_written(at);
+        }
         if let Some(published) = self.published.get_mut(&thread) {
             published.digest = None;
         }
@@ -5702,10 +5711,11 @@ impl Engine {
                 delegated_from: thread.delegated_from.clone(),
                 branch: thread.branch.clone(),
                 model: model.map(str::to_string),
-                written_ms: self
-                    .store
-                    .last_used(id)
-                    .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+                written_ms: thread
+                    .writer
+                    .written()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()
                     .map(|since| since.as_millis() as i64),
                 ..Digest::of(id, activity, shown, self.boot)
             };
@@ -6220,6 +6230,8 @@ enum Enqueued {
 /// silent fallback to working in the binding.
 fn vanished_root_refusal(state: &Thread) -> Option<String> {
     let root = state.session_project_root.as_ref()?;
+    #[cfg(any(test, feature = "test-support"))]
+    let _disk = ferrite_core::disk::slow::call(ferrite_core::disk::slow::Call::Look);
     if root.exists() {
         return None;
     }
