@@ -799,7 +799,7 @@ fn a_plain_drag_selects_after_frames_that_reuse_the_panes(cx: &mut TestAppContex
 }
 
 /// What ⌘C puts on the clipboard from the selection.
-fn copied(cx: &mut gpui::VisualTestContext) -> Option<String> {
+pub(super) fn copied(cx: &mut gpui::VisualTestContext) -> Option<String> {
     cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(String::new())));
     cx.simulate_keystrokes("cmd-c");
     clipboard(cx)

@@ -5691,6 +5691,20 @@ impl Window {
         self.next_frame.focus.is_some()
     }
 
+    /// Ferrite's patch: whether a cached `view` must be drawn again: the
+    /// window refreshes, it or a view inside it was notified, or one of its
+    /// `reads` was. What a parent notified while this frame rendered it counts:
+    /// that notify asks for no frame of its own.
+    pub(crate) fn view_changed(&self, view: EntityId, reads: &FxHashSet<EntityId>) -> bool {
+        let this_frame = &self.invalidator.inner.borrow().dirty_views;
+        self.refreshing
+            || self.dirty_views.contains(&view)
+            || this_frame.contains(&view)
+            || reads
+                .iter()
+                .any(|entity| self.notified_entities.contains(entity) || this_frame.contains(entity))
+    }
+
     /// Ferrite's patch: whether `view` was part of the last frame drawn.
     pub fn drew_view(&self, view: EntityId) -> bool {
         self.rendered_frame.dispatch_tree.contains_view(view)

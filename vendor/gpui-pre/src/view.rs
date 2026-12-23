@@ -1,7 +1,7 @@
 use crate::{
-    AnyElement, AnyEntity, AnyWeakEntity, App, Bounds, ContentMask, Context, Element, ElementId,
+    AnyElement, AnyEntity, AnyWeakEntity, App, AvailableSpace, Bounds, ContentMask, Context, Element, ElementId,
     Entity, EntityId, GlobalElementId, InspectorElementId, IntoElement, LayoutId, PaintIndex,
-    Pixels, Point, PrepaintStateIndex, Render, RenderOnce, Style, StyleRefinement, TextStyle,
+    Pixels, Point, PrepaintStateIndex, Render, RenderOnce, Size, Style, StyleRefinement, TextStyle,
     WeakEntity,
 };
 use crate::{Empty, Window};
@@ -245,6 +245,9 @@ pub struct ViewElement<V: View> {
     /// Ferrite's patch: the cached subtree is also redrawn when an entity it
     /// read while rendering was notified (`tracking_reads`).
     tracks_reads: bool,
+    /// Ferrite's patch: the cached view stands at its content's size
+    /// (`cached_at_content_size`).
+    content_sized: bool,
     #[cfg(debug_assertions)]
     source: &'static core::panic::Location<'static>,
 }
@@ -258,6 +261,7 @@ impl<V: View> ViewElement<V> {
             entity_id,
             cached_style: None,
             tracks_reads: false,
+            content_sized: false,
             view: Some(view),
             #[cfg(debug_assertions)]
             source: core::panic::Location::caller(),
@@ -289,6 +293,80 @@ impl<V: View> ViewElement<V> {
         self.tracks_reads = true;
         self
     }
+
+    /// Ferrite's patch: cache this view `tracking_reads`, at the size its
+    /// content last laid out at rather than one its composer names. The
+    /// frame that changes the view draws it in place and records that size;
+    /// the next one draws it into the cache.
+    pub fn cached_at_content_size(mut self) -> Self {
+        self.content_sized = true;
+        self.cached(StyleRefinement::default()).tracking_reads()
+    }
+
+    /// Lay the view out as its parent's own element, which this frame draws.
+    fn lay_out_in_place(&mut self, window: &mut Window, cx: &mut App) -> (LayoutId, AnyElement) {
+        let view = self.view.take().unwrap();
+        let mut element = view.render(window, cx).into_any_element();
+        (element.request_layout(window, cx), element)
+    }
+
+    /// Lay the view out at the size its content last stood at, or in place
+    /// when that size no longer holds.
+    fn lay_out_at_content_size(
+        &mut self,
+        entity_id: EntityId,
+        id: &GlobalElementId,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ViewDrawing) {
+        let space = window.root_available_space();
+        let text_style = window.text_style();
+        let size = window.with_element_state::<Option<ContentLayout>, _>(id, |layout, window| {
+            let layout = layout.flatten().filter(|layout| {
+                layout.space == space
+                    && layout.text_style == text_style
+                    && !window.view_changed(entity_id, &layout.reads)
+            });
+            (layout.as_ref().and_then(|layout| layout.size), layout)
+        });
+        if let Some(size) = size {
+            let style = Style {
+                size: size.map(|side| side.into()),
+                ..Style::default()
+            };
+            return (window.request_layout(style, None, cx), ViewDrawing::Cached(Some(space)));
+        }
+        let ((layout_id, element), reads) =
+            cx.detect_accessed_entities(|cx| self.lay_out_in_place(window, cx));
+        window.with_element_state::<Option<ContentLayout>, _>(id, |_, _| {
+            let layout = ContentLayout {
+                space,
+                text_style,
+                reads,
+                size: None,
+            };
+            ((), Some(layout))
+        });
+        (layout_id, ViewDrawing::InPlace(Some(element)))
+    }
+}
+
+/// How the content of a view cached at its size last laid out.
+struct ContentLayout {
+    space: Size<AvailableSpace>,
+    text_style: TextStyle,
+    reads: FxHashSet<EntityId>,
+    /// `None` until the view is placed: a list measures items it never places.
+    size: Option<Size<Pixels>>,
+}
+
+/// How this frame draws a view, decided as it is laid out.
+#[doc(hidden)]
+pub enum ViewDrawing {
+    /// As its parent's own element.
+    InPlace(Option<AnyElement>),
+    /// From its cache, or into it: laid out in this space, or at its bounds.
+    Cached(Option<Size<AvailableSpace>>),
 }
 
 impl<V: View> IntoElement for ViewElement<V> {
@@ -333,8 +411,7 @@ struct ViewElementCacheKey {
 }
 
 impl<V: View> Element for ViewElement<V> {
-    /// The rendered element (uncached paths) and the view's layout node.
-    type RequestLayoutState = (Option<AnyElement>, LayoutId);
+    type RequestLayoutState = (LayoutId, ViewDrawing);
     type PrepaintState = Option<AnyElement>;
 
     fn id(&self) -> Option<ElementId> {
@@ -351,31 +428,28 @@ impl<V: View> Element for ViewElement<V> {
 
     fn request_layout(
         &mut self,
-        _id: Option<&GlobalElementId>,
+        id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        if let Some(entity_id) = self.entity_id {
+        let (layout_id, drawing) = if let Some(entity_id) = self.entity_id {
             // Stateful path: create a reactive boundary.
             window.with_rendered_view(entity_id, |window| {
                 let caching_disabled = window.is_inspector_picking(cx);
                 match self.cached_style.as_ref() {
+                    Some(_) if self.content_sized && !caching_disabled => {
+                        self.lay_out_at_content_size(entity_id, id.unwrap(), window, cx)
+                    }
                     Some(style) if !caching_disabled => {
                         let mut root_style = Style::default();
                         root_style.refine(style);
                         let layout_id = window.request_layout(root_style, None, cx);
-                        (layout_id, (None, layout_id))
+                        (layout_id, ViewDrawing::Cached(None))
                     }
                     _ => {
-                        let mut element = self
-                            .view
-                            .take()
-                            .unwrap()
-                            .render(window, cx)
-                            .into_any_element();
-                        let layout_id = element.request_layout(window, cx);
-                        (layout_id, (Some(element), layout_id))
+                        let (layout_id, element) = self.lay_out_in_place(window, cx);
+                        (layout_id, ViewDrawing::InPlace(Some(element)))
                     }
                 }
             })
@@ -384,17 +458,12 @@ impl<V: View> Element for ViewElement<V> {
             window.with_id(
                 ElementId::Name(std::any::type_name::<V>().into()),
                 |window| {
-                    let mut element = self
-                        .view
-                        .take()
-                        .unwrap()
-                        .render(window, cx)
-                        .into_any_element();
-                    let layout_id = element.request_layout(window, cx);
-                    (layout_id, (Some(element), layout_id))
+                    let (layout_id, element) = self.lay_out_in_place(window, cx);
+                    (layout_id, ViewDrawing::InPlace(Some(element)))
                 },
             )
-        }
+        };
+        (layout_id, (layout_id, drawing))
     }
 
     fn prepaint(
@@ -402,7 +471,7 @@ impl<V: View> Element for ViewElement<V> {
         global_id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        (element, layout_id): &mut Self::RequestLayoutState,
+        (layout_id, drawing): &mut Self::RequestLayoutState,
         window: &mut Window,
         cx: &mut App,
     ) -> Option<AnyElement> {
@@ -416,10 +485,26 @@ impl<V: View> Element for ViewElement<V> {
             // Stateful path.
             window.set_view_id(entity_id);
             window.with_rendered_view(entity_id, |window| {
-                if let Some(mut element) = element.take() {
-                    element.prepaint(window, cx);
-                    return Some(element);
-                }
+                let space = match drawing {
+                    ViewDrawing::Cached(space) => space.unwrap_or_else(|| bounds.size.into()),
+                    ViewDrawing::InPlace(element) => {
+                        let mut element = element.take()?;
+                        element.prepaint(window, cx);
+                        if self.content_sized {
+                            window.with_element_state::<Option<ContentLayout>, _>(
+                                global_id.unwrap(),
+                                |layout, _| {
+                                    let layout = layout.flatten().map(|layout| ContentLayout {
+                                        size: Some(bounds.size),
+                                        ..layout
+                                    });
+                                    ((), layout)
+                                },
+                            );
+                        }
+                        return Some(element);
+                    }
+                };
 
                 window.with_element_state::<ViewElementState, _>(
                     global_id.unwrap(),
@@ -431,20 +516,22 @@ impl<V: View> Element for ViewElement<V> {
 
                         // Opacity is compared by bits so that a NaN opacity still matches itself
                         // and the view keeps using its cache.
+                        let unread = FxHashSet::default();
                         if let Some(mut element_state) = element_state
                             && element_state.cache_key.bounds == bounds
                             && element_state.cache_key.content_mask == content_mask
                             && element_state.cache_key.text_style == text_style
                             && element_state.cache_key.opacity.to_bits() == opacity.to_bits()
                             && element_state.cache_key.scale == scale
-                            && !window.dirty_views.contains(&entity_id)
-                            && !window.refreshing
+                            && !window.view_changed(
+                                entity_id,
+                                if self.tracks_reads {
+                                    &element_state.accessed_entities
+                                } else {
+                                    &unread
+                                },
+                            )
                             && !window.focus_moved_through(&element_state.prepaint_range)
-                            && !(self.tracks_reads
-                                && element_state
-                                    .accessed_entities
-                                    .iter()
-                                    .any(|entity| window.notified_entities.contains(entity)))
                         {
                             let prepaint_start = window.prepaint_index();
                             window.reuse_prepaint(element_state.prepaint_range.clone());
@@ -468,7 +555,7 @@ impl<V: View> Element for ViewElement<V> {
                                 .unwrap()
                                 .render(window, cx)
                                 .into_any_element();
-                            element.layout_as_root(bounds.size.into(), window, cx);
+                            element.layout_as_root(space, window, cx);
                             element.prepaint_at(bounds.origin, window, cx);
                             element
                         });
@@ -496,13 +583,16 @@ impl<V: View> Element for ViewElement<V> {
             })
         } else {
             // Stateless path: just prepaint the element.
+            let ViewDrawing::InPlace(element) = drawing else {
+                unreachable!("only an entity's view is cached");
+            };
             window.with_id(
                 ElementId::Name(std::any::type_name::<V>().into()),
                 |window| {
                     element.as_mut().unwrap().prepaint(window, cx);
                 },
             );
-            Some(element.take().unwrap())
+            element.take()
         }
     }
 
@@ -511,7 +601,7 @@ impl<V: View> Element for ViewElement<V> {
         global_id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
         _bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
+        (_, drawing): &mut Self::RequestLayoutState,
         element: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
@@ -519,8 +609,7 @@ impl<V: View> Element for ViewElement<V> {
         if let Some(entity_id) = self.entity_id {
             // Stateful path.
             window.with_rendered_view(entity_id, |window| {
-                let caching_disabled = window.is_inspector_picking(cx);
-                if self.cached_style.is_some() && !caching_disabled {
+                if matches!(drawing, ViewDrawing::Cached(_)) {
                     window.with_element_state::<ViewElementState, _>(
                         global_id.unwrap(),
                         |element_state, window| {

@@ -543,7 +543,8 @@ fn content(
                         .min_h_0()
                         .min_w_0()
                         .w_full(),
-                ),
+                )
+                .tracking_reads(),
             )
             .into_any_element()
     });
