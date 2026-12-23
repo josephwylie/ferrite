@@ -17,11 +17,14 @@ struct Agents {
     heard: Arc<Mutex<Vec<String>>>,
     cannot_start: Arc<AtomicBool>,
     started: Arc<Mutex<Vec<mpsc::Sender<SessionEvent>>>>,
+    /// What each was asked to take out of its own queue.
+    dropped: Arc<Mutex<Vec<String>>>,
 }
 
 struct Agent {
     events: mpsc::Receiver<SessionEvent>,
     heard: Arc<Mutex<Vec<String>>>,
+    dropped: Arc<Mutex<Vec<String>>>,
 }
 
 impl Session for Agent {
@@ -34,6 +37,10 @@ impl Session for Agent {
     }
     fn enqueue(&mut self, _: &str, text: &str) -> io::Result<()> {
         self.send(text)
+    }
+    fn cancel_queued(&mut self, id: &str) -> io::Result<()> {
+        self.dropped.lock().unwrap().push(id.into());
+        Ok(())
     }
     fn interrupt(&mut self) -> io::Result<()> {
         Ok(())
@@ -50,12 +57,13 @@ impl Spawner for Agents {
         }
         let (said, events) = mpsc::channel();
         self.started.lock().unwrap().push(said);
-        Ok(Box::new(Agent { events, heard: self.heard.clone() }))
+        Ok(Box::new(Agent { events, heard: self.heard.clone(), dropped: self.dropped.clone() }))
     }
 }
 
 const FIRST: &str = "3f2b8c1e-5d4a-4c6b-9e7f-0a1b2c3d4e5f";
 const SECOND: &str = "4f2b8c1e-5d4a-4c6b-9e7f-0a1b2c3d4e5f";
+const THIRD: &str = "5f2b8c1e-5d4a-4c6b-9e7f-0a1b2c3d4e5f";
 const CONVERSATION: &str = "conversation-1";
 
 struct Scene {
@@ -152,6 +160,25 @@ impl Scene {
         queued.unwrap();
     }
 
+    /// Send one into the running turn, and wait for no disk.
+    fn steer(&mut self, text: &str, id: &str) -> Receipt {
+        let documents = self.store.documents().clone();
+        let follow_up = FollowUp::Steer;
+        let sent = documents.owing(|| Ok::<_, String>(self.engine.queue_as(self.thread, text.into(), Some(id), follow_up)));
+        sent.split(|why| why).0.pop().expect("it is told")
+    }
+
+    fn codex(&self, says: QueueEvent) {
+        self.say(SessionEvent::Queue(says));
+    }
+
+    /// The prompts its log calls history.
+    fn logged(&mut self) -> Vec<String> {
+        let thread = self.thread;
+        self.engine.threads.get_mut(&thread).unwrap().writer.write_now().unwrap();
+        self.store.load(thread).unwrap().prompt_texts()
+    }
+
     fn heard(&self) -> Vec<String> {
         self.agents.heard.lock().unwrap().clone()
     }
@@ -172,6 +199,10 @@ impl Scene {
     }
 }
 
+fn queued(id: &str, client_id: &str, text: &str) -> ferrite_core::QueuedPrompt {
+    ferrite_core::QueuedPrompt { id: id.into(), client_id: client_id.into(), text: text.into() }
+}
+
 /// Escape while a prompt is on its way to the disk stops it: the Composer
 /// has it, and no agent hears it once the disk does.
 #[test]
@@ -189,13 +220,26 @@ fn a_prompt_escape_took_back_during_its_save_is_not_sent() {
     assert_eq!(scene.given_back(), Vec::<String>::new(), "the window has it");
 }
 
-/// Escape stops a turn, and what was sent behind it goes on.
+/// Escape stops a turn while the disk still saves what steers it: that is
+/// what the operator wants done next. Codex takes the steer once it is saved
+/// and drops it with the turn, so it goes out again, as a turn of its own.
 #[test]
 fn escape_during_a_turn_keeps_what_waits_behind_it() {
     let mut scene = Scene::working("prompt-escape-turn", Provider::Codex);
-    scene.queue("next", FIRST, FollowUp::Queue);
+    slow::crash_after(Some(0));
+    let _asked = scene.steer("next", FIRST);
     scene.engine.interrupt(scene.thread);
     assert_eq!(scene.shown_queued(), ["next"]);
+    assert_eq!(scene.given_back(), Vec::<String>::new());
+    slow::crash_after(None);
+    scene.until("Codex never got it", |scene| scene.heard().len() == 2);
+    scene.codex(QueueEvent::Accepted(queued(&format!("steer:{FIRST}"), FIRST, "next")));
+    scene.say(SessionEvent::TurnEnded { outcome: ferrite_core::TurnOutcome::Interrupted, cost_usd: None });
+    scene.until("it stayed with a turn that is over", |scene| scene.heard().len() == 3);
+    assert_eq!(scene.heard(), ["work", "next", "next"]);
+    scene.pass();
+    assert_eq!(scene.shown_queued(), Vec::<String>::new());
+    assert_eq!(scene.logged(), ["work", "next"], "it is history once");
 }
 
 /// A disk that takes a prompt's line and never syncs it: after 30 s whoever
@@ -358,6 +402,102 @@ fn a_crash_leaves_claudes_steers_to_its_record() {
     let mut scene = steered_with_a_damaged_record("prompt-claude-crash").dies();
     scene.reopen();
     is_settled_by_the_record(&mut scene);
+}
+
+/// Claude's record, on a disk that does not answer: after 30 s nobody can
+/// say what Claude read, and the operator has both back with a warning.
+#[test]
+fn a_record_that_cannot_be_read_in_time_gives_its_prompts_back() {
+    let clock = ferrite_core::clock::ThreadFixture::install(chrono::Local::now());
+    let mut scene = steered_with_a_damaged_record("prompt-claude-unread");
+    slow::stop_reads(true);
+    scene.say(SessionEvent::Closed { reason: "exited".into() });
+    scene.until("it never ended", |scene| scene.state().session.is_none());
+    clock.advance(Duration::from_secs(29));
+    scene.pass();
+    assert_eq!(scene.shown_queued().len(), 2, "the disk may still say");
+    clock.advance(Duration::from_secs(1));
+    scene.pass();
+    assert_eq!(scene.given_back(), ["read", "perhaps"]);
+    assert!(scene.says("may already have it: "));
+    slow::stop_reads(false);
+}
+
+/// The Thread goes on to Codex while Claude's record is still read: what
+/// Codex says of its own queue says nothing of what Claude was handed.
+#[test]
+fn codex_says_nothing_of_what_claude_was_handed() {
+    let mut scene = steered_with_a_damaged_record("prompt-two-agents");
+    slow::stop_reads(true);
+    scene.say(SessionEvent::Closed { reason: "exited".into() });
+    scene.until("it never ended", |scene| scene.state().session.is_none());
+    let codex = ProviderChoice { provider: Provider::Codex, model: None };
+    scene.engine.set_provider(scene.thread, codex).unwrap();
+    scene.until("it never went to Codex", |scene| scene.state().provider == Provider::Codex);
+    let _asked = scene.send("go on", THIRD);
+    scene.until("Codex never started", |scene| scene.agents.started.lock().unwrap().len() == 2);
+    scene.say(SessionEvent::Init { session_id: "conversation-2".into(), model: "a-model".into() });
+    scene.codex(QueueEvent::Snapshot(Vec::new()));
+    scene.until("Codex was never heard", |scene| scene.state().resume.as_deref() == Some("conversation-2"));
+    scene.pass();
+    assert_eq!(scene.given_back(), Vec::<String>::new(), "only Claude's record can say");
+    slow::stop_reads(false);
+    scene.until("nobody read what Claude read", |scene| scene.heard().len() == 4);
+    assert_eq!(scene.given_back(), ["perhaps"]);
+    assert_eq!(scene.logged(), ["work", "read", "go on"]);
+}
+
+/// A prompt in Codex's own queue, let go of while Codex was gone: taken into
+/// a Composer or dropped, here or by the Ferrite before this one. Codex
+/// still lists it, and is to run it for nobody.
+#[test]
+fn a_prompt_let_go_while_codex_was_gone_is_dropped_there() {
+    for (restore, dies) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut scene = Scene::working(&format!("prompt-let-go-{restore}-{dies}"), Provider::Codex);
+        scene.queue("then test it", FIRST, FollowUp::Steer);
+        scene.until("Codex never got it", |scene| scene.heard().len() == 2);
+        scene.say(SessionEvent::Closed { reason: "exited".into() });
+        scene.until("it never ended", |scene| scene.state().session.is_none());
+        scene.engine.cancel_queued(scene.thread, Some(FIRST), restore);
+        assert_eq!(scene.given_back().len(), usize::from(restore));
+        scene.pass();
+        if dies {
+            scene = scene.dies();
+            scene.reopen();
+        }
+        assert_eq!(scene.shown_queued(), Vec::<String>::new());
+        assert_eq!(scene.given_back(), Vec::<String>::new(), "{restore} {dies}");
+        let _asked = scene.send("something else", SECOND);
+        scene.until("Codex never started", |scene| scene.agents.started.lock().unwrap().len() == 2);
+        scene.say(SessionEvent::Init { session_id: CONVERSATION.into(), model: "a-model".into() });
+        scene.codex(QueueEvent::Snapshot(vec![queued("native", FIRST, "then test it")]));
+        scene.until("Codex kept it", |scene| !scene.agents.dropped.lock().unwrap().is_empty());
+        scene.codex(QueueEvent::Snapshot(vec![queued("native", FIRST, "then test it")]));
+        scene.pass();
+        assert_eq!(*scene.agents.dropped.lock().unwrap(), ["native"], "asked once");
+        assert!(!scene.shown_queued().contains(&"then test it".into()));
+        scene.codex(QueueEvent::Cancelled { id: "native".into(), cancelled: true, error: None });
+        scene.codex(QueueEvent::Snapshot(Vec::new()));
+        scene.pass();
+        assert_eq!(scene.given_back(), Vec::<String>::new());
+        assert!(!scene.says("could not be cancelled"));
+    }
+}
+
+/// Two prompts sent one behind the other to an agent that can take them: the
+/// second says whom it goes to in its own held line, so it costs one sync
+/// as the first does.
+#[test]
+fn a_prompt_behind_another_in_its_save_costs_one_line() {
+    let mut scene = Scene::set("prompt-one-line", Provider::Claude);
+    slow::crash_after(Some(0));
+    let _asked = [scene.send("one", FIRST), scene.send("two", SECOND)];
+    slow::crash_after(None);
+    scene.until("they never went out", |scene| scene.heard().len() == 2);
+    assert_eq!(scene.heard(), ["one", "two"]);
+    scene.logged();
+    let log = std::fs::read_to_string(scene.store.dir().join(scene.thread.to_string()).join("log.jsonl")).unwrap();
+    assert_eq!(log.matches("prompt_handed").count(), 0);
 }
 
 /// A prompt on its way to the disk for one agent, when the Thread goes to

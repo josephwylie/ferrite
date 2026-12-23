@@ -106,6 +106,8 @@ impl Queue {
 /// one folded into a running turn (`queued_command`), only once it was.
 /// Reads the whole file, past what of it cannot be read.
 pub(super) fn read_in(root: &Path, session: &str, ids: &[String]) -> io::Result<FileRead> {
+    #[cfg(any(test, feature = "test-support"))]
+    ferrite_core::disk::slow::read();
     let mut file = io::BufReader::new(std::fs::File::open(super::rewind::session_file(root, session)?)?);
     let mut found = FileRead::default();
     let mut line = Vec::new();

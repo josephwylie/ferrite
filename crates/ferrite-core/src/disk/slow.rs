@@ -63,6 +63,10 @@ struct Disk {
     steps: Option<usize>,
     /// The writers that stopped.
     stopped: Vec<ThreadId>,
+    /// The threads that never stop.
+    spared: Vec<ThreadId>,
+    /// Whether what a provider keeps on this disk cannot be read for now.
+    unread: bool,
     /// How much of each file a sync covered.
     synced: Vec<(FileId, u64)>,
 }
@@ -73,6 +77,8 @@ static DISK: Mutex<Disk> = Mutex::new(Disk {
     took: None,
     steps: None,
     stopped: Vec::new(),
+    spared: Vec::new(),
+    unread: false,
     synced: Vec::new(),
 });
 
@@ -101,6 +107,12 @@ pub fn crash_after(steps: Option<usize>) {
     GO_ON.notify_all();
 }
 
+/// This thread goes on whatever [`crash_after`] says: a window's, whose files
+/// are not the ones the test stops.
+pub fn spare_this_thread() {
+    disk().spared.push(std::thread::current().id());
+}
+
 /// Whether a writer stopped (`crash_after`).
 pub fn crashed() -> bool {
     !disk().stopped.is_empty()
@@ -114,6 +126,9 @@ pub fn crashed_on(thread: ThreadId) -> bool {
 /// A writer is about to write, sync, rename, or say that it did.
 pub fn step() {
     let mut disk = disk();
+    if disk.spared.contains(&std::thread::current().id()) {
+        return;
+    }
     if let Some(left) = &mut disk.steps {
         if let Some(fewer) = left.checked_sub(1) {
             *left = fewer;
@@ -126,6 +141,18 @@ pub fn step() {
             .wait_while(disk, |disk| !disk.stopped.is_empty())
             .unwrap_or_else(PoisonError::into_inner),
     );
+}
+
+/// Whether whoever reads what a provider keeps on this disk ([`read`]) waits
+/// from now on, for as long as this says so.
+pub fn stop_reads(stop: bool) {
+    disk().unread = stop;
+    GO_ON.notify_all();
+}
+
+/// A file a provider keeps is about to be read.
+pub fn read() {
+    drop(GO_ON.wait_while(disk(), |disk| disk.unread).unwrap_or_else(PoisonError::into_inner));
 }
 
 /// How much of `file`, by its name now, is on the drive: what a power cut
