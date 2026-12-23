@@ -157,26 +157,20 @@ pub struct Stretch {
     pub owed: Vec<Line>,
 }
 
-/// What opens a Thread (`Reader::open`): its outline and Main's newest page,
-/// from one read of its log.
+/// What opens a Thread (`Reader::open`): who its Subagents are and Main's
+/// newest page, from one read of its log.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Opening {
-    pub(crate) outline: Outline,
+    pub(crate) roster: Roster,
     pub(crate) newest: Page,
 }
 
 impl Opening {
     /// Both must come from one read.
-    pub fn new(outline: Outline, newest: Page) -> Self {
+    pub fn new(roster: Roster, newest: Page) -> Self {
         debug_assert_eq!((&newest.subject, newest.span.end), (&Subject::Main, None));
-        Self { outline, newest }
+        Self { roster, newest }
     }
-}
-
-/// What opening a Thread needs that no page of Main holds.
-#[derive(Clone, Serialize, Deserialize)]
-pub struct Outline {
-    pub roster: Roster,
 }
 
 impl Page {

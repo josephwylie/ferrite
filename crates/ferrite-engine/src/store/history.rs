@@ -16,7 +16,7 @@ use std::sync::{Mutex, Weak};
 use ferrite_core::activity::Subject;
 use ferrite_core::header::LoadError;
 use ferrite_core::thread_log::page::{
-    Answer, Held, Lacked, Line, Older, Opening, Outline, Page, Place, Question, Span,
+    Answer, Held, Lacked, Line, Older, Opening, Page, Place, Question, Span,
 };
 use ferrite_core::thread_log::{Header, LogRecord, SCHEMA_VERSION};
 use ferrite_core::ThreadId;
@@ -143,11 +143,9 @@ impl History {
         self.catch_up()?;
         let main = &self.index.tracks.main;
         let rest = |subject| self.index.rest(&subject, self.end);
-        let outline = Outline {
-            roster: self.index.pass.roster(rest)?,
-        };
+        let roster = self.index.pass.roster(rest)?;
         let newest = self.page(&Subject::Main, main, self.newest_of(main))?;
-        Ok(Opening::new(outline, newest))
+        Ok(Opening::new(roster, newest))
     }
 
     /// What `question` lacks, as the log stands now. The answer is for its

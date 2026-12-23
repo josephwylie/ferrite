@@ -129,11 +129,11 @@ impl Activity {
     /// and a page begins where nothing does. Each line is heard by its place
     /// (`hear`).
     pub(super) fn open(opening: Opening) -> Self {
-        let Opening { outline, newest } = opening;
+        let Opening { roster, newest } = opening;
         let mut activity = Self::placed(ActivityLimits::NONE);
         activity.paged = true;
         activity.main = newest.leaves(activity.limits);
-        outline.roster.seat(&mut activity);
+        roster.seat(&mut activity);
         activity.show(newest);
         activity.settle_order();
         activity
