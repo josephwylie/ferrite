@@ -309,6 +309,8 @@ fn read(mut file: &File, lines: &[Run]) -> io::Result<Vec<Line>> {
 }
 
 #[cfg(test)]
+mod apart;
+#[cfg(test)]
 mod asks;
 #[cfg(test)]
 mod lived;
@@ -318,5 +320,7 @@ mod made_up;
 mod stories;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod window;
 #[cfg(test)]
 mod world;

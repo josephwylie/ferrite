@@ -10,15 +10,16 @@ use ferrite_core::thread_log::LogRecord;
 use ferrite_core::transcript::{Input, Status};
 use ferrite_core::{DecisionDelivery, RunState, SessionControl, SessionEvent, ToolResult, TurnOutcome};
 
-use super::lived::{live, Lived, Step, LINKS};
+use super::lived::{live, Lived, Step};
+use super::window::LINKS;
 use crate::store::compat_tests::scratch;
 use crate::store::Store;
 
 /// A Thread told step by step.
-struct Story(Vec<Step>);
+pub(super) struct Story(Vec<Step>);
 
 impl Story {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let store = Store::open(scratch("story")).unwrap();
         let binding = ferrite_core::checkout::WorkspaceBinding::Main {
             checkout: "/fixture/repo".into(),
@@ -33,7 +34,7 @@ impl Story {
         )
     }
 
-    fn input(mut self, input: Input) -> Self {
+    pub(super) fn input(mut self, input: Input) -> Self {
         let line = LogRecord::of(&input, None).expect("a line of a log");
         let line = serde_json::to_string(&line).unwrap() + "\n";
         self.0.push(Step::Line(line));
@@ -52,12 +53,12 @@ impl Story {
         self
     }
 
-    fn main(self, id: Option<&str>, event: ExecutionEvent) -> Self {
+    pub(super) fn main(self, id: Option<&str>, event: ExecutionEvent) -> Self {
         let id = id.map(str::to_owned);
         self.activity(ActivityEvent::MainContent { id, event })
     }
 
-    fn agent(self, id: Option<&str>, event: ExecutionEvent) -> Self {
+    pub(super) fn agent(self, id: Option<&str>, event: ExecutionEvent) -> Self {
         let id = id.map(str::to_owned);
         let key = named("agent");
         self.activity(ActivityEvent::Content { key, id, event })
@@ -67,7 +68,7 @@ impl Story {
         self.input(Input::Event(SessionEvent::Activity(event)))
     }
 
-    fn prompt(self, text: &str) -> Self {
+    pub(super) fn prompt(self, text: &str) -> Self {
         self.input(Input::Prompt(text.into()))
             .input(Input::PromptObservation {
                 sent_at: "7:31 pm".into(),
@@ -75,12 +76,12 @@ impl Story {
             })
     }
 
-    fn says(self, item: &str) -> Self {
+    pub(super) fn says(self, item: &str) -> Self {
         let text = item.to_owned();
         self.main(Some(item), ExecutionEvent::TextDelta { text })
     }
 
-    fn turns(self, count: usize) -> Self {
+    pub(super) fn turns(self, count: usize) -> Self {
         (0..count).fold(self, |story, at| {
             story
                 .prompt(&format!("ask {at}"))
@@ -88,19 +89,19 @@ impl Story {
         })
     }
 
-    fn then(mut self, steps: impl IntoIterator<Item = Step>) -> Self {
+    pub(super) fn then(mut self, steps: impl IntoIterator<Item = Step>) -> Self {
         self.0.extend(steps);
         self
     }
 
     /// It shows at each point what a Thread replayed whole and kept live does.
     #[track_caller]
-    fn lives(self) {
+    pub(super) fn lives(self) {
         self.lived();
     }
 
     #[track_caller]
-    fn lived(self) -> Lived {
+    pub(super) fn lived(self) -> Lived {
         match live(&self.0, &LINKS) {
             Ok(lived) => lived,
             Err(differs) => panic!("{}: {}", differs.what, differs.detail),
@@ -112,7 +113,7 @@ fn named(agent: &str) -> AgentKey {
     AgentKey::new(Provider::Claude, "root", agent)
 }
 
-fn started(call: &str) -> ExecutionEvent {
+pub(super) fn started(call: &str) -> ExecutionEvent {
     ExecutionEvent::ToolStarted {
         id: call.into(),
         name: "Bash".into(),
@@ -128,7 +129,7 @@ fn visual(call: &str, replace: bool) -> ExecutionEvent {
     }
 }
 
-fn settled(call: &str, is_error: bool) -> ExecutionEvent {
+pub(super) fn settled(call: &str, is_error: bool) -> ExecutionEvent {
     ExecutionEvent::ToolCompleted {
         id: call.into(),
         output: String::new(),
