@@ -1694,7 +1694,7 @@ fn here(window: &ferrite_client::cockpit::Cockpit, thread: ThreadId) -> ThreadKe
 /// Pump a window until `done` holds, for at most [`PATIENCE`].
 fn pump_until(
     window: &mut ferrite_client::cockpit::Cockpit,
-    done: impl Fn(&ferrite_client::cockpit::Cockpit) -> bool,
+    mut done: impl FnMut(&ferrite_client::cockpit::Cockpit) -> bool,
 ) {
     let deadline = Instant::now() + PATIENCE;
     while !done(window) {

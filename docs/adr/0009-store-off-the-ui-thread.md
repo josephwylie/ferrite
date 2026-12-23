@@ -67,7 +67,7 @@ all the pump touches. `Disk` is the file. Whoever writes takes `Disk` first
 and the oldest entry of `Pending` second, so records land in the order they
 were accepted, whoever writes them.
 
-**A line's place is told as it is handed over** (ADR 0060), so no line moves
+**A line's place is told as it is handed over** (ADR 0061), so no line moves
 after that. Two lines are never joined. A mark is appended only while no line
 waits. A change the disk refuses leaves a line of its own length that says
 nothing: the summary of no call, which every Ferrite reads and none draws. A
@@ -172,13 +172,13 @@ before it is synced, so it never vouches for a line a power cut took. Under a
 stream that never pauses on a slow disk it waits.
 
 A mark is never truth. It once also named a base, where a replay might start.
-The index of a log (ADR 0060) finds that itself, and what an older mark says
+The index of a log (ADR 0061) finds that itself, and what an older mark says
 of one is passed over.
 
 **Reading.** A parked row reads the header and then back from the end to the
 newest mark. Counts for a log older than schema 13 are worked out off the pump
 and kept in `summaries.json`, which may be deleted. A Thread is opened from the
-index of its log, and nobody replays it (ADR 0060).
+index of its log, and nobody replays it (ADR 0061).
 
 **Repair.** After a crash only what follows the newest whole mark is in doubt.
 A last line that lacks only its newline is given it. Anything unreadable is

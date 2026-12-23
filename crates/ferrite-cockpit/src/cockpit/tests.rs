@@ -97,6 +97,7 @@ mod tools;
 mod citing;
 mod transcript_pointer;
 mod scroll_continuity;
+mod search_threads;
 mod send_scroll;
 mod resume_recovery;
 mod sends;
@@ -527,6 +528,14 @@ fn add_cockpit_window(
 ) -> (Entity<CockpitView>, &mut gpui::VisualTestContext) {
     let (view, cx) = add_unfocused_cockpit_window(cx, build);
     cx.update(|window, _| window.activate_window());
+    (view, cx)
+}
+
+/// `core`'s window with the production keys, at a laptop's size.
+fn operated(core: Cockpit, cx: &mut TestAppContext) -> (Entity<CockpitView>, &mut gpui::VisualTestContext) {
+    bind_production_keys(cx);
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    cx.simulate_resize(gpui::size(px(1000.), px(700.)));
     (view, cx)
 }
 

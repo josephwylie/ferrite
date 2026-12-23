@@ -32,6 +32,8 @@ use crate::GlobalState;
 pub struct TextFind {
     pub needle: SharedString,
     pub case_sensitive: bool,
+    /// The host's own occurrences in one source run, in place of `needle`'s.
+    pub found: Option<Rc<dyn Fn(&str) -> Vec<Range<usize>>>>,
     pub active: Option<usize>,
     pub wash: Hsla,
     pub active_wash: Hsla,
@@ -42,6 +44,16 @@ pub struct TextFind {
     /// How far a mark reaches past its first and last glyph.
     pub overhang: Pixels,
     pub report: Rc<FindReport>,
+}
+
+impl TextFind {
+    /// Its occurrences in one source run.
+    pub(crate) fn occurrences(&self, source: &str) -> Vec<Range<usize>> {
+        match &self.found {
+            Some(found) => found(source),
+            None => find_matches(source, &self.needle, self.case_sensitive),
+        }
+    }
 }
 
 /// What a find's paint tells its host.
@@ -75,7 +87,7 @@ pub(super) fn paint_marks(
     let Some(find) = &view.find else {
         return Vec::new();
     };
-    let found = find_matches(source, &find.needle, find.case_sensitive);
+    let found = find.occurrences(source);
     let base = view.find_tally.borrow_mut().base(root, found.len());
     let mask = window.content_mask().bounds;
     let clip = bounds.intersect(&mask);
@@ -151,7 +163,7 @@ pub(super) fn count_drawn(root: Arc<Mutex<InlineState>>) -> impl IntoElement {
             let Some(source) = root.try_lock().ok().map(|root| root.text.clone()) else {
                 return;
             };
-            let count = find_matches(&source, &find.needle, find.case_sensitive).len();
+            let count = find.occurrences(&source).len();
             let base = view
                 .find_tally
                 .borrow_mut()

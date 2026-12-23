@@ -782,7 +782,7 @@ fn a_thread_continued_by_its_own_engine_reads_as_one_that_never_stopped() {
 fn a_question_that_waits_is_drawn_once_by_a_window_that_opens() {
     let (origin, thread) = parked_thread("asks");
     let mut run = Run::open(&origin, scratch("asks-watched"), thread, chrono::Local::now());
-    run.engine.send(thread, "build it".into());
+    let _ = run.engine.send(thread, "build it".into());
     run.started();
     run.say(0, SessionEvent::DecisionRequested {
         decision: Decision {

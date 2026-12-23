@@ -21,6 +21,7 @@ pub use answer::{answer_run, final_answer, final_reply};
 pub(crate) use answer::{join_sections, InAnswer};
 pub use gist::{Gist, Row, Tally};
 pub use highlight::{language_for_path, tokens as highlight_tokens, Lexer};
+pub use markdown::plain_answer;
 use markdown::OpenSection;
 pub(crate) use standing::{Open, Standing};
 pub use tools::display_tool_name;
@@ -115,6 +116,19 @@ pub struct Block {
     /// notice row draws in place of the operator's bubble. `None` for every
     /// other Block.
     pub wake: Option<crate::wake::WakeNote>,
+}
+
+impl Block {
+    /// The same Block under an id no live transcript gives one: of a passage
+    /// read back from a log, drawn where the Thread's own Blocks are.
+    pub fn apart(mut self) -> Self {
+        const APART: u64 = 1 << 63;
+        self.id.line |= APART;
+        if let Some(run) = &mut self.markdown_run {
+            run.line |= APART;
+        }
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

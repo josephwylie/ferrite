@@ -2,7 +2,7 @@
 
 use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton, SharedString};
 
-use super::{Navigate, TranscriptView};
+use super::{Navigate, TranscriptEvent, TranscriptView};
 use ferrite_ui::theme;
 
 impl TranscriptView {
@@ -23,10 +23,8 @@ impl TranscriptView {
     /// find bar is open, nor while a programmatic scroll moves.
     pub(super) fn scroll_to_end_pill(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         // Within a couple of lines of the end there is nothing to scroll to.
-        let wanted = !self.scroll.is_following_tail()
-            && !self.scroll.easing()
-            && self.find.is_none()
-            && self.rows_below() >= px(2. * self.grid().line);
+        let away = !self.scroll.is_following_tail() && self.rows_below() >= px(2. * self.grid().line);
+        let wanted = (away || self.input.presentation.passage) && !self.scroll.easing() && self.find.is_none();
         if !wanted {
             self.scroll_end_wanted = None;
             return None;
@@ -97,7 +95,13 @@ impl TranscriptView {
     /// Scroll to end's press: the pill goes at once, the room and the sent
     /// prompt's hold are let go, and the transcript eases to the tail (at
     /// once under reduced motion), following it from there.
+    /// From a passage of the log, whose end is not the Thread's, the Pane
+    /// goes back to the live rows.
     fn scroll_to_end(&mut self, cx: &mut Context<Self>) {
+        if self.input.presentation.passage {
+            cx.emit(TranscriptEvent::LeavePassage);
+            return;
+        }
         self.navigate(Navigate::Tail { eased: true }, cx);
     }
 }

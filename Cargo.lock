@@ -2416,6 +2416,7 @@ dependencies = [
  "libc",
  "notify",
  "rand 0.8.7",
+ "regex",
  "rustls",
  "schemars",
  "serde",

@@ -46,6 +46,14 @@ impl OverviewView {
         cx.notify();
     }
 
+    /// `servers` and no others: this computer's own are read no more, whose
+    /// answer would come whenever its scan is done and take these away.
+    #[cfg(test)]
+    pub(in crate::cockpit) fn serve_only(&mut self, thread: ThreadKey, servers: Vec<LocalServer>, cx: &mut Context<Self>) {
+        self.reading = Some((thread, gpui::Task::ready(())));
+        self.set_servers(thread, servers, cx);
+    }
+
     /// The Servers group: none while nothing listens.
     /// `elsewhere` is the other machine `thread` runs on, when it does.
     pub(in crate::cockpit) fn servers_section(

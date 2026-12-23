@@ -283,7 +283,7 @@ fn servers_lead_and_mcp_servers_are_one_line(cx: &mut TestAppContext) {
     tick(cx);
     let overview = view.read_with(cx, |view, _| view.panel.overview.clone());
     let serve = |servers: Vec<LocalServer>, cx: &mut gpui::VisualTestContext| {
-        overview.update(cx, |overview, cx| overview.set_servers(thread, servers, cx));
+        overview.update(cx, |overview, cx| overview.serve_only(thread, servers, cx));
         tick(cx);
     };
     serve(vec![LocalServer { port: 5173, process: "node".into() }], cx);
