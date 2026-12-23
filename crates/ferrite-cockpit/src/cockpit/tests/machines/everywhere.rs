@@ -118,11 +118,13 @@ fn a_side_chat_on_a_machines_thread_shows_its_answer(cx: &mut TestAppContext) {
 #[gpui::test]
 fn messages_of_every_machine_are_found_and_opened_there(cx: &mut TestAppContext) {
     bind_production_keys(cx);
-    let (mut core, _fake, machines, _agents) = two_machines("messages", 1);
+    let (mut core, _fake, machines, agents) = two_machines("messages", 1);
     let mine = core.threads()[0];
     let there = open_on(&mut core, machines.held(1).unwrap());
     let _ = core.send(mine, "where is the quayside light".into());
     let _ = core.send(there, "the quayside light is on box".into());
+    // Parked before its agent has it, a prompt is the Composer's again.
+    ferrite_core::doorbell::until("box's agent never had its prompt", || agents.sent("quayside light"));
     let asked = core.park(there);
     core.wait_for(asked).unwrap();
     let (view, cx) = window_of(cx, core, machines, Preferences::ephemeral());
