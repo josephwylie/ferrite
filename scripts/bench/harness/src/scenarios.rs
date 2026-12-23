@@ -566,8 +566,8 @@ pub fn switch(kept: PathBuf, before: Before) -> Sample {
     sample
 }
 
-/// How soon after the last a key is typed.
-const TYPING_PACE: Duration = Duration::from_millis(120);
+/// How soon after the last a key of a search is typed.
+const SEARCH_PACE: Duration = Duration::from_millis(120);
 
 /// Step `window` until `done` or a minute passes: how long that took, and
 /// the longest step.
@@ -624,7 +624,7 @@ pub fn search(kept: PathBuf) -> Sample {
     for at in 2..words.len() {
         window.press(&words[at..=at]);
         let typed = Instant::now();
-        while typed.elapsed() < TYPING_PACE {
+        while typed.elapsed() < SEARCH_PACE {
             longest = longest.max(window.step().busy());
             std::thread::sleep(Duration::from_micros(500));
         }
