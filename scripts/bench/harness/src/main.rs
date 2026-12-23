@@ -1,4 +1,5 @@
 mod fixture;
+mod pump_disk;
 mod lines;
 mod scenarios;
 mod window;
@@ -147,6 +148,27 @@ const METRICS: &[Metric] = &[
                 name: "parked0",
                 what: "none",
                 run: || scenarios::stream(Transcript::Easy, 0),
+            },
+        ],
+    },
+    Metric {
+        name: "pump-disk",
+        what: "time the Server's pump spends in each call into the disk",
+        cases: &[
+            Case {
+                name: "stream",
+                what: "`stream-delta heavy`, from its first word on",
+                run: || pump_disk::during_stream(),
+            },
+            Case {
+                name: "turns",
+                what: "50 prompts, each a turn of its own a second long",
+                run: || pump_disk::during_prompts(false),
+            },
+            Case {
+                name: "steers",
+                what: "50 prompts, each sent into a running turn",
+                run: || pump_disk::during_prompts(true),
             },
         ],
     },
