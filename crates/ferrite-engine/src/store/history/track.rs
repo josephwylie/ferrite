@@ -208,7 +208,9 @@ impl Track {
             Some(Input::Rewind { prompt, .. }) => Some(self.prompted_at(prompt)),
             // These find no row to change either way.
             Some(Input::Event(
-                SessionEvent::ToolOutputDelta { .. } | SessionEvent::ToolDenied { .. },
+                SessionEvent::ToolOutputDelta { .. }
+                | SessionEvent::ToolDenied { .. }
+                | SessionEvent::Progress { .. },
             )) => None,
             _ => {
                 let call = input.and_then(|input| self.call_of(input));

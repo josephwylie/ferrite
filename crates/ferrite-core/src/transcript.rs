@@ -1111,7 +1111,7 @@ pub struct Transcript {
     /// While an input that settled another name of this Subject applies
     /// (`apply_sparing`): the calls it does not end, each with the join that
     /// brings the two names together.
-    spared: Option<std::collections::BTreeMap<String, u64>>,
+    spared: Option<Spared>,
     /// Calls that ran on under one name when another's turn ended, by the
     /// join of the two, and what each reads from there if nothing has
     /// settled it by then.
@@ -1413,6 +1413,29 @@ impl Runtime {
         self.prompted = self.prompted.max(other.prompted);
         self.running_calls.extend(other.running_calls);
         self.output_tails.extend(other.output_tails);
+    }
+}
+
+/// What the end of one name's turn leaves of another name of its Subject.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Spared {
+    /// Its calls, each with the join (its sequence) that brought it in.
+    pub(crate) calls: std::collections::BTreeMap<String, u64>,
+    /// Its turn had its prompt, and goes on.
+    pub(crate) prompted: bool,
+}
+
+/// Whether a turn that has its prompt runs after `input`, which ended one
+/// name's turn alone when it `spared` another's. `None`: it says nothing of
+/// that.
+pub(crate) fn prompts(input: &Input, spared: Option<&Spared>) -> Option<bool> {
+    match input {
+        Input::Prompt(_) | Input::Wake(_) => Some(true),
+        Input::Retired => Some(spared.is_some_and(|spared| spared.prompted)),
+        Input::Revived
+        | Input::Event(SessionEvent::TurnEnded { .. } | SessionEvent::Closed { .. }) => Some(false),
+        Input::Joined { stood, .. } => stood.map(|(_, prompted)| prompted),
+        _ => None,
     }
 }
 
@@ -1905,7 +1928,7 @@ impl Transcript {
     }
 
     pub fn apply(&mut self, input: Input) -> Update {
-        let prompted = self.prompts(&input);
+        let prompted = prompts(&input, self.spared.as_ref());
         let mut update = self.apply_inner(input);
         self.prompted = prompted.unwrap_or(self.prompted);
         // Activity can resume without a prompt in this window (replay or a
@@ -1933,14 +1956,9 @@ impl Transcript {
         update
     }
 
-    /// Apply what settled another name of this Subject: it ends none of
-    /// `calls`, and says nothing of whether this one's turn runs.
-    pub(crate) fn apply_sparing(
-        &mut self,
-        input: Input,
-        calls: &std::collections::BTreeMap<String, u64>,
-    ) -> Update {
-        self.spared = Some(calls.clone());
+    /// Apply what settled another name of this Subject, which left `spared`.
+    pub(crate) fn apply_sparing(&mut self, input: Input, spared: &Spared) -> Update {
+        self.spared = Some(spared.clone());
         let update = self.apply(input);
         self.spared = None;
         update
@@ -1961,21 +1979,6 @@ impl Transcript {
         update
     }
 
-    /// Whether a turn that has its prompt runs after `input`. `None`: it says
-    /// nothing of that.
-    fn prompts(&self, input: &Input) -> Option<bool> {
-        match input {
-            Input::Prompt(_) | Input::Wake(_) => Some(true),
-            // Of another name's turn alone (`apply_sparing`).
-            Input::Retired if self.spared.is_some() => None,
-            Input::Retired
-            | Input::Revived
-            | Input::Event(SessionEvent::TurnEnded { .. } | SessionEvent::Closed { .. }) => Some(false),
-            Input::Joined { stood, .. } => stood.map(|(_, prompted)| prompted),
-            _ => None,
-        }
-    }
-
     /// Whether a prompt is out here with its turn not yet ended.
     pub(crate) fn prompted(&self) -> bool {
         self.prompted
@@ -1988,7 +1991,7 @@ impl Transcript {
 
     /// Hear `input` of a Subject whose rows are not kept.
     pub(crate) fn hear_unshown(&mut self, input: &Input) {
-        self.prompted = self.prompts(input).unwrap_or(self.prompted);
+        self.prompted = prompts(input, self.spared.as_ref()).unwrap_or(self.prompted);
     }
 
     /// Turn to the turn that what is over tells of, and back: its prompts and
@@ -2092,6 +2095,9 @@ impl Transcript {
     fn drop_blocks(&mut self, range: Range<usize>) -> Vec<BlockId> {
         let hidden = range.len().min(self.hidden.saturating_sub(range.start));
         self.hidden -= hidden;
+        for held in &self.blocks[range.start..range.start + hidden] {
+            self.landed.remove(&held.id);
+        }
         self.blocks
             .drain(range)
             .skip(hidden)
@@ -2301,8 +2307,9 @@ impl Transcript {
             }
             Input::Event(SessionEvent::Progress { event }) => {
                 if let ProgressEvent::Tool { id, .. } = &event {
-                    let settled = self.blocks.iter().any(|block| matches!(&block.body, Body::Tool(tool) if &tool.call == id && tool.state != ToolState::Running));
-                    if settled || self.turn_outcome.is_some() || self.status == Status::Closed {
+                    // One that ended, or was never here, runs no turn.
+                    let runs = self.tool(id).is_some_and(|tool| tool.state == ToolState::Running);
+                    if !runs || self.turn_outcome.is_some() || self.status == Status::Closed {
                         return Update::default();
                     }
                 }
@@ -3192,12 +3199,12 @@ impl Transcript {
             // Only a turn's end cuts calls short, and the first one does.
             if !matches!(retire, Retire::All) {
                 for call in self.running() {
-                    if let Some(join) = spared.get(&call) {
+                    if let Some(join) = spared.calls.get(&call) {
                         self.cut.entry((*join, call)).or_insert(ended.clone());
                     }
                 }
             }
-            kept.extend(spared.keys().cloned());
+            kept.extend(spared.calls.keys().cloned());
         }
         self.output_tails.retain(|call, _| kept.contains(call));
         self.test_counts.retain(|call, _| kept.contains(call));

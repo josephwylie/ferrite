@@ -1,0 +1,236 @@
+//! Threads that live on after they were opened (`lived`), told step by step:
+//! what once went wrong.
+
+use ferrite_core::activity::{ActivityEvent, AgentKey, ExecutionEvent};
+use ferrite_core::provider::Provider;
+use ferrite_core::thread_log::LogRecord;
+use ferrite_core::transcript::Input;
+use ferrite_core::{DecisionDelivery, SessionEvent, TurnOutcome};
+
+use super::lived::{live, Step};
+use crate::store::compat_tests::scratch;
+use crate::store::Store;
+
+/// A Thread told step by step.
+struct Story(Vec<Step>);
+
+impl Story {
+    fn new() -> Self {
+        let store = Store::open(scratch("story")).unwrap();
+        let binding = ferrite_core::checkout::WorkspaceBinding::Main {
+            checkout: "/fixture/repo".into(),
+        };
+        let (id, mut writer) = store.create(Provider::Claude, None, binding).unwrap();
+        writer.flush_fully().unwrap();
+        let log = std::fs::read_to_string(store.log_path(id)).unwrap();
+        Self(
+            log.split_inclusive('\n')
+                .map(|line| Step::Line(line.into()))
+                .collect(),
+        )
+    }
+
+    fn input(mut self, input: Input) -> Self {
+        let line = LogRecord::of(&input, None).expect("a line of a log");
+        let line = serde_json::to_string(&line).unwrap() + "\n";
+        self.0.push(Step::Line(line));
+        self
+    }
+
+    fn main(self, id: Option<&str>, event: ExecutionEvent) -> Self {
+        let id = id.map(str::to_owned);
+        self.activity(ActivityEvent::MainContent { id, event })
+    }
+
+    fn agent(self, id: Option<&str>, event: ExecutionEvent) -> Self {
+        let id = id.map(str::to_owned);
+        let key = named("agent");
+        self.activity(ActivityEvent::Content { key, id, event })
+    }
+
+    fn activity(self, event: ActivityEvent) -> Self {
+        self.input(Input::Event(SessionEvent::Activity(event)))
+    }
+
+    fn prompt(self, text: &str) -> Self {
+        self.input(Input::Prompt(text.into()))
+            .input(Input::PromptObservation {
+                sent_at: "7:31 pm".into(),
+                prompt_id: Some(text.into()),
+            })
+    }
+
+    fn says(self, item: &str) -> Self {
+        let text = item.to_owned();
+        self.main(Some(item), ExecutionEvent::TextDelta { text })
+    }
+
+    fn turns(self, count: usize) -> Self {
+        (0..count).fold(self, |story, at| {
+            story
+                .prompt(&format!("ask {at}"))
+                .says(&format!("answer {at}"))
+        })
+    }
+
+    fn then(mut self, steps: impl IntoIterator<Item = Step>) -> Self {
+        self.0.extend(steps);
+        self
+    }
+
+    /// It shows at each point what a Thread replayed whole and kept live does.
+    #[track_caller]
+    fn lives(self) {
+        if let Err(differs) = live(&self.0) {
+            panic!("{}: {}", differs.what, differs.detail);
+        }
+    }
+}
+
+fn named(agent: &str) -> AgentKey {
+    AgentKey::new(Provider::Claude, "root", agent)
+}
+
+fn started(call: &str) -> ExecutionEvent {
+    ExecutionEvent::ToolStarted {
+        id: call.into(),
+        name: "Bash".into(),
+        input: serde_json::json!({ "command": "ls" }),
+    }
+}
+
+#[test]
+fn a_message_that_a_question_parts_keeps_the_names_of_its_rows() {
+    let text = "\n\n**bold** turn".to_owned();
+    Story::new()
+        .prompt("ask")
+        .then([Step::Open, Step::Connect])
+        .says("part")
+        .then([Step::Ask(0, DecisionDelivery::Blocking)])
+        .main(Some("part"), ExecutionEvent::TextDelta { text })
+        .lives();
+}
+
+#[test]
+fn rows_loaded_by_scrolling_back_stay_after_the_next_event() {
+    Story::new()
+        .turns(20)
+        .then([Step::Open, Step::Connect])
+        .then((0..15).map(|_| Step::Load(0)))
+        .says("live")
+        .then((0..2).map(|_| Step::Load(0)))
+        .lives();
+}
+
+#[test]
+fn rows_loaded_by_scrolling_back_stay_as_code_gets_its_colours() {
+    let text = "```rust\nlet x = 1;\n```\n".to_owned();
+    Story::new()
+        .prompt("ask for code")
+        .main(Some("code"), ExecutionEvent::TextDelta { text })
+        .turns(10)
+        .then([Step::Open, Step::Connect])
+        .then((0..15).map(|_| Step::Load(0)))
+        .lives();
+}
+
+#[test]
+fn a_rewind_to_a_prompt_loaded_by_scrolling_back_leaves_what_came_before_it() {
+    let text = "whole".to_owned();
+    let prompt = "ask 2".to_owned();
+    Story::new()
+        .turns(5)
+        .then([Step::Open, Step::Connect])
+        .then((0..4).map(|_| Step::Load(0)))
+        .input(Input::Rewind { prompt, dropped: 3 })
+        .prompt("again")
+        .says("part")
+        .main(Some("part"), ExecutionEvent::TextSnapshot { text })
+        .lives();
+}
+
+#[test]
+fn a_message_that_a_rewind_dropped_unloaded_shows_when_told_again() {
+    let text = "told again".to_owned();
+    let prompt = "ask 2".to_owned();
+    Story::new()
+        .turns(5)
+        .then([Step::Open, Step::Connect])
+        .input(Input::Rewind { prompt, dropped: 3 })
+        .prompt("again")
+        .main(Some("answer 3"), ExecutionEvent::TextSnapshot { text })
+        .lives();
+}
+
+#[test]
+fn a_subagents_call_that_a_crash_cut_off_has_ended_when_its_page_loads() {
+    Story::new()
+        .prompt("ask")
+        .agent(Some("call"), started("call"))
+        .then([Step::Open, Step::Connect, Step::Load(1)])
+        .lives();
+}
+
+#[test]
+fn a_subagent_goes_on_while_no_page_of_it_is_loaded() {
+    let (outcome, cost_usd) = (TurnOutcome::Completed, None);
+    Story::new()
+        .prompt("ask")
+        .agent(
+            None,
+            ExecutionEvent::Prompt {
+                text: "look".into(),
+            },
+        )
+        .then([Step::Open, Step::Connect])
+        .agent(
+            Some("found"),
+            ExecutionEvent::TextDelta {
+                text: "found".into(),
+            },
+        )
+        .agent(None, ExecutionEvent::TurnEnded { outcome, cost_usd })
+        .lives();
+}
+
+#[test]
+fn a_message_sent_again_from_a_page_not_loaded_shows_once() {
+    let text = ExecutionEvent::Text {
+        text: "hello".into(),
+    };
+    Story::new()
+        .prompt("ask")
+        .main(Some("hello"), text.clone())
+        .prompt("ask more")
+        .then([Step::Open, Step::Connect])
+        .main(Some("hello"), text)
+        .then([Step::Load(0)])
+        .lives();
+}
+
+#[test]
+fn a_message_told_whole_from_a_page_not_loaded_shows_once() {
+    let text = "hello, all of it".to_owned();
+    Story::new()
+        .prompt("ask")
+        .says("hello")
+        .prompt("ask more")
+        .then([Step::Open, Step::Connect])
+        .main(Some("hello"), ExecutionEvent::TextSnapshot { text })
+        .then([Step::Load(0)])
+        .lives();
+}
+
+#[test]
+fn a_message_taken_back_before_the_thread_opened_stays_gone() {
+    let text = "hello".to_owned();
+    let ids = vec!["hello".to_owned()];
+    Story::new()
+        .prompt("ask")
+        .says("hello")
+        .main(None, ExecutionEvent::Retract { ids })
+        .prompt("ask more")
+        .then([Step::Open, Step::Connect])
+        .main(Some("hello"), ExecutionEvent::TextDelta { text })
+        .lives();
+}

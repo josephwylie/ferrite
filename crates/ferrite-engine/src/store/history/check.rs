@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use ferrite_core::activity::{
-    Activity, ActivityInput, ActivityLimits, ActivityView, Reader, Subject, SubjectView, ToolTiming,
+    Activity, ActivityInput, ActivityLimits, ActivityView, Reader, RowKey, Subject, SubjectView, ToolTiming,
 };
 use ferrite_core::header::LoadError;
 use ferrite_core::thread_log::page::Place;
@@ -146,9 +146,11 @@ fn shape(blocks: &[Block], at: usize) -> Block {
     block
 }
 
+type Row = (RowKey, Block);
+
 /// The rows `reader` shows of `subject`, page by page, newest first. A Block's
 /// ids mean something in its own page alone.
-fn pages(reader: &Reader, subject: &Subject) -> Vec<Vec<Block>> {
+fn pages(reader: &Reader, subject: &Subject) -> Vec<Vec<Row>> {
     let held = reader.held().into_iter();
     let Some(held) = held.into_iter().find(|held| held.subject == *subject) else {
         return Vec::new();
@@ -158,9 +160,9 @@ fn pages(reader: &Reader, subject: &Subject) -> Vec<Vec<Block>> {
     let pages = starts.map(|start| {
         let at = rows.partition_point(|(key, _)| key.line() < start);
         let page = rows.split_off(at).into_iter();
-        page.map(|(_, block)| block.clone()).collect()
+        page.map(|(key, block)| (key, block.clone())).collect()
     });
-    let pages: Vec<Vec<Block>> = pages.collect();
+    let pages: Vec<Vec<Row>> = pages.collect();
     assert!(rows.is_empty(), "{} rows of no page", rows.len());
     pages
 }
@@ -300,40 +302,62 @@ impl Report {
             self.differ(format!("{who}: coverage"), coverage[0], coverage[1]);
         }
         let all = whole.transcript().blocks();
-        let mut left = all.len();
         let pages = pages(reader, subject);
-        for (at, rows) in pages.iter().enumerate() {
-            let Some(before) = left.checked_sub(rows.len()) else {
-                let what = format!("{who}: more Blocks than the log");
-                return self.differ(what, left, rows.len());
-            };
-            left = before;
-            self.blocks += rows.len();
-            let part = if at == 0 { "live" } else { "page" };
-            for (what, whole, paged) in differences(all, left, rows) {
-                self.differ(format!("{who} {part} {what}"), whole, paged);
-            }
-        }
+        let Some(left) = self.rows(who, all, &pages) else {
+            return;
+        };
         if left > 0 && reaches_back(reader, subject) {
             self.differ(format!("{who}: fewer Blocks than the log"), all.len(), left);
         }
         let on_whole = on_rows(all[left..].iter(), |call| {
             whole.tool_timings().get(call).copied()
         });
-        let shown = pages.iter().rev().flatten();
+        let shown = pages.iter().rev().flatten().map(|(_, block)| block);
         let on_paged = on_rows(shown, |call| reader.timing(subject, call));
         self.states(who, on_whole.to_vec(), on_paged.to_vec());
     }
 
-    /// The names of the rows `reader` shows of `subject`, against those a
-    /// replay of the log, `whole`, gives them.
-    pub(super) fn names(&mut self, whole: &Activity, reader: &Reader, subject: &Subject) {
-        let names = whole.keys(subject);
-        let shown: Vec<_> = reader.rows(subject).iter().map(|(key, _)| *key).collect();
-        let last = names.len().saturating_sub(shown.len());
-        if names[last..] != shown {
-            let what = format!("{}: row names", who(subject));
-            self.differ(what, &names[last..], shown);
+    /// `pages` of `who` against the last of `all`. Answers how many of those
+    /// come before.
+    fn rows(&mut self, who: &str, all: &[Block], pages: &[Vec<Row>]) -> Option<usize> {
+        let mut left = all.len();
+        for (at, rows) in pages.iter().enumerate() {
+            let Some(before) = left.checked_sub(rows.len()) else {
+                let what = format!("{who}: more Blocks than the log");
+                self.differ(what, left, rows.len());
+                return None;
+            };
+            left = before;
+            self.blocks += rows.len();
+            let part = if at == 0 { "live" } else { "page" };
+            let rows: Vec<_> = rows.iter().map(|(_, block)| block.clone()).collect();
+            for (what, whole, paged) in differences(all, left, &rows) {
+                self.differ(format!("{who} {part} {what}"), whole, paged);
+            }
+        }
+        Some(left)
+    }
+
+    /// The rows `reader` shows of `subject`, and what names them, against
+    /// those `reloaded`, a replay of the log, draws. A call still being
+    /// written is of no line yet.
+    pub(super) fn reloads(&mut self, reloaded: &Reloaded, reader: &Reader, subject: &Subject) {
+        let who = who(subject);
+        let Some(view) = reloaded.activity.view().subject(subject) else {
+            let what = format!("{who}: a reload does not know it");
+            return self.differ(what, "", subject);
+        };
+        let mut pages = pages(reader, subject);
+        for page in &mut pages {
+            page.retain(|(key, _)| reloaded.lines.contains(&key.line()));
+        }
+        let Some(left) = self.rows(who, view.transcript().blocks(), &pages) else {
+            return;
+        };
+        let names = &reloaded.activity.keys(subject)[left..];
+        let shown: Vec<_> = pages.iter().rev().flatten().map(|(key, _)| *key).collect();
+        if names != shown {
+            self.differ(format!("{who}: row names"), names, shown);
         }
     }
 
@@ -416,10 +440,16 @@ pub fn index(log: &Path) -> Result<(History, Duration), LoadError> {
     Ok((history, began.elapsed()))
 }
 
+/// One replay of a whole log.
+pub(super) struct Reloaded {
+    activity: Activity,
+    lines: BTreeSet<Place>,
+}
+
 impl History {
     /// Fold every page of every Subject and compare with one whole replay.
     pub fn check(&self) -> Result<Report, LoadError> {
-        let whole = self.replay()?;
+        let whole = self.reload()?;
         Ok(Report {
             bytes: self.end,
             longest_piece: self.pieces().map(Piece::bytes).max().unwrap_or_default(),
@@ -446,24 +476,37 @@ impl History {
         Ok(())
     }
 
-    /// One replay of the whole log, as a reopen without limits does it.
-    pub(super) fn replay(&self) -> Result<Activity, LoadError> {
-        let mut whole = Activity::new(ActivityLimits::NONE);
-        whole.hear(None, ActivityInput::Disconnect);
-        let mut timings = Vec::new();
+    /// What a reopen makes of the log, in order: each line, by its place, then
+    /// what they timed.
+    pub(super) fn replayed(&self) -> io::Result<Vec<(Option<Place>, ActivityInput)>> {
+        let mut inputs = vec![(None, ActivityInput::Disconnect)];
+        let mut timed = Vec::new();
         self.each(|line, record| {
-            timings.extend(record.tool_duration());
+            timed.extend(record.tool_duration());
             if !record.is_bookkeeping() && !matches!(record, Record::ResumeAt { .. }) {
                 let place = Some(Place::at(line.at));
-                whole.hear(place, ActivityInput::Replay(record.input()));
+                inputs.push((place, ActivityInput::Replay(record.input())));
             }
             Ok(())
         })?;
-        for (subject, call, took) in timings {
+        inputs.extend(timed.into_iter().map(|(subject, call, took)| {
             let timings = [(call, took)].into();
-            whole.hear(None, ActivityInput::RestoreTimings { subject, timings });
+            (None, ActivityInput::RestoreTimings { subject, timings })
+        }));
+        inputs.push((None, ActivityInput::DrainHighlights));
+        Ok(inputs)
+    }
+
+    /// One replay of the whole log, as a reopen without limits does it.
+    pub(super) fn reload(&self) -> io::Result<Reloaded> {
+        let mut whole = Reloaded {
+            activity: Activity::new(ActivityLimits::NONE),
+            lines: BTreeSet::new(),
+        };
+        for (place, input) in self.replayed()? {
+            whole.activity.hear(place, input);
+            whole.lines.extend(place);
         }
-        whole.hear(None, ActivityInput::DrainHighlights);
         Ok(whole)
     }
 
@@ -498,8 +541,10 @@ impl History {
     /// Open the Thread in a Reader that holds `most` Blocks of a newest page,
     /// read every page, and compare all it shows and all it goes on from
     /// with `whole`.
-    pub(super) fn compare(&self, whole: &Activity, most: usize) -> Result<Report, LoadError> {
+    pub(super) fn compare(&self, whole: &Reloaded, most: usize) -> Result<Report, LoadError> {
         let mut report = Report::default();
+        let reloaded = whole;
+        let whole = &reloaded.activity;
         let started = self.started()?;
         let began = Instant::now();
         let opening = self.opening()?;
@@ -526,7 +571,7 @@ impl History {
             }
             reader.hear(None, ActivityInput::DrainHighlights);
             report.subject(whole, &reader, subject);
-            report.names(whole, &reader, subject);
+            report.reloads(reloaded, &reader, subject);
         }
         Ok(report)
     }

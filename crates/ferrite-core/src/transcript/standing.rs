@@ -43,6 +43,13 @@ pub(crate) struct Open {
     pub(crate) early: BTreeSet<String>,
 }
 
+impl Standing {
+    /// Whether the turn that runs has its prompt.
+    pub(crate) fn prompted(&self) -> bool {
+        self.prompted
+    }
+}
+
 impl Transcript {
     /// `open`: what is still held.
     pub(crate) fn standing(&self, open: &Open) -> Standing {
@@ -263,7 +270,7 @@ impl Transcript {
 impl Runtime {
     /// This, which a log says, with what no log says from `live`.
     pub(crate) fn live_as(self, live: Runtime) -> Self {
-        let blocked = live.status == Status::Blocked && self.status == Status::Streaming;
+        let blocked = live.status == Status::Blocked;
         Self {
             status: if blocked { live.status } else { self.status },
             turn_started: live.turn_started,

@@ -19,7 +19,7 @@ fn check(store: &Store, id: ThreadId, seed: u64) -> usize {
     let mut whole = None;
     for (piece, page) in WAYS {
         let history = read(store, id, Cuts { page, piece });
-        let whole = whole.get_or_insert_with(|| history.replay().unwrap());
+        let whole = whole.get_or_insert_with(|| history.reload().unwrap());
         for most in [usize::MAX, 12] {
             let report = history.compare(whole, most).unwrap();
             if let Some(first) = report.differences.first() {
@@ -127,7 +127,7 @@ fn kinds_in(store: &Store, id: ThreadId) -> Vec<String> {
         .collect()
 }
 
-fn read(store: &Store, id: ThreadId, cuts: Cuts) -> History {
+pub(super) fn read(store: &Store, id: ThreadId, cuts: Cuts) -> History {
     History::read(id, File::open(store.log_path(id)).unwrap(), cuts).unwrap()
 }
 

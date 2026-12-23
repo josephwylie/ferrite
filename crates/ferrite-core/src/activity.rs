@@ -443,20 +443,21 @@ struct Record {
     /// Block up to the newest that any trimmed record wrote.
     reach: Option<BlockId>,
     /// Set once two names of the Subject join, on what settled one of them:
-    /// the calls of the other, which it did not end, each with the join
-    /// (its sequence) that brought it in.
-    spares: Option<BTreeMap<String, u64>>,
+    /// what of the other it did not end.
+    spares: Option<transcript::Spared>,
 }
 
 impl Record {
     /// Another name of the Subject joins at `join`, which started `calls`.
-    fn spare(&mut self, calls: &BTreeSet<String>, join: u64) {
+    /// `prompted`: whether its turn had its prompt when this was said.
+    fn spare(&mut self, calls: &BTreeSet<String>, prompted: impl Fn(u64) -> bool, join: u64) {
         match &mut self.input {
             Input::Retired | Input::Event(SessionEvent::TurnEnded { .. }) => {
                 let spares = self.spares.get_or_insert_default();
                 for call in calls {
-                    spares.entry(call.clone()).or_insert(join);
+                    spares.calls.entry(call.clone()).or_insert(join);
                 }
+                spares.prompted |= prompted(self.sequence);
             }
             Input::Joined { stood, .. } => *stood = None,
             _ => {}
@@ -596,6 +597,18 @@ impl SubjectState {
             hidden: false,
             heard: 0,
         }
+    }
+
+    /// Each line that began or ended a turn with a prompt, and which it did.
+    fn turns(&self) -> Vec<(u64, bool)> {
+        let start = self.start.iter();
+        let stood = start.map(|start| (start.at, start.standing.transcript.prompted()));
+        let said = self.records.iter().filter(|record| !record.past);
+        let said = said.filter_map(|record| {
+            let prompted = transcript::prompts(&record.input, record.spares.as_ref())?;
+            Some((record.sequence, prompted))
+        });
+        stood.chain(said).collect()
     }
 
     fn remember(&mut self, id: String, limit: usize) -> bool {
@@ -805,14 +818,14 @@ impl SubjectState {
         if self.past {
             self.transcript.swap_past();
         }
-        update.evicted.extend(undrafted);
         if !update.evicted.is_empty() {
             self.truncated = true;
         }
+        update.evicted.extend(undrafted);
         if let Some(call) = drafts(&input).filter(|_| !update.dirty.is_empty()) {
             self.drafts.insert(call.clone());
         }
-        if matches!(input, Input::Highlighted { .. }) {
+        if matches!(input, Input::Highlighted { .. }) || unlogged(&input) {
             return update;
         }
         let input = held_input(input, &self.transcript);
@@ -2056,11 +2069,7 @@ impl Activity {
                 update = self.execution(Subject::Main, id.clone(), event.clone(), at, live, true);
             }
             ActivityEvent::BackgroundTurnEnded { outcome, cost_usd } => {
-                let preserve_foreground = self.main.transcript.prompted()
-                    || self
-                        .pending
-                        .iter()
-                        .any(|pending| pending.subject.as_ref() == Some(&Subject::Main));
+                let preserve_foreground = self.main.transcript.prompted();
                 let runtime = preserve_foreground.then(|| RuntimeState::capture(&self.main));
                 let pending = self.pending.clone();
                 self.main.past = preserve_foreground;
@@ -2635,13 +2644,13 @@ impl Activity {
                 let mut runtime = RuntimeState::capture(newer);
                 runtime.transcript.join(older.transcript.runtime());
                 let stood = Some(runtime.transcript.stands());
-                let calls = target.state.transcript.calls();
+                let calls = [&target.state, &source.state].map(|state| state.transcript.calls());
+                let turns = [&target.state, &source.state].map(SubjectState::turns);
                 for record in &mut source.state.records {
-                    record.spare(&calls, self.sequence);
+                    record.spare(&calls[0], |at| prompted_at(&turns[0], at), self.sequence);
                 }
-                let calls = source.state.transcript.calls();
                 for record in &mut target.state.records {
-                    record.spare(&calls, self.sequence);
+                    record.spare(&calls[1], |at| prompted_at(&turns[1], at), self.sequence);
                 }
                 target.ran = if source_is_newer {
                     source.ran.or(target.ran)
@@ -3303,6 +3312,37 @@ fn adopt_orphans(records: &mut VecDeque<Record>, at: usize) {
 /// How many reports a streamed delta may fold past into its item's record.
 const REPORTS_BETWEEN_DELTAS: usize = 8;
 
+/// Whether a turn had its prompt once the line at `at` was heard, by the
+/// lines that say so (`SubjectState::turns`).
+fn prompted_at(turns: &[(u64, bool)], at: u64) -> bool {
+    let turns = turns.iter().rev();
+    turns.skip_while(|(said, _)| *said > at).next().is_some_and(|(_, prompted)| *prompted)
+}
+
+/// What a live Session says and no log keeps, that draws no row. It is no
+/// record either: a rebuild goes on without it, as a reload does.
+fn unlogged(input: &Input) -> bool {
+    matches!(
+        input,
+        Input::Event(
+            SessionEvent::DecisionRequested { .. }
+                | SessionEvent::HookRan { .. }
+                | SessionEvent::ThinkingTokens { .. }
+                | SessionEvent::RateLimits(_)
+                | SessionEvent::AccountLabel(_)
+                | SessionEvent::Handshake { .. }
+                | SessionEvent::ControlRefused { .. }
+                | SessionEvent::Commands { .. }
+                | SessionEvent::PermissionMode { .. }
+                | SessionEvent::Models { .. }
+                | SessionEvent::McpServers { .. }
+                | SessionEvent::McpAuthorization { .. }
+                | SessionEvent::Queue(_)
+                | SessionEvent::ScheduledWork { .. }
+        )
+    )
+}
+
 /// Whether `input` only reports on the run (its phase, its token usage)
 /// and so can never write a Block when it carries none.
 fn reports(input: &Input) -> bool {
@@ -3314,12 +3354,6 @@ fn reports(input: &Input) -> bool {
                 | SessionEvent::UsageDetails { .. }
                 | SessionEvent::ContextUsage { .. }
                 | SessionEvent::ContextDetails { .. }
-                | SessionEvent::RateLimits(_)
-                | SessionEvent::ThinkingTokens { .. }
-                | SessionEvent::AccountLabel(_)
-                | SessionEvent::Handshake { .. }
-                | SessionEvent::HookRan { .. }
-                | SessionEvent::ControlRefused { .. }
         )
     )
 }

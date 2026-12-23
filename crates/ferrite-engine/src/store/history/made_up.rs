@@ -1,0 +1,174 @@
+//! Made-up Threads that live on after they were opened (`lived`), with all
+//! that can come between two lines.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use ferrite_core::transcript::Input;
+use ferrite_core::{DecisionDelivery, SessionEvent};
+
+use super::lived::{outcome, shrink, Answers, Step};
+use super::world::World;
+use crate::store::compat_tests::scratch;
+use crate::store::revive_tests::Rng;
+use crate::store::Store;
+
+/// The Thread of seed `seed`, opened somewhere in it.
+fn made_up(seed: u64) -> Vec<Step> {
+    let store = Store::open(scratch("made-up")).unwrap();
+    let id = World::write(&store, seed, 1 + seed as usize % 9);
+    let log = std::fs::read_to_string(store.log_path(id)).unwrap();
+    let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    let lines: Vec<&str> = log.split_inclusive('\n').collect();
+    let open = 1 + rng.below(lines.len() as u64 - 1) as usize;
+    let mut steps = Vec::new();
+    let mut started = BTreeSet::new();
+    for (at, line) in lines.into_iter().enumerate() {
+        if at == open {
+            steps.push(Step::Open);
+            steps.extend((0..rng.below(4)).map(|_| Step::Load(rng.below(5) as usize)));
+            steps.push(Step::Connect);
+        }
+        if let Some(call) = call_of(line).filter(|call| started.insert(call.id.clone())) {
+            let drafts = if at < open { 0 } else { rng.below(3) };
+            steps.extend((0..drafts).map(|_| call.draft()));
+        }
+        steps.push(Step::Line(line.to_owned()));
+        if at >= open {
+            steps.extend(meanwhile(&mut rng));
+        }
+    }
+    steps
+}
+
+struct Call {
+    id: String,
+    name: String,
+    input: serde_json::Value,
+}
+
+/// The call of Main's that `line` starts.
+fn call_of(line: &str) -> Option<Call> {
+    let line: serde_json::Value = serde_json::from_str(line).ok()?;
+    let main = &line["observation"];
+    let started = &main["event"];
+    if main["kind"] != "main_content" || started["kind"] != "tool_started" {
+        return None;
+    }
+    let word = |name: &str| started[name].as_str().map(str::to_owned);
+    Some(Call {
+        id: word("id")?,
+        name: word("name")?,
+        input: started["input"].clone(),
+    })
+}
+
+impl Call {
+    /// While it is still being written.
+    fn draft(&self) -> Step {
+        Step::Hear(Input::Event(SessionEvent::ToolDraft {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            input: self.input.clone(),
+        }))
+    }
+}
+
+fn meanwhile(rng: &mut Rng) -> Vec<Step> {
+    let mut somewhere = || rng.below(5) as usize;
+    let at = somewhere();
+    match rng.below(50) {
+        0..=4 => vec![Step::Load(at)],
+        5 => vec![Step::Load(at), Step::Look],
+        6 => vec![Step::Hide(at)],
+        7 | 8 => vec![Step::Flush],
+        9 | 10 => vec![Step::Look],
+        11 => vec![Step::Connect, Step::Look],
+        12 => vec![Step::Disconnect, Step::Look, Step::Connect],
+        13 => vec![Step::Hear(Input::Notice("Ferrite says".into()))],
+        14 => vec![Step::Ask(at, DecisionDelivery::Blocking)],
+        15 => vec![Step::Ask(at, DecisionDelivery::Async)],
+        16..=18 => vec![Step::Answer(
+            [Some(true), Some(false), None][rng.below(3) as usize],
+        )],
+        19 => vec![Step::Hear(Input::Event(SessionEvent::HookRan {
+            id: format!("hook {}", rng.below(3)),
+            name: "stop".into(),
+            outcome: (rng.below(2) == 0).then(|| "ok".into()),
+        }))],
+        20 => vec![Step::Hear(Input::Event(SessionEvent::ThinkingTokens {
+            estimated: rng.below(900),
+        }))],
+        _ => vec![],
+    }
+}
+
+/// Live through each seed's Thread. Each kind of difference is told once, by
+/// the fewest steps that still show it.
+fn every_seed_lives(seeds: std::ops::Range<u64>) {
+    let mut kinds: BTreeMap<String, (usize, u64)> = BTreeMap::new();
+    let mut all = Answers::default();
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    for seed in seeds {
+        match outcome(&made_up(seed)) {
+            Ok(answers) => {
+                all.taken += answers.taken;
+                all.refused += answers.refused;
+            }
+            Err(differs) => kinds.entry(differs.what).or_insert((0, seed)).0 += 1,
+        }
+    }
+    let told: Vec<String> = kinds
+        .iter()
+        .map(|(what, (seeds, first))| {
+            let steps = shrink(made_up(*first), what);
+            let detail = outcome(&steps).err().map(|it| it.detail);
+            let steps: Vec<_> = steps.iter().map(Step::to_string).collect();
+            format!(
+                "==== {what}: {seeds} seeds, the first {first}\n{}\n{}",
+                steps.join("\n"),
+                detail.unwrap_or_default()
+            )
+        })
+        .collect();
+    std::panic::set_hook(hook);
+    assert!(told.is_empty(), "{}", told.join("\n\n"));
+    println!("{all:?}");
+    assert!(all.refused > 0, "no answer came too early or too late");
+}
+
+#[test]
+fn a_thread_opened_from_pages_lives_as_one_replayed_whole() {
+    every_seed_lives(0..10);
+}
+
+/// The same property over more seeds, for rarer interleavings.
+#[test]
+#[ignore = "soak: the full seed sweep"]
+fn a_thread_opened_from_pages_lives_as_one_replayed_whole_across_many_seeds() {
+    every_seed_lives(0..500);
+}
+
+#[test]
+#[ignore = "one seed of the soak"]
+fn one_seed() {
+    let seed: u64 = std::env::var("SEED").unwrap().parse().unwrap();
+    let to: u64 = std::env::var("TO").map_or(seed + 1, |to| to.parse().unwrap());
+    every_seed_lives(seed..to);
+}
+
+#[test]
+#[ignore = "one seed of the open soak"]
+fn one_log() {
+    let seed: u64 = std::env::var("SEED").unwrap().parse().unwrap();
+    let store = Store::open(scratch("made-up")).unwrap();
+    let id = World::write(&store, seed, 4 + seed as usize % 24);
+    let log = std::fs::read_to_string(store.log_path(id)).unwrap();
+    let lines = log.split_inclusive('\n').map(|line| Step::Line(line.into()));
+    let steps: Vec<_> = lines.chain([Step::Open]).collect();
+    let what = outcome(&steps).err().expect("differs").what;
+    let steps = shrink(steps, &what);
+    let detail = outcome(&steps).err().unwrap().detail;
+    let steps: Vec<_> = steps.iter().map(Step::to_string).collect();
+    panic!("{what}\n{}\n{detail}", steps.join("\n"));
+}
