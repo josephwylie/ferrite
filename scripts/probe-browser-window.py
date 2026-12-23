@@ -88,10 +88,12 @@ fetch('/key',{method:'POST',body:last})};say()</script>'''
 
 def check_keys(keys, loads):
     """The page got the keys that are its own and never one of the Browser's."""
-    missing = {'a','mod-a','mod-c','mod-v','mod-b','z'} - set(keys)
-    leaked = {'mod-'+key for key in 'lftrw[]=0'} | {'f6','f12'}
+    missing = {'a','mod-a','mod-c','arrowright','mod-v','mod-b','z'} - set(keys)
+    leaked = {'mod-'+key for key in 'lftrw[]=0'} | {'escape','f6','f12'}
     if missing or leaked & set(keys):
         raise RuntimeError(f'The page missed {sorted(missing)} and was given {sorted(leaked & set(keys))} of {keys}')
+    if keys.count('arrowright') != 1:
+        raise RuntimeError(f'One press of the right arrow reached the page more than once: {keys}')
     if loads < 2:
         raise RuntimeError(f'Reload did not load the page again: {loads} loads')
 
