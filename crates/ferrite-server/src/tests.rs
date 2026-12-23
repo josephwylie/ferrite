@@ -4572,6 +4572,27 @@ fn a_thread_opened_while_its_worktree_goes_opens_on_main() {
     assert!(!tree.exists());
 }
 
+/// A new Thread asked for in a worktree that is being removed waits for that
+/// to be over, and does not start in a directory that is gone.
+#[test]
+fn no_thread_starts_in_a_worktree_that_is_being_removed() {
+    let harness = start("started-while-removed");
+    let repo = repo_in(&harness.dir);
+    let mut caller = call(&harness);
+    let create = serde_json::json!({ "cwd": repo, "branch": "going", "base": "main" });
+    let created = caller.answer("1", "worktree.create", create);
+    let tree = PathBuf::from(created["result"]["worktree"]["path"].as_str().unwrap());
+
+    caller.ask("2", "worktree.remove", serde_json::json!({ "path": tree }));
+    caller.ask("3", "thread.start", serde_json::json!({ "cwd": tree }));
+    let answers = [caller.next(), caller.next()];
+    for answer in &answers {
+        assert_eq!(answer.get("error").is_some(), answer["id"] == "3", "{answers:?}");
+    }
+    assert!(!tree.exists());
+    assert!(harness.sessions.try_recv().is_err(), "no agent started");
+}
+
 /// Herdr's worktree rules: a Thread starts in a new worktree on the branch
 /// it names, or opens one that stands; its worktree is removed only when
 /// clean, never forced, and its branch stays.

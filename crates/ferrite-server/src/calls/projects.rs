@@ -185,6 +185,7 @@ impl Server {
         path: PathBuf,
         then: impl FnOnce(&mut Server, Owing<Result<Value, ApiError>>) + 'static,
     ) {
+        let over = self.engine.removing_worktree();
         let (tree, bound) = (path.clone(), self.engine.threads_in_worktree(&path));
         let look = move || {
             let checkout = workspace::checkout_of(&tree)
@@ -242,6 +243,7 @@ impl Server {
                     Ok(json!({ "removed": path, "parked": threads }))
                 });
                 gone.settle(Ok(()));
+                over.settle(Ok(()));
                 then(server, retired);
             });
         });

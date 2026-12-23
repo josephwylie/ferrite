@@ -48,8 +48,10 @@ impl Server {
                     }
                     _ => self.engine.waits_for(thread),
                 });
-                match turn {
-                    // It waits its turn behind the Thread's reading.
+                let starts = matches!(request.method, Method::ThreadStart(_) | Method::DelegateStart(_));
+                match turn.or_else(|| self.engine.start_waits_for().filter(|_| starts)) {
+                    // It waits its turn behind the Thread's reading, or the
+                    // worktree's removal.
                     Some(turn) => self.once_saved(vec![turn], move |server, _| {
                         server.api_request(caller, request);
                     }),

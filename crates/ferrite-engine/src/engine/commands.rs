@@ -72,13 +72,14 @@ impl Sent {
 
 impl Engine {
     /// What must be over before `op` is carried out: its Thread's opening,
-    /// or its reading back.
+    /// or its reading back, or what holds up a new Thread.
     pub fn ready_for(&mut self, op: &Op) -> Option<Receipt> {
-        let thread = op.thread()?;
-        match is_routine(op) {
+        let turn = op.thread().and_then(|thread| match is_routine(op) {
             true => self.waits_for(thread),
             false => self.ready(thread),
-        }
+        });
+        let starts = matches!(op, Op::Open { .. } | Op::Bootstrap { .. } | Op::Fork { .. } | Op::Import { .. });
+        turn.or_else(|| self.start_waits_for().filter(|_| starts))
     }
 
     /// `execute`, waiting for the disk: for a host with nothing else to
