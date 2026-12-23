@@ -10,11 +10,12 @@
 //!
 //! It is also where a test stops the writers, as a crash would
 //! ([`crash_after`]), and asks what a power cut would leave of a file
-//! ([`synced`]).
+//! ([`kept`]).
 
 use std::fs::File;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError, RwLock};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
@@ -83,6 +84,11 @@ static DISK: Mutex<Disk> = Mutex::new(Disk {
 });
 
 static GO_ON: Condvar = Condvar::new();
+
+/// Taken to read while a file changes its name, and `Disk::synced` with it. Apart from
+/// `DISK`, which every call takes and none may hold for as long as a drive
+/// takes to rename.
+static NAMES: RwLock<()> = RwLock::new(());
 
 fn disk() -> MutexGuard<'static, Disk> {
     DISK.lock().unwrap_or_else(PoisonError::into_inner)
@@ -155,19 +161,27 @@ pub fn read() {
     drop(GO_ON.wait_while(disk(), |disk| disk.unread).unwrap_or_else(PoisonError::into_inner));
 }
 
-/// How much of `file`, by its name now, is on the drive: what a power cut
-/// leaves. A file is known by the name it was synced under.
-pub fn synced(file: &File) -> u64 {
-    let file = id(file);
-    let disk = disk();
-    disk.synced.iter().find(|(synced, _)| *synced == file).map_or(0, |(_, len)| *len)
+/// What of the file at `path` is on the drive: what a power cut leaves. A
+/// file is known by the name it was synced under.
+pub fn kept(path: &Path) -> io::Result<Vec<u8>> {
+    let _names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
+    let mut file = File::open(path)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    let file = id(&file);
+    let synced = disk().synced.iter().find(|(synced, _)| *synced == file).map_or(0, |(_, len)| *len);
+    bytes.truncate(synced as usize);
+    Ok(bytes)
 }
 
-/// `from` now goes by `to`, beside it: what is on the drive of it goes along.
+/// `rename` has `from` go by `to`, beside it: what is on the drive of it goes
+/// along, and [`kept`] sees both or neither.
 #[cfg(windows)]
-pub fn renamed(from: &Path, to: &Path) {
+pub fn renaming(from: &Path, to: &Path, rename: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    let _names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    rename()?;
     let Some((name, to)) = from.file_name().zip(File::open(to).ok().and_then(|to| id(&to))) else {
-        return;
+        return Ok(());
     };
     let from = Some(to.with_file_name(name));
     let to = Some(to);
@@ -176,11 +190,14 @@ pub fn renamed(from: &Path, to: &Path) {
     if let Some((file, _)) = disk.synced.iter_mut().find(|(file, _)| *file == from) {
         *file = to;
     }
+    Ok(())
 }
 
 /// Elsewhere a file is known by its number, which it keeps.
 #[cfg(not(windows))]
-pub fn renamed(_: &Path, _: &Path) {}
+pub fn renaming(_: &Path, _: &Path, rename: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    rename()
+}
 
 /// Whether a sync is running.
 pub fn syncing() -> bool {

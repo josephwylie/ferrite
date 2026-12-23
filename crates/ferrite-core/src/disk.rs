@@ -175,24 +175,23 @@ pub fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
     };
     let (old, new) = (wide(from), wide(to));
     let until = std::time::Instant::now() + READER_DONE;
-    // SAFETY: both paths are NUL-terminated wide strings alive for the call.
-    while unsafe {
-        MoveFileExW(
-            old.as_ptr(),
-            new.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    } == 0
-    {
-        let error = io::Error::last_os_error();
+    let replace = || {
+        let flags = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH;
+        // SAFETY: both paths are NUL-terminated wide strings alive for the call.
+        match unsafe { MoveFileExW(old.as_ptr(), new.as_ptr(), flags) } {
+            0 => Err(io::Error::last_os_error()),
+            _ => Ok(()),
+        }
+    };
+    #[cfg(any(test, feature = "test-support"))]
+    let replace = || slow::renaming(from, to, replace);
+    while let Err(error) = replace() {
         let held = matches!(error.raw_os_error(), Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION));
         if !held || std::time::Instant::now() >= until {
             return Err(error);
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    #[cfg(any(test, feature = "test-support"))]
-    slow::renamed(from, to);
     Ok(())
 }
 

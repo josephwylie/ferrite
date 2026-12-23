@@ -186,10 +186,11 @@ fn copy(from: &Path, to: &Path, crash: Crash) {
             copy(&path, &to, crash);
         } else if entry.file_name() != ".lock" && kind.is_file() {
             // Gone meanwhile: the temporary of a save that went on.
-            let Ok(mut bytes) = std::fs::read(&path) else { continue };
-            if let Crash::PowerCut = crash {
-                bytes.truncate(slow::synced(&std::fs::File::open(&path).unwrap()) as usize);
-            }
+            let left = match crash {
+                Crash::PowerCut => slow::kept(&path),
+                Crash::Killed => std::fs::read(&path),
+            };
+            let Ok(bytes) = left else { continue };
             std::fs::write(&to, bytes).unwrap();
         }
     }
