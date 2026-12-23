@@ -930,7 +930,7 @@ impl ChangesView {
                 .min_w_0()
                 .items_center()
                 .gap(px(S2))
-                .px(px(S5))
+                .px(px(S6))
                 .pb(px(S4))
                 .text_size(px(T_SM))
                 .text_color(rgb(TEXT_3))

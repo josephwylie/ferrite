@@ -345,8 +345,6 @@ impl Find {
         };
         let line = self.field.clone();
         let bar = glass(Glass::Menu)
-            // A renderer that cannot blur would let the text under it through.
-            .bg(rgb(FLOAT))
             .debug_selector(|| "find-bar".into())
             .occlude()
             .cursor_default()
