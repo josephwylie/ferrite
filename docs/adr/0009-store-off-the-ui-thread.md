@@ -142,12 +142,19 @@ file holds it.
 | recorded | a `prompt` line with the same id, perhaps not synced | it is history | as handed over, if a power cut took the line. Else as on disk |
 | on disk | both lines, synced | it is history | the agent had it, and the log has it once |
 | taken back, or dropped | a `prompts_let_go` line with its id | its text is in a Composer, or nowhere | if a crash took the line, the text comes back once more |
+| let go of, and perhaps still in a provider's queue | the same, with whom it was handed to | the same | nothing comes back. The next Session there is told to drop it |
+
+**In memory a prompt stands at one stage**, in one map by its id (`Queue`),
+and the lists a window shows are read off that. A list for each place a prompt
+can be was rejected: two of them could hold one prompt, or none. Whoever
+speaks of its queue is named (`Queue::observe`): a provider's answer moves only
+what that provider was handed, in that conversation.
 
 **An agent gets a prompt only after the disk has that it goes there**
 (`Queue::handed`). So no agent acts on a prompt that a crash can lose, and the
-log never calls a prompt unsent that an agent may have. A prompt that can go
-at once says whom to in its held line, and costs one sync. One that waited
-first, for a turn's end or a Session to start, says so in a `prompt_handed`
+log never calls a prompt unsent that an agent may have. A prompt that only the
+disk holds up says whom to in its held line, and costs one sync. One that
+waited for a turn's end or a Session to start says so in a `prompt_handed`
 line of its own, and costs a second. Saying it in the held line all the same
 was rejected: a crash while an agent starts would then warn of a prompt that
 no agent ever had, and an agent takes seconds to start.
@@ -156,7 +163,7 @@ no agent ever had, and an agent takes seconds to start.
 
 | Provider | Who says what it read | When nobody can |
 |---|---|---|
-| Claude | its session file, read on a thread of its own. A line that cannot be read is passed over | the file is missing, damaged, or of a conversation Claude never named |
+| Claude | its session file, read on a thread of its own. A line that cannot be read is passed over | the file is missing, damaged, not read in 30 s, or of a conversation Claude never named |
 | Codex | its next Session on that conversation: its history, then its queue | Codex cannot start, cannot list its queue, or the Thread left the conversation |
 | Grok, Antigravity | nobody | always |
 
@@ -165,12 +172,28 @@ recorded, once. What it did not comes back to the Composer. What nobody can
 say comes back too, and as the Composer takes it a Notice says that the agent
 may already have it, and why nobody knows.
 
+**Codex answers a steer it never reads.** It takes a steer into a turn it is
+stopping, says so, and drops it with that turn (0.171.0). It names each steer a
+turn read before it says the turn is over. So a steer not named by then was
+not read, whatever the answer to it was or will be, and it goes out again.
+Codex starts nothing by itself after a turn is stopped: what it had queued
+goes out again as one prompt, and its own copies are dropped.
+
+**A deletion no Session was there to hear is kept.** Codex keeps its queue
+with the conversation, and runs it in a Session to come. The `prompts_let_go`
+line of such a prompt names whom it was handed to, and the next Session's list
+is held against it. Codex can start the first of its queue before it hears
+that. The prompt is then shown as history, for an agent has it.
+
 **A save has 30 s.** After that the prompt is not sent, whoever sent it has
 the text again, and they hear why (`Queue::settle`). A sync that fails is
 tried again for as long as the log is open, so without a bound a prompt would
 wait on it with no end. A drive that recovers needs less: the longest a prompt
-waited for one and was then saved is 13.2 s (the save bench, Windows). Escape
-gives a prompt back sooner, while no turn runs ahead of it.
+waited for one and was then saved is 13.2 s (the save bench, Windows). Reading
+what Claude read has the same 30 s, and so has a provider that does not say,
+with no turn running, whether it took a prompt. Those come back with the
+Notice. Escape and Stop take a prompt back sooner, while no turn runs ahead of
+it: whoever sent it hears that it was stopped, and has it as it was.
 
 **The id makes a replay safe.** The held line, the agent's history and the
 `prompt` line share it. A held line is open until a `prompt` or a

@@ -1,26 +1,38 @@
 //! The operator's prompts no agent is known to have read: where each stands,
 //! and that the Thread's log holds it (`HeldPrompts`). No dispatch logic.
 //!
-//! What it holds is written nowhere but in the log, by `log` alone, which
-//! compares what is held now with what the log was last told. A prompt goes
-//! to no agent before a sync has its line (`saved`), and has it that the
-//! prompt goes to that agent (`handed`).
-use crate::providers::Readings;
-use crate::store::{Receipt, Saved, ThreadWriter};
+//! One map holds them all, each at one stage, in the order they go out. A
+//! prompt an agent has read leaves it for `history`. Whatever a provider says
+//! moves only the prompts that provider can speak for: `observe` is told who
+//! it is.
+//!
+//! What it holds is written nowhere but in the log (`lines`).
+use crate::providers::{Reading, LEFT_ITS_QUEUE};
 use ferrite_core::prompt_queue::{mint_prompt_id, Delivery, QueueItem};
 use ferrite_core::provider::Provider;
-use ferrite_core::thread_log::{Handed, HeldPrompt};
+use ferrite_core::thread_log::{Handed, HeldPrompt, Went};
 use ferrite_core::{QueueEvent, QueuedPrompt};
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashSet, VecDeque};
-use std::io;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-/// How long a prompt's line may be on its way to the disk before whoever
-/// sent it has it back: over twice the longest a drive was seen to take and
-/// still save one, 13.2 s (ADR 0009).
-const SAVE_WITHIN: Duration = Duration::from_secs(30);
+mod earlier;
+mod lines;
+#[cfg(test)]
+mod tests;
+
+pub(super) use earlier::Carried;
+pub(super) use lines::late;
+
+/// How long whoever waits for word of a prompt waits: for the disk to save
+/// its line, for a disk to say what an agent read, for a provider to say it
+/// took it. Over twice the longest a drive was seen to take and still save
+/// one, 13.2 s (ADR 0009).
+pub(super) const WITHIN: Duration = Duration::from_secs(30);
+
+/// How many of the ids that are history are kept.
+const HISTORY: usize = 4096;
 
 /// What becomes of a queued prompt once the provider confirms it took it
 /// back.
@@ -37,750 +49,773 @@ pub enum Then {
 /// A take-back the provider has not answered yet.
 #[derive(Clone, Serialize, Deserialize)]
 struct Cancelling {
+    native: String,
     id: String,
-    /// An earlier Server does not say.
-    #[serde(default)]
-    client_id: String,
-    text: String,
     then: Then,
 }
 
-/// A prompt Ferrite holds until its Session can take it, under the
-/// client id it will be handed to the provider with.
+/// A prompt, under the client id its provider is handed it with.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct Held {
     pub id: String,
     pub text: String,
 }
 
-/// A prompt for the Composer, ahead of its draft or not.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(super) struct Back {
-    pub text: String,
-    pub prepend: bool,
-    /// A Server from before prompts were in the log hands over none.
-    #[serde(default = "mint_prompt_id")]
-    pub id: String,
-    /// What the operator is told as the Composer takes it: why it was not
-    /// sent, or that its agent may have it.
-    #[serde(default)]
-    pub notice: Option<String>,
-}
-
-/// What a prompt waits for.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// What a prompt no agent has waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum Until {
     /// The running turn's end.
     TurnEnds,
-    /// The Session can take it.
+    /// The Session can take it: it starts, or cannot queue yet (Claude,
+    /// before its first turn starts).
     SessionTakes,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
-struct Metadata {
-    /// Prompts handed to the provider and not seen read, by client id,
-    /// oldest first.
-    pending: IndexMap<String, String>,
-    consumed: Vec<String>,
-    /// Prompts for once the running turn ends, oldest first, which no
-    /// provider has seen.
-    #[serde(default)]
-    after_turn: VecDeque<Held>,
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Prompt {
+    text: String,
+    stage: Stage,
 }
 
-/// A held prompt's line on its way to the disk.
-#[derive(Clone)]
-struct Saving {
-    receipt: Receipt,
-    since: Instant,
-    line: Line,
+/// Where a prompt stands until an agent has read it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+enum Stage {
+    /// No agent has it.
+    Waits(Until),
+    /// A Session was handed it.
+    Handed { to: Handed, at: At },
+    /// It waited behind what a Session that is gone was handed, and no agent
+    /// has it. It goes back once what is ahead of it is settled.
+    Behind,
+    /// Its provider has it queued, and not from Ferrite: the log holds
+    /// nothing of it.
+    Foreign { native: String },
+    /// It is for the Composer, ahead of its draft when `prepend`, and here
+    /// until a window takes it. `notice` is what the operator is told then:
+    /// why it was not sent, or that its agent may have it. `from` is who may
+    /// have it queued all the same.
+    Back { prepend: bool, notice: Option<String>, from: Option<Handed> },
+    /// It is the operator's, in a Composer or dropped, and `from` may have
+    /// it queued all the same: it is dropped there once that says so.
+    LetGo { from: Handed },
 }
 
-/// What a line on its way to the disk says, and so what stands if the disk
-/// refuses it.
-#[derive(Clone)]
-enum Line {
-    /// The prompt whoever sent it still has: refused, it is theirs.
-    Accepted,
-    /// A prompt in place of these, which the log then still holds.
-    Replaces(Vec<(String, Option<Handed>)>),
-    /// Whom the prompt goes to. The log last said this.
-    Handed(Option<Handed>),
+/// Where a prompt a Session was handed stands with its provider.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+enum At {
+    /// Not acknowledged.
+    Sending {
+        #[serde(with = "ferrite_core::clock::carried")]
+        since: Instant,
+    },
+    /// Queued under the provider's own id, or steering a turn.
+    Queued { native: String },
+    /// In the provider's queue no more, and not said to be read.
+    Unlisted {
+        #[serde(with = "ferrite_core::clock::carried")]
+        since: Instant,
+    },
+    /// Its Session is gone. It was read or it was not.
+    Gone,
 }
 
-/// How the lines that were on their way ended (`Queue::settle`).
-#[derive(Default)]
-pub(super) struct Settled {
-    /// One is over, so what it held up can go on.
-    pub moved: bool,
-    /// The prompts whoever sent them keeps, and why each was refused.
-    pub refused: Vec<(String, String)>,
+impl Stage {
+    fn native(&self) -> Option<&str> {
+        match self {
+            Stage::Handed { at: At::Queued { native }, .. } | Stage::Foreign { native } => Some(native),
+            _ => None,
+        }
+    }
+
+    fn steers(&self) -> bool {
+        self.native().is_some_and(crate::providers::is_steer_id)
+    }
+
+    /// Whom its Session was, if that is gone.
+    fn gone(&self) -> Option<&Handed> {
+        match self {
+            Stage::Handed { to, at: At::Gone } => Some(to),
+            _ => None,
+        }
+    }
+
+    /// Whether no agent was handed it, or it is back from the one that was.
+    fn here(&self) -> bool {
+        matches!(self, Stage::Waits(_) | Stage::Behind | Stage::Back { .. })
+    }
+
+    /// Where it stands in what goes out last: the higher, the sooner.
+    fn turn(&self) -> Option<u8> {
+        match self {
+            Stage::Waits(Until::TurnEnds) => Some(0),
+            Stage::Waits(Until::SessionTakes) => Some(1),
+            Stage::Handed { at: At::Sending { .. } | At::Unlisted { .. }, .. } => Some(2),
+            Stage::Handed { at: At::Queued { .. }, .. } | Stage::Foreign { .. } => Some(3),
+            Stage::Handed { at: At::Gone, .. } | Stage::Behind => Some(4),
+            Stage::Back { .. } | Stage::LetGo { .. } => None,
+        }
+    }
+
+    fn back(prepend: bool) -> Self {
+        Stage::Back { prepend, notice: None, from: None }
+    }
+
+    /// Back from `to`, which may have it, and nobody can say for `why`.
+    fn doubted(to: Handed, prepend: bool, why: &str) -> Self {
+        let notice = Some(format!("a prompt is back in the Composer, and the agent may already have it: {why}"));
+        Stage::Back { prepend, notice, from: Some(to).filter(keeps_its_queue) }
+    }
 }
 
-/// A restart carries it whole (`handoff`): what the provider holds goes on
-/// holding there.
+/// A native id its provider is to drop for good, and the prompt it was.
+#[derive(Clone, Serialize, Deserialize)]
+struct Dropping {
+    id: String,
+    asked: bool,
+}
+
+/// The prompts of a Thread. A restart carries it whole (`handoff`): what the
+/// provider holds goes on holding there.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Queue {
-    pub items: Vec<QueuedPrompt>,
-    metadata: Metadata,
-    /// Client ids handed to the provider and not yet acknowledged, oldest
-    /// first.
-    admitting: Vec<String>,
+    prompts: IndexMap<String, Prompt>,
+    /// The ids an agent has read, or whose text another prompt carries:
+    /// nothing a provider says of one inserts it again.
+    history: IndexSet<String>,
     cancel: Option<Cancelling>,
-    /// Prompts for the Composer, the first to go first, each ahead of its
-    /// draft or not. Here until a window takes it (`take_recovered`).
-    recovered: Vec<Back>,
-    /// Prompts the Session cannot take yet, oldest first: it is starting,
-    /// or it cannot queue yet (Claude, before its first turn starts). Each
-    /// goes out as a turn when none runs, or into the provider's queue once
-    /// it takes them; anything written meanwhile waits behind them. A
-    /// restart carries them beside the queue (`ThreadLive`).
+    /// By native id, what Ferrite let go of itself. What comes of that is
+    /// not the operator's news.
+    dropping: IndexMap<String, Dropping>,
+    /// A restart reads it back from the log.
     #[serde(skip)]
-    awaiting: VecDeque<Held>,
-    /// Prompts taken back to go out again at once (`Then::Resend`), for the
-    /// Engine to hand over first.
-    pub resend: Vec<String>,
-    /// Native ids Ferrite let go of itself (an interrupt's resend); their
-    /// late cancellation receipts are not the operator's news.
-    dropped: HashSet<String>,
-    /// Those of `Metadata::pending` whose Session is gone, oldest first, and
-    /// what waited behind them: what it was handed was read or was not, and
-    /// until that is known they stand in the queue (`settle_gone`).
-    #[serde(default)]
-    unsettled: Vec<String>,
-    /// The prompts the log holds, or will once it is written, and whom each
-    /// was handed to. A restart reads them back from there.
-    #[serde(skip)]
-    logged: IndexMap<String, Option<Handed>>,
-    #[serde(skip)]
-    saving: IndexMap<String, Saving>,
-    /// Since when the prompts that wait for the Session could go to it, but
-    /// for a disk that refuses the log.
-    #[serde(skip)]
-    refused_since: Option<Instant>,
+    lines: lines::Lines,
 }
+
+/// What a provider's word of its queue came to.
+#[derive(Default)]
 pub(super) struct Change {
-    pub prompt: Option<String>,
-    /// The client id `prompt` was queued under: the id it was sent as.
-    pub client_id: Option<String>,
+    /// The prompt its agent has read.
+    pub read: Option<Held>,
     pub historical: bool,
     pub notice: Option<String>,
 }
+
 impl Queue {
     /// The queue of a Thread read from a log that holds `held`, with no
     /// Session: `settle_gone` is to say which were read. `sent` are the ids
     /// of its history's prompts.
     pub fn read(held: Vec<HeldPrompt>, sent: Vec<String>) -> Self {
-        let mut queue = Self {
-            metadata: Metadata { consumed: sent, ..Metadata::default() },
-            ..Self::default()
-        };
-        for HeldPrompt { id, text, to } in held {
-            queue.logged.insert(id.clone(), to);
-            queue.metadata.pending.insert(id, text);
+        let mut queue = Self::default();
+        for HeldPrompt { id, text, went } in held {
+            let stage = match &went {
+                Went::Nowhere => Stage::Behind,
+                Went::To(to) => Stage::Handed { to: to.clone(), at: At::Gone },
+                Went::BackFrom(from) => Stage::LetGo { from: from.clone() },
+            };
+            queue.lines.are(&id, went);
+            queue.prompts.insert(id, Prompt { text, stage });
         }
+        sent.into_iter().for_each(|id| queue.over(id));
         queue.disconnect();
         queue
     }
 
-    /// The queue a restart carried, with what it carried beside it
-    /// (`ThreadLive::awaiting`), over a log that holds `held`.
-    pub fn carried(self, awaiting: VecDeque<Held>, held: Vec<HeldPrompt>) -> Self {
-        let logged = held.into_iter().map(|held| (held.id, held.to)).collect();
-        Self { awaiting, logged, ..self }
+    fn insert(&mut self, held: Held, stage: Stage) {
+        self.prompts.insert(held.id, Prompt { text: held.text, stage });
     }
 
-    /// Hold `held`, which whoever sent it still has: until the receipt is
-    /// settled it is not theirs to let go of, and refused, it is gone here.
-    /// `to` is whom it goes to as soon as the disk has it.
-    pub fn accept(&mut self, held: Held, until: Until, to: Option<Handed>, writer: &mut ThreadWriter) -> io::Result<()> {
-        self.log(writer);
-        let receipt = writer.hold_prompt(&held.id, &held.text, Vec::new(), to.clone())?;
-        self.logged.insert(held.id.clone(), to);
-        self.save(held.id.clone(), receipt, Line::Accepted);
-        match until {
-            Until::TurnEnds => self.metadata.after_turn.push_back(held),
-            Until::SessionTakes => self.awaiting.push_back(held),
-        }
-        Ok(())
-    }
-
-    fn save(&mut self, id: String, receipt: Receipt, line: Line) {
-        let since = ferrite_core::clock::instant();
-        self.saving.insert(id, Saving { receipt, since, line });
-    }
-
-    /// Every prompt it holds, by id.
-    fn held(&self) -> impl Iterator<Item = (&String, &String)> {
-        let waiting = self.awaiting.iter().chain(&self.metadata.after_turn);
-        let back = self.recovered.iter().map(|back| (&back.id, &back.text));
-        self.metadata.pending.iter().chain(waiting.map(|held| (&held.id, &held.text))).chain(back)
-    }
-
-    /// Tell the log what it holds that the log does not, and what it no
-    /// longer does. One line takes the place of what it replaces, so no
-    /// crash finds a prompt and those it was joined from both held, or none.
-    /// Tried again once the disk takes writes, if it refuses them now.
-    pub fn log(&mut self, writer: &mut ThreadWriter) {
-        let new: Vec<Held> = self
-            .held()
-            .filter(|(id, _)| !self.logged.contains_key(*id))
-            .map(|(id, text)| Held { id: id.clone(), text: text.clone() })
-            .collect();
-        if !new.is_empty() && writer.failure().is_some() {
-            return;
-        }
-        let held: HashSet<&String> = self.held().map(|(id, _)| id).collect();
-        let gone = self.logged.iter().filter(|(id, _)| !held.contains(id));
-        let mut gone: Vec<_> = gone.map(|(id, to)| (id.clone(), to.clone())).collect();
-        let ids = |gone: &[(String, _)]| gone.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
-        let last = new.len().saturating_sub(1);
-        for (at, Held { id, text }) in new.into_iter().enumerate() {
-            let replaces = if at == last { std::mem::take(&mut gone) } else { Vec::new() };
-            let Ok(receipt) = writer.hold_prompt(&id, &text, ids(&replaces), None) else {
-                return;
-            };
-            self.logged.retain(|logged, _| !replaces.iter().any(|(id, _)| id == logged));
-            self.logged.insert(id.clone(), None);
-            self.save(id, receipt, Line::Replaces(replaces));
-        }
-        if !gone.is_empty() {
-            self.logged.retain(|logged, _| !gone.iter().any(|(id, _)| id == logged));
-            writer.let_go_prompts(ids(&gone));
+    /// Prompt `id` is an agent's, or another prompt's: it stands nowhere.
+    fn over(&mut self, id: String) {
+        self.prompts.shift_remove(&id);
+        self.history.insert(id);
+        if self.history.len() > HISTORY {
+            self.history.shift_remove_index(0);
         }
     }
 
-    /// Whether the disk has it that prompt `id`, which waits for the
-    /// Session, goes to `to`. Until it has, that is on its way there for
-    /// each prompt that waits.
-    pub fn handed(&mut self, id: &str, to: &Handed, writer: &mut ThreadWriter) -> bool {
-        let named = |logged: &IndexMap<String, Option<Handed>>, id: &str| {
-            logged.get(id).and_then(Option::as_ref).is_some_and(|said| names(said, to))
-        };
-        if self.saved(id) && named(&self.logged, id) {
-            return true;
+    fn ids(&self, which: impl Fn(&Stage) -> bool) -> Vec<String> {
+        self.prompts.iter().filter(|(_, prompt)| which(&prompt.stage)).map(|(id, _)| id.clone()).collect()
+    }
+
+    fn any(&self, which: impl Fn(&Stage) -> bool) -> bool {
+        self.prompts.values().any(|prompt| which(&prompt.stage))
+    }
+
+    fn becomes(&mut self, id: &str, stage: Stage) {
+        if let Some(prompt) = self.prompts.get_mut(id) {
+            prompt.stage = stage;
         }
-        if writer.failure().is_some() {
-            self.refused_since.get_or_insert_with(ferrite_core::clock::instant);
-            return false;
+    }
+
+    /// Prompt `id` goes back to the Composer, after those that did already.
+    fn give(&mut self, id: &str, stage: Stage) {
+        if let Some(prompt) = self.prompts.shift_remove(id) {
+            self.prompts.insert(id.into(), Prompt { stage, ..prompt });
         }
-        self.refused_since = None;
-        let waiting = self.awaiting.iter().filter(|held| self.saved(&held.id) && !named(&self.logged, &held.id));
-        let waiting: Vec<String> = waiting.map(|held| held.id.clone()).collect();
-        for id in waiting {
-            let Ok(receipt) = writer.hand_prompt(&id, to.clone()) else {
-                break;
-            };
-            let before = self.logged.insert(id.clone(), Some(to.clone())).flatten();
-            self.save(id, receipt, Line::Handed(before));
-        }
-        false
     }
 
-    /// Take what the disk said of the lines handed to it. One it has not
-    /// saved in `SAVE_WITHIN` is given up: no agent gets that prompt, and
-    /// whoever sent it has it back; so is all that waits for a disk that
-    /// refuses the log as long. `failing` is why it does, if it does.
-    pub fn settle(&mut self, failing: Option<&str>) -> Settled {
-        let mut settled = Settled::default();
-        if self.refused_since.is_some_and(overdue) {
-            self.refused_since = None;
-            let unsent = self.awaiting.drain(..).map(|held| Back { notice: Some(unsent(failing)), ..held.into() });
-            self.recovered.extend(unsent);
-            settled.moved = true;
-        }
-        let over: Vec<(String, Option<Saved>)> = self
-            .saving
-            .iter()
-            .map(|(id, saving)| (id, saving.receipt.poll(), overdue(saving.since)))
-            .filter(|(_, saved, late)| saved.is_some() || *late)
-            .map(|(id, saved, _)| (id.clone(), saved))
-            .collect();
-        for (id, saved) in over {
-            let line = self.saving.shift_remove(&id).expect("it was listed").line;
-            settled.moved = true;
-            match (saved, line) {
-                (Some(Ok(())), _) => {}
-                (Some(Err(why)), Line::Accepted) => {
-                    self.logged.shift_remove(&id);
-                    if self.forget(&id) {
-                        settled.refused.push((id, why));
-                    }
-                }
-                (Some(Err(_)), Line::Replaces(replaced)) => {
-                    self.logged.shift_remove(&id);
-                    self.logged.extend(replaced);
-                }
-                (Some(Err(_)), Line::Handed(before)) => {
-                    self.logged.insert(id, before);
-                }
-                // Its line may be in the log all the same: `log` says there
-                // that it is let go.
-                (None, Line::Accepted) => {
-                    if self.forget(&id) {
-                        settled.refused.push((id, late(failing)));
-                    }
-                }
-                (None, Line::Replaces(_) | Line::Handed(_)) => {
-                    if let Some(held) = self.take_held(Some(&id)) {
-                        self.recovered.push(Back { notice: Some(unsent(failing)), ..held.into() });
-                    }
-                }
-            }
-        }
-        settled
-    }
-
-    /// Prompt `id` is whoever sent it's, not held here. False where it
-    /// was not: taken back meanwhile, a window has its text already.
-    fn forget(&mut self, id: &str) -> bool {
-        let held = self.holds(id);
-        self.awaiting.retain(|held| held.id != id);
-        self.metadata.after_turn.retain(|held| held.id != id);
-        self.recovered.retain(|back| back.id != id);
-        held
-    }
-
-    /// Whether the disk has the last line of prompt `id`.
-    pub fn saved(&self, id: &str) -> bool {
-        self.logged.contains_key(id) && !self.saving.contains_key(id)
-    }
-
-    /// Whether the line of any prompt is still on its way to the disk.
-    pub fn saves(&self) -> bool {
-        !self.saving.is_empty()
-    }
-
-    /// Whether any prompt waits for the disk, on its way there or not.
-    pub fn waits_for_the_disk(&self) -> bool {
-        self.saves() || self.refused_since.is_some()
-    }
-
-    /// The save the oldest prompt still on its way to the disk waits for.
-    pub fn first_save(&self) -> Option<&Receipt> {
-        self.saving.first().map(|(_, saving)| &saving.receipt)
-    }
-
-    /// The save prompt `id` waits for, while it does.
-    pub fn saving(&self, id: &str) -> Option<&Receipt> {
-        self.saving.get(id).map(|saving| &saving.receipt)
+    /// The text goes out next, under an id of its own.
+    fn goes_next(&mut self, text: String) {
+        let stage = Stage::Waits(Until::SessionTakes);
+        self.prompts.shift_insert(0, mint_prompt_id(), Prompt { text, stage });
     }
 
     /// Whether any prompt waits: for the running turn's end, or at the
     /// provider.
     pub fn pending(&self) -> bool {
-        !self.metadata.after_turn.is_empty() || self.at_provider()
+        self.waits_for_turn() || self.at_provider()
     }
+
     /// Whether the provider holds a prompt, or is still taking one.
     pub fn at_provider(&self) -> bool {
-        !self.items.is_empty() || !self.admitting.is_empty()
+        self.any(|stage| stage.native().is_some() || matches!(stage, Stage::Handed { at: At::Sending { .. }, .. }))
     }
-    pub fn after_turn(&self) -> &VecDeque<Held> {
-        &self.metadata.after_turn
+
+    /// How many prompts wait in the provider's own queue.
+    pub fn at_provider_len(&self) -> usize {
+        self.ids(|stage| stage.native().is_some()).len()
     }
-    /// The turn ended: the oldest prompt that waited for that goes to the
+
+    /// Whether a prompt waits for the running turn to end.
+    pub fn waits_for_turn(&self) -> bool {
+        self.any(|stage| *stage == Stage::Waits(Until::TurnEnds))
+    }
+
+    /// Whether prompt `id` is one that does.
+    pub fn is_for_the_turns_end(&self, id: &str) -> bool {
+        self.prompts.get(id).is_some_and(|prompt| prompt.stage == Stage::Waits(Until::TurnEnds))
+    }
+
+    /// Whether a prompt waits for the Session to take it.
+    pub fn waits_for_session(&self) -> bool {
+        self.any(|stage| *stage == Stage::Waits(Until::SessionTakes))
+    }
+
+    /// The next prompt the Session is to take.
+    pub fn next_to_go(&self) -> Option<Held> {
+        let next = self.prompts.iter().find(|(_, prompt)| prompt.stage == Stage::Waits(Until::SessionTakes));
+        next.map(|(id, prompt)| Held { id: id.clone(), text: prompt.text.clone() })
+    }
+
+    /// Nothing runs: the oldest prompt that waited for that goes to the
     /// Session next.
     pub fn turn_over(&mut self) {
-        self.awaiting.extend(self.metadata.after_turn.pop_front());
+        if let Some(id) = self.ids(|stage| *stage == Stage::Waits(Until::TurnEnds)).first() {
+            self.give(id, Stage::Waits(Until::SessionTakes));
+        }
     }
-    /// The prompts the Session cannot take yet, oldest first.
-    pub fn awaiting(&self) -> &VecDeque<Held> {
-        &self.awaiting
+
+    /// Codex's turn ended. `interrupted`, it read no steer it had not said it
+    /// did, and starts nothing by itself: the operator's "stop, and do what I
+    /// queued now" sends all of it as one prompt. Otherwise its own queue goes
+    /// on, and a steer it did not say it read goes out again.
+    pub fn turn_ended(&mut self, interrupted: bool) {
+        if !interrupted {
+            for id in self.ids(Stage::steers) {
+                self.becomes(&id, Stage::Waits(Until::SessionTakes));
+            }
+            return;
+        }
+        self.cancel = None;
+        let pile = self.ids(|stage| stage.native().is_some());
+        let mut texts = Vec::new();
+        for id in pile {
+            let Prompt { text, stage } = self.prompts.shift_remove(&id).expect("it was listed");
+            self.drop_there(&id, &stage);
+            self.over(id);
+            texts.push(text);
+        }
+        if !texts.is_empty() {
+            self.goes_next(texts.join("\n\n"));
+        }
     }
-    /// Hold `held` until the Session can take it, ahead of the others.
-    pub fn await_session_first(&mut self, held: Held) {
-        self.awaiting.push_front(held);
+
+    /// The prompt at `stage` is queued at its provider for nothing now.
+    fn drop_there(&mut self, id: &str, stage: &Stage) {
+        if let Some(native) = stage.native().filter(|_| !stage.steers()) {
+            self.dropping.entry(native.into()).or_insert(Dropping { id: id.into(), asked: false });
+        }
     }
-    /// The Session took prompt `id`, or never will: it waits no longer.
-    pub fn let_go(&mut self, id: &str) {
-        self.awaiting.retain(|held| held.id != id);
+
+    /// The native ids its provider is still to be told to drop. A steer has
+    /// none: it is its turn's.
+    pub fn take_drops(&mut self) -> Vec<String> {
+        let unasked = self.dropping.iter_mut().filter(|(_, dropping)| !dropping.asked);
+        unasked
+            .map(|(native, dropping)| {
+                dropping.asked = true;
+                native.clone()
+            })
+            .collect()
     }
-    /// Take out every prompt that waits for the Session.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn take_awaiting(&mut self) -> VecDeque<Held> {
-        std::mem::take(&mut self.awaiting)
-    }
+
     /// Every prompt that waits for the Session goes back to the Composer.
-    pub fn give_back_awaiting(&mut self) {
-        self.recovered.extend(self.awaiting.drain(..).map(Back::from));
+    pub fn give_back_waiting(&mut self) {
+        for id in self.ids(|stage| *stage == Stage::Waits(Until::SessionTakes)) {
+            self.give(&id, Stage::back(false));
+        }
     }
-    /// Every prompt still queued goes back to the Composer, oldest first.
-    /// The caller owes the provider a cancellation for each answered, as
-    /// `flush` says.
-    pub fn give_back_queued(&mut self) -> Vec<QueuedPrompt> {
-        let items = self.items.iter().map(|item| Back::of_item(item, item.text.clone(), false));
-        self.recovered.extend(items);
-        let held = self.awaiting.drain(..).chain(self.metadata.after_turn.drain(..));
-        self.recovered.extend(held.map(Back::from));
-        self.flush()
+
+    /// Every prompt still queued goes back to the Composer, in the order they
+    /// were to go, and the provider is owed a word to drop each
+    /// (`take_drops`).
+    pub fn give_back_queued(&mut self) {
+        self.cancel = None;
+        let taking = self.ids(|stage| matches!(stage, Stage::Handed { at: At::Sending { .. }, .. }));
+        for id in self.ids(|stage| stage.native().is_some()) {
+            let stage = self.prompts[&id].stage.clone();
+            self.drop_there(&id, &stage);
+            let from = match &stage {
+                Stage::Handed { to, .. } if !stage.steers() => Some(to.clone()).filter(keeps_its_queue),
+                _ => None,
+            };
+            self.give(&id, Stage::Back { prepend: false, notice: None, from });
+        }
+        for id in taking {
+            self.no_answer(&id);
+        }
+        self.give_back_waiting();
+        for id in self.ids(|stage| *stage == Stage::Waits(Until::TurnEnds)) {
+            self.give(&id, Stage::back(false));
+        }
     }
+
+    /// Prompt `id`, which its provider said nothing of, goes back.
+    fn no_answer(&mut self, id: &str) {
+        let Some(Stage::Handed { to, .. }) = self.prompts.get(id).map(|prompt| prompt.stage.clone()) else {
+            return;
+        };
+        let why = format!("{} did not say whether it took it", to.provider.cli_name());
+        self.give(id, Stage::doubted(to, false, &why));
+    }
+
+    /// Give back what its provider was handed and has said nothing of in
+    /// time. Whether any was. A provider at work (`turn_runs`) may answer
+    /// once that is over, so the time counts from there.
+    pub fn give_up_unanswered(&mut self, turn_runs: bool) -> bool {
+        if turn_runs {
+            for prompt in self.prompts.values_mut() {
+                if let Stage::Handed { at: At::Sending { since } | At::Unlisted { since }, .. } = &mut prompt.stage {
+                    *since = ferrite_core::clock::instant();
+                }
+            }
+            return false;
+        }
+        let silent = self.ids(|stage| {
+            matches!(stage, Stage::Handed { at: At::Sending { since } | At::Unlisted { since }, .. } if overdue(*since))
+        });
+        silent.iter().for_each(|id| self.no_answer(id));
+        !silent.is_empty()
+    }
+
     /// Give `text`, which no agent was handed, to the Composer.
     pub fn give_back(&mut self, text: String) {
         self.give_back_held(Held { id: mint_prompt_id(), text }, false);
     }
+
     /// Give `held` back to the Composer, ahead of its draft when `prepend`.
     pub fn give_back_held(&mut self, held: Held, prepend: bool) {
-        self.recovered.push(Back { prepend, ..held.into() });
+        self.insert(held, Stage::back(prepend));
     }
-    /// Give back a prompt handed to the provider that no agent will read.
-    fn give_back_handed(&mut self, id: &str) {
-        if let Some(text) = self.metadata.pending.shift_remove(id) {
-            self.recovered.push(Held { id: id.into(), text }.into());
-        }
+
+    /// The prompts for the Composer, the first to go first, each ahead of its
+    /// draft or not.
+    pub fn recovered(&self) -> impl Iterator<Item = (&str, bool)> {
+        self.prompts.values().filter_map(|prompt| match prompt.stage {
+            Stage::Back { prepend, .. } => Some((prompt.text.as_str(), prepend)),
+            _ => None,
+        })
     }
-    /// Its provider has prompt `id` after all, which went back to the
-    /// Composer because nobody could say so, and which no window took yet.
-    fn reclaim(&mut self, id: &str) {
-        if let Some(at) = self.recovered.iter().position(|back| back.id == id) {
-            let back = self.recovered.remove(at);
-            self.metadata.pending.insert(back.id, back.text);
-        }
-    }
-    /// The prompts for the Composer, the first to go first.
-    pub fn recovered(&self) -> &[Back] {
-        &self.recovered
-    }
+
     /// The Composer takes the first prompt given back: it is the window's.
-    pub fn take_recovered(&mut self) -> Option<Back> {
-        (!self.recovered.is_empty()).then(|| self.recovered.remove(0))
-    }
-    /// Take back the prompt `target` names from those Ferrite holds, for
-    /// the turn's end or the Session, else the latest.
-    pub fn take_held(&mut self, target: Option<&str>) -> Option<Held> {
-        [&mut self.metadata.after_turn, &mut self.awaiting].into_iter().find_map(|held| {
-            let at = match target {
-                Some(target) => held.iter().position(|held| held.id == target)?,
-                None => held.len().checked_sub(1)?,
-            };
-            held.remove(at)
-        })
-    }
-    /// Take back the prompt `target` names, else the latest, from those whose
-    /// Session is gone: it goes to the Composer, ahead of its draft when
-    /// `prepend`, or, that being `None`, nowhere. False where it names none.
-    pub fn take_unsettled(&mut self, target: Option<&str>, prepend: Option<bool>) -> bool {
-        self.unsettled_at(target).is_some_and(|(held, to)| {
-            let why = |to: Handed| doubt(&format!("{} has not said what it read", to.provider.cli_name()));
-            if let Some(prepend) = prepend {
-                self.recovered.push(Back { prepend, notice: to.map(why), ..held.into() });
-            }
-            true
-        })
-    }
-    fn unsettled_at(&mut self, target: Option<&str>) -> Option<(Held, Option<Handed>)> {
-        let at = match target {
-            Some(target) => self.unsettled.iter().position(|id| id == target)?,
-            None => self.unsettled.len().checked_sub(1)?,
+    /// Its text, whether it goes ahead of the draft, and what the operator is
+    /// told.
+    pub fn take_recovered(&mut self) -> Option<(String, bool, Option<String>)> {
+        let id = self.ids(|stage| matches!(stage, Stage::Back { .. })).into_iter().next()?;
+        let Prompt { text, stage: Stage::Back { prepend, notice, from } } = self.prompts[&id].clone() else {
+            return None;
         };
-        let id = self.unsettled.remove(at);
-        let text = self.metadata.pending.shift_remove(&id)?;
-        let to = self.logged.get(&id).cloned().flatten();
-        Some((Held { id, text }, to))
+        self.let_go(&id, from);
+        Some((text, prepend, notice))
     }
+
+    /// Prompt `id` is the operator's again, whatever `from` still has of it.
+    fn let_go(&mut self, id: &str, from: Option<Handed>) {
+        match from.filter(keeps_its_queue) {
+            Some(from) => self.becomes(id, Stage::LetGo { from }),
+            None => drop(self.prompts.shift_remove(id)),
+        }
+    }
+
+    /// Take back the prompt `target` names from those that wait here for the
+    /// turn's end or the Session, else the latest.
+    pub fn take_waiting(&mut self, target: Option<&str>) -> Option<Held> {
+        let id = match target {
+            Some(target) => target.to_string(),
+            None => self.listed().first().map(|(id, _)| id.to_string())?,
+        };
+        let waits = matches!(self.prompts.get(&id)?.stage, Stage::Waits(_));
+        waits.then(|| self.prompts.shift_remove(&id).map(|prompt| Held { id, text: prompt.text }))?
+    }
+
+    /// Prompt `held`, which waited, goes out next.
+    pub fn goes_first(&mut self, held: Held) {
+        let stage = Stage::Waits(Until::SessionTakes);
+        self.prompts.shift_insert(0, held.id, Prompt { text: held.text, stage });
+    }
+
+    /// The prompt `target` names among those whose Session is gone, else the
+    /// latest of them, where no provider has one.
+    pub fn gone(&self, target: Option<&str>) -> Option<String> {
+        let gone = |stage: &Stage| stage.gone().is_some() || *stage == Stage::Behind;
+        match target {
+            Some(target) => self.prompts.get(target).filter(|prompt| gone(&prompt.stage)).map(|_| target.into()),
+            None if self.at_provider() => None,
+            None => self.ids(gone).pop(),
+        }
+    }
+
+    /// Take back prompt `id`, whose Session is gone: it goes to the Composer,
+    /// ahead of its draft when `prepend`, or, that being `None`, nowhere.
+    pub fn take_gone(&mut self, id: &str, prepend: Option<bool>) {
+        let to = self.prompts.get(id).and_then(|prompt| prompt.stage.gone()).cloned();
+        match (prepend, to) {
+            (Some(prepend), Some(to)) => {
+                let why = format!("{} has not said what it read", to.provider.cli_name());
+                self.give(id, Stage::doubted(to, prepend, &why));
+            }
+            (Some(prepend), None) => self.give(id, Stage::back(prepend)),
+            (None, to) => self.let_go(id, to),
+        }
+    }
+
     /// Whether prompt `id` waits here, or goes back to the Composer.
     pub fn holds(&self, id: &str) -> bool {
-        let mut waiting = self.awaiting.iter().chain(&self.metadata.after_turn);
-        waiting.any(|held| held.id == id) || self.recovered.iter().any(|back| back.id == id)
+        self.prompts.get(id).is_some_and(|prompt| prompt.stage.here())
     }
+
     /// Whether a prompt went to the provider under client id `id`: queued,
     /// on its way into the queue, or picked up or sent as a turn.
     pub fn took(&self, id: &str) -> bool {
-        self.metadata.pending.contains_key(id)
-            || self.admitting.iter().any(|admitting| admitting == id)
-            || self.metadata.consumed.iter().any(|consumed| consumed == id)
-            || self.items.iter().any(|item| item.client_id == id)
+        self.history.contains(id)
+            || self.prompts.get(id).is_some_and(|prompt| {
+                matches!(prompt.stage, Stage::Handed { .. } | Stage::Foreign { .. })
+            })
     }
-    /// Prompt `id` is about to go into the provider's queue.
-    pub fn prepare(&mut self, id: &str, text: &str) {
-        self.admitting.push(id.into());
-        self.metadata.pending.insert(id.into(), text.into());
+
+    /// Prompt `id` is about to go into the queue of `to`, behind what that
+    /// has already.
+    pub fn prepare(&mut self, id: &str, to: Handed) {
+        let has = |stage: &Stage| matches!(stage, Stage::Handed { .. } | Stage::Foreign { .. });
+        let last = self.prompts.values().rposition(|prompt| has(&prompt.stage));
+        if let Some((from, last)) = self.prompts.get_index_of(id).zip(last).filter(|(from, last)| from < last) {
+            self.prompts.move_index(from, last);
+        }
+        self.becomes(id, Stage::Handed { to, at: At::Sending { since: ferrite_core::clock::instant() } });
     }
+
+    /// Its provider cannot queue yet, and has nothing of prompt `id`.
     pub fn refused(&mut self, id: &str) {
-        self.admitting.retain(|admitting| admitting != id);
-        self.metadata.pending.shift_remove(id);
+        self.becomes(id, Stage::Waits(Until::SessionTakes));
     }
+
     /// Every prompt not yet picked up, the last to go first: what waits for
     /// the turn's end, what Ferrite holds for the Session, what the
     /// provider is taking, what it has queued, then what a Session that is
-    /// gone had. `folds`: its queue joins the running turn
-    /// (`Session::queue_folds`).
+    /// gone had.
+    fn listed(&self) -> Vec<(&str, &Prompt)> {
+        let all = self.prompts.iter().rev().filter(|(_, prompt)| prompt.stage.turn().is_some());
+        let mut listed: Vec<(&str, &Prompt)> = all.map(|(id, prompt)| (id.as_str(), prompt)).collect();
+        listed.sort_by_key(|(_, prompt)| prompt.stage.turn());
+        listed
+    }
+
+    /// The same, as the window shows it. `folds`: its provider's queue joins
+    /// the running turn (`Session::queue_folds`).
     pub fn listing(&self, folds: bool) -> Vec<QueueItem> {
-        let after_turn = self.metadata.after_turn.iter().rev().map(|held| QueueItem {
-            id: held.id.clone(),
-            text: held.text.clone(),
-            delivery: Delivery::Queued,
-        });
-        let held = self.awaiting.iter().rev().map(|held| QueueItem {
-            id: held.id.clone(),
-            text: held.text.clone(),
-            delivery: Delivery::Holding,
-        });
-        let sending = self
-            .admitting
-            .iter()
-            .rev()
-            .filter(|id| !self.items.iter().any(|item| &item.client_id == *id))
-            .filter_map(|id| {
-                Some(QueueItem {
-                    id: id.clone(),
-                    text: self.metadata.pending.get(id)?.clone(),
-                    delivery: Delivery::Sending,
-                })
-            });
-        let queued = self.items.iter().rev().map(|item| QueueItem {
-            id: stable_id(item).into(),
-            text: item.text.clone(),
-            delivery: if crate::providers::is_steer_id(&item.id) {
-                Delivery::Steering
-            } else if folds {
-                Delivery::Folding
-            } else {
-                Delivery::Queued
-            },
-        });
-        let gone = self.unsettled().rev().map(|(id, text)| QueueItem {
-            id: id.clone(),
-            text: text.clone(),
-            delivery: Delivery::Queued,
-        });
-        after_turn.chain(held).chain(sending).chain(queued).chain(gone).collect()
+        let delivery = |stage: &Stage| match stage {
+            Stage::Waits(Until::SessionTakes) => Delivery::Holding,
+            Stage::Handed { at: At::Sending { .. } | At::Unlisted { .. }, .. } => Delivery::Sending,
+            _ if stage.steers() => Delivery::Steering,
+            _ if folds && stage.native().is_some() => Delivery::Folding,
+            _ => Delivery::Queued,
+        };
+        let listed = self.listed().into_iter();
+        listed
+            .map(|(id, prompt)| QueueItem { id: id.into(), text: prompt.text.clone(), delivery: delivery(&prompt.stage) })
+            .collect()
     }
-    /// The prompts whose Session is gone and whose end is not known yet,
-    /// oldest first, by id.
-    pub fn unsettled(&self) -> impl DoubleEndedIterator<Item = (&String, &String)> {
-        self.unsettled.iter().filter_map(|id| self.metadata.pending.get_key_value(id))
+
+    /// The text of every prompt held back, the last to go first: all but
+    /// those on their way into the provider's queue.
+    pub fn held_back(&self) -> impl Iterator<Item = &str> {
+        let sending = |stage: &Stage| matches!(stage, Stage::Handed { at: At::Sending { .. } | At::Unlisted { .. }, .. });
+        self.listed().into_iter().filter(move |(_, prompt)| !sending(&prompt.stage)).map(|(_, prompt)| prompt.text.as_str())
     }
-    /// Ask to take back the queued prompt `target` names, else the latest,
-    /// to become what `then` says once the provider confirms. Answers the
-    /// provider's id to cancel it by.
+
+    /// Ask to take back the prompt `target` names in the provider's queue,
+    /// else the latest there, to become what `then` says once the provider
+    /// confirms. Answers the provider's id to cancel it by.
     pub fn cancellation(&mut self, target: Option<&str>, then: Then) -> Option<String> {
         if self.cancel.is_some() {
             return None;
         }
-        let item = match target {
-            Some(target) => self.items.iter().find(|item| stable_id(item) == target)?,
-            None => self.items.last()?,
-        };
-        self.cancel = Some(Cancelling {
-            id: item.id.clone(),
-            client_id: item.client_id.clone(),
-            text: item.text.clone(),
-            then,
-        });
-        Some(item.id.clone())
+        let queued = self.ids(|stage| stage.native().is_some());
+        let id = queued.into_iter().rfind(|id| target.is_none_or(|target| target == id))?;
+        let native = self.prompts[&id].stage.native()?.to_string();
+        self.cancel = Some(Cancelling { native: native.clone(), id, then });
+        Some(native)
     }
+
     pub fn cancel_failed(&mut self) {
         self.cancel = None;
     }
-    /// Take every mirrored prompt back from the provider, oldest first, so
-    /// the caller can resend them as one: an interrupt's "send what I
-    /// queued, now". Their client ids are marked consumed, so a late start
-    /// notice for one of them cannot insert it a second time; the caller
-    /// still owes the provider a cancellation per native id.
-    pub fn flush(&mut self) -> Vec<QueuedPrompt> {
-        self.cancel = None;
-        let items = std::mem::take(&mut self.items);
-        for item in &items {
-            self.metadata.pending.shift_remove(&item.client_id);
-            self.consume(&item.client_id);
-            self.dropped.insert(item.id.clone());
-        }
-        items
+
+    /// An agent has the prompt `id`: as a turn of its own, already drawn, so
+    /// the provider's start notice for it (Codex keeps the id on its
+    /// `userMessage`) is that same prompt. Its log line follows, which ends
+    /// its holding.
+    pub fn sent(&mut self, id: &str) {
+        self.over(id.into());
+        self.lines.closed(id);
     }
-    /// A prompt sent as a turn of its own under `client_id`, already
-    /// drawn: the provider's start notice for it (Codex keeps the id on
-    /// its `userMessage`) is that same prompt, not a queued one starting.
-    pub fn sent(&mut self, client_id: &str) {
-        self.recorded(client_id);
-        self.let_go(client_id);
-    }
-    /// An agent has the prompt `client_id`, and its log line follows, which
-    /// ends its holding.
-    fn recorded(&mut self, client_id: &str) {
-        self.consume(client_id);
-        self.logged.shift_remove(client_id);
-        self.unsettled.retain(|id| id != client_id);
-    }
-    /// Remember `client_id` as picked up, so no start notice for it
-    /// inserts its prompt again; only the newest are kept.
-    fn consume(&mut self, client_id: &str) {
-        self.metadata.consumed.push(client_id.into());
-        while self.metadata.consumed.len() > 4096 {
-            self.metadata.consumed.remove(0);
-        }
-    }
+
     /// The Session went. What it was handed, and what waited behind that for
     /// its turn to end, stands in the queue until `settle_gone`.
     pub fn disconnect(&mut self) {
         self.cancel = None;
-        self.dropped.clear();
-        self.admitting.clear();
-        self.items.clear();
-        let waited = self.metadata.after_turn.drain(..).map(|held| (held.id, held.text));
-        self.metadata.pending.extend(waited);
-        self.unsettled = self.metadata.pending.keys().cloned().collect();
+        self.dropping.clear();
+        self.prompts.retain(|_, prompt| !matches!(prompt.stage, Stage::Foreign { .. }));
+        for prompt in self.prompts.values_mut() {
+            match &mut prompt.stage {
+                Stage::Handed { at, .. } => *at = At::Gone,
+                stage @ Stage::Waits(Until::TurnEnds) => *stage = Stage::Behind,
+                _ => {}
+            }
+        }
     }
-    /// The unsettled prompts that were handed to an agent, and to whom.
-    pub fn handed_over(&self) -> Vec<(String, Handed)> {
-        let handed = |(id, _): (&String, &String)| Some((id.clone(), self.logged.get(id)?.clone()?));
-        self.unsettled().filter_map(handed).collect()
+
+    /// Whether any prompt was handed to a Session that is gone.
+    pub fn unsettled(&self) -> bool {
+        self.any(|stage| stage.gone().is_some())
     }
-    /// Whether the provider's next Session, on conversation `resume`, says
-    /// what became of the unsettled prompts: it keeps its queue with the
-    /// conversation, and every one was handed to that.
-    pub fn next_session_says(&self, provider: Provider, resume: Option<&str>) -> bool {
-        let handed = self.handed_over();
-        provider == Provider::Codex
-            && resume.is_some()
-            && !handed.is_empty()
-            && handed.iter().all(|(_, to)| {
-                to.provider == provider && (to.session.is_none() || to.session.as_deref() == resume)
-            })
+
+    /// The prompts a Session that is gone was handed whose end the next one,
+    /// on `next`, does not say, and to whom each was. What only that Session
+    /// could still have queued is let go of for good.
+    pub fn to_ask(&mut self, next: &Handed) -> Vec<(String, Handed)> {
+        self.prompts.retain(|_, prompt| match &mut prompt.stage {
+            Stage::LetGo { from } => says_next(next, from),
+            Stage::Back { from, .. } => {
+                from.take_if(|from| !says_next(next, from));
+                true
+            }
+            _ => true,
+        });
+        let gone = self.prompts.iter().filter_map(|(id, prompt)| Some((id.clone(), prompt.stage.gone()?.clone())));
+        gone.filter(|(_, to)| !says_next(next, to)).collect()
     }
-    /// Settle the prompts whose Session is gone by what `readings` say of
-    /// those it was handed, answering the ones its agent read before Ferrite
-    /// heard so. What was not read goes back to the Composer, in the order it
-    /// was sent.
-    pub fn settle_gone(&mut self, readings: Readings) -> Vec<Held> {
+
+    /// Whether the next Session, on `next`, says what became of any prompt.
+    pub fn next_session_says(&self, next: &Handed) -> bool {
+        self.any(|stage| stage.gone().is_some_and(|to| says_next(next, to)))
+    }
+
+    /// Settle the prompts whose Session is gone by what is known of each,
+    /// answering the ones its agent read before Ferrite heard so. What was
+    /// not read goes back to the Composer, and once none is left to settle so
+    /// does what waited behind them, each in the order it was sent.
+    pub fn settle_gone(&mut self, mut readings: HashMap<String, Reading>) -> Vec<Held> {
         let mut unheard = Vec::new();
-        for id in std::mem::take(&mut self.unsettled) {
-            let Some(text) = self.metadata.pending.shift_remove(&id) else {
+        let settles_all = self.ids(|stage| stage.gone().is_some()).iter().all(|id| readings.contains_key(id));
+        for id in self.ids(|stage| stage.gone().is_some() || settles_all && *stage == Stage::Behind) {
+            let Some(to) = self.prompts[&id].stage.gone().cloned() else {
+                self.give(&id, Stage::back(false));
                 continue;
             };
-            if readings.read.contains(&id) {
-                self.recorded(&id);
-                unheard.push(Held { id, text });
-                continue;
+            match readings.remove(&id) {
+                None => {}
+                Some(Reading::Read) => {
+                    unheard.push(Held { id: id.clone(), text: self.prompts[&id].text.clone() });
+                    self.sent(&id);
+                }
+                Some(Reading::NotRead) => self.give(&id, Stage::back(false)),
+                Some(Reading::Unknown(why)) => self.give(&id, Stage::doubted(to, false, &why)),
             }
-            let notice = readings.unknown.get(&id).map(|why| doubt(why));
-            self.recovered.push(Back { notice, ..Held { id, text }.into() });
         }
         unheard
     }
-    /// Settle them with nobody to say what was read, and `why`.
-    pub fn settle_unasked(&mut self, why: &str) {
-        let unknown = self.handed_over().into_iter().map(|(id, _)| (id, why.to_string())).collect();
-        self.settle_gone(Readings { unknown, ..Readings::default() });
+
+    /// Settle those the next Session, on `next`, was to speak for: there is
+    /// none, for `why`.
+    pub fn settle_unasked(&mut self, next: &Handed, why: &str) {
+        self.settle_each(|to| says_next(next, to).then(|| Reading::Unknown(why.into())));
     }
-    fn raw(&self, item: &mut QueuedPrompt) {
-        if let Some(text) = self.metadata.pending.get(&item.client_id) {
-            item.text = text.clone();
-        }
+
+    fn settle_each(&mut self, reads: impl Fn(&Handed) -> Option<Reading>) {
+        let gone = self.prompts.iter().filter_map(|(id, prompt)| Some((id.clone(), reads(prompt.stage.gone()?)?)));
+        let readings = gone.collect();
+        self.settle_gone(readings);
     }
-    pub fn observe(&mut self, event: QueueEvent) -> Change {
-        let mut change = Change {
-            prompt: None,
-            client_id: None,
-            historical: false,
-            notice: None,
-        };
+
+    /// Take in what `by`, its provider's Session, says of its queue.
+    pub fn observe(&mut self, event: QueueEvent, by: &Handed) -> Change {
+        let mut change = Change::default();
         match event {
-            QueueEvent::Snapshot(mut items) => {
-                items.retain(|item| !self.metadata.consumed.contains(&item.client_id));
-                for item in &mut items {
-                    self.reclaim(&item.client_id);
-                    self.raw(item);
-                }
-                // The provider lists no steer, which its turn has.
-                items.extend(self.items.drain(..).filter(|item| crate::providers::is_steer_id(&item.id)));
-                self.items = items;
-                let items = &self.items;
-                self.unsettled.retain(|id| !items.iter().any(|item| item.client_id == *id));
-                self.settle_gone(Readings::default());
+            QueueEvent::Snapshot(items) => self.listed_by(items, by),
+            // Codex's alone, which has no queue but that conversation's.
+            QueueEvent::Unlisted { error } => {
+                self.settle_each(|to| (to.provider == by.provider).then(|| Reading::Unknown(error.clone())));
             }
-            QueueEvent::Unlisted { error } => self.settle_unasked(&error),
-            QueueEvent::Accepted(mut item) => {
-                self.admitting.retain(|id| *id != item.client_id);
-                if !self.metadata.consumed.contains(&item.client_id) {
-                    self.raw(&mut item);
-                    if let Some(old) = self.items.iter_mut().find(|old| old.id == item.id) {
-                        *old = item;
-                    } else {
-                        self.items.push(item);
-                    }
-                }
-            }
-            QueueEvent::Started {
-                client_id,
-                text,
-                historical,
-            } => {
-                self.reclaim(&client_id);
-                if historical && !self.metadata.pending.contains_key(&client_id) {
+            QueueEvent::Accepted(item) => self.accepted(item, by),
+            QueueEvent::Started { client_id, text, historical } => {
+                let ours = self.prompts.get(&client_id).filter(|prompt| !matches!(prompt.stage, Stage::Foreign { .. }));
+                if self.history.contains(&client_id) || historical && ours.is_none() {
                     return change;
                 }
+                let text = self.prompts.get(&client_id).map(|prompt| prompt.text.clone()).or(text);
+                self.sent(&client_id);
                 change.historical = historical;
-                change.client_id = Some(client_id.clone());
-                self.admitting.retain(|id| *id != client_id);
-                if !self.metadata.consumed.contains(&client_id) {
-                    change.prompt = self
-                        .metadata
-                        .pending
-                        .shift_remove(&client_id)
-                        .or_else(|| {
-                            self.items
-                                .iter()
-                                .find(|item| item.client_id == client_id)
-                                .map(|item| item.text.clone())
-                        })
-                        .or(text);
-                    self.recorded(&client_id);
-                }
-                self.items.retain(|item| item.client_id != client_id);
+                change.read = text.map(|text| Held { id: client_id, text });
             }
-            QueueEvent::Removed { id } => {
+            QueueEvent::Missed { client_id } => {
+                if let Some(Stage::Handed { .. }) = self.prompts.get(&client_id).map(|prompt| &prompt.stage) {
+                    self.becomes(&client_id, Stage::Waits(Until::SessionTakes));
+                }
+            }
+            QueueEvent::Removed { id: native } => {
                 // It can precede the response to what Ferrite asked, and says
                 // the same: the prompt becomes what was asked here, so its
                 // log goes from one to the other in one step.
-                if let Some(at) = self.items.iter().position(|item| item.id == id) {
-                    let item = self.items.remove(at);
-                    let then = match self.cancel.take_if(|cancel| cancel.id == id) {
-                        Some(asked) => {
-                            self.dropped.insert(id);
-                            asked.then
-                        }
-                        None => Then::Restore { prepend: false },
-                    };
-                    self.taken_back(item, then);
+                self.dropping.shift_remove(&native);
+                if let Some(id) = self.ids(|stage| stage.native() == Some(native.as_str())).pop() {
+                    let asked = self.cancel.take_if(|cancel| cancel.native == native);
+                    self.taken_back(&id, asked.map_or(Then::Restore { prepend: false }, |asked| asked.then));
                 }
             }
-            QueueEvent::Cancelled {
-                id,
-                cancelled,
-                error,
-            } => {
-                if self.dropped.remove(&id) {
-                    return change;
+            QueueEvent::Cancelled { id: native, cancelled, error } => {
+                if let Some(dropped) = self.dropping.get(&native) {
+                    // It stays in the provider's queue, which runs it: it is
+                    // shown there again.
+                    let kept = error.is_some() && !self.history.contains(&dropped.id);
+                    if kept && matches!(self.prompts.get(&dropped.id), Some(Prompt { stage: Stage::LetGo { .. }, .. })) {
+                        let id = dropped.id.clone();
+                        self.becomes(&id, Stage::Foreign { native: native.clone() });
+                    }
+                    if error.is_none() || kept {
+                        self.dropping.shift_remove(&native);
+                    }
+                } else if let Some(asked) = self.cancel.take_if(|asked| asked.native == native) {
+                    if cancelled {
+                        self.taken_back(&asked.id, asked.then);
+                    }
+                    change.notice = error.or_else(|| (!cancelled).then(|| "Queued prompt already started or could not be cancelled; it was not restored.".into()));
                 }
-                if let Some(asked) = self.cancel.take_if(|asked| asked.id == id).filter(|_| cancelled) {
-                    self.items.retain(|item| item.id != id);
-                    let Cancelling { id, client_id, text, then } = asked;
-                    self.taken_back(QueuedPrompt { id, client_id, text }, then);
-                }
-                change.notice = error.or_else(|| (!cancelled).then(|| "Queued prompt already started or could not be cancelled; it was not restored.".into()));
             }
             QueueEvent::Failed { client_id, error } => {
-                self.admitting.retain(|id| *id != client_id);
-                self.give_back_handed(&client_id);
-                self.items.retain(|item| item.client_id != client_id);
+                if let Some(Prompt { stage: Stage::Handed { to, .. }, .. }) = self.prompts.get(&client_id).cloned() {
+                    let from = Some(to).filter(keeps_its_queue);
+                    self.give(&client_id, Stage::Back { prepend: false, notice: None, from });
+                }
                 change.notice = Some(format!("native queue failed: {error}"));
             }
         }
         change
     }
-    /// The provider let `item` go: it becomes what `then` says, under the id
-    /// the log holds it by.
-    fn taken_back(&mut self, item: QueuedPrompt, then: Then) {
-        self.metadata.pending.shift_remove(&item.client_id);
-        match then {
-            Then::Drop => {}
-            Then::Restore { prepend } => {
-                let text = item.text.clone();
-                self.recovered.push(Back::of_item(&item, text, prepend));
-            }
-            Then::Resend => self.resend.push(item.text),
+
+    /// `by` took `item` into its queue, or into the turn it runs.
+    fn accepted(&mut self, item: QueuedPrompt, by: &Handed) {
+        let id = stable_id(&item).to_string();
+        let queued = Stage::Handed { to: by.clone(), at: At::Queued { native: item.id.clone() } };
+        if self.history.contains(&id) {
+            return;
+        }
+        match self.prompts.get_mut(&id) {
+            Some(Prompt { stage: Stage::Back { .. } | Stage::LetGo { .. }, .. }) => self.drop_there(&id, &queued),
+            Some(Prompt { stage: Stage::Handed { at, .. }, .. }) => *at = At::Queued { native: item.id },
+            Some(prompt) if !matches!(prompt.stage, Stage::Foreign { .. }) => prompt.stage = queued,
+            _ => self.insert(Held { id, text: item.text }, Stage::Foreign { native: item.id }),
         }
     }
+
+    /// `items` are what `by` has queued, in that order. It lists no steer,
+    /// which its turn has, and says nothing of what another was handed.
+    fn listed_by(&mut self, items: Vec<QueuedPrompt>, by: &Handed) {
+        let mut order: HashMap<String, usize> = HashMap::new();
+        let mut natives = HashSet::new();
+        for (at, item) in items.into_iter().enumerate() {
+            let id = stable_id(&item).to_string();
+            let queued = Stage::Handed { to: by.clone(), at: At::Queued { native: item.id.clone() } };
+            natives.insert(item.id.clone());
+            order.insert(id.clone(), at);
+            let let_go = matches!(self.prompts.get(&id), Some(Prompt { stage: Stage::LetGo { .. }, .. }));
+            if self.dropping.contains_key(&item.id) {
+                continue;
+            }
+            if let_go || self.history.contains(&id) {
+                self.drop_there(&id, &queued);
+                continue;
+            }
+            match self.prompts.get(&id) {
+                None => self.insert(Held { id, text: item.text }, Stage::Foreign { native: item.id }),
+                Some(Prompt { stage: Stage::Foreign { .. }, .. }) => self.becomes(&id, Stage::Foreign { native: item.id }),
+                Some(_) => self.becomes(&id, queued),
+            }
+        }
+        self.dropping.retain(|native, _| natives.contains(native));
+        self.prompts.retain(|id, prompt| {
+            if order.contains_key(id) || prompt.stage.steers() {
+                return true;
+            }
+            match &mut prompt.stage {
+                Stage::Foreign { .. } => return false,
+                Stage::LetGo { from } => return !names(from, by),
+                Stage::Back { from, .. } => drop(from.take_if(|from| names(from, by))),
+                Stage::Handed { at: at @ At::Queued { .. }, .. } => {
+                    *at = At::Unlisted { since: ferrite_core::clock::instant() };
+                }
+                _ => {}
+            }
+            true
+        });
+        // What runs first stands first.
+        self.prompts.sort_by_cached_key(|id, prompt| match &prompt.stage {
+            stage if stage.steers() => (0, 0),
+            stage if stage.native().is_some() => (1, order.get(id).copied().unwrap_or_default()),
+            Stage::Handed { .. } => (2, 0),
+            _ => (3, 0),
+        });
+        self.settle_each(|to| {
+            let elsewhere = || Reading::Unknown(LEFT_ITS_QUEUE.into());
+            (to.provider == by.provider).then(|| if names(to, by) { Reading::NotRead } else { elsewhere() })
+        });
+    }
+
+    /// The provider let prompt `id` go: it becomes what `then` says, under
+    /// the id the log holds it by.
+    fn taken_back(&mut self, id: &str, then: Then) {
+        match then {
+            Then::Drop => drop(self.prompts.shift_remove(id)),
+            Then::Restore { prepend } => self.give(id, Stage::back(prepend)),
+            Then::Resend => {
+                if let Some(prompt) = self.prompts.shift_remove(id) {
+                    self.goes_next(prompt.text);
+                }
+            }
+        }
+    }
+}
+
+/// Whether whom a prompt was handed to keeps what waits, with the
+/// conversation, and runs it in a Session to come.
+fn keeps_its_queue(to: &Handed) -> bool {
+    to.provider == Provider::Codex
+}
+
+/// Whether the next Session, on `next`, says what became of a prompt `to` was
+/// handed.
+fn says_next(next: &Handed, to: &Handed) -> bool {
+    keeps_its_queue(next) && next.session.is_some() && names(to, next)
 }
 
 /// Whether what the log says of a prompt names whom it goes to, `to`. A
@@ -789,39 +824,9 @@ fn names(said: &Handed, to: &Handed) -> bool {
     said.provider == to.provider && (said.session.is_none() || said.session == to.session)
 }
 
-/// Whether a line handed to the disk at `since` should be there by now.
+/// Whether who was asked at `since` should have answered by now (`WITHIN`).
 pub(super) fn overdue(since: Instant) -> bool {
-    ferrite_core::clock::instant().duration_since(since) >= SAVE_WITHIN
-}
-
-/// Why a prompt the disk has not saved in time is not sent.
-pub(super) fn late(failing: Option<&str>) -> String {
-    let why = failing.map(|why| format!(" ({why})")).unwrap_or_default();
-    format!("the disk did not save it within {} s{why}", SAVE_WITHIN.as_secs())
-}
-
-/// What to say of a prompt given back because of that.
-fn unsent(failing: Option<&str>) -> String {
-    format!("a prompt was not sent, and is back in the Composer: {}", late(failing))
-}
-
-/// What to say of a prompt given back that an agent may have.
-fn doubt(why: &str) -> String {
-    format!("a prompt is back in the Composer, and the agent may already have it: {why}")
-}
-
-impl From<Held> for Back {
-    fn from(held: Held) -> Self {
-        Self { text: held.text, prepend: false, id: held.id, notice: None }
-    }
-}
-
-impl Back {
-    /// `item`, taken back from its provider's queue as `text`.
-    fn of_item(item: &QueuedPrompt, text: String, prepend: bool) -> Self {
-        let id = if item.client_id.is_empty() { mint_prompt_id() } else { item.client_id.clone() };
-        Self { text, prepend, id, notice: None }
-    }
+    ferrite_core::clock::instant().duration_since(since) >= WITHIN
 }
 
 /// A provider-queued prompt's stable id: the client id it was handed over
@@ -831,390 +836,5 @@ fn stable_id(item: &QueuedPrompt) -> &str {
         &item.id
     } else {
         &item.client_id
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::store::Store;
-    use ferrite_core::checkout::WorkspaceBinding;
-
-    fn held(id: &str) -> Held {
-        Held { id: id.into(), text: format!("text of {id}") }
-    }
-
-    /// A Thread's log in a Store of its own, and that Store.
-    fn log(name: &str) -> (Store, ferrite_core::ThreadId, ThreadWriter) {
-        let dir = crate::store::compat_tests::scratch(name);
-        let store = Store::open(dir).unwrap();
-        let main = WorkspaceBinding::Main { checkout: "/fixture/repo".into() };
-        let (id, writer) = store.create(Provider::Claude, None, main).unwrap();
-        (store, id, writer)
-    }
-
-    /// The queue as a Server that starts on the log now reads it.
-    fn reopened(store: &Store, id: ferrite_core::ThreadId) -> Queue {
-        store.flush().unwrap();
-        Queue::read(store.load(id).unwrap().held_prompts(), Vec::new())
-    }
-
-    fn back(queue: &Queue) -> Vec<&str> {
-        queue.recovered.iter().map(|back| back.text.as_str()).collect()
-    }
-
-    fn codex() -> Handed {
-        Handed { provider: Provider::Codex, session: Some("conversation".into()) }
-    }
-
-    /// The queue of a log that holds `ids`, in that order, each handed to
-    /// Codex.
-    fn read(ids: &[&str]) -> Queue {
-        let held = |id: &&str| HeldPrompt { id: (*id).into(), text: (*id).into(), to: Some(codex()) };
-        Queue::read(ids.iter().map(held).collect(), vec!["client".into()])
-    }
-
-    /// Whether the log now read holds any prompt.
-    fn any_held(store: &Store, id: ferrite_core::ThreadId) -> bool {
-        reopened(store, id).unsettled().next().is_some()
-    }
-
-    fn accept(queue: &mut Queue, id: &str, until: Until, writer: &mut ThreadWriter) -> Receipt {
-        queue.accept(held(id), until, None, writer).unwrap();
-        queue.saving(id).unwrap().clone()
-    }
-
-    fn at_provider(queue: &mut Queue, id: &str) {
-        queue.prepare(id, id);
-        queue.observe(QueueEvent::Accepted(QueuedPrompt {
-            id: id.into(),
-            client_id: id.into(),
-            text: id.into(),
-        }));
-    }
-
-    /// One id from held to queued; each stage says where the prompt stands.
-    #[test]
-    fn listing_names_each_prompt_by_one_id_and_its_delivery() {
-        let mut queue = Queue::default();
-        queue.awaiting.push_back(held("held"));
-        queue.prepare("sending", "soon");
-        queue.prepare("steered", "now");
-        queue.observe(QueueEvent::Accepted(QueuedPrompt {
-            id: "steer:steered".into(),
-            client_id: "steered".into(),
-            text: "now".into(),
-        }));
-        let delivery = |queue: &Queue| {
-            queue
-                .listing(false)
-                .into_iter()
-                .map(|item| (item.id, item.delivery))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            delivery(&queue),
-            [
-                ("held".into(), Delivery::Holding),
-                ("sending".into(), Delivery::Sending),
-                ("steered".into(), Delivery::Steering),
-            ]
-        );
-        queue.observe(QueueEvent::Accepted(QueuedPrompt {
-            id: "native".into(),
-            client_id: "sending".into(),
-            text: "soon".into(),
-        }));
-        assert_eq!(
-            delivery(&queue),
-            [
-                ("held".into(), Delivery::Holding),
-                ("sending".into(), Delivery::Queued),
-                ("steered".into(), Delivery::Steering),
-            ],
-            "acknowledged, it keeps its id"
-        );
-        assert_eq!(
-            queue
-                .cancellation(Some("steered"), Then::Restore { prepend: false })
-                .as_deref(),
-            Some("steer:steered"),
-            "cancel takes the prompt it names, not the latest"
-        );
-    }
-    /// No agent has a prompt before the disk does, and one that waits is
-    /// given back once to whoever opens the Thread after a crash.
-    #[test]
-    fn a_prompt_that_waits_for_its_turn_outlives_the_server() {
-        let (store, id, mut writer) = log("queue-waits");
-        let mut queue = Queue::default();
-        let receipt = accept(&mut queue, "waits", Until::TurnEnds, &mut writer);
-        assert!(!queue.saved("waits"));
-        receipt.wait().unwrap();
-        assert!(queue.settle(None).moved);
-        assert!(queue.saved("waits"));
-
-        let mut opened = reopened(&store, id);
-        assert!(opened.handed_over().is_empty(), "no agent has it");
-        opened.settle_unasked("nobody to ask");
-        assert_eq!(opened.recovered, [Back::from(held("waits"))], "with no word of an agent");
-        opened.take_recovered().unwrap();
-        opened.log(&mut writer);
-        assert!(!any_held(&store, id), "the window has it");
-    }
-
-    /// What the disk refused is the window's still, and nothing here.
-    #[test]
-    fn a_prompt_the_disk_refused_is_not_held() {
-        use std::sync::atomic::Ordering;
-        let (store, id, mut writer) = log("queue-refused");
-        let mut queue = Queue::default();
-        store.faults().fail_commit.store(true, Ordering::SeqCst);
-        let receipt = accept(&mut queue, "refused", Until::SessionTakes, &mut writer);
-        assert!(receipt.wait().is_err());
-        assert_eq!(queue.settle(None).refused.len(), 1);
-        assert!(queue.awaiting().is_empty() && !queue.holds("refused"));
-        store.faults().fail_commit.store(false, Ordering::SeqCst);
-        queue.log(&mut writer);
-        assert!(!any_held(&store, id));
-    }
-
-    /// A window that took a prompt back while its line was written has the
-    /// text: refused then, whoever sent it is not given it a second time.
-    #[test]
-    fn a_prompt_taken_back_during_its_save_is_refused_to_nobody() {
-        use std::sync::atomic::Ordering;
-        let (store, _, mut writer) = log("queue-taken-back");
-        let mut queue = Queue::default();
-        store.faults().fail_commit.store(true, Ordering::SeqCst);
-        let receipt = accept(&mut queue, "back", Until::SessionTakes, &mut writer);
-        queue.give_back_awaiting();
-        assert_eq!(queue.take_recovered().unwrap().text, "text of back");
-        assert!(receipt.wait().is_err());
-        assert!(queue.settle(None).refused.is_empty());
-    }
-
-    /// No agent is handed a prompt before the disk has it whom it goes to,
-    /// and that moves no prompt past another.
-    #[test]
-    fn the_log_says_whom_a_prompt_goes_to_before_it_goes() {
-        let (store, id, mut writer) = log("queue-handed");
-        let mut queue = Queue::default();
-        for waits in ["one", "two"] {
-            accept(&mut queue, waits, Until::SessionTakes, &mut writer).wait().unwrap();
-        }
-        queue.settle(None);
-        assert!(!queue.handed("one", &codex(), &mut writer));
-        queue.saving("two").expect("the one behind it goes with it").wait().unwrap();
-        queue.settle(None);
-        assert!(queue.handed("one", &codex(), &mut writer));
-        let other = Handed { session: Some("another".into()), ..codex() };
-        assert_eq!(reopened(&store, id).handed_over(), [("one".into(), codex()), ("two".into(), codex())]);
-        assert!(!queue.handed("one", &other, &mut writer), "it named another conversation");
-    }
-
-    /// Prompts joined into one are held until the one is: no crash finds
-    /// both, or neither.
-    #[test]
-    fn a_prompt_takes_the_place_of_those_it_joins_in_one_line() {
-        use std::sync::atomic::Ordering;
-        let (store, id, mut writer) = log("queue-joins");
-        let mut queue = Queue::default();
-        for joins in ["one", "two"] {
-            accept(&mut queue, joins, Until::SessionTakes, &mut writer).wait().unwrap();
-        }
-        queue.settle(None);
-        queue.awaiting.clear();
-        queue.await_session_first(held("joined"));
-        store.faults().fail_commit.store(true, Ordering::SeqCst);
-        queue.log(&mut writer);
-        assert!(queue.first_save().unwrap().wait().is_err());
-        queue.settle(None);
-        let texts = |queue: &Queue| queue.metadata.pending.values().cloned().collect::<Vec<_>>();
-        assert_eq!(texts(&reopened(&store, id)), ["text of one", "text of two"]);
-        assert!(!queue.saved("joined") && queue.awaiting().len() == 1, "it waits for the disk");
-
-        store.faults().fail_commit.store(false, Ordering::SeqCst);
-        writer.write_now().unwrap();
-        queue.log(&mut writer);
-        queue.first_save().unwrap().wait().unwrap();
-        queue.settle(None);
-        assert!(queue.saved("joined"));
-        assert_eq!(texts(&reopened(&store, id)), ["text of joined"]);
-    }
-
-    /// What the provider was handed and its agent had not read comes back to
-    /// the Composer, in order, ahead of what waited for the turn; what it
-    /// had read is history, and comes back nowhere.
-    #[test]
-    fn a_dead_session_gives_back_what_its_agent_had_not_read() {
-        let mut queue = Queue::default();
-        queue.metadata.after_turn.push_back(held("waits"));
-        for id in ["read", "z", "a"] {
-            queue.prepare(id, id);
-        }
-        queue.disconnect();
-        assert_eq!(queue.listing(false).len(), 4, "they stand in the queue until it is known");
-        let read = HashSet::from(["read".to_string()]);
-        let unheard = queue.settle_gone(Readings { read, ..Readings::default() });
-        assert_eq!(unheard, [Held { id: "read".into(), text: "read".into() }]);
-        assert_eq!(back(&queue), ["z", "a", "text of waits"]);
-    }
-
-    /// A provider that keeps its own queue says after a restart what it
-    /// still has. A steer it never read is in neither that nor its history.
-    #[test]
-    fn a_steer_its_provider_no_longer_has_comes_back() {
-        let mut reopened = read(&["kept", "read", "lost"]);
-        assert!(reopened.next_session_says(Provider::Codex, Some("conversation")));
-        reopened.observe(QueueEvent::Started {
-            historical: true,
-            client_id: "read".into(),
-            text: None,
-        });
-        let kept = || {
-            QueueEvent::Snapshot(vec![QueuedPrompt {
-                id: "native".into(),
-                client_id: "kept".into(),
-                text: "kept".into(),
-            }])
-        };
-        reopened.observe(kept());
-        assert_eq!(back(&reopened), ["lost"]);
-        reopened.observe(kept());
-        assert_eq!(reopened.recovered.len(), 1, "once");
-    }
-
-    /// A provider that cannot say what it still has leaves no prompt unseen,
-    /// and one it turns out to have is taken from the Composer again.
-    #[test]
-    fn a_queue_that_cannot_be_listed_gives_its_prompts_back() {
-        let mut reopened = read(&["kept", "taken"]);
-        reopened.observe(QueueEvent::Unlisted { error: "no answer".into() });
-        assert_eq!(back(&reopened), ["kept", "taken"]);
-        let warned = |back: &Back| back.notice.as_ref().is_some_and(|said| said.ends_with("may already have it: no answer"));
-        assert!(reopened.recovered.iter().all(warned));
-        reopened.observe(QueueEvent::Snapshot(vec![QueuedPrompt {
-            id: "native".into(),
-            client_id: "kept".into(),
-            text: "kept".into(),
-        }]));
-        assert_eq!(back(&reopened), ["taken"]);
-        assert_eq!(reopened.items.len(), 1);
-    }
-
-    /// A list of what waits for the next turn says nothing of a steer, which
-    /// the running one has.
-    #[test]
-    fn a_list_of_the_queue_keeps_the_steers() {
-        let mut queue = Queue::default();
-        queue.observe(QueueEvent::Accepted(QueuedPrompt {
-            id: "steer:now".into(),
-            client_id: "now".into(),
-            text: "now".into(),
-        }));
-        queue.observe(QueueEvent::Snapshot(Vec::new()));
-        assert_eq!(queue.items.len(), 1);
-    }
-
-    /// Whichever word of a take-back comes first, and whether Ferrite asked
-    /// for it or not, the prompt is the Composer's from that word on: a crash
-    /// between the two finds it held.
-    #[test]
-    fn a_prompt_its_provider_removed_is_never_nowhere() {
-        let mut queue = Queue::default();
-        for id in ["asked", "unasked"] {
-            at_provider(&mut queue, id);
-        }
-        queue.cancellation(Some("asked"), Then::Restore { prepend: false }).unwrap();
-        for id in ["asked", "unasked"] {
-            queue.observe(QueueEvent::Removed { id: id.into() });
-            assert!(queue.held().any(|(held, _)| held == id), "{id} is held");
-        }
-        queue.observe(QueueEvent::Cancelled { id: "asked".into(), cancelled: true, error: None });
-        assert_eq!(back(&queue), ["asked", "unasked"], "each once");
-    }
-
-    /// A confirmed take-back becomes what was asked: dropped, back to the
-    /// Composer, or out again at once.
-    #[test]
-    fn a_confirmed_take_back_does_what_it_was_for() {
-        let mut queue = Queue::default();
-        for (id, then) in [
-            ("dropped", Then::Drop),
-            ("restored", Then::Restore { prepend: true }),
-            ("resent", Then::Resend),
-        ] {
-            at_provider(&mut queue, id);
-            assert_eq!(queue.cancellation(Some(id), then).as_deref(), Some(id));
-            queue.observe(QueueEvent::Cancelled {
-                id: id.into(),
-                cancelled: true,
-                error: None,
-            });
-        }
-        let restored = Back { prepend: true, ..Held { id: "restored".into(), text: "restored".into() }.into() };
-        assert_eq!(queue.recovered, [restored], "under the id the log holds it by");
-        assert_eq!(queue.resend, ["resent"]);
-        assert!(queue.items.is_empty());
-    }
-
-    #[test]
-    fn cancellation_race_never_restores_started_input_and_snapshot_owns_pending() {
-        let mut queue = Queue::default();
-        assert!(queue
-            .observe(QueueEvent::Started {
-                historical: true,
-                client_id: "external-history".into(),
-                text: Some("already imported".into())
-            })
-            .prompt
-            .is_none());
-        queue.prepare("client", "raw\n@/tmp/image.png");
-        queue.observe(QueueEvent::Accepted(QueuedPrompt {
-            id: "native".into(),
-            client_id: "client".into(),
-            text: "wire".into(),
-        }));
-        assert_eq!(
-            queue
-                .cancellation(None, Then::Restore { prepend: false })
-                .as_deref(),
-            Some("native")
-        );
-        queue.observe(QueueEvent::Snapshot(Vec::new()));
-        assert!(
-            !queue.pending(),
-            "raw metadata is not another execution queue"
-        );
-        let started = queue.observe(QueueEvent::Started {
-            historical: false,
-            client_id: "client".into(),
-            text: Some("wire".into()),
-        });
-        assert_eq!(started.prompt.as_deref(), Some("raw\n@/tmp/image.png"));
-        queue.observe(QueueEvent::Cancelled {
-            id: "native".into(),
-            cancelled: false,
-            error: None,
-        });
-        assert!(queue.recovered.is_empty());
-        // Read back from its log, it knows what is history already.
-        let mut reopened = read(&["crash-pending"]);
-        let recovered = reopened.observe(QueueEvent::Started {
-            historical: true,
-            client_id: "crash-pending".into(),
-            text: Some("wire".into()),
-        });
-        assert_eq!(recovered.prompt.as_deref(), Some("crash-pending"));
-        assert!(recovered.historical);
-        assert!(reopened
-            .observe(QueueEvent::Started {
-                historical: false,
-                client_id: "client".into(),
-                text: Some("wire".into())
-            })
-            .prompt
-            .is_none());
     }
 }

@@ -9,7 +9,6 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 
 use super::*;
 use crate::store::{LogAt, ResumePoint, Revival};
-use ferrite_core::thread_log::Handed;
 
 pub type Reading = Receiver<Result<Reopened, LoadError>>;
 
@@ -159,15 +158,6 @@ impl Reopen {
                  it is kept in {}",
                 kept.display()
             ));
-        }
-        if !start.native_queue.next_session_says(provider, resume.as_deref()) {
-            let now = Handed { provider, session: revival.snapshot().resume_target().map(str::to_string) };
-            let handed = start.native_queue.handed_over();
-            let unheard = start.native_queue.settle_gone(crate::providers::prompts_read(&handed, &now));
-            for queue::Held { id, text } in unheard {
-                revival.writer().record_sent(&id, &text);
-                start.activity.apply(ActivityInput::Replay(Input::Prompt(text)));
-            }
         }
         start.activity.apply(ActivityInput::Connect {
             generation: start.generation,
@@ -360,14 +350,16 @@ impl Engine {
         // It is not let go again for a while.
         state.read_back_at = Some(ferrite_core::clock::instant());
 
-        let asks = state.native_queue.unsettled().next().is_some();
+        let asks = state.native_queue.next_session_says(&state.goes_on_as());
         self.threads.insert(thread, state);
         self.note_open(thread);
         // Only a running agent says which it still has, and sends those.
-        if asks && !self.start_or_say(thread, "the queued prompts could not be sent") {
-            let state = self.threads.get_mut(&thread).expect("inserted");
-            state.native_queue.settle_unasked(&could_not_start(state.provider));
+        let starts = asks && self.start_or_say(thread, "the queued prompts could not be sent");
+        let state = self.threads.get_mut(&thread).expect("inserted");
+        if asks && !starts {
+            state.settle_unasked();
         }
+        state.ask_what_was_read();
         Ok(first_args)
     }
 }

@@ -6,8 +6,9 @@
 use std::sync::mpsc::TryRecvError;
 
 use super::*;
-use crate::providers::{files_what_it_read, prompts_read};
-use ferrite_core::thread_log::Handed;
+use crate::providers::{files_what_it_read, prompts_read, Reading};
+use ferrite_core::activity::ExecutionEvent;
+use ferrite_core::TurnOutcome;
 
 /// What a Session's event reaches beyond its Thread: its account's limits
 /// and label, which every Thread on that account shares, the models each
@@ -35,6 +36,14 @@ pub(super) struct Heard {
     pub(super) turn_ended: bool,
 }
 
+/// What became of prompts a Session that is gone was handed, being read
+/// (`Thread::ask_what_was_read`).
+pub(super) struct Unread {
+    answer: Receiver<HashMap<String, Reading>>,
+    asked: Vec<String>,
+    since: Instant,
+}
+
 impl Hearing<'_> {
     pub(super) fn take(
         &mut self,
@@ -46,17 +55,17 @@ impl Hearing<'_> {
     ) {
         thread.state_changed = true;
         if let SessionEvent::Queue(event) = event {
-            let change = thread.native_queue.observe(event);
-            if let Some(text) = change.prompt {
-                let client_id = change.client_id.unwrap_or_default();
+            let change = thread.native_queue.observe(event, &thread.addressee());
+            if let Some(read) = change.read {
                 if change.historical {
-                    let applied = thread.read_unheard(queue::Held { id: client_id, text });
+                    let applied = thread.read_unheard(read);
                     update.absorb(applied, true);
                 } else {
-                    thread.record_prompt(&client_id, &text);
+                    let queue::Held { id, text } = read;
+                    thread.record_prompt(&id, &text);
                     thread.invalidate_suggestion();
                     let sent_at = ferrite_core::clock::now_stamp();
-                    let prompt_id = Some(client_id);
+                    let prompt_id = Some(id);
                     thread.writer.record_prompt_observation(&sent_at, prompt_id.as_deref());
                     let applied = thread.apply(Input::Prompt(text));
                     update.dirty.extend(applied.dirty);
@@ -69,13 +78,6 @@ impl Hearing<'_> {
                 update
                     .dirty
                     .extend(thread.apply(Input::Notice(notice)).dirty);
-            }
-            // Taken back to be sent now: it waits at the front of
-            // what Ferrite holds, handed over on this frame's
-            // release, as a turn or into the running one.
-            for text in std::mem::take(&mut thread.native_queue.resend) {
-                let id = client_id(thread.generation);
-                thread.native_queue.await_session_first(queue::Held { id, text });
             }
             update.activity_changed = true;
             return;
@@ -145,6 +147,9 @@ impl Hearing<'_> {
         };
         heard.turn_ended |= applied.main_turn_ended;
         heard.settled |= applied.main_settled;
+        if applied.main_turn_ended && thread.provider == Provider::Codex {
+            thread.native_queue.turn_ended(interrupted(&event));
+        }
         if matches!(&event, SessionEvent::Activity(_)) {
             for accepted in &applied.accepted {
                 if !matches!(accepted, ActivityEvent::Status { .. })
@@ -257,29 +262,37 @@ impl Thread {
     /// file is read on a thread of its own (`hear_what_was_read`), and
     /// nothing else is sent before that is over.
     pub(super) fn ask_what_was_read(&mut self) -> Vec<ActivityUpdate> {
-        if self.native_queue.next_session_says(self.provider, self.resume.as_deref()) {
-            return Vec::new();
-        }
-        let handed = self.native_queue.handed_over();
-        let now = Handed { provider: self.provider, session: self.resume.clone() };
+        let now = self.goes_on_as();
+        let handed = self.native_queue.to_ask(&now);
         if handed.iter().any(|(_, to)| files_what_it_read(to.provider)) {
-            self.unread = Some(reopen::read_apart(move || prompts_read(&handed, &now)));
+            self.unread = Some(Unread {
+                asked: handed.iter().map(|(id, _)| id.clone()).collect(),
+                since: ferrite_core::clock::instant(),
+                answer: reopen::read_apart(move || prompts_read(&handed, &now)),
+            });
             return Vec::new();
         }
         let unheard = self.native_queue.settle_gone(prompts_read(&handed, &now));
         self.read_all_unheard(unheard)
     }
 
-    /// Take what was found out (`ask_what_was_read`), once it is.
+    /// Take what was found out (`ask_what_was_read`), once it is. A disk that
+    /// has not said it in `queue::WITHIN` is not waited for.
     pub(super) fn hear_what_was_read(&mut self) -> Vec<ActivityUpdate> {
-        let unheard = match self.unread.as_ref().map(Receiver::try_recv) {
-            None | Some(Err(TryRecvError::Empty)) => return Vec::new(),
-            Some(Ok(readings)) => self.native_queue.settle_gone(readings),
-            Some(Err(TryRecvError::Disconnected)) => {
-                self.native_queue.settle_unasked("the read of what it says stopped");
-                Vec::new()
-            }
+        let Some(unread) = &self.unread else {
+            return Vec::new();
         };
+        let unknown = |why: String| unread.asked.iter().map(|id| (id.clone(), Reading::Unknown(why.clone()))).collect();
+        let readings = match unread.answer.try_recv() {
+            Ok(readings) => readings,
+            Err(TryRecvError::Empty) if !queue::overdue(unread.since) => return Vec::new(),
+            Err(TryRecvError::Empty) => unknown(format!(
+                "Claude's own record of the conversation could not be read within {} s",
+                queue::WITHIN.as_secs()
+            )),
+            Err(TryRecvError::Disconnected) => unknown("the read of what it says stopped".into()),
+        };
+        let unheard = self.native_queue.settle_gone(readings);
         self.unread = None;
         self.state_changed = true;
         self.read_all_unheard(unheard)
@@ -292,7 +305,6 @@ impl Thread {
     /// Its Session said it ended: the provider's queue goes with it, and
     /// its Activity hears it go.
     pub(super) fn session_closed(&mut self, update: &mut PaneUpdate) {
-        self.resend_held_on_turn_end = false;
         for applied in self.queue_gone() {
             update.absorb(applied, true);
         }
@@ -301,6 +313,16 @@ impl Thread {
         self.activity.apply(ActivityInput::Disconnect);
         update.activity_changed = true;
     }
+}
+
+/// Whether it is the end of a turn of Main's that was stopped.
+fn interrupted(event: &SessionEvent) -> bool {
+    let outcome = match event {
+        SessionEvent::TurnEnded { outcome, .. } => outcome,
+        SessionEvent::Activity(ActivityEvent::MainContent { event: ExecutionEvent::TurnEnded { outcome, .. }, .. }) => outcome,
+        _ => return false,
+    };
+    *outcome == TurnOutcome::Interrupted
 }
 
 /// A Decision asked, answered or withdrawn: a point the log is flushed at.

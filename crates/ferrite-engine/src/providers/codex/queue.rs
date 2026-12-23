@@ -21,14 +21,11 @@ pub(crate) fn is_steer_id(id: &str) -> bool {
     id.starts_with("steer:")
 }
 
-/// The server's refusals that mean "nothing is running any more", from its
-/// turn/steer handler: no active turn, or the expected turn is not the
-/// active one.
+/// The server's refusals that mean the turn a steer names runs no more, from
+/// its turn/steer handler (0.171.0): "no active turn to steer", and "expected
+/// active turn id `…` but found `…`".
 fn steer_missed_turn(error: &str) -> bool {
-    let error = error.to_ascii_lowercase();
-    error.contains("no active turn")
-        || error.contains("expected turn")
-        || error.contains("mismatch")
+    error.contains("no active turn") || error.contains("expected active turn id")
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -43,12 +40,31 @@ pub(super) struct Queue {
     early: Vec<Value>,
     paused: bool,
     page: Vec<QueuedPrompt>,
+    /// The turn that ended last.
+    ended: String,
+    /// The steers refused because their turn was over, by that turn, whose
+    /// end has not been heard yet. Until it is they would be steered into it
+    /// again.
+    refused: Vec<(String, String)>,
+    /// Those whose turn has been heard to end, still to be said (`missed`).
+    missed: Vec<String>,
 }
 #[derive(Serialize, Deserialize)]
 enum Request {
     List,
     Add(String),
-    Steer { client_id: String, input: Value },
+    Steer {
+        client_id: String,
+        input: Value,
+        #[serde(default)]
+        turn: String,
+        /// Its turn ended before the server answered. The server says at once
+        /// which steers a turn read, so it did not read this one, whatever it
+        /// answers: it takes a steer into a turn it is just stopping, and
+        /// drops it with that turn.
+        #[serde(default)]
+        over: bool,
+    },
     Delete(String),
     Start,
 }
@@ -116,8 +132,28 @@ impl Queue {
             Request::Steer {
                 client_id: client.into(),
                 input,
+                turn: turn.into(),
+                over: self.ended == turn,
             },
         )
+    }
+    /// The turns that `ended` names run no more: no steer of theirs still
+    /// unanswered is read.
+    fn turns_over(&mut self, ended: impl Fn(&str) -> bool) {
+        for request in self.requests.values_mut() {
+            if let Request::Steer { turn, over, .. } = request {
+                *over |= ended(turn);
+            }
+        }
+        let refused = std::mem::take(&mut self.refused);
+        let (missed, waits): (Vec<_>, Vec<_>) = refused.into_iter().partition(|(turn, _)| ended(turn));
+        self.refused = waits;
+        self.missed.extend(missed.into_iter().map(|(_, client_id)| client_id));
+    }
+    /// The steers their turn ended without, to be said after its end is.
+    pub fn missed(&mut self) -> Vec<SessionEvent> {
+        let missed = self.missed.drain(..);
+        missed.map(|client_id| SessionEvent::Queue(QueueEvent::Missed { client_id })).collect()
     }
     /// A steer has no server-side handle: once submitted it belongs to the
     /// turn, and only an interrupt gets it back.
@@ -148,11 +184,15 @@ impl Queue {
             return (events, requests);
         }
         let scoped = frame["params"]["threadId"].as_str() == Some(self.thread.as_str());
+        let turn = frame["params"]["turn"]["id"].as_str().unwrap_or_default();
         if scoped && frame["method"] == "turn/started" {
             self.paused = false;
+            self.turns_over(|other| other != turn);
         }
         if scoped && frame["method"] == "turn/completed" {
             self.paused = frame["params"]["turn"]["status"] == "interrupted";
+            self.turns_over(|other| other == turn);
+            self.ended = turn.into();
         }
         if scoped && frame["method"] == "thread/queue/changed" {
             if self.listing {
@@ -215,12 +255,13 @@ impl Queue {
                     }));
                 }
             }
-            Some(Request::Steer { client_id, input }) => {
-                if let Some(error) = error {
-                    // The turn ended under the steer: the after-turn queue
-                    // starts it as soon as the thread is idle.
-                    if steer_missed_turn(&error) {
-                        requests.push(self.add(&client_id, input));
+            Some(Request::Steer { client_id, input, turn, over }) => {
+                let missed = error.as_deref().is_none_or(steer_missed_turn);
+                if over && missed {
+                    events.push(SessionEvent::Queue(QueueEvent::Missed { client_id }));
+                } else if let Some(error) = error {
+                    if missed {
+                        self.refused.push((turn, client_id));
                     } else {
                         events.push(SessionEvent::Queue(QueueEvent::Failed { client_id, error }));
                     }
@@ -343,11 +384,55 @@ mod tests {
         );
     }
 
-    /// Mid-turn input steers the running turn; a steer that finds the turn
-    /// already gone falls through to the after-turn queue instead of being
-    /// lost, and a steer can never be deleted.
+    fn missed(events: &[SessionEvent]) -> Vec<&str> {
+        let missed = events.iter().filter_map(|event| match event {
+            SessionEvent::Queue(QueueEvent::Missed { client_id }) => Some(client_id.as_str()),
+            _ => None,
+        });
+        missed.collect()
+    }
+
+    /// Every answer to a steer whose turn is over, before or after that is
+    /// heard, says it was missed, once the turn's end has been said. Codex
+    /// 0.171.0 answers one it admits into a turn it is stopping as taken, and
+    /// drops it with the turn.
     #[test]
-    fn a_steer_mirrors_by_client_id_and_falls_back_when_the_turn_is_gone() {
+    fn a_steer_its_turn_ended_without_is_missed_whatever_the_answer() {
+        let input = || json!([{"type":"text","text":"also"}]);
+        let ends = json!({"method":"turn/completed","params":{"threadId":"root","turn":{"id":"turn-1","status":"interrupted"}}});
+        let taken = json!({"result":{"turnId":"turn-1"}});
+        let refused = |why: &str| json!({"error":{"message":why}});
+        let gone = ["no active turn to steer", "expected active turn id `turn-1` but found `turn-2`"].map(refused);
+        for answer in [taken].into_iter().chain(gone) {
+            let mut queue = Queue::default();
+            queue.initialize("root");
+            let steer = queue.steer("c1", input(), "turn-1");
+            queue.observe(&ends);
+            assert!(queue.missed().is_empty(), "it is not answered");
+            let mut answered = answer.clone();
+            answered["id"] = steer["id"].clone();
+            let (events, requests) = queue.observe(&answered);
+            assert_eq!((missed(&events), requests.len()), (vec!["c1"], 0), "{answer}");
+            // Steered as its end was heard, it names a turn that is over.
+            let late = queue.steer("c2", input(), "turn-1");
+            answered["id"] = late["id"].clone();
+            assert_eq!(missed(&queue.observe(&answered).0), ["c2"], "{answer}");
+        }
+        let mut queue = Queue::default();
+        queue.initialize("root");
+        let steer = queue.steer("c1", input(), "turn-1");
+        let mut answered = refused("no active turn to steer");
+        answered["id"] = steer["id"].clone();
+        let (events, _) = queue.observe(&answered);
+        assert!(events.is_empty() && queue.missed().is_empty(), "the turn is still shown as running");
+        queue.observe(&ends);
+        assert_eq!(missed(&queue.missed()), ["c1"]);
+    }
+
+    /// Mid-turn input steers the running turn, and a steer can never be
+    /// deleted.
+    #[test]
+    fn a_steer_mirrors_by_client_id() {
         let mut queue = Queue::default();
         queue.initialize("root");
         let input = json!([{"type":"text","text":"also run the tests"}]);
@@ -363,14 +448,5 @@ mod tests {
                 if item.id == "steer:c1" && item.client_id == "c1" && item.text == "also run the tests")
         );
         assert!(queue.delete("steer:c1").is_err());
-
-        let late = queue.steer("c2", input.clone(), "turn-1");
-        let (events, requests) =
-            queue.observe(&json!({"id":late["id"],"error":{"message":"no active turn to steer"}}));
-        assert!(events.is_empty());
-        assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0]["method"], "thread/queue/add");
-        assert_eq!(requests[0]["params"]["clientUserMessageId"], "c2");
-        assert_eq!(requests[0]["params"]["input"], input);
     }
 }

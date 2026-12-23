@@ -8,7 +8,7 @@
 //! What it shares of the Roster is which Threads are open, in the order
 //! they opened (`open_threads`). Focus and Drafts are each window's own.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -40,7 +40,7 @@ use crate::providers::{ResumeFailure, Session, SettingAck};
 use ferrite_core::roster::{BootstrapResult, Bootstrapped, DraftId};
 use crate::session::SessionLifecycle;
 use crate::store::{wait_all, Receipt, Settles, Store, ThreadWriter};
-use ferrite_core::thread_log::{Facts, PersistedBinding};
+use ferrite_core::thread_log::{Facts, Handed, PersistedBinding};
 use crate::suggest::Suggestion;
 use ferrite_core::transcript::{Input, Transcript, Update};
 use crate::workspace;
@@ -375,7 +375,7 @@ enum ReplacementKind {
 }
 
 /// What waits for a Thread's Session to take it (ADR 0032), besides the
-/// prompts (`Queue::awaiting`).
+/// prompts (`queue::Until::SessionTakes`).
 #[derive(Default)]
 struct Awaiting {
     /// Controls asked while it starts, in order: run once it is up.
@@ -617,11 +617,6 @@ struct Thread {
     /// `HOLD_AT_LEAST`.
     read_back_at: Option<Instant>,
     native_queue: queue::Queue,
-    /// An interrupt was sent while prompts were mirrored: when the turn
-    /// ends, everything held goes out as one prompt — Escape means "stop,
-    /// and do what I queued now". Claude's CLI does this itself; Codex
-    /// drops un-consumed steers on interrupt, so Ferrite resends them.
-    resend_held_on_turn_end: bool,
     prompt_history: PromptHistory,
     /// The provider-native id a replacement Session resumes from — the latest
     /// the provider announced. Held here rather than read back from the log,
@@ -632,7 +627,7 @@ struct Thread {
     resume_said: bool,
     /// What became of the prompts a Session that is gone was handed, being
     /// read (`ask_what_was_read`).
-    unread: Option<Receiver<crate::providers::Readings>>,
+    unread: Option<events::Unread>,
     /// The checkout this Thread works in — what the Pane's chrome shows and
     /// what every replacement Session spawns into. `None` only for a Thread
     /// from before bindings were recorded.
@@ -851,7 +846,6 @@ impl Thread {
             held: true,
             read_back_at: None,
             native_queue,
-            resend_held_on_turn_end: false,
             prompt_history: PromptHistory::new(Vec::new()),
             resume,
             resume_said: false,
@@ -1051,11 +1045,7 @@ impl Thread {
             recovered: self
                 .native_queue
                 .recovered()
-                .iter()
-                .map(|back| protocol::WireRecovered {
-                    text: back.text.clone(),
-                    prepend: back.prepend,
-                })
+                .map(|(text, prepend)| protocol::WireRecovered { text: text.into(), prepend })
                 .collect(),
             wants_listing: self.follow.wants_listing(),
             history_errors: {
@@ -1109,11 +1099,7 @@ impl Thread {
 
     /// The text of every prompt held back, the last to go first.
     fn held_back(&self) -> impl Iterator<Item = &str> {
-        let ferrites = self.native_queue.after_turn().iter().rev().chain(self.native_queue.awaiting().iter().rev());
-        ferrites
-            .map(|held| held.text.as_str())
-            .chain(self.native_queue.items.iter().rev().map(|item| item.text.as_str()))
-            .chain(self.native_queue.unsettled().rev().map(|(_, text)| text.as_str()))
+        self.native_queue.held_back()
     }
 
     /// Whether what is sent while its turn runs can join that turn.
@@ -1127,9 +1113,9 @@ impl Thread {
     /// Whether a prompt that waited for the turn to end can go now: nothing
     /// runs or waits before it, and the Session can take it.
     fn waited_turn_over(&self) -> bool {
-        !self.native_queue.after_turn().is_empty()
+        self.native_queue.waits_for_turn()
             && !self.turn_ahead()
-            && self.native_queue.awaiting().is_empty()
+            && !self.native_queue.waits_for_session()
             && self.replacement.is_none()
             && self.session.as_ref().is_some_and(|session| session.session().is_some())
     }
@@ -1138,7 +1124,7 @@ impl Thread {
     /// start it was asked for. A wake shows only once a prompt waits on it.
     fn starting(&self) -> bool {
         self.replacement.is_some()
-            || self.session_starting() && (!self.woken || !self.native_queue.awaiting().is_empty())
+            || self.session_starting() && (!self.woken || self.native_queue.waits_for_session())
     }
 
     fn session_starting(&self) -> bool {
@@ -1173,7 +1159,7 @@ impl Thread {
                 .session
                 .as_ref()
                 .is_some_and(SessionLifecycle::is_starting)
-            && self.native_queue.awaiting().is_empty()
+            && !self.native_queue.waits_for_session()
             && !self.awaiting.asks();
         if unseen {
             self.end_session();
@@ -1209,13 +1195,11 @@ impl Thread {
     /// Take `text` from the operator, under the client id its agent will be
     /// handed it by: the window's (`id`), else a new one. It goes on once
     /// the disk has it (`Engine::settle_prompts`), and its line says at once
-    /// whom to, where it has nothing else to wait for.
+    /// whom to, where nothing but the disk holds it up.
     fn hold(&mut self, text: String, id: Option<&str>, until: queue::Until) -> io::Result<String> {
         let id = id.map_or_else(|| client_id(self.generation), str::to_string);
         let held = queue::Held { id: id.clone(), text };
-        let goes = until == queue::Until::SessionTakes
-            && self.native_queue.awaiting().is_empty()
-            && self.ready_session().is_some();
+        let goes = until == queue::Until::SessionTakes && self.ready_session().is_some();
         let to = goes.then(|| self.addressee());
         self.native_queue.accept(held, until, to, &mut self.writer)?;
         Ok(id)
@@ -1237,7 +1221,30 @@ impl Thread {
     /// Composer; the controls and file search that did are dropped.
     fn give_up_awaiting(&mut self) {
         self.awaiting = Awaiting::default();
-        self.native_queue.give_back_awaiting();
+        self.native_queue.give_back_waiting();
+    }
+
+    /// The conversation it goes on with, whether or not a Session has said
+    /// that it is on it.
+    fn goes_on_as(&self) -> Handed {
+        Handed { provider: self.provider, session: self.resume.clone() }
+    }
+
+    /// Its agent could not start to say what became of the prompts only it
+    /// can speak for.
+    fn settle_unasked(&mut self) {
+        let why = could_not_start(self.provider);
+        self.native_queue.settle_unasked(&self.goes_on_as(), &why);
+    }
+
+    /// Tell its provider to drop what the queue let go of there. One that
+    /// cannot be told is not the operator's news.
+    fn tell_drops(&mut self) {
+        if let Some(session) = self.session.as_mut().and_then(SessionLifecycle::session_mut) {
+            for native in self.native_queue.take_drops() {
+                let _ = session.cancel_queued(&native);
+            }
+        }
     }
 
     /// A prompt that could not be delivered goes back to the Composer, so
@@ -1312,7 +1319,7 @@ impl Thread {
     /// runs it.
     fn at_work_unattended(&self) -> bool {
         let view = self.activity.view();
-        let turn = self.turn_ahead() || !self.native_queue.awaiting().is_empty();
+        let turn = self.turn_ahead() || self.native_queue.waits_for_session();
         (turn && !self.main_stopped()) || view.working_descendants() > 0
     }
 
@@ -1391,7 +1398,7 @@ impl Thread {
     /// At rest, and nothing waits for a Session to take it: what the
     /// Server may stop at, and what a Session may end at.
     fn at_rest(&self) -> bool {
-        self.settled() && self.native_queue.awaiting().is_empty()
+        self.settled() && !self.native_queue.waits_for_session()
     }
 
     /// Asked of its Session: it is in use, so its time at rest counts
@@ -1423,7 +1430,7 @@ impl Thread {
         };
         if self.at_work() {
             self.settled_at = None;
-            let between_turns = !self.scheduled_work && self.native_queue.awaiting().is_empty() && self.settled_but_for_subagents();
+            let between_turns = !self.scheduled_work && !self.native_queue.waits_for_session() && self.settled_but_for_subagents();
             return between_turns && !self.wake_waiting && session.place_wanted();
         }
         let since = *self.settled_at.get_or_insert(now);
@@ -2565,7 +2572,7 @@ impl Engine {
         let prompt = self.bootstraps[&id].prompt.clone();
         let state = self.threads.get_mut(&id).expect("pending Thread exists");
         // Its Session ended before it took the prompt, and this is another.
-        if !state.native_queue.awaiting().is_empty() {
+        if state.native_queue.waits_for_session() {
             return;
         }
         if let Some(binding) = &state.workspace {
@@ -2641,12 +2648,13 @@ impl Engine {
             None => {}
         }
         self.amend(thread, |facts| facts.session_project_root = root)?;
-        let awaiting = self
-            .threads
-            .get_mut(&thread)
-            .map(|state| state.native_queue.take_awaiting())
-            .unwrap_or_default();
-        for held in awaiting {
+        let mut waiting = Vec::new();
+        if let Some(state) = self.threads.get_mut(&thread) {
+            while let Some(next) = state.native_queue.next_to_go() {
+                waiting.extend(state.native_queue.take_waiting(Some(&next.id)));
+            }
+        }
+        for held in waiting {
             let _ = self.send(thread, held.text);
         }
         Ok(())
@@ -3242,7 +3250,7 @@ impl Engine {
     pub fn still_holds(&self, thread: ThreadId, id: Option<&str>) -> bool {
         self.threads.get(&thread).is_some_and(|state| match id {
             Some(id) => state.native_queue.holds(id),
-            None => !state.native_queue.awaiting().is_empty(),
+            None => state.native_queue.waits_for_session(),
         })
     }
 
@@ -3341,14 +3349,19 @@ impl Engine {
             return;
         };
         // A start the operator sees (prompts wait on it) is what Escape
-        // stops: what waited goes back to the Composer. An unseen one is
-        // not theirs to stop.
-        if state.starting()
+        // stops. An unseen one is not theirs to stop.
+        let starts = state.starting()
             && state
                 .session
                 .as_ref()
-                .is_some_and(SessionLifecycle::is_starting)
-        {
+                .is_some_and(SessionLifecycle::is_starting);
+        // With no turn to stop, so is what has not gone out yet. Behind a
+        // turn it is what the operator wants done next.
+        if starts || !state.turn_ahead() {
+            self.stop_waiting(thread);
+        }
+        let state = self.threads.get_mut(&thread).expect("checked");
+        if starts {
             state.end_session();
             state.replace_generation();
             state.give_up_awaiting();
@@ -3356,29 +3369,33 @@ impl Engine {
         }
         let _ = self.keep_session(thread);
         let state = self.threads.get_mut(&thread).expect("checked");
-        // With no turn to stop, what has not gone out yet is what Escape
-        // stops. Behind a turn it is what the operator wants done next.
-        if !state.turn_ahead() {
-            state.native_queue.give_back_awaiting();
-        }
         if let Some(session) = state
             .session
             .as_mut()
             .and_then(SessionLifecycle::session_mut)
         {
-            match session.interrupt() {
-                Ok(()) => {
-                    // Escape with prompts held means "stop, then do these":
-                    // Claude's CLI runs its surviving queue itself; Codex
-                    // discards un-consumed steers, so the resend is ours.
-                    state.resend_held_on_turn_end =
-                        state.provider == Provider::Codex && state.native_queue.pending();
-                }
-                Err(e) => {
-                    state.apply(Input::Notice(format!("interrupt failed: {e}")));
-                }
+            // With prompts held it means "stop, then do these": Claude's CLI
+            // runs its surviving queue itself, and what Codex keeps or drops
+            // is sent again (`Queue::turn_ended`).
+            if let Err(e) = session.interrupt() {
+                state.apply(Input::Notice(format!("interrupt failed: {e}")));
             }
         }
+    }
+
+    /// No prompt that waits for `thread`'s Session goes to it. One whose
+    /// sender still waits for the disk to have it is refused, so the sender
+    /// has it as it was; any other goes back to the Composer.
+    fn stop_waiting(&mut self, thread: ThreadId) {
+        let state = self.threads.get_mut(&thread).expect("checked by caller");
+        let stopped = self.asked.extract_if(.., |asked| {
+            asked.thread == thread && state.native_queue.take_waiting(Some(&asked.id)).is_some()
+        });
+        for asked in stopped {
+            asked.taken.settle(Err("it was stopped before it was sent".into()));
+        }
+        state.native_queue.give_back_waiting();
+        state.state_changed = true;
     }
 
     /// Answer exactly the request the operator saw. A tab change cannot
@@ -3990,7 +4007,7 @@ impl Engine {
             || self.decision_pending(thread)
             || state.turn_ahead()
             || state.native_queue.pending()
-            || !state.native_queue.awaiting().is_empty()
+            || state.native_queue.waits_for_session()
             || state.replacement.is_some()
         {
             return WakeTaken::NotYet;
@@ -4144,7 +4161,7 @@ impl Engine {
                         state.end_session();
                         state.replace_generation();
                         ferrite_core::log!("thread {id}: session could not start: {error}");
-                        let returned = !state.native_queue.awaiting().is_empty();
+                        let returned = state.native_queue.waits_for_session();
                         let notice = match ResumeFailure::of(&error) {
                             Some(ResumeFailure::SessionGone) => {
                                 state.resume_lost = true;
@@ -4164,9 +4181,7 @@ impl Engine {
                             None => format!("could not start: {error}"),
                         };
                         state.apply(Input::Notice(notice));
-                        if state.unread.is_none() {
-                            state.native_queue.settle_unasked(&could_not_start(state.provider));
-                        }
+                        state.settle_unasked();
                         state.give_up_awaiting();
                     }
                 }
@@ -4178,7 +4193,7 @@ impl Engine {
             if self
                 .threads
                 .get(&id)
-                .is_none_or(|state| state.native_queue.awaiting().is_empty() && !state.awaiting.asks())
+                .is_none_or(|state| !state.native_queue.waits_for_session() && !state.awaiting.asks())
             {
                 continue;
             }
@@ -4277,13 +4292,15 @@ impl Engine {
                 };
                 hearing.take(*id, thread, event, &mut update, &mut heard);
             }
-            if heard.turn_ended && std::mem::take(&mut thread.resend_held_on_turn_end) {
-                resend_held(thread);
-                update.activity_changed = true;
-            }
             if heard.closed {
                 thread.session_closed(&mut update);
                 self.visible_subjects.remove(id);
+            }
+            thread.tell_drops();
+            let turn_runs = thread.busy() || thread.activity.view().main_operator_turn();
+            if thread.native_queue.give_up_unanswered(turn_runs) {
+                thread.state_changed = true;
+                update.activity_changed = true;
             }
             // Every frame, every Thread it holds: the deferral's grace is a
             // clock only the pump ticks.
@@ -4422,7 +4439,7 @@ impl Engine {
 
     /// Hand a prompt to the provider's queue once the disk has it, under the
     /// window's id, as `send_as`. One the provider cannot take yet waits in
-    /// `Queue::awaiting`. False leaves the caller's draft intact. A
+    /// the queue. False leaves the caller's draft intact. A
     /// `FollowUp::Queue` prompt waits here for the running turn to end,
     /// whatever the provider does with its own queue.
     pub fn queue_as(&mut self, thread: ThreadId, text: String, id: Option<&str>, follow_up: FollowUp) -> bool {
@@ -4451,7 +4468,7 @@ impl Engine {
             return false;
         }
         let state = self.threads.get_mut(&thread).expect("checked");
-        let waits = state.turn_ahead() || !state.native_queue.awaiting().is_empty();
+        let waits = state.turn_ahead() || state.native_queue.waits_for_session();
         let until = match follow_up {
             FollowUp::Queue if waits => queue::Until::TurnEnds,
             _ => queue::Until::SessionTakes,
@@ -4471,10 +4488,11 @@ impl Engine {
 
     /// Hand `text` to the provider's queue under client id `id`. False
     /// where it cannot queue yet: nothing was sent, and the prompt waits
-    /// (`Queue::awaiting`).
+    /// (`Until::SessionTakes`).
     fn enqueue(&mut self, thread: ThreadId, id: &str, text: &str) -> bool {
         let state = self.threads.get_mut(&thread).expect("checked by caller");
-        state.native_queue.prepare(id, text);
+        let to = state.addressee();
+        state.native_queue.prepare(id, to);
         let result = state
             .session
             .as_mut()
@@ -4524,7 +4542,7 @@ impl Engine {
         let state = self.threads.get_mut(&thread).expect("checked by caller");
         if state.session.is_some()
             || state.replacement.is_some()
-            || state.native_queue.awaiting().is_empty()
+            || !state.native_queue.waits_for_session()
             || self.start_or_say(thread, "send failed")
         {
             return false;
@@ -4548,16 +4566,14 @@ impl Engine {
                 return released;
             }
             let to = state.addressee();
-            let front = state.native_queue.awaiting().front().cloned();
-            let Some(held) = front.filter(|held| state.native_queue.handed(&held.id, &to, &mut state.writer)) else {
+            let next = state.native_queue.next_to_go();
+            let Some(held) = next.filter(|held| state.native_queue.handed(&held.id, &to, &mut state.writer)) else {
                 return released;
             };
             if state.turn_ahead() {
                 if !self.enqueue(thread, &held.id, &held.text) {
                     return released;
                 }
-                let state = self.threads.get_mut(&thread).expect("checked");
-                state.native_queue.let_go(&held.id);
                 released = true;
                 continue;
             }
@@ -4569,7 +4585,7 @@ impl Engine {
             }
             if let Err(error) = sent {
                 let state = self.threads.get_mut(&thread).expect("checked");
-                state.native_queue.let_go(&held.id);
+                state.native_queue.withdraw(&held.id);
                 let asked = self.asked.iter().position(|asked| asked.thread == thread && asked.id == held.id);
                 match asked.map(|at| self.asked.remove(at)) {
                     // Whoever sent it has it still, and hears why.
@@ -4589,7 +4605,7 @@ impl Engine {
     /// Empty-Composer Enter requests cancellation; retrieval arrives via the pump.
     pub fn unqueue(&mut self, thread: ThreadId) -> Option<String> {
         if let Some(state) = self.threads.get_mut(&thread) {
-            if let Some(held) = state.native_queue.take_held(None) {
+            if let Some(held) = state.native_queue.take_waiting(None) {
                 return Some(held.text);
             }
         }
@@ -4633,7 +4649,7 @@ impl Engine {
             .map(|item| item.delivery);
         let running = state.busy() || state.activity.view().main_operator_turn();
         let steers = state.steers();
-        let waits = state.native_queue.after_turn().iter().any(|held| held.id == target);
+        let waits = state.native_queue.is_for_the_turns_end(target);
         match delivery {
             Some(Delivery::Holding) => self.cancel_queue(thread, Some(target), queue::Then::Resend),
             // Folding into the running turn, handed over again, it still
@@ -4658,28 +4674,24 @@ impl Engine {
         state.prompt_history.reset();
         // Input still waiting for the turn's end or the Session never
         // reached the provider and can be taken back locally.
-        if let Some(held) = state.native_queue.take_held(target) {
+        if let Some(held) = state.native_queue.take_waiting(target) {
             match then {
                 queue::Then::Drop => {}
                 queue::Then::Restore { prepend } => state.native_queue.give_back_held(held, prepend),
-                // The first of what it holds goes first.
-                queue::Then::Resend => state.native_queue.await_session_first(held),
+                queue::Then::Resend => state.native_queue.goes_first(held),
             }
             return;
         }
-        if state.unread.is_none() && state.native_queue.items.is_empty() {
-            // Its provider sends it itself once it runs, if it has it still.
-            if then == queue::Then::Resend {
-                self.start_or_say(thread, "send failed");
-                return;
+        // While it is read whether an agent has one, that answer decides.
+        let gone = state.native_queue.gone(target).filter(|_| state.unread.is_none());
+        if let Some(id) = gone {
+            match then {
+                queue::Then::Drop => state.native_queue.take_gone(&id, None),
+                queue::Then::Restore { prepend } => state.native_queue.take_gone(&id, Some(prepend)),
+                // Its provider sends it itself once it runs, if it has it still.
+                queue::Then::Resend => drop(self.start_or_say(thread, "send failed")),
             }
-            let prepend = match then {
-                queue::Then::Restore { prepend } => Some(prepend),
-                _ => None,
-            };
-            if state.native_queue.take_unsettled(target, prepend) {
-                return;
-            }
+            return;
         }
         let Some(id) = state.native_queue.cancellation(target, then) else {
             return;
@@ -4700,11 +4712,11 @@ impl Engine {
 
     pub fn take_retrieved_prompt(&mut self, thread: ThreadId) -> Option<(String, bool)> {
         let state = self.threads.get_mut(&thread)?;
-        let back = state.native_queue.take_recovered()?;
-        if let Some(notice) = back.notice {
+        let (text, prepend, notice) = state.native_queue.take_recovered()?;
+        if let Some(notice) = notice {
             state.apply(Input::Notice(notice));
         }
-        Some((back.text, back.prepend))
+        Some((text, prepend))
     }
 
     pub fn recall_prompt(
@@ -5805,6 +5817,7 @@ impl Engine {
                 && !watched.contains(id)
                 && thread.session.is_none()
                 && thread.replacement.is_none()
+                && thread.unread.is_none()
                 && thread.at_rest()
                 && thread
                     .read_back_at
@@ -6025,9 +6038,7 @@ impl Engine {
             || self
                 .threads
                 .get(&thread)
-                .is_some_and(|state| {
-                    !state.native_queue.awaiting().is_empty() || !state.native_queue.after_turn().is_empty()
-                })
+                .is_some_and(|state| state.native_queue.waits_for_session() || state.native_queue.waits_for_turn())
     }
 
     /// Whether `thread` is a Draft's first send still starting: its Pane is
@@ -6304,7 +6315,7 @@ impl<'a> ThreadView<'a> {
 
     /// How many prompts wait in the provider's own queue.
     pub fn provider_queue_len(&self) -> usize {
-        self.state.native_queue.items.len()
+        self.state.native_queue.at_provider_len()
     }
 
     /// The provider's own id for the conversation, which it resumes from:
@@ -6504,30 +6515,6 @@ fn deliver(state: &mut Thread, said: Said, suggestions_enabled: bool) -> io::Res
             .dirty,
     );
     Ok(update)
-}
-
-/// Everything the mirror held goes back to the provider as one prompt,
-/// oldest first — what Escape promised: the next to go, once the log has it
-/// in place of the ones it joins. Each native id is cancelled first so the
-/// provider's own queue cannot run it a second time; a steer has no handle
-/// to cancel, and that refusal is not news.
-fn resend_held(state: &mut Thread) {
-    let held = state.native_queue.flush();
-    if held.is_empty() {
-        return;
-    }
-    if let Some(session) = state
-        .session
-        .as_mut()
-        .and_then(SessionLifecycle::session_mut)
-    {
-        for item in &held {
-            let _ = session.cancel_queued(&item.id);
-        }
-    }
-    let texts: Vec<&str> = held.iter().map(|item| item.text.as_str()).collect();
-    let (id, text) = (client_id(state.generation), texts.join("\n\n"));
-    state.native_queue.await_session_first(queue::Held { id, text });
 }
 
 /// How much of the earlier conversation a Provider switch hands over:

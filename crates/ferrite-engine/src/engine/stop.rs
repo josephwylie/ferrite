@@ -41,9 +41,6 @@ impl Engine {
         }
         if turn {
             self.interrupt(thread);
-            // Nothing is left to send when the turn ends.
-            let state = self.threads.get_mut(&thread).expect("checked");
-            state.resend_held_on_turn_end = false;
         }
     }
 }
@@ -53,18 +50,8 @@ impl Thread {
     /// the provider's own queue is told to let each go, and what Ferrite
     /// held for the Session is never handed over.
     fn hold_queue(&mut self) {
-        let queued = self.native_queue.give_back_queued();
-        if let Some(session) = self
-            .session
-            .as_mut()
-            .and_then(SessionLifecycle::session_mut)
-        {
-            // A steer has no handle to let go of; its turn's interrupt
-            // ends it.
-            for item in &queued {
-                let _ = session.cancel_queued(&item.id);
-            }
-        }
+        self.native_queue.give_back_queued();
+        self.tell_drops();
     }
 
     /// What runs behind Main and can be stopped: each Subagent whose

@@ -436,8 +436,12 @@ pub enum Record {
         to: Handed,
     },
     /// Schema 21: these held prompts are the operator's again, or dropped.
+    /// `from` is who may have them in a queue of its own all the same, and
+    /// is to drop them: they stay in the log until a line without one.
     PromptsLetGo {
         ids: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<Handed>,
     },
     /// Schema 19: a prompt the Server sent on its own (`crate::wake`).
     Wake {
@@ -651,20 +655,32 @@ pub struct Handed {
 #[derive(Debug, Clone)]
 pub struct HeldPrompts<T>(IndexMap<String, Lines<T>>);
 
-/// The record that holds a prompt, and the newest one that hands it over.
+/// The record that holds a prompt, and the newest one that says where it
+/// went since.
 #[derive(Debug, Clone)]
 struct Lines<T> {
     held: T,
-    handed: Option<T>,
+    went: Option<T>,
 }
 
-/// A prompt a log holds, and whom it was handed to. With nobody, no agent
-/// has it.
+/// A prompt a log holds, and where it says that prompt is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeldPrompt {
     pub id: String,
     pub text: String,
-    pub to: Option<Handed>,
+    pub went: Went,
+}
+
+/// Where a log says a prompt it holds is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Went {
+    /// No agent has it.
+    Nowhere,
+    /// This agent was handed it, and may have read it.
+    To(Handed),
+    /// It is the operator's again, or dropped, and this agent may have it in
+    /// its queue all the same.
+    BackFrom(Handed),
 }
 
 impl<T> Default for HeldPrompts<T> {
@@ -673,30 +689,37 @@ impl<T> Default for HeldPrompts<T> {
     }
 }
 
-impl<T> HeldPrompts<T> {
+impl<T: Copy> HeldPrompts<T> {
     /// Take in `record`, the log's next, of which `kept` is kept.
     pub fn observe(&mut self, record: &Record, kept: T) {
         match record {
             Record::PromptHeld { id, replaces, .. } => {
                 self.0.retain(|held, _| !replaces.contains(held));
-                self.0.insert(id.clone(), Lines { held: kept, handed: None });
+                self.0.insert(id.clone(), Lines { held: kept, went: None });
             }
             Record::PromptHanded { id, .. } => {
                 if let Some(lines) = self.0.get_mut(id) {
-                    lines.handed = Some(kept);
+                    lines.went = Some(kept);
                 }
             }
             Record::Prompt { id: Some(id), .. } => {
                 self.0.shift_remove(id);
             }
-            Record::PromptsLetGo { ids } => self.0.retain(|held, _| !ids.contains(held)),
+            Record::PromptsLetGo { ids, from: None } => self.0.retain(|held, _| !ids.contains(held)),
+            Record::PromptsLetGo { ids, from: Some(_) } => {
+                for id in ids {
+                    if let Some(lines) = self.0.get_mut(id) {
+                        lines.went = Some(kept);
+                    }
+                }
+            }
             _ => {}
         }
     }
 
     /// What is kept of every record that says where a held prompt stands.
     pub fn values(&self) -> impl Iterator<Item = &T> {
-        self.0.values().flat_map(|lines| std::iter::once(&lines.held).chain(&lines.handed))
+        self.0.values().flat_map(|lines| std::iter::once(&lines.held).chain(&lines.went))
     }
 }
 
@@ -707,11 +730,12 @@ impl HeldPrompts<&Record> {
             let Record::PromptHeld { id, text, to, .. } = lines.held else {
                 return None;
             };
-            let to = match lines.handed {
-                Some(Record::PromptHanded { to, .. }) => Some(to),
-                _ => to.as_ref(),
+            let went = match (lines.went, to) {
+                (Some(Record::PromptsLetGo { from: Some(from), .. }), _) => Went::BackFrom(from.clone()),
+                (Some(Record::PromptHanded { to, .. }), _) | (None, Some(to)) => Went::To(to.clone()),
+                _ => Went::Nowhere,
             };
-            Some(HeldPrompt { id: id.clone(), text: text.clone(), to: to.cloned() })
+            Some(HeldPrompt { id: id.clone(), text: text.clone(), went })
         });
         prompts.collect()
     }

@@ -1492,7 +1492,12 @@ impl Reader {
             return send(sender, reply);
         }
         let update = activity.observe(frame);
-        publish_activity(update, activity, sender, stdin)
+        publish_activity(update, activity, sender, stdin)?;
+        // After the end of the turn they missed.
+        for missed in lock(&shared.queue).missed() {
+            send(sender, missed)?;
+        }
+        Ok(())
     }
 
     /// The thread the handshake started or resumed, from its answer: the

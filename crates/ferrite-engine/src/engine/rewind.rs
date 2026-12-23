@@ -477,7 +477,7 @@ fn refusal(state: &Thread) -> Option<&'static str> {
     if state.busy() || state.activity.view().main_operator_turn() {
         return Some("a turn is running; stop it first");
     }
-    if state.native_queue.pending() || !state.native_queue.awaiting().is_empty() {
+    if state.native_queue.pending() || state.native_queue.waits_for_session() {
         return Some("prompts are queued; send or take them back first");
     }
     if !state.activity.view().decisions().is_empty() {

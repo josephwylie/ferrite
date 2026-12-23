@@ -203,15 +203,16 @@ fn queued(id: &str, client_id: &str, text: &str) -> ferrite_core::QueuedPrompt {
     ferrite_core::QueuedPrompt { id: id.into(), client_id: client_id.into(), text: text.into() }
 }
 
-/// Escape while a prompt is on its way to the disk stops it: the Composer
-/// has it, and no agent hears it once the disk does.
+/// Escape while a prompt is on its way to the disk stops it: whoever sent it
+/// hears so at once and has it still, and no agent hears it once the disk
+/// has it.
 #[test]
 fn a_prompt_escape_took_back_during_its_save_is_not_sent() {
     let mut scene = Scene::set("prompt-escape", Provider::Claude);
     slow::crash_after(Some(0));
-    let _asked = scene.send("stop this", FIRST);
+    let asked = scene.send("stop this", FIRST);
     scene.engine.interrupt(scene.thread);
-    assert_eq!(scene.given_back(), ["stop this"]);
+    assert_eq!(asked.poll(), Some(Err("it was stopped before it was sent".into())));
     slow::crash_after(None);
     scene.until("its save never ended", |scene| !scene.state().native_queue.saves());
     assert_eq!(scene.heard(), Vec::<String>::new());
@@ -283,7 +284,7 @@ fn a_waiting_prompt_the_disk_does_not_let_go_comes_back_in_time() {
     scene.queue("after this", FIRST, FollowUp::Queue);
     scene.store.faults().fail_sync.store(true, Ordering::SeqCst);
     scene.say(SessionEvent::TurnEnded { outcome: ferrite_core::TurnOutcome::Completed, cost_usd: None });
-    scene.until("it never went on its way", |scene| !scene.state().native_queue.awaiting().is_empty());
+    scene.until("it never went on its way", |scene| scene.state().native_queue.waits_for_session());
     scene.pass();
     clock.advance(Duration::from_secs(30));
     scene.pass();
@@ -545,6 +546,7 @@ fn a_prompt_outlives_a_park_during_its_save() {
     );
     assert_eq!(told.poll(), Some(Ok(())));
     scene.reopen();
+    scene.until("it never came back", |scene| scene.state().native_queue.recovered().next().is_some());
     assert_eq!(scene.given_back(), ["remember me"]);
     assert_eq!(scene.heard(), Vec::<String>::new());
 }

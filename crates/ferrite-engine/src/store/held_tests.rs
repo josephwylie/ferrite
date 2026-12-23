@@ -5,7 +5,7 @@
 use super::compat_tests::{plant, scratch};
 use super::*;
 use ferrite_core::activity::ActivityLimits;
-use ferrite_core::thread_log::Handed;
+use ferrite_core::thread_log::{Handed, Went};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 fn main() -> WorkspaceBinding {
@@ -47,7 +47,7 @@ fn a_held_prompt_is_in_the_log_until_something_becomes_of_it() {
         hold(&mut writer, prompt, &[]);
     }
     writer.record_sent("read", "text of read");
-    writer.let_go_prompts(vec!["taken-back".into()]);
+    writer.let_go_prompts(vec!["taken-back".into()], None);
     hold(&mut writer, "joined", &["joined-1", "joined-2"]);
     writer.park();
 
@@ -122,8 +122,8 @@ fn a_held_prompt_outlives_a_short_replay_a_rewind_and_a_reset() {
     store.settle_all();
     assert_eq!(held(&store, id), both);
     let revival = store.revive(id).unwrap();
-    let handed: Vec<_> = revival.snapshot().held_prompts().into_iter().map(|held| held.to).collect();
-    assert_eq!(handed, [Some(to), None], "and whom each went to");
+    let handed: Vec<_> = revival.snapshot().held_prompts().into_iter().map(|held| held.went).collect();
+    assert_eq!(handed, [Went::To(to), Went::Nowhere], "and whom each went to");
 }
 
 /// A fork is another conversation: what its source holds is still its
@@ -193,7 +193,7 @@ fn an_upgrade_moves_queue_json_into_the_log() {
     let (store, id) = planted("held-upgrade", QUEUED);
     let revival = store.revive(id).unwrap();
     let held = revival.snapshot().held_prompts();
-    let handed: Vec<_> = held.iter().filter(|held| held.to.is_some()).map(|held| held.text.as_str()).collect();
+    let handed: Vec<_> = held.iter().filter(|held| matches!(held.went, Went::To(_))).map(|held| held.text.as_str()).collect();
     assert_eq!(handed, ["handed over"], "the one an agent may have");
     drop(revival);
     assert_eq!(texts(&store, id), MOVED);

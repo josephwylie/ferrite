@@ -277,11 +277,12 @@ impl ThreadWriter {
         });
     }
 
-    /// Accept that the held prompts `ids` go to no agent. Nobody waits for
-    /// it: lost, they come back to the Composer once more, and it is ahead
-    /// of whatever the operator sends next.
-    pub fn let_go_prompts(&mut self, ids: Vec<String>) {
-        self.log.accept(Record::PromptsLetGo { ids });
+    /// Accept that the held prompts `ids` go to no agent, and that `from` may
+    /// have them queued all the same. Nobody waits for it: lost, they come
+    /// back to the Composer once more, and it is ahead of whatever the
+    /// operator sends next.
+    pub fn let_go_prompts(&mut self, ids: Vec<String>, from: Option<Handed>) {
+        self.log.accept(Record::PromptsLetGo { ids, from });
     }
 
     pub fn record_wake(&mut self, wake: &ferrite_core::wake::Wake) {

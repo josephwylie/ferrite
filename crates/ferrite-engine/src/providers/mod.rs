@@ -638,15 +638,18 @@ pub fn usage_read(provider: ferrite_core::provider::Provider) -> Option<UsageRea
     }
 }
 
-/// What is known of prompts handed to Sessions that are gone, by id. One in
-/// neither was not read.
-#[derive(Debug, Default)]
-pub(crate) struct Readings {
-    /// The ones an agent read.
-    pub read: HashSet<String>,
-    /// The ones an agent may have read, and why nobody can say.
-    pub unknown: HashMap<String, String>,
+/// What is known of a prompt handed to a Session that is gone.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Reading {
+    Read,
+    NotRead,
+    /// Its agent may have read it, and this is why nobody can say.
+    Unknown(String),
 }
+
+/// Why nobody says what became of a prompt handed to a conversation of
+/// Codex's that is not the Thread's now.
+pub(crate) const LEFT_ITS_QUEUE: &str = "Codex keeps its queue with a conversation this Thread is no longer on";
 
 /// Whether `prompts_read` waits for the disk to say what `provider`'s agents
 /// read: only Claude keeps a file that does.
@@ -654,21 +657,22 @@ pub(crate) fn files_what_it_read(provider: Provider) -> bool {
     provider == Provider::Claude
 }
 
-/// Which of the prompts `handed` over an agent read, once their Sessions
+/// What became of each of the prompts `handed` over, once their Sessions
 /// are gone. `now` is the conversation the Thread is on: where one that had
 /// not said its name yet may have gone on.
-pub(crate) fn prompts_read(handed: &[(String, Handed)], now: &Handed) -> Readings {
+pub(crate) fn prompts_read(handed: &[(String, Handed)], now: &Handed) -> HashMap<String, Reading> {
     let mut sessions: HashMap<&Handed, Vec<String>> = HashMap::new();
     for (id, to) in handed {
         sessions.entry(to).or_default().push(id.clone());
     }
-    let mut readings = Readings::default();
+    let mut readings = HashMap::new();
     for (to, ids) in sessions {
         let session = to.session.as_ref().or(now.session.as_ref().filter(|_| to.provider == now.provider));
+        let mut read = HashSet::new();
         let unsure = match (to.provider, session) {
             (Provider::Claude, Some(session)) => match claude::prompts_read(session, &ids) {
                 Ok(file) => {
-                    readings.read.extend(file.read);
+                    read = file.read;
                     if file.damaged {
                         Some("part of Claude's own record of the conversation cannot be read".into())
                     } else {
@@ -678,14 +682,14 @@ pub(crate) fn prompts_read(handed: &[(String, Handed)], now: &Handed) -> Reading
                 Err(error) => Some(format!("Claude's own record of the conversation cannot be read: {error}")),
             },
             (Provider::Claude, None) => Some("Claude had not said which conversation it was on".into()),
-            (Provider::Codex, _) => Some("Codex keeps its queue with a conversation this Thread is no longer on".into()),
+            (Provider::Codex, _) => Some(LEFT_ITS_QUEUE.into()),
             (provider, _) => Some(format!("{} does not say what it has read", provider.cli_name())),
         };
-        if let Some(why) = unsure {
-            let unread = ids.into_iter().filter(|id| !readings.read.contains(id));
-            let unread: Vec<_> = unread.map(|id| (id, why.clone())).collect();
-            readings.unknown.extend(unread);
-        }
+        let unread = unsure.map_or(Reading::NotRead, Reading::Unknown);
+        readings.extend(ids.into_iter().map(|id| {
+            let reading = if read.contains(&id) { Reading::Read } else { unread.clone() };
+            (id, reading)
+        }));
     }
     readings
 }
