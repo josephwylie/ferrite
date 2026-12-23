@@ -18,10 +18,6 @@ struct Slot {
 pub struct Receipt(Arc<Slot>);
 
 impl Receipt {
-    pub(crate) fn pending() -> Self {
-        Self(Arc::default())
-    }
-
     fn over(&self) -> MutexGuard<'_, Option<Saved>> {
         self.0.over.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -40,35 +36,37 @@ impl Receipt {
             .clone()
             .expect("it is over")
     }
-
-    pub(crate) fn settle(&self, saved: Saved) {
-        *self.over() = Some(saved);
-        self.0.settled.notify_all();
-        ferrite_core::doorbell::ring();
-    }
 }
 
-/// The end of a receipt that says how the act went. Dropped before it did
-/// (a panic, or an act nobody ran), it settles the receipt as refused, so
-/// nobody waits for ever.
+/// The end of a receipt that says how the act went, and the only way to
+/// make one. Dropped before it did (a panic, or an act nobody ran), it
+/// settles the receipt as refused, so nobody waits for ever.
 pub(crate) struct Settles(Receipt);
 
 impl Settles {
     pub(crate) fn pending() -> (Self, Receipt) {
-        let over = Receipt::pending();
+        let over = Receipt(Arc::default());
         (Self(over.clone()), over)
     }
 
     pub(crate) fn settle(self, saved: Saved) {
-        self.0.settle(saved);
+        self.end(saved);
+    }
+
+    fn end(&self, saved: Saved) {
+        let mut over = self.0.over();
+        if over.is_none() {
+            *over = Some(saved);
+            drop(over);
+            self.0 .0.settled.notify_all();
+            ferrite_core::doorbell::ring();
+        }
     }
 }
 
 impl Drop for Settles {
     fn drop(&mut self) {
-        if self.0.poll().is_none() {
-            self.0.settle(Err("the work stopped".into()));
-        }
+        self.end(Err("the work stopped".into()));
     }
 }
 

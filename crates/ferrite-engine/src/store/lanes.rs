@@ -3,7 +3,7 @@
 //! refusing file delays only what is saved to it.
 
 use super::log::Log;
-use super::receipt::{wait_all, Receipt, Saved};
+use super::receipt::{wait_all, Receipt, Saved, Settles};
 use super::worker::lock;
 use super::Shared;
 use std::collections::{BTreeMap, VecDeque};
@@ -37,7 +37,7 @@ struct Save {
     job: Job,
     /// What must be over first.
     after: Vec<Receipt>,
-    receipt: Receipt,
+    told: Settles,
 }
 
 #[derive(Default)]
@@ -73,12 +73,8 @@ impl Lanes {
         after: Vec<Receipt>,
         job: Job,
     ) -> io::Result<Receipt> {
-        let receipt = Receipt::pending();
-        let save = Save {
-            job,
-            after,
-            receipt: receipt.clone(),
-        };
+        let (told, receipt) = Settles::pending();
+        let save = Save { job, after, told };
         self.hand(shared, path, |lane| {
             if lane.promised.len() >= WAITING {
                 return Err(io::Error::other(BEHIND));
@@ -133,7 +129,7 @@ impl Lanes {
                 // What it could not write it keeps, and tries again.
                 Next::Log(log) => drop(log.write()),
                 Next::Derived(bytes) => {
-                    if let Err(error) = replace_unsynced(path, &bytes) {
+                    if let Err(error) = caught(|| replace_unsynced(path, &bytes)) {
                         ferrite_core::log!("{} could not be kept: {error}", path.display());
                     }
                 }
@@ -195,9 +191,16 @@ impl Lanes {
             })
             .collect();
         for save in gone {
-            save.receipt.settle(Err("its Thread was deleted".into()));
+            save.told.settle(Err("its Thread was deleted".into()));
         }
     }
+}
+
+/// `work`, a panic in it an error like any other: whoever serves a file
+/// goes on to what waits behind it.
+pub(super) fn caught<T>(work: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+        .unwrap_or_else(|_| Err(io::Error::other("whoever was saving it panicked")))
 }
 
 impl Save {
@@ -205,13 +208,13 @@ impl Save {
         let ready = wait_all(&self.after);
         #[cfg(any(test, feature = "test-support"))]
         ferrite_core::disk::slow::step();
-        let saved = (self.job)(ready).map_err(|error| error.to_string());
+        let saved = caught(|| (self.job)(ready)).map_err(|error| error.to_string());
         if let Err(error) = &saved {
             ferrite_core::log!("{}: {error}", path.display());
         }
         #[cfg(any(test, feature = "test-support"))]
         ferrite_core::disk::slow::step();
-        self.receipt.settle(saved);
+        self.told.settle(saved);
     }
 }
 

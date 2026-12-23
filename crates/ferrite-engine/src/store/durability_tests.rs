@@ -1154,3 +1154,62 @@ fn the_last_words_before_a_silence_are_written_within_the_interval() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
+
+/// How `receipt` ended, which it must within the test's patience.
+fn over(receipt: &Receipt) -> Saved {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        if let Some(saved) = receipt.poll() {
+            return saved;
+        }
+        assert!(std::time::Instant::now() < deadline, "nobody was told how the save ended");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// A save whose thread panics is refused, and the file's later saves are
+/// made: nothing waits for a lane nobody serves.
+#[test]
+fn a_document_whose_save_panicked_is_saved_the_next_time() {
+    let dir = scratch("panicked-save");
+    let store = Store::open(&dir).unwrap();
+    let path = dir.join("settings.json");
+    let save = |change| store.documents().promise(path.clone(), change, Vec::new()).unwrap();
+    let panicked = save(Change::Edit(Box::new(|_| panic!("a bug in the edit"))));
+    let behind_it = save(Change::Whole(b"kept".to_vec()));
+    assert!(over(&panicked).is_err());
+    assert_eq!(over(&behind_it), Ok(()));
+    assert_eq!(over(&save(Change::Whole(b"newer".to_vec()))), Ok(()));
+    assert_eq!(fs::read(&path).unwrap(), b"newer");
+    store.flush().unwrap();
+}
+
+/// A panic while a log is written refuses the change it was writing and
+/// keeps the words: they are written, and the log synced, once that works.
+#[test]
+fn a_log_whose_writer_panicked_is_written_the_next_time() {
+    use std::sync::atomic::Ordering;
+    let dir = scratch("panicked-log");
+    let store = Store::open(&dir).unwrap();
+    let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
+    let faults = store.faults();
+
+    faults.panic_writer.store(true, Ordering::Relaxed);
+    writer.record_prompt("said through a panic");
+    let refused = writer.amend(|facts| facts.title = Some("lost".into())).unwrap().unwrap();
+    assert!(over(&refused).is_err());
+    assert!(writer.failure().is_some(), "its Session is held back");
+    assert!(writer.withdrawn().is_some());
+    faults.panic_writer.store(false, Ordering::Relaxed);
+
+    faults.panic_sync.store(true, Ordering::Relaxed);
+    let saved = writer.amend(|facts| facts.title = Some("kept".into()));
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    faults.panic_sync.store(false, Ordering::Relaxed);
+    assert_eq!(over(&saved.unwrap().unwrap()), Ok(()));
+    store.settle_all();
+    assert_eq!(writer.failure(), None);
+    let read = store.load(id).unwrap();
+    assert_eq!(read.prompt_texts(), ["said through a panic"]);
+    assert_eq!(read.title(), Some("kept"));
+}

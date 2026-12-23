@@ -7,8 +7,8 @@
 
 use super::base::Tracker;
 use super::documents::Document;
-use super::lanes::BEHIND;
-use super::receipt::{wait_all, Receipt};
+use super::lanes::{caught, BEHIND};
+use super::receipt::{wait_all, Receipt, Settles};
 use super::worker::lock;
 use super::{line, Shared, Store, SyncLevel, Tail, OPEN_MARKER, OPEN_STATE_MARKER};
 use ferrite_core::thread_log::activity::PersistedActivity;
@@ -69,11 +69,11 @@ enum Entry {
     Commit {
         record: Record,
         after: Vec<Receipt>,
-        receipt: Receipt,
+        told: Settles,
     },
     /// Settled once everything before it is synced through the drive's
     /// cache, with a mark after it.
-    Finish(Receipt),
+    Finish(Settles),
     /// Told where the log ends once everything before it is written.
     Boundary(mpsc::Sender<io::Result<Through>>),
     /// The owner is done with the log, its Thread parked or not.
@@ -133,7 +133,7 @@ pub(super) struct Disk {
     /// Its owner let it go, or waits for all of it: it ends in a mark and a
     /// full sync.
     released: bool,
-    finishing: Vec<Receipt>,
+    finishing: Vec<Settles>,
     /// The mark it ends in is written.
     end_marked: bool,
     /// The open marker a park removes, and the store's open-state marker.
@@ -252,8 +252,8 @@ impl ThreadWriter {
             prompt: prompt.into(),
             dropped,
         });
-        let receipt = Receipt::pending();
-        self.log.hand(Entry::Finish(receipt.clone()));
+        let (told, receipt) = Settles::pending();
+        self.log.hand(Entry::Finish(told));
         receipt
     }
 
@@ -541,8 +541,8 @@ impl Log {
         for entry in waiting {
             entry.refuse(why);
         }
-        for receipt in finishing {
-            receipt.settle(Err(why.into()));
+        for told in finishing {
+            told.settle(Err(why.into()));
         }
     }
 
@@ -596,12 +596,8 @@ impl Log {
                 return Err(io::Error::other(BEHIND));
             }
         }
-        let receipt = Receipt::pending();
-        self.hand(Entry::Commit {
-            record,
-            after,
-            receipt: receipt.clone(),
-        });
+        let (told, receipt) = Settles::pending();
+        self.hand(Entry::Commit { record, after, told });
         Ok(receipt)
     }
 
@@ -651,7 +647,9 @@ impl Log {
         let Some(disk) = disk else {
             return Ok(());
         };
-        let written = self.write_entries(disk);
+        // No commit may land later than whoever asked for it was told it did
+        // not.
+        let written = caught(|| self.write_entries(disk)).inspect_err(|error| self.refuse_commits(error));
         if written.is_ok() {
             self.shared.worker().poke();
         }
@@ -662,6 +660,8 @@ impl Log {
 
     fn write_entries(&self, disk: &mut Disk) -> io::Result<()> {
         loop {
+            #[cfg(any(test, feature = "test-support"))]
+            self.shared.faults.panic_if(&self.shared.faults.panic_writer);
             let entry = {
                 let mut pending = lock(&self.pending);
                 if let Some(count) = pending.subagents.take() {
@@ -675,7 +675,9 @@ impl Log {
                 continue;
             }
             if let Err(error) = self.flush(disk) {
-                self.refuse_commits(entry, &error);
+                if let Some(entry) = entry {
+                    lock(&self.pending).entries.push_front(entry);
+                }
                 return Err(error);
             }
             match entry {
@@ -696,14 +698,11 @@ impl Log {
         Ok(())
     }
 
-    /// The records before `next` could not be written: no commit may land
-    /// later than whoever asked for it was told it did not.
-    fn refuse_commits(&self, next: Option<Entry>, error: &io::Error) {
+    fn refuse_commits(&self, error: &io::Error) {
         let refused: Vec<Entry> = {
             let mut pending = lock(&self.pending);
-            let (refused, kept) = next
+            let (refused, kept) = std::mem::take(&mut pending.entries)
                 .into_iter()
-                .chain(std::mem::take(&mut pending.entries))
                 .partition(|entry| matches!(entry, Entry::Commit { .. } | Entry::Boundary(_)));
             pending.entries = kept;
             refused.into()
@@ -732,7 +731,8 @@ impl Log {
 
     fn write_fully(&self) -> io::Result<()> {
         self.write()?;
-        self.with_disk(|disk| disk.finish(Receipt::pending()));
+        let (told, _) = Settles::pending();
+        self.with_disk(|disk| disk.finish(told));
         while self.sync_step()? {}
         Ok(())
     }
@@ -794,7 +794,7 @@ impl Log {
     /// One step of its syncing; whether it has more to do at once. The file
     /// is let go while the drive works.
     fn sync_step(&self) -> io::Result<bool> {
-        let stepped = self.step();
+        let stepped = caught(|| self.step());
         heard(&mut lock(&self.pending).unsyncable, &stepped);
         stepped
     }
@@ -819,10 +819,10 @@ impl Log {
             disk.synced(len, level);
             disk.ended()
         };
-        for receipt in ended {
+        for told in ended {
             #[cfg(any(test, feature = "test-support"))]
             ferrite_core::disk::slow::step();
-            receipt.settle(Ok(()));
+            told.settle(Ok(()));
         }
         #[cfg(any(test, feature = "test-support"))]
         self.shared.journal("synced", len);
@@ -918,7 +918,7 @@ impl Pending {
 impl Entry {
     fn refuse(self, why: &str) {
         match self {
-            Entry::Commit { receipt, .. } | Entry::Finish(receipt) => receipt.settle(Err(why.into())),
+            Entry::Commit { told, .. } | Entry::Finish(told) => told.settle(Err(why.into())),
             Entry::Boundary(through) => {
                 let _ = through.send(Err(io::Error::other(why.to_string())));
             }
@@ -997,15 +997,15 @@ impl Disk {
             Entry::Commit {
                 record,
                 after,
-                receipt,
+                told,
             } => {
                 let saved = wait_all(&after)
                     .and_then(|()| self.commit(record).map_err(|error| error.to_string()));
                 #[cfg(any(test, feature = "test-support"))]
                 ferrite_core::disk::slow::step();
-                receipt.settle(saved);
+                told.settle(saved);
             }
-            Entry::Finish(receipt) => self.finish(receipt),
+            Entry::Finish(told) => self.finish(told),
             Entry::Boundary(through) => {
                 let _ = through.send(Ok(Through {
                     len: self.len,
@@ -1072,8 +1072,8 @@ impl Disk {
         Ok(())
     }
 
-    fn finish(&mut self, receipt: Receipt) {
-        self.finishing.push(receipt);
+    fn finish(&mut self, told: Settles) {
+        self.finishing.push(told);
         self.end_marked = self.since_mark() == 0;
     }
 
@@ -1136,7 +1136,7 @@ impl Disk {
     }
 
     /// Whoever waits for the log to be ended, once it is.
-    fn ended(&mut self) -> Vec<Receipt> {
+    fn ended(&mut self) -> Vec<Settles> {
         if self.finished() {
             std::mem::take(&mut self.finishing)
         } else {

@@ -18,7 +18,8 @@ pub(super) struct Opening {
     read: Reading,
     /// Whether its Session starts with it.
     starts: bool,
-    /// Settled once it is taken in, or could not be.
+    /// Told once it is taken in, or could not be.
+    told: Settles,
     opened: Receipt,
 }
 
@@ -211,8 +212,8 @@ impl Engine {
     pub fn revive(&mut self, thread: ThreadId, launch: Option<Launch>) -> Result<Receipt, LoadError> {
         let starts = launch.is_some();
         let read = self.reopen_with(thread, launch)?.begin();
-        let opened = Receipt::pending();
-        let opening = Opening { read, starts, opened: opened.clone() };
+        let (told, opened) = Settles::pending();
+        let opening = Opening { read, starts, told, opened: opened.clone() };
         self.openings.insert(thread, opening);
         Ok(opened)
     }
@@ -256,7 +257,7 @@ impl Engine {
                 Err(error.to_string())
             })
         });
-        opening.opened.settle(opened);
+        opening.told.settle(opened);
     }
 
     /// Write `source`'s conversation before `prompt` as a new Thread

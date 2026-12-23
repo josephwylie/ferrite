@@ -247,6 +247,7 @@ impl Shared {
         {
             let delay = *worker::lock(&self.faults.sync_delay);
             std::thread::sleep(delay);
+            self.faults.panic_if(&self.faults.panic_sync);
             if self
                 .faults
                 .fail_sync
@@ -281,6 +282,10 @@ pub struct Faults {
     pub fail_sync: std::sync::atomic::AtomicBool,
     /// Fail syncing a marker once it is made.
     pub fail_marker: std::sync::atomic::AtomicBool,
+    /// Panic whoever writes a log.
+    pub panic_writer: std::sync::atomic::AtomicBool,
+    /// Panic whoever syncs one.
+    pub panic_sync: std::sync::atomic::AtomicBool,
 }
 
 /// The steps of putting a rewritten log in place, for fault injection.
@@ -299,6 +304,10 @@ pub enum ReplaceStep {
 
 #[cfg(any(test, feature = "test-support"))]
 impl Faults {
+    fn panic_if(&self, set: &std::sync::atomic::AtomicBool) {
+        assert!(!set.load(std::sync::atomic::Ordering::Relaxed), "injected panic");
+    }
+
     pub fn fail_replace_at(&self, step: Option<ReplaceStep>) {
         *self
             .replace_fails_at
