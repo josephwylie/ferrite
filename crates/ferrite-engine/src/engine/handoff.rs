@@ -917,6 +917,11 @@ impl Engine {
         if state.held {
             state.sync_server_holds();
         }
+        if state.at_rest() {
+            // Its log was read to open it. One that works is soon asked for
+            // more, and goes on from there.
+            state.desk.let_go_unused(Duration::ZERO);
+        }
         self.threads.insert(id, state);
         self.note_open(id);
         if let Some(subject) = live.visible_subject {

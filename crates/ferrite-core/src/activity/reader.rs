@@ -41,9 +41,8 @@ static ASKED: AtomicU64 = AtomicU64::new(0);
 pub struct Reader {
     activity: Activity,
     shown: BTreeMap<Subject, Shown>,
-    /// How many Blocks a newest page may hold before it is asked to start
-    /// later.
-    most: usize,
+    /// How much a newest page may hold before it is asked to start later.
+    most: Extent,
     /// The question whose answer is on its way.
     asked: Option<Asked>,
     /// It may lack something that no question under way says.
@@ -71,9 +70,27 @@ struct Shown {
     older: Vec<Past>,
     /// The first and the last row the window shows of it.
     looks: Option<RangeInclusive<BlockId>>,
-    /// How many Blocks its newest page had when it was last answered to start
-    /// as late as it can, and was long all the same.
-    grown: usize,
+    /// How much its newest page had when it was last answered.
+    grown: Extent,
+}
+
+/// How much of a Subject a page holds.
+#[derive(Clone, Copy, Default)]
+struct Extent {
+    blocks: usize,
+    bytes: usize,
+}
+
+impl Extent {
+    /// Whether this is over `most` in either: where `grown`, the least there
+    /// could be of it, was too, by a quarter of `most` more than that.
+    fn is_over(self, most: Self, grown: Self) -> bool {
+        let over = |held: usize, most: usize, grown: usize| match grown > most {
+            true => held > grown.saturating_add(most / 4),
+            false => held > most,
+        };
+        over(self.blocks, most.blocks, grown.blocks) || over(self.bytes, most.bytes, grown.bytes)
+    }
 }
 
 /// A page before the newest.
@@ -110,10 +127,14 @@ impl Reader {
             from: Some(start),
             ..Shown::default()
         };
+        let limits = ActivityLimits::default();
         Self {
             activity,
             shown: [(Subject::Main, main)].into(),
-            most: ActivityLimits::default().blocks_per_subject,
+            most: Extent {
+                blocks: limits.blocks_per_subject,
+                bytes: limits.content_bytes_per_subject,
+            },
             asked: None,
             due: false,
         }
@@ -285,7 +306,7 @@ impl Reader {
             shown.older.clear();
             shown.from = Some(Place::at(0));
             shown.looks = None;
-            shown.grown = 0;
+            shown.grown = Extent::default();
         }
         self.void();
         for (evicted, subject) in had {
@@ -458,10 +479,16 @@ impl Reader {
     fn is_long(&self, subject: &Subject, shown: &Shown) -> bool {
         let view = self.activity.view().subject(subject);
         let transcript = view.filter(|_| shown.read.is_some()).map(SubjectView::transcript);
-        transcript.is_some_and(|transcript| {
-            let most = self.most.max(shown.grown.saturating_add(self.most / 4));
-            transcript.blocks().len() > most && transcript.drafts().is_empty()
-        })
+        transcript.is_some_and(|transcript| transcript.drafts().is_empty())
+            && self.holds(subject).is_over(self.most, shown.grown)
+    }
+
+    /// How much the newest page of `subject` holds.
+    fn holds(&self, subject: &Subject) -> Extent {
+        Extent {
+            blocks: self.activity.here(subject).len(),
+            bytes: self.activity.weighs(subject),
+        }
     }
 
     /// The pages whose rows it is to have, counted back from the newest:
@@ -551,10 +578,9 @@ impl Reader {
             update.changed.push(subject.clone());
             update.blocks.push((subject, blocks));
         }
-        let (activity, most) = (&self.activity, self.most);
-        for (subject, shown) in &mut self.shown {
-            let blocks = activity.here(subject).len();
-            shown.grown = if blocks > most { blocks } else { 0 };
+        let grown: Vec<_> = self.shown.keys().map(|subject| self.holds(subject)).collect();
+        for (shown, grown) in self.shown.values_mut().zip(grown) {
+            shown.grown = grown;
         }
         Some(update)
     }
@@ -697,7 +723,13 @@ impl From<Page> for Past {
 impl Reader {
     /// Let a newest page hold `most` Blocks before it is asked to start later.
     pub fn grow_to(&mut self, most: usize) {
-        self.most = most;
+        self.most.blocks = most;
+        self.due = true;
+    }
+
+    /// Let one hold `most` bytes before it is.
+    pub fn weigh_to(&mut self, most: usize) {
+        self.most.bytes = most;
         self.due = true;
     }
 

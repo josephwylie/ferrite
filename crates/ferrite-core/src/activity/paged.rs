@@ -433,6 +433,12 @@ impl Activity {
         state.map_or(&[], |state| state.transcript.blocks())
     }
 
+    /// How many bytes the page `subject` lives on from was drawn from.
+    pub(super) fn weighs(&self, subject: &Subject) -> usize {
+        let state = self.state(subject).filter(|state| !state.hidden);
+        state.map_or(0, |state| state.bytes)
+    }
+
     /// The rows of older pages that lines may still land on, as they are now.
     pub(super) fn unseen(&self, subject: &Subject) -> &[Block] {
         let state = self.state(subject);

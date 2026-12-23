@@ -321,3 +321,18 @@ impl Store {
         LogPages::of(self.log_file(id), writer.follow(), self.base_cost(), cuts)
     }
 }
+
+/// To have a log's pages costs nothing until one is asked for.
+#[test]
+fn no_byte_of_a_log_is_read_before_the_first_question() {
+    let store = Store::open(scratch("pages-unasked")).unwrap();
+    let binding = WorkspaceBinding::Main { checkout: store.dir().into() };
+    let (id, mut writer) = store.create(Provider::Claude, None, binding).unwrap();
+    writer.record_prompt("asked once");
+    writer.write_fully().unwrap();
+    let before = store.bytes_read();
+    let mut pages = store.log_pages(id, &writer);
+    assert_eq!(store.bytes_read(), before);
+    pages.opening(None).unwrap();
+    assert!(store.bytes_read() > before);
+}

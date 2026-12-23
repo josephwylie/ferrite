@@ -228,17 +228,16 @@ impl Server {
                 let thread = params.thread;
                 let outcome = self.engine.ended_turn(thread);
                 match self.engine.thread(thread) {
-                    Some(view) if view.held() => {
-                        let reply = view.activity().main().reply();
-                        Ok(api::turn_answer(thread, outcome.as_ref(), reply, false))
-                    }
-                    Some(_) => {
-                        self.answer_from_log(caller_id, id, thread, move |pages, _| {
-                            let reply = pages.turn_result()?.reply;
-                            Ok(api::turn_answer(thread, outcome.as_ref(), reply, false))
-                        });
-                        return None;
-                    }
+                    Some(view) => match view.last_reply() {
+                        Some(reply) => Ok(api::turn_answer(thread, outcome.as_ref(), reply, false)),
+                        None => {
+                            self.answer_from_log(caller_id, id, thread, move |pages, _| {
+                                let reply = pages.turn_result()?.reply;
+                                Ok(api::turn_answer(thread, outcome.as_ref(), reply, false))
+                            });
+                            return None;
+                        }
+                    },
                     None if self.is_parked(thread) => {
                         self.parked_result_off_pump(caller_id, id, thread);
                         return None;

@@ -62,9 +62,7 @@ impl Hearing<'_> {
                 }
             }
             if let Some(notice) = change.notice {
-                update
-                    .dirty
-                    .extend(thread.say(notice).dirty);
+                update.dirty.extend(thread.say(notice).dirty);
             }
             // Taken back to be sent now: it waits at the front of
             // what Ferrite holds, handed over on this frame's

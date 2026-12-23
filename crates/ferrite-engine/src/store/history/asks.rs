@@ -279,8 +279,17 @@ fn a_busy_subagent_shows_on_the_first_answer() {
 
 #[test]
 fn a_newest_page_that_grows_long_keeps_the_rows_above_a_viewport_in_it() {
+    grows_long(|reader| reader.grow_to(4));
+}
+
+#[test]
+fn so_does_one_whose_few_rows_say_much() {
+    grows_long(|reader| reader.weigh_to(40));
+}
+
+fn grows_long(bound: impl FnOnce(&mut Reader)) {
     let mut thread = Thread::of(1, 1);
-    thread.reader.grow_to(4);
+    bound(&mut thread.reader);
     let first = thread.look(0);
     for nth in 0..20 {
         thread.hear(Input::Prompt(format!("more {nth}")));

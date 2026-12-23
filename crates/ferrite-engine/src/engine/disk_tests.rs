@@ -51,7 +51,7 @@ impl Spawner for Talkers {
 /// How long a test waits for what must come.
 const PATIENCE: Duration = Duration::from_secs(30);
 
-fn scratch(name: &str) -> PathBuf {
+pub(super) fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("ferrite-engine-disk-{name}"));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
@@ -60,7 +60,7 @@ fn scratch(name: &str) -> PathBuf {
 
 /// An Engine on `store` with one Thread open and its Session started, and
 /// what that Session says through.
-fn talking(store: Store) -> (Engine, ThreadId, mpsc::Sender<SessionEvent>) {
+pub(super) fn talking(store: Store) -> (Engine, ThreadId, mpsc::Sender<SessionEvent>) {
     let checkout = store.dir().to_path_buf();
     let (started, sessions) = mpsc::channel();
     let mut engine = Engine::try_new(store, Box::new(Talkers(started))).unwrap();
@@ -69,7 +69,7 @@ fn talking(store: Store) -> (Engine, ThreadId, mpsc::Sender<SessionEvent>) {
     (engine, thread, sessions.recv_timeout(PATIENCE).unwrap())
 }
 
-fn until(mut met: impl FnMut() -> bool, never: &str) {
+pub(super) fn until(mut met: impl FnMut() -> bool, never: &str) {
     let deadline = Instant::now() + PATIENCE;
     while !met() {
         assert!(Instant::now() < deadline, "{never}");
@@ -78,7 +78,7 @@ fn until(mut met: impl FnMut() -> bool, never: &str) {
 }
 
 /// Pump until the Thread's transcript shows `words`.
-fn until_shown(engine: &mut Engine, thread: ThreadId, words: &str) {
+pub(super) fn until_shown(engine: &mut Engine, thread: ThreadId, words: &str) {
     let shown = || {
         engine.pump();
         format!("{:?}", engine.threads[&thread].transcript().blocks()).contains(words)

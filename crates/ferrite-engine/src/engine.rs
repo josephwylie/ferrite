@@ -22,8 +22,8 @@ use ferrite_core::doorbell::Sender;
 use ferrite_core::git_read;
 
 use ferrite_core::activity::{
-    Reader,     Activity, ActivityEvent, ActivityInput, ActivityUpdate, ActivityView, AgentKey,
-    DecisionHandle, PendingDecision, Subject, ToolTiming,
+    Activity, ActivityEvent, ActivityInput, ActivityUpdate, ActivityView, AgentKey, DecisionHandle,
+    PendingDecision, Reader, Subject, ToolTiming,
 };
 use ferrite_core::digest::{title_from_prompt, Digest};
 use ferrite_core::header::LoadError;
@@ -61,6 +61,8 @@ mod handoff;
 mod disk_tests;
 #[cfg(test)]
 mod handoff_tests;
+#[cfg(test)]
+mod paged_tests;
 mod history;
 mod history_desk;
 mod journaled;
