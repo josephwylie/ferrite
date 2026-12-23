@@ -1821,7 +1821,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let picture = dir.join("a.png");
         std::fs::write(&picture, b"a picture").unwrap();
-        let (process, pipes, said) = line_probe::no_cli_heard();
+        let (process, pipes, echo) = line_probe::echoing_cli();
         let (mut session, ..) =
             ClaudeSession::open(process, pipes, Vec::new(), Carried::default(), ClaudeConfig::default(), None).unwrap();
         let text = ferrite_core::prompt_files::compose("look", &[picture]);
@@ -1831,7 +1831,8 @@ mod tests {
             session.send_as("two", "and this").unwrap();
             session.interrupt().unwrap();
         }
-        let said: Vec<_> = said.take(3).collect();
+        drop(session);
+        let said = line_probe::told(echo);
         assert_eq!((&said[0]["uuid"], &said[0]["message"]["content"][0]["type"]), (&"one".into(), &"image".into()));
         assert_eq!(said[1]["uuid"], "two");
         assert_eq!(said[2]["request"]["subtype"], "interrupt");

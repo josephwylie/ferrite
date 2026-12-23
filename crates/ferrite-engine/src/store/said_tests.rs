@@ -80,10 +80,10 @@ struct Searched {
 impl Searched {
     fn new(name: &str, logs: &[(u64, String)]) -> Self {
         let dir = scratch(name);
-        let store = Store::open(&dir).unwrap();
         for (thread, log) in logs {
             plant(&dir, *thread, log);
         }
+        let store = Store::open(&dir).unwrap();
         Self { dir, store, said: Said::default() }
     }
 

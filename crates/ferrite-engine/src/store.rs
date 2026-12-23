@@ -1189,6 +1189,7 @@ impl Store {
     /// How long one Thread's log is and when it was last written: the same
     /// while nothing was added to it.
     fn log_stat(&self, id: ThreadId) -> io::Result<(u64, SystemTime)> {
+        pump::waits();
         let log = fs::metadata(self.log_path(id))?;
         Ok((log.len(), log.modified()?))
     }

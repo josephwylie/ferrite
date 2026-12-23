@@ -1854,7 +1854,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let picture = dir.join("a.png");
         std::fs::write(&picture, b"a picture").unwrap();
-        let (process, pipes, said) = line_probe::no_cli_heard();
+        let (process, pipes, echo) = line_probe::echoing_cli();
         let (mut session, ..) =
             CodexSession::open(process, pipes, Vec::new(), Carried::default(), &CodexConfig::default(), None, None).unwrap();
         lock(&session.shared.queue).supported = true;
@@ -1864,7 +1864,8 @@ mod tests {
             session.send_as("one", &text).unwrap();
             session.enqueue("two", "and this").unwrap();
         }
-        let said: Vec<_> = said.take(2).collect();
+        drop(session);
+        let said = line_probe::told(echo);
         assert_eq!((&said[0]["method"], &said[0]["params"]["clientUserMessageId"]), (&"turn/start".into(), &"one".into()));
         assert!(said[0]["params"]["input"].as_array().unwrap().iter().any(|item| item["type"] == "localImage"));
         assert_eq!((&said[1]["method"], &said[1]["params"]["clientUserMessageId"]), (&"thread/queue/add".into(), &"two".into()));
