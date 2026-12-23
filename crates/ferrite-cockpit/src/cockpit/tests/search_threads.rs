@@ -392,6 +392,40 @@ fn the_second_of_two_answers_that_say_the_same_is_gone_to(cx: &mut TestAppContex
     assert!((marked[0] - marked[1]).abs() > px(10.), "each is marked where it stands: {marked:?}");
 }
 
+/// From the second of two long answers drawn as one to the first of them, in
+/// a passage: the words are far up a row that is still being parsed.
+#[gpui::test]
+fn the_first_of_two_long_joined_answers_is_gone_to_from_the_second(cx: &mut TestAppContext) {
+    let past = long(400, 1000);
+    let mut lines: Vec<_> = past.lines().map(str::to_string).collect();
+    let padding = "pad words ".repeat(30) + "\n\n";
+    let said = |id: &str, text: &str| serde_json::json!({"type": "activity", "observation": {"kind": "main_content", "id": id, "event": {"kind": "text_delta", "text": text}}}).to_string();
+    let turn = [
+        r#"{"type":"prompt","text":"both"}"#.to_string(),
+        said("one", &format!("AAA the harbour gate opens.\n\n{}", padding.repeat(40))),
+        said("two", "BBB the harbour gate shuts.\n\n"),
+        r#"{"type":"turn_ended","outcome":"completed","cost_usd":null}"#.to_string(),
+    ];
+    lines.splice(601..601, turn);
+    let (view, _fake, _dir, cx) = over("search-long-pair", &[lines.join("\n") + "\n"], cx);
+    cx.simulate_resize(gpui::size(px(1920.), px(1080.)));
+    for down in [0, 1, 0, 1] {
+        look_for("harbour gate", cx);
+        while !matches!(on(&view, cx), Some(crate::palette::Act::Message { .. })) {
+            cx.simulate_keystrokes("down");
+        }
+        for _ in 0..down {
+            cx.simulate_keystrokes("down");
+        }
+        go(&view, cx);
+        assert_landed(&view, cx);
+        assert!(in_passage(&view, cx));
+        let said = if down == 0 { "BBB" } else { "AAA" };
+        let drawn = cx.update(|window, _| window.debug_text("view-thread-1")).unwrap_or_default();
+        assert!(drawn.iter().any(|line| line.contains(said)), "{said} not in {drawn:?}");
+    }
+}
+
 /// A prompt sent from a passage goes to the top of the live rows, with the
 /// room under it for its answer, though none of them has been measured.
 #[gpui::test]

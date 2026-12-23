@@ -53,6 +53,8 @@ pub(super) struct SelectionReply {
 /// to paint and report where.
 pub(super) struct CitedPassage {
     pub(super) marks: FindMarks,
+    /// The row that holds them.
+    row: Option<super::RowId>,
     reveal: u8,
     /// They painted, and the view went to them.
     settled: bool,
@@ -324,6 +326,7 @@ impl TranscriptView {
         let report: Rc<gpui::base::text::FindReport> = Rc::default();
         self.cited = Some(CitedPassage {
             marks: FindMarks { query, active: Some(active), report: report.clone() },
+            row: self.rows.get(row).map(|row| row.id().clone()),
             reveal: crate::find::REVEAL_FRAMES,
             settled: false,
         });
@@ -355,6 +358,15 @@ impl TranscriptView {
             return;
         };
         let Some(found) = cited.marks.report.revealed.get() else {
+            // A text still being parsed is short: the rows can end above the
+            // foot of the view, and the list takes that for the reader at
+            // the end, or leave the view past the row.
+            if let Some(row) = cited.row.as_ref().and_then(|row| self.rows.position(row)) {
+                if self.scroll.is_following_tail() || !self.scroll.item_is_visible(row) {
+                    self.scroll.list_state().pause_following_tail();
+                    self.scroll.scroll_to(row, px(0.));
+                }
+            }
             if cited.reveal > 0 {
                 cited.reveal -= 1;
                 window.request_animation_frame();
