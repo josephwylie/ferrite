@@ -360,6 +360,9 @@ impl Report {
             return;
         };
         let names = &reloaded.activity.keys(subject)[left..];
+        if !names.is_sorted_by(|name, next| name < next) {
+            self.differ(format!("{who}: names out of row order"), names, "");
+        }
         let shown: Vec<_> = pages.iter().rev().flatten().map(|(key, _)| *key).collect();
         if names != shown {
             self.differ(format!("{who}: row names"), names, shown);
