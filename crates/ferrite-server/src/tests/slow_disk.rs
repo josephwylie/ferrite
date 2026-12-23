@@ -265,6 +265,39 @@ fn a_draft_told_of_as_its_window_closes_is_nobodys() {
     assert!(harness.sessions.try_recv().is_err(), "its agent started for nobody");
 }
 
+/// The disk has not said yet where the agent went when the Thread parks.
+#[test]
+fn a_thread_parked_as_its_agent_moves_opens_where_it_went() {
+    let harness = start("disk-moved-parked");
+    let mut window = attach(&harness.address);
+    let (thread, provider) = open(&mut window, &harness);
+    window.watch(thread, None);
+    let tree = harness.dir.join("beside");
+    std::fs::create_dir(&tree).unwrap();
+    let listed = vec![harness.dir.clone(), tree.clone()];
+    window.command(1, Op::WorktreesListed { thread, listed, age_ms: 0 });
+    slow::delay(Duration::from_millis(300));
+    for edit in 0..3 {
+        provider
+            .send(SessionEvent::ToolStarted {
+                id: format!("edit-{edit}"),
+                name: "Edit".into(),
+                input: serde_json::json!({ "file_path": tree.join("file.txt") }),
+            })
+            .unwrap();
+    }
+    provider.send(text("moved")).unwrap();
+    window.until(|window| window.said(thread).iter().any(|said| said.contains("moved")));
+    for (id, op) in [(2, Op::Park { thread }), (3, Op::Revive { thread })] {
+        let done = answer(&mut window, id, op);
+        assert!(matches!(done, ServerMessage::Reply { error: None, .. }), "{done:?}");
+    }
+    slow::delay(Duration::ZERO);
+    let open = call(&harness).answer("a", "thread.get", serde_json::json!({ "thread": thread }));
+    let tree = dunce::canonicalize(tree).unwrap();
+    assert_eq!(open["result"]["thread"]["cwd"], serde_json::json!(tree), "{open}");
+}
+
 const SLOW: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]

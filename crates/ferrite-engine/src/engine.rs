@@ -1546,6 +1546,8 @@ pub struct Engine {
     deletes: Vec<Receipt>,
     /// Whether the root a Thread names stands, being asked (`root`).
     roots: BTreeMap<ThreadId, Receipt>,
+    /// Parked Threads whose agents' last steps are still being judged.
+    partings: BTreeMap<ThreadId, following::Parting>,
     /// Imports whose Threads are not on disk yet, so not listed.
     imports: Vec<Receipt>,
     /// Let-go Threads being read back (`Engine::ready`).
@@ -1666,6 +1668,7 @@ impl Engine {
             creates: Vec::new(),
             deletes: Vec::new(),
             roots: BTreeMap::new(),
+            partings: BTreeMap::new(),
             imports: Vec::new(),
             readings: BTreeMap::new(),
             shut: BTreeMap::new(),
@@ -1732,9 +1735,9 @@ impl Engine {
     }
 
     /// Whether a prompt, a provider switch or a rewind waits for its log
-    /// alone.
+    /// alone, or a park for where its agent went (`following`).
     pub fn saves_a_change(&self) -> bool {
-        self.threads.values().any(|state| {
+        self.places_a_park() || self.threads.values().any(|state| {
             state.native_queue.saves()
                 || state.replacement.as_ref().is_some_and(Replacement::settling)
                 || state.rewinding.as_ref().is_some_and(rewind::Rewinding::answered)
@@ -1747,6 +1750,7 @@ impl Engine {
         self.registry.settle();
         self.settle_openings();
         self.settle_readings();
+        self.place_parks();
         let creates = std::mem::take(&mut self.creates);
         for (id, made) in creates {
             let over = made.poll();
@@ -2511,6 +2515,7 @@ impl Engine {
         let gone = self.store.begin_delete(id)?;
         // Its creation is refused with it, and is no reason to delete it again.
         self.creates.retain(|(made, _)| *made != id);
+        self.partings.remove(&id);
         self.deletes.push(gone.clone());
         self.store.documents().owe(gone);
         Ok(())
@@ -3133,6 +3138,10 @@ impl Engine {
         // sync through the drive's cache) is the store's; a revive waits for
         // it.
         state.writer.park();
+        if let Some(parting) = following::Parting::of(state.follow, state.workspace, state.session_project_root) {
+            self.partings.insert(thread, parting);
+            self.place_parks();
+        }
         self.notifications.disconnect(thread);
         self.visible_subjects.remove(&thread);
         self.open.retain(|open| *open != thread);

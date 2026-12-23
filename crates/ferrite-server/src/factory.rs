@@ -296,6 +296,10 @@ impl Server {
             self.say_to(thread, text);
             return;
         }
+        // Where it was parked may still be being found out.
+        if let Some(turn) = self.engine.waits_for(thread) {
+            return self.once_saved(vec![turn], move |server, _| server.tell(thread, text));
+        }
         let revive = |server: &mut Self| server.engine.revive(thread, None).map_err(|error| error.to_string());
         let opened = self.owing(revive);
         self.answer(opened, move |server, opened| match opened {

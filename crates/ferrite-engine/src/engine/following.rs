@@ -80,6 +80,69 @@ impl Following {
     pub fn wants_listing(&self) -> bool {
         self.gathered.wants_listing()
     }
+
+    /// Where the agent moved next, by what was seen of it since `place`, or
+    /// none: what is left is being judged, or nothing is.
+    fn next_move(&mut self, place: impl Fn() -> Option<Place>, in_place: bool) -> Option<WorkspaceBinding> {
+        loop {
+            let judged = match self.judging.0.take() {
+                Some(judging) => match judging.try_recv() {
+                    Ok(judged) => judged,
+                    Err(TryRecvError::Empty) => {
+                        self.judging = Judging(Some(judging));
+                        return None;
+                    }
+                    // It is judged again.
+                    Err(TryRecvError::Disconnected) => continue,
+                },
+                None if self.seen.is_empty() => return None,
+                None => {
+                    let Some(place) = place() else {
+                        self.seen.clear();
+                        return None;
+                    };
+                    let (gathered, seen) = (self.gathered.clone(), self.seen.clone());
+                    if !in_place {
+                        let (told, judging) = doorbell::channel();
+                        std::thread::spawn(move || {
+                            ferrite_core::spawn::serve_the_operator();
+                            let _ = told.send(judge(gathered, seen, &place));
+                        });
+                        self.judging = Judging(Some(judging));
+                        return None;
+                    }
+                    judge(gathered, seen, &place)
+                }
+            };
+            self.gathered = judged.gathered;
+            self.seen.drain(..judged.judged);
+            if judged.moved.is_some() {
+                return judged.moved;
+            }
+        }
+    }
+}
+
+/// A Thread that parked before all that was seen of its agent was judged.
+/// Nothing is asked of it until that is (`Engine::waits_for`), so it opens
+/// again where its agent went.
+pub(super) struct Parting {
+    follow: Following,
+    binding: WorkspaceBinding,
+    root: Option<PathBuf>,
+    told: Settles,
+}
+
+impl Parting {
+    /// None where all was judged.
+    pub fn of(follow: Following, binding: Option<WorkspaceBinding>, root: Option<PathBuf>) -> Option<Self> {
+        let binding = binding.filter(|_| !follow.seen.is_empty())?;
+        Some(Self { follow, binding, root, told: Settles::pending().0 })
+    }
+
+    pub fn over(&self) -> Receipt {
+        self.told.receipt()
+    }
 }
 
 /// Judge `seen`, asking the disk.
@@ -136,66 +199,69 @@ impl Engine {
     pub(super) fn follow_agents(&mut self) {
         let in_place = self.parked_listing.in_place();
         for (_, state) in self.threads.walk_mut() {
+            let wanted = state.follow.wants_listing();
             loop {
-                if let Some(judging) = &state.follow.judging.0 {
-                    let judged = match judging.try_recv() {
-                        Err(TryRecvError::Empty) => break,
-                        Ok(judged) => Some(judged),
-                        // It is judged again.
-                        Err(TryRecvError::Disconnected) => None,
-                    };
-                    state.follow.judging = Judging::default();
-                    if let Some(judged) = judged {
-                        settle(state, judged);
-                    }
-                }
-                if state.follow.seen.is_empty() {
-                    break;
-                }
-                let Some(place) = place_of(state, &self.registry) else {
-                    state.follow.seen.clear();
+                let (binding, root) = (state.workspace.as_ref(), state.session_project_root.as_deref());
+                let place = || place_of(binding?, root, &self.registry);
+                let Some(next) = state.follow.next_move(place, in_place) else {
                     break;
                 };
-                let (gathered, seen) = (state.follow.gathered.clone(), state.follow.seen.clone());
-                if in_place {
-                    settle(state, judge(gathered, seen, &place));
+                state.state_changed = true;
+                rebind(state, next);
+            }
+            state.state_changed |= state.follow.wants_listing() != wanted;
+        }
+    }
+
+    /// Whether where a parked Thread's agent went is still being judged.
+    pub fn places_a_park(&self) -> bool {
+        !self.partings.is_empty()
+    }
+
+    /// Bind each parked Thread to where its agent was as it parked.
+    pub(super) fn place_parks(&mut self) {
+        let in_place = self.parked_listing.in_place();
+        for (thread, mut parting) in std::mem::take(&mut self.partings) {
+            let Parting { follow, binding, root, .. } = &mut parting;
+            while let Some(next) =
+                follow.next_move(|| place_of(binding, root.as_deref(), &self.registry), in_place)
+            {
+                let bound = PersistedBinding::from_live(&next);
+                if let Err(error) = self.store.amend(thread, |facts| facts.workspace = Some(bound)) {
+                    ferrite_core::log!("thread {thread}: that its agent moved could not be saved: {error}");
                     continue;
                 }
-                let (told, judging) = doorbell::channel();
-                std::thread::spawn(move || {
-                    ferrite_core::spawn::serve_the_operator();
-                    let _ = told.send(judge(gathered, seen, &place));
-                });
-                state.follow.judging = Judging(Some(judging));
-                break;
+                *binding = next;
+                follow.gathered.reset();
+                // Its row says where it works.
+                self.parked_listing.reread(thread);
+            }
+            match parting.follow.seen.is_empty() {
+                true => parting.told.settle(Ok(())),
+                false => {
+                    self.partings.insert(thread, parting);
+                }
             }
         }
     }
 }
 
-fn place_of(state: &Thread, registry: &Registry) -> Option<Place> {
-    let binding = state.workspace.clone()?;
-    let cwd = checkout::effective_cwd(state.session_project_root.as_deref(), Some(&binding))?.to_path_buf();
-    let adopted = match &binding {
+fn place_of(binding: &WorkspaceBinding, root: Option<&Path>, registry: &Registry) -> Option<Place> {
+    let cwd = checkout::effective_cwd(root, Some(binding))?.to_path_buf();
+    let adopted = match binding {
         WorkspaceBinding::Worktree { path, .. } if registry.branch_for(path).is_none() => Some(path.clone()),
         _ => None,
     };
-    Some(Place { binding, cwd, adopted })
+    Some(Place { binding: binding.clone(), cwd, adopted })
 }
 
-/// Take in what was judged. Where the agent moved, rebind the Thread: the
-/// header is rewritten first, so a Thread parked a moment later revives
-/// there too; a refused rewrite leaves the binding as it was — the log and
-/// the live state never disagree. The live Session is not restarted: the
-/// agent already works there by its own paths, and the next spawn (revive,
-/// watchdog restart) lands in the new cwd through the one cwd chain.
-fn settle(state: &mut Thread, Judged { gathered, judged, moved }: Judged) {
-    state.state_changed |= moved.is_some() || gathered.wants_listing() != state.follow.wants_listing();
-    state.follow.gathered = gathered;
-    state.follow.seen.drain(..judged);
-    let Some(next) = moved else {
-        return;
-    };
+/// The agent moved to `next`: the header is rewritten first, so a Thread
+/// parked a moment later revives there too; a refused rewrite leaves the
+/// binding as it was — the log and the live state never disagree. The live
+/// Session is not restarted: the agent already works there by its own paths,
+/// and the next spawn (revive, watchdog restart) lands in the new cwd
+/// through the one cwd chain.
+fn rebind(state: &mut Thread, next: WorkspaceBinding) {
     let bound = PersistedBinding::from_live(&next);
     if let Err(error) = state.writer.amend(|facts| facts.workspace = Some(bound)) {
         state.apply(Input::Notice(format!(

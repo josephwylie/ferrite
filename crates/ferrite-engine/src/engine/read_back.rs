@@ -15,13 +15,15 @@ pub(super) struct Reading {
 
 impl Engine {
     /// What `thread` waits for, whatever is asked of it: it is being read,
-    /// to open or to be held again, or it is shut (`shut`).
+    /// to open or to be held again, it is shut (`shut`), or where its agent
+    /// was as it parked is being judged (`following`).
     pub fn waits_for(&self, thread: ThreadId) -> Option<Receipt> {
         let opening = self.openings.get(&thread).map(reopen::Opening::over);
         opening
             .or_else(|| self.readings.get(&thread).map(|reading| reading.told.receipt()))
             .or_else(|| self.shut.get(&thread).filter(|open| open.poll().is_none()).cloned())
             .or_else(|| self.roots.get(&thread).filter(|look| look.poll().is_none()).cloned())
+            .or_else(|| self.partings.get(&thread).map(following::Parting::over))
     }
 
     /// Keep these parked Threads from opening until what is given back is

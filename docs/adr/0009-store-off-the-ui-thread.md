@@ -150,7 +150,7 @@ a tree still stands. It gets them in one of these ways.
   a failed start when that preparation never made it, not when a look says so.
 - **Where an agent works.** Each tool call that names a file is judged on a thread
   of its own, in order (`engine/following.rs`). A restart carries what is not
-  judged yet.
+  judged yet. A Thread that parks first opens again once the rest is judged.
 - **A root from before Projects.** It is asked about before the prompt is taken
   (`Engine::ready_for_prompt`), and again at each Session start.
 - **Which Threads there are.** The Store reads the folder once, when it opens, and

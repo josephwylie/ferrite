@@ -2208,7 +2208,8 @@ impl Server {
             return None;
         };
         let by = *self.stops_by.get_or_insert_with(|| Instant::now() + self.quiesce);
-        let done = self.unsaved.is_empty() && self.factory.pending().is_empty();
+        let done =
+            self.unsaved.is_empty() && self.factory.pending().is_empty() && !self.engine.places_a_park();
         (done || Instant::now() >= by).then_some(why)
     }
 
