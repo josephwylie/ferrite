@@ -249,6 +249,35 @@ impl Server {
         });
     }
 
+    /// Delete `thread`. One from before Projects takes the worktree it was
+    /// made with (`Engine::own_worktree`), by the rules of `remove_worktree`,
+    /// unless another Thread works there, a fork of it: refused that, it
+    /// stays too.
+    pub(crate) fn delete_thread(
+        &mut self,
+        thread: ThreadId,
+        then: impl FnOnce(&mut Server, Result<Option<Done>, ApiError>) + 'static,
+    ) {
+        let delete = move |server: &mut Server, then| {
+            let deleted = server.owing(|server| server.execute(Op::Delete { thread }));
+            server.answer(deleted, then);
+        };
+        let Some(tree) = self.engine.own_worktree(thread) else {
+            return delete(self, then);
+        };
+        let bound = self.engine.threads_in_worktree(&tree);
+        self.apart(move || bound().map_err(failed), move |server, bound| match bound {
+            Err(error) => then(server, Err(error)),
+            Ok(bound) if bound.iter().any(|(other, ..)| *other != thread) => delete(server, then),
+            Ok(_) => server.remove_worktree(tree, move |server, removed| {
+                server.answer(removed, move |server, removed| match removed {
+                    Err(error) if error.code != Code::WorktreeNotFound => then(server, Err(error)),
+                    _ => delete(server, then),
+                });
+            }),
+        });
+    }
+
     /// The saved machines a command can ask instead (`--machine`), each by
     /// its name, with when a paired link's session ends there; one turned
     /// off is left out, since it is never asked. `server_id` is this

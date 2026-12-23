@@ -366,36 +366,6 @@ impl std::fmt::Display for ProvisionError {
 
 impl std::error::Error for ProvisionError {}
 
-/// Deleting a Thread failed — and destroyed nothing.
-#[derive(Debug)]
-pub enum DeleteError {
-    /// The Thread's worktree holds uncommitted work ("clean" exactly as
-    /// `git status` defines it). Deleting would destroy that work, so the
-    /// operator commits, stashes, or discards it first, then deletes.
-    DirtyWorktree {
-        path: std::path::PathBuf,
-    },
-    /// A git operation failed.
-    Git(git_read::GitError),
-    Io(io::Error),
-}
-
-impl std::fmt::Display for DeleteError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            DeleteError::DirtyWorktree { path } => write!(
-                f,
-                "worktree at {} has uncommitted work; commit, stash or discard it first",
-                path.display()
-            ),
-            DeleteError::Git(e) => write!(f, "{e}"),
-            DeleteError::Io(e) => write!(f, "io error deleting thread: {e}"),
-        }
-    }
-}
-
-impl std::error::Error for DeleteError {}
-
 enum ReplacementKind {
     Fresh,
     Handover,
@@ -3029,77 +2999,34 @@ impl Engine {
         }
     }
 
-    /// Delete a Thread for good: its log and directory. Registered project
-    /// worktrees survive as durable, adoptable workspace inventory. Only a
-    /// legacy unregistered worktree binding is removed, and then only when
-    /// no other Thread works in it and it is clean (`git status` defines
-    /// clean); its branch is never deleted.
-    /// A Thread whose log does not read names no binding: its directory
-    /// alone goes, and the Thread is deleted only once it has.
-    pub fn delete(&mut self, thread: ThreadId) -> Result<(), DeleteError> {
+    /// Delete a Thread for good: its log and directory. The worktree it
+    /// works in stays, for the others there and for the worktree menu.
+    /// A Thread whose log does not read is deleted once its directory went.
+    pub fn delete(&mut self, thread: ThreadId) -> io::Result<()> {
         self.parked_listing.moved();
         if self.bootstraps.contains_key(&thread) {
-            return self.park(thread).map_err(DeleteError::Io);
+            return self.park(thread);
         }
-        // Damaged, from a newer Ferrite, missing or held by another
-        // program: whatever keeps a log from reading, the store's delete
-        // below says whether its files went.
-        let legacy = match self.store.facts(thread) {
-            Ok(meta) => match (meta.project_id, meta.workspace) {
-                (None, Some(WorkspaceBinding::Worktree { repo, path })) => Some((repo, path)),
-                _ => None,
-            },
-            Err(error) => {
-                ferrite_core::log!(
-                    "thread {thread}: its log does not read, its directory alone goes: {error}"
-                );
-                None
-            }
-        };
-        // A fork works where its source does: the last Thread there takes
-        // the tree.
-        let legacy = match legacy {
-            Some((_, path)) if self.threads_in_worktree(&path)().map_err(DeleteError::Io)?.iter().any(|(other, ..)| *other != thread) => None,
-            alone => alone,
-        };
-        let live = self
-            .threads
-            .get(&thread)
-            .is_some_and(|state| state.session.is_some());
-
-        let deleted = (|| {
-            if let Some((repo, path)) = legacy {
-                // A worktree already gone by hand leaves nothing to check or
-                // remove; the log's deletion below is all that is left to do.
-                if path.exists() {
-                    if !workspace::is_clean(&path).map_err(DeleteError::Git)? {
-                        return Err(DeleteError::DirtyWorktree { path });
-                    }
-                    // The Session dies before its worktree goes: a live process
-                    // whose cwd is the directory being removed holds it open on
-                    // Windows, and the dirty check above already ruled out any
-                    // work that Session had in flight.
-                    self.threads.remove(&thread);
-                    self.open.retain(|open| *open != thread);
-                    workspace::remove_worktree(&repo, &path).map_err(DeleteError::Git)?;
-                }
-                // The menu forgets the removed tree; the branch stays git's.
-                self.registry
-                    .remove_worktree(&path)
-                    .map_err(DeleteError::Io)?;
-            }
-            self.threads.remove(&thread);
-            self.visible_subjects.remove(&thread);
-            self.open.retain(|open| *open != thread);
-            self.notifications.forget(thread);
-            self.delete_log(thread).map_err(DeleteError::Io)
-        })();
-        // A refused delete may still have ended the Session (see above).
-        if live && !self.threads.contains_key(&thread) {
+        if self.threads.remove(&thread).is_some_and(|state| state.session.is_some()) {
             ferrite_core::log!("thread {thread}: session ended: deleted");
         }
+        self.visible_subjects.remove(&thread);
+        self.open.retain(|open| *open != thread);
+        self.notifications.forget(thread);
+        self.delete_log(thread)
+    }
 
-        deleted
+    /// The worktree `thread` was made with before Projects kept them, which
+    /// goes with it.
+    pub fn own_worktree(&self, thread: ThreadId) -> Option<PathBuf> {
+        let (project, workspace) = match self.threads.get(&thread) {
+            Some(state) => (state.project, state.workspace.clone()),
+            None => self.store.facts(thread).ok().map(|facts| (facts.project_id, facts.workspace))?,
+        };
+        match workspace? {
+            WorkspaceBinding::Worktree { path, .. } if project.is_none() => Some(path),
+            _ => None,
+        }
     }
 
     /// Close a Pane: the Session ends, the log is flushed, and the Thread

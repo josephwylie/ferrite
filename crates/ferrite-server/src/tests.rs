@@ -4593,6 +4593,40 @@ fn no_thread_starts_in_a_worktree_that_is_being_removed() {
     assert!(harness.sessions.try_recv().is_err(), "no agent started");
 }
 
+/// A Thread from before the registry, bound to an unregistered worktree,
+/// takes its clean tree with it, once no other Thread works there. The pump
+/// runs none of the git.
+#[test]
+fn deleting_a_legacy_worktree_thread_removes_its_tree() {
+    use ferrite_engine::workspace::git_for_tests as git;
+    let dir = scratch("delete-legacy-worktree");
+    let repo = repo_in(&dir);
+    let tree = dir.join("legacy-tree");
+    git(&repo, &["worktree", "add", "-q", "-b", "legacy", tree.to_str().unwrap()]);
+    let (thread, fork) = {
+        let store = Store::open(dir.join("threads")).unwrap();
+        let binding = ferrite_core::checkout::WorkspaceBinding::Worktree { repo: repo.clone(), path: tree.clone() };
+        let (thread, mut writer) = store.create(Provider::Claude, None, binding).unwrap();
+        let fork = store.fork(store.log_at(thread, &mut writer), None, None).unwrap();
+        (thread, fork)
+    };
+    let harness = serve_in(dir.clone(), None);
+    let mut window = attach(&harness.address);
+    let mut delete = |id, thread| window.command(id, Op::Delete { thread });
+    let deleted = |reply: ServerMessage| matches!(reply, ServerMessage::Reply { error: None, .. });
+
+    assert!(deleted(delete(1, fork)));
+    assert!(tree.exists(), "the Thread it was forked from works there");
+    std::fs::write(tree.join("notes.txt"), "mine\n").unwrap();
+    assert!(!deleted(delete(2, thread)), "it holds uncommitted work");
+    assert!(dir.join("threads").join(thread.to_string()).exists(), "nothing went");
+    std::fs::remove_file(tree.join("notes.txt")).unwrap();
+    assert!(deleted(delete(3, thread)));
+    assert!(!tree.exists(), "the clean tree is removed");
+    assert!(!dir.join("threads").join(thread.to_string()).exists());
+    assert!(!git(&repo, &["branch", "--list", "legacy"]).trim().is_empty(), "its branch stays");
+}
+
 /// Herdr's worktree rules: a Thread starts in a new worktree on the branch
 /// it names, or opens one that stands; its worktree is removed only when
 /// clean, never forced, and its branch stays.

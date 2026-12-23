@@ -1598,6 +1598,12 @@ impl Server {
                 self.stopping = Some(*when);
                 Ok(None)
             }
+            Op::Delete { thread } => {
+                self.delete_thread(*thread, move |server, deleted| {
+                    server.reply(id, request, deleted.map_err(factory::wire_error));
+                });
+                return None;
+            }
             Op::Task { action: TaskAction::Delete { task } } => {
                 self.delete_task(task.clone(), move |server, deleted| {
                     let deleted = deleted
