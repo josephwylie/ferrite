@@ -46,6 +46,10 @@ impl TranscriptView {
             .or_else(|| first(&|text| !words.words(text).is_empty()));
         let together = together.is_some();
         let Some((block, shown)) = holding.or(texts.first()) else {
+            // Nothing of it is text: its row is what there is to go to.
+            if let Some(row) = landing.message.iter().find_map(|block| self.row_holding(*block)) {
+                self.navigate(Navigate::Cite { row }, cx);
+            }
             return;
         };
         let mut shut = shown.reveals.clone();

@@ -62,11 +62,15 @@ pub(super) struct CitedPassage {
 /// seconds in all, `MOTION_PULSE_TICK_MS` apart.
 const PARSING_LOOKS: usize = 60;
 
-/// The row holding `block`.
+/// The row that shows `block`: a date over a prompt holds the prompt's Block
+/// too, and says nothing of it.
 pub(super) fn row_of(rows: &super::TranscriptRows, block: BlockId) -> Option<usize> {
     rows.rows()
         .iter()
-        .position(|row| row.blocks().iter().any(|candidate| candidate.id == block))
+        .position(|row| {
+            row.kind() != super::rows::RowKind::Divider
+                && row.blocks().iter().any(|candidate| candidate.id == block)
+        })
 }
 
 impl TranscriptView {

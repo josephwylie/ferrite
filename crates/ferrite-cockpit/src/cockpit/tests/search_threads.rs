@@ -8,9 +8,14 @@ use std::path::Path;
 
 /// A log of `turns`, each a prompt and its answer, a minute apart.
 fn log(title: &str, turns: impl IntoIterator<Item = (String, String)>) -> String {
+    log_every(1, title, turns)
+}
+
+fn log_every(minutes: usize, title: &str, turns: impl IntoIterator<Item = (String, String)>) -> String {
     let mut lines = vec![format!(r#"{{"schema":20,"provider":"claude","title":"{title}"}}"#)];
     for (turn, (asked, answered)) in turns.into_iter().enumerate() {
-        let sent_at = format!("2026-10-{:02}T{:02}:{:02}:00Z", 1 + turn / 1440, turn / 60 % 24, turn % 60);
+        let at = turn * minutes;
+        let sent_at = format!("2026-10-{:02}T{:02}:{:02}:00Z", 1 + at / 1440, at / 60 % 24, at % 60);
         for input in [
             Input::Prompt(asked),
             Input::PromptObservation { sent_at, prompt_id: Some(format!("prompt-{turn}")) },
@@ -248,6 +253,28 @@ fn a_message_under_a_long_answer_is_not_pushed_out_of_view(cx: &mut TestAppConte
         assert!(drawn.iter().any(|line| line.contains(words)), "{words} not in {drawn:?}");
         assert_landed(&view, cx);
     }
+}
+
+/// The first prompt of a day stands under its date, and what was thought of
+/// it after it may say the words closer together than it does.
+#[gpui::test]
+fn the_first_prompt_of_a_day_is_gone_to_under_its_date(cx: &mut TestAppContext) {
+    let turns = (0..20).map(|turn| {
+        let asked = if turn == 14 { "when does the harbour open its gate".into() } else { format!("question {turn}") };
+        (asked, format!("answer {turn}"))
+    });
+    let thought = Input::Event(SessionEvent::ThinkingDelta { text: "The harbour gate, they ask.".into() });
+    let thought = serde_json::to_string(&LogRecord::of(&thought, None).unwrap()).unwrap();
+    let mut lines: Vec<_> = log_every(720, "Days", turns).lines().map(str::to_owned).collect();
+    let answer = lines.iter().position(|line| line.contains("answer 14")).unwrap();
+    lines.insert(answer, thought);
+    let (view, _fake, _dir, cx) = over("search-day", &[lines.join("\n") + "\n"], cx);
+    look_for("harbour gate", cx);
+    go(&view, cx);
+    assert_landed(&view, cx);
+    let row = cx.update(|window, _| window.debug_text("view-thread-1")).unwrap_or_default();
+    assert!(row.iter().any(|line| line.contains("open its gate")), "{row:?}");
+    assert!(!row.iter().any(|line| line == "Thought"), "what was thought stays shut: {row:?}");
 }
 
 /// The words in an answer still being written stay put while it grows, and

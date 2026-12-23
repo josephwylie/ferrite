@@ -43,6 +43,13 @@ fn turn_of(blocks: &[Block], at: usize) -> Option<&str> {
     prompt.prompt_id.as_deref()
 }
 
+/// Those of a message's Blocks that say it: what was thought or done before
+/// the next message is logged after it, and was not searched.
+fn said(message: &[Block]) -> Vec<BlockId> {
+    let says = |block: &&Block| matches!(block.body, Body::Prompt(_)) || block.markdown.is_some();
+    message.iter().filter(says).map(|block| block.id).collect()
+}
+
 impl Passage {
     /// `read` round the message at `at` in `thread`'s log; `None` when a
     /// transcript draws nothing of that message.
@@ -64,7 +71,7 @@ impl Passage {
 
     /// The message's Blocks here.
     pub fn message(&self) -> Vec<BlockId> {
-        self.blocks[self.message.clone()].iter().map(|block| block.id).collect()
+        said(&self.blocks[self.message.clone()])
     }
 
     /// The message's Blocks in the Thread's own `live` rows, when it is
@@ -76,7 +83,7 @@ impl Passage {
             block.body == self.blocks[own].body && (turn.is_none() || turn_of(live, *at) == turn)
         });
         let (at, _) = same.next()?;
-        same.next().is_none().then(|| live[at..].iter().take(self.message.len()).map(|block| block.id).collect())
+        same.next().is_none().then(|| said(&live[at..live.len().min(at + self.message.len())]))
     }
 
     /// Its last row: that the Thread goes on, over a `decision` that waits
