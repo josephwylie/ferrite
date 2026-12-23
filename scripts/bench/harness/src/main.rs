@@ -1,4 +1,5 @@
 mod fixture;
+mod lines;
 mod scenarios;
 mod window;
 
@@ -7,6 +8,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use scenarios::{Agent, Before, Composer, Transcript};
+
+#[global_allocator]
+static ALLOCATOR: lines::Counting = lines::Counting;
 
 #[derive(Default)]
 pub struct Sample {
@@ -195,6 +199,32 @@ const METRICS: &[Metric] = &[
                 name: "files10",
                 what: "10 tracked files",
                 run: || scenarios::stamp(10),
+            },
+        ],
+    },
+    Metric {
+        name: "provider-lines",
+        what: "a provider CLI's line to the events its Session sends, on the reader thread",
+        cases: &[
+            Case {
+                name: "claude-stream",
+                what: "4000 text deltas of a word each",
+                run: || lines::claude(false),
+            },
+            Case {
+                name: "claude-tool",
+                what: "60 Bash and Read results, 16 KB to 1.5 MB of text each",
+                run: || lines::claude(true),
+            },
+            Case {
+                name: "codex-stream",
+                what: "4000 text deltas of a word each",
+                run: || lines::codex(false),
+            },
+            Case {
+                name: "codex-tool",
+                what: "60 command results, 16 KB to 1.5 MB of text each",
+                run: || lines::codex(true),
             },
         ],
     },

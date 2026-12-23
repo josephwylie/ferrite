@@ -4,11 +4,17 @@
 # worktree the main checkout's build, so its next `cargo` run compiles only
 # what its branch changes. Runs in Git for Windows' bash.
 #
-# What it does, and why, is as in scripts/warm-worktree.sh. Two things
-# differ. Windows has no APFS clone, so robocopy copies `target/debug`: every
-# byte on NTFS (about a minute, and the build's full size on disk), a clone on
-# a ReFS Dev Drive. And file times are stamped in one Python process, since a
-# `cmp` and a `touch` for each file take minutes here.
+# What it does, and why, is as in scripts/warm-worktree.sh. Three things
+# differ. Windows has no APFS clone, so robocopy copies the build: every byte
+# on NTFS (about a minute, and the build's full size on disk), a clone on a
+# ReFS Dev Drive. File times are stamped in one Python process, since a `cmp`
+# and a `touch` for each file take minutes here. And `target/release` comes
+# along with `target/debug` when the main checkout has one, since
+# scripts/bench builds release and a cold one is several GB a worktree.
+#
+# A worktree is only as warm as the main checkout: run scripts/warm-main.sh
+# there first (on macOS scripts/install-app.sh does), and build there what a
+# release worktree needs.
 #
 # Nothing reclaims a worktree's build on Windows yet
 # (scripts/reclaim-worktree-builds.py needs fcntl and lsof): remove a
@@ -51,11 +57,20 @@ build_dir() {
   (cd "$1" && cargo metadata --no-deps --format-version 1 2>/dev/null) |
     sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p' | sed 's|\\\\|/|g'
 }
-FROM="$(build_dir "$MAIN")/debug"
-TO="$(build_dir "$HERE")/debug"
+FROM="$(build_dir "$MAIN")"
+TO="$(build_dir "$HERE")"
 [ "$FROM" != "$TO" ] || exit 0
-[ -d "$FROM" ] || exit 0
-[ ! -e "$TO" ] || exit 0
+profiles=()
+for profile in debug release; do
+  if [ -d "$FROM/$profile" ] && [ ! -e "$TO/$profile" ]; then
+    profiles+=("$profile")
+  fi
+done
+if [ ${#profiles[@]} -eq 0 ]; then
+  [ -e "$TO/debug" ] ||
+    echo "warm-worktree: $MAIN has no build to give, so the first build here starts cold; run scripts/warm-main.sh there" >&2
+  exit 0
+fi
 
 cd "$HERE"
 python3 - "$MAIN" <<'STAMP'
@@ -80,11 +95,27 @@ for file in untracked + listed("grep", "-lz", "CARGO_MANIFEST_DIR", "--", "crate
 STAMP
 
 # Copied beside its place and moved in, so a copy cut short is never taken
-# for a build directory. robocopy's exit codes below 8 are successes.
-mkdir -p "$(dirname "$TO")"
-rm -rf "$TO.warming"
-MSYS_NO_PATHCONV=1 robocopy "$(cygpath -w "$FROM")" "$(cygpath -w "$TO.warming")" \
-  /E /COPY:DAT /DCOPY:T /MT:32 /NFL /NDL /NJH /NJS /NP >/dev/null || [ $? -lt 8 ]
-mv "$TO.warming" "$TO"
-touch "$TO/.warmed"
-echo "warm-worktree: build directory copied from $MAIN" >&2
+# for a build directory. A build running in the main checkout holds files
+# open and removes others mid-copy: robocopy tries such a file once more and
+# leaves it out (exit code 8), and cargo builds it again here. Only a code
+# of 16 or more is a copy that failed. Its summary gives the bytes it
+# copied: a main checkout that has built next to nothing (cargo makes
+# `debug/` for a build script alone) copies fine and warms nothing, so the
+# size is said, and a small one is called cold.
+mkdir -p "$TO"
+total=0
+said=""
+for profile in "${profiles[@]}"; do
+  rm -rf "$TO/$profile.warming"
+  summary="$(MSYS_NO_PATHCONV=1 robocopy "$(cygpath -w "$FROM/$profile")" "$(cygpath -w "$TO/$profile.warming")" \
+    /E /COPY:DAT /DCOPY:T /MT:32 /R:1 /W:1 /NFL /NDL /NJH /NP /BYTES)" || [ $? -lt 16 ]
+  mv "$TO/$profile.warming" "$TO/$profile"
+  touch "$TO/$profile/.warmed"
+  bytes="$(printf '%s\n' "$summary" | tr -d '\r' | awk '$1 == "Bytes" && $2 == ":" { print $3 }')"
+  total=$((total + ${bytes:-0}))
+  said="$said${said:+, }$profile $(awk -v b="${bytes:-0}" 'BEGIN { printf "%.1f GB", b / 2^30 }')"
+done
+echo "warm-worktree: $said copied from $MAIN" >&2
+if [ "$total" -lt $((1 << 30)) ]; then
+  echo "warm-worktree: that is next to nothing, so the first build here starts cold; run scripts/warm-main.sh in $MAIN" >&2
+fi

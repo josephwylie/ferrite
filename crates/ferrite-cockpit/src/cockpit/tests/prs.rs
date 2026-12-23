@@ -61,6 +61,7 @@ fn comment(kind: WirePrCommentKind, author: &str, body: &str) -> WirePrComment {
         created_at: "2026-11-11".into(),
         resolved: false,
         outdated: false,
+        thread: None,
         replies: Vec::new(),
     }
 }
@@ -83,6 +84,7 @@ fn full_pr() -> WirePr {
         state: WirePrState::Open,
         draft: false,
         head_oid: None,
+        viewer_is_author: false,
         head: "feature/7".into(),
         base: "main".into(),
         merge: ferrite_core::protocol::WireMerge::Clean,

@@ -38,9 +38,10 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use ferrite_core::protocol::{
-    WireCheckStatus, WireMerge, WirePr, WirePrCommentKind, WirePrState, WirePrUnread,
+    WireCheck, WireCheckStatus, WireMerge, WirePr, WirePrComment, WirePrCommentKind, WirePrState,
+    WirePrUnread,
 };
-use ferrite_core::pull_request::{PrSource, PrState, PrTarget};
+use ferrite_core::pull_request::{PrSource, PrState, PrTarget, PrWrite};
 use ferrite_core::ThreadKey;
 use ferrite_ui::components::{tabular, text_button, ButtonKind, IconSize, MenuDoor};
 use ferrite_ui::icons::{self, icon};
@@ -58,9 +59,13 @@ use gpui::{
 };
 
 use crate::PrTab;
-pub use action::PrAction;
+mod words;
+
+pub use action::{check_prompt, PrAction};
+pub use words::Spot;
 use action::{merge_blocked, merges_later, ActionState, PrActions, Retry, Stage};
-use read::{stamp_age, Answer, PrFailure, PrRead, PrReads};
+pub use read::PrAsk;
+use read::{over_last_read, stamp_age, Answer, PrFailure, PrRead, PrReads};
 
 pub mod action;
 pub(crate) mod read;
@@ -238,6 +243,8 @@ pub struct PullRequestView {
     rich: ferrite_pane::rich::TextCache,
     /// What each PR's action in flight has become.
     actions: PrActions,
+    /// What is being written on each PR, and sent.
+    words: words::Words,
     /// When the operator last chose another view of a pull request
     /// (Summary, Guide, Timeline, Code): its body fades in from then.
     picked: Option<std::time::Instant>,
@@ -294,7 +301,7 @@ pub struct PrInputs {
 }
 
 /// What the reader asks of the window.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum PrEvent {
     /// Ask the forge for the PR again: a failed read's Retry, or the read
     /// a failed action's Retry waits on.
@@ -306,8 +313,12 @@ pub enum PrEvent {
     /// Ready for review, Cancel auto-merge, Write guide, or a failed
     /// hand-off's Retry: do it.
     Run(PrTarget, PrAction),
+    /// Have `gh` send words, or resolve a thread, and say so to `sending`.
+    Send(PrTarget, Spot, PrWrite),
     /// `gh` answered the action, whatever it said: read the PR again.
     Written(PrTarget),
+    /// Have the agent fix a failed check.
+    Fix(PrTarget, WireCheck),
     /// Merge pressed: its methods, or to shut them.
     Merge(PrTarget),
     /// The `⋯` pressed: its menu, or to shut it.
@@ -330,6 +341,7 @@ impl PullRequestView {
             reads: PrReads::default(),
             rich: Default::default(),
             actions: PrActions::default(),
+            words: Default::default(),
             picked: None,
         }
     }
@@ -345,10 +357,16 @@ impl PullRequestView {
         self.reads.snapshot(target)
     }
 
-    /// A read of `target` asked for, unless one is out or (without
-    /// `again`) it has been read: the request to wait on.
-    pub fn begin_read(&mut self, target: PrTarget, again: bool) -> Option<u64> {
-        self.reads.begin(target, again)
+    /// A read of `target` asked for, unless `ask` leaves it as it is: the
+    /// request to wait on.
+    pub fn begin_read(&mut self, target: PrTarget, ask: PrAsk) -> Option<u64> {
+        self.reads.begin(target, ask)
+    }
+
+    /// Whether `target`'s checks have yet to end.
+    pub fn checks_run(&self, target: PrTarget) -> bool {
+        let runs = |check: &WireCheck| matches!(check.status, WireCheckStatus::Running | WireCheckStatus::Pending);
+        self.reads.snapshot(target).is_some_and(|pr| pr.state == WirePrState::Open && pr.checks.iter().any(runs))
     }
 
     /// Whether a read of `target` is out.
@@ -394,6 +412,7 @@ impl PullRequestView {
         if !self.wanted.read(&target, cx).unwrap_or(false) {
             self.reads.forget(target);
             self.action_checked(target, cx);
+            self.words.landed(target);
             return;
         }
         let answer = match read {
@@ -420,6 +439,7 @@ impl PullRequestView {
             }),
         };
         if self.reads.finish(target, request, answer) {
+            self.words.landed(target);
             self.action_checked(target, cx);
             cx.notify();
         }
@@ -445,6 +465,7 @@ impl PullRequestView {
         };
         self.reads.retain(kept);
         self.actions.retain(kept);
+        self.words.retain(kept);
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -639,9 +660,9 @@ impl PullRequestView {
         let snapshot = read.and_then(|read| read.snapshot.as_ref());
         let body = match (snapshot, read.and_then(PrRead::failure)) {
             (Some(pr), _) => match tab {
-                PrTab::Summary => self.pr_summary(target, pr, this, cx),
+                PrTab::Summary => self.pr_summary(shown, pr, this, cx),
                 PrTab::Guide => self.pr_guide(target, branch, pr, this),
-                PrTab::Timeline => self.pr_timeline(target, pr),
+                PrTab::Timeline => self.pr_timeline(shown, pr, this, cx),
                 PrTab::Code => code.map_or_else(|| div().into_any_element(), AnyView::into_any_element),
             },
             (None, Some(failure)) => pr_note(failure.note.clone().into()),
@@ -859,7 +880,8 @@ impl PullRequestView {
                 )
             }
             Some(ActionState::Failed { action, error, retry }) => {
-                let again = !action.by_gh() || *retry == Retry::Read;
+                // A check's Fix is there to press again.
+                let again = !action.by_gh() && *action != PrAction::FixCheck || *retry == Retry::Read;
                 let retry = again.then_some(("pr-action-retry", "Retry", true));
                 (
                     format!("{} #{number} failed. {error}", action.working()),
@@ -1073,16 +1095,17 @@ impl PullRequestView {
     /// description's are.
     fn pr_summary(
         &self,
-        target: PrTarget,
+        shown: PrShown,
         pr: &WirePr,
         this: &WeakEntity<Self>,
         cx: &App,
     ) -> AnyElement {
         use ferrite_ui::theme::*;
+        let target = shown.target;
         let checks = (!pr.checks.is_empty()).then(|| {
             let passed = pr.checks.iter().filter(|check| check.status == WireCheckStatus::Success);
             let count = format!("{} of {}", passed.count(), pr.checks.len());
-            pr_group("pr-checks-group", "Checks", count, check_rows(pr, cx))
+            pr_group("pr-checks-group", "Checks", count, self.check_rows(shown, pr, this, cx))
         });
         let comments = (!pr.comments.is_empty()).then(|| {
             let rows = comment_rows(target, pr, this, cx);
@@ -1175,12 +1198,18 @@ impl PullRequestView {
     /// Timeline: the conversation as the forge's read lists it, newest
     /// first (T3's default order): each entry's code context, its
     /// resolved or outdated mark, and its replies beneath.
-    fn pr_timeline(&self, target: PrTarget, pr: &WirePr) -> AnyElement {
+    /// The PR of the Thread's branch has a card to review it over them, and
+    /// each thread its reply and resolve.
+    fn pr_timeline(&self, shown: PrShown, pr: &WirePr, this: &WeakEntity<Self>, cx: &App) -> AnyElement {
         use ferrite_ui::theme::*;
-        if pr.comments.is_empty() {
+        let target = shown.target;
+        let review = shown.branch.then(|| self.review_card(target, pr, this, cx)).flatten();
+        if pr.comments.is_empty() && review.is_none() {
             return pr_note("No comments yet".into());
         }
-        let entries = pr.comments.iter().enumerate().map(|(index, comment)| {
+        let entry = |(index, comment): (usize, &WirePrComment)| {
+            let thread = comment.thread.as_ref().filter(|_| shown.branch);
+            let thread = thread.and_then(|thread| self.thread_foot(target, index, comment.resolved, thread, this, cx));
             let kind = match comment.kind {
                 WirePrCommentKind::Review => "reviewed",
                 WirePrCommentKind::Finding => "commented on",
@@ -1317,8 +1346,11 @@ impl PullRequestView {
                             ),
                         )
                 }))
-        });
+                .children(thread)
+        };
+        let entries: Vec<_> = pr.comments.iter().enumerate().map(entry).collect();
         pr_scroll("pr-timeline")
+            .children(review)
             .children(entries)
             .when(pr.more_comments(), |timeline| {
                 timeline.child(pr_more(
@@ -1332,9 +1364,12 @@ impl PullRequestView {
 }
 
 impl Render for PullRequestView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         match self.inputs.read(&(), cx) {
-            Some(inputs) => self.surface(inputs, cx),
+            Some(inputs) => {
+                self.ready_words(inputs.shown, window, cx);
+                self.surface(inputs, cx)
+            }
             None => div().into_any_element(),
         }
     }
@@ -1351,14 +1386,12 @@ fn pr_failed(
     cx: &gpui::App,
 ) -> AnyElement {
     use ferrite_ui::theme::*;
-    let said = if stale {
-        format!(
-            "{}. Showing the last read. {}",
-            failure.headline(),
-            failure.note
-        )
-    } else {
-        failure.note.clone()
+    let said = div().id("pr-failed-why").flex_1().min_w_0().whitespace_normal();
+    let said = match stale {
+        true => said
+            .child(over_last_read(failure.headline()))
+            .tooltip(ferrite_ui::menu::tooltip(failure.note.clone())),
+        false => said.child(SharedString::from(failure.note.clone())),
     };
     let retry = text_button("pr-retry", ButtonKind::Plain, "Retry", false, cx)
         .debug_selector(|| "pr-retry".into())
@@ -1381,13 +1414,7 @@ fn pr_failed(
         .border_b(px(HAIRLINE_W))
         .border_color(LINE)
         .text_color(rgb(DANGER))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .whitespace_normal()
-                .child(SharedString::from(said)),
-        )
+        .child(said)
         .child(retry)
         .into_any_element()
 }
@@ -1424,55 +1451,78 @@ fn pr_group(
         .children(rows)
 }
 
-/// The checks as the prototype's PR tab rolls them up: each that has not
-/// passed a row of its own over its state, first; then those that passed
-/// as one row naming them over "All pass", or over how many when others
-/// did not. A row opens its run on the forge, the passed row the PR's
-/// checks there.
-fn check_rows(pr: &WirePr, cx: &App) -> Vec<AnyElement> {
-    use ferrite_ui::theme::*;
-    let checks_page = format!("{}/checks", pr.url);
-    let open = |url: String| move |_: &ClickEvent, _: &mut Window, cx: &mut App| cx.open_url(&url);
-    let mut rows: Vec<AnyElement> = pr
-        .checks
-        .iter()
-        .enumerate()
-        .filter(|(_, check)| check.status != WireCheckStatus::Success)
-        .map(|(index, check)| {
-            let (mark, state) = match check.status {
-                WireCheckStatus::Failure => (Some(Mark::Dot(DANGER)), "Failed"),
-                WireCheckStatus::Running => (Some(Mark::Working), "Running"),
-                WireCheckStatus::Pending => (Some(Mark::Working), "Waiting"),
-                WireCheckStatus::Skipped => (None, "Skipped"),
-                WireCheckStatus::Success | WireCheckStatus::Unknown => (None, "Unknown"),
+impl PullRequestView {
+    /// The checks as the prototype's PR tab rolls them up: each that has not
+    /// passed a row of its own over its state, first; then those that passed
+    /// as one row naming them over "All pass", or over how many when others
+    /// did not. A row opens its run on the forge, the passed row the PR's
+    /// checks there. A failed one of an open PR has Fix, which hands it to
+    /// the agent.
+    fn check_rows(&self, shown: PrShown, pr: &WirePr, this: &WeakEntity<Self>, cx: &App) -> Vec<AnyElement> {
+        let target = shown.target;
+        let fixes = shown.branch && !PrTone::of_snapshot(pr).settled();
+        let busy = self.actions.pending(target);
+        use ferrite_ui::theme::*;
+        let checks_page = format!("{}/checks", pr.url);
+        let open = |url: String| move |_: &ClickEvent, _: &mut Window, cx: &mut App| cx.open_url(&url);
+        let mut rows: Vec<AnyElement> = pr
+            .checks
+            .iter()
+            .enumerate()
+            .filter(|(_, check)| check.status != WireCheckStatus::Success)
+            .map(|(index, check)| {
+                let (mark, state) = match check.status {
+                    WireCheckStatus::Failure => (Some(Mark::Dot(DANGER)), "Failed"),
+                    WireCheckStatus::Running => (Some(Mark::Working), "Running"),
+                    WireCheckStatus::Pending => (Some(Mark::Working), "Waiting"),
+                    WireCheckStatus::Skipped => (None, "Skipped"),
+                    WireCheckStatus::Success | WireCheckStatus::Unknown => (None, "Unknown"),
+                };
+                let url = check.url.clone().unwrap_or_else(|| checks_page.clone());
+                let row = group_row(("pr-check", index), mark, check.name.clone(), state, cx)
+                    .debug_selector(move || format!("pr-check-{index}"))
+                    .on_click(open(url));
+                if !fixes || check.status != WireCheckStatus::Failure {
+                    return row.into_any_element();
+                }
+                let failed = check.clone();
+                let fix = text_button(("pr-check-fix", index), ButtonKind::Plain, "Fix", busy, cx)
+                    .debug_selector(move || format!("pr-check-fix-{index}"))
+                    .on_click(on(this, move |_, _: &ClickEvent, _, cx| {
+                        cx.emit(PrEvent::Fix(target, failed.clone()))
+                    }));
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(S4))
+                    // The row reaches past its words by its own inset.
+                    .pr(px(S4))
+                    .child(div().flex_1().min_w_0().child(row))
+                    .child(fix)
+                    .into_any_element()
+            })
+            .collect();
+        let passed: Vec<&str> = pr
+            .checks
+            .iter()
+            .filter(|check| check.status == WireCheckStatus::Success)
+            .map(|check| check.name.as_str())
+            .collect();
+        if !passed.is_empty() {
+            let meta = if rows.is_empty() {
+                "All pass".to_string()
+            } else {
+                format!("{} pass", passed.len())
             };
-            let url = check.url.clone().unwrap_or_else(|| checks_page.clone());
-            group_row(("pr-check", index), mark, check.name.clone(), state, cx)
-                .debug_selector(move || format!("pr-check-{index}"))
-                .on_click(open(url))
-                .into_any_element()
-        })
-        .collect();
-    let passed: Vec<&str> = pr
-        .checks
-        .iter()
-        .filter(|check| check.status == WireCheckStatus::Success)
-        .map(|check| check.name.as_str())
-        .collect();
-    if !passed.is_empty() {
-        let meta = if rows.is_empty() {
-            "All pass".to_string()
-        } else {
-            format!("{} pass", passed.len())
-        };
-        rows.push(
-            group_row("pr-checks-passed", Some(Mark::Dot(OK)), passed.join(", "), meta, cx)
-                .debug_selector(|| "pr-checks-passed".into())
-                .on_click(open(checks_page))
-                .into_any_element(),
-        );
+            rows.push(
+                group_row("pr-checks-passed", Some(Mark::Dot(OK)), passed.join(", "), meta, cx)
+                    .debug_selector(|| "pr-checks-passed".into())
+                    .on_click(open(checks_page))
+                    .into_any_element(),
+            );
+        }
+        rows
     }
-    rows
 }
 
 /// The comments as the prototype's PR tab lists them: each its bubble,

@@ -1771,9 +1771,9 @@ impl CockpitView {
             window.focus(&wanted, cx);
         }
         // So does a Panel body that reads its own keys: "Open a surface",
-        // pressed, or a Files editor or filter being typed in. Not under a sheet.
+        // pressed, a Files editor or filter being typed in, or words for a PR. Not under a sheet.
         let panel_keys_held = !self.sheet_up(cx)
-            && (self.panel.keys.contains_focused(window, cx) || self.panel_control_focused(window, cx));
+            && (self.panel_keys_held(window, cx) || self.panel_control_focused(window, cx));
         let field_holds_keyboard = self.field_holds_keyboard(&wanted, window, cx);
         let dialog_took_focus = self.focus_shown_dialogs(window, cx);
         // Here, before focus is handed out: a page's dialog is modal and

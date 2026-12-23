@@ -34,7 +34,7 @@ pub(super) fn request_only<T: Send + 'static>(
         .stderr(Stdio::null())
         .spawn()?;
     #[cfg(windows)]
-    let job = super::super::job::SessionJob::assign_or_reap(&mut child)?;
+    let job = ferrite_core::job::Job::assign_or_reap(&mut child)?;
     let stdin = child.stdin.take().expect("stdin was piped");
     let stdout = child.stdout.take().expect("stdout was piped");
     let (tx, rx) = mpsc::sync_channel(1);
@@ -83,8 +83,11 @@ pub(super) fn response(reader: &mut impl BufRead, id: u64) -> io::Result<Value> 
                 "Codex closed during discovery",
             ));
         }
-        if let Some(result) = super::wire::parse_response(&line, id) {
-            return result.map_err(io::Error::other);
+        let Ok(frame) = serde_json::from_str(&line) else {
+            continue;
+        };
+        if let Some(result) = super::wire::parse_response(&frame, id) {
+            return result.cloned().map_err(io::Error::other);
         }
     }
 }

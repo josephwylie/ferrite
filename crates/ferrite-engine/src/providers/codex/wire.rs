@@ -1,11 +1,11 @@
-//! One stdout line of `codex app-server` JSON-RPC to at most one SessionEvent.
+//! One frame of `codex app-server` JSON-RPC to at most one SessionEvent.
 //!
-//! The vendor extends this protocol without notice, so every line is read as
+//! The vendor extends this protocol without notice, so every frame is read as
 //! a `Value` and anything unrecognised — new notification methods, changed
 //! field types, outright junk — is silently nothing rather than an error.
 //!
 //! Two kinds of line matter. Notifications and server requests are stateless
-//! and go through [`parse_line`]. *Responses* only mean something against the
+//! and go through [`parse_frame`]. *Responses* only mean something against the
 //! request their id echoes, so the reader correlates the two handshake
 //! responses itself and reads them with [`parse_response`] and
 //! [`parse_thread_response`]; every other response — turn/start
@@ -357,11 +357,10 @@ pub(super) struct ThreadHandshake {
 }
 
 /// `None` means "nothing Ferrite models": MCP startup chatter, thread status
-/// flips, retry diagnostics, acknowledgement responses, unparseable junk.
-pub(super) fn parse_line(line: &str) -> Option<SessionEvent> {
-    let value: Value = serde_json::from_str(line).ok()?;
-    let method = value.get("method")?.as_str()?;
-    let params = value.get("params")?;
+/// flips, retry diagnostics, acknowledgement responses.
+pub(super) fn parse_frame(frame: &Value) -> Option<SessionEvent> {
+    let method = frame.get("method")?.as_str()?;
+    let params = frame.get("params")?;
     match method {
         "item/agentMessage/delta" => Some(SessionEvent::TextDelta {
             text: params.get("delta")?.as_str()?.to_string(),
@@ -394,19 +393,19 @@ pub(super) fn parse_line(line: &str) -> Option<SessionEvent> {
             diff: params.get("diff")?.as_str()?.into(),
         }),
         "item/commandExecution/requestApproval" => {
-            parse_approval_request(&value, params, "commandExecution")
+            parse_approval_request(frame, params, "commandExecution")
         }
-        "item/fileChange/requestApproval" => parse_approval_request(&value, params, "fileChange"),
+        "item/fileChange/requestApproval" => parse_approval_request(frame, params, "fileChange"),
         "item/tool/requestUserInput" => {
-            super::questions::decode_native(params, rpc_id_string(value.get("id")?)?)
+            super::questions::decode_native(params, rpc_id_string(frame.get("id")?)?)
                 .map(|decision| SessionEvent::DecisionRequested { decision })
         }
         "mcpServer/elicitation/request" => {
-            super::questions::decode_elicitation(params, rpc_id_string(value.get("id")?)?)
+            super::questions::decode_elicitation(params, rpc_id_string(frame.get("id")?)?)
                 .map(|decision| SessionEvent::DecisionRequested { decision })
         }
         "item/permissions/requestApproval" => {
-            super::questions::decode_permissions(params, rpc_id_string(value.get("id")?)?)
+            super::questions::decode_permissions(params, rpc_id_string(frame.get("id")?)?)
                 .map(|decision| SessionEvent::DecisionRequested { decision })
         }
         // Codex pursues an active goal on its own, unasked (ADR 0032).
@@ -443,19 +442,16 @@ pub(super) struct Decoder {
     threads: std::collections::BTreeMap<String, ContentDecoder>,
 }
 impl Decoder {
-    pub fn parse(&mut self, line: &str) -> Vec<SessionEvent> {
-        let Ok(value) = serde_json::from_str::<Value>(line) else {
-            return vec![];
-        };
-        let thread = value["params"]["threadId"].as_str().unwrap_or("");
-        let method = value["method"].as_str().unwrap_or("");
+    pub fn parse(&mut self, frame: &Value) -> Vec<SessionEvent> {
+        let thread = frame["params"]["threadId"].as_str().unwrap_or("");
+        let method = frame["method"].as_str().unwrap_or("");
         if !method.starts_with("item/") && method != "turn/completed" {
-            return parse_events(line);
+            return parse_events(frame);
         }
         if self.threads.len() >= 128 && !self.threads.contains_key(thread) {
-            return parse_events(line);
+            return parse_events(frame);
         }
-        let events = self.threads.entry(thread.into()).or_default().parse(line);
+        let events = self.threads.entry(thread.into()).or_default().parse(frame);
         if method == "turn/completed" {
             self.threads.remove(thread);
         }
@@ -487,12 +483,9 @@ impl ContentDecoder {
         true
     }
 
-    fn parse(&mut self, line: &str) -> Vec<SessionEvent> {
-        let Ok(value) = serde_json::from_str::<Value>(line) else {
-            return vec![];
-        };
-        let p = &value["params"];
-        let method = value["method"].as_str().unwrap_or("");
+    fn parse(&mut self, frame: &Value) -> Vec<SessionEvent> {
+        let p = &frame["params"];
+        let method = frame["method"].as_str().unwrap_or("");
         let id = p["itemId"]
             .as_str()
             .or(p["item"]["id"].as_str())
@@ -525,20 +518,17 @@ impl ContentDecoder {
             None
         };
         let mut events = synthetic_start.into_iter().collect::<Vec<_>>();
-        events.extend(parse_events(line));
+        events.extend(parse_events(frame));
         events
     }
 }
 
 /// One native observation can carry content, a status, and a boundary. Keep
 /// those facts together at ingestion rather than silently choosing one.
-pub(super) fn parse_events(line: &str) -> Vec<SessionEvent> {
-    let Ok(value) = serde_json::from_str::<Value>(line) else {
-        return vec![];
-    };
-    let params = &value["params"];
-    let method = value["method"].as_str().unwrap_or("");
-    let mut events: Vec<_> = parse_line(line)
+pub(super) fn parse_events(frame: &Value) -> Vec<SessionEvent> {
+    let params = &frame["params"];
+    let method = frame["method"].as_str().unwrap_or("");
+    let mut events: Vec<_> = parse_frame(frame)
         .into_iter()
         .map(|event| match event {
             SessionEvent::ReasoningSummaryDelta {
@@ -1238,24 +1228,23 @@ pub(super) fn input_items(text: &str, skills: &[SessionCommand], cwd: Option<&Pa
     items
 }
 
-/// Is this line the response to request `id`? `Some(Ok)` carries its result,
+/// Is this frame the response to request `id`? `Some(Ok)` carries its result,
 /// `Some(Err)` the server's error message — a refused thread/start must fail
 /// spawn with the server's own words, not a timeout. Server requests use a
 /// separate ID space: a matching ID never makes a method-bearing frame a
 /// response to one of our requests.
-pub(in crate::providers) fn parse_response(line: &str, id: u64) -> Option<Result<Value, String>> {
-    let value: Value = serde_json::from_str(line).ok()?;
-    if value.get("method").is_some() || value.get("id")?.as_u64()? != id {
+pub(in crate::providers) fn parse_response(frame: &Value, id: u64) -> Option<Result<&Value, String>> {
+    if frame.get("method").is_some() || frame.get("id")?.as_u64()? != id {
         return None;
     }
-    if let Some(error) = value.get("error") {
+    if let Some(error) = frame.get("error") {
         let message = error
             .get("message")
             .and_then(Value::as_str)
             .unwrap_or("unexplained JSON-RPC error");
         return Some(Err(format!("{message} ({error})")));
     }
-    Some(Ok(value.get("result")?.clone()))
+    Some(Ok(frame.get("result")?))
 }
 
 /// The thread/start (or thread/resume) result: the Session's identity and its
@@ -1314,6 +1303,14 @@ mod tests {
     }
 
     use super::*;
+
+    fn parse_line(line: &str) -> Option<SessionEvent> {
+        parse_frame(&serde_json::from_str(line).ok()?)
+    }
+
+    fn parse_response(line: &str, id: u64) -> Option<Result<Value, String>> {
+        super::parse_response(&serde_json::from_str(line).ok()?, id).map(|result| result.cloned())
+    }
 
     const FIXTURE: &str = include_str!("../../../tests/fixtures/codex-hello-0.149.1.jsonl");
 
