@@ -110,6 +110,17 @@ pub struct ResumePoint {
     pub drops: Option<String>,
 }
 
+impl ResumePoint {
+    pub(super) fn record(&self) -> Record {
+        Record::ResumeAt {
+            session: self.session.clone(),
+            at: self.at.clone(),
+            fork: self.fork,
+            drops: self.drops.clone(),
+        }
+    }
+}
+
 /// The last provider switch a log records, and what the next prompt on
 /// the new provider owes it.
 pub struct Handover {

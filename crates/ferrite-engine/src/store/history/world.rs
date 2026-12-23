@@ -62,7 +62,7 @@ impl World {
         for _ in 0..world.rng.below(30) {
             world.step();
         }
-        world.writer.flush_fully().unwrap();
+        world.writer.write_fully().unwrap();
         id
     }
 

@@ -131,7 +131,8 @@ impl World {
             checkout: checkout.clone(),
         };
         let (thread, _) = engine.store.create(Provider::Claude, None, binding).unwrap();
-        engine.revive(thread).unwrap();
+        engine.revive(thread, None).unwrap();
+        engine.await_openings();
         World {
             engine,
             thread,
@@ -168,6 +169,11 @@ impl World {
     fn pick(&mut self, model: &str) {
         self.engine.set_model(self.thread, Some(model.into())).unwrap();
         self.engine.pump();
+        // A switch is made once its line is on disk.
+        while self.engine.threads[&self.thread].replacement.is_some() {
+            std::thread::sleep(Duration::from_millis(1));
+            self.engine.pump();
+        }
     }
 
     fn end_turn(&mut self) {
@@ -276,7 +282,8 @@ fn a_pin_outranks_the_active_account_until_it_is_cleared() {
     world.end_turn();
 
     world.engine.park(world.thread).unwrap();
-    world.engine.revive(world.thread).unwrap();
+    world.engine.revive(world.thread, None).unwrap();
+    world.engine.await_openings();
     assert_eq!(world.wire(), (wire("home"), Some(wire("home"))), "revived pinned");
 
     world.engine.pin_account(world.thread, None).unwrap();

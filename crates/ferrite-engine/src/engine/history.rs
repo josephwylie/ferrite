@@ -3,18 +3,23 @@
 //! Engine and replayed once after that prefix, without writing them again.
 
 use super::*;
+use crate::store::LogAt;
 use std::sync::mpsc::{self, SyncSender};
 
 pub(super) struct Request {
+    asked: Asked,
+    log: LogAt,
+}
+
+struct Asked {
     thread: ThreadId,
     key: AgentKey,
     generation: u64,
     serial: u64,
-    through: u64,
 }
 
 pub(super) struct Completed {
-    request: Request,
+    request: Asked,
     inputs: Result<Vec<ActivityInput>, LoadError>,
 }
 
@@ -39,9 +44,9 @@ impl Loader {
             .name("ferrite-child-history".into())
             .spawn(move || {
                 while let Ok(request) = receive.recv() {
-                    let inputs =
-                        store.agent_inputs_at(request.thread, &request.key, request.through);
-                    if send.send(Completed { request, inputs }).is_err() {
+                    let Request { asked, log } = request;
+                    let inputs = store.agent_inputs_at(log, &asked.key);
+                    if send.send(Completed { request: asked, inputs }).is_err() {
                         break;
                     }
                 }
@@ -148,16 +153,15 @@ impl Engine {
         if self.history_loader.is_none() {
             self.history_loader = Some(Loader::start(self.store.dir().to_path_buf())?);
         }
-        let through = state.writer.checkpoint().inspect_err(|error| {
-            state.report_store_error(io::Error::new(error.kind(), error.to_string()));
-        })?;
         let serial = next_generation();
         let request = Request {
-            thread,
-            key: key.clone(),
-            generation: state.generation,
-            serial,
-            through,
+            asked: Asked {
+                thread,
+                key: key.clone(),
+                generation: state.generation,
+                serial,
+            },
+            log: self.store.log_at(thread, &mut state.writer),
         };
         self.history_loader
             .as_ref()
@@ -214,12 +218,11 @@ impl Engine {
             return changes;
         };
         for completed in loader.results.try_iter() {
-            let Request {
+            let Asked {
                 thread,
                 key,
                 generation,
                 serial,
-                ..
             } = completed.request;
             let Some(state) = self.threads.get_mut(&thread) else {
                 continue;
@@ -343,7 +346,8 @@ pub(super) fn gated_loader() -> (Loader, impl FnOnce(&Store)) {
     let (send, results) = mpsc::sync_channel(8);
     (Loader { requests, results }, move |store: &Store| {
         let request = receive.try_recv().expect("history was requested");
-        let inputs = store.agent_inputs_at(request.thread, &request.key, request.through);
-        send.send(Completed { request, inputs }).unwrap();
+        let Request { asked, log } = request;
+        let inputs = store.agent_inputs_at(log, &asked.key);
+        send.send(Completed { request: asked, inputs }).unwrap();
     })
 }

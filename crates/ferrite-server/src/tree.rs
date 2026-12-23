@@ -5,13 +5,14 @@
 //! and once it asks nothing for `HOLD_QUIET`.
 
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use ferrite_core::chunked::Cancellation;
 use ferrite_engine::connection::{ClientId, Heard};
 use ferrite_core::protocol::{Done, ErrorCode, WireError};
+use ferrite_core::settings::Settings;
 use ferrite_core::tree::{Request, Session};
 
 use super::failed;
@@ -25,23 +26,29 @@ pub(super) const MOST: usize = 16;
 pub(super) struct Lane {
     asked: Sender<(u64, Request)>,
     gone: Cancellation,
-    settings_changed: Arc<AtomicBool>,
+    /// This machine's settings, read again after an op wrote them.
+    settings: Arc<Mutex<Option<Settings>>>,
 }
 
 impl Lane {
     /// Each answer goes to the pump on `heard`.
-    pub(super) fn open(client: ClientId, heard: Sender<Heard>) -> Self {
-        Self::serving(client, heard, || Session::installing(ferrite_engine::providers::plugin_installs()))
+    pub(super) fn open(client: ClientId, heard: Sender<Heard>, settings_dir: PathBuf) -> Self {
+        Self::serving(client, heard, settings_dir, || Session::installing(ferrite_engine::providers::plugin_installs()))
     }
 
     /// `open`, its ops run by the Session `session` makes on the Lane's
     /// own thread.
-    pub(super) fn serving(client: ClientId, heard: Sender<Heard>, session: impl FnOnce() -> Session + Send + 'static) -> Self {
+    pub(super) fn serving(
+        client: ClientId,
+        heard: Sender<Heard>,
+        settings_dir: PathBuf,
+        session: impl FnOnce() -> Session + Send + 'static,
+    ) -> Self {
         let (asked, asks) = mpsc::channel::<(u64, Request)>();
         let gone = Cancellation::default();
         let going = gone.clone();
-        let settings_changed = Arc::new(AtomicBool::new(false));
-        let changed = Arc::clone(&settings_changed);
+        let settings = Arc::new(Mutex::new(None));
+        let changed = Arc::clone(&settings);
         std::thread::spawn(move || {
             ferrite_core::spawn::serve_the_operator();
             let mut session = session();
@@ -58,7 +65,14 @@ impl Lane {
                         .map(|reply| Some(Done::Tree { reply }))
                         .map_err(refused);
                         if session.take_settings_changed() {
-                            changed.store(true, Ordering::Release);
+                            match Settings::load(&settings_dir) {
+                                Ok(settings) => {
+                                    *changed.lock().unwrap_or_else(PoisonError::into_inner) = Some(settings);
+                                }
+                                Err(error) => {
+                                    ferrite_core::log!("server: settings.json could not be read: {error}");
+                                }
+                            }
                         }
                         if heard.send(Heard::Answered(client, request, answer)).is_err() {
                             return;
@@ -69,15 +83,16 @@ impl Lane {
                 }
             }
         });
-        Self { asked, gone, settings_changed }
+        Self { asked, gone, settings }
     }
 
     pub(super) fn ask(&self, request: u64, operation: Request) {
         let _ = self.asked.send((request, operation));
     }
 
-    pub(super) fn take_settings_changed(&self) -> bool {
-        self.settings_changed.swap(false, Ordering::AcqRel)
+    /// This machine's settings, if an op wrote them since this was asked.
+    pub(super) fn take_settings(&self) -> Option<Settings> {
+        self.settings.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 }
 

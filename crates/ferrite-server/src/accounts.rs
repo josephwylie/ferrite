@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ferrite_core::account::{Account, AccountId, AccountLabel, AccountSet, ActiveAccounts, Held, Record, Token, TOKEN_LIFETIME_MS};
 use ferrite_core::endpoint::{Address, Endpoint, EndpointName, Hosting, Kind, Reported, Whose};
-use ferrite_core::machine::remote::{random_secret, write_private};
+use ferrite_core::machine::remote::random_secret;
 use ferrite_core::protocol::{
     AccountsStep, Done, ErrorCode, ServerMessage, WireError, WireHeldAccount, WireHeldEndpoint, WireHeldStatus,
     WireHosting, WireReported, Withheld,
@@ -32,6 +32,7 @@ use ferrite_core::protocol::{
 use ferrite_core::server::ServerId;
 use ferrite_core::provider::Provider;
 use ferrite_engine::connection::Heard;
+use ferrite_engine::store::{Change, Document, Documents, Receipt};
 use ferrite_engine::providers::sign_in::{Finished, SignIn};
 use ferrite_engine::providers::endpoint::Unanswered;
 use ferrite_engine::providers::Backing;
@@ -151,6 +152,7 @@ struct Records {
 /// This machine's copy of the set, and what is this machine's own: the
 /// expiry warnings given here, and how it hosts each Endpoint it is home
 /// to and what that server last said of itself.
+#[derive(Clone)]
 struct Replica {
     set: AccountSet,
     warned: BTreeMap<AccountId, BTreeSet<u16>>,
@@ -346,34 +348,42 @@ pub(crate) struct Accounts {
     vault: Vault,
     /// What this machine is called, for a start that fails here.
     machine: String,
-    copy: Mutex<Replica>,
+    documents: Documents,
+    copy: Mutex<Document<Replica>>,
 }
 
 impl Accounts {
-    /// The copy kept in `settings`, of the Server `home`.
-    pub(crate) fn open(settings: &Path, vault: Vault, home: ServerId) -> Self {
+    /// The copy kept in `settings`, of the Server `home`, saved through the
+    /// lanes `documents` hands to.
+    pub(crate) fn open(documents: &Documents, settings: &Path, vault: Vault, home: ServerId) -> Self {
+        let documents = documents.unasked();
         let dir = settings.join("accounts");
-        let records = match std::fs::read(dir.join("accounts.json")) {
-            Ok(bytes) => serde_json::from_slice::<Records>(&bytes).unwrap_or_else(|error| {
+        let records = match documents.read(&dir.join("accounts.json")) {
+            Ok(None) => Records::default(),
+            Ok(Some(bytes)) => serde_json::from_slice::<Records>(&bytes).unwrap_or_else(|error| {
                 ferrite_core::log!("server: the held accounts could not be read: {error}");
                 Records::default()
             }),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Records::default(),
             Err(error) => {
                 ferrite_core::log!("server: the held accounts could not be read: {error}");
                 Records::default()
             }
         };
         Self {
+            documents,
             dir,
             vault,
             machine: super::delegates::this_computer(),
-            copy: Mutex::new(Replica::read(records, home)),
+            copy: Mutex::new(Document::new(Replica::read(records, home))),
         }
     }
 
-    fn copy(&self) -> MutexGuard<'_, Replica> {
-        self.copy.lock().unwrap_or_else(PoisonError::into_inner)
+    /// The copy as it was last changed, saved yet or not. Nothing waits for
+    /// the disk while it is held.
+    fn copy(&self) -> MutexGuard<'_, Document<Replica>> {
+        let mut copy = self.copy.lock().unwrap_or_else(PoisonError::into_inner);
+        copy.settle();
+        copy
     }
 
     /// Each provider's active account here, as a Thread runs on it.
@@ -381,33 +391,47 @@ impl Accounts {
         self.copy().set.in_effect()
     }
 
-    fn save(&self, copy: &Replica) -> io::Result<()> {
-        let bytes = serde_json::to_vec_pretty(&copy.records())?;
-        write_private(&self.dir.join("accounts.json"), &bytes)
+    /// Change `copy` to `next`, saved once `after` is.
+    fn change(&self, copy: &mut Document<Replica>, next: Replica, after: Option<Receipt>) -> io::Result<Receipt> {
+        let whole = Change::Private(serde_json::to_vec_pretty(&next.records())?);
+        let mut handed = None;
+        copy.change(next, |mut made_from| {
+            made_from.extend(after);
+            let receipt = self.documents.promise(self.dir.join("accounts.json"), whole, made_from)?;
+            Ok(handed.insert(receipt).clone())
+        })?;
+        Ok(handed.expect("it was handed over"))
+    }
+
+    /// `change` for what nobody asked for: refused, it is only logged.
+    fn note(&self, copy: &mut Document<Replica>, next: Replica) {
+        if let Err(error) = self.change(copy, next, None) {
+            ferrite_core::log!("server: the held accounts could not be written: {error}");
+        }
     }
 
     /// Make `account` `provider`'s active one as set at `set_ms`, unless a
-    /// later setting stands: whether it changed. Set by the operator here
+    /// later setting stands: its save, if it changed. Set by the operator here
     /// (`asked`), a held account this machine lacks, or another
     /// provider's, is refused in words that name it and the machine; one
     /// a window carries from another machine is taken, and a Thread on it
     /// fails its start here by name until the account arrives.
-    fn activate(&self, provider: Provider, account: Account, set_ms: i64, asked: bool) -> Result<bool, String> {
+    fn activate(&self, provider: Provider, account: Account, set_ms: i64, asked: bool) -> io::Result<Option<Receipt>> {
         let mut copy = self.copy();
         if let (true, Account::Held(id)) = (asked, &account) {
-            let held = copy.held(id, &self.machine)?;
+            let held = copy.held(id, &self.machine).map_err(io::Error::other)?;
             if held.endpoint().is_some() {
-                return Err(endpoint_refused(id));
+                return Err(io::Error::other(endpoint_refused(id)));
             }
             if held.provider() != provider {
-                return Err(format!("{} is a {} account, not a {provider} one", called(id, held), held.provider()));
+                return Err(io::Error::other(format!("{} is a {} account, not a {provider} one", called(id, held), held.provider())));
             }
         }
-        let changed = copy.set.activate(provider, account, set_ms);
-        if changed {
-            self.save(&copy).map_err(|error| error.to_string())?;
+        let mut next = Replica::clone(&copy);
+        if !next.set.activate(provider, account, set_ms) {
+            return Ok(None);
         }
-        Ok(changed)
+        self.change(&mut copy, next, None).map(Some)
     }
 
     /// The accounts held here, with how each token stands at `now_ms`.
@@ -430,9 +454,17 @@ impl Accounts {
     }
 
     /// Keep `token` as `record`'s account, unless its record here changed
-    /// later: whether it was kept. A token made at another time is a
-    /// renewal, warned of afresh.
+    /// later: whether it was kept. It waits for the disk.
     fn put(&self, record: Record, token: &Withheld, by: By) -> io::Result<bool> {
+        match self.promise_put(record, token, by)? {
+            Some(saved) => saved.wait().map(|()| true).map_err(io::Error::other),
+            None => Ok(false),
+        }
+    }
+
+    /// `put`, answering with its save. A token made at another time is a
+    /// renewal, warned of afresh.
+    fn promise_put(&self, record: Record, token: &Withheld, by: By) -> io::Result<Option<Receipt>> {
         if !well_formed(&record.id) {
             return Err(io::Error::other(format!("{:?} is no account id", record.id.as_str())));
         }
@@ -443,7 +475,7 @@ impl Accounts {
         let mut copy = self.copy();
         let standing = copy.set.record(&record.id);
         let hosting = match by {
-            By::Sync if standing == Some(&record) => return Ok(false),
+            By::Sync if standing == Some(&record) => return Ok(None),
             By::Sync if copy.homed_here(Some(&record)) || copy.homed_here(standing) => {
                 return Err(io::Error::other(format!(
                     "{} was added on {}, its home, which alone changes it.",
@@ -457,25 +489,23 @@ impl Accounts {
                 hosting
             }
         };
-        let mut next = copy.set.clone();
-        if !next.apply(record.clone()) {
-            return Ok(false);
+        let mut next = Replica::clone(&copy);
+        if !next.set.apply(record.clone()) {
+            return Ok(None);
         }
-        self.keep(&record.id, token)?;
         if copy.set.held(&record.id).map(Held::made_ms) != made_ms {
-            copy.warned.remove(&record.id);
+            next.warned.remove(&record.id);
         }
-        copy.set = next;
         if let Some(hosting) = hosting {
-            copy.hosting.insert(record.id.clone(), hosting);
+            next.hosting.insert(record.id.clone(), hosting);
         }
-        copy.tidy();
-        self.save(&copy)?;
-        Ok(true)
+        next.tidy();
+        let kept = self.keep(&record.id, token)?;
+        self.change(&mut copy, next, Some(kept)).map(Some)
     }
 
     fn take(&self, id: &AccountId) -> Result<Withheld, String> {
-        self.take_held(&self.copy(), id)
+        self.with_secret(id, |copy| copy.held(id, &self.machine).map(drop)).map(|((), secret)| secret)
     }
 
     /// `record` as a window is shown it, when it is an Endpoint.
@@ -483,29 +513,47 @@ impl Accounts {
         self.copy().shown(record)
     }
 
-    /// `id`'s secret, read while `copy` is held.
-    fn take_held(&self, copy: &Replica, id: &AccountId) -> Result<Withheld, String> {
-        let held = copy.held(id, &self.machine)?;
-        self.read(id).ok_or_else(|| {
-            format!(
-                "The token of {} on {} could not be read. Unlock its credential store, or put the account there again.",
-                called(id, held),
-                self.machine
-            )
-        })
+    /// What `of` finds in the copy, and `id`'s secret, both of one record:
+    /// read again if the record changed while the secret was read, so a
+    /// secret never meets another record's kind. It waits for the disk.
+    fn with_secret<T>(
+        &self,
+        id: &AccountId,
+        of: impl Fn(&Replica) -> Result<T, String>,
+    ) -> Result<(T, Withheld), String> {
+        loop {
+            let (found, record) = {
+                let copy = self.copy();
+                (of(&copy)?, copy.set.record(id).cloned())
+            };
+            let secret = self.read(id);
+            let copy = self.copy();
+            if copy.set.record(id) != record.as_ref() {
+                continue;
+            }
+            let held = copy.held(id, &self.machine)?;
+            let secret = secret.ok_or_else(|| {
+                format!(
+                    "The token of {} on {} could not be read. Unlock its credential store, or put the account there again.",
+                    called(id, held),
+                    self.machine
+                )
+            })?;
+            return Ok((found, secret));
+        }
     }
 
     /// Mark `id` removed as at `changed_ms`, unless its record here changed
-    /// later, and delete its token: whether it was marked. Removed by the
+    /// later, and delete its token: the marker's save, if it was marked. Removed by the
     /// operator here (`asked`), only an account held here is, and it is
     /// stamped later than its record whatever this computer's clock says.
     /// Carried from another machine, it removes an Endpoint homed here too,
     /// and how it was hosted with it: a removal anywhere stands everywhere.
-    fn remove(&self, id: &AccountId, changed_ms: i64, asked: bool) -> io::Result<bool> {
+    fn promise_remove(&self, id: &AccountId, changed_ms: i64, asked: bool) -> io::Result<Option<Receipt>> {
         let mut copy = self.copy();
         let changed_ms = match (asked, copy.set.record(id)) {
             (true, Some(record)) if record.held.is_some() => changed_ms.max(record.changed_ms + 1),
-            (true, _) => return Ok(false),
+            (true, _) => return Ok(None),
             (false, _) => changed_ms,
         };
         let marker = Record {
@@ -513,14 +561,15 @@ impl Accounts {
             changed_ms,
             held: None,
         };
-        if !copy.set.apply(marker) {
-            return Ok(false);
+        let mut next = Replica::clone(&copy);
+        if !next.set.apply(marker) {
+            return Ok(None);
         }
-        copy.warned.remove(id);
-        copy.tidy();
-        self.forget(id);
-        self.save(&copy)?;
-        Ok(true)
+        next.warned.remove(id);
+        next.tidy();
+        // The token goes once its record says so: refused, both stay.
+        let marked = self.change(&mut copy, next, None)?;
+        self.forget(id, marked).map(Some)
     }
 
     /// The Server the Endpoint `name` is home to, when it is kept here.
@@ -570,22 +619,20 @@ impl Accounts {
         if !copy.homed_here(copy.set.record(id)) || copy.reported.get(id).copied().unwrap_or_default() == reported {
             return;
         }
+        let mut next = Replica::clone(&copy);
         match reported == Reported::default() {
-            true => copy.reported.remove(id),
-            false => copy.reported.insert(id.clone(), reported),
+            true => next.reported.remove(id),
+            false => next.reported.insert(id.clone(), reported),
         };
-        if let Err(error) = self.save(&copy) {
-            ferrite_core::log!("server: what {} said of itself could not be written: {error}", id.as_str());
-        }
+        self.note(&mut copy, next);
     }
 
     /// Where the Endpoint `name` listens, and its key, when this machine is
     /// its home; or why not, in words.
     pub(crate) fn reach(&self, name: &EndpointName) -> Result<(Address, Withheld), String> {
         let id = name.account_id();
-        let copy = self.copy();
-        let (endpoint, _) = copy.hosted(&id).ok_or_else(|| self.not_home(name))?;
-        let key = self.take_held(&copy, &id)?;
+        let hosted = |copy: &Replica| copy.hosted(&id).ok_or_else(|| self.not_home(name));
+        let ((endpoint, _), key) = self.with_secret(&id, hosted)?;
         Ok((endpoint.address, key))
     }
 
@@ -613,11 +660,10 @@ impl Accounts {
     /// any was.
     fn prune(&self, now_ms: i64) -> bool {
         let mut copy = self.copy();
-        let pruned = copy.set.prune(now_ms);
+        let mut next = Replica::clone(&copy);
+        let pruned = next.set.prune(now_ms);
         if pruned {
-            if let Err(error) = self.save(&copy) {
-                ferrite_core::log!("server: the held accounts could not be written: {error}");
-            }
+            self.note(&mut copy, next);
         }
         pruned
     }
@@ -626,7 +672,8 @@ impl Accounts {
     /// threshold crossed, the further ones it passed with it kept as given.
     fn due(&self, now_ms: i64) -> Vec<ServerMessage> {
         let mut copy = self.copy();
-        let Replica { set, warned, .. } = &mut *copy;
+        let mut next = Replica::clone(&copy);
+        let Replica { set, warned, .. } = &mut next;
         let mut due = Vec::new();
         for record in set.records() {
             let Some(held) = record.held.as_ref().and_then(Held::token) else {
@@ -658,9 +705,7 @@ impl Accounts {
             });
         }
         if !due.is_empty() {
-            if let Err(error) = self.save(&copy) {
-                ferrite_core::log!("server: the held accounts could not be written: {error}");
-            }
+            self.note(&mut copy, next);
         }
         due
     }
@@ -669,34 +714,47 @@ impl Accounts {
         self.dir.join(format!("{}.token", id.as_str()))
     }
 
-    fn keep(&self, id: &AccountId, token: &Withheld) -> io::Result<()> {
-        if matches!(self.vault, Vault::System) {
-            let kept = keyring::Entry::new(SERVICE, id.as_str()).and_then(|entry| entry.set_password(token.reveal()));
-            if kept.is_ok() {
-                let _ = std::fs::remove_file(self.token_path(id));
-                return Ok(());
-            }
-        }
-        write_private(&self.token_path(id), token.reveal().as_bytes())
-            .map_err(|error| io::Error::new(error.kind(), "the token could not be kept on this machine"))
+    /// Hand over `id`'s token, for the credential store or its file.
+    fn keep(&self, id: &AccountId, token: &Withheld) -> io::Result<Receipt> {
+        let (system, id, token) = (matches!(self.vault, Vault::System), id.clone(), token.clone());
+        let path = self.token_path(&id);
+        let keep = move |_| {
+            let stored = system
+                && keyring::Entry::new(SERVICE, id.as_str())
+                    .and_then(|entry| entry.set_password(token.reveal()))
+                    .is_ok();
+            Ok(match stored {
+                true => Change::Remove,
+                false => Change::Private(token.reveal().as_bytes().to_vec()),
+            })
+        };
+        self.documents.promise(path, Change::Edit(Box::new(keep)), Vec::new())
     }
 
+    /// `id`'s token, once what was handed over of it is kept.
     fn read(&self, id: &AccountId) -> Option<Withheld> {
+        let file = self.documents.read(&self.token_path(id)).ok().flatten();
         if matches!(self.vault, Vault::System) {
             let read = keyring::Entry::new(SERVICE, id.as_str()).and_then(|entry| entry.get_password());
             if let Ok(token) = read {
                 return Some(Withheld::new(token));
             }
         }
-        let token = std::fs::read_to_string(self.token_path(id)).ok()?;
+        let token = String::from_utf8(file?).ok()?;
         Some(Withheld::new(token.trim()))
     }
 
-    fn forget(&self, id: &AccountId) {
-        if matches!(self.vault, Vault::System) {
-            let _ = keyring::Entry::new(SERVICE, id.as_str()).and_then(|entry| entry.delete_credential());
-        }
-        let _ = std::fs::remove_file(self.token_path(id));
+    /// Delete `id`'s token once `after` is saved.
+    fn forget(&self, id: &AccountId, after: Receipt) -> io::Result<Receipt> {
+        let (system, id) = (matches!(self.vault, Vault::System), id.clone());
+        let path = self.token_path(&id);
+        let forget = move |_| {
+            if system {
+                let _ = keyring::Entry::new(SERVICE, id.as_str()).and_then(|entry| entry.delete_credential());
+            }
+            Ok(Change::Remove)
+        };
+        self.documents.promise(path, Change::Edit(Box::new(forget)), vec![after])
     }
 
     /// This machine's copy as `held_accounts` tells a window it.
@@ -729,14 +787,9 @@ impl Accounts {
 }
 
 impl Credentials for Accounts {
-    /// The record and its secret are read under one lock, as `put` and
-    /// `remove` change both under it, so a secret never meets another
-    /// record's kind.
     fn backing(&self, id: &AccountId) -> Result<Backing, String> {
-        let copy = self.copy();
-        let held = copy.set.held(id).ok_or_else(|| self.lacking(id))?.clone();
-        let secret = self.take_held(&copy, id)?;
-        drop(copy);
+        let held = |copy: &Replica| copy.set.held(id).cloned().ok_or_else(|| self.lacking(id));
+        let (held, secret) = self.with_secret(id, held)?;
         Ok(match held {
             Held::Endpoint(endpoint) => Backing::Endpoint {
                 name: EndpointName::parse(id.as_str())?,
@@ -1039,11 +1092,13 @@ impl Server {
                 }
                 Ok(Some(Done::Changed { changed }))
             }
-            AccountsStep::Take { id } => self
-                .held
-                .take(id)
-                .map(|token| Some(Done::AccountToken { id: id.clone(), token }))
-                .map_err(failed),
+            AccountsStep::Take { id } => {
+                let (held, id) = (Arc::clone(&self.held), id.clone());
+                self.read_off_pump(client, request, move || {
+                    held.take(&id).map(|token| Some(Done::AccountToken { id, token })).map_err(failed)
+                });
+                return;
+            }
             AccountsStep::Put {
                 id,
                 provider,
@@ -1070,23 +1125,16 @@ impl Server {
                         changed_ms: changed_ms.unwrap_or(now_ms),
                         held: Some(held),
                     };
-                    self.held.put(record, &token, By::Sync)
+                    self.held.promise_put(record, &token, By::Sync)
                 });
-                if let Ok(true) = put {
-                    self.accounts_changed();
-                }
-                put.map(|changed| Some(Done::Changed { changed }))
-                    .map_err(|error| failed(error.to_string()))
+                self.reply_accounts(client, request, put, |_| {});
+                return;
             }
             AccountsStep::Remove { id, changed_ms } => {
-                let removed = self.held.remove(id, changed_ms.unwrap_or(now_ms), changed_ms.is_none());
-                if let Ok(true) = removed {
-                    self.engine.end_account_sessions(&Account::Held(id.clone()));
-                    self.accounts_changed();
-                }
-                removed
-                    .map(|changed| Some(Done::Changed { changed }))
-                    .map_err(|error| failed(error.to_string()))
+                let removed = self.held.promise_remove(id, changed_ms.unwrap_or(now_ms), changed_ms.is_none());
+                let account = Account::Held(id.clone());
+                self.reply_accounts(client, request, removed, move |server| server.engine.end_account_sessions(&account));
+                return;
             }
             AccountsStep::Activate {
                 provider,
@@ -1095,12 +1143,8 @@ impl Server {
             } => match Account::try_from(account) {
                 Ok(account) => {
                     let activated = self.held.activate(*provider, account, set_ms.unwrap_or(now_ms), set_ms.is_none());
-                    if let Ok(true) = activated {
-                        self.accounts_changed();
-                    }
-                    activated
-                        .map(|changed| Some(Done::Changed { changed }))
-                        .map_err(failed)
+                    self.reply_accounts(client, request, activated, |_| {});
+                    return;
                 }
                 Err(_) => Err(WireError {
                     code: ErrorCode::Unsupported,
@@ -1190,6 +1234,32 @@ impl Server {
             }),
         };
         self.reply(client, request, replied);
+    }
+
+    /// Answer a change of the copy once it is saved: then `changed` runs,
+    /// the Threads follow it and every window is told.
+    fn reply_accounts(
+        &mut self,
+        client: ClientId,
+        request: u64,
+        change: io::Result<Option<Receipt>>,
+        changed: impl FnOnce(&mut Self) + 'static,
+    ) {
+        let saving = match change {
+            Ok(Some(saving)) => saving,
+            unchanged => {
+                let reply = unchanged.map(|_| Some(Done::Changed { changed: false })).map_err(failed);
+                return self.reply(client, request, reply);
+            }
+        };
+        self.once_saved(vec![saving], move |server, saved| {
+            if saved.is_ok() {
+                changed(server);
+                server.accounts_changed();
+            }
+            let reply = saved.map(|()| Some(Done::Changed { changed: true })).map_err(failed);
+            server.reply(client, request, reply);
+        });
     }
 
     /// What the operator typed, made a new Endpoint homed here to ask.
@@ -1379,6 +1449,21 @@ impl Server {
 mod tests {
     use super::*;
 
+    /// The copy in `settings`, saved by the lanes of a Store beside it.
+    fn open(settings: &Path, vault: Vault, home: ServerId) -> Accounts {
+        let store = ferrite_engine::store::Store::open(settings.join("threads")).unwrap();
+        Accounts::open(store.documents(), settings, vault, home)
+    }
+
+    impl Accounts {
+        fn remove(&self, id: &AccountId, changed_ms: i64, asked: bool) -> io::Result<bool> {
+            match self.promise_remove(id, changed_ms, asked)? {
+                Some(saved) => saved.wait().map(|()| true).map_err(io::Error::other),
+                None => Ok(false),
+            }
+        }
+    }
+
     /// The Server these tests' accounts are kept by.
     fn here() -> ServerId {
         ServerId::new("0123456789abcdef0123456789abcdef")
@@ -1405,7 +1490,7 @@ mod tests {
     fn an_expiry_is_warned_of_once_per_threshold() {
         let settings = crate::tests::scratch("held-expiry");
         let token = Withheld::new("not-a-real-token");
-        let held = Accounts::open(&settings, Vault::Files, here());
+        let held = open(&settings, Vault::Files, here());
         held.put(record("work", 0), &token, By::here()).unwrap();
         let expires = TOKEN_LIFETIME_MS;
         let days = |messages: Vec<ServerMessage>| -> Vec<u16> {
@@ -1422,7 +1507,7 @@ mod tests {
         assert_eq!(days(held.due(expires - 13 * DAY_MS)), [14]);
         assert_eq!(days(held.due(expires - 12 * DAY_MS)), Vec::<u16>::new());
 
-        let reopened = Accounts::open(&settings, Vault::Files, here());
+        let reopened = open(&settings, Vault::Files, here());
         assert_eq!(days(reopened.due(expires - 12 * DAY_MS)), Vec::<u16>::new(), "a restart repeats none");
         assert_eq!(days(reopened.due(expires - 2 * DAY_MS)), [3]);
         assert_eq!(days(reopened.due(expires - DAY_MS)), Vec::<u16>::new());
@@ -1439,7 +1524,7 @@ mod tests {
     #[test]
     fn a_late_look_gives_the_nearest_warning_alone() {
         let settings = crate::tests::scratch("held-late");
-        let held = Accounts::open(&settings, Vault::Files, here());
+        let held = open(&settings, Vault::Files, here());
         held.put(record("work", 0), &Withheld::new("not-a-real-token"), By::here()).unwrap();
         let due = held.due(TOKEN_LIFETIME_MS - DAY_MS);
         assert!(matches!(due.as_slice(), [ServerMessage::AccountExpiring { days: 3, .. }]), "{due:?}");
@@ -1451,7 +1536,7 @@ mod tests {
     #[test]
     fn a_missing_account_is_named_with_its_machine() {
         let settings = crate::tests::scratch("held-missing");
-        let held = Accounts::open(&settings, Vault::Files, here());
+        let held = open(&settings, Vault::Files, here());
         held.put(record("work", 0), &Withheld::new("not-a-real-token"), By::here()).unwrap();
         let Ok(Backing::Token(token)) = held.backing(&AccountId::new("work")) else {
             panic!("work's token");
@@ -1486,7 +1571,7 @@ mod tests {
     #[test]
     fn an_endpoint_changed_while_it_is_asked_keeps_the_change() {
         let settings = crate::tests::scratch("held-endpoint-race");
-        let held = Arc::new(Accounts::open(&settings, Vault::Files, here()));
+        let held = Arc::new(open(&settings, Vault::Files, here()));
         let (address, release) = held_back();
         let new = |made_ms| Asking::New {
             endpoint: Endpoint {
@@ -1567,18 +1652,18 @@ mod tests {
     #[test]
     fn hosting_is_kept_by_its_home_alone() {
         let settings = crate::tests::scratch("held-hosting");
-        let held = Accounts::open(&settings, Vault::Files, here());
+        let held = open(&settings, Vault::Files, here());
         let hosting = Hosting::parse(Some(2), Some("qwen4 start"), Some("qwen4 stop"), Some(15)).unwrap();
         let key = Withheld::new("not-a-real-key");
         assert!(hosted(&held, homed(here(), 10), &hosting).unwrap());
-        let reopened = Accounts::open(&settings, Vault::Files, here());
+        let reopened = open(&settings, Vault::Files, here());
         assert_eq!(reopened.hosting(&gpu()).unwrap(), hosting);
         let ServerMessage::HeldAccounts { endpoints, .. } = reopened.message(0) else {
             panic!("the message lists the accounts");
         };
         assert_eq!(endpoints[0].hosting, Some(WireHosting::from(&hosting)));
 
-        let elsewhere = Accounts::open(&crate::tests::scratch("held-hosting-elsewhere"), Vault::Files, ServerId::new("fedcba9876543210fedcba9876543210"));
+        let elsewhere = open(&crate::tests::scratch("held-hosting-elsewhere"), Vault::Files, ServerId::new("fedcba9876543210fedcba9876543210"));
         elsewhere.put(homed(here(), 10), &key, By::Sync).unwrap();
         let ServerMessage::HeldAccounts { endpoints, .. } = elsewhere.message(0) else {
             panic!("the message lists the accounts");
@@ -1596,7 +1681,7 @@ mod tests {
             "id": "gpu", "address": "http://127.0.0.1:9", "models": [], "made_ms": 1, "changed_ms": 50,
         }]);
         std::fs::write(&file, serde_json::to_vec(&kept).unwrap()).unwrap();
-        let read = Accounts::open(&settings, Vault::Files, here());
+        let read = open(&settings, Vault::Files, here());
         assert!(read.copy().set.held(&gpu().account_id()).is_none(), "an Endpoint with no home is skipped");
     }
 
@@ -1606,7 +1691,7 @@ mod tests {
     /// machine still removes one, and how it was hosted with it.
     #[test]
     fn a_synced_put_never_touches_an_endpoint_homed_here() {
-        let held = Accounts::open(&crate::tests::scratch("held-synced"), Vault::Files, here());
+        let held = open(&crate::tests::scratch("held-synced"), Vault::Files, here());
         let key = Withheld::new("not-a-real-key");
         let elsewhere = Address::parse("http://127.0.0.1:22").unwrap();
         let refused = held.put(homed_at(here(), 10, &elsewhere), &key, By::Sync).unwrap_err().to_string();
@@ -1634,7 +1719,7 @@ mod tests {
     /// hosted.
     #[test]
     fn a_change_is_kept_whatever_the_clock_says() {
-        let held = Accounts::open(&crate::tests::scratch("held-behind"), Vault::Files, here());
+        let held = open(&crate::tests::scratch("held-behind"), Vault::Files, here());
         let (address, _heads) = ferrite_engine::providers::endpoint::testing::stub(200, r#"{"data":[{"id":"qwen4"}]}"#);
         let before = Hosting::parse(Some(1), None, None, None).unwrap();
         assert!(hosted(&held, homed_at(here(), 1_000, &address), &before).unwrap());
@@ -1697,7 +1782,7 @@ mod tests {
     #[test]
     fn only_a_server_that_unloads_is_kept_to_free_its_gpu() {
         use ferrite_engine::providers::endpoint::testing::routes;
-        let held = Accounts::open(&crate::tests::scratch("held-unloads"), Vault::Files, here());
+        let held = open(&crate::tests::scratch("held-unloads"), Vault::Files, here());
         let freed = || Hosting::unloading(None, Some(10)).unwrap();
         let models = r#"{"data":[{"id":"qwen4"}]}"#;
         let (unknown, _) = routes(move |_| (200, models.into()));
@@ -1727,9 +1812,9 @@ mod tests {
     #[test]
     fn what_a_server_says_of_itself_outlives_a_restart_and_typed_slots_win() {
         let settings = crate::tests::scratch("held-reported");
-        let held = Accounts::open(&settings, Vault::Files, here());
+        let held = open(&settings, Vault::Files, here());
         added(&held, one_slot_serving(r#"{"data":[{"id":"qwen4","context_length":32768}]}"#));
-        let reopened = Accounts::open(&settings, Vault::Files, here());
+        let reopened = open(&settings, Vault::Files, here());
         let ServerMessage::HeldAccounts { endpoints, .. } = reopened.message(0) else {
             panic!("the message lists the accounts");
         };
@@ -1758,7 +1843,7 @@ mod tests {
     /// for the server: it would be false for the other.
     #[test]
     fn a_context_window_only_some_models_report_is_none() {
-        let held = Accounts::open(&crate::tests::scratch("held-reported-unlike"), Vault::Files, here());
+        let held = open(&crate::tests::scratch("held-reported-unlike"), Vault::Files, here());
         let shown = added(&held, one_slot_serving(r#"{"data":[{"id":"qwen4","context_length":131072},{"id":"coder"}]}"#));
         assert_eq!(shown.reported, Some(WireReported { kind: Some(Kind::LlamaCpp), context: None, slots: Some(1), unloads: false }));
     }
@@ -1769,7 +1854,7 @@ mod tests {
     #[test]
     fn a_removed_record_holds_no_token() {
         let settings = crate::tests::scratch("held-removed");
-        let held = Accounts::open(&settings, Vault::Files, here());
+        let held = open(&settings, Vault::Files, here());
         let work = AccountId::new("work");
         assert!(held.put(record("work", 10), &Withheld::new("not-a-real-token"), By::here()).unwrap());
         assert!(!held.remove(&work, 9, false).unwrap(), "a removal from before it");
@@ -1778,7 +1863,7 @@ mod tests {
         assert!(!held.put(record("work", 15), &Withheld::new("not-a-real-token"), By::here()).unwrap());
         assert!(held.take(&work).is_err());
         assert!(held.list(0).is_empty());
-        let reopened = Accounts::open(&settings, Vault::Files, here());
+        let reopened = open(&settings, Vault::Files, here());
         assert_eq!(reopened.copy().set.record(&work).map(|record| (record.changed_ms, record.held.is_none())), Some((20, true)));
         let on_disk: Vec<_> = std::fs::read_dir(settings.join("accounts"))
             .unwrap()

@@ -4,7 +4,9 @@
 
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
+use super::super::subagents::until;
 use super::*;
+use ferrite_core::disk::slow;
 use ferrite_core::factory_board::{GitHubItem, GitHubQuery, GitHubRead};
 use ferrite_engine::github::GitHub;
 
@@ -351,18 +353,22 @@ fn interrogate_a_worker_parked_by_project_close_leaves_its_task_working_forever(
         after["status"], "stopped",
         "a Task whose Worker was parked does not stay Working: {after}"
     );
+    // It reopens once the disk has the resume. Until then its Task works on:
+    // the Worker still parked does not stop it a second time.
+    slow::delay(Duration::from_millis(100));
     let resumed = ok_call(&harness, "task.resume", serde_json::json!({ "task": task }));
     eprintln!("resumed: {}", resumed["task"]["status"]);
-    let reopened = task_until(&mut caller, &task, |task| task["status"] == "working");
+    until("the Worker is open again", || {
+        let thread = call(&harness).answer("t", "thread.get", serde_json::json!({ "thread": worker }));
+        thread["error"].is_null()
+    });
+    slow::delay(Duration::ZERO);
+    let reopened = task_until(&mut caller, &task, |_| true);
+    assert_eq!(reopened["status"], "working", "{reopened}");
     assert_eq!(
         reopened["worker"],
         serde_json::json!(worker),
         "Resume reopens its Worker"
-    );
-    let thread = caller.answer("t", "thread.get", serde_json::json!({ "thread": worker }));
-    assert!(
-        thread["error"].is_null(),
-        "the Worker is open again: {thread}"
     );
 }
 

@@ -535,7 +535,6 @@ impl Engine {
             }
         }
         let mut hearing = events::Hearing {
-            store: &self.store,
             limit_cache: &mut self.limit_cache,
             allowance_thresholds: &self.allowance_thresholds,
             allowance_warnings: &mut self.allowance_warnings,
@@ -592,6 +591,7 @@ impl Engine {
                 .writer
                 .note_subagents(thread.activity.view().children().len());
         }
+        thread.heed_store();
         let kept = match &thread.store_error {
             Some(error) => Some(Unfreezable::Store(error.clone())),
             None => (!reloads.is_empty()).then_some(Unfreezable::ReadingHistory),
@@ -626,10 +626,10 @@ impl Engine {
         taken: Taken,
     ) -> Result<ThreadHandoff, (Taken, Unfreezable)> {
         let thread = self.threads.get_mut(&id).expect("an open Thread");
-        if let Err(error) = thread.writer.flush() {
-            let why = Unfreezable::Store(error.to_string());
-            thread.report_store_error(error);
-            return Err((taken, why));
+        // It may wait for the disk: no window is served any more.
+        if let Err(error) = thread.writer.write_now() {
+            thread.heed_store();
+            return Err((taken, Unfreezable::Store(error.to_string())));
         }
         let thread = &self.threads[&id];
         // A path that is not Unicode, wherever the Thread holds one, has no
@@ -756,7 +756,8 @@ impl Engine {
                 Ok(taken) => failures.extend(engine.take_back(id, taken)),
                 Err(error) => {
                     ferrite_core::log!("thread {id}: not taken over, reopened: {error}");
-                    if let Err(error) = engine.reopen(id, None) {
+                    let read = engine.reopen_later(id).and_then(reopen::Reopen::read);
+                    if let Err(error) = read.and_then(|reopened| engine.take_in(reopened)) {
                         ferrite_core::log!("thread {id}: could not be reopened: {error}");
                     }
                     failures.push(ThawFailure {
@@ -817,6 +818,7 @@ impl Engine {
             boot: self.boot,
             applied: Vec::new(),
             reset: false,
+            unsaved: None,
         };
         if let Some(runtime) = runtime {
             for input in revival.activity_inputs() {
@@ -824,37 +826,16 @@ impl Engine {
             }
             activity.activity.restore_runtime(runtime);
         }
-        let dir = self.store.dir().join(id.to_string());
         let start = Start {
             generation,
             activity,
             owed: Vec::new(),
             native_queue: live.native_queue.with_awaiting(live.awaiting),
-            announced: announced::Announced::open(dir.join("announced.json")),
+            announced: announced::Announced::open(&self.store, id),
         };
         let writer = revival.take_writer();
         let snapshot = revival.snapshot();
-        let mut state = Thread::fresh(
-            start,
-            None,
-            writer,
-            snapshot.provider(),
-            snapshot.model(),
-            snapshot.effort(),
-            live.resume,
-            snapshot.workspace(),
-            snapshot.session_project_root(),
-        );
-        // The log's own, as a reopen reads them (`take_in`).
-        state.title = snapshot.title().map(str::to_string);
-        state.snooze = snapshot.snooze();
-        state.owner = snapshot.owner().cloned();
-        state.delegated_from = snapshot.delegated_from().cloned();
-        state.cap = snapshot.cap();
-        state.pin = snapshot.pin().cloned();
-        state.pr_watch = snapshot.pr_watch().clone();
-        state.delegates = snapshot.delegates().clone();
-        state.project = snapshot.project_id();
+        let mut state = Thread::fresh(start, None, writer, live.resume);
         state.prompt_history = PromptHistory::new(snapshot.prompt_texts());
         state.resume_at = snapshot.resume_at();
         // What it held beside them.
@@ -1027,7 +1008,6 @@ impl Engine {
                 // A Session's last word: no alias to read history back for.
                 let mut reloads = Vec::new();
                 let mut hearing = events::Hearing {
-                    store: &self.store,
                     limit_cache: &mut self.limit_cache,
                     allowance_thresholds: &self.allowance_thresholds,
                     allowance_warnings: &mut self.allowance_warnings,

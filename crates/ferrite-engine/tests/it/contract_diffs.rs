@@ -79,9 +79,9 @@ fn native_diff_updates_survive_store_replay() {
         )
         .unwrap();
     for event in r.drain() {
-        writer.record_event(&event, None).unwrap();
+        writer.record_event(&event, None);
     }
-    writer.flush().unwrap();
+    writer.write_now().unwrap();
     let mut a = Activity::default();
     for input in store.load(id).unwrap().activity_inputs() {
         a.apply(input);

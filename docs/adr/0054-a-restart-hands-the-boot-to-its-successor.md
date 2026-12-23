@@ -88,7 +88,10 @@ holds whether a Session's own tools ask them or an agent asks through the
 API's `tools.call`, as an ACP agent does, since both share the Server's
 `Tools`. A Session that owes its agent an answer cannot be handed over.
 An answer the API still owes would be lost with its connection, so the
-quiesce waits for each `tools.call` until it is answered.
+quiesce waits for each `tools.call` until it is answered. For the same
+reason it waits for every act whose save is under way (ADR 0009, amended
+2026-12-23): nobody is told of a save after the freeze, and the successor
+opens a Store with nothing still to be written.
 
 `Unfreezable` names what keeps a Thread from the freeze: `Starting`,
 `Replacing`, `Tuning`, `Rewinding`, `Bootstrapping`, `ReadingHistory`,

@@ -23,16 +23,18 @@ use std::task::{Context, Wake, Waker};
 use std::time::{Duration, Instant};
 
 use ferrite_engine::api::tools::Tools;
-use ferrite_engine::api::Api;
-use ferrite_engine::engine::{Engine, Reopened};
+use ferrite_engine::api::{Api, ApiError, Code};
+use ferrite_engine::engine::{Engine, Reopen};
 use ferrite_engine::connection::{self, ClientId, Connection, Heard, Ring};
+use ferrite_core::disk::pump::{self, Excuse};
 use ferrite_core::doorbell::{self, Hears};
 use ferrite_core::link;
 use ferrite_core::protocol::{
     self, Capability, ClientMessage, ClosedBy, Command, Done, ErrorCode, Op, ServerInfo,
-    ServerMessage, When, WireError, WireFile, WireHandle,
+    ServerMessage, TaskAction, When, WireError, WireFile, WireHandle,
 };
 use ferrite_core::header::LoadError;
+use ferrite_core::project::ProjectId;
 use ferrite_core::provider::Provider;
 use ferrite_core::roster::DraftId;
 use ferrite_engine::providers::clis::{Clis, Host};
@@ -40,7 +42,7 @@ use ferrite_engine::github::{GitHub, Gh};
 use ferrite_core::server::{settings_dir, store_dir, ServerId};
 use ferrite_core::settings::{ServerDefaults, SessionDefaults, Settings};
 use ferrite_engine::spawner::{ProcessRss, Spawn, RSS_LIMIT};
-use ferrite_engine::store::Store;
+use ferrite_engine::store::{poll_all, Change, Owing, Receipt, Saved, Store};
 use ferrite_engine::usage_history;
 use ferrite_core::ThreadId;
 
@@ -235,7 +237,7 @@ pub fn run(options: Options) -> i32 {
     let (heard, hear) = mpsc::channel();
     let tools = Tools::new(heard.clone());
     let peers = Arc::new(peers::Peers::new(options.settings_dir.clone()));
-    let held = Arc::new(accounts::Accounts::open(&options.settings_dir, accounts::Vault::System, id.clone()));
+    let held = Arc::new(accounts::Accounts::open(store.documents(), &options.settings_dir, accounts::Vault::System, id.clone()));
     let hosted = places::Places::hosted(Arc::clone(&held), &options.settings_dir, Arc::new(ferrite_core::clock::instant));
     let holders = places::Holders::new(Arc::clone(&peers), &id);
     let taking = places::Taken::new(hosted.clone(), holders, Arc::clone(&held), id.clone(), options.settings_dir.clone());
@@ -420,37 +422,20 @@ fn revive_launch(engine: &mut Engine, threads: Vec<ThreadId>) {
     loop {
         let room = at_once - reading.len();
         let next = threads.by_ref().take(room);
-        reading.extend(next.map(|thread| (thread, read_later(engine, thread))));
+        reading.extend(next.map(|thread| (thread, engine.reopen_later(thread).map(Reopen::begin))));
         let Some((thread, read)) = reading.pop_front() else {
             return;
         };
-        let read = read
-            .recv()
-            .unwrap_or_else(|_| Err(LoadError::Io(io::Error::other("its read panicked"))));
-        match read {
-            Ok(reopened) => engine.take_unwatched(reopened),
-            Err(error) => ferrite_core::log!("thread {thread} could not be revived: {error:?}"),
+        let read = read.and_then(|read| {
+            read.recv()
+                .unwrap_or_else(|_| Err(LoadError::Io(io::Error::other("its read panicked"))))
+        });
+        if let Err(error) = read.and_then(|reopened| engine.take_unwatched(reopened)) {
+            ferrite_core::log!("thread {thread} could not be revived: {error:?}");
         }
         // Nobody to tell: a window attaching reads the snapshot.
         drop(engine.take_messages());
     }
-}
-
-/// `thread`'s reopening, read on a thread of its own.
-fn read_later(engine: &Engine, thread: ThreadId) -> Receiver<Result<Reopened, LoadError>> {
-    let (read, reopened) = mpsc::sync_channel(1);
-    match engine.reopen_later(thread) {
-        Ok(reopen) => {
-            std::thread::spawn(move || {
-                ferrite_core::spawn::serve_the_operator();
-                let _ = read.send(reopen.read());
-            });
-        }
-        Err(error) => {
-            let _ = read.send(Err(error));
-        }
-    }
-    reopened
 }
 
 struct Client {
@@ -554,6 +539,9 @@ struct Server {
     browser_observed:
         BTreeMap<ThreadId, (ferrite_core::browser::Document, u64, ferrite_core::browser::Observation)>,
     searches: Vec<Search>,
+    /// What waits for the disk to have what it relies on, or for its Thread
+    /// to be open (`once_saved`), in the order it came.
+    unsaved: Vec<(Vec<Receipt>, Box<dyn FnOnce(&mut Server, Saved)>)>,
     reads: Vec<Read>,
     /// The pump's own channel: what is answered off the pump is heard on
     /// it, and replied to at once.
@@ -575,9 +563,12 @@ struct Server {
     settings_dir: PathBuf,
     /// `stop` was asked for: at once, or once every agent is idle.
     stopping: Option<When>,
+    /// When it stops whatever is under way (`stops`).
+    stops_by: Option<Instant>,
     /// `restart` was asked for, likewise, and how far it has come.
     restart: Option<handoff::Restart>,
-    /// How long a restart that is due waits for every Thread to be frozen
+    /// How long a restart that is due waits for every Thread to be frozen,
+    /// and a stop for what is under way
     /// ([`handoff::QUIESCE`], or a test's).
     quiesce: Duration,
     /// This process among every Server's (`welcome`): a restart that hands
@@ -603,6 +594,15 @@ struct Server {
     forge: ferrite_reviewr::config::PluginConfig,
     /// Every Project's Factory (ADR 0037), stepped once a pass.
     factory: ferrite_engine::factory::Factory,
+    /// Who waits to hear what a deleted Task's worktree, by its path, left
+    /// behind.
+    deletions: HashMap<PathBuf, factory::Deleted>,
+    /// How many Workers each Task has asked for since boot: only the last
+    /// one asked for is opened.
+    hires: HashMap<String, u64>,
+    /// Who said something to a Coordinator that is being started, until the
+    /// disk has its Thread.
+    hails: BTreeMap<ProjectId, Vec<(ferrite_engine::api::CallerId, String)>>,
     /// The board revision the windows were last told.
     told_factory: Option<u64>,
     /// Task alerts held until the board that shows them goes, so a window
@@ -671,6 +671,29 @@ struct Server {
     before_endpoints: bool,
 }
 
+/// How an act the disk refused is refused to whoever asked for it.
+trait Refusal: 'static {
+    fn of_disk(why: impl ToString) -> Self;
+}
+
+impl Refusal for WireError {
+    fn of_disk(why: impl ToString) -> Self {
+        failed(why)
+    }
+}
+
+impl Refusal for ApiError {
+    fn of_disk(why: impl ToString) -> Self {
+        ApiError::new(Code::Failed, why.to_string())
+    }
+}
+
+impl Refusal for String {
+    fn of_disk(why: impl ToString) -> Self {
+        why.to_string()
+    }
+}
+
 impl Server {
     fn new(
         engine: Engine,
@@ -681,14 +704,14 @@ impl Server {
         settings_dir: PathBuf,
         heard: mpsc::Sender<Heard>,
     ) -> Self {
-        let browser = browser::load(engine.browser_store());
-        let browser_disk = browser::Disk::new(engine.browser_store().clone());
-        let factory = factory::load(engine.browser_store().dir());
+        let browser = browser::load(engine.store());
+        let browser_disk = browser::Disk::new(engine.store().clone());
+        let factory = factory::load(engine.store());
         let tools = Tools::new(heard.clone());
-        let usage_history = usage_history::History::new(engine.browser_store().dir(), usage_history::roots());
+        let usage_history = usage_history::History::new(engine.store().dir(), usage_history::roots());
         // A machine run for a test keeps no token in the operator's
         // credential store: `run` gives the system's.
-        let held = Arc::new(accounts::Accounts::open(&settings_dir, accounts::Vault::Files, id.clone()));
+        let held = Arc::new(accounts::Accounts::open(engine.store().documents(), &settings_dir, accounts::Vault::Files, id.clone()));
         let clock: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(|| ferrite_core::clock::now().timestamp_millis());
         Self {
             engine,
@@ -712,6 +735,7 @@ impl Server {
             browser_uncertain: BTreeMap::new(),
             browser_observed: BTreeMap::new(),
             searches: Vec::new(),
+            unsaved: Vec::new(),
             reads: Vec::new(),
             heard,
             deaf: false,
@@ -725,6 +749,7 @@ impl Server {
             swept: Instant::now(),
             defaults,
             stopping: None,
+            stops_by: None,
             restart: None,
             quiesce: handoff::QUIESCE,
             instance: handoff::instance(),
@@ -736,6 +761,9 @@ impl Server {
             relaunch: Box::new(handoff::relaunch),
             forge: Default::default(),
             factory,
+            deletions: HashMap::new(),
+            hires: HashMap::new(),
+            hails: BTreeMap::new(),
             told_factory: None,
             task_alerts: Vec::new(),
             told_archive: None,
@@ -773,6 +801,7 @@ impl Server {
     fn serve(mut self, hear: Receiver<Heard>) -> i32 {
         ferrite_core::spawn::serve_the_operator();
         self.accounts_to_engine();
+        let _pump = pump::serving();
         let mut bell = Bell::new(self.heard.clone());
         let mut wait = self.pace.busy;
         loop {
@@ -806,6 +835,9 @@ impl Server {
                 self.stop();
                 return 1;
             }
+            self.engine.settle_saves();
+            self.factory.settle(self.now_ms());
+            self.answer_saved();
             self.tell_watched();
             for (thread, branch) in self.checkouts.answered() {
                 self.engine.set_branch(thread, branch);
@@ -847,17 +879,10 @@ impl Server {
             self.forward_browser_requests();
             self.broadcast();
             self.api.pump(&self.engine);
-            if let Some(why) = signals::stop_requested() {
+            if let Some(why) = self.stops() {
                 ferrite_core::log!("server: stopping: {why}");
                 self.stop();
                 return 0;
-            }
-            if let Some(when) = self.stopping {
-                if when == When::Now || self.engine.idle() {
-                    ferrite_core::log!("server: stopping, as a window asked");
-                    self.stop();
-                    return 0;
-                }
             }
             if let Some(code) = self.serve_restart() {
                 return code;
@@ -944,6 +969,19 @@ impl Server {
                     self.send(id, held);
                 }
             }
+            return;
+        }
+        // What is asked of a Thread being read waits its turn behind that.
+        let turn = match &message {
+            ClientMessage::Watch { thread, .. } => {
+                self.engine.ready(*thread).or_else(|| self.engine.untold(*thread))
+            }
+            ClientMessage::Unwatch { thread } => self.engine.waits_for(*thread),
+            ClientMessage::Command(command) => self.engine.ready_for(&command.op),
+            _ => None,
+        };
+        if let Some(turn) = turn {
+            self.once_saved(vec![turn], move |server, _| server.message(id, message));
             return;
         }
         match message {
@@ -1038,6 +1076,15 @@ impl Server {
     }
 
     fn command(&mut self, id: ClientId, Command { id: request, op }: Command) {
+        let act = self.owing(|server| server.carry_out_command(id, request, op));
+        if let Some(act) = act.transpose() {
+            self.answer(act, move |server, executed| server.reply(id, request, executed));
+        }
+    }
+
+    /// Carry out a window's `op`: what it gives, or none where it answers
+    /// `request` itself once it knows.
+    fn carry_out_command(&mut self, id: ClientId, request: u64, op: Op) -> Option<Result<Option<Done>, WireError>> {
         if self.browser_write.is_some()
             && matches!(
                 &op,
@@ -1049,7 +1096,7 @@ impl Server {
             )
         {
             self.browser_changes.push_back((id, Some(request), op));
-            return;
+            return None;
         }
         let executed = match &op {
             Op::BrowserDispatch { request, boot_id, thread, owner, document, revision } => {
@@ -1155,30 +1202,42 @@ impl Server {
             }),
             Op::BrowserAttach { thread } => self.attach_browser(id, *thread),
             Op::Browser { thread, action } => self.browser_action(id, *thread, action.clone()),
-            Op::ServerDefaults { set } => self.server_defaults(set.as_ref()).map(Some),
+            Op::ServerDefaults { set } => {
+                let applies = set.is_some();
+                self.settings_in_turn(set.clone(), move |server, settings| {
+                    let defaults = settings.map_err(failed).map(|settings| {
+                        if applies {
+                            server.apply_settings(&settings);
+                        }
+                        Some(Done::ServerDefaults { defaults: settings.server_defaults() })
+                    });
+                    server.reply(id, request, defaults);
+                });
+                return None;
+            }
             Op::Cli { action } => {
                 self.cli(id, request, action);
-                return;
+                return None;
             }
             Op::SignIn { provider, step } => {
                 self.sign_in(id, request, *provider, step);
-                return;
+                return None;
             }
             Op::Accounts { step } => {
                 self.accounts(id, request, step);
-                return;
+                return None;
             }
-            Op::SettingsChanged => match Settings::load(&self.settings_dir) {
-                Ok(settings) => {
-                    self.apply_settings(&settings);
-                    Ok(None)
-                }
-                Err(error) => Err(failed(error)),
-            },
+            Op::SettingsChanged => {
+                self.settings_in_turn(None, move |server, settings| {
+                    let applied = settings.map(|settings| server.apply_settings(&settings));
+                    server.reply(id, request, applied.map(|()| None).map_err(failed));
+                });
+                return None;
+            }
             Op::SearchFiles { thread, query } => match self.engine.search_files(*thread, query) {
                 Ok(answer) => {
                     self.searches.push((id, request, answer));
-                    return;
+                    return None;
                 }
                 Err(error) => Err(failed(error)),
             },
@@ -1188,7 +1247,7 @@ impl Server {
                     self.read_off_pump(id, request, move || {
                         Ok(Some(ferrite_core::git_read::repo_listing(&root).into()))
                     });
-                    return;
+                    return None;
                 }
                 None => Err(failed("no such Project")),
             },
@@ -1198,12 +1257,12 @@ impl Server {
                     let load = load.recv().map_err(failed)?;
                     Ok(Some(Done::MachineLoad { load }))
                 });
-                return;
+                return None;
             }
             Op::Repositories => {
                 let read = self.engine.repositories();
                 self.read_off_pump(id, request, move || Ok(Some(read().into())));
-                return;
+                return None;
             }
             Op::ListCommands { provider, cwd } => match self.engine.discover_commands(*provider, cwd) {
                 Some(listing) => {
@@ -1213,7 +1272,7 @@ impl Server {
                             commands: commands.iter().map(Into::into).collect(),
                         }))
                     });
-                    return;
+                    return None;
                 }
                 None => Err(failed("this server lists no commands")),
             },
@@ -1228,18 +1287,28 @@ impl Server {
                                 roots: found.roots,
                             }))
                         });
-                        return;
+                        return None;
                     }
                     None => Err(failed("this server lists no sessions")),
                 }
             }
             Op::UsageHistory => Ok(Some(Done::UsageHistory { history: self.usage_history.count() })),
+            Op::Import { path } => {
+                let path = path.clone();
+                let read = move || ferrite_engine::import::read(&path).map_err(failed);
+                self.apart(read, move |server, session| {
+                    let imported = server.owing(|server| session.and_then(|session| server.engine.import(session).map_err(failed)));
+                    server.answer(imported, move |server, thread| {
+                        server.reply(id, request, thread.map(|thread| Some(Done::Thread { thread })));
+                    });
+                });
+                return None;
+            }
             Op::Attachment { request: operation } => {
                 if !self.attachments.contains_key(&id) && self.attachments.len() >= 16 {
-                    self.reply(id, request, Err(failed("Too many attachment transfers are active. Retry shortly.")));
-                    return;
+                    return Some(Err(failed("Too many attachment transfers are active. Retry shortly.")));
                 }
-                let store = self.engine.browser_store().dir().to_path_buf();
+                let store = self.engine.store().dir().to_path_buf();
                 let uploads = self.attachments.entry(id).or_insert_with(|| {
                     Arc::new(Mutex::new(ferrite_core::attachment_transfer::Session::new(store)))
                 }).clone();
@@ -1249,16 +1318,15 @@ impl Server {
                         .execute(operation)
                         .map(|reply| Some(Done::Attachment { reply })).map_err(failed)
                 });
-                return;
+                return None;
             }
             Op::Tree { request: operation } => {
                 if !self.trees.contains_key(&id) && self.trees.len() >= tree::MOST {
-                    self.reply(id, request, Err(failed("Too many tree transfers are active. Retry shortly.")));
-                    return;
+                    return Some(Err(failed("Too many tree transfers are active. Retry shortly.")));
                 }
                 let heard = self.heard.clone();
-                self.trees.entry(id).or_insert_with(|| tree::Lane::open(id, heard)).ask(request, operation.clone());
-                return;
+                self.trees.entry(id).or_insert_with(|| tree::Lane::open(id, heard, self.settings_dir.clone())).ask(request, operation.clone());
+                return None;
             }
             Op::Changes { request: operation } => {
                 let (operation, watched) = (operation.clone(), self.changes_watched.clone());
@@ -1266,7 +1334,7 @@ impl Server {
                     ferrite_core::changes::execute(operation, &watched)
                         .map(|reply| Some(Done::Changes { reply })).map_err(failed)
                 });
-                return;
+                return None;
             }
             Op::FileOperation { request: operation } => {
                 let operation = operation.clone();
@@ -1275,7 +1343,7 @@ impl Server {
                         .map(|reply| Some(Done::FileOperation { reply }))
                         .map_err(failed)
                 });
-                return;
+                return None;
             }
             Op::ListDir { path } => {
                 let path = path.clone();
@@ -1284,7 +1352,7 @@ impl Server {
                         .map(|listing| Some(listing.into()))
                         .map_err(failed)
                 });
-                return;
+                return None;
             }
             Op::ReviewDiff {
                 path,
@@ -1302,7 +1370,7 @@ impl Server {
                             })
                             .map_err(failed)
                     });
-                    return;
+                    return None;
                 }
                 None => Err(failed("this server cannot read that scope")),
             },
@@ -1323,7 +1391,7 @@ impl Server {
                             })
                             .map_err(failed)
                     });
-                    return;
+                    return None;
                 }
                 None => Err(failed("this server cannot read that scope")),
             },
@@ -1338,7 +1406,7 @@ impl Server {
                         })
                         .map_err(failed)
                 });
-                return;
+                return None;
             }
             Op::SearchRepo { path, query } => {
                 let (path, query) = (path.clone(), query.clone());
@@ -1347,15 +1415,15 @@ impl Server {
                         .map(|results| Some(results.into()))
                         .map_err(failed)
                 });
-                return;
+                return None;
             }
             Op::ReadTranscript { thread } => {
-                let (store, thread) = (self.engine.browser_store().clone(), *thread);
+                let (store, thread) = (self.engine.store().clone(), *thread);
                 self.read_off_pump(id, request, move || {
                     let text = store.full_history_text(thread).map_err(failed)?;
                     Ok(Some(Done::Text { text }))
                 });
-                return;
+                return None;
             }
             Op::ReadFile { path, file } => {
                 let (path, file) = (path.clone(), file.clone());
@@ -1364,7 +1432,7 @@ impl Server {
                         .map(|text| Some(Done::Text { text }))
                         .map_err(|notice| failed(notice.message()))
                 });
-                return;
+                return None;
             }
             Op::ReviewPullRequestDiff { path, number, url } => {
                 let (path, number, url, forge) = (path.clone(), *number, url.clone(), self.forge.clone());
@@ -1375,7 +1443,7 @@ impl Server {
                         }))
                         .map_err(failed)
                 });
-                return;
+                return None;
             }
             Op::ReviewPullRequest { path, number, url } => {
                 let (path, number, url, forge) =
@@ -1391,7 +1459,7 @@ impl Server {
                         ferrite_core::protocol::ReviewPullRequest::of(view, noun).into(),
                     ))
                 });
-                return;
+                return None;
             }
             Op::WritePullRequest { path, url, write } => {
                 let (path, url, write) = (path.clone(), url.clone(), write.clone());
@@ -1400,7 +1468,7 @@ impl Server {
                         .map(|()| Some(Done::Changed { changed: true }))
                         .map_err(failed)
                 });
-                return;
+                return None;
             }
             Op::ReadCheckLog { path, url } => {
                 let (path, url) = (path.clone(), url.clone());
@@ -1409,7 +1477,7 @@ impl Server {
                         .map(|log| Some(Done::CheckLog { log }))
                         .map_err(failed)
                 });
-                return;
+                return None;
             }
             Op::ListPullRequests { path, filter } => {
                 let (path, filter, forge) = (path.clone(), *filter, self.forge.clone());
@@ -1419,7 +1487,7 @@ impl Server {
                         ferrite_core::protocol::ReviewPullRequests::of(list, "PR").into(),
                     ))
                 });
-                return;
+                return None;
             }
             Op::ListFiles { path } => {
                 let path = path.clone();
@@ -1432,7 +1500,7 @@ impl Server {
                         })
                         .map_err(failed)
                 });
-                return;
+                return None;
             }
             Op::ListBases { path } => {
                 let path = path.clone();
@@ -1441,7 +1509,7 @@ impl Server {
                         .map(|bases| Some(bases.into()))
                         .map_err(failed)
                 });
-                return;
+                return None;
             }
             Op::PickBase { path, base } => {
                 let (path, base) = (path.clone(), base.clone());
@@ -1450,7 +1518,7 @@ impl Server {
                         .map(|()| Some(Done::Changed { changed: true }))
                         .map_err(failed)
                 });
-                return;
+                return None;
             }
             Op::PullRequest { path } => {
                 let path = path.clone();
@@ -1459,15 +1527,14 @@ impl Server {
                         json: ferrite_engine::workspace::pr_view(&path).map_err(failed)?,
                     }))
                 });
-                return;
+                return None;
             }
             Op::WatchPr {
                 thread,
                 url,
                 watching: true,
             } => {
-                self.window_watch_pr(id, request, *thread, url);
-                return;
+                return self.window_watch_pr(id, request, *thread, url);
             }
             Op::LocalServers { thread } => {
                 let owner = self.engine.local_servers(*thread);
@@ -1475,7 +1542,7 @@ impl Server {
                     let servers = owner.servers().map_err(failed)?;
                     Ok(Some(Done::LocalServers { servers }))
                 });
-                return;
+                return None;
             }
             // The operator's cancel is the agent's `delegate.cancel`.
             Op::CancelDelegate { thread, delegate } => self
@@ -1508,7 +1575,7 @@ impl Server {
                             self.send(id, ServerMessage::Starting { request, thread });
                         }
                         self.broadcast();
-                        return;
+                        return None;
                     }
                     Err(error) => Err(error),
                 }
@@ -1535,6 +1602,15 @@ impl Server {
                 self.stopping = Some(*when);
                 Ok(None)
             }
+            Op::Task { action: TaskAction::Delete { task } } => {
+                self.delete_task(task.clone(), move |server, deleted| {
+                    let deleted = deleted
+                        .map(|kept| Some(Done::Deleted { kept }))
+                        .map_err(factory::wire_error);
+                    server.reply(id, request, deleted);
+                });
+                return None;
+            }
             Op::Task { action } => self.task_command(action),
             Op::Workflow { action } => self.workflow_command(action),
             Op::Coordinator { action } => self.coordinator_command(action),
@@ -1542,7 +1618,7 @@ impl Server {
                 let github = Arc::clone(&self.github);
                 let ask = ask.clone();
                 self.read_off_pump(id, request, move || github::list(&*github, &ask));
-                return;
+                return None;
             }
             Op::Restart { when } => match handoff::successor(&self.info.executable) {
                 Ok(_) => {
@@ -1585,17 +1661,17 @@ impl Server {
             if matches!(&op, Op::Browser { .. } | Op::BrowserPage { .. }) {
                 if let Some(write) = &mut self.browser_write {
                     write.reply = browser::Reply::Window(id, request);
-                    return;
+                    return None;
                 }
             }
             if matches!(
                 &op,
                 Op::BrowserCapture { .. } | Op::BrowserCaptureImage { .. }
             ) {
-                return;
+                return None;
             }
         }
-        self.reply(id, request, executed);
+        Some(executed)
     }
 
     fn reply(&mut self, id: ClientId, request: u64, executed: Result<Option<Done>, WireError>) {
@@ -1615,22 +1691,94 @@ impl Server {
         );
     }
 
-    /// This machine's defaults as its `settings.json` says: with `set`,
-    /// written first, so the answer is what a later read finds.
-    fn server_defaults(
+    /// Run `then` with this machine's `settings.json`, with `set` written
+    /// to it first, once the disk has it. A window writes the file too, so
+    /// it is read in its turn, never from memory.
+    fn settings_in_turn(
         &mut self,
-        set: Option<&ServerDefaults>,
-    ) -> Result<Done, WireError> {
-        let mut settings = Settings::load(&self.settings_dir).map_err(failed)?;
-        if let Some(defaults) = set {
-            settings.set_server_defaults(defaults.clone());
-            settings.save(&self.settings_dir).map_err(failed)?;
-            settings = Settings::load(&self.settings_dir).map_err(failed)?;
-            self.apply_settings(&settings);
+        set: Option<ServerDefaults>,
+        then: impl FnOnce(&mut Self, Result<Settings, String>) + 'static,
+    ) {
+        let (read, settings) = mpsc::channel();
+        let edit = Change::Edit(Box::new(move |bytes| {
+            let mut settings = bytes.map_or_else(|| Ok(Settings::default()), |bytes| Settings::parse(&bytes))?;
+            let change = match set {
+                Some(defaults) => {
+                    settings.set_server_defaults(defaults);
+                    Change::Whole(settings.to_bytes()?)
+                }
+                None => Change::Nothing,
+            };
+            let _ = read.send(settings);
+            Ok(change)
+        }));
+        let path = self.settings_dir.join(Settings::FILE);
+        match self.engine.store().documents().promise(path, edit, Vec::new()) {
+            Ok(receipt) => self.once_saved(vec![receipt], move |server, saved| {
+                then(server, saved.map(|()| settings.recv().expect("it was read before it was saved")));
+            }),
+            Err(error) => then(self, Err(error.to_string())),
         }
-        Ok(Done::ServerDefaults {
-            defaults: settings.server_defaults(),
-        })
+    }
+
+    /// Run `then` on the pump once every one of `receipts` is over: at once
+    /// when there are none.
+    fn once_saved(&mut self, receipts: Vec<Receipt>, then: impl FnOnce(&mut Self, Saved) + 'static) {
+        match poll_all(&receipts) {
+            Some(saved) => then(self, saved),
+            None => self.unsaved.push((receipts, Box::new(then))),
+        }
+    }
+
+    /// Run `work` on a thread of its own, then `then` on the pump with what
+    /// it gave.
+    fn apart<T: Send + 'static, E: Refusal + Send>(
+        &mut self,
+        work: impl FnOnce() -> Result<T, E> + Send + 'static,
+        then: impl FnOnce(&mut Self, Result<T, E>) + 'static,
+    ) {
+        let (told, given) = mpsc::channel();
+        let over = Receipt::of(move || {
+            let _ = told.send(work());
+            Ok(())
+        });
+        self.once_saved(vec![over], move |server, over| {
+            let given = over
+                .map_err(E::of_disk)
+                .and_then(|()| given.recv().expect("sent before it was over"));
+            then(server, given);
+        });
+    }
+
+    /// Run `act`, and hold what it gives until the saves it made are over
+    /// (`answer`).
+    fn owing<T>(&mut self, act: impl FnOnce(&mut Self) -> T) -> Owing<T> {
+        let documents = self.engine.store().documents().clone();
+        documents.owing(|| act(self))
+    }
+
+    /// Run `then` on the pump with how `act` went, once the disk has what it
+    /// saved or refused it. The windows see what it changed meanwhile.
+    fn answer<T: 'static, E: Refusal>(
+        &mut self,
+        act: Owing<Result<T, E>>,
+        then: impl FnOnce(&mut Self, Result<T, E>) + 'static,
+    ) {
+        let (saves, answer) = act.split(E::of_disk);
+        if poll_all(&saves).is_none() {
+            self.broadcast();
+        }
+        self.once_saved(saves, move |server, saved| then(server, answer(saved)));
+    }
+
+    /// Go on with what waited for a save that is over now.
+    fn answer_saved(&mut self) {
+        for (receipts, then) in std::mem::take(&mut self.unsaved) {
+            match poll_all(&receipts) {
+                Some(saved) => then(self, saved),
+                None => self.unsaved.push((receipts, then)),
+            }
+        }
     }
 
     /// Settings apply to the next Session, as they always have.
@@ -1726,7 +1874,7 @@ impl Server {
     /// temp folder and every open Thread, and with `named` the agents to
     /// name the heaviest of.
     fn load_subject(&self, named: bool) -> machine_load::Subject {
-        let mut places = vec![self.engine.browser_store().dir().to_path_buf(), std::env::temp_dir()];
+        let mut places = vec![self.engine.store().dir().to_path_buf(), std::env::temp_dir()];
         places.extend(self.engine.checkouts().into_iter().map(|(_, cwd)| cwd));
         let agents = named.then(|| self.engine.agent_processes()).unwrap_or_default();
         machine_load::Subject {
@@ -1963,12 +2111,28 @@ impl Server {
         }
     }
 
+    /// Why this Server stops now, if it does: it was asked to, and each act
+    /// it took on before is done, or had [`handoff::QUIESCE`] to be.
+    fn stops(&mut self) -> Option<&'static str> {
+        let asked = signals::stop_requested().or_else(|| {
+            let when = self.stopping?;
+            (when == When::Now || self.engine.idle()).then_some("a window asked")
+        });
+        let Some(why) = asked else {
+            self.stops_by = None;
+            return None;
+        };
+        let by = *self.stops_by.get_or_insert_with(|| Instant::now() + self.quiesce);
+        let done = self.unsaved.is_empty() && self.factory.pending().is_empty();
+        (done || Instant::now() >= by).then_some(why)
+    }
+
     /// Flush every writer and end every Session without parking it: the
     /// open markers stay, so the next Server resumes the same Threads.
     fn stop(&mut self) {
         self.close_decisions(|_| true);
         self.say(ServerMessage::Stopping);
-        self.halt();
+        pump::excused(Excuse::Leaving, || self.halt());
     }
 
     /// Tell every client that said hello.
@@ -1988,6 +2152,7 @@ impl Server {
     /// last words, before the process takes them.
     fn halt(&mut self) {
         self.engine.halt_sessions();
+        self.answer_saved();
         self.sign_ins.clear();
         self.adding = None;
         self.let_clients_go();

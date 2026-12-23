@@ -64,8 +64,7 @@ impl Thread {
 
     fn take(&mut self, input: ActivityInput) {
         let applied = self.whole.apply(input.clone());
-        let (heard, written) = self.writer.log(input, &applied);
-        written.unwrap();
+        let heard = self.writer.log(input, &applied);
         self.reader.hear(heard);
     }
 
@@ -83,7 +82,7 @@ impl Thread {
 
     /// Hold what the Reader shows of all it shows to a reload of the log.
     fn reloads(&mut self) {
-        self.writer.flush().unwrap();
+        self.writer.write_now().unwrap();
         self.reader.colour();
         self.whole.apply(ActivityInput::DrainHighlights);
         let cuts = Cuts { page: 1, piece: 1 };
@@ -261,7 +260,7 @@ fn a_line_that_reaches_back_past_the_page_on_its_way_is_asked_about() {
 fn a_busy_subagent_shows_on_the_first_answer() {
     let mut thread = Thread::of(1, 1);
     thread.hear(agent_says("one "));
-    thread.writer.flush().unwrap();
+    thread.writer.write_now().unwrap();
     thread.hear(agent_says("two "));
     thread.hear(agent_says("three"));
     let on_disk = std::fs::read_to_string(thread.store.log_path(thread.id)).unwrap();
@@ -468,7 +467,7 @@ fn a_window_that_watches_asks_nothing_and_its_scrolling_writes_nothing() {
 #[test]
 fn a_log_that_could_not_be_read_is_read_anew() {
     let mut thread = Thread::of(20, 1);
-    thread.writer.flush().unwrap();
+    thread.writer.write_now().unwrap();
     // It changes a row of long ago, whose lines are read again for it.
     thread.hear(told_anew("answer 3"));
     let question = thread.reader.ask().expect("the row is on no page here");

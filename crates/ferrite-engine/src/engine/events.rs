@@ -10,7 +10,6 @@ use super::*;
 /// provider offers, and the Store a move of the Thread's checkout is
 /// written to.
 pub(super) struct Hearing<'a> {
-    pub(super) store: &'a Store,
     pub(super) limit_cache: &'a mut crate::providers::limits::LimitCache,
     pub(super) allowance_thresholds: &'a [u8],
     pub(super) allowance_warnings: &'a mut Vec<ferrite_core::allowance::AllowanceWarning>,
@@ -117,7 +116,7 @@ impl Hearing<'_> {
         let completion = completion_observation(thread, &event);
         fold(thread, &event);
         if let Some(moved) = follow_move(thread, &event) {
-            if apply_move(self.store, id, thread, moved) {
+            if apply_move(thread, moved) {
                 update.activity_changed = true;
             }
         }
@@ -142,9 +141,7 @@ impl Hearing<'_> {
         // An agent blocked on the operator may wait for hours:
         // everything it did before it asked is on disk meanwhile.
         if changes_decisions(&event) {
-            if let Err(error) = thread.writer.flush() {
-                thread.report_store_error(error);
-            }
+            thread.writer.flush();
         }
         let completion_accepted = match &event {
             SessionEvent::Activity(event) => {

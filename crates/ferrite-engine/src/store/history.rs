@@ -12,7 +12,7 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader};
 use std::ops::Range;
 use std::path::Path;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 
 use ferrite_core::activity::{Activity, Live, Subject};
 use ferrite_core::header::LoadError;
@@ -25,7 +25,8 @@ use index::Index;
 use log::{next, Log};
 use track::Track;
 
-use super::{ThreadWriter, WriterState};
+use super::waiting::Unwritten;
+use super::{log::Log as Writer, ThreadWriter};
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod check;
@@ -85,7 +86,10 @@ pub struct LogPages {
     end: u64,
     /// What writes the log. Nothing does once its Thread is parked, and all
     /// of it is on the disk then.
-    writer: Weak<Mutex<WriterState>>,
+    writer: Weak<Writer>,
+    /// How many lines its writer took back when it was last read
+    /// (`Unwritten::refused`).
+    refused: u64,
 }
 
 impl ThreadWriter {
@@ -96,8 +100,7 @@ impl ThreadWriter {
     }
 
     fn log_pages_cut(&self, cuts: Cuts) -> Result<LogPages, LoadError> {
-        let path = self.lock().path.clone();
-        LogPages::read(&path, Arc::downgrade(&self.state), cuts)
+        LogPages::read(self.log.path(), Arc::downgrade(&self.log), cuts)
     }
 
     /// What `activity`, its Thread's, is beside the log as that ends now: for
@@ -108,7 +111,7 @@ impl ThreadWriter {
 }
 
 impl LogPages {
-    fn read(path: &Path, writer: Weak<Mutex<WriterState>>, cuts: Cuts) -> Result<Self, LoadError> {
+    fn read(path: &Path, writer: Weak<Writer>, cuts: Cuts) -> Result<Self, LoadError> {
         let file = File::open(path)?;
         let mut line = Vec::new();
         BufReader::new(&file).read_until(b'\n', &mut line)?;
@@ -128,6 +131,7 @@ impl LogPages {
             start,
             end: start,
             writer,
+            refused: 0,
         };
         history.read_on(END)?;
         Ok(history)
@@ -139,18 +143,29 @@ impl LogPages {
         let read = self.read_lines(end);
         if read.is_err() {
             // The index may have half of what a line did.
-            self.index.clear();
-            self.end = self.start;
+            self.forget();
         }
         read
     }
 
+    fn forget(&mut self) {
+        self.index.clear();
+        self.end = self.start;
+    }
+
     fn read_lines(&mut self, end: Place) -> io::Result<()> {
-        let (held, at) = match self.writer.upgrade() {
-            Some(writer) => super::worker::lock(&writer).unwritten(),
-            None => (Vec::new(), u64::MAX),
-        };
-        self.index.log.hold(held, at);
+        let unwritten = self.writer.upgrade().map(|writer| writer.unwritten());
+        let Unwritten { bytes, at, refused } = unwritten.unwrap_or(Unwritten {
+            bytes: Vec::new(),
+            at: u64::MAX,
+            refused: self.refused,
+        });
+        self.index.log.hold(bytes, at);
+        if refused != self.refused {
+            // A line it may have read says something else now.
+            self.refused = refused;
+            self.forget();
+        }
         let mut bytes = Vec::new();
         let mut taken = Vec::new();
         loop {

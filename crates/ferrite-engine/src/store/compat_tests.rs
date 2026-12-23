@@ -14,6 +14,29 @@ pub(crate) fn scratch(name: &str) -> PathBuf {
     dir
 }
 
+/// Change what an open log says of its Thread, and wait for the disk.
+pub(crate) fn amend(
+    writer: &mut ThreadWriter,
+    change: impl FnOnce(&mut Facts) + Send + 'static,
+) -> io::Result<()> {
+    let saved = writer.amend(change)?.expect("a change");
+    writer.write_now()?;
+    saved.wait().map_err(io::Error::other)
+}
+
+/// `amend`, for a parked Thread.
+pub(crate) fn amend_parked(
+    store: &Store,
+    id: ThreadId,
+    change: impl FnOnce(&mut Facts) + Send + 'static,
+) -> io::Result<()> {
+    store
+        .amend(id, change)?
+        .expect("a change")
+        .wait()
+        .map_err(io::Error::other)
+}
+
 /// Write a raw log for one Thread, bypassing every writer.
 pub(crate) fn plant(dir: &Path, thread: u64, contents: &str) {
     let thread_dir = dir.join(thread.to_string());
@@ -463,8 +486,8 @@ fn invariant_every_logged_event_is_still_logged_in_order() {
     let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
     let child = AgentKey::new(Provider::Claude, "sess-1", "agent-1");
     let events = |writer: &mut ThreadWriter, round: usize| {
-        writer.record_prompt(&format!("prompt {round}")).unwrap();
-        writer.record_prompt_observation("7:31 pm", None).unwrap();
+        writer.record_prompt(&format!("prompt {round}"));
+        writer.record_prompt_observation("7:31 pm", None);
         for event in [
             SessionEvent::Init {
                 session_id: format!("sess-{round}"),
@@ -507,10 +530,9 @@ fn invariant_every_logged_event_is_still_logged_in_order() {
         ] {
             let duration = matches!(event, SessionEvent::ToolCompleted { .. })
                 .then(|| std::time::Duration::from_millis(1500));
-            writer.record_event(&event, duration).unwrap();
+            writer.record_event(&event, duration);
         }
-        writer
-            .record_input(&Input::CompletionObservation {
+        writer.record_input(&Input::CompletionObservation {
                 elapsed_ms: 900,
                 completed_at: "7:32 pm".into(),
                 input_tokens: Some(10),
@@ -518,23 +540,20 @@ fn invariant_every_logged_event_is_still_logged_in_order() {
                 account: Some(ferrite_core::account::Account::Held(
                     ferrite_core::account::AccountId::new("work"),
                 )),
-            })
-            .unwrap();
+        });
     };
     events(&mut writer, 1);
     drop(writer);
     // A revive in between: the next Session's records follow the last.
     let mut writer = store.writer(id).unwrap();
     events(&mut writer, 2);
-    writer
-        .record_event(
-            &SessionEvent::Closed {
-                reason: "parked".into(),
-            },
-            None,
-        )
-        .unwrap();
-    writer.flush().unwrap();
+    writer.record_event(
+        &SessionEvent::Closed {
+            reason: "parked".into(),
+        },
+        None,
+    );
+    writer.write_now().unwrap();
 
     let round = |n: usize| {
         vec![
@@ -580,30 +599,24 @@ fn invariant_hand_over_receives_every_exchange() {
     let store = Store::open(&dir).unwrap();
     let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
     // Before the reset: not part of the conversation being handed over.
-    writer.record_prompt("forgotten").unwrap();
-    writer
-        .record_event(
-            &SessionEvent::ConversationReset {
-                session_id: "sess-2".into(),
-            },
-            None,
-        )
-        .unwrap();
+    writer.record_prompt("forgotten");
+    writer.record_event(
+        &SessionEvent::ConversationReset {
+            session_id: "sess-2".into(),
+        },
+        None,
+    );
     let answer = |n: usize| format!("answer {n} {}", "x".repeat(20_000));
     for n in 0..300 {
-        writer.record_prompt(&format!("question {n}")).unwrap();
-        writer
-            .record_event(&SessionEvent::TextDelta { text: answer(n) }, None)
-            .unwrap();
-        writer
-            .record_event(
-                &SessionEvent::TurnEnded {
-                    outcome: ferrite_core::TurnOutcome::Completed,
-                    cost_usd: None,
-                },
-                None,
-            )
-            .unwrap();
+        writer.record_prompt(&format!("question {n}"));
+        writer.record_event(&SessionEvent::TextDelta { text: answer(n) }, None);
+        writer.record_event(
+            &SessionEvent::TurnEnded {
+                outcome: ferrite_core::TurnOutcome::Completed,
+                cost_usd: None,
+            },
+            None,
+        );
     }
     drop(writer);
     // Reopened as a revive would, so any bounded read is in play.
@@ -647,22 +660,14 @@ fn invariant_no_existing_log_is_rewritten_lossily() {
         let records = record_bytes(log.as_bytes());
 
         let mut writer = store.writer(id).unwrap();
-        store
-            .set_title(id, "renamed".into(), Some(&mut writer))
-            .unwrap();
-        store
-            .set_workspace(
-                id,
-                &WorkspaceBinding::Main {
-                    checkout: "/fixture/elsewhere".into(),
-                },
-                Some(&mut writer),
-            )
-            .unwrap();
-        let meta = store.peek(id).unwrap();
-        store
-            .set_provider(id, meta.provider, Some("m".into()), None, Some(&mut writer))
-            .unwrap();
+        amend(&mut writer, |facts| facts.title = Some("renamed".into())).unwrap();
+        amend(&mut writer, |facts| {
+            facts.workspace = Some(PersistedBinding::from_live(&WorkspaceBinding::Main {
+                checkout: "/fixture/elsewhere".into(),
+            }));
+        })
+        .unwrap();
+        amend(&mut writer, |facts| facts.model = Some("m".into())).unwrap();
         drop(writer);
 
         let after = Store::open(&dir).unwrap();
@@ -733,9 +738,7 @@ fn a_real_log_loads_identically_before_and_after_reopening() {
         assert_eq!(fingerprint(&before).to_string(), pinned);
     }
     let mut writer = store.writer(id).unwrap();
-    store
-        .set_title(id, "lab title".into(), Some(&mut writer))
-        .unwrap();
+    amend(&mut writer, |facts| facts.title = Some("lab title".into())).unwrap();
     drop(writer);
     let after = observed(&Store::open(&dir).unwrap(), id);
     assert_eq!(history_of(&before), history_of(&after));

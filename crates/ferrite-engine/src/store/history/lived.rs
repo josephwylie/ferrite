@@ -171,8 +171,7 @@ impl Lives {
     /// what that took, and the Readers hear it by its line's place.
     fn hear(&mut self, live: ActivityInput) -> Result<(), String> {
         let told = self.whole.apply(live.clone());
-        let (heard, written) = self.writer().log(live, &told);
-        assert!(self.stuck || written.is_ok(), "{written:?}");
+        let heard = self.writer().log(live, &told);
         self.tell(heard)
     }
 
@@ -255,16 +254,19 @@ impl Lives {
             Step::HandOver => {
                 let writer = self.writer.as_mut().expect("a Server runs");
                 let to = Provider::Codex;
-                let Ok((_, heard)) = self.store.commit_handover(to, None, writer, Vec::new()) else {
+                let (_, heard, saved) = writer.commit_handover(to, None, Vec::new()).unwrap();
+                let _ = writer.write_now();
+                if saved.wait().is_err() {
                     assert!(self.stuck);
+                    writer.withdrawn().expect("it says why");
                     return Ok(());
-                };
+                }
                 self.whole.apply(heard.input().clone());
                 self.tell(heard)
             }
             Step::HandOff => {
                 self.stick(false);
-                self.writer().flush().unwrap();
+                self.writer().write_now().unwrap();
                 self.writer = None;
                 let writer = self.store.writer(self.id).unwrap();
                 let runtime = linked(self.whole.runtime()).unwrap();
@@ -316,7 +318,7 @@ impl Lives {
                 })
             }
             Step::Flush => {
-                let written = self.writer().flush();
+                let written = self.writer().write_now();
                 assert!(self.stuck || written.is_ok());
                 Ok(())
             }
@@ -401,7 +403,7 @@ impl Lives {
     fn look(&mut self, whence: &str) -> Result<(), Differs> {
         self.stick(false);
         self.settle(whence)?;
-        self.writer().flush().unwrap();
+        self.writer().write_now().unwrap();
         for paged in &mut self.paged {
             let coloured = paged.reader().colour();
             paged.draw(coloured).expect("rows that are there");
@@ -425,10 +427,10 @@ impl Lives {
 impl ThreadWriter {
     /// Have its disk take no more, or take all again.
     pub(crate) fn stick(&self, stuck: bool) {
-        let mut state = self.lock();
         let mut log = std::fs::OpenOptions::new();
         let log = if stuck { log.read(true) } else { log.append(true) };
-        state.file = log.open(&state.path).unwrap();
+        let log = log.open(self.log.path()).unwrap();
+        self.disk(|disk| disk.file = log);
     }
 }
 

@@ -27,7 +27,7 @@ impl Fixture {
         let dir =
             std::env::temp_dir().join(format!("ferrite-draft-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        let mut registry = Registry::open(&dir.join("store")).unwrap();
+        let mut registry = Registry::open(&crate::store::Store::open(dir.join("store")).unwrap()).unwrap();
         let mut register = |name: &str| {
             let repo = dir.join(name);
             fs::create_dir_all(&repo).unwrap();

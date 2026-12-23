@@ -25,7 +25,7 @@ impl Story {
             checkout: "/fixture/repo".into(),
         };
         let (id, mut writer) = store.create(Provider::Claude, None, binding).unwrap();
-        writer.flush_fully().unwrap();
+        writer.write_fully().unwrap();
         let log = std::fs::read_to_string(store.log_path(id)).unwrap();
         Self(
             log.split_inclusive('\n')

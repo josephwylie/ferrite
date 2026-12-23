@@ -349,6 +349,47 @@ fn an_agent_decides_approval_with_its_instructions_and_a_rejection_reworks() {
     assert_eq!(decided["task"]["status"], "completed", "{decided}");
 }
 
+/// A Task redirected while its first agent's worktree is still being made
+/// makes it once: only the agent it was last redirected to runs in it.
+#[test]
+fn a_task_redirected_while_its_worktree_is_made_starts_its_last_agent_alone() {
+    let (harness, project, repo) = factory_project("factory-redirect-early");
+    let hooks = harness.dir.join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let slow_checkout = hooks.join("post-checkout");
+    std::fs::write(&slow_checkout, "#!/bin/sh\nsleep 1\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&slow_checkout, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    ferrite_engine::workspace::git_for_tests(&repo, &["config", "core.hooksPath", hooks.to_str().unwrap()]);
+    let (workflow, steps) = workflow(
+        &harness,
+        &project,
+        &[("Builder", "Build"), ("Reviewer", "Review"), ("Checker", "Check")],
+    );
+    let mut caller = call(&harness);
+    let task = run(&harness, &repo, &workflow, "Add a --fast flag");
+    let builder = worker_of(&mut caller, &task);
+
+    for (to, note) in [(&steps[2], "Only the docs changed"), (&steps[1], "Read it instead")] {
+        ok(
+            &harness,
+            "task.redirect",
+            serde_json::json!({ "task": task, "to": to, "then": "me", "note": note }),
+        );
+    }
+
+    let reviewer = next_worker(&mut caller, &task, builder);
+    told(&mut caller, reviewer, "Read it instead");
+    let now = task_until(&mut caller, &task, |_| true);
+    assert_eq!(now["status"], "working", "{now}");
+    assert_eq!(now["worker"], serde_json::json!(reviewer), "{now}");
+    let started = harness.sessions.try_iter().count();
+    assert_eq!(started, 2, "the first agent and the last alone");
+}
+
 /// AC (cases 6, 7): rework from Ready to approve needs feedback and
 /// reaches the chosen recipient; a redirect sends one Task to a Step,
 /// skipping another, returning it to the operator; the run it superseded

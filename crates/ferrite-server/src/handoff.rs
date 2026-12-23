@@ -31,6 +31,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
+use ferrite_core::disk::pump::{self, Excuse};
 use ferrite_core::protocol::{ServerMessage, When, WireHandle, WireSound};
 use ferrite_core::server::restart::Process;
 use ferrite_core::ThreadId;
@@ -216,11 +217,18 @@ impl Server {
         let waiting = self.engine.unfreezable().iter().any(|(_, why)| why.passes())
             || self.subagents.answering_tool_calls()
             || self.subagents.hosted_unfreezable();
-        if waiting && Instant::now() < until {
+        // What a window asked for and the disk has not taken: its answer
+        // goes out before the restart.
+        let saving = !self.unsaved.is_empty() || self.engine.store().saving();
+        if (waiting || saving) && Instant::now() < until {
             return None;
         }
         self.restart = None;
-        self.restart(when)
+        if saving {
+            self.not_restarted(&io::Error::other("the disk is not keeping up"));
+            return None;
+        }
+        pump::excused(Excuse::Leaving, || self.restart(when))
     }
 
     /// Hand every Thread that can be frozen to the successor, and go. The
@@ -237,7 +245,7 @@ impl Server {
         };
         ferrite_core::log!("server: restarting ({when:?})");
         mark_restart(
-            self.engine.browser_store().dir(),
+            self.engine.store().dir(),
             &Process {
                 boot_id: self.engine.boot_id().into(),
                 instance: Some(self.instance.clone()),
@@ -262,7 +270,7 @@ impl Server {
         self.broadcast();
         let file = self
             .engine
-            .browser_store()
+            .store()
             .dir()
             .join(format!("{PREFIX}{}.json", std::process::id()));
         let mut successor = match self.hand_over(&executable, &file, &handoff, &left) {
@@ -277,7 +285,7 @@ impl Server {
         self.say(ServerMessage::Restarting { when });
         self.sign_ins.clear();
         self.let_clients_go();
-        if let Err(error) = self.engine.browser_store().flush() {
+        if let Err(error) = self.engine.store().flush() {
             ferrite_core::log!("server: not every record was written before restarting: {error}");
         }
         self.keep_awake.let_go();
@@ -309,6 +317,7 @@ impl Server {
                 return Err(error);
             }
         }
+        self.factory.settle(self.now_ms());
         let mut successor = (self.relaunch)(executable, file)?;
         let engine = successor.transfer(handoff)?;
         let document = Handoff {
@@ -390,7 +399,7 @@ impl Server {
                 ferrite_core::log!("server: the API is unavailable: {error}");
             }
         }
-        restart_over(self.engine.browser_store().dir());
+        restart_over(self.engine.store().dir());
         self.say(ServerMessage::Notification {
             title: ferrite_core::protocol::NOT_RESTARTED.into(),
             body: Some(error.to_string()),

@@ -14,17 +14,15 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 
 use ferrite_core::checkout::WorkspaceBinding;
+use ferrite_core::disk::pump::{self, Excuse};
 use ferrite_core::disk::{rename_over, replace_file, sync_dir};
 use ferrite_core::header::{LoadError, ThreadMeta, ThreadSummary};
 use ferrite_core::project::ProjectId;
 use ferrite_core::provider::Provider;
-use ferrite_core::thread_log::heard::{self, Heard};
-use ferrite_core::thread_log::page::Place;
 use ferrite_core::thread_log::activity::PersistedActivity;
 use ferrite_core::thread_log::{
-    handover_notice, Base, Facts, Header, LogRecord, PersistedBinding, Record, Summary, SCHEMA_VERSION,
+    Base, Facts, Header, PersistedBinding, Record, Summary, SCHEMA_VERSION,
 };
-use ferrite_core::activity::{ActivityInput, ActivityUpdate};
 use ferrite_core::SessionEvent;
 use ferrite_core::{transcript::Input, ThreadId};
 
@@ -33,9 +31,22 @@ mod base;
 pub mod history;
 mod resumption;
 use base::Tracker;
+mod documents;
+pub use documents::{Document, Documents};
 pub use history::LogPages;
+mod lanes;
+pub use lanes::Change;
+use lanes::Lanes;
+mod log;
+use log::Log;
+pub use log::ThreadWriter;
+mod owing;
+mod receipt;
+pub use owing::Owing;
+pub use receipt::{poll_all, wait_all, Receipt, Saved, Settles};
 use resumption::{Exchanges, PromptIds};
 pub use resumption::{Handover, ResumePoint};
+mod waiting;
 mod worker;
 #[cfg(any(test, feature = "test-support"))]
 pub use worker::lock as worker_lock;
@@ -87,6 +98,8 @@ const READ_ONLY: &str = "another Ferrite has this store open, so this window can
 /// short turns never reach it, flushing on their boundary instead.
 const DEFAULT_FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 
+const UNWRITTEN_LIMIT: usize = 16 * 1024 * 1024;
+
 /// The longest a written record waits for a full sync (ADR 0009). Barriers
 /// at every boundary already survive a crash of Ferrite or the OS; this
 /// bounds what a power cut can cost.
@@ -108,6 +121,7 @@ enum SyncLevel {
 /// not order writes, so a power cut could persist a later block without an
 /// earlier one.
 fn sync_file(file: &File, level: SyncLevel) -> io::Result<()> {
+    pump::waits();
     match level {
         SyncLevel::Full => {
             #[cfg(any(test, feature = "test-support"))]
@@ -123,6 +137,9 @@ fn sync_file(file: &File, level: SyncLevel) -> io::Result<()> {
 pub struct Store {
     dir: PathBuf,
     flush_interval: std::time::Duration,
+    /// How many bytes of a Thread's records may wait for the disk before
+    /// the Session that says them is left to wait too.
+    unwritten_limit: usize,
     full_sync_interval: std::time::Duration,
     /// How far apart marks sit, at least.
     mark_spacing: u64,
@@ -131,6 +148,7 @@ pub struct Store {
     /// retains of Main before the end, so its window lies wholly after it.
     activity_limits: ferrite_core::activity::ActivityLimits,
     shared: std::sync::Arc<Shared>,
+    documents: Documents,
     #[cfg(any(test, feature = "test-support"))]
     fail_create: bool,
     /// Held by a test: a large switch's exchanges are not read until it
@@ -149,9 +167,15 @@ struct Shared {
     read_only: Option<String>,
     /// The derived summary cache (`Store::summary`), loaded on first use.
     summaries: std::sync::Mutex<Option<BTreeMap<u64, CachedSummary>>>,
-    /// Held while a Thread's id is minted, so two creators never read the
-    /// same high-water mark.
-    minting: std::sync::Mutex<()>,
+    /// The id the next Thread takes, or why it could not be read.
+    next_id: std::sync::Mutex<Result<u64, String>>,
+    /// The Threads being deleted: listed no more, their files still going.
+    going: std::sync::Mutex<std::collections::BTreeSet<ThreadId>>,
+    /// Saves what is handed over, file by file.
+    lanes: Lanes,
+    requests: std::sync::Mutex<Requests>,
+    /// Held while a marker is placed.
+    placing: std::sync::Mutex<()>,
     /// The store's worker, started with its first writer.
     worker: std::sync::OnceLock<std::sync::Arc<Worker>>,
     /// What the worker synced and marked, in order, for tests.
@@ -167,7 +191,26 @@ struct Shared {
     faults: Faults,
 }
 
+/// Which Thread each keyed `thread.start` made (`Store::started_by`).
+#[derive(Default)]
+struct Requests {
+    by_key: BTreeMap<String, ThreadId>,
+    /// Whether the logs from before this process are among them.
+    read: bool,
+}
+
 impl Shared {
+    /// Every change to the store starts here: a read-only one refuses it.
+    fn writable(&self) -> io::Result<()> {
+        match &self.read_only {
+            Some(reason) => Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                reason.clone(),
+            )),
+            None => Ok(()),
+        }
+    }
+
     /// Sync `file` to `level`, counted for tests.
     fn sync(&self, file: &File, level: SyncLevel) -> io::Result<()> {
         sync_file(file, level)?;
@@ -178,6 +221,29 @@ impl Shared {
     fn synced(&self, _level: SyncLevel) {
         #[cfg(any(test, feature = "test-support"))]
         self.syncs[_level as usize].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Put an empty file at `path`, synced. One already there says all it
+    /// can: nothing is written or synced for it. So one whose sync failed
+    /// is taken away again, and nobody finds it before that is known.
+    fn place_marker(&self, path: &Path) -> io::Result<()> {
+        let _placing = worker::lock(&self.placing);
+        match File::create_new(path) {
+            Ok(marker) => self.sync_marker(&marker).inspect_err(|_| {
+                let _ = fs::remove_file(path);
+            }),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn sync_marker(&self, marker: &File) -> io::Result<()> {
+        self.sync(marker, SyncLevel::Barrier)?;
+        #[cfg(any(test, feature = "test-support"))]
+        if self.faults.fail_marker.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(io::Error::other("injected marker sync failure"));
+        }
+        Ok(())
     }
 
     /// The store's worker, started on first use.
@@ -193,6 +259,7 @@ impl Shared {
         {
             let delay = *worker::lock(&self.faults.sync_delay);
             std::thread::sleep(delay);
+            self.faults.panic_if(&self.faults.panic_sync);
             if self
                 .faults
                 .fail_sync
@@ -227,6 +294,10 @@ pub struct Faults {
     pub fail_sync: std::sync::atomic::AtomicBool,
     /// Fail syncing a marker once it is made.
     pub fail_marker: std::sync::atomic::AtomicBool,
+    /// Panic whoever writes a log.
+    pub panic_writer: std::sync::atomic::AtomicBool,
+    /// Panic whoever syncs one.
+    pub panic_sync: std::sync::atomic::AtomicBool,
 }
 
 /// The steps of putting a rewritten log in place, for fault injection.
@@ -245,6 +316,10 @@ pub enum ReplaceStep {
 
 #[cfg(any(test, feature = "test-support"))]
 impl Faults {
+    fn panic_if(&self, set: &std::sync::atomic::AtomicBool) {
+        assert!(!set.load(std::sync::atomic::Ordering::Relaxed), "injected panic");
+    }
+
     pub fn fail_replace_at(&self, step: Option<ReplaceStep>) {
         *self
             .replace_fails_at
@@ -339,11 +414,15 @@ fn claim(dir: &Path, key: &DirKey) -> io::Result<Option<String>> {
 }
 
 impl Shared {
-    fn new(read_only: Option<String>) -> Self {
+    fn new(dir: &Path, read_only: Option<String>) -> Self {
         Self {
             read_only,
             summaries: std::sync::Mutex::new(None),
-            minting: std::sync::Mutex::new(()),
+            next_id: std::sync::Mutex::new(next_id(dir).map_err(|error| error.to_string())),
+            going: Default::default(),
+            requests: Default::default(),
+            placing: Default::default(),
+            lanes: Lanes::default(),
             worker: std::sync::OnceLock::new(),
             #[cfg(any(test, feature = "test-support"))]
             journal: Default::default(),
@@ -366,7 +445,7 @@ impl Shared {
             return Ok(shared);
         }
         open.retain(|_, shared| shared.strong_count() > 0);
-        let shared = Arc::new(Self::new(claim(dir, &key)?));
+        let shared = Arc::new(Self::new(dir, claim(dir, &key)?));
         open.insert(key, Arc::downgrade(&shared));
         Ok(shared)
     }
@@ -378,7 +457,7 @@ static OPEN: std::sync::Mutex<BTreeMap<DirKey, std::sync::Weak<Shared>>> =
 
 /// What a panic must not lose: every record any open store has accepted
 /// and not yet written goes into its log now, on the panicking thread. A
-/// writer that thread holds is left as it is. Install with
+/// log that thread is writing is left as it is. Install with
 /// `install_panic_rescue`.
 pub fn rescue_after_panic() {
     rescue(None);
@@ -405,11 +484,9 @@ fn rescue(only: Option<&Path>) {
         let Some(worker) = shared.worker.get() else {
             continue;
         };
-        let writers = worker.queue().writers();
-        for writer in writers {
-            if let Ok(mut state) = writer.try_lock() {
-                let _ = state.flush();
-            }
+        let logs = worker.queue().logs();
+        for log in logs {
+            log.rescue();
         }
     }
 }
@@ -431,6 +508,29 @@ type DirKey = PathBuf;
 #[cfg(not(unix))]
 fn dir_key(dir: &Path) -> io::Result<DirKey> {
     dunce::canonicalize(dir)
+}
+
+/// The id the next Thread in `dir` takes: the high-water mark, or one past
+/// the Threads it holds where that is higher.
+fn next_id(dir: &Path) -> io::Result<u64> {
+    let path = dir.join(NEXT_ID);
+    let marked = match fs::read_to_string(&path) {
+        Ok(text) => text.trim().parse::<u64>().map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{}: {error}", path.display()),
+            )
+        })?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => 1,
+        Err(error) => return Err(error),
+    };
+    let mut next = marked;
+    for entry in fs::read_dir(dir)? {
+        if let Ok(held) = entry?.file_name().to_string_lossy().parse::<u64>() {
+            next = next.max(held + 1);
+        }
+    }
+    Ok(next)
 }
 
 /// The derived summary cache beside the logs: counts for pre-13 logs that
@@ -469,33 +569,34 @@ fn temp_beside(path: &Path) -> PathBuf {
     path.with_file_name(format!("{name}.tmp-{}-{n}", std::process::id()))
 }
 
-/// A Thread's log up to a checkpoint, opened and not yet read
-/// (`Store::log_at`).
+/// A Thread's log as it stood when `Store::log_at` was asked, to be read on
+/// another thread: what was accepted by then may still be on its way there.
 pub struct LogAt {
     thread: ThreadId,
-    file: LogRead,
-    through: u64,
-    /// Where a replay may start, as the writer last knew it.
-    base: Option<Base>,
-    facts: Facts,
-    base_cost: u64,
+    store: Store,
+    through: std::sync::mpsc::Receiver<io::Result<log::Through>>,
 }
 
 impl LogAt {
-    /// What a revive would read of the log's first `through` bytes: from
-    /// its base when it can be trusted, else all of it.
+    /// All of it. Waits for the disk to have it.
+    fn whole(self) -> Result<ThreadSnapshot, LoadError> {
+        let len = written(&self.through)?.len;
+        read_whole(self.thread, self.store.read_log(self.thread)?, len)
+    }
+
+    /// What a revive would read of the log: from its base when it can be
+    /// trusted, else all of it. Waits for the disk to have it.
     pub fn load(self) -> Result<Replay, LoadError> {
         let LogAt {
             thread,
-            mut file,
+            store,
             through,
-            base,
-            facts,
-            base_cost,
         } = self;
+        let log::Through { len, base, facts } = written(&through)?;
+        let mut file = store.read_log(thread)?;
         if let Some(base) = &base {
             if let Some((records, _, evict)) =
-                read_from(file.try_clone()?, base, through, base_cost)?
+                read_from(file.try_clone()?, base, len, store.base_cost())?
             {
                 return Ok(Replay {
                     snapshot: ThreadSnapshot::of(thread, facts, records),
@@ -504,13 +605,25 @@ impl LogAt {
             }
             file.seek(io::SeekFrom::Start(0))?;
         }
-        let mut bytes = Vec::new();
-        file.take(through).read_to_end(&mut bytes)?;
         Ok(Replay {
-            snapshot: parse(thread, &bytes)?.snapshot,
+            snapshot: read_whole(thread, file, len)?,
             evict: Vec::new(),
         })
     }
+}
+
+fn read_whole(thread: ThreadId, log: LogRead, len: u64) -> Result<ThreadSnapshot, LoadError> {
+    let mut bytes = Vec::new();
+    log.take(len).read_to_end(&mut bytes)?;
+    Ok(parse(thread, &bytes)?.snapshot)
+}
+
+/// Wait until a log is written as far as `through` was asked for.
+fn written(through: &std::sync::mpsc::Receiver<io::Result<log::Through>>) -> io::Result<log::Through> {
+    pump::waits();
+    through
+        .recv()
+        .unwrap_or_else(|_| Err(io::Error::other("its log was let go")))
 }
 
 /// The records a replay from `base` needs: the carried ones, read by
@@ -706,9 +819,11 @@ impl Store {
         Self {
             dir,
             flush_interval,
+            unwritten_limit: UNWRITTEN_LIMIT,
             full_sync_interval: FULL_SYNC_INTERVAL,
             mark_spacing: MARK_SPACING,
             activity_limits: ferrite_core::activity::ActivityLimits::default(),
+            documents: Documents::new(shared.clone()),
             shared,
             #[cfg(any(test, feature = "test-support"))]
             fail_create: false,
@@ -723,23 +838,19 @@ impl Store {
         self.shared.read_only.as_deref()
     }
 
-    /// Every change to a log starts here: a read-only store refuses it.
     fn writable(&self) -> io::Result<()> {
-        match &self.shared.read_only {
-            Some(reason) => Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                reason.clone(),
-            )),
-            None => Ok(()),
-        }
+        self.shared.writable()
+    }
+
+    /// The small documents beside the logs, saved by this store's writer.
+    pub fn documents(&self) -> &Documents {
+        &self.documents
     }
 
     /// Browser metadata belongs to this store and shares its writer claim.
     pub fn load_browser(&self) -> io::Result<Option<ferrite_core::browser::Saved>> {
-        let bytes = match std::fs::read(self.dir.join("browser-tabs.json")) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
+        let Some(bytes) = lanes::read_file(&self.dir.join("browser-tabs.json"))? else {
+            return Ok(None);
         };
         let saved: ferrite_core::browser::Saved = serde_json::from_slice(&bytes)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
@@ -822,6 +933,14 @@ impl Store {
         self
     }
 
+    /// How much of a Thread's records may wait for the disk, small enough
+    /// for a test to reach.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn holding_at_most(mut self, bytes: usize) -> Self {
+        self.unwritten_limit = bytes;
+        self
+    }
+
     /// The writers' longest wait for a full sync, shortened for a test.
     #[cfg(any(test, feature = "test-support"))]
     pub fn full_sync_every(mut self, interval: std::time::Duration) -> Self {
@@ -829,67 +948,44 @@ impl Store {
         self
     }
 
-    /// A writer appending to `file`, the open log of Thread `id`, which ends
-    /// as `tail` says.
-    fn writer_on(&self, id: ThreadId, file: File, tail: Tail) -> io::Result<ThreadWriter> {
+    /// The one log of Thread `id`: the one still followed, whoever held it
+    /// last, or a new one nobody has opened yet.
+    fn log(&self, id: ThreadId) -> std::sync::Arc<Log> {
         let path = self.log_path(id);
-        let state = WriterState {
-            file,
-            synced_through: std::sync::Arc::new(OpenOptions::new().write(true).open(&path)?),
-            path,
-            unwritten: Unwritten::default(),
-            flush_interval: self.flush_interval,
-            buffered_since: None,
-            full_sync_interval: self.full_sync_interval,
-            fully_synced: std::time::Instant::now(),
-            written: tail.written,
-            facts: tail.facts,
-            len: tail.len,
-            last_mark: tail.last_mark,
-            mark_len: tail.mark_len,
-            broken: None,
-            summary: tail.summary,
-            mark_spacing: self.mark_spacing,
-            synced: tail.len,
-            full_synced: tail.len,
-            tracker: tail.tracker,
-            inherited: tail.base,
-            failure: None,
-            parking: false,
-            park_marked: false,
-            unmark: None,
-            shared: self.shared.clone(),
-        };
-        let state = std::sync::Arc::new(std::sync::Mutex::new(state));
-        self.shared.worker().follow(&state);
-        Ok(ThreadWriter { state })
+        self.shared
+            .worker()
+            .log_or(&path, || Log::unopened(self, path.clone(), None))
+    }
+
+    /// Wait until what was handed over for a Thread's log is on disk
+    /// (`settle_parked`).
+    fn settle(&self, id: ThreadId) -> io::Result<()> {
+        let path = self.log_path(id);
+        self.shared.lanes.wait(|lane| lane == path, None);
+        self.settle_parked(id)
     }
 
     /// Wait until a parked Thread's log is as its park left it: the open
     /// marker gone and the final mark written. A failed sync there is this
     /// read's error — what the park could not save, a revive must not hide.
-    fn settle(&self, id: ThreadId) -> io::Result<()> {
+    fn settle_parked(&self, id: ThreadId) -> io::Result<()> {
         let Some(worker) = self.shared.worker.get() else {
             return Ok(());
         };
         let path = self.log_path(id);
         loop {
-            let mut pending = false;
-            for writer in worker.held() {
-                let state = worker::lock(&writer);
-                if state.path != path {
-                    continue;
-                }
-                if state.parking && (state.unmark.is_some() || !state.park_marked) {
-                    if let Some(failure) = &state.failure {
-                        return Err(io::Error::other(format!(
-                            "history could not be saved: {failure}"
-                        )));
-                    }
-                    pending = true;
-                }
+            let parking: Vec<_> = worker
+                .held()
+                .iter()
+                .filter(|log| log.path() == path)
+                .filter_map(|log| log.parking())
+                .collect();
+            if let Some(failure) = parking.iter().flatten().next() {
+                return Err(io::Error::other(format!(
+                    "history could not be saved: {failure}"
+                )));
             }
-            if !pending {
+            if parking.is_empty() {
                 return Ok(());
             }
             worker.wait_pass(std::time::Duration::from_millis(50));
@@ -902,49 +998,49 @@ impl Store {
     /// most `deadline` for those syncs. Open markers stay: the next launch
     /// reopens what was open. A writer that cannot write keeps what it holds
     /// in `log.pending-<pid>-<n>.jsonl` beside its log, which the next
-    /// revive reports.
+    /// revive reports. A document still unsaved at the deadline stays whole
+    /// as it was, and whoever changed it was never told it was saved.
     pub fn quit(&self, deadline: std::time::Duration) {
+        let logs = self
+            .shared
+            .worker
+            .get()
+            .map(|worker| worker.queue().logs())
+            .unwrap_or_default();
+        let unmade: Vec<_> = logs.iter().filter(|log| !log.quit()).collect();
+        let until = std::time::Instant::now() + deadline;
+        self.shared.lanes.wait(|_| true, Some(until));
+        for log in unmade {
+            log.quit();
+        }
         let Some(worker) = self.shared.worker.get() else {
             return;
         };
-        let writers = worker.queue().writers();
-        for writer in &writers {
-            let mut state = worker::lock(writer);
-            if state.flush().is_err() {
-                state.keep_pending();
-                continue;
-            }
-            if !state.parking {
-                state.park(false);
-            }
-        }
         worker.poke();
-        let until = std::time::Instant::now() + deadline;
-        while std::time::Instant::now() < until
-            && writers
-                .iter()
-                .any(|writer| !worker::lock(writer).finished())
-        {
+        while std::time::Instant::now() < until && logs.iter().any(|log| !log.finished()) {
             worker.wait_pass(std::time::Duration::from_millis(10));
         }
     }
 
-    /// Everything buffered in every log, written, nothing ended or synced:
-    /// what this process reads back once it `exec`s into the Server that
-    /// replaces it, the Store going on as before should `exec` fail. A log
-    /// that cannot be written keeps no other from being written; the first
-    /// such failure is the error.
+    /// Whether a document handed over is not on disk yet.
+    pub fn saving(&self) -> bool {
+        self.shared.lanes.busy()
+    }
+
+    /// Everything buffered in every log and every document handed over,
+    /// written, no log ended or synced: what this process reads back once
+    /// it `exec`s into the Server that replaces it, the Store going on as
+    /// before should `exec` fail. A log that cannot be written keeps no
+    /// other from being written; the first such failure is the error.
     pub fn flush(&self) -> io::Result<()> {
+        self.shared.lanes.wait(|_| true, None);
         let Some(worker) = self.shared.worker.get() else {
             return Ok(());
         };
-        // Collected first: a writer that writes takes the queue's lock to
+        // Collected first: a log that is written takes the queue's lock to
         // poke the worker, so it must not be held here.
-        let writers = worker.queue().writers();
-        writers
-            .iter()
-            .map(|writer| worker::lock(writer).flush())
-            .fold(Ok(()), Result::and)
+        let logs = worker.queue().logs();
+        logs.iter().map(|log| log.write()).fold(Ok(()), Result::and)
     }
 
     /// Records a writer could not write before Ferrite last quit, kept
@@ -978,10 +1074,7 @@ impl Store {
             return;
         };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while worker
-            .held()
-            .iter()
-            .any(|writer| worker::lock(writer).unmark.is_some())
+        while worker.held().iter().any(|log| log.marked_open())
             && std::time::Instant::now() < deadline
         {
             worker.wait_pass(std::time::Duration::from_millis(20));
@@ -991,21 +1084,15 @@ impl Store {
     /// Wait until the worker has synced everything written so far.
     #[cfg(any(test, feature = "test-support"))]
     pub fn settle_all(&self) {
+        self.shared.lanes.wait(|_| true, None);
         let Some(worker) = self.shared.worker.get() else {
             return;
         };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while std::time::Instant::now() < deadline {
-            let held_done = worker
-                .held()
-                .iter()
-                .all(|writer| worker::lock(writer).finished());
-            let live = worker.queue().live_writers();
-            let live_done = live.iter().all(|writer| {
-                let state = worker::lock(writer);
-                state.synced >= state.len && !state.mark_due()
-            });
-            if held_done && live_done {
+            let let_go = worker.held().is_empty();
+            let logs = worker.queue().logs();
+            if let_go && logs.iter().all(|log| log.settled()) {
                 return;
             }
             worker.wait_pass(std::time::Duration::from_millis(20));
@@ -1021,6 +1108,7 @@ impl Store {
 
     /// Open one Thread's log for reading.
     fn read_log(&self, id: ThreadId) -> io::Result<LogRead> {
+        pump::waits();
         Ok(LogRead {
             file: File::open(self.log_path(id))?,
             #[cfg(any(test, feature = "test-support"))]
@@ -1042,101 +1130,198 @@ impl Store {
     }
 
     /// Mint a new Thread from an already-resolved workspace binding. The
-    /// Thread is durable before this returns: a crash immediately after
-    /// still shows it. The store runs no git and places no paths — worktree
-    /// placement is the registry's (#29) — it only writes the resolved
-    /// truth down.
+    /// Thread is durable before this returns (`begin` does not wait). The
+    /// store runs no git and places no paths (worktree placement is the
+    /// registry's, #29): it only writes the resolved truth down.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn create(
         &self,
         provider: Provider,
         project: Option<ProjectId>,
         binding: WorkspaceBinding,
     ) -> io::Result<(ThreadId, ThreadWriter)> {
-        self.create_with_model(provider, None, project, binding)
-    }
-
-    pub(crate) fn create_with_model(
-        &self,
-        provider: Provider,
-        model: Option<String>,
-        project: Option<ProjectId>,
-        binding: WorkspaceBinding,
-    ) -> io::Result<(ThreadId, ThreadWriter)> {
-        self.create_owned(provider, model, project, binding, Origin::default())
-    }
-
-    /// `create_with_model`, for a Thread born with an `origin`: its owner
-    /// when it is not the operator's (ADR 0037), the Thread that delegated
-    /// it and its start's key, written in the header with it.
-    pub(crate) fn create_owned(
-        &self,
-        provider: Provider,
-        model: Option<String>,
-        project: Option<ProjectId>,
-        binding: WorkspaceBinding,
-        origin: Origin,
-    ) -> io::Result<(ThreadId, ThreadWriter)> {
-        #[cfg(any(test, feature = "test-support"))]
-        if self.fail_create {
-            return Err(io::Error::other("stub refused Thread creation"));
-        }
-        self.writable()?;
-        let id = self.mint()?;
-
-        let mut file = OpenOptions::new()
-            .create_new(true)
-            .append(true)
-            .open(self.log_path(id))?;
-        let header = Header {
-            schema: SCHEMA_VERSION,
-            provider,
+        self.create_with(Facts {
             workspace: Some(PersistedBinding::from_live(&binding)),
-            // Work starts in the binding itself; a root is picked later.
-            session_project_root: None,
-            // And on the provider's default model; a choice is picked later.
-            model,
             project_id: project,
-            title: None,
-            snooze: None,
-            // And on its default effort.
-            effort: None,
-            owner: origin.owner,
-            delegated_from: origin.delegated_from,
-            request: origin.request,
-            cap: origin.cap,
-            pr_watch: Default::default(),
-            delegates: Default::default(),
-            pin: origin.pin,
-        };
-        let written = line(&header)?;
-        file.write_all(written.as_bytes())?;
-        self.shared.sync(&file, SyncLevel::Full)?;
-        let tail = Tail {
-            facts: header.facts(),
-            len: written.len() as u64,
-            written: SystemTime::now(),
-            last_mark: None,
-            mark_len: 0,
-            summary: Some(Summary::default()),
-            tracker: Some(Tracker::new(self.base_cost())),
-            base: None,
-        };
-        Ok((id, self.writer_on(id, file, tail)?))
+            ..Facts::of(provider)
+        })
     }
 
-    /// A new Thread holding `source`'s conversation since its last reset
-    /// up to the prompt `prompt` names, without it (all of it for `None`):
-    /// `source`'s facts but
-    /// its title, and its records but the provider conversation ids they
-    /// name — the fork takes up `native` instead, or starts afresh. The
-    /// source's writer must have flushed what the fork is to hold.
+    /// `begin`, waiting for the disk.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn create_with(&self, facts: Facts) -> io::Result<(ThreadId, ThreadWriter)> {
+        let (id, writer, made) = self.begin(facts, false, Vec::new())?;
+        made.wait().map_err(io::Error::other)?;
+        Ok((id, writer))
+    }
+
+    /// A new Thread born with `facts`, its open marker placed when it is
+    /// `open`. Its log is made on its own lane, once every one of `after` is
+    /// on disk: the receipt says when the Thread is durable, and a refusal
+    /// leaves none of it.
+    pub(crate) fn begin(
+        &self,
+        facts: Facts,
+        open: bool,
+        mut after: Vec<Receipt>,
+    ) -> io::Result<(ThreadId, ThreadWriter, Receipt)> {
+        self.writable()?;
+        let (id, raised) = self.mint()?;
+        after.push(raised);
+        let path = self.log_path(id);
+        let log = self.shared.worker().log_or(&path, || {
+            Log::unopened(self, path.clone(), Some(facts.clone()))
+        });
+        let header = line(&Header::of(facts.clone()))?;
+        log.begins(header.len());
+        let writer = log.owned();
+        if let Some(request) = &facts.request {
+            worker::lock(&self.shared.requests).by_key.insert(request.clone(), id);
+        }
+        let (store, made) = (self.clone(), log);
+        let receipt = self.shared.lanes.promise(
+            &self.shared,
+            path,
+            after,
+            Box::new(move |ready| {
+                let making = ready
+                    .map_err(io::Error::other)
+                    .and_then(|()| store.make(id, facts, &header, open, &made));
+                making.inspect_err(|error| {
+                    store.forget_request(id);
+                    made.close(&error.to_string());
+                })
+            }),
+        )?;
+        Ok((id, writer, receipt))
+    }
+
+    /// Make the directory and the log of a new Thread, synced, or neither.
+    fn make(
+        &self,
+        id: ThreadId,
+        facts: Facts,
+        header: &str,
+        open: bool,
+        log: &Log,
+    ) -> io::Result<()> {
+        let dir = self.dir.join(id.to_string());
+        fs::create_dir(&dir)?;
+        let make = || {
+            let mut file = OpenOptions::new()
+                .create_new(true)
+                .append(true)
+                .open(log.path())?;
+            file.write_all(header.as_bytes())?;
+            self.shared.sync(&file, SyncLevel::Full)?;
+            if open {
+                self.mark_open(id)?;
+            }
+            log.open(
+                self,
+                file,
+                Tail {
+                    facts: facts.clone(),
+                    len: header.len() as u64,
+                    written: SystemTime::now(),
+                    last_mark: None,
+                    mark_len: 0,
+                    summary: Some(Summary::default()),
+                    tracker: Some(Tracker::new(self.base_cost())),
+                    base: None,
+                },
+            )
+        };
+        make().inspect_err(|_| {
+            let _ = fs::remove_dir_all(&dir);
+        })
+    }
+
+    /// A new parked Thread holding `history`, written on its own lane once
+    /// every one of `after` is on disk: whole, or none of it if the disk
+    /// refuses.
+    pub(crate) fn adopt(
+        &self,
+        facts: Facts,
+        history: Vec<Record>,
+        mut after: Vec<Receipt>,
+    ) -> io::Result<(ThreadId, Receipt)> {
+        let (id, raised) = self.mint()?;
+        after.push(raised);
+        Ok((id, self.write_new(id, facts, history, after)?))
+    }
+
+    /// `adopt`, as the minted `id`.
+    fn write_new(
+        &self,
+        id: ThreadId,
+        facts: Facts,
+        history: Vec<Record>,
+        after: Vec<Receipt>,
+    ) -> io::Result<Receipt> {
+        self.writable()?;
+        let store = self.clone();
+        self.shared.lanes.promise(
+            &self.shared,
+            self.log_path(id),
+            after,
+            Box::new(move |ready| {
+                ready.map_err(io::Error::other)?;
+                store.write_whole(id, facts, &history)
+            }),
+        )
+    }
+
+    /// Write the log of a new Thread holding `history`, ending in a mark.
+    fn write_whole(&self, id: ThreadId, facts: Facts, history: &[Record]) -> io::Result<()> {
+        let mut log = line(&Header::of(facts.clone()))?;
+        let mut summary = Summary::default();
+        let mut tracker = Tracker::new(self.base_cost());
+        for record in history {
+            tracker.observe(log.len() as u64, record);
+            summary.observe(record);
+            log.push_str(&line(record)?);
+        }
+        log.push_str(&line(&Record::Mark {
+            facts,
+            prev: None,
+            summary: Some(summary),
+            base: tracker.base(),
+        })?);
+        let dir = self.dir.join(id.to_string());
+        fs::create_dir(&dir)?;
+        self.replace(id, log.as_bytes()).map(drop).inspect_err(|_| {
+            let _ = fs::remove_dir_all(&dir);
+        })
+    }
+
+    /// `write_fork`, as a Thread minted here.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn fork(
         &self,
-        source: ThreadId,
+        source: LogAt,
         prompt: Option<&str>,
         native: Option<&ResumePoint>,
     ) -> Result<ThreadId, LoadError> {
-        let snapshot = self.load(source)?;
+        let minted = self.mint()?;
+        let id = minted.0;
+        self.write_fork(minted, source, prompt, native)?;
+        Ok(id)
+    }
+
+    /// Write the minted Thread, holding `source`'s conversation since its
+    /// last reset up to the prompt `prompt` names, without it (all of it for
+    /// `None`): `source`'s facts but its title, and its records but the
+    /// provider conversation ids they name — the fork takes up `native`
+    /// instead, or starts afresh. It waits for the disk.
+    pub(crate) fn write_fork(
+        &self,
+        (id, raised): (ThreadId, Receipt),
+        source: LogAt,
+        prompt: Option<&str>,
+        native: Option<&ResumePoint>,
+    ) -> Result<(), LoadError> {
+        let snapshot = source.whole()?;
         let records = &snapshot.records;
         let cut = match prompt {
             None => records.len(),
@@ -1177,61 +1362,40 @@ impl Store {
             delegates: Default::default(),
             ..snapshot.facts()
         };
-        let binding = facts
-            .workspace
-            .as_ref()
-            .map(PersistedBinding::live)
-            .ok_or_else(|| io::Error::other("the Thread records no checkout to fork into"))?;
-        let (id, writer) = self.create_with_model(
-            facts.provider,
-            facts.model.clone(),
-            facts.project_id,
-            binding,
-        )?;
-        let mut state = writer.lock();
-        state.commit(Record::Facts { facts })?;
-        for record in &records[start..cut] {
-            if !matches!(record, Record::Init { .. } | Record::ResumeAt { .. }) {
-                state.push(record.clone())?;
-            }
+        if facts.workspace.is_none() {
+            return Err(io::Error::other("the Thread records no checkout to fork into").into());
         }
-        if let Some(point) = native {
-            state.push(Record::ResumeAt {
-                session: point.session.clone(),
-                at: point.at.clone(),
-                fork: point.fork,
-                drops: point.drops.clone(),
-            })?;
-        }
-        state.flush_fully()?;
-        Ok(id)
+        let history = records[start..cut]
+            .iter()
+            .filter(|record| !matches!(record, Record::Init { .. } | Record::ResumeAt { .. }))
+            .cloned()
+            .chain(native.map(ResumePoint::record))
+            .collect();
+        let made = self.write_new(id, facts, history, vec![raised])?;
+        made.wait().map_err(io::Error::other)?;
+        Ok(())
     }
 
-    /// Take the next Thread id and its directory. Ids are never reused: the
-    /// high-water mark is raised durably before the directory exists, so a
-    /// crash can skip an id but never hand one out twice, and a store from
-    /// before the mark is seeded from the Threads it holds.
-    fn mint(&self) -> io::Result<ThreadId> {
-        let _minting = self
-            .shared
-            .minting
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let path = self.dir.join(NEXT_ID);
-        let marked = match fs::read_to_string(&path) {
-            Ok(text) => text.trim().parse::<u64>().map_err(|error| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("{}: {error}", path.display()),
-                )
-            })?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => 1,
-            Err(error) => return Err(error),
-        };
-        let next = marked.max(self.thread_ids()?.last().map_or(1, |id| id.get() + 1));
-        replace_file(&path, (next + 1).to_string().as_bytes())?;
-        fs::create_dir(self.dir.join(next.to_string()))?;
-        Ok(ThreadId::new(next))
+    /// Take the next Thread id. Ids are never reused: the high-water mark is
+    /// on disk before the Thread's directory exists, which waits for the
+    /// receipt, so a crash can skip an id but never hand one out twice.
+    pub(crate) fn mint(&self) -> io::Result<(ThreadId, Receipt)> {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.fail_create {
+            return Err(io::Error::other("stub refused Thread creation"));
+        }
+        let mut next = worker::lock(&self.shared.next_id);
+        let id = next
+            .as_mut()
+            .map_err(|why| io::Error::new(io::ErrorKind::InvalidData, why.clone()))?;
+        let raised = self.documents.unasked().promise(
+            self.dir.join(NEXT_ID),
+            Change::Whole((*id + 1).to_string().into_bytes()),
+            Vec::new(),
+        )?;
+        let minted = ThreadId::new(*id);
+        *id += 1;
+        Ok((minted, raised))
     }
 
     /// Where the store keeps its files — what the registry binds to, so the
@@ -1245,17 +1409,47 @@ impl Store {
     /// The caller settles the worktree's fate first — anything still under
     /// the Thread's directory goes with it.
     pub fn delete(&self, id: ThreadId) -> io::Result<()> {
+        self.begin_delete(id)?.wait().map_err(io::Error::other)
+    }
+
+    /// `delete`, not waiting for the disk: the Thread is listed no more, and
+    /// again if the disk refuses.
+    pub fn begin_delete(&self, id: ThreadId) -> io::Result<Receipt> {
         self.writable()?;
-        // A parking Thread's writer still holds its log open; whatever it
-        // had left to sync goes with the Thread.
-        if let Some(worker) = self.shared.worker.get() {
-            worker.forget(&self.log_path(id));
-        }
-        fs::remove_dir_all(self.dir.join(id.to_string()))
+        let dir = self.dir.join(id.to_string());
+        worker::lock(&self.shared.going).insert(id);
+        self.shared.lanes.forget(&dir);
+        let (store, path) = (self.clone(), self.log_path(id));
+        self.shared.lanes.promise(
+            &self.shared,
+            path.clone(),
+            Vec::new(),
+            Box::new(move |_| {
+                let shared = &store.shared;
+                shared
+                    .lanes
+                    .wait(|lane| lane != path && lane.starts_with(&dir), None);
+                if let Some(worker) = shared.worker.get() {
+                    worker.forget(&path);
+                }
+                let gone = match fs::remove_dir_all(&dir) {
+                    // Its creation was refused, or never came to its turn.
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                    gone => gone,
+                };
+                if gone.is_ok() {
+                    store.forget_request(id);
+                }
+                worker::lock(&shared.going).remove(&id);
+                gone
+            }),
+        )
     }
 
     /// Every Thread in the store, sorted by creation.
     pub fn thread_ids(&self) -> io::Result<Vec<ThreadId>> {
+        // Asked first: one whose files go meanwhile is not listed.
+        let going = worker::lock(&self.shared.going).clone();
         let mut ids = Vec::new();
         for entry in fs::read_dir(&self.dir)? {
             let entry = entry?;
@@ -1263,23 +1457,42 @@ impl Store {
                 ids.push(ThreadId::new(number));
             }
         }
+        ids.retain(|id| !going.contains(id));
         ids.sort_unstable();
         Ok(ids)
     }
 
-    /// The Thread a `thread.start` carrying `request` made, open or
-    /// parked, while the Store holds it. Reads every log's facts: asked
-    /// only by a start that carries a key.
-    pub fn started_by(&self, request: &str) -> io::Result<Option<ThreadId>> {
-        for id in self.thread_ids()? {
-            if self
-                .peek(id)
-                .is_ok_and(|meta| meta.request.as_deref() == Some(request))
-            {
-                return Ok(Some(id));
+    /// The Thread the `thread.start` keyed `request` made, open or parked,
+    /// from memory: known once `read_requests` has run.
+    pub fn started_by(&self, request: &str) -> Option<ThreadId> {
+        let started = worker::lock(&self.shared.requests).by_key.get(request).copied();
+        started.filter(|id| !worker::lock(&self.shared.going).contains(id))
+    }
+
+    /// Learn which Thread each keyed start made, off every log, once.
+    pub fn read_requests(&self) -> io::Result<()> {
+        if worker::lock(&self.shared.requests).read {
+            return Ok(());
+        }
+        let keyed: Vec<(ThreadId, String)> = self
+            .thread_ids()?
+            .into_iter()
+            .filter_map(|id| Some((id, self.facts(id).ok()?.request?)))
+            .collect();
+        let mut requests = worker::lock(&self.shared.requests);
+        for (id, request) in keyed {
+            // Deleted meanwhile, its key was forgotten already.
+            if self.log_path(id).exists() {
+                requests.by_key.entry(request).or_insert(id);
             }
         }
-        Ok(None)
+        requests.read = true;
+        Ok(())
+    }
+
+    /// `id` is gone, or was never made.
+    fn forget_request(&self, id: ThreadId) {
+        worker::lock(&self.shared.requests).by_key.retain(|_, started| *started != id);
     }
 
     /// Remember that the operator has this Thread open. The tiny sidecar is
@@ -1287,41 +1500,16 @@ impl Store {
     /// conversation event.
     pub fn mark_open(&self, id: ThreadId) -> io::Result<()> {
         self.writable()?;
-        self.place_marker(&self.dir.join(OPEN_STATE_MARKER))?;
-        self.place_marker(&self.dir.join(id.to_string()).join(OPEN_MARKER))
-    }
-
-    /// Put an empty file at `path`, synced. One already there says all it
-    /// can: nothing is written or synced for it. So one whose sync failed
-    /// is taken away again, and the next try places and syncs it.
-    fn place_marker(&self, path: &Path) -> io::Result<()> {
-        match File::create_new(path) {
-            Ok(marker) => self.sync_marker(&marker).inspect_err(|_| {
-                let _ = fs::remove_file(path);
-            }),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-            Err(error) => Err(error),
-        }
-    }
-
-    fn sync_marker(&self, marker: &File) -> io::Result<()> {
-        #[cfg(any(test, feature = "test-support"))]
-        if self
-            .shared
-            .faults
-            .fail_marker
-            .load(std::sync::atomic::Ordering::Relaxed)
-        {
-            return Err(io::Error::other("injected marker sync failure"));
-        }
-        self.shared.sync(marker, SyncLevel::Barrier)
+        self.shared.place_marker(&self.dir.join(OPEN_STATE_MARKER))?;
+        self.shared.place_marker(&self.dir.join(id.to_string()).join(OPEN_MARKER))
     }
 
     /// Remember an explicit park. Missing markers are also the legacy format,
     /// in which Threads were all considered parked on startup.
+    #[cfg(test)]
     pub fn mark_parked(&self, id: ThreadId) -> io::Result<()> {
         self.writable()?;
-        self.place_marker(&self.dir.join(OPEN_STATE_MARKER))?;
+        self.shared.place_marker(&self.dir.join(OPEN_STATE_MARKER))?;
         match fs::remove_file(self.dir.join(id.to_string()).join(OPEN_MARKER)) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -1344,18 +1532,13 @@ impl Store {
         self.dir.join(OPEN_STATE_MARKER).is_file()
     }
 
-    /// Header-only read of one Thread: what wrote it, for what provider,
-    /// working where — without replaying its log. This exists for render
-    /// paths (#21's nav lists parked Threads): `read_until` pulls buffered
-    /// chunks only up to the first newline, so the records after the header
-    /// are never read off the disk, and a huge log peeks at the same cost
-    /// as an empty one.
     /// When a Thread was last written to — its log's modification time.
     /// The log is appended on every prompt, every stream and every act, so
     /// its mtime *is* "last used", and it costs one `stat` rather than a
     /// replay. A log that cannot be stat'd has no time; a row with no time
     /// simply says nothing, and sorts last.
     pub fn last_used(&self, id: ThreadId) -> Option<SystemTime> {
+        pump::waits();
         let log = self.log_path(id);
         #[cfg(any(test, feature = "test-support"))]
         let _disk = ferrite_core::disk::slow::open(&log);
@@ -1395,9 +1578,24 @@ impl Store {
         None
     }
 
+    /// What wrote a Thread, for what provider and working where, without a
+    /// replay: from its header and the end of its log. Waits for what is
+    /// still being written of it.
     pub fn peek(&self, id: ThreadId) -> Result<ThreadMeta, LoadError> {
-        use std::io::BufRead;
         self.settle(id)?;
+        self.peek_written(id)
+    }
+
+    fn peek_written(&self, id: ThreadId) -> Result<ThreadMeta, LoadError> {
+        let (facts, summary) = self.read_facts(id)?;
+        let mut meta = facts.meta();
+        meta.summary = summary.as_ref().map(Summary::public);
+        Ok(meta)
+    }
+
+    /// The facts and the counts at the end of a log as the disk has it now.
+    fn read_facts(&self, id: ThreadId) -> Result<(Facts, Option<Summary>), LoadError> {
+        use std::io::BufRead;
         let mut first = Vec::new();
         io::BufReader::new(self.read_log(id)?).read_until(b'\n', &mut first)?;
         let header: Header = serde_json::from_slice(&first).map_err(|_| LoadError::Corrupt {
@@ -1411,7 +1609,7 @@ impl Store {
         }
         if header.schema < 13 {
             // Before amendments, the header was the only place facts lived.
-            return Ok(header.facts().meta());
+            return Ok((header.facts(), None));
         }
         // Back from the end to the newest mark: the newest facts on the way,
         // and the prompts and resets after the mark, which its counts miss.
@@ -1467,9 +1665,7 @@ impl Store {
                 subagents: mark.subagents,
             }),
         };
-        let mut meta = facts.unwrap_or_else(|| header.facts()).meta();
-        meta.summary = summary.as_ref().map(Summary::public);
-        Ok(meta)
+        Ok((facts.unwrap_or_else(|| header.facts()), summary))
     }
 
     /// A parked Thread's counts without replaying it: off its tail
@@ -1502,10 +1698,35 @@ impl Store {
         Ok(summary.public())
     }
 
+    /// What a Thread is, without its counts: from memory while its log is
+    /// still being written, so nobody waits for that, else off the log.
+    pub fn facts(&self, id: ThreadId) -> Result<ThreadMeta, LoadError> {
+        let path = self.log_path(id);
+        let Some(log) = self.shared.worker.get().and_then(|worker| worker.log(&path)) else {
+            return pump::excused(Excuse::Parked, || self.peek_written(id));
+        };
+        if let Some(facts) = log.facts() {
+            return Ok(facts.meta());
+        }
+        let (read, _) = pump::excused(Excuse::Parked, || self.read_facts(id))?;
+        log.know(read.clone());
+        Ok(log.facts().unwrap_or(read).meta())
+    }
+
     /// Whether a prompt was ever sent on this Thread — what locks its
-    /// provider — without a full load when the log can say so cheaply.
+    /// provider — without a full load when the log can say so cheaply, and
+    /// without waiting for what is still being written of it.
     pub fn prompted(&self, id: ThreadId) -> Result<bool, LoadError> {
-        if let Some(summary) = self.peek(id)?.summary {
+        let path = self.log_path(id);
+        let followed = self.shared.worker.get().and_then(|worker| worker.log(&path));
+        if followed.is_some_and(|log| log.prompted()) {
+            return Ok(true);
+        }
+        pump::excused(Excuse::Parked, || self.prompted_on_disk(id))
+    }
+
+    fn prompted_on_disk(&self, id: ThreadId) -> Result<bool, LoadError> {
+        if let (_, Some(summary)) = self.read_facts(id)? {
             return Ok(summary.prompted);
         }
         if let Some(cached) = self.cached_summary(id) {
@@ -1517,8 +1738,8 @@ impl Store {
         if fs::metadata(self.log_path(id))?.len() <= FIRST_PROMPT_SCAN as u64 {
             return Ok(false);
         }
-        Ok(self
-            .load(id)?
+        Ok(parse(id, &self.read_whole_log(id)?)?
+            .snapshot
             .records
             .iter()
             .any(|record| matches!(record, Record::Prompt { .. })))
@@ -1554,17 +1775,7 @@ impl Store {
         if self.writable().is_err() {
             return;
         }
-        // A cache: written whole and renamed, never synced; a lost one is
-        // counted again.
-        let path = self.dir.join(SUMMARIES);
-        let tmp = temp_beside(&path);
-        let written = serde_json::to_vec(&*entries)
-            .map_err(io::Error::other)
-            .and_then(|bytes| fs::write(&tmp, bytes))
-            .and_then(|()| fs::rename(&tmp, &path));
-        if written.is_err() {
-            let _ = fs::remove_file(&tmp);
-        }
+        self.documents.derive(self.dir.join(SUMMARIES), &*entries);
     }
 
     /// The summary cache, loaded on first use.
@@ -1653,68 +1864,6 @@ impl Store {
         Ok(parse(id, &self.read_whole_log(id)?)?.snapshot)
     }
 
-    /// Record where inside the binding this Thread's work happens — or
-    /// `None` to work in the binding itself. The header is the log's first
-    /// line, so the change rewrites the log whole (written beside, renamed
-    /// over — the same crash safety as any upgrade). `writer` is the
-    /// Thread's open writer, if one exists: the rename would leave its
-    /// handle on the replaced inode, where appends vanish silently — so it
-    /// is flushed before the rewrite reads the log and swapped onto the new
-    /// file after. The swap happens only once the rename has succeeded: on
-    /// any error the caller's writer is untouched and still valid.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn set_session_project_root(
-        &self,
-        id: ThreadId,
-        root: Option<PathBuf>,
-        writer: Option<&mut ThreadWriter>,
-    ) -> Result<(), LoadError> {
-        self.amend(id, writer, |facts| facts.session_project_root = root)
-    }
-
-    /// Record which provider serves this Thread, and the model and effort
-    /// it chose — `None` for the provider's default of either (#25). The
-    /// same header rewrite as `set_session_project_root`, with the same
-    /// writer contract: the Thread's open writer, if one exists, is flushed
-    /// before and swapped onto the new file after, and on any error it is
-    /// untouched and still valid on the old one.
-    pub fn set_provider(
-        &self,
-        id: ThreadId,
-        provider: Provider,
-        model: Option<String>,
-        effort: Option<String>,
-        writer: Option<&mut ThreadWriter>,
-    ) -> Result<(), LoadError> {
-        self.amend(id, writer, |facts| {
-            // A pin is an account of the provider it was made on.
-            if facts.provider != provider {
-                facts.pin = None;
-            }
-            facts.provider = provider;
-            facts.model = model;
-            facts.effort = effort;
-        })
-    }
-
-    /// Record the checkout this Thread now works in — the binding moving
-    /// after the agent it follows (`workspace::follow`). The same header
-    /// rewrite as `set_provider`, with the same writer contract: the
-    /// Thread's open writer, if one exists, is flushed before and swapped
-    /// onto the new file after, and on any error it is untouched and still
-    /// valid on the old one. Every path that later reads the binding —
-    /// revive, respawn, the header — sees the new one from here.
-    pub fn set_workspace(
-        &self,
-        id: ThreadId,
-        binding: &WorkspaceBinding,
-        writer: Option<&mut ThreadWriter>,
-    ) -> Result<(), LoadError> {
-        self.amend(id, writer, |facts| {
-            facts.workspace = Some(PersistedBinding::from_live(binding));
-        })
-    }
-
     /// Read every exchange and commit the switch in one call. The cockpit
     /// does the two apart (`read_exchanges`, `commit_handover`), so a long
     /// log is read off the UI thread.
@@ -1726,163 +1875,65 @@ impl Store {
         model: Option<String>,
         writer: &mut ThreadWriter,
     ) -> Result<Handover, LoadError> {
-        self.writable()?;
-        writer.flush()?;
+        writer.write_now()?;
         // Every exchange the log holds, read whole (ADR 0009, invariant 3).
         let exchanges = self.load(id)?.exchanges_so_far();
-        let (handover, _) = self.commit_handover(provider, model, writer, exchanges)?;
+        let (handover, _, saved) = writer.commit_handover(provider, model, exchanges)?;
+        saved.wait().map_err(io::Error::other)?;
         Ok(handover)
     }
 
     /// The exchanges a provider switch made now carries, read whole from the
-    /// log as it stands (invariant 3): here, for a small log; on a thread of
-    /// its own for a large one, so no caller waits on it. Everything the
-    /// writer holds must be written first.
+    /// log on a thread of its own (invariant 3), once all that was handed
+    /// over for it is written.
     pub(crate) fn read_exchanges(&self, id: ThreadId) -> ExchangeRead {
         let store = self.clone();
-        let read = move || store.load(id).map(|snapshot| snapshot.exchanges_so_far());
-        let size = fs::metadata(self.log_path(id)).map_or(0, |meta| meta.len());
-        if size <= INLINE_EXCHANGE_READ {
-            return ExchangeRead::Ready(Some(read()));
-        }
         let (send, receive) = ferrite_core::doorbell::channel();
         #[cfg(any(test, feature = "test-support"))]
         let hold = self.exchange_reads.clone();
+        // One that cannot start drops its sender: the read stopped.
         let spawned = std::thread::Builder::new()
             .name("ferrite-handover".into())
             .spawn(move || {
                 #[cfg(any(test, feature = "test-support"))]
                 let _held = hold.as_ref().map(|hold| hold.lock());
-                let _ = send.send(read());
+                let _ = send.send(store.load(id).map(|snapshot| snapshot.exchanges_so_far()));
             });
-        match spawned {
-            Ok(_) => ExchangeRead::Pending(receive),
-            Err(error) => ExchangeRead::Ready(Some(Err(LoadError::Io(error)))),
+        if let Err(error) = spawned {
+            ferrite_core::log!("thread {id}: its exchanges cannot be read: {error}");
         }
+        receive
     }
 
-    /// Commit a provider switch: one line, carrying the facts it switches
-    /// to, so the switch and its facts land together or not at all. Answers
-    /// the Handover the next prompt owes, with `exchanges` read before it,
-    /// and what the Thread hears of it: its line says it already.
-    pub(crate) fn commit_handover(
-        &self,
-        provider: Provider,
-        model: Option<String>,
-        writer: &mut ThreadWriter,
-        exchanges: Vec<(String, String)>,
-    ) -> Result<(Handover, Heard), LoadError> {
-        self.writable()?;
-        let mut writer = writer.lock();
-        let from = writer.facts.provider;
-        let mut facts = writer.facts.clone();
-        facts.provider = provider;
-        facts.model = model.clone();
-        facts.effort = None;
-        facts.pin = None;
-        let notice = Input::Notice(handover_notice(provider, model.as_deref()));
-        let place = writer.commit(Record::Handover {
-            from,
-            to: provider,
-            model,
-            facts: Some(facts),
-        })?;
-        let at = ferrite_core::clock::instant();
-        let input = ActivityInput::Main { input: notice, at };
-        let handover = Handover {
-            from,
-            exchanges,
-            delivered: false,
-        };
-        Ok((handover, Heard::new(Some(place), input)))
-    }
-
-    /// Record the model and effort this Thread runs with, leaving its
-    /// provider as the log has it: a caller's stale view of the provider
-    /// (a switch committed a moment ago) can never be written back over it.
-    pub fn set_tuning(
+    /// Change a Thread's facts by `change`, whoever has its log open or is
+    /// opening it: the receipt of the change they then rest on, if that is
+    /// not on disk yet.
+    pub fn amend(
         &self,
         id: ThreadId,
-        model: Option<String>,
-        effort: Option<String>,
-        writer: Option<&mut ThreadWriter>,
-    ) -> Result<(), LoadError> {
-        self.amend(id, writer, |facts| {
-            facts.model = model;
-            facts.effort = effort;
-        })
-    }
-
-    /// Change a Thread's facts by `change` (a delta, applied to the facts
-    /// the writer holds — never a whole restatement from the caller) and
-    /// append the result. Through the Thread's open writer when it has
-    /// one; otherwise through one opened for the purpose, which leaves the
-    /// parked log synced through the drive's cache.
-    fn amend(
-        &self,
-        id: ThreadId,
-        writer: Option<&mut ThreadWriter>,
-        change: impl FnOnce(&mut Facts),
-    ) -> Result<(), LoadError> {
-        self.writable()?;
-        match writer {
-            Some(writer) => writer.lock().amend(change)?,
-            None => {
-                let writer = self.writer(id)?;
-                writer.lock().amend(change)?;
-                // Parked: the worker marks the log and syncs it fully.
-                writer.close();
+        change: impl FnOnce(&mut Facts) + Send + 'static,
+    ) -> io::Result<Option<Receipt>> {
+        let log = self.log(id);
+        let saved = log.amend(change)?;
+        if log.claim_opening() {
+            let (store, unopened) = (self.clone(), log.clone());
+            let queued = self.shared.lanes.promise(
+                &self.shared,
+                self.log_path(id),
+                Vec::new(),
+                Box::new(move |_| {
+                    unopened
+                        .open_once(&store, || store.open_log(id))
+                        .map_err(io::Error::other)
+                }),
+            );
+            if let Err(error) = queued {
+                log.disclaim_opening();
+                return Err(error);
             }
         }
-        Ok(())
-    }
-
-    pub fn set_snooze(
-        &self,
-        id: ThreadId,
-        snooze: Option<ferrite_core::snooze::Snooze>,
-        writer: Option<&mut ThreadWriter>,
-    ) -> Result<(), LoadError> {
-        self.amend(id, writer, |facts| facts.snooze = snooze)
-    }
-
-    pub fn set_pr_watch(
-        &self,
-        id: ThreadId,
-        pr_watch: ferrite_core::pull_request::WatchFact,
-        writer: Option<&mut ThreadWriter>,
-    ) -> Result<(), LoadError> {
-        self.amend(id, writer, |facts| facts.pr_watch = pr_watch)
-    }
-
-    /// Save a Thread's Delegates (ADR 0047), open or parked.
-    pub fn set_delegates(
-        &self,
-        id: ThreadId,
-        delegates: ferrite_core::delegate::Delegates,
-        writer: Option<&mut ThreadWriter>,
-    ) -> Result<(), LoadError> {
-        self.amend(id, writer, |facts| facts.delegates = delegates)
-    }
-
-    /// Pin a Thread to an account, or with `None` let it follow its
-    /// provider's active account again (ADR 0055), open or parked.
-    pub fn set_pin(
-        &self,
-        id: ThreadId,
-        pin: Option<ferrite_core::account::Account>,
-        writer: Option<&mut ThreadWriter>,
-    ) -> Result<(), LoadError> {
-        self.amend(id, writer, |facts| facts.pin = pin)
-    }
-
-    pub fn set_title(
-        &self,
-        id: ThreadId,
-        title: String,
-        writer: Option<&mut ThreadWriter>,
-    ) -> Result<(), LoadError> {
-        self.amend(id, writer, |facts| facts.title = Some(title))
+        log.end_again();
+        Ok(saved)
     }
 
     /// Reopen one Thread's log for appending — how a revived Thread's next
@@ -1895,9 +1946,28 @@ impl Store {
     ///
     /// A log a crash left torn is repaired first (`repair`).
     pub fn writer(&self, id: ThreadId) -> Result<ThreadWriter, LoadError> {
-        use std::io::BufRead;
+        let writer = self.take(id)?;
+        self.open_taken(id, &writer)?;
+        Ok(writer)
+    }
+
+    /// The writer of a parked Thread's log, its file still to be opened
+    /// (`open_taken`): waits for nothing.
+    pub(crate) fn take(&self, id: ThreadId) -> io::Result<ThreadWriter> {
         self.writable()?;
+        Ok(self.log(id).owned())
+    }
+
+    /// Open the log `writer` took, once its park is over.
+    fn open_taken(&self, id: ThreadId, writer: &ThreadWriter) -> Result<(), LoadError> {
         self.settle(id)?;
+        writer.log.open_once(self, || self.open_log(id))?;
+        writer.log.take_back();
+        Ok(())
+    }
+
+    fn open_log(&self, id: ThreadId) -> Result<(File, Tail), LoadError> {
+        use std::io::BufRead;
         self.sweep_temps(id);
         let mut first = Vec::new();
         io::BufReader::new(self.read_log(id)?).read_until(b'\n', &mut first)?;
@@ -1922,7 +1992,7 @@ impl Store {
     /// newest mark that parses — which vouches for every line before it —
     /// to the end. Every line in that stretch must parse; the first that
     /// does not, and everything after it, is repaired away (`repair`).
-    fn reopen(&self, id: ThreadId, first: &[u8]) -> Result<ThreadWriter, LoadError> {
+    fn reopen(&self, id: ThreadId, first: &[u8]) -> Result<(File, Tail), LoadError> {
         let header_end = first.len() as u64;
         let header: Header = serde_json::from_slice(first).map_err(|_| LoadError::Corrupt {
             detail: format!("thread {id} has no readable header"),
@@ -1979,8 +2049,7 @@ impl Store {
             Some((at, mark_len, _, _, base)) => (Some(at), mark_len as usize, base),
             None => (None, 0, None),
         };
-        Ok(self.writer_on(
-            id,
+        Ok((
             file,
             Tail {
                 facts,
@@ -1992,7 +2061,7 @@ impl Store {
                 tracker,
                 base,
             },
-        )?)
+        ))
     }
 
     /// Upgrade an older log to the current schema before anything is
@@ -2002,7 +2071,7 @@ impl Store {
         id: ThreadId,
         bytes: &[u8],
         parsed: Parsed,
-    ) -> Result<ThreadWriter, LoadError> {
+    ) -> Result<(File, Tail), LoadError> {
         let facts = parsed.snapshot.facts();
         let mut summary = Summary::default();
         for record in &parsed.snapshot.records {
@@ -2033,8 +2102,7 @@ impl Store {
         let marked = line(&mark(&summary))?;
         let (file, _) = self.rewrite_from(id, bytes, parsed, |_| {}, Some(mark(&summary)))?;
         let len = file.metadata()?.len();
-        Ok(self.writer_on(
-            id,
+        Ok((
             file,
             Tail {
                 facts,
@@ -2046,7 +2114,7 @@ impl Store {
                 tracker: Some(tracker),
                 base,
             },
-        )?)
+        ))
     }
 
     /// Remove temp files a crash left beside one Thread's log. Only this
@@ -2123,10 +2191,15 @@ impl Store {
     /// A switch whose carry never went out still gets every exchange, read
     /// whole (invariant 3).
     pub fn revive(&self, id: ThreadId) -> Result<Revival, LoadError> {
-        let handle = self.writer(id)?;
-        let mut writer = handle.lock();
-        let bounded = match writer.inherited.clone() {
-            Some(base) => read_from(self.read_log(id)?, &base, writer.len, self.base_cost())?,
+        self.revive_on(id, self.take(id)?)
+    }
+
+    /// `revive`, its writer taken already (`take`).
+    pub(crate) fn revive_on(&self, id: ThreadId, writer: ThreadWriter) -> Result<Revival, LoadError> {
+        self.open_taken(id, &writer)?;
+        let (base, len) = writer.log.with_disk(|disk| (disk.inherited.clone(), disk.len))?;
+        let bounded = match base {
+            Some(base) => read_from(self.read_log(id)?, &base, len, self.base_cost())?,
             None => None,
         };
         let (records, tracker, evict) = match bounded {
@@ -2141,23 +2214,21 @@ impl Store {
             }
         };
         // From here the writer follows the log, so its marks name fresh bases.
-        writer.tracker = Some(tracker);
-        let snapshot = ThreadSnapshot::of(id, writer.facts.clone(), records);
+        let counted = writer.log.with_disk(|disk| {
+            disk.tracker.get_or_insert(tracker);
+            disk.summary.as_ref().is_some_and(|summary| summary.prompted)
+        })?;
+        let snapshot = ThreadSnapshot::of(id, writer.facts(), records);
         let owed = match snapshot.last_handover() {
             Some(handover) if !handover.delivered => self.load(id)?.last_handover(),
             _ => None,
         };
-        let prompted = writer
-            .summary
-            .as_ref()
-            .is_some_and(|summary| summary.prompted)
-            || snapshot.prompted();
-        drop(writer);
+        let prompted = counted || snapshot.prompted();
         Ok(Revival {
             replay: Replay { snapshot, evict },
             owed,
             prompted,
-            writer: Some(handle),
+            writer: Some(writer),
         })
     }
 
@@ -2178,19 +2249,19 @@ impl Store {
         activity::read_agent_inputs(file, thread, key, through, self.activity_limits)
     }
 
-    /// Read only the complete prefix returned by `ThreadWriter::checkpoint`.
-    /// Later appends belong to the caller's live-event buffer, so streamed
-    /// deltas are replayed exactly once when an evicted cache is restored.
+    /// Read only what `log` held when it was asked for. Later appends belong
+    /// to the caller's live-event buffer, so streamed deltas are replayed
+    /// exactly once when an evicted cache is restored.
     /// The caller invalidates this work on a header rewrite or Thread change.
     pub fn agent_inputs_at(
         &self,
-        thread: ThreadId,
+        log: LogAt,
         key: &ferrite_core::activity::AgentKey,
-        through: u64,
     ) -> Result<Vec<ferrite_core::activity::ActivityInput>, LoadError> {
+        let through = written(&log.through)?.len;
         activity::read_agent_inputs(
-            File::open(self.log_path(thread))?,
-            thread,
+            File::open(self.log_path(log.thread))?,
+            log.thread,
             key,
             through,
             self.activity_limits,
@@ -2230,24 +2301,13 @@ impl Store {
         Ok(activity)
     }
 
-    /// One Thread's log as it stands at `through` (`ThreadWriter::checkpoint`),
-    /// to be read on another thread. The file is opened now, so a header
-    /// rewrite in between replaces the path but not what this reads.
-    pub fn log_at(
-        &self,
-        thread: ThreadId,
-        writer: &ThreadWriter,
-        through: u64,
-    ) -> io::Result<LogAt> {
-        let mut state = writer.lock();
-        Ok(LogAt {
+    /// One Thread's log as `writer` has it now, to be read on another thread.
+    pub fn log_at(&self, thread: ThreadId, writer: &mut ThreadWriter) -> LogAt {
+        LogAt {
             thread,
-            file: self.read_log(thread)?,
-            through,
-            base: state.tracker.as_mut().and_then(Tracker::base),
-            facts: state.facts.clone(),
-            base_cost: self.base_cost(),
-        })
+            store: self.clone(),
+            through: writer.boundary(),
+        }
     }
 
     /// Replace a Thread's log: a header at the current schema saying what
@@ -2356,19 +2416,6 @@ impl Store {
     }
 }
 
-/// What a new Thread is born with and keeps for its whole life
-/// (`Store::create_owned`).
-#[derive(Debug, Clone, Default)]
-pub(crate) struct Origin {
-    pub owner: Option<ferrite_core::ThreadOwner>,
-    pub delegated_from: Option<ferrite_core::DelegatedFrom>,
-    pub request: Option<String>,
-    pub cap: Option<ferrite_core::runtime_mode::RuntimeMode>,
-    /// The account it is pinned to from its start: a Delegate's, its
-    /// parent's (ADR 0055).
-    pub pin: Option<ferrite_core::account::Account>,
-}
-
 /// What a revive replays and resumes from (`Store::revive`): the Thread's
 /// facts and the records a replay needs — the whole log, or a bounded read
 /// of it — plus its writer.
@@ -2465,32 +2512,9 @@ pub struct ThreadSnapshot {
     records: Vec<Record>,
 }
 
-/// How large a log may be for a provider switch to read its exchanges on
-/// the caller's thread: a few milliseconds of parsing at most.
-const INLINE_EXCHANGE_READ: u64 = 2 * 1024 * 1024;
-
 /// A provider switch's exchanges, being read (`Store::read_exchanges`).
-pub(crate) enum ExchangeRead {
-    Ready(Option<Result<Vec<(String, String)>, LoadError>>),
-    Pending(std::sync::mpsc::Receiver<Result<Vec<(String, String)>, LoadError>>),
-}
-
-impl ExchangeRead {
-    /// The exchanges once read — taken, so asked once — or `None` while
-    /// the read is still running.
-    pub(crate) fn poll(&mut self) -> Option<Result<Vec<(String, String)>, LoadError>> {
-        match self {
-            Self::Ready(read) => read.take(),
-            Self::Pending(receive) => match receive.try_recv() {
-                Ok(read) => Some(read),
-                Err(std::sync::mpsc::TryRecvError::Empty) => None,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err(LoadError::Io(
-                    io::Error::other("the read of the switch's exchanges stopped"),
-                ))),
-            },
-        }
-    }
-}
+pub(crate) type ExchangeRead =
+    std::sync::mpsc::Receiver<Result<Vec<(String, String)>, LoadError>>;
 
 impl ThreadSnapshot {
     /// The Thread as its facts and a replay's records say it.
@@ -2712,7 +2736,7 @@ impl ThreadSnapshot {
         let mut inputs: Vec<_> = self
             .records
             .iter()
-            .filter(|record| !matches!(record, Record::ResumeAt { .. }))
+            .filter(|record| !matches!(record, Record::ResumeAt { .. }) && !record.says_nothing())
             .map(|record| match record {
                 Record::Activity { observation, .. } => ActivityInput::ReplayEvent(observation.live()),
                 _ => ActivityInput::Replay(record.input()),
@@ -2823,262 +2847,6 @@ impl ThreadSnapshot {
     }
 }
 
-impl ThreadWriter {
-    fn lock(&self) -> std::sync::MutexGuard<'_, WriterState> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// The writer's state, for tests that reach past its interface.
-    #[cfg(test)]
-    fn state(&self) -> std::sync::MutexGuard<'_, WriterState> {
-        self.lock()
-    }
-
-    /// Make every later write fail, for a test: the descriptor becomes one
-    /// opened for reading.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn break_writes(&self) {
-        let mut state = self.lock();
-        state.file = File::open(&state.path).expect("the log opens for reading");
-    }
-
-    /// Log what a Thread heard: `input`, and what its Activity made of it
-    /// (`applied`). Answers what a `Reader` hears, and whether all that is due
-    /// was written. What was not stays the log's next lines, at the places
-    /// told.
-    pub fn log(
-        &mut self,
-        input: ActivityInput,
-        applied: &ActivityUpdate,
-    ) -> (Heard, io::Result<()>) {
-        let lines: Vec<Record> = heard::lines(&input, applied)
-            .into_iter()
-            .map(Record::from)
-            .collect();
-        let mut log = self.lock();
-        let taken = lines
-            .iter()
-            .try_fold(None, |_, line| log.take(line).map(Some));
-        let (place, taken) = match taken {
-            Ok(place) => (place, Ok(())),
-            Err(error) => (None, Err(error)),
-        };
-        let written = lines.iter().try_for_each(|line| log.write_due(line));
-        (Heard::new(place, input), taken.and(written))
-    }
-
-    /// Where the next line will stand, and so where the log ends now.
-    pub fn end(&self) -> Place {
-        self.lock().end()
-    }
-
-    /// Buffer one Session event, converted to the persisted schema, and
-    /// answer where its line stands. Flushes when the event is a boundary
-    /// (turn end, close). `duration` is the wall clock a settled tool call
-    /// took, where the caller measured one.
-    pub fn record_event(
-        &mut self,
-        event: &SessionEvent,
-        duration: Option<std::time::Duration>,
-    ) -> io::Result<Option<Place>> {
-        let line = Record::from_event(event, duration);
-        line.map(|line| self.lock().push(line)).transpose()
-    }
-
-    /// Buffer what no Session said, as `record_event` does.
-    pub fn record_input(&mut self, input: &Input) -> io::Result<Option<Place>> {
-        let line = LogRecord::of(input, None);
-        line.map(|line| self.lock().push(line.into())).transpose()
-    }
-
-    /// Tell the log how many subagents the Thread's Activity knows, for the
-    /// next mark: what a parked row shows without replaying the log.
-    pub fn note_subagents(&mut self, count: usize) {
-        self.lock().note_subagents(count);
-    }
-
-    /// Buffer one line the operator sent.
-    pub fn record_prompt(&mut self, text: &str) -> io::Result<Option<Place>> {
-        self.record_input(&Input::Prompt(text.into()))
-    }
-
-    /// Buffer when the prompt just recorded was sent (`7:31 pm`), and the
-    /// id it was sent under when its provider took one.
-    pub fn record_prompt_observation(
-        &mut self,
-        sent_at: &str,
-        prompt_id: Option<&str>,
-    ) -> io::Result<Option<Place>> {
-        self.record_input(&Input::PromptObservation {
-            sent_at: sent_at.into(),
-            prompt_id: prompt_id.map(str::to_string),
-        })
-    }
-
-    /// Point the next Session at `point` (`ThreadSnapshot::resume_at`);
-    /// on disk before this answers.
-    pub fn record_resume_at(&mut self, point: &ResumePoint) -> io::Result<()> {
-        self.lock().commit(Record::ResumeAt {
-            session: point.session.clone(),
-            at: point.at.clone(),
-            fork: point.fork,
-            drops: point.drops.clone(),
-        })?;
-        Ok(())
-    }
-
-    /// Record a provider switch the old way: a handover carrying no facts.
-    pub fn record_handover(
-        &mut self,
-        from: Provider,
-        to: Provider,
-        model: Option<String>,
-    ) -> io::Result<Place> {
-        self.lock().push(Record::Handover {
-            from,
-            to,
-            model,
-            facts: None,
-        })
-    }
-
-    /// Everything buffered, written.
-    pub fn flush(&mut self) -> io::Result<()> {
-        self.lock().flush()
-    }
-
-    /// Everything buffered and written, through the drive's own cache.
-    pub fn flush_fully(&mut self) -> io::Result<()> {
-        self.lock().flush_fully()
-    }
-
-    /// Flush all accepted facts and freeze the readable byte boundary for
-    /// an asynchronous child-cache reload.
-    pub fn checkpoint(&mut self) -> io::Result<u64> {
-        self.lock().checkpoint()
-    }
-
-    /// Why the worker could not sync this log, until it can: the pump holds
-    /// the Session's events while this says anything, so nothing more is
-    /// accepted than the disk can keep.
-    pub fn failure(&self) -> Option<String> {
-        self.lock().failure.clone()
-    }
-
-    /// When the Thread was last written to, marks and amendments aside:
-    /// the log's modification time (`Store::last_used`), known without
-    /// asking the disk, which on Windows waits for a running sync.
-    pub fn written(&self) -> SystemTime {
-        self.lock().written
-    }
-
-    /// Fixtures only: the log was last written at `at`.
-    pub fn fixture_written(&self, at: SystemTime) {
-        self.lock().written = at;
-    }
-
-    /// The Thread is parked: hand the writer to the worker, which removes
-    /// the open marker, ends the log in a mark and syncs it through the
-    /// drive's cache. Returns at once; everything buffered must already be
-    /// written (`flush`). A sync that fails is retried, and a revive waits
-    /// for it (`Store::settle`).
-    pub fn park(self) {
-        self.release(true);
-    }
-
-    /// Done with the log, its Thread still parked: the worker ends it in a
-    /// mark and syncs it through the drive's cache. Returns at once.
-    pub fn close(self) {
-        self.release(false);
-    }
-
-    fn release(self, parked: bool) {
-        let worker = {
-            let mut state = self.lock();
-            state.park(parked);
-            state.shared.worker()
-        };
-        worker.hold(self.state.clone());
-    }
-}
-
-impl Drop for ThreadWriter {
-    /// A writer let go of with writes not yet synced: the worker finishes
-    /// them.
-    fn drop(&mut self) {
-        if std::sync::Arc::strong_count(&self.state) > 1 {
-            return;
-        }
-        let worker = {
-            let state = self.lock();
-            if state.synced >= state.len || state.parking {
-                return;
-            }
-            state.shared.worker()
-        };
-        worker.hold(self.state.clone());
-    }
-}
-
-/// Appends one Thread's records. Buffered: nothing reaches the disk until a
-/// boundary (turn end, close), a timeout, or an explicit `flush`. A handle:
-/// the store's worker shares what it appends to, to sync it (ADR 0009).
-pub struct ThreadWriter {
-    state: std::sync::Arc<std::sync::Mutex<WriterState>>,
-}
-
-/// One Thread's open log and everything buffered for it.
-struct WriterState {
-    file: File,
-    /// The same log, opened a second time for the worker's syncs. On
-    /// Windows a write waits for a running sync through its own handle or
-    /// a clone of it, and not for one through another handle.
-    synced_through: std::sync::Arc<File>,
-    unwritten: Unwritten,
-    flush_interval: std::time::Duration,
-    /// When the oldest unwritten line was taken; `None` while there is none.
-    buffered_since: Option<std::time::Instant>,
-    /// The longest written records wait for a full sync.
-    full_sync_interval: std::time::Duration,
-    /// When the log last had one.
-    fully_synced: std::time::Instant,
-    path: PathBuf,
-    /// The Thread's facts as this log now has them: what every amendment
-    /// changes and every mark restates.
-    facts: Facts,
-    /// The log's length, as far as this writer has written it.
-    len: u64,
-    /// When the Thread was last written to (`ThreadWriter::written`).
-    written: SystemTime,
-    /// Where the newest mark starts, and how long it is.
-    last_mark: Option<u64>,
-    mark_len: usize,
-    /// Why this writer may no longer append: a failed amendment could not
-    /// be taken back off the log. Reopening the Thread repairs it.
-    broken: Option<String>,
-    /// The parked row's counts as of every record accepted; `None` while
-    /// unknown (a log whose last mark predates them).
-    summary: Option<Summary>,
-    mark_spacing: u64,
-    /// See `Tail`.
-    tracker: Option<Tracker>,
-    inherited: Option<Base>,
-    /// How much of the log the worker has synced behind a barrier, and
-    /// through the drive's cache.
-    synced: u64,
-    full_synced: u64,
-    /// Why the worker's last sync failed, until one succeeds.
-    failure: Option<String>,
-    /// Parked: the worker marks and fully syncs the log, then lets it go.
-    parking: bool,
-    park_marked: bool,
-    /// The open marker a park removes, and the store's open-state marker.
-    unmark: Option<(PathBuf, PathBuf)>,
-    shared: std::sync::Arc<Shared>,
-}
-
 /// How a log ends, for the writer that appends to it.
 struct Tail {
     facts: Facts,
@@ -3093,301 +2861,6 @@ struct Tail {
     tracker: Option<Tracker>,
     /// The newest base a mark named.
     base: Option<Base>,
-}
-
-/// Lines a log will hold next, as it will hold them. None changes once it is
-/// taken: where each stands is known from then on (`Place`).
-#[derive(Default)]
-struct Unwritten {
-    bytes: Vec<u8>,
-    /// How many of `bytes` a write that failed left in the log. The next
-    /// goes on after them.
-    written: usize,
-}
-
-impl Unwritten {
-    fn is_empty(&self) -> bool {
-        self.bytes.is_empty()
-    }
-
-    fn write_to(&mut self, log: &mut impl Write) -> io::Result<()> {
-        while self.written < self.bytes.len() {
-            match log.write(&self.bytes[self.written..]) {
-                Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero)),
-                Ok(written) => self.written += written,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(error) => return Err(error),
-            }
-        }
-        *self = Self::default();
-        Ok(())
-    }
-}
-
-impl WriterState {
-    /// Tell the log how many subagents the Thread's Activity knows, for the
-    /// next mark: what a parked row shows without replaying the log.
-    pub fn note_subagents(&mut self, count: usize) {
-        if let Some(summary) = self.summary.as_mut() {
-            summary.subagents = Some(count as u64);
-        }
-    }
-
-    /// Everything buffered, written: in the page cache, where every reader
-    /// sees it and a crash of Ferrite cannot lose it. The worker syncs it,
-    /// behind a barrier at once and through the drive's cache within
-    /// `FULL_SYNC_INTERVAL` — never this caller (ADR 0009).
-    pub fn flush(&mut self) -> io::Result<()> {
-        self.usable()?;
-        if !self.unwritten.is_empty() {
-            let len = self.unwritten.bytes.len() as u64;
-            #[cfg(any(test, feature = "test-support"))]
-            let _disk = ferrite_core::disk::slow::log(&self.file);
-            self.unwritten.write_to(&mut self.file)?;
-            self.len += len;
-            self.written = SystemTime::now();
-            self.shared.worker().poke();
-        }
-        self.buffered_since = None;
-        Ok(())
-    }
-
-    /// Everything buffered, written and synced through the drive's own
-    /// cache, here and now, ending in a mark: what an import or a test waits
-    /// for. A park hands its writer to the worker instead (`park`).
-    pub fn flush_fully(&mut self) -> io::Result<()> {
-        self.flush()?;
-        if self.synced < self.len {
-            // A mark vouches for what precedes it: that first.
-            self.shared.sync(&self.file, SyncLevel::Barrier)?;
-            self.synced = self.len;
-        }
-        if self.since_mark() > 0 {
-            self.mark()?;
-        }
-        if self.full_synced < self.len {
-            self.shared.sync(&self.file, SyncLevel::Full)?;
-            self.synced = self.len;
-            self.full_synced = self.len;
-            self.fully_synced = std::time::Instant::now();
-        }
-        Ok(())
-    }
-
-    /// Whether a mark is due, by the bytes since the last one, and may go
-    /// here: it vouches for all before it, and moves no line already taken.
-    fn mark_due(&self) -> bool {
-        self.unwritten.is_empty()
-            && self.synced == self.len
-            && self.since_mark() >= self.mark_spacing.max(16 * self.mark_len as u64)
-    }
-
-    /// Bytes written since the newest mark (or the header).
-    fn since_mark(&self) -> u64 {
-        let marked = self.last_mark.map_or(0, |at| at + self.mark_len as u64);
-        self.len.saturating_sub(marked)
-    }
-
-    /// Append a mark restating the facts as they are now.
-    fn mark(&mut self) -> io::Result<()> {
-        // A fresh base when one is far enough back; else the newest one a
-        // mark named, still valid, only further back.
-        if let Some(base) = self.tracker.as_mut().and_then(Tracker::base) {
-            self.inherited = Some(base);
-        }
-        let mark = line(&Record::Mark {
-            facts: self.facts.clone(),
-            prev: self.last_mark,
-            summary: self.summary.clone(),
-            base: self.inherited.clone(),
-        })?;
-        let at = self.len;
-        let written = self.keeping_modified(|log| log.append_now(mark.as_bytes()));
-        written?;
-        self.last_mark = Some(at);
-        self.mark_len = mark.len();
-        #[cfg(any(test, feature = "test-support"))]
-        self.shared.journal("mark", at);
-        Ok(())
-    }
-
-    /// Change the Thread's facts by `change` and append the result: an
-    /// amendment (`Store::amend`).
-    fn amend(&mut self, change: impl FnOnce(&mut Facts)) -> io::Result<()> {
-        let mut facts = self.facts.clone();
-        change(&mut facts);
-        if facts == self.facts {
-            return Ok(());
-        }
-        // What was buffered is the Thread's own use and keeps its time; the
-        // amendment is Ferrite's.
-        self.flush()?;
-        self.keeping_modified(|log| log.commit(Record::Facts { facts }))?;
-        Ok(())
-    }
-
-    /// Run `write`, an append of Ferrite's own (a mark, an amendment), and
-    /// give the log the time of the Thread's last real write: a reader (the
-    /// bell, the nav's ages, `Store::last_used`) takes its modification time
-    /// for when the Thread was used. That time is the writer's own: on
-    /// Windows, once a time is set through a handle, writes through it no
-    /// longer move the file's.
-    fn keeping_modified<R>(
-        &mut self,
-        write: impl FnOnce(&mut Self) -> io::Result<R>,
-    ) -> io::Result<R> {
-        let before = self.written;
-        let result = write(self);
-        self.written = before;
-        let _ = self.file.set_modified(before);
-        result
-    }
-
-    /// Append one record now, outside the buffer: an amendment or a handover
-    /// its caller waits on. Everything buffered goes first.
-    /// On failure the line is taken back off the log, so a change reported
-    /// as failed never lands later; if even that fails, the writer refuses
-    /// every append until the Thread is reopened (and repaired).
-    fn commit(&mut self, record: Record) -> io::Result<Place> {
-        self.flush()?;
-        let written = line(&record)?;
-        let at = self.len;
-        self.append_now(written.as_bytes())?;
-        // Written; the worker syncs it like any other line.
-        self.shared.worker().poke();
-        if let Some(tracker) = self.tracker.as_mut() {
-            tracker.observe(at, &record);
-        }
-        if let Some(facts) = record.facts() {
-            self.facts = facts.clone();
-        }
-        Ok(Place::at(at))
-    }
-
-    /// Write `bytes` at the end of the log now, or not at all.
-    fn append_now(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.usable()?;
-        let before = self.len;
-        #[cfg(any(test, feature = "test-support"))]
-        let writing = ferrite_core::disk::slow::log(&self.file);
-        let written = (|| {
-            self.file.write_all(bytes)?;
-            #[cfg(any(test, feature = "test-support"))]
-            if self
-                .shared
-                .faults
-                .fail_commit
-                .load(std::sync::atomic::Ordering::Relaxed)
-            {
-                return Err(io::Error::other("injected failure after the write"));
-            }
-            Ok(())
-        })();
-        #[cfg(any(test, feature = "test-support"))]
-        drop(writing);
-        if let Err(error) = written {
-            let rolled_back = (|| {
-                #[cfg(any(test, feature = "test-support"))]
-                if self
-                    .shared
-                    .faults
-                    .fail_rollback
-                    .load(std::sync::atomic::Ordering::Relaxed)
-                {
-                    return Err(io::Error::other("injected failure rolling back"));
-                }
-                // Not the append handle: Windows truncates only through a
-                // handle opened for writing.
-                let log = OpenOptions::new().write(true).open(&self.path)?;
-                log.set_len(before)?;
-                sync_file(&log, SyncLevel::Barrier)
-            })();
-            if let Err(rollback) = rolled_back {
-                self.broken = Some(format!(
-                    "{error}; taking it back off the log failed too: {rollback}"
-                ));
-            }
-            return Err(error);
-        }
-        self.len = before + bytes.len() as u64;
-        self.written = SystemTime::now();
-        Ok(())
-    }
-
-    /// Refuse to append while broken (`commit`).
-    fn usable(&self) -> io::Result<()> {
-        match &self.broken {
-            Some(why) => Err(io::Error::other(format!(
-                "history is closed until the Thread is reopened: {why}"
-            ))),
-            None => Ok(()),
-        }
-    }
-
-    /// Flush all accepted facts and freeze the readable byte boundary for
-    /// an asynchronous child-cache reload. Failure retains the same retry
-    /// contract as `flush`; the caller must not resubmit buffered events.
-    pub fn checkpoint(&mut self) -> io::Result<u64> {
-        self.flush()?;
-        Ok(self.file.metadata()?.len())
-    }
-
-    /// Take `record` as the log's next line, and write what is due.
-    fn push(&mut self, record: Record) -> io::Result<Place> {
-        let place = self.take(&record)?;
-        self.write_due(&record)?;
-        Ok(place)
-    }
-
-    /// What it took and has not written, and where that stands.
-    fn unwritten(&self) -> (Vec<u8>, u64) {
-        (self.unwritten.bytes.clone(), self.len)
-    }
-
-    fn end(&self) -> Place {
-        Place::at(self.len + self.unwritten.bytes.len() as u64)
-    }
-
-    /// Take `record` as the log's next line. Where it stands is certain from
-    /// here on: a write that fails is tried again until it lands.
-    fn take(&mut self, record: &Record) -> io::Result<Place> {
-        let line = line(record)?;
-        if self.mark_due() {
-            // One that fails here is due again, and the write after it says
-            // what is wrong.
-            let _ = self.mark();
-        }
-        if let Some(summary) = self.summary.as_mut() {
-            summary.observe(record);
-        }
-        let at = self.end().offset();
-        if let Some(tracker) = self.tracker.as_mut() {
-            tracker.observe(at, record);
-        }
-        self.unwritten.bytes.extend_from_slice(line.as_bytes());
-        self.buffered_since
-            .get_or_insert_with(std::time::Instant::now);
-        Ok(Place::at(at))
-    }
-
-    /// Write what was taken, now that `record` was: at once when that is a
-    /// boundary, else when it waited long enough.
-    fn write_due(&mut self, record: &Record) -> io::Result<()> {
-        if let Record::Rewind { .. } = record {
-            // A base a mark named may be a turn this dropped: none until the
-            // tracker finds one after it, and a mark that says so before
-            // anything replays from there.
-            self.inherited = None;
-            return self.flush_fully();
-        }
-        let waited = self
-            .buffered_since
-            .is_some_and(|since| since.elapsed() >= self.flush_interval);
-        if record.is_boundary() || waited {
-            self.flush()?;
-        }
-        Ok(())
-    }
 }
 
 /// A log read as far as it is readable.
@@ -3529,7 +3002,7 @@ mod tests {
     fn registry_id(dir: &Path, name: &str) -> ProjectId {
         let root = dir.join(name);
         fs::create_dir_all(&root).unwrap();
-        crate::workspace::registry::Registry::open(dir)
+        crate::workspace::registry::Registry::open(&Store::open(dir).unwrap())
             .unwrap()
             .register(&root)
             .unwrap()
@@ -3600,9 +3073,7 @@ mod tests {
             )
             .unwrap();
         drop(writer);
-        store
-            .set_session_project_root(id, Some("/repos/project/api".into()), None)
-            .unwrap();
+        compat_tests::amend_parked(&store, id, |facts| facts.session_project_root = Some("/repos/project/api".into())).unwrap();
         let mut log = OpenOptions::new()
             .append(true)
             .open(dir.join(id.to_string()).join("log.jsonl"))
@@ -3624,9 +3095,6 @@ mod tests {
         );
     }
 
-    /// A log from Ferrite's future refuses a peek exactly as it refuses a
-    /// load: a nav row half-read from an unknown schema would claim a
-    /// Thread that cannot actually be revived.
     /// Ferrite's own appends (an amendment such as a title) leave the log's
     /// modification time where the Thread's last real write put it: the
     /// time every reader takes for when the Thread was used.
@@ -3635,9 +3103,10 @@ mod tests {
         let dir = scratch("amend-keeps-mtime");
         let store = Store::open(&dir).unwrap();
         let (id, mut writer) = store.create(Provider::Claude, None, main_choice()).unwrap();
-        writer.record_prompt("hello").unwrap();
-        writer.flush_fully().unwrap();
+        writer.record_prompt("hello");
+        writer.write_fully().unwrap();
         drop(writer);
+        store.settle_all();
         let path = dir.join(id.to_string()).join("log.jsonl");
         let past = SystemTime::now() - std::time::Duration::from_secs(20 * 86_400);
         OpenOptions::new()
@@ -3648,15 +3117,16 @@ mod tests {
             .unwrap();
         let mut writer = store.writer(id).unwrap();
 
-        store
-            .set_title(id, "A title".into(), Some(&mut writer))
-            .unwrap();
+        compat_tests::amend(&mut writer, |facts| facts.title = Some("A title".into())).unwrap();
 
         let kept = fs::metadata(&path).unwrap().modified().unwrap();
         assert_eq!(kept, past, "the amendment gave the log its time back");
         assert_eq!(store.peek(id).unwrap().title.as_deref(), Some("A title"));
     }
 
+    /// A log from Ferrite's future refuses a peek exactly as it refuses a
+    /// load: a nav row half-read from an unknown schema would claim a
+    /// Thread that cannot actually be revived.
     #[test]
     fn peek_refuses_a_future_schema_like_load_does() {
         let dir = scratch("peek-future");
@@ -3767,17 +3237,11 @@ mod tests {
         let (id, mut writer) = store.create(Provider::Claude, None, main_choice()).unwrap();
         assert_eq!(store.load(id).unwrap().session_project_root(), None);
 
-        store
-            .set_session_project_root(
-                id,
-                Some("/repos/project/apps/web".into()),
-                Some(&mut writer),
-            )
-            .unwrap();
+        compat_tests::amend(&mut writer, |facts| facts.session_project_root = Some("/repos/project/apps/web".into())).unwrap();
         // The writer rode the rewrite: this append must land where loads
         // look, not on the renamed-over inode.
-        writer.record_prompt("after the pick").unwrap();
-        writer.flush().unwrap();
+        writer.record_prompt("after the pick");
+        writer.write_now().unwrap();
 
         // The fake restart: nothing survives but the directory.
         let reopened = Store::open(&dir).unwrap();
@@ -3805,7 +3269,7 @@ mod tests {
 
         // Cleared — no writer open this time — the Thread works in the
         // binding again.
-        reopened.set_session_project_root(id, None, None).unwrap();
+        compat_tests::amend_parked(&reopened, id, |facts| facts.session_project_root = None).unwrap();
         assert_eq!(reopened.load(id).unwrap().session_project_root(), None);
     }
 
@@ -3916,19 +3380,16 @@ mod tests {
         let (id, mut writer) = store.create(Provider::Claude, None, main_choice()).unwrap();
         assert_eq!(store.load(id).unwrap().model(), None);
 
-        store
-            .set_provider(
-                id,
-                Provider::Codex,
-                Some("gpt-5.4-mini".into()),
-                Some("high".into()),
-                Some(&mut writer),
-            )
-            .unwrap();
+        compat_tests::amend(&mut writer, |facts| {
+            facts.provider = Provider::Codex;
+            facts.model = Some("gpt-5.4-mini".into());
+            facts.effort = Some("high".into());
+        })
+        .unwrap();
         // The writer rode the rewrite: this append must land where loads
         // look, not on the renamed-over inode.
-        writer.record_prompt("after the pick").unwrap();
-        writer.flush().unwrap();
+        writer.record_prompt("after the pick");
+        writer.write_now().unwrap();
 
         // The fake restart: nothing survives but the directory.
         let reopened = Store::open(&dir).unwrap();
@@ -3949,9 +3410,12 @@ mod tests {
         assert_eq!(meta.effort, Some("high".into()));
 
         // Back on the provider's defaults — no writer open this time.
-        reopened
-            .set_provider(id, Provider::Codex, None, None, None)
-            .unwrap();
+        compat_tests::amend_parked(&reopened, id, |facts| {
+            facts.provider = Provider::Codex;
+            facts.model = None;
+            facts.effort = None;
+        })
+        .unwrap();
         assert_eq!(reopened.load(id).unwrap().model(), None);
         assert_eq!(reopened.load(id).unwrap().effort(), None);
         assert_eq!(reopened.peek(id).unwrap().effort, None);
@@ -3966,34 +3430,28 @@ mod tests {
         let dir = scratch("late-retraction-carry");
         let store = Store::open(&dir).unwrap();
         let (id, mut writer) = store.create(Provider::Claude, None, main_choice()).unwrap();
-        writer.record_prompt("first").unwrap();
-        writer
-            .record_event(
-                &SessionEvent::Activity(ferrite_core::activity::ActivityEvent::MainContent {
-                    id: Some("old".into()),
-                    event: ferrite_core::activity::ExecutionEvent::Text {
-                        text: "Must not carry".into(),
-                    },
-                }),
-                None,
-            )
-            .unwrap();
-        writer.record_prompt("second").unwrap();
-        writer
-            .record_event(
-                &SessionEvent::Activity(ferrite_core::activity::ActivityEvent::MainContent {
-                    id: None,
-                    event: ferrite_core::activity::ExecutionEvent::Retract {
-                        ids: vec!["old".into()],
-                    },
-                }),
-                None,
-            )
-            .unwrap();
-        writer
-            .record_handover(Provider::Claude, Provider::Codex, None)
-            .unwrap();
-        writer.flush().unwrap();
+        writer.record_prompt("first");
+        writer.record_event(
+            &SessionEvent::Activity(ferrite_core::activity::ActivityEvent::MainContent {
+                id: Some("old".into()),
+                event: ferrite_core::activity::ExecutionEvent::Text {
+                    text: "Must not carry".into(),
+                },
+            }),
+            None,
+        );
+        writer.record_prompt("second");
+        writer.record_event(
+            &SessionEvent::Activity(ferrite_core::activity::ActivityEvent::MainContent {
+                id: None,
+                event: ferrite_core::activity::ExecutionEvent::Retract {
+                    ids: vec!["old".into()],
+                },
+            }),
+            None,
+        );
+        writer.record_handover(Provider::Claude, Provider::Codex, None);
+        writer.write_now().unwrap();
         let handover = store.load(id).unwrap().last_handover().unwrap();
         assert_eq!(
             handover.exchanges,
@@ -4009,66 +3467,53 @@ mod tests {
         let dir = scratch("handover");
         let store = Store::open(&dir).unwrap();
         let (id, mut writer) = store.create(Provider::Claude, None, main_choice()).unwrap();
-        writer
-            .record_event(
-                &SessionEvent::Init {
-                    session_id: "claude-sess".into(),
-                    model: "claude-opus-5".into(),
-                },
-                None,
-            )
-            .unwrap();
-        writer.record_prompt("first question").unwrap();
-        writer
-            .record_event(
-                &SessionEvent::TextDelta {
-                    text: "first ".into(),
-                },
-                None,
-            )
-            .unwrap();
-        writer
-            .record_event(
-                &SessionEvent::TextDelta {
-                    text: "answer".into(),
-                },
-                None,
-            )
-            .unwrap();
-        writer
-            .record_event(
-                &SessionEvent::ToolCompleted {
-                    id: "t1".into(),
-                    output: "tool noise".into(),
-                    is_error: false,
-                    result: ferrite_core::ToolResult::Opaque,
-                },
-                None,
-            )
-            .unwrap();
-        writer.record_prompt("second question").unwrap();
-        writer
-            .record_handover(
-                Provider::Claude,
-                Provider::Codex,
-                Some("gpt-5.6-sol".into()),
-            )
-            .unwrap();
+        writer.record_event(
+            &SessionEvent::Init {
+                session_id: "claude-sess".into(),
+                model: "claude-opus-5".into(),
+            },
+            None,
+        );
+        writer.record_prompt("first question");
+        writer.record_event(
+            &SessionEvent::TextDelta {
+                text: "first ".into(),
+            },
+            None,
+        );
+        writer.record_event(
+            &SessionEvent::TextDelta {
+                text: "answer".into(),
+            },
+            None,
+        );
+        writer.record_event(
+            &SessionEvent::ToolCompleted {
+                id: "t1".into(),
+                output: "tool noise".into(),
+                is_error: false,
+                result: ferrite_core::ToolResult::Opaque,
+            },
+            None,
+        );
+        writer.record_prompt("second question");
+        writer.record_handover(
+            Provider::Claude,
+            Provider::Codex,
+            Some("gpt-5.6-sol".into()),
+        );
         assert!(!dir.join("1").join("log.jsonl.tmp").exists());
         assert_eq!(
             store.load(id).unwrap().resume_target(),
             None,
             "a boundary: on disk already"
         );
-        store
-            .set_provider(
-                id,
-                Provider::Codex,
-                Some("gpt-5.6-sol".into()),
-                None,
-                Some(&mut writer),
-            )
-            .unwrap();
+        compat_tests::amend(&mut writer, |facts| {
+            facts.provider = Provider::Codex;
+            facts.model = Some("gpt-5.6-sol".into());
+            facts.effort = None;
+        })
+        .unwrap();
 
         let thread = store.load(id).unwrap();
         assert_eq!(thread.provider(), Provider::Codex);
@@ -4094,24 +3539,20 @@ mod tests {
 
         // Init alone does not mean the new provider has saved a conversation.
         // Recover logs stranded by the old effort-change restart too.
-        writer
-            .record_event(
-                &SessionEvent::Init {
-                    session_id: "empty-codex-thread".into(),
-                    model: "gpt-5.6-sol".into(),
-                },
-                None,
-            )
-            .unwrap();
-        writer
-            .record_event(
-                &SessionEvent::Closed {
-                    reason: "no rollout found for thread id empty-codex-thread".into(),
-                },
-                None,
-            )
-            .unwrap();
-        writer.flush().unwrap();
+        writer.record_event(
+            &SessionEvent::Init {
+                session_id: "empty-codex-thread".into(),
+                model: "gpt-5.6-sol".into(),
+            },
+            None,
+        );
+        writer.record_event(
+            &SessionEvent::Closed {
+                reason: "no rollout found for thread id empty-codex-thread".into(),
+            },
+            None,
+        );
+        writer.write_now().unwrap();
         let thread = Store::open(&dir).unwrap().load(id).unwrap();
         assert_eq!(
             thread.resume_target(),
@@ -4122,17 +3563,15 @@ mod tests {
 
         // The new provider speaks and a prompt goes out: resume is its own
         // id again and the carry is spent.
-        writer.record_prompt("third question").unwrap();
-        writer
-            .record_event(
-                &SessionEvent::Init {
-                    session_id: "codex-thread".into(),
-                    model: "gpt-5.6-sol".into(),
-                },
-                None,
-            )
-            .unwrap();
-        writer.flush().unwrap();
+        writer.record_prompt("third question");
+        writer.record_event(
+            &SessionEvent::Init {
+                session_id: "codex-thread".into(),
+                model: "gpt-5.6-sol".into(),
+            },
+            None,
+        );
+        writer.write_now().unwrap();
         let thread = Store::open(&dir).unwrap().load(id).unwrap();
         assert_eq!(thread.resume_target(), Some("codex-thread"));
         assert!(thread.last_handover().unwrap().delivered);
@@ -4255,22 +3694,21 @@ mod tests {
             let start = fs::metadata(&log).unwrap().len();
             let count = (seed % 40 + 5) as usize;
             for event in arbitrary_mid_turn_events(seed, count) {
-                writer.record_event(&event, None).unwrap();
+                writer.record_event(&event, None);
                 assert_eq!(
                     fs::metadata(&log).unwrap().len(),
                     start,
                     "a durable write occurred mid-turn (seed {seed})"
                 );
             }
-            writer
-                .record_event(
-                    &SessionEvent::TurnEnded {
-                        outcome: TurnOutcome::Completed,
-                        cost_usd: None,
-                    },
-                    None,
-                )
-                .unwrap();
+            writer.record_event(
+                &SessionEvent::TurnEnded {
+                    outcome: TurnOutcome::Completed,
+                    cost_usd: None,
+                },
+                None,
+            );
+            store.settle(id).unwrap();
             assert!(
                 fs::metadata(&log).unwrap().len() > start,
                 "the boundary did not flush (seed {seed})"
@@ -4289,14 +3727,12 @@ mod tests {
         let log = dir.join(id.to_string()).join("log.jsonl");
         let header_len = fs::metadata(&log).unwrap().len();
 
-        writer
-            .record_event(
-                &SessionEvent::TextDelta {
-                    text: "mid-turn ".into(),
-                },
-                None,
-            )
-            .unwrap();
+        writer.record_event(
+            &SessionEvent::TextDelta {
+                text: "mid-turn ".into(),
+            },
+            None,
+        );
         assert_eq!(
             fs::metadata(&log).unwrap().len(),
             header_len,
@@ -4304,14 +3740,13 @@ mod tests {
         );
 
         std::thread::sleep(std::time::Duration::from_millis(80));
-        writer
-            .record_event(
-                &SessionEvent::TextDelta {
-                    text: "still going".into(),
-                },
-                None,
-            )
-            .unwrap();
+        writer.record_event(
+            &SessionEvent::TextDelta {
+                text: "still going".into(),
+            },
+            None,
+        );
+        store.settle(id).unwrap();
         assert!(
             fs::metadata(&log).unwrap().len() > header_len,
             "the interval passed and nothing became durable"
@@ -4328,29 +3763,25 @@ mod tests {
         let dir = scratch("torn");
         let store = Store::open(&dir).unwrap();
         let (id, mut writer) = store.create(Provider::Claude, None, main_choice()).unwrap();
-        writer.record_prompt("try the café fix").unwrap();
+        writer.record_prompt("try the café fix");
         for event in claude_turn() {
-            writer.record_event(&event, None).unwrap();
+            writer.record_event(&event, None);
         }
         // Multi-byte characters on the final line: a tear can land inside
         // one, and a loader that insists on whole-file UTF-8 dies there.
-        writer
-            .record_event(
-                &SessionEvent::TextDelta {
-                    text: "naïve café ☕ résumé".into(),
-                },
-                None,
-            )
-            .unwrap();
-        writer
-            .record_event(
-                &SessionEvent::TurnEnded {
-                    outcome: TurnOutcome::Completed,
-                    cost_usd: None,
-                },
-                None,
-            )
-            .unwrap();
+        writer.record_event(
+            &SessionEvent::TextDelta {
+                text: "naïve café ☕ résumé".into(),
+            },
+            None,
+        );
+        writer.record_event(
+            &SessionEvent::TurnEnded {
+                outcome: TurnOutcome::Completed,
+                cost_usd: None,
+            },
+            None,
+        );
         drop(writer);
 
         let log = dir.join(id.to_string()).join("log.jsonl");
@@ -4458,16 +3889,14 @@ mod tests {
         let store = Store::open(&dir).unwrap();
 
         let mut writer = store.writer(ThreadId::new(7)).unwrap();
-        writer.record_prompt("continue where you left off").unwrap();
-        writer
-            .record_event(
-                &SessionEvent::TurnEnded {
-                    outcome: TurnOutcome::Completed,
-                    cost_usd: None,
-                },
-                None,
-            )
-            .unwrap();
+        writer.record_prompt("continue where you left off");
+        writer.record_event(
+            &SessionEvent::TurnEnded {
+                outcome: TurnOutcome::Completed,
+                cost_usd: None,
+            },
+            None,
+        );
         drop(writer);
 
         let log = dir.join("7").join("log.jsonl");
@@ -4602,16 +4031,14 @@ mod tests {
         let store = Store::open(&dir).unwrap();
 
         let mut writer = store.writer(ThreadId::new(4)).unwrap();
-        writer.record_prompt("are you still there").unwrap();
-        writer
-            .record_event(
-                &SessionEvent::TurnEnded {
-                    outcome: TurnOutcome::Completed,
-                    cost_usd: None,
-                },
-                None,
-            )
-            .unwrap();
+        writer.record_prompt("are you still there");
+        writer.record_event(
+            &SessionEvent::TurnEnded {
+                outcome: TurnOutcome::Completed,
+                cost_usd: None,
+            },
+            None,
+        );
         drop(writer);
 
         let inputs = store.load(ThreadId::new(4)).unwrap().inputs();
@@ -4672,7 +4099,7 @@ mod tests {
         let (id, mut writer) = store.create(Provider::Claude, None, main_choice()).unwrap();
 
         let mut live = Transcript::default();
-        writer.record_prompt("fix the typo").unwrap();
+        writer.record_prompt("fix the typo");
         live.apply(Input::Prompt("fix the typo".into()));
         for event in [
             SessionEvent::TextDelta {
@@ -4709,7 +4136,7 @@ mod tests {
                 cost_usd: None,
             },
         ] {
-            writer.record_event(&event, None).unwrap();
+            writer.record_event(&event, None);
             live.apply(Input::Event(event));
         }
         drop(writer);
@@ -4748,7 +4175,7 @@ mod tests {
             })
             .unwrap();
         writer.record_prompt("older log, no time").unwrap();
-        writer.flush().unwrap();
+        writer.write_now().unwrap();
         drop(writer);
 
         let restored = restore(&Store::open(&dir).unwrap().load(id).unwrap());
@@ -4815,7 +4242,7 @@ mod tests {
                 reason: "codex app-server exited: exit status: 0".into(),
             },
         ] {
-            writer.record_event(&event, None).unwrap();
+            writer.record_event(&event, None);
         }
         drop(writer);
 
@@ -4861,7 +4288,7 @@ mod tests {
 
         let mut live = Transcript::default();
         for event in claude_turn() {
-            writer.record_event(&event, None).unwrap();
+            writer.record_event(&event, None);
             live.apply(Input::Event(event));
         }
         drop(writer);
@@ -4891,16 +4318,14 @@ mod tests {
                 TurnOutcome::Error("model overloaded".into()),
             ] {
                 let (id, mut writer) = store.create(Provider::Codex, None, main_choice()).unwrap();
-                writer.record_prompt("go").unwrap();
-                writer
-                    .record_event(
-                        &SessionEvent::TurnEnded {
-                            outcome: outcome.clone(),
-                            cost_usd,
-                        },
-                        None,
-                    )
-                    .unwrap();
+                writer.record_prompt("go");
+                writer.record_event(
+                    &SessionEvent::TurnEnded {
+                        outcome: outcome.clone(),
+                        cost_usd,
+                    },
+                    None,
+                );
 
                 let reopened = Store::open(&dir).unwrap();
                 let mut restored = restore(&reopened.load(id).unwrap());
@@ -4909,8 +4334,8 @@ mod tests {
                 assert_eq!(restored.last_cost(), cost_usd);
                 assert_eq!(restored.turn_completed(), outcome == TurnOutcome::Completed);
 
-                writer.record_prompt("next turn").unwrap();
-                writer.flush().unwrap();
+                writer.record_prompt("next turn");
+                writer.write_now().unwrap();
                 let mut active = restore(&reopened.load(id).unwrap());
                 active.apply(Input::Revived);
                 assert_eq!(active.turn_outcome(), Some(&TurnOutcome::Interrupted));

@@ -106,9 +106,9 @@ fn persisted_tool_ticks_preserve_nonempty_message_and_monotonic_elapsed_time() {
             },
         };
         live.apply(Input::Event(event.clone()));
-        writer.record_event(&event, None).unwrap();
+        writer.record_event(&event, None);
     }
-    writer.flush().unwrap();
+    writer.write_now().unwrap();
     let mut restored = Transcript::default();
     for input in store.load(id).unwrap().inputs() {
         restored.apply(input);
@@ -153,7 +153,7 @@ fn scoped_native_progress_roundtrips_without_leaking_to_main_or_restarting_clock
     let mut info = AgentInfo::new(key.clone());
     info.parent = Some(Subject::Main);
     let discovered = SessionEvent::Activity(ActivityEvent::Discovered(info));
-    writer.record_event(&discovered, None).unwrap();
+    writer.record_event(&discovered, None);
     observed(&mut activity, discovered);
     let events = vec![
         ExecutionEvent::ReasoningSummaryPart {
@@ -204,7 +204,7 @@ fn scoped_native_progress_roundtrips_without_leaking_to_main_or_restarting_clock
             id: Some("message".into()),
             event,
         });
-        writer.record_event(&event, None).unwrap();
+        writer.record_event(&event, None);
         observed(&mut activity, event);
     }
     let child = activity
@@ -240,9 +240,9 @@ fn scoped_native_progress_roundtrips_without_leaking_to_main_or_restarting_clock
             cost_usd: None,
         },
     });
-    writer.record_event(&event, None).unwrap();
+    writer.record_event(&event, None);
     observed(&mut activity, event);
-    writer.flush().unwrap();
+    writer.write_now().unwrap();
     let mut restored = Activity::default();
     for input in store.load(thread).unwrap().activity_inputs() {
         restored.apply(input);

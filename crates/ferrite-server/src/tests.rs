@@ -24,6 +24,7 @@ mod browser_annotations;
 mod browser_lifetime;
 #[cfg(unix)]
 mod browser_providers;
+mod crash;
 mod delegated;
 mod delegates;
 mod drive;
@@ -374,6 +375,26 @@ impl Spawner for Spawn {
         SessionLifecycle::background(move |_| {
             let _ = gate.lock().unwrap().recv();
             Ok(Box::new(session) as Box<dyn ferrite_engine::providers::Session + Send>)
+        })
+    }
+    fn start_after(
+        &mut self,
+        prepare: ferrite_engine::engine::Preparation,
+        request: SpawnRequest,
+    ) -> io::Result<ferrite_engine::session::SessionLifecycle> {
+        self.launched(&request);
+        if let Some(gate) = self.gate.clone() {
+            let session = self.scripted();
+            return ferrite_engine::session::SessionLifecycle::background(move |_| {
+                prepare()?;
+                let _ = gate.lock().unwrap().recv();
+                Ok(Box::new(session) as Box<dyn ferrite_engine::providers::Session + Send>)
+            });
+        }
+        let spawn = self.clone();
+        ferrite_engine::session::SessionLifecycle::background(move |_| {
+            prepare()?;
+            Ok(Box::new(spawn.scripted()) as Box<dyn ferrite_engine::providers::Session + Send>)
         })
     }
     fn discover_commands(
@@ -2088,7 +2109,15 @@ fn prompts(engine: &Engine, thread: ThreadId) -> Vec<String> {
         .collect()
 }
 
+/// A new Thread, its agent started.
 pub(super) fn open_in(engine: &mut Engine, dir: &Path) -> ThreadId {
+    let thread = open_starting(engine, dir);
+    agent_starts(engine, thread);
+    thread
+}
+
+/// A new Thread, its agent still starting.
+pub(super) fn open_starting(engine: &mut Engine, dir: &Path) -> ThreadId {
     engine
         .open(
             Provider::Claude,
@@ -2097,6 +2126,12 @@ pub(super) fn open_in(engine: &mut Engine, dir: &Path) -> ThreadId {
             },
         )
         .unwrap()
+}
+
+fn agent_starts(engine: &mut Engine, thread: ThreadId) {
+    pump_engine_until(engine, "the agent never started", |engine| {
+        !engine.thread(thread).unwrap().starting()
+    });
 }
 
 #[test]
@@ -2153,6 +2188,7 @@ fn a_boot_starts_the_agent_of_a_thread_with_queued_prompts() {
             },
         )
         .unwrap();
+    agent_starts(&mut first, queued);
     first.halt_sessions();
     drop(first);
     std::fs::write(
@@ -2640,9 +2676,10 @@ fn a_choice_made_without_an_agent_is_the_next_agents() {
             },
         )
         .unwrap();
-    engine.pump();
+    pump_engine_until(&mut engine, "the switch was never made", |engine| {
+        engine.thread(thread).unwrap().provider() == Provider::Codex
+    });
     assert!(started.lock().unwrap().is_empty(), "no agent started");
-    assert_eq!(engine.thread(thread).unwrap().provider(), Provider::Codex);
     let _ = engine.send(thread, "carry on".into());
     engine.pump();
     assert_eq!(*started.lock().unwrap(), vec![Start::bare(Provider::Codex)]);
@@ -2822,9 +2859,7 @@ fn writing_during_a_provider_change_starts_no_other_agent() {
             },
         )
         .unwrap();
-    started
-        .recv_timeout(PATIENCE)
-        .expect("the change started an agent");
+    pump_engine_until(&mut engine, "the change started no agent", |_| started.try_recv().is_ok());
     composing(&mut engine, thread);
     assert!(started.try_recv().is_err(), "and nothing else did");
 }
@@ -3067,7 +3102,8 @@ fn the_parked_rows_follow_every_change_to_a_parked_thread() {
         ),
     )
     .unwrap();
-    let imported = engine.import(&file).unwrap();
+    let session = ferrite_engine::import::read(&file).unwrap();
+    let imported = engine.saved(std::io::Error::other, |engine| engine.import(session)).unwrap();
     let listed = |rows: Vec<protocol::ParkedThread>| -> Vec<ThreadId> {
         rows.into_iter().map(|row| row.thread).collect()
     };
@@ -3121,8 +3157,9 @@ fn a_thread_parked_again_is_read_again() {
     engine.park(thread).unwrap();
     assert_eq!(next_parked(&mut engine)[0].turns, Some(0));
 
-    engine.revive(thread).unwrap();
+    engine.saved(|why| why, |engine| engine.revive(thread, None).map_err(|error| error.to_string())).unwrap();
     let _ = engine.send(thread, "again".into());
+    agent_starts(&mut engine, thread);
     engine.park(thread).unwrap();
     assert_eq!(next_parked(&mut engine)[0].turns, Some(1));
 }
@@ -4473,6 +4510,32 @@ fn repo_in(dir: &Path) -> PathBuf {
     repo
 }
 
+/// A Thread opened again while its worktree is being removed opens once
+/// that is over, in the repository's main checkout.
+#[test]
+fn a_thread_opened_while_its_worktree_goes_opens_on_main() {
+    let harness = start("reopened-while-removed");
+    let repo = repo_in(&harness.dir);
+    let mut window = attach(&harness.address);
+    let mut caller = call(&harness);
+    let start = serde_json::json!({ "cwd": repo, "worktree": true, "branch": "going" });
+    let started = caller.answer("1", "thread.start", start);
+    let info = &started["result"]["thread"];
+    let thread: ThreadId = serde_json::from_value(info["thread"].clone()).unwrap();
+    let tree = PathBuf::from(info["worktree"].as_str().expect("a worktree"));
+    window.until(|window| window.mirrors.view(thread).is_some());
+
+    caller.ask("2", "worktree.remove", serde_json::json!({ "path": tree }));
+    window.until(|window| window.mirrors.view(thread).is_none());
+    window.command(7, Op::Revive { thread });
+    let removed = caller.next();
+    assert_eq!(removed["result"]["parked"], serde_json::json!([thread]), "{removed}");
+    window.until(|window| window.mirrors.view(thread).is_some());
+    let open = caller.answer("3", "thread.get", serde_json::json!({ "thread": thread }));
+    assert!(open["result"]["thread"]["worktree"].is_null(), "{open}");
+    assert!(!tree.exists());
+}
+
 /// Herdr's worktree rules: a Thread starts in a new worktree on the branch
 /// it names, or opens one that stands; its worktree is removed only when
 /// clean, never forced, and its branch stays.
@@ -5083,6 +5146,8 @@ fn a_digest_says_when_its_log_was_last_written() {
 #[test]
 fn a_digest_says_when_an_earlier_server_last_wrote_its_log() {
     let (store, threads) = left_open("digest-earlier", 1);
+    // The earlier Server's last marks are in, so nothing dates it again.
+    Store::open(&store).unwrap().settle_all();
     let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
     std::fs::File::options()
         .write(true)
@@ -5641,6 +5706,32 @@ fn a_windows_routine_acts_leave_a_let_go_thread_let_go() {
     assert!(said_in(&engine, thread).is_empty(), "still let go");
 }
 
+/// A let-go Thread is read back beside the pump: its log is still being
+/// written, and nobody waits for that.
+#[test]
+fn a_let_go_thread_is_read_back_without_waiting_for_the_disk() {
+    use ferrite_core::disk::slow;
+    let (mut engine, thread, before, _clock, _providers) = let_go("read-back-apart");
+
+    slow::crash_after(Some(0));
+    engine.rename_thread(thread, "Renamed").unwrap();
+    let read = engine.ready(thread).expect("it is read first");
+    engine.settle_saves();
+    engine.pump();
+    assert!(read.poll().is_none());
+    assert!(said_in(&engine, thread).is_empty(), "not read yet");
+
+    slow::crash_after(None);
+    let deadline = Instant::now() + PATIENCE;
+    while read.poll().is_none() {
+        assert!(Instant::now() < deadline, "it was never read back");
+        engine.settle_saves();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(said_in(&engine, thread), before);
+    assert!(engine.ready(thread).is_none());
+}
+
 /// Read back, a Thread stays held a minute before it may be let go again,
 /// so whatever reads it often does not read its log each time.
 #[test]
@@ -5671,7 +5762,7 @@ fn a_revived_thread_is_still_held_when_its_window_watches_it() {
     engine.take_messages();
 
     let start = engine.log_bytes_read();
-    engine.revive(thread).unwrap();
+    engine.saved(|why| why, |engine| engine.revive(thread, None).map_err(|error| error.to_string())).unwrap();
     engine.take_messages();
     let revived = engine.log_bytes_read() - start;
     assert!(revived > 0, "the revive reads the log");
@@ -5699,7 +5790,7 @@ fn a_read_of_a_let_go_thread_reads_nothing_on_the_pump() {
     let (mut engine, thread, before, _clock, _providers) = let_go("read-off-pump");
 
     let start = engine.log_bytes_read();
-    let read_back = engine.read_back_later(thread).expect("let go").unwrap();
+    let read_back = engine.read_back_later(thread).expect("let go");
     engine.pump();
     engine.take_messages();
     assert_eq!(engine.log_bytes_read(), start, "the pump read none of the log");
@@ -5725,7 +5816,7 @@ fn a_read_of_a_let_go_thread_reads_nothing_on_the_pump() {
 fn a_thread_read_off_the_pump_is_held_for_the_next_read() {
     let (mut engine, thread, before, _clock, _providers) = let_go("read-then-read");
 
-    let read_back = engine.read_back_later(thread).expect("let go").unwrap();
+    let read_back = engine.read_back_later(thread).expect("let go");
     let read = std::thread::spawn(move || read_back.read().unwrap()).join().unwrap();
     let start = engine.log_bytes_read();
     engine.adopt(read);
@@ -5741,7 +5832,7 @@ fn a_thread_read_off_the_pump_is_held_for_the_next_read() {
 fn a_read_off_the_pump_is_dropped_once_the_thread_is_held() {
     let (mut engine, thread, before, _clock, _providers) = let_go("read-overtaken");
 
-    let read_back = engine.read_back_later(thread).expect("let go").unwrap();
+    let read_back = engine.read_back_later(thread).expect("let go");
     engine.set_watched([thread].into());
     engine.adopt(read_back.read().unwrap());
     assert_eq!(said_in(&engine, thread), before);

@@ -163,14 +163,14 @@ fn lab_store_costs_on_a_real_log() {
     let store = Store::open(dir.join("threads")).unwrap();
     // Point the binding at the scratch checkout, so a revive asks no git of
     // the operator's own repos.
+    let bound = ferrite_core::thread_log::PersistedBinding::from_live(&WorkspaceBinding::Main {
+        checkout: checkout.clone(),
+    });
     store
-        .set_workspace(
-            ThreadId::new(3),
-            &WorkspaceBinding::Main {
-                checkout: checkout.clone(),
-            },
-            None,
-        )
+        .amend(ThreadId::new(3), |facts| facts.workspace = Some(bound))
+        .unwrap()
+        .expect("a change")
+        .wait()
         .unwrap();
     let fake = Fake::default();
     let mut cockpit = Cockpit::new(store, Box::new(fake.clone()));
@@ -456,16 +456,17 @@ fn a_switch_on_a_long_thread_reads_its_carry_off_the_ui_thread() {
     let old = live(&fake);
     let held = hold.lock().unwrap();
     cockpit
+        .engine_mut()
         .set_provider(
-            thread,
+            thread.thread(),
             ProviderChoice {
                 provider: Provider::Codex,
                 model: None,
             },
-        ).now()
+        )
         .unwrap();
     assert!(
-        cockpit.thread(thread).unwrap().starting(),
+        cockpit.engine().thread(thread.thread()).unwrap().starting(),
         "pending on its read"
     );
     // The old Session's late word waits; the switch drops it with the Session.
@@ -474,16 +475,16 @@ fn a_switch_on_a_long_thread_reads_its_carry_off_the_ui_thread() {
         model: "claude-opus-5".into(),
     })
     .unwrap();
-    cockpit.pump();
-    assert!(cockpit.thread(thread).unwrap().starting(), "still reading");
+    cockpit.engine_mut().pump();
+    assert!(cockpit.engine().thread(thread.thread()).unwrap().starting(), "still reading");
     drop(held);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while cockpit.thread(thread).unwrap().starting() {
+    while cockpit.engine().thread(thread.thread()).unwrap().starting() {
         assert!(
             std::time::Instant::now() < deadline,
             "the switch never committed"
         );
-        cockpit.pump();
+        cockpit.engine_mut().pump();
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     let _ = cockpit.send(thread, "next".into());

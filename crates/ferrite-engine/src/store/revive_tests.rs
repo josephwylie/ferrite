@@ -61,7 +61,7 @@ pub(super) fn write_thread(store: &Store, seed: u64, turns: usize) -> ThreadId {
     let event = |writer: &mut ThreadWriter, event: SessionEvent| {
         let duration = matches!(event, SessionEvent::ToolCompleted { .. })
             .then(|| std::time::Duration::from_millis(1234));
-        writer.record_event(&event, duration).unwrap();
+        writer.record_event(&event, duration);
     };
     event(
         &mut writer,
@@ -72,9 +72,7 @@ pub(super) fn write_thread(store: &Store, seed: u64, turns: usize) -> ThreadId {
     );
     let switch_at = seed.is_multiple_of(3).then_some(turns / 2);
     for turn in 0..turns {
-        writer
-            .record_prompt(&format!("turn {turn} {}", rng.text(40)))
-            .unwrap();
+        writer.record_prompt(&format!("turn {turn} {}", rng.text(40)));
         for step in 0..1 + rng.below(6) {
             let tool = format!("t-{turn}-{step}");
             match rng.below(16) {
@@ -248,7 +246,7 @@ pub(super) fn write_thread(store: &Store, seed: u64, turns: usize) -> ThreadId {
                         model: format!("m-{}", rng.below(5)),
                     },
                 ),
-                11 => drop(writer.record_prompt(&format!("queued {turn}")).unwrap()),
+                11 => drop(writer.record_prompt(&format!("queued {turn}"))),
                 12 => event(
                     &mut writer,
                     SessionEvent::RunState {
@@ -299,7 +297,7 @@ pub(super) fn write_thread(store: &Store, seed: u64, turns: usize) -> ThreadId {
                     },
                 );
             }
-            3..=6 => writer.flush_fully().unwrap(),
+            3..=6 => writer.write_fully().unwrap(),
             _ => {}
         }
         if switch_at == Some(turn) {
@@ -308,7 +306,7 @@ pub(super) fn write_thread(store: &Store, seed: u64, turns: usize) -> ThreadId {
                 .unwrap();
         }
     }
-    writer.flush_fully().unwrap();
+    writer.write_fully().unwrap();
     id
 }
 
@@ -464,26 +462,22 @@ fn a_long_thread_revives_from_its_tail() {
     };
     let (id, mut writer) = store.create(Provider::Claude, None, binding).unwrap();
     for turn in 0..400 {
-        writer.record_prompt(&format!("turn {turn}")).unwrap();
-        writer
-            .record_event(
-                &SessionEvent::TextDelta {
-                    text: "w".repeat(10_000),
-                },
-                None,
-            )
-            .unwrap();
-        writer
-            .record_event(
-                &SessionEvent::TurnEnded {
-                    outcome: ferrite_core::TurnOutcome::Completed,
-                    cost_usd: None,
-                },
-                None,
-            )
-            .unwrap();
+        writer.record_prompt(&format!("turn {turn}"));
+        writer.record_event(
+            &SessionEvent::TextDelta {
+                text: "w".repeat(10_000),
+            },
+            None,
+        );
+        writer.record_event(
+            &SessionEvent::TurnEnded {
+                outcome: ferrite_core::TurnOutcome::Completed,
+                cost_usd: None,
+            },
+            None,
+        );
     }
-    writer.flush_fully().unwrap();
+    writer.write_fully().unwrap();
     drop(writer);
     let size = fs::metadata(dir.join(id.to_string()).join("log.jsonl"))
         .unwrap()
@@ -513,29 +507,26 @@ fn a_watch_reads_an_open_threads_log_from_its_tail() {
     };
     let (id, mut writer) = store.create(Provider::Claude, None, binding).unwrap();
     for turn in 0..400 {
-        writer.record_prompt(&format!("turn {turn}")).unwrap();
-        writer
-            .record_event(
-                &SessionEvent::TextDelta {
-                    text: "w".repeat(10_000),
-                },
-                None,
-            )
-            .unwrap();
-        writer
-            .record_event(
-                &SessionEvent::TurnEnded {
-                    outcome: ferrite_core::TurnOutcome::Completed,
-                    cost_usd: None,
-                },
-                None,
-            )
-            .unwrap();
+        writer.record_prompt(&format!("turn {turn}"));
+        writer.record_event(
+            &SessionEvent::TextDelta {
+                text: "w".repeat(10_000),
+            },
+            None,
+        );
+        writer.record_event(
+            &SessionEvent::TurnEnded {
+                outcome: ferrite_core::TurnOutcome::Completed,
+                cost_usd: None,
+            },
+            None,
+        );
     }
-    let through = writer.checkpoint().unwrap();
+    writer.write_now().unwrap();
+    let through = fs::metadata(store.log_path(id)).unwrap().len();
 
     let read = store.bytes_read();
-    let replay = store.log_at(id, &writer, through).unwrap().load().unwrap();
+    let replay = store.log_at(id, &mut writer).load().unwrap();
     let read = store.bytes_read() - read;
 
     assert!(through > 4_000_000);
@@ -562,16 +553,14 @@ fn a_log_ending_mid_turn_revives_as_interrupted() {
         checkout: "/fixture/repo".into(),
     };
     let (id, mut writer) = store.create(Provider::Claude, None, binding).unwrap();
-    writer.record_prompt("cut off").unwrap();
-    writer
-        .record_event(
-            &SessionEvent::TextDelta {
-                text: "half a thou".into(),
-            },
-            None,
-        )
-        .unwrap();
-    writer.flush_fully().unwrap();
+    writer.record_prompt("cut off");
+    writer.record_event(
+        &SessionEvent::TextDelta {
+            text: "half a thou".into(),
+        },
+        None,
+    );
+    writer.write_fully().unwrap();
     drop(writer);
     let log = dir.join(id.to_string()).join("log.jsonl");
     let before = fs::read(&log).unwrap();

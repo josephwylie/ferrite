@@ -275,7 +275,7 @@ impl Paged {
         self.stale = self.under_way();
         self.asked += 1;
         let writer = self.history.writer.upgrade();
-        let end = writer.map_or(END, |writer| writer.lock().unwrap().end());
+        let end = writer.map_or(END, |writer| writer.end());
         self.jobs
             .push_back((self.link.worker, Job::Answer(question, end)));
         if self.link.worker == 0 {

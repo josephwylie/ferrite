@@ -13,16 +13,17 @@ fn a_log_that_takes_no_line_yet_says_all_its_thread_heard_once_it_does() {
         checkout: "/fixture/repo".into(),
     };
     let (id, mut writer) = store.create(Provider::Claude, None, binding).unwrap();
-    let mut start = Start::new(Instant::now(), store.activity_limits(), &dir.join("start"));
+    let mut start = Start::read(Instant::now(), &store, id);
     let texts = ["one", "two", "three"];
     for text in texts {
         start.take(ActivityInput::Replay(Input::Prompt(text.into())));
     }
 
     writer.stick(true);
-    assert!(start.settle(&mut writer).is_err());
+    start.settle(&mut writer);
+    assert!(writer.write_now().is_err());
     writer.stick(false);
-    writer.flush().unwrap();
+    writer.write_now().unwrap();
 
     let log = std::fs::read_to_string(dir.join(id.to_string()).join("log.jsonl")).unwrap();
     for text in texts {
