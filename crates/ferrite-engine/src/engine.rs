@@ -38,7 +38,7 @@ use ferrite_core::provider::{Provider, ProviderChoice};
 use crate::providers::{ResumeFailure, Session, SettingAck};
 use ferrite_core::roster::{BootstrapResult, Bootstrapped, DraftId};
 use crate::session::SessionLifecycle;
-use crate::store::{Store, ThreadWriter};
+use crate::store::{Receipt, Store, ThreadWriter};
 use crate::suggest::Suggestion;
 use ferrite_core::transcript::{Input, Transcript, Update};
 use crate::workspace;
@@ -857,13 +857,14 @@ struct Start {
 }
 
 impl Start {
-    fn new(boot: Instant, limits: ActivityLimits, dir: &Path) -> Self {
+    fn new(boot: Instant, limits: ActivityLimits, store: &Store, thread: ThreadId) -> Self {
+        let dir = store.dir().join(thread.to_string());
         let generation = next_generation();
         let mut start = Self {
             generation,
             activity: Journaled::new(boot, limits),
             native_queue: queue::Queue::open(dir.join("queue.json")),
-            announced: announced::Announced::open(dir.join("announced.json")),
+            announced: announced::Announced::open(store, thread),
         };
         start.activity.apply(ActivityInput::Connect { generation });
         if let Some(notice) = start.native_queue.take_unreadable() {
@@ -1534,10 +1535,10 @@ impl Engine {
     }
 
     pub fn try_new(store: Store, mut spawner: Box<dyn Spawner>) -> io::Result<Self> {
-        let registry = Registry::open(store.dir())?;
+        let registry = Registry::open(&store)?;
         let model_discovery = spawner.discover_models();
-        let model_cache = crate::providers::model_cache::ModelCache::load(store.dir());
-        let limit_cache = crate::providers::limits::LimitCache::load(store.dir());
+        let model_cache = crate::providers::model_cache::ModelCache::load(&store);
+        let limit_cache = crate::providers::limits::LimitCache::load(&store);
         Ok(Self {
             threads: Threads::default(),
             store,
@@ -1591,6 +1592,18 @@ impl Engine {
     /// protected or incompatible registry is reported instead of replaced.
     pub fn new(store: Store, spawner: Box<dyn Spawner>) -> Self {
         Self::try_new(store, spawner).expect("the workspace registry opens")
+    }
+
+    /// What the acts since this was last asked wait for before they may be
+    /// answered: saves not yet on disk.
+    pub fn owed(&self) -> Vec<Receipt> {
+        self.store.documents().owed()
+    }
+
+    /// Take what the disk said of what was handed to it: a change it
+    /// refused is withdrawn.
+    pub fn settle_saves(&mut self) {
+        self.registry.settle();
     }
 
     /// The workspace registry, for the selector's rows (#29). Read-only:
@@ -2134,11 +2147,7 @@ impl Engine {
         self.threads.insert(
             id,
             Thread::fresh(
-                Start::new(
-                    self.boot,
-                    self.store.activity_limits(),
-                    &self.store.dir().join(id.to_string()),
-                ),
+                Start::new(self.boot, self.store.activity_limits(), &self.store, id),
                 Some(session),
                 writer,
                 provider,

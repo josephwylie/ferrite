@@ -18,14 +18,12 @@
 //! crossing, because the remembered reading it is compared with survives
 //! launches too.
 
-use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
+use crate::store::{Documents, Store};
 use ferrite_core::account::{Account, AccountLabel};
 use ferrite_core::allowance::{AllowanceWarning, RateLimitWindow, RateLimits};
 use ferrite_core::protocol::WireAccountState;
@@ -94,6 +92,7 @@ fn warnings(
 /// Every account's last windows and label, by provider. One file per
 /// provider, `rate-limits/{provider}.json`, lists its accounts.
 pub(crate) struct LimitCache {
+    documents: Documents,
     dir: PathBuf,
     heard: Vec<(Provider, Heard)>,
 }
@@ -101,17 +100,18 @@ pub(crate) struct LimitCache {
 impl LimitCache {
     /// Missing, corrupt, or newer-schema caches leave that provider's
     /// accounts unknown. Loading never writes.
-    pub(crate) fn load(store: &Path) -> Self {
-        let dir = store.join("rate-limits");
+    pub(crate) fn load(store: &Store) -> Self {
+        let documents = store.documents().clone();
+        let dir = store.dir().join("rate-limits");
         let heard = Provider::ALL
             .into_iter()
             .flat_map(|provider| {
-                read(&dir.join(file_name(provider)))
+                read(&documents, &dir.join(file_name(provider)))
                     .into_iter()
                     .map(move |heard| (provider, heard))
             })
             .collect();
-        Self { dir, heard }
+        Self { documents, dir, heard }
     }
 
     /// What this account last reported, with any window that can no
@@ -245,9 +245,7 @@ impl LimitCache {
                 .map(|(_, heard)| heard)
                 .collect(),
         };
-        if let Err(error) = save(&self.dir.join(file_name(provider)), &file) {
-            ferrite_core::log!("could not save {provider:?} rate limits: {error}");
-        }
+        self.documents.derive(self.dir.join(file_name(provider)), &file);
         true
     }
 
@@ -303,7 +301,7 @@ fn now() -> u64 {
 /// provider's windows from before accounts, when every Session ran on the
 /// CLI's own sign-in: it is the `Cli` account's, written as schema 3 at its
 /// next change.
-fn read(path: &Path) -> Vec<Heard> {
+fn read(documents: &Documents, path: &Path) -> Vec<Heard> {
     #[derive(Deserialize)]
     struct Schema {
         schema: u32,
@@ -312,7 +310,7 @@ fn read(path: &Path) -> Vec<Heard> {
     struct Accounts {
         accounts: Vec<Heard>,
     }
-    let Ok(bytes) = fs::read(path) else {
+    let Ok(Some(bytes)) = documents.read(path) else {
         return Vec::new();
     };
     match serde_json::from_slice::<Schema>(&bytes).map(|file| file.schema) {
@@ -332,29 +330,15 @@ fn read(path: &Path) -> Vec<Heard> {
     }
 }
 
-fn save(path: &Path, file: &File) -> io::Result<()> {
-    static NEXT_WRITE: AtomicU64 = AtomicU64::new(0);
-    fs::create_dir_all(path.parent().expect("a cache file has a directory"))?;
-    // One file per provider; independent app processes never share a temp
-    // filename. Renaming preserves the previous complete file on failure.
-    let tmp = path.with_extension(format!(
-        "json.{}.{}.tmp",
-        std::process::id(),
-        NEXT_WRITE.fetch_add(1, Ordering::Relaxed)
-    ));
-    let result = (|| {
-        fs::write(&tmp, serde_json::to_vec(file).map_err(io::Error::other)?)?;
-        fs::rename(&tmp, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    result
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+
+    fn load(dir: &Path) -> LimitCache {
+        LimitCache::load(&Store::open(dir).unwrap())
+    }
+
     use ferrite_core::account::AccountId;
     use ferrite_core::LimitWindow;
 
@@ -396,13 +380,13 @@ mod tests {
     #[test]
     fn a_reported_reading_survives_a_relaunch() {
         let dir = scratch("relaunch");
-        let mut cache = LimitCache::load(&dir);
+        let mut cache = load(&dir);
         assert_eq!(read_of(&cache, Provider::Claude, CLI), RateLimits::default());
         assert!(cache.remember(Provider::Claude, CLI, limits(0.52, 0.08)));
         // The same reading again is not a change worth a repaint.
         assert!(!cache.remember(Provider::Claude, CLI, limits(0.52, 0.08)));
 
-        let loaded = LimitCache::load(&dir);
+        let loaded = load(&dir);
         assert_eq!(read_of(&loaded, Provider::Claude, CLI), limits(0.52, 0.08));
         // One provider's cache says nothing about the other.
         assert_eq!(read_of(&loaded, Provider::Codex, CLI), RateLimits::default());
@@ -411,7 +395,7 @@ mod tests {
     #[test]
     fn two_accounts_of_one_provider_keep_separate_readings() {
         let dir = scratch("two-accounts");
-        let mut cache = LimitCache::load(&dir);
+        let mut cache = load(&dir);
         let (work, home) = (held("work"), held("home"));
         cache.remember(Provider::Claude, &work, limits(0.9, 0.4));
         cache.remember(Provider::Claude, &home, limits(0.1, 0.2));
@@ -424,7 +408,7 @@ mod tests {
             },
         );
 
-        let loaded = LimitCache::load(&dir);
+        let loaded = load(&dir);
         assert_eq!(read_of(&loaded, Provider::Claude, &work), limits(0.9, 0.4));
         assert_eq!(read_of(&loaded, Provider::Claude, &home), limits(0.1, 0.2));
         assert_eq!(read_of(&loaded, Provider::Claude, CLI), RateLimits::default());
@@ -456,7 +440,7 @@ mod tests {
     #[test]
     fn a_reading_on_the_wire_says_when_it_was_taken() {
         let dir = scratch("taken");
-        let mut cache = LimitCache::load(&dir);
+        let mut cache = load(&dir);
         let before = now();
         cache.remember(Provider::Codex, CLI, limits(0.3, 0.1));
         let [state] = cache.wire(Provider::Codex).try_into().ok().unwrap();
@@ -481,7 +465,7 @@ mod tests {
         )
         .unwrap();
 
-        let mut cache = LimitCache::load(&dir);
+        let mut cache = load(&dir);
         assert_eq!(read_of(&cache, Provider::Claude, CLI), limits(0.52, 0.08));
         assert_eq!(
             read_of(&cache, Provider::Claude, &held("a")),
@@ -489,7 +473,7 @@ mod tests {
         );
 
         cache.remember(Provider::Claude, &held("a"), limits(0.3, 0.3));
-        let loaded = LimitCache::load(&dir);
+        let loaded = load(&dir);
         assert_eq!(read_of(&loaded, Provider::Claude, CLI), limits(0.52, 0.08));
         assert_eq!(read_of(&loaded, Provider::Claude, &held("a")), limits(0.3, 0.3));
     }
@@ -523,13 +507,14 @@ mod tests {
     #[test]
     fn a_corrupt_cache_leaves_the_provider_unknown_and_is_not_overwritten() {
         let dir = scratch("corrupt");
-        let mut cache = LimitCache::load(&dir);
+        let mut cache = load(&dir);
         cache.remember(Provider::Claude, CLI, limits(0.5, 0.1));
         cache.remember(Provider::Codex, CLI, limits(0.2, 0.3));
         let path = dir.join("rate-limits/claude.json");
+        cache.documents.read(&path).unwrap();
         for bad in ["truncated", r#"{"schema":99}"#] {
             fs::write(&path, bad).unwrap();
-            let loaded = LimitCache::load(&dir);
+            let loaded = load(&dir);
             assert_eq!(read_of(&loaded, Provider::Claude, CLI), RateLimits::default());
             assert_eq!(read_of(&loaded, Provider::Codex, CLI), limits(0.2, 0.3));
             assert_eq!(
@@ -543,7 +528,7 @@ mod tests {
     #[test]
     fn an_empty_report_cannot_erase_a_usable_reading() {
         let dir = scratch("empty");
-        let mut cache = LimitCache::load(&dir);
+        let mut cache = load(&dir);
         cache.remember(Provider::Claude, CLI, limits(0.5, 0.1));
         assert!(!cache.remember(Provider::Claude, CLI, RateLimits::default()));
         assert_eq!(read_of(&cache, Provider::Claude, CLI), limits(0.5, 0.1));
@@ -554,7 +539,7 @@ mod tests {
     #[test]
     fn a_one_window_report_keeps_the_other_and_does_not_rewarn() {
         let dir = scratch("one-window");
-        let mut cache = LimitCache::load(&dir);
+        let mut cache = load(&dir);
         cache.remember(Provider::Claude, CLI, limits(0.85, 0.1));
         let weekly_only = RateLimits::from([weekly_at(0.2)]);
         assert!(cache.remember(Provider::Claude, CLI, weekly_only));
@@ -571,11 +556,11 @@ mod tests {
     #[test]
     fn a_models_own_window_is_kept_and_warned_of_by_itself() {
         let dir = scratch("scoped");
-        let mut cache = LimitCache::load(&dir);
+        let mut cache = load(&dir);
         let opus = |used| RateLimitWindow::new(LimitWindow::weekly().of("Opus"), used, None);
         cache.remember(Provider::Claude, CLI, RateLimits::from([weekly_at(0.1), opus(0.7)]));
         cache.remember(Provider::Claude, CLI, RateLimits::from([weekly_at(0.2)]));
-        let loaded = LimitCache::load(&dir);
+        let loaded = load(&dir);
         let both = RateLimits::from([weekly_at(0.2), opus(0.7)]);
         assert_eq!(read_of(&loaded, Provider::Claude, CLI), both);
 
@@ -590,9 +575,10 @@ mod tests {
     #[test]
     fn a_repeat_of_an_expired_window_is_a_new_reading() {
         let dir = scratch("expired-repeat");
-        let mut cache = LimitCache::load(&dir);
+        let mut cache = load(&dir);
         cache.remember(Provider::Claude, CLI, limits(0.85, 0.1));
-        let on_disk = || fs::read(dir.join("rate-limits/claude.json")).unwrap();
+        let documents = cache.documents.clone();
+        let on_disk = || documents.read(&dir.join("rate-limits/claude.json")).unwrap().unwrap();
         let first = on_disk();
         assert!(!cache.remember(Provider::Claude, CLI, limits(0.85, 0.1)));
         assert_eq!(on_disk(), first);

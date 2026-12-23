@@ -117,13 +117,8 @@ impl Server {
             let held = ferrite_core::account::Account::Held(account.id.clone());
             self.engine.read_usage(account.provider, held);
         }
-        if matches!(&answer, Ok(Some(Done::Tree { .. })))
-            && self.trees.get(&client).is_some_and(super::tree::Lane::take_settings_changed)
-        {
-            match super::Settings::load(&self.settings_dir) {
-                Ok(settings) => self.apply_settings(&settings),
-                Err(error) => ferrite_core::log!("server: settings.json could not be read: {error}"),
-            }
+        if let Some(settings) = self.trees.get(&client).and_then(super::tree::Lane::take_settings) {
+            self.apply_settings(&settings);
         }
         self.reply(client, request, answer);
     }

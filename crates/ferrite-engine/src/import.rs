@@ -81,7 +81,7 @@ enum Entry {
 /// is durable when this returns, and `store.load(id).resume_target()` names
 /// the imported session — the id the next Session resumes from.
 pub fn import(store: &Store, path: &Path) -> Result<ThreadId, ImportError> {
-    let mut registry = crate::workspace::registry::Registry::open(store.dir())?;
+    let mut registry = crate::workspace::registry::Registry::open(store)?;
     import_registered(store, &mut registry, path)
 }
 

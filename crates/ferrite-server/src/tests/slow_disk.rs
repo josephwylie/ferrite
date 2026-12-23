@@ -19,6 +19,10 @@ use ferrite_core::{QueueEvent, QueuedPrompt};
 /// A drive that takes 5 s to sync holds one action up for half a minute.
 const SLOW_PATIENCE: Duration = Duration::from_secs(240);
 
+/// How long a window may wait for its keystroke's answer, however slow the
+/// disk.
+const ANSWERED: Duration = Duration::from_secs(1);
+
 /// What a row works on: one Thread, its turn running, and the window that
 /// acts on it.
 struct Stage {
@@ -45,18 +49,18 @@ const ROWS: &[Row] = &[
     Row { action: "a prompt, the agent idle", syncs: 0, act: idle_prompt },
     Row { action: "a prompt steers the running turn", syncs: 3, act: steer },
     Row { action: "a prompt waits for the turn's end", syncs: 2, act: queued },
-    Row { action: "first send, known Project", syncs: 4, act: first_send },
-    Row { action: "first send, new Project", syncs: 5, act: first_send_elsewhere },
+    Row { action: "first send, known Project", syncs: 3, act: first_send },
+    Row { action: "first send, new Project", syncs: 3, act: first_send_elsewhere },
     Row { action: "a parked Thread opens", syncs: 1, act: revive },
     Row { action: "a Thread parks and opens again", syncs: 1, act: park_and_revive },
     Row { action: "a Thread parks", syncs: 0, act: park },
     Row { action: "a rewind", syncs: 2, act: rewind },
     Row { action: "a Thread is renamed", syncs: 0, act: rename },
-    Row { action: "an agent says its commands", syncs: 1, act: commands },
-    Row { action: "a Project is renamed", syncs: 1, act: rename_project },
-    Row { action: "this machine's defaults change", syncs: 1, act: defaults },
-    Row { action: "the active account changes", syncs: 1, act: account },
-    Row { action: "a Factory Task starts", syncs: 9, act: task },
+    Row { action: "an agent says its commands", syncs: 0, act: commands },
+    Row { action: "a Project is renamed", syncs: 0, act: rename_project },
+    Row { action: "this machine's defaults change", syncs: 0, act: defaults },
+    Row { action: "the active account changes", syncs: 0, act: account },
+    Row { action: "a Factory Task starts", syncs: 7, act: task },
     Row { action: "a window attaches and watches", syncs: 0, act: attaches },
 ];
 
@@ -79,6 +83,9 @@ fn a_window_waits_for_the_disk_only_where_the_table_says() {
                 waited.answers,
                 waited.held.as_secs_f64() * 1e3,
             );
+            if row.syncs == 0 && waited.worst > ANSWERED {
+                wrong.push(format!("{}: another window waited {:?}", row.action, waited.worst));
+            }
             if waited.syncs != row.syncs || waited.behind != 0 || waited.held < delay * row.syncs as u32 {
                 wrong.push(format!("{}: {waited:?}, expected {} syncs, none behind another", row.action, row.syncs));
             }
@@ -92,14 +99,14 @@ fn a_window_waits_for_the_disk_only_where_the_table_says() {
 #[test]
 fn a_keystroke_is_answered_while_words_stream_and_the_disk_takes_5_s() {
     let waited = measure("disk-typing-words", SLOW, words_behind_a_sync);
-    assert!(waited.worst < Duration::from_secs(1), "{waited:?}");
+    assert!(waited.worst < ANSWERED, "{waited:?}");
 }
 
 /// The same while what an agent said is written before its question.
 #[test]
 fn a_keystroke_is_answered_while_an_agent_asks_and_the_disk_takes_5_s() {
     let waited = measure("disk-typing-asked", SLOW, ask_behind_a_sync);
-    assert!(waited.worst < Duration::from_secs(1), "{waited:?}");
+    assert!(waited.worst < ANSWERED, "{waited:?}");
 }
 
 const SLOW: Duration = Duration::from_secs(5);

@@ -60,6 +60,7 @@ impl Server {
         // What changed before the request reaches the windows and the
         // subscribers first.
         self.broadcast();
+        drop(self.engine.owed());
         let now = Instant::now();
         let timeout = |ms: Option<u64>| ms.map(Duration::from_millis);
         let result = match method {
@@ -488,9 +489,17 @@ impl Server {
                 Ok(json!({ "windows": self.windows() }))
             }
         };
-        // What the request changed reaches the windows before its answer.
+        // What the request changed reaches the windows before its answer,
+        // and the disk before the caller hears it is done.
         self.broadcast();
-        self.api.reply(caller_id, id, result);
+        let owed = match &result {
+            Ok(_) => self.engine.owed(),
+            Err(_) => Vec::new(),
+        };
+        self.once_saved(owed, move |server, saved| {
+            let result = saved.map_err(|error| ApiError::new(Code::Failed, error)).and(result);
+            server.api.reply(caller_id, id, result);
+        });
     }
 
     /// Who a request comes from: the Thread it names, as the Factory knows

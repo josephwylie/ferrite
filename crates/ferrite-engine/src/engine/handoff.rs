@@ -824,12 +824,11 @@ impl Engine {
             }
             activity.activity.restore_runtime(runtime);
         }
-        let dir = self.store.dir().join(id.to_string());
         let start = Start {
             generation,
             activity,
             native_queue: live.native_queue,
-            announced: announced::Announced::open(dir.join("announced.json")),
+            announced: announced::Announced::open(&self.store, id),
         };
         let writer = revival.take_writer();
         let snapshot = revival.snapshot();

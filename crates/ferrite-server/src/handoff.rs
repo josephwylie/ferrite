@@ -216,10 +216,17 @@ impl Server {
         let waiting = self.engine.unfreezable().iter().any(|(_, why)| why.passes())
             || self.subagents.answering_tool_calls()
             || self.subagents.hosted_unfreezable();
-        if waiting && Instant::now() < until {
+        // What a window asked for and the disk has not taken: its answer
+        // goes out before the restart.
+        let saving = !self.unsaved.is_empty() || self.engine.browser_store().saving();
+        if (waiting || saving) && Instant::now() < until {
             return None;
         }
         self.restart = None;
+        if saving {
+            self.not_restarted(&io::Error::other("the disk is not keeping up"));
+            return None;
+        }
         self.restart(when)
     }
 

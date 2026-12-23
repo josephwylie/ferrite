@@ -4,12 +4,13 @@
 //! Thread reopened by a later Server offers them too without starting an
 //! agent to ask.
 
-use std::io;
 use std::path::PathBuf;
 
 use crate::providers::Session;
+use crate::store::{Documents, Store};
 use ferrite_core::{
     ControlKind, McpServer, ModelInfo, PermissionModeChoice, SessionCommand, SessionEvent,
+    ThreadId,
 };
 
 /// Every control a Session may offer, in the order the windows list them.
@@ -41,17 +42,22 @@ struct Said {
 pub(super) struct Announced {
     said: Said,
     path: PathBuf,
+    documents: Documents,
 }
 
 impl Announced {
-    /// What was saved at `path`. A missing or unreadable file is nothing
+    /// What was saved of `thread`. A missing or unreadable file is nothing
     /// said yet: the next Session says it again.
-    pub fn open(path: PathBuf) -> Self {
-        let said = std::fs::read(&path)
+    pub fn open(store: &Store, thread: ThreadId) -> Self {
+        let documents = store.documents().clone();
+        let path = store.dir().join(thread.to_string()).join("announced.json");
+        let said = documents
+            .read(&path)
             .ok()
+            .flatten()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
-        Self { said, path }
+        Self { said, path, documents }
     }
 
     pub fn commands(&self) -> &[SessionCommand] {
@@ -131,17 +137,8 @@ impl Announced {
         }
     }
 
-    /// Best effort: what is lost is asked again of the next Session.
     fn save(&self) {
-        let written = serde_json::to_vec(&self.said)
-            .map_err(io::Error::from)
-            .and_then(|bytes| ferrite_core::disk::replace_file(&self.path, &bytes));
-        if let Err(error) = written {
-            ferrite_core::log!(
-                "{}: what the agent said of itself could not be kept: {error}",
-                self.path.display()
-            );
-        }
+        self.documents.derive(self.path.clone(), &self.said);
     }
 }
 

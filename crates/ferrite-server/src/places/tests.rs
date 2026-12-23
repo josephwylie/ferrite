@@ -598,7 +598,7 @@ fn a_holder_from_before_a_restart_gets_its_place_back_only_if_free() {
 #[test]
 fn a_start_command_that_fails_says_its_last_line() {
     let settings = crate::tests::scratch("places-commands");
-    let held = Arc::new(Accounts::open(&settings, crate::accounts::Vault::Files, ferrite_core::server::ServerId::new("0123456789abcdef0123456789abcdef")));
+    let held = Arc::new(Accounts::open(ferrite_engine::store::Store::open(settings.join("threads")).unwrap().documents(), &settings, crate::accounts::Vault::Files, ferrite_core::server::ServerId::new("0123456789abcdef0123456789abcdef")));
     let host = Hosted {
         held,
         logs: settings.join("endpoints"),
@@ -717,7 +717,7 @@ fn a_slow_hosting_read_holds_no_line() {
 fn start_output_is_let_go_once_its_server_answers() {
     use std::io::Write;
     let settings = crate::tests::scratch("places-trim");
-    let held = Arc::new(Accounts::open(&settings, crate::accounts::Vault::Files, ferrite_core::server::ServerId::new("0123456789abcdef0123456789abcdef")));
+    let held = Arc::new(Accounts::open(ferrite_engine::store::Store::open(settings.join("threads")).unwrap().documents(), &settings, crate::accounts::Vault::Files, ferrite_core::server::ServerId::new("0123456789abcdef0123456789abcdef")));
     let host = Hosted {
         held,
         logs: settings.join("endpoints"),
@@ -742,7 +742,7 @@ fn start_output_is_let_go_once_its_server_answers() {
 #[test]
 fn a_stop_command_runs_in_the_home_directory() {
     let settings = crate::tests::scratch("places-stop-home");
-    let held = Arc::new(Accounts::open(&settings, crate::accounts::Vault::Files, ferrite_core::server::ServerId::new("0123456789abcdef0123456789abcdef")));
+    let held = Arc::new(Accounts::open(ferrite_engine::store::Store::open(settings.join("threads")).unwrap().documents(), &settings, crate::accounts::Vault::Files, ferrite_core::server::ServerId::new("0123456789abcdef0123456789abcdef")));
     let host = Hosted {
         held,
         logs: settings.join("endpoints"),

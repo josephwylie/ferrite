@@ -26,6 +26,13 @@ use ferrite_core::{transcript::Input, ThreadId};
 mod activity;
 mod base;
 use base::Tracker;
+mod documents;
+pub use documents::{Document, Documents};
+mod lanes;
+pub use lanes::Change;
+use lanes::Lanes;
+mod receipt;
+pub use receipt::{poll_all, Receipt, Saved};
 mod worker;
 #[cfg(any(test, feature = "test-support"))]
 pub use worker::lock as worker_lock;
@@ -154,6 +161,7 @@ pub struct Store {
     /// retains of Main before the end, so its window lies wholly after it.
     activity_limits: ferrite_core::activity::ActivityLimits,
     shared: std::sync::Arc<Shared>,
+    documents: Documents,
     #[cfg(any(test, feature = "test-support"))]
     fail_create: bool,
     /// Held by a test: a large switch's exchanges are not read until it
@@ -175,6 +183,8 @@ struct Shared {
     /// Held while a Thread's id is minted, so two creators never read the
     /// same high-water mark.
     minting: std::sync::Mutex<()>,
+    /// Saves what is handed over, file by file.
+    lanes: Lanes,
     /// The store's worker, started with its first writer.
     worker: std::sync::OnceLock<std::sync::Arc<Worker>>,
     /// What the worker synced and marked, in order, for tests.
@@ -191,6 +201,17 @@ struct Shared {
 }
 
 impl Shared {
+    /// Every change to the store starts here: a read-only one refuses it.
+    fn writable(&self) -> io::Result<()> {
+        match &self.read_only {
+            Some(reason) => Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                reason.clone(),
+            )),
+            None => Ok(()),
+        }
+    }
+
     /// Sync `file` to `level`, counted for tests.
     fn sync(&self, file: &File, level: SyncLevel) -> io::Result<()> {
         sync_file(file, level)?;
@@ -365,6 +386,7 @@ impl Shared {
             read_only,
             summaries: std::sync::Mutex::new(None),
             minting: std::sync::Mutex::new(()),
+            lanes: Lanes::default(),
             worker: std::sync::OnceLock::new(),
             #[cfg(any(test, feature = "test-support"))]
             journal: Default::default(),
@@ -730,6 +752,7 @@ impl Store {
             full_sync_interval: FULL_SYNC_INTERVAL,
             mark_spacing: MARK_SPACING,
             activity_limits: ferrite_core::activity::ActivityLimits::default(),
+            documents: Documents::new(shared.clone()),
             shared,
             #[cfg(any(test, feature = "test-support"))]
             fail_create: false,
@@ -744,15 +767,13 @@ impl Store {
         self.shared.read_only.as_deref()
     }
 
-    /// Every change to a log starts here: a read-only store refuses it.
     fn writable(&self) -> io::Result<()> {
-        match &self.shared.read_only {
-            Some(reason) => Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                reason.clone(),
-            )),
-            None => Ok(()),
-        }
+        self.shared.writable()
+    }
+
+    /// The small documents beside the logs, saved by this store's writer.
+    pub fn documents(&self) -> &Documents {
+        &self.documents
     }
 
     /// Browser metadata belongs to this store and shares its writer claim.
@@ -924,12 +945,15 @@ impl Store {
     /// most `deadline` for those syncs. Open markers stay: the next launch
     /// reopens what was open. A writer that cannot write keeps what it holds
     /// in `log.pending-<pid>-<n>.jsonl` beside its log, which the next
-    /// revive reports.
+    /// revive reports. A document still unsaved at the deadline stays whole
+    /// as it was, and whoever changed it was never told it was saved.
     pub fn quit(&self, deadline: std::time::Duration) {
-        let Some(worker) = self.shared.worker.get() else {
-            return;
-        };
-        let writers = worker.queue().writers();
+        let writers = self
+            .shared
+            .worker
+            .get()
+            .map(|worker| worker.queue().writers())
+            .unwrap_or_default();
         for writer in &writers {
             let mut state = worker::lock(writer);
             if state.flush().is_err() {
@@ -940,8 +964,12 @@ impl Store {
                 state.park(false);
             }
         }
-        worker.poke();
         let until = std::time::Instant::now() + deadline;
+        self.shared.lanes.wait(|_| true, Some(until));
+        let Some(worker) = self.shared.worker.get() else {
+            return;
+        };
+        worker.poke();
         while std::time::Instant::now() < until
             && writers
                 .iter()
@@ -951,12 +979,18 @@ impl Store {
         }
     }
 
-    /// Everything buffered in every log, written, nothing ended or synced:
-    /// what this process reads back once it `exec`s into the Server that
-    /// replaces it, the Store going on as before should `exec` fail. A log
-    /// that cannot be written keeps no other from being written; the first
-    /// such failure is the error.
+    /// Whether a document handed over is not on disk yet.
+    pub fn saving(&self) -> bool {
+        self.shared.lanes.busy()
+    }
+
+    /// Everything buffered in every log and every document handed over,
+    /// written, no log ended or synced: what this process reads back once
+    /// it `exec`s into the Server that replaces it, the Store going on as
+    /// before should `exec` fail. A log that cannot be written keeps no
+    /// other from being written; the first such failure is the error.
     pub fn flush(&self) -> io::Result<()> {
+        self.shared.lanes.wait(|_| true, None);
         let Some(worker) = self.shared.worker.get() else {
             return Ok(());
         };
@@ -1013,6 +1047,7 @@ impl Store {
     /// Wait until the worker has synced everything written so far.
     #[cfg(any(test, feature = "test-support"))]
     pub fn settle_all(&self) {
+        self.shared.lanes.wait(|_| true, None);
         let Some(worker) = self.shared.worker.get() else {
             return;
         };
@@ -1270,10 +1305,12 @@ impl Store {
         self.writable()?;
         // A parking Thread's writer still holds its log open; whatever it
         // had left to sync goes with the Thread.
+        let dir = self.dir.join(id.to_string());
         if let Some(worker) = self.shared.worker.get() {
             worker.forget(&self.log_path(id));
         }
-        fs::remove_dir_all(self.dir.join(id.to_string()))
+        self.shared.lanes.forget(&dir);
+        fs::remove_dir_all(dir)
     }
 
     /// Every Thread in the store, sorted by creation.
@@ -3765,7 +3802,7 @@ mod tests {
     fn registry_id(dir: &Path, name: &str) -> ProjectId {
         let root = dir.join(name);
         fs::create_dir_all(&root).unwrap();
-        crate::workspace::registry::Registry::open(dir)
+        crate::workspace::registry::Registry::open(&Store::open(dir).unwrap())
             .unwrap()
             .register(&root)
             .unwrap()

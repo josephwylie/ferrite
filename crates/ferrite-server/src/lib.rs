@@ -40,7 +40,7 @@ use ferrite_engine::github::{GitHub, Gh};
 use ferrite_core::server::{settings_dir, store_dir, ServerId};
 use ferrite_core::settings::{ServerDefaults, SessionDefaults, Settings};
 use ferrite_engine::spawner::{ProcessRss, Spawn, RSS_LIMIT};
-use ferrite_engine::store::Store;
+use ferrite_engine::store::{poll_all, Change, Receipt, Saved, Store};
 use ferrite_engine::usage_history;
 use ferrite_core::ThreadId;
 
@@ -235,7 +235,7 @@ pub fn run(options: Options) -> i32 {
     let (heard, hear) = mpsc::channel();
     let tools = Tools::new(heard.clone());
     let peers = Arc::new(peers::Peers::new(options.settings_dir.clone()));
-    let held = Arc::new(accounts::Accounts::open(&options.settings_dir, accounts::Vault::System, id.clone()));
+    let held = Arc::new(accounts::Accounts::open(store.documents(), &options.settings_dir, accounts::Vault::System, id.clone()));
     let hosted = places::Places::hosted(Arc::clone(&held), &options.settings_dir, Arc::new(ferrite_core::clock::instant));
     let holders = places::Holders::new(Arc::clone(&peers), &id);
     let taking = places::Taken::new(hosted.clone(), holders, Arc::clone(&held), id.clone(), options.settings_dir.clone());
@@ -554,6 +554,8 @@ struct Server {
     browser_observed:
         BTreeMap<ThreadId, (ferrite_core::browser::Document, u64, ferrite_core::browser::Observation)>,
     searches: Vec<Search>,
+    /// What waits for the disk to have what it relies on (`once_saved`).
+    unsaved: Vec<(Vec<Receipt>, Box<dyn FnOnce(&mut Server, Saved)>)>,
     reads: Vec<Read>,
     /// The pump's own channel: what is answered off the pump is heard on
     /// it, and replied to at once.
@@ -687,7 +689,7 @@ impl Server {
         let usage_history = usage_history::History::new(engine.browser_store().dir(), usage_history::roots());
         // A machine run for a test keeps no token in the operator's
         // credential store: `run` gives the system's.
-        let held = Arc::new(accounts::Accounts::open(&settings_dir, accounts::Vault::Files, id.clone()));
+        let held = Arc::new(accounts::Accounts::open(engine.browser_store().documents(), &settings_dir, accounts::Vault::Files, id.clone()));
         let clock: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(|| ferrite_core::clock::now().timestamp_millis());
         Self {
             engine,
@@ -711,6 +713,7 @@ impl Server {
             browser_uncertain: BTreeMap::new(),
             browser_observed: BTreeMap::new(),
             searches: Vec::new(),
+            unsaved: Vec::new(),
             reads: Vec::new(),
             heard,
             deaf: false,
@@ -804,6 +807,7 @@ impl Server {
                 self.stop();
                 return 1;
             }
+            self.engine.settle_saves();
             self.tell_watched();
             for (thread, branch) in self.checkouts.answered() {
                 self.engine.set_branch(thread, branch);
@@ -835,6 +839,7 @@ impl Server {
                     if let Ok(mut uploads) = uploads.try_lock() { uploads.expire(); }
                 }
             }
+            self.answer_saved();
             self.answer_bootstraps();
             self.answer_searches();
             self.answer_reads();
@@ -1035,6 +1040,8 @@ impl Server {
     }
 
     fn command(&mut self, id: ClientId, Command { id: request, op }: Command) {
+        // What nobody asked for owes this command nothing.
+        drop(self.engine.owed());
         if self.browser_write.is_some()
             && matches!(
                 &op,
@@ -1152,7 +1159,19 @@ impl Server {
             }),
             Op::BrowserAttach { thread } => self.attach_browser(id, *thread),
             Op::Browser { thread, action } => self.browser_action(id, *thread, action.clone()),
-            Op::ServerDefaults { set } => self.server_defaults(set.as_ref()).map(Some),
+            Op::ServerDefaults { set } => {
+                let applies = set.is_some();
+                self.settings_in_turn(set.clone(), move |server, settings| {
+                    let defaults = settings.map_err(failed).map(|settings| {
+                        if applies {
+                            server.apply_settings(&settings);
+                        }
+                        Some(Done::ServerDefaults { defaults: settings.server_defaults() })
+                    });
+                    server.reply(id, request, defaults);
+                });
+                return;
+            }
             Op::Cli { action } => {
                 self.cli(id, request, action);
                 return;
@@ -1165,13 +1184,13 @@ impl Server {
                 self.accounts(id, request, step);
                 return;
             }
-            Op::SettingsChanged => match Settings::load(&self.settings_dir) {
-                Ok(settings) => {
-                    self.apply_settings(&settings);
-                    Ok(None)
-                }
-                Err(error) => Err(failed(error)),
-            },
+            Op::SettingsChanged => {
+                self.settings_in_turn(None, move |server, settings| {
+                    let applied = settings.map(|settings| server.apply_settings(&settings));
+                    server.reply(id, request, applied.map(|()| None).map_err(failed));
+                });
+                return;
+            }
             Op::SearchFiles { thread, query } => match self.engine.search_files(*thread, query) {
                 Ok(answer) => {
                     self.searches.push((id, request, answer));
@@ -1254,7 +1273,7 @@ impl Server {
                     return;
                 }
                 let heard = self.heard.clone();
-                self.trees.entry(id).or_insert_with(|| tree::Lane::open(id, heard)).ask(request, operation.clone());
+                self.trees.entry(id).or_insert_with(|| tree::Lane::open(id, heard, self.settings_dir.clone())).ask(request, operation.clone());
                 return;
             }
             Op::Changes { request: operation } => {
@@ -1573,7 +1592,17 @@ impl Server {
                 return;
             }
         }
-        self.reply(id, request, executed);
+        let owed = self.engine.owed();
+        if executed.is_err() || owed.is_empty() {
+            self.reply(id, request, executed);
+            return;
+        }
+        // The windows see what changed now; whoever asked hears it is done
+        // once the disk has it.
+        self.broadcast();
+        self.once_saved(owed, move |server, saved| {
+            server.reply(id, request, saved.map_err(failed).and(executed));
+        });
     }
 
     fn reply(&mut self, id: ClientId, request: u64, executed: Result<Option<Done>, WireError>) {
@@ -1593,22 +1622,53 @@ impl Server {
         );
     }
 
-    /// This machine's defaults as its `settings.json` says: with `set`,
-    /// written first, so the answer is what a later read finds.
-    fn server_defaults(
+    /// Run `then` with this machine's `settings.json`, with `set` written
+    /// to it first, once the disk has it. A window writes the file too, so
+    /// it is read in its turn, never from memory.
+    fn settings_in_turn(
         &mut self,
-        set: Option<&ServerDefaults>,
-    ) -> Result<Done, WireError> {
-        let mut settings = Settings::load(&self.settings_dir).map_err(failed)?;
-        if let Some(defaults) = set {
-            settings.set_server_defaults(defaults.clone());
-            settings.save(&self.settings_dir).map_err(failed)?;
-            settings = Settings::load(&self.settings_dir).map_err(failed)?;
-            self.apply_settings(&settings);
+        set: Option<ServerDefaults>,
+        then: impl FnOnce(&mut Self, Result<Settings, String>) + 'static,
+    ) {
+        let (read, settings) = mpsc::channel();
+        let edit = Change::Edit(Box::new(move |bytes| {
+            let mut settings = bytes.map_or_else(|| Ok(Settings::default()), |bytes| Settings::parse(&bytes))?;
+            let change = match set {
+                Some(defaults) => {
+                    settings.set_server_defaults(defaults);
+                    Change::Whole(settings.to_bytes()?)
+                }
+                None => Change::Nothing,
+            };
+            let _ = read.send(settings);
+            Ok(change)
+        }));
+        let path = self.settings_dir.join(Settings::FILE);
+        match self.engine.browser_store().documents().promise(path, edit, Vec::new()) {
+            Ok(receipt) => self.once_saved(vec![receipt], move |server, saved| {
+                then(server, saved.map(|()| settings.recv().expect("it was read before it was saved")));
+            }),
+            Err(error) => then(self, Err(error.to_string())),
         }
-        Ok(Done::ServerDefaults {
-            defaults: settings.server_defaults(),
-        })
+    }
+
+    /// Run `then` on the pump once every one of `receipts` is over: at once
+    /// when there are none.
+    fn once_saved(&mut self, receipts: Vec<Receipt>, then: impl FnOnce(&mut Self, Saved) + 'static) {
+        match poll_all(&receipts) {
+            Some(saved) => then(self, saved),
+            None => self.unsaved.push((receipts, Box::new(then))),
+        }
+    }
+
+    /// Go on with what waited for a save that is over now.
+    fn answer_saved(&mut self) {
+        for (receipts, then) in std::mem::take(&mut self.unsaved) {
+            match poll_all(&receipts) {
+                Some(saved) => then(self, saved),
+                None => self.unsaved.push((receipts, then)),
+            }
+        }
     }
 
     /// Settings apply to the next Session, as they always have.
@@ -1966,6 +2026,7 @@ impl Server {
     /// last words, before the process takes them.
     fn halt(&mut self) {
         self.engine.halt_sessions();
+        self.answer_saved();
         self.sign_ins.clear();
         self.adding = None;
         self.let_clients_go();

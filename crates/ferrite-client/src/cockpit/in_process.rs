@@ -24,12 +24,12 @@ use ferrite_core::local_server::LocalServer;
 use ferrite_core::machine::Bridge;
 use ferrite_core::machine_load::MachineLoad;
 use ferrite_core::protocol::{
-    CliAction, ClientMessage, Command, Done, GitHubAsk, Op, ReviewPullRequest, ReviewPullRequests,
-    ServerMessage, WirePrFilter,
+    CliAction, ClientMessage, Command, Done, ErrorCode, GitHubAsk, Op, ReviewPullRequest, ReviewPullRequests,
+    ServerMessage, WireError, WirePrFilter,
 };
 use ferrite_core::provider::Provider;
 use ferrite_core::roster::DraftId;
-use ferrite_engine::store::Store;
+use ferrite_engine::store::{Receipt, Store};
 use ferrite_core::transcript::Input;
 use ferrite_core::{MachineId, MachineKey, ThreadId, ThreadKey};
 use ferrite_reviewr::ferrite::{Bases, FileSides, Read};
@@ -192,7 +192,14 @@ impl Link for InProcess {
     }
 
     fn execute(&mut self, op: Op) -> Executed {
-        replied(self.engine.execute(&commanded(op)))
+        drop(self.engine.owed());
+        let executed = self.engine.execute(&commanded(op));
+        let saved = self.engine.owed().iter().try_for_each(Receipt::wait);
+        self.engine.settle_saves();
+        replied(executed.and_then(|done| match saved {
+            Ok(()) => Ok(done),
+            Err(message) => Err(WireError { code: ErrorCode::Failed, message }),
+        }))
     }
 
     fn tell(&mut self, op: Op) {
