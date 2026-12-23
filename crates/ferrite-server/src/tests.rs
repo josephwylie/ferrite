@@ -104,6 +104,22 @@ struct Scripted {
     parked: Parked,
     /// Frozen for a restart: it tells its provider nothing more.
     frozen: bool,
+    memory: Memory,
+}
+
+/// The file the providers keep of the prompts their agents read, as Claude
+/// keeps a session's: none unless a test names one.
+#[derive(Clone, Default)]
+struct Memory(Arc<Mutex<Option<PathBuf>>>);
+
+impl Memory {
+    fn read(&self, id: &str, text: &str) {
+        if let Some(file) = &*self.0.lock().unwrap() {
+            let entry = serde_json::json!({ "type": "user", "uuid": id, "message": { "role": "user", "content": text } });
+            let mut file = std::fs::OpenOptions::new().append(true).create(true).open(file).unwrap();
+            io::Write::write_all(&mut file, format!("{entry}\n").as_bytes()).unwrap();
+        }
+    }
 }
 
 /// The providers' pipes while their Sessions are frozen, by each Session's
@@ -150,6 +166,11 @@ impl Session for Scripted {
         let mut told = self.told.lock().unwrap();
         told.prompts.push(text.into());
         told.heard.push(text.into());
+        Ok(())
+    }
+    fn send_as(&mut self, id: &str, text: &str) -> io::Result<()> {
+        self.send(text)?;
+        self.memory.read(id, text);
         Ok(())
     }
     fn interrupt(&mut self) -> io::Result<()> {
@@ -278,6 +299,7 @@ struct Spawn {
     placed: Placed,
     installed: Installed,
     parked: Parked,
+    memory: Memory,
 }
 
 impl Spawn {
@@ -300,6 +322,7 @@ impl Spawn {
             placed: Placed::default(),
             installed: Installed::default(),
             parked: Parked::default(),
+            memory: Memory::default(),
         };
         (spawn, started)
     }
@@ -339,6 +362,7 @@ impl Spawn {
             index,
             parked: self.parked.clone(),
             frozen: false,
+            memory: self.memory.clone(),
         }
     }
 }
