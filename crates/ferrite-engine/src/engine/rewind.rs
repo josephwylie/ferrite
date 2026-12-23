@@ -391,13 +391,14 @@ impl Engine {
             Forked::Fresh => None,
         };
         let state = self.threads.get_mut(&thread).expect("checked by caller");
-        state.writer.flush();
+        // The turn may go on meanwhile: the fork ends where the agent forked.
+        let source = self.store.log_at(thread, &mut state.writer);
         let pending = state.rewinding.as_ref().expect("checked by caller");
         let Ask::Fork { request, .. } = &pending.ask else {
             unreachable!("a fork's answer");
         };
         let before = request.before.clone();
-        let read = self.fork_apart(thread, before, native);
+        let read = self.fork_apart(source, before, native);
         let state = self.threads.get_mut(&thread).expect("checked by caller");
         let pending = state.rewinding.as_mut().expect("checked by caller");
         pending.stage = Stage::Forking(read);
@@ -431,12 +432,11 @@ impl Rewinding {
     /// Whether what is asked of the agent from here on waits until this is
     /// over: a prompt sent before the cut would go with it.
     pub(super) fn holds(&self) -> bool {
-        matches!(self.ask, Ask::Rewind(_)) || self.cutting()
+        matches!(self.ask, Ask::Rewind(_))
     }
 
-    /// Whether its agent cut, or is about to, or its log is being copied:
-    /// it waits for the disk alone.
-    pub(super) fn cutting(&self) -> bool {
+    /// Whether its agent has answered, and it waits for the disk alone.
+    pub(super) fn answered(&self) -> bool {
         matches!(
             self.stage,
             Stage::Moving { .. } | Stage::Cut { .. } | Stage::Forking(_)

@@ -4,6 +4,7 @@ use std::fs;
 use std::sync::mpsc;
 
 use super::*;
+use crate::providers::{ForkAck, ForkRequest, Forked};
 use ferrite_core::disk::slow;
 
 /// A Session that hears nothing and says what the test sends it.
@@ -18,6 +19,11 @@ impl Session for Talker {
     }
     fn interrupt(&mut self) -> io::Result<()> {
         Ok(())
+    }
+    fn fork(&mut self, _: ForkRequest) -> io::Result<ForkAck> {
+        let (told, answer) = mpsc::channel();
+        told.send(Ok(Forked::Fresh)).unwrap();
+        Ok(answer)
     }
     fn respond_to_decision(&mut self, _: &str, _: DecisionAnswer) -> io::Result<()> {
         Ok(())
@@ -120,4 +126,34 @@ fn a_thread_renamed_while_it_opens_keeps_its_name() {
     let said = store.peek(thread).unwrap();
     assert_eq!(said.title.as_deref(), Some("renamed"));
     assert!(said.snooze.is_some());
+}
+
+/// A fork ends where the agent forked: what the turn says while the disk
+/// is slow to write the fork is the source's alone.
+#[test]
+fn a_fork_during_a_turn_ends_where_it_was_asked() {
+    let store = Store::open(scratch("fork-mid-turn")).unwrap();
+    let (mut engine, source, said) = talking(store);
+    said.send(SessionEvent::TextDelta { text: "before the fork".into() }).unwrap();
+    until_shown(&mut engine, source, "before the fork");
+
+    slow::crash_after(Some(0));
+    engine.rename_thread(source, "the source").unwrap();
+    engine.fork(source, None, None).unwrap();
+    engine.pump();
+    said.send(SessionEvent::TextDelta { text: "after the fork".into() }).unwrap();
+    until_shown(&mut engine, source, "after the fork");
+    slow::crash_after(None);
+
+    until(
+        || {
+            engine.pump();
+            engine.threads.len() == 2
+        },
+        "the fork never opened",
+    );
+    let fork = *engine.threads.keys().find(|id| **id != source).unwrap();
+    let shown = format!("{:?}", engine.threads[&fork].transcript().blocks());
+    assert!(shown.contains("before the fork"), "{shown}");
+    assert!(!shown.contains("after the fork"), "{shown}");
 }

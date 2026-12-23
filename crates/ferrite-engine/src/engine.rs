@@ -1681,7 +1681,7 @@ impl Engine {
     pub fn saves_a_change(&self) -> bool {
         self.threads.values().any(|state| {
             state.replacement.as_ref().is_some_and(Replacement::settling)
-                || state.rewinding.as_ref().is_some_and(rewind::Rewinding::cutting)
+                || state.rewinding.as_ref().is_some_and(rewind::Rewinding::answered)
         })
     }
 

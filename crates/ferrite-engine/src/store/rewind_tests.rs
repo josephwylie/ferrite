@@ -105,14 +105,14 @@ fn a_resume_point_holds_until_the_conversation_takes_it() {
 fn a_fork_copies_the_conversation_before_its_prompt() {
     let dir = scratch("rewind-fork");
     let store = Store::open(&dir).unwrap();
-    let (id, writer) = three_prompts(&store);
+    let (id, mut writer) = three_prompts(&store);
     let point = ResumePoint {
         session: "sess".into(),
         at: Some("a1".into()),
         fork: true,
         drops: None,
     };
-    let fork = store.fork(id, Some("p2"), Some(&point)).unwrap();
+    let fork = store.fork(store.log_at(id, &mut writer), Some("p2"), Some(&point)).unwrap();
     assert_ne!(fork, id);
     let snapshot = store.load(fork).unwrap();
     assert_eq!(snapshot.prompt_texts(), vec!["one"]);
@@ -123,7 +123,7 @@ fn a_fork_copies_the_conversation_before_its_prompt() {
         store.load(id).unwrap().prompt_texts(),
         vec!["one", "two", "three"]
     );
-    assert!(store.fork(id, Some("p9"), None).is_err());
+    assert!(store.fork(store.log_at(id, &mut writer), Some("p9"), None).is_err());
     drop(writer);
     let _ = fs::remove_dir_all(&dir);
 }
@@ -135,14 +135,14 @@ fn a_fork_copies_the_conversation_before_its_prompt() {
 fn a_whole_fork_copies_everything_and_resumes_at_the_end() {
     let dir = scratch("rewind-fork-whole");
     let store = Store::open(&dir).unwrap();
-    let (id, writer) = three_prompts(&store);
+    let (id, mut writer) = three_prompts(&store);
     let point = ResumePoint {
         session: "sess".into(),
         at: None,
         fork: true,
         drops: None,
     };
-    let fork = store.fork(id, None, Some(&point)).unwrap();
+    let fork = store.fork(store.log_at(id, &mut writer), None, Some(&point)).unwrap();
     let snapshot = store.load(fork).unwrap();
     assert_eq!(snapshot.prompt_texts(), vec!["one", "two", "three"]);
     assert_eq!(snapshot.resume_at(), Some(point));
@@ -214,7 +214,7 @@ fn a_fork_drops_who_delegated_its_source_and_its_start_key() {
     writer.record_prompt("one");
     writer.write_now().unwrap();
 
-    let fork = store.fork(id, None, None).unwrap();
+    let fork = store.fork(store.log_at(id, &mut writer), None, None).unwrap();
     let forked = store.peek(fork).unwrap();
     assert_eq!(
         (forked.owner, forked.delegated_from, forked.request, forked.cap),
@@ -256,7 +256,7 @@ fn a_fork_watches_nothing_and_a_wake_is_no_prompt() {
     let snapshot = store.load(id).unwrap();
     assert_eq!(snapshot.pr_watch(), &fact);
     assert_eq!(snapshot.prompt_texts(), vec!["one", "two", "three"]);
-    let fork = store.fork(id, None, None).unwrap();
+    let fork = store.fork(store.log_at(id, &mut writer), None, None).unwrap();
     assert!(store.load(fork).unwrap().pr_watch().is_empty());
     drop(writer);
     let _ = fs::remove_dir_all(&dir);
@@ -281,9 +281,10 @@ fn a_parked_threads_delegates_read_back_and_a_fork_follows_none() {
     });
     let followed = delegates.clone();
     amend_parked(&store, id, |facts| facts.delegates = followed).unwrap();
+    let mut writer = store.writer(id).unwrap();
     assert_eq!(store.peek(id).unwrap().delegates, delegates);
     assert_eq!(store.load(id).unwrap().delegates(), &delegates);
-    let fork = store.fork(id, None, None).unwrap();
+    let fork = store.fork(store.log_at(id, &mut writer), None, None).unwrap();
     assert!(store.load(fork).unwrap().delegates().is_empty());
     let _ = fs::remove_dir_all(&dir);
 }

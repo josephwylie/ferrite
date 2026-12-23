@@ -8,7 +8,7 @@
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use super::*;
-use crate::store::{ResumePoint, Revival};
+use crate::store::{LogAt, ResumePoint, Revival};
 
 /// A parked Thread's read, on its own thread.
 pub type Reading = Receiver<Result<Reopened, LoadError>>;
@@ -253,11 +253,9 @@ impl Engine {
 
     /// Write `source`'s conversation before `prompt` as a new Thread
     /// (`Store::fork`) and read that one to open, on a thread of its own.
-    /// The caller has flushed the source's writer and lets nothing more
-    /// into its log until this is over.
     pub(super) fn fork_apart(
         &self,
-        source: ThreadId,
+        source: LogAt,
         prompt: Option<String>,
         native: Option<ResumePoint>,
     ) -> Reading {

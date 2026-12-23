@@ -566,6 +566,12 @@ pub struct LogAt {
 }
 
 impl LogAt {
+    /// All of it. Waits for the disk to have it.
+    fn whole(self) -> Result<ThreadSnapshot, LoadError> {
+        let len = written(&self.through)?.len;
+        read_whole(self.thread, self.store.read_log(self.thread)?, len)
+    }
+
     /// What a revive would read of the log: from its base when it can be
     /// trusted, else all of it. Waits for the disk to have it.
     pub fn load(self) -> Result<Replay, LoadError> {
@@ -587,13 +593,17 @@ impl LogAt {
             }
             file.seek(io::SeekFrom::Start(0))?;
         }
-        let mut bytes = Vec::new();
-        file.take(len).read_to_end(&mut bytes)?;
         Ok(Replay {
-            snapshot: parse(thread, &bytes)?.snapshot,
+            snapshot: read_whole(thread, file, len)?,
             evict: Vec::new(),
         })
     }
+}
+
+fn read_whole(thread: ThreadId, log: LogRead, len: u64) -> Result<ThreadSnapshot, LoadError> {
+    let mut bytes = Vec::new();
+    log.take(len).read_to_end(&mut bytes)?;
+    Ok(parse(thread, &bytes)?.snapshot)
 }
 
 /// Wait until a log is written as far as `through` was asked for.
@@ -1205,17 +1215,16 @@ impl Store {
 
     /// A new Thread holding `source`'s conversation since its last reset
     /// up to the prompt `prompt` names, without it (all of it for `None`):
-    /// `source`'s facts but
-    /// its title, and its records but the provider conversation ids they
-    /// name — the fork takes up `native` instead, or starts afresh. The
-    /// source's writer must have flushed what the fork is to hold.
+    /// `source`'s facts but its title, and its records but the provider
+    /// conversation ids they name — the fork takes up `native` instead, or
+    /// starts afresh.
     pub fn fork(
         &self,
-        source: ThreadId,
+        source: LogAt,
         prompt: Option<&str>,
         native: Option<&ResumePoint>,
     ) -> Result<ThreadId, LoadError> {
-        let snapshot = self.load(source)?;
+        let snapshot = source.whole()?;
         let records = &snapshot.records;
         let cut = match prompt {
             None => records.len(),
