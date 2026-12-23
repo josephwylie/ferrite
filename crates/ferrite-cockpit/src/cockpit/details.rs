@@ -48,6 +48,22 @@ impl CockpitView {
         cx.notify();
     }
 
+    /// Ask `thread`'s Session to report its context afresh, when it can.
+    fn refresh_context(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
+        let Some(open) = self.cockpit.read(cx).thread(thread) else {
+            return;
+        };
+        if open.supports_control(ferrite_core::ControlKind::RefreshContext) {
+            let generation = open.generation();
+            self.run_session_control(
+                thread,
+                generation,
+                ferrite_core::SessionControl::RefreshContext,
+                cx,
+            );
+        }
+    }
+
     pub(super) fn dismiss_details(
         &mut self,
         _: &CloseDetails,
@@ -83,7 +99,7 @@ impl CockpitView {
     /// A card open in a Pane that no longer holds the focus shuts: Escape
     /// only reaches the focused Pane's card.
     pub(super) fn tend_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focused = self.focused(cx);
+        let focused = self.board_pane(cx);
         let stale: Vec<ThreadKey> = self
             .panes
             .iter()
@@ -97,7 +113,7 @@ impl CockpitView {
     }
 
     fn focused_details(&self, cx: &gpui::App) -> Option<(ThreadKey, usize)> {
-        let index = self.focused(cx);
+        let index = self.board_pane(cx);
         let thread = self.panes.get(index)?.thread()?;
         Some((thread, index))
     }
@@ -129,7 +145,7 @@ impl CockpitView {
 
     pub(super) fn details_hold_focus(&self, window: &Window, cx: &gpui::App) -> bool {
         self.panes
-            .get(self.focused(cx))
+            .get(self.board_pane(cx))
             .is_some_and(|pane| pane.read(cx).details.focus.contains_focused(window, cx))
     }
 

@@ -915,7 +915,12 @@ fn aligned_origin_x(
         layout.width
     };
 
-    let line_width = end_of_line - last_glyph_x;
+    let mut line_width = end_of_line - last_glyph_x;
+    // Ferrite's patch: a wrapped line's trailing space may not fit; it hangs
+    // past the end, where it would push the first letter out of the start.
+    if wrap_boundary.is_some() {
+        line_width = line_width.min(align_width);
+    }
 
     match align {
         TextAlign::Left => origin.x,
@@ -928,6 +933,23 @@ fn aligned_origin_x(
 mod tests {
     use super::*;
     use crate::{FontId, GlyphId, ShapedGlyph, ShapedRun};
+
+    #[test]
+    fn a_wrapped_line_whose_trailing_space_overflows_starts_in_its_box() {
+        // "ab " wraps before "c": 20px of letters and a 10px space in 24px.
+        let line = make_shaped_line("ab c", &[(0, 0.), (1, 10.), (2, 20.), (3, 30.)], 40., &[]);
+        let wrap = WrapBoundary {
+            run_ix: 0,
+            glyph_ix: 3,
+        };
+        let origin = point(px(100.), px(0.));
+        for align in [TextAlign::Left, TextAlign::Center, TextAlign::Right] {
+            let x = aligned_origin_x(origin, px(24.), px(0.), &align, &line.layout, Some(&&wrap));
+            assert_eq!(x, origin.x, "{align:?}");
+        }
+        let last = aligned_origin_x(origin, px(24.), px(30.), &TextAlign::Right, &line.layout, None);
+        assert_eq!(last, px(114.));
+    }
 
     /// Helper: build a ShapedLine from glyph descriptors without the platform text system.
     /// Each glyph is described as (byte_index, x_position).

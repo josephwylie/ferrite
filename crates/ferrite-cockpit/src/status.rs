@@ -1,9 +1,10 @@
 //! The status line's own keys (FL-9): ⇧⇥ cycles the focused Thread's
-//! permission mode — the `⇧⇥ mode` the Solo status line names at its right.
+//! permission mode — the `⇧⇥ mode` the Solo status line names at its right —
+//! and ⌃< and ⌃> step its effort (`cockpit::model_picker`).
 //! The cockpit handles the action (`cockpit::palette`); this module names it
 //! and holds the pure step.
 
-gpui::actions!(status, [CycleMode]);
+gpui::actions!(status, [CycleMode, LowerEffort, RaiseEffort]);
 
 /// Whether ⇧⇥ steps onto `mode`. Claude Code's own cycle is `default` →
 /// `acceptEdits` → `plan` (→ bypass, where the Session was launched in it):

@@ -1005,6 +1005,7 @@ impl CockpitView {
     pub(super) fn poll_navigation(&mut self, cx: &mut Context<Self>) {
         self.poll_composer_menu(cx);
         self.poll_session_discovery(cx);
+        self.poll_usage(cx);
     }
 
     /// The Composer's open popover, while it is this Pane's: the focused
@@ -1057,7 +1058,11 @@ impl CockpitView {
             self.upload_attachments(&composer, machine, cx);
         }
         if let Some(index) = self.panes.iter().position(|pane| pane.read(cx).composer == composer) {
-            self.panes[index].update_draft(cx, |draft| draft.error = None);
+            let text = composer.read(cx).text().to_string();
+            self.panes[index].update_draft(cx, |draft| {
+                draft.error = None;
+                draft.landing.take_if(|sent| *sent != text);
+            });
         }
         // The `/` and `$` menus read one listing: only a line with neither
         // at the caret lets it go.

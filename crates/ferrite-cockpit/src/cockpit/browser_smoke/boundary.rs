@@ -1,12 +1,12 @@
 //! A closed UI handshake for the real provider boundary scenario. All page
 //! actions remain provider browser calls; this helper only supplies operator
 //! pointer gestures and the page menu's actual Reload. While a hold is
-//! asked, each tick adds a line to the hold trace (`hold_trace`), so a run
+//! asked, each tick adds a line to the hold trace (`smoke_trace`), so a run
 //! says what the window saw when the hold went.
 use super::*;
 use crate::cockpit::context_menu::MenuTarget;
 use ferrite_core::browser::State;
-use ferrite_pane::visual::hold_trace;
+use ferrite_pane::visual::smoke_trace;
 use std::path::Path;
 
 #[derive(Default)]
@@ -221,7 +221,7 @@ fn trace(
     let tab = state.tabs.iter().find(|tab| Some(tab.id) == state.active);
     let view = view.read(cx);
     let hold = view.browser_smoke_hold(thread, cx);
-    hold_trace::record(serde_json::json!({
+    smoke_trace::hold(serde_json::json!({
         "kind": "tick",
         "ui": ui,
         "tick": format!("{tick:?}"),

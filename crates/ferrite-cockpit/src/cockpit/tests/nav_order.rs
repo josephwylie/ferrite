@@ -23,7 +23,7 @@ fn turn_ended() -> SessionEvent {
     }
 }
 
-fn streaming() -> SessionEvent {
+pub(super) fn streaming() -> SessionEvent {
     SessionEvent::TextDelta {
         text: "working".into(),
     }
@@ -128,25 +128,6 @@ fn a_working_row_keeps_its_place_when_its_turn_hands_over_to_a_shell(cx: &mut Te
         vec![threads[1], threads[0]],
         "its work goes on, so its row stays"
     );
-}
-
-/// A window that starts watching a Thread while its shell runs (it opens,
-/// or the work began between two of its frames) is told the shell runs:
-/// the Thread is working there too.
-#[gpui::test]
-fn a_window_that_starts_watching_mid_shell_sees_the_thread_working(cx: &mut TestAppContext) {
-    let (core, fake) = cockpit("nav-watch-mid-shell", 2);
-    let threads = core.threads();
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    tick(cx);
-    for event in [streaming(), shell(TaskStatus::Working), turn_ended()] {
-        fake.streams.borrow()[1].send(event).unwrap();
-    }
-    tick(cx);
-    view.read_with(cx, |view, cx| {
-        assert!(view.cockpit.read(cx).thread(threads[1]).unwrap().background_work());
-        assert_eq!(ids(&view.nav_state(cx).working), vec![threads[1]]);
-    });
 }
 
 /// A window that starts watching a Thread while its background Subagent

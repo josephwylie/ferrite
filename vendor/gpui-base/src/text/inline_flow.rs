@@ -119,6 +119,22 @@ enum LineFragmentKind {
     Image,
 }
 
+/// Ferrite: `links` with the neighbours that are one link, split by their
+/// other marks, joined.
+pub(super) fn linked_runs(links: &[(Range<usize>, LinkMark)]) -> Vec<(Range<usize>, LinkMark)> {
+    let mut runs: Vec<(Range<usize>, LinkMark)> = Vec::new();
+    for (range, link) in links {
+        if let Some((prior, mark)) = runs.last_mut() {
+            if prior.end == range.start && mark == link {
+                prior.end = range.end;
+                continue;
+            }
+        }
+        runs.push((range.clone(), link.clone()));
+    }
+    runs
+}
+
 impl InlineFlow {
     pub(super) fn new(
         id: impl Into<ElementId>,
@@ -173,17 +189,7 @@ impl InlineFlow {
                 continue;
             };
             let mut replacements = Vec::new();
-            let mut linked_runs: Vec<(Range<usize>, LinkMark)> = Vec::new();
-            for (range, link) in &links {
-                if let Some((prior, mark)) = linked_runs.last_mut() {
-                    if prior.end == range.start && mark == link {
-                        prior.end = range.end;
-                        continue;
-                    }
-                }
-                linked_runs.push((range.clone(), link.clone()));
-            }
-            for (range, link) in &linked_runs {
+            for (range, link) in &linked_runs(&links) {
                 if replacements
                     .last()
                     .is_some_and(|(prior, _, _): &(Range<usize>, _, _)| prior.end > range.start)

@@ -11,7 +11,7 @@ use ferrite_core::account::{Account, AccountId, AccountSet};
 use ferrite_core::endpoint::{Hosting, Reported, Resting};
 use ferrite_core::protocol::{ProviderState, ServerMessage, Snapshot, WireAccountState, WireHeldAccount};
 use ferrite_core::provider::Provider;
-use ferrite_core::transcript::RateLimits;
+use ferrite_core::RateLimits;
 use ferrite_core::{ModelInfo, ThreadId};
 
 pub(crate) struct Shared {
@@ -22,6 +22,9 @@ pub(crate) struct Shared {
     pub(crate) open: Vec<ThreadId>,
     /// A provider's models changed since the window last asked.
     models_changed: bool,
+    /// An account changed since the window last asked: its label or
+    /// readings, whether it is being read, how its token stands, or the set.
+    accounts_changed: bool,
     /// Every Factory's Tasks (ADR 0037), and whether they changed since
     /// the window last asked.
     pub(crate) factory: ferrite_core::factory_board::Board,
@@ -51,6 +54,7 @@ impl Shared {
             providers: Vec::new(),
             open: Vec::new(),
             models_changed: false,
+            accounts_changed: false,
             factory: Default::default(),
             factory_changed: false,
             held: Vec::new(),
@@ -107,6 +111,10 @@ impl Shared {
                     providers.iter().map(|state| state.models.clone()).collect()
                 };
                 self.models_changed |= models(&self.providers) != models(providers);
+                fn accounts(state: &ProviderState) -> (Provider, &Option<RateLimits>, &[WireAccountState]) {
+                    (state.provider, &state.limits, &state.accounts)
+                }
+                self.accounts_changed |= self.providers.iter().map(accounts).ne(providers.iter().map(accounts));
                 self.providers = providers.clone();
             }
             ServerMessage::HeldAccounts {
@@ -115,8 +123,10 @@ impl Shared {
                 removed,
                 endpoints,
             } => {
+                let set = AccountSet::from_wire(accounts, endpoints, removed.as_deref(), active);
+                self.accounts_changed |= self.held != *accounts || self.set != set;
                 self.held = accounts.clone();
-                self.set = AccountSet::from_wire(accounts, endpoints, removed.as_deref(), active);
+                self.set = set;
                 self.hosting = endpoints
                     .iter()
                     .filter_map(|endpoint| match endpoint.hosting.as_ref()?.to_core() {
@@ -167,7 +177,7 @@ impl Shared {
     pub(crate) fn account_limits(&self, provider: Provider, account: &Account) -> RateLimits {
         self.provider(provider)
             .and_then(|state| state.limits_of(account))
-            .map(Into::into)
+            .cloned()
             .unwrap_or_default()
     }
 
@@ -208,6 +218,10 @@ impl Shared {
 
     pub(crate) fn take_models_changed(&mut self) -> bool {
         std::mem::take(&mut self.models_changed)
+    }
+
+    pub(crate) fn take_accounts_changed(&mut self) -> bool {
+        std::mem::take(&mut self.accounts_changed)
     }
 
     pub(crate) fn take_factory_changed(&mut self) -> bool {

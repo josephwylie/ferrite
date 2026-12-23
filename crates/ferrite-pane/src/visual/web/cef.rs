@@ -845,6 +845,7 @@ impl CefEngine {
             released: Cell::new(false),
             hide_deferred: Cell::new(false),
             focused: Cell::new(false),
+            finding: Cell::new(None),
             pressed: Cell::new(0),
             pointer: Cell::new((0.0, 0.0)),
             html_pending: Cell::new(false),
@@ -915,6 +916,15 @@ impl Drop for EngineInner {
 
 struct CefView(Rc<ViewInner>);
 
+/// Chromium's zoom levels are powers of 1.2, 0 being 100%.
+fn percent(level: f64) -> u16 {
+    (100. * 1.2_f64.powf(level)).round() as u16
+}
+
+fn zoom_level(percent: u16) -> f64 {
+    (f64::from(percent) / 100.).log(1.2)
+}
+
 /// Shared with private target dispatch; intervention invalidates attachments
 /// even after the operator's current input burst has ended.
 #[derive(Default)]
@@ -950,6 +960,8 @@ struct ViewInner {
     /// [`HIDE_DEFER_MAX`]), then `pump` hides it.
     hide_deferred: Cell<bool>,
     focused: Cell<bool>,
+    /// The document a find is in.
+    finding: Cell<Option<u64>>,
     /// Held mouse buttons, as CEF event flags.
     pressed: Cell<u32>,
     /// Last pointer position, for the leave event.
@@ -1163,6 +1175,71 @@ impl ViewInner {
         self.state.dirty.store(true, Ordering::SeqCst);
     }
 
+    /// Keys only reach a focused browser. There is no blur in the seam, so
+    /// focus stays once given.
+    fn take_focus(&self, host: &cef::BrowserHost) {
+        if !self.focused.replace(true) {
+            host.set_focus(1);
+        }
+    }
+
+    fn find(&self, host: &cef::BrowserHost, text: String, match_case: bool, forward: bool) {
+        if text.is_empty() {
+            self.finding.take();
+            self.state.navigation.lock().unwrap().found = None;
+            host.stop_finding(0);
+            return;
+        }
+        // Chromium tells a new text from a step by the text alone.
+        let document = self.state.navigation.lock().unwrap().document_generation;
+        if self.finding.replace(Some(document)).is_some_and(|last| last != document) {
+            host.stop_finding(0);
+        }
+        #[cfg(feature = "browser-smoke")]
+        crate::visual::smoke_trace::find(serde_json::json!({
+            "sent": text, "forward": forward, "match_case": match_case,
+        }));
+        // CEF's `findNext` is Chromium's `find_match`: whether to put the
+        // find on a match, not only count them.
+        host.find(Some(&text.as_str().into()), forward.into(), match_case.into(), 1);
+    }
+
+    fn has_dev_tools(&self) -> bool {
+        self.host().is_some_and(|host| host.has_dev_tools() != 0)
+    }
+
+    /// The developer tools stand in a window of Chromium's own: they are a
+    /// web page of their own size and keys, and close with the page.
+    fn toggle_dev_tools(&self, host: &cef::BrowserHost) {
+        if host.has_dev_tools() != 0 {
+            host.close_dev_tools();
+            return;
+        }
+        let window = WindowInfo {
+            runtime_style: RuntimeStyle::ALLOY,
+            ..Default::default()
+        };
+        #[cfg(windows)]
+        let window = window.set_as_popup(Default::default(), "Developer tools");
+        #[cfg(target_os = "macos")]
+        let window = WindowInfo {
+            window_name: "Developer tools".into(),
+            bounds: cef::Rect {
+                x: 120,
+                y: 120,
+                width: 1000,
+                height: 700,
+            },
+            ..window
+        };
+        host.show_dev_tools(
+            Some(&window),
+            Some(&mut handlers::dev_tools(self.global.clone())),
+            Some(&BrowserSettings::default()),
+            None,
+        );
+    }
+
     fn host(&self) -> Option<cef::BrowserHost> {
         self.browser
             .borrow()
@@ -1233,11 +1310,7 @@ impl View for CefView {
                 clicks,
                 modifiers,
             } => {
-                if !view.focused.replace(true) {
-                    // Keys only reach a focused browser. There is no blur in
-                    // the seam, so focus stays once given.
-                    host.set_focus(1);
-                }
+                view.take_focus(&host);
                 view.pressed
                     .set(view.pressed.get() | input::button_flag(button));
                 let flags = input::modifier_flags(modifiers) | view.pressed.get();
@@ -1292,10 +1365,24 @@ impl View for CefView {
                 down,
                 modifiers,
             } => {
+                view.take_focus(&host);
                 for event in input::key_events(&key, text.as_deref(), down, modifiers) {
                     host.send_key_event(Some(&event));
                 }
+                #[cfg(target_os = "macos")]
+                if down {
+                    if let Some(frame) = view.browser.borrow().as_ref().and_then(|b| b.focused_frame()) {
+                        input::edit(&frame, &key, modifiers);
+                    }
+                }
             }
+            Input::Find {
+                text,
+                match_case,
+                forward,
+            } => view.find(&host, text, match_case, forward),
+            Input::Zoom(zoom) => host.set_zoom_level(zoom_level(zoom.from(percent(host.zoom_level())))),
+            Input::DevTools => view.toggle_dev_tools(&host),
         }
     }
 
@@ -1378,6 +1465,13 @@ impl View for CefView {
 impl BrowserView for CefView {
     fn state(&self) -> BrowserState {
         self.0.state.navigation.lock().unwrap().clone()
+    }
+    fn zoom(&self) -> u16 {
+        self.0.host().map_or(100, |host| percent(host.zoom_level()))
+    }
+    #[cfg(feature = "browser-smoke")]
+    fn dev_tools_open(&self) -> bool {
+        self.0.has_dev_tools()
     }
     fn target_id(&self) -> Option<String> {
         self.0.browser.borrow().as_ref().map(|_| self.0.target_id())
@@ -1552,6 +1646,7 @@ impl BrowserView for CefView {
             || state.loading
             || state.dialog.is_some()
             || state.dirty != BrowserDirty::Clean
+            || view.has_dev_tools()
         {
             return Ok(false);
         }

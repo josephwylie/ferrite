@@ -10,7 +10,7 @@ use ferrite_core::transcript::tools::{self, ToolKind};
 use ferrite_core::transcript::{Block, BlockId, Body, ToolBlock, ToolState};
 
 use super::turns::{self, Fold};
-use super::{ParentLink, TranscriptTail};
+use super::{ParentLink, TranscriptTail, Unread};
 use crate::pane::{DisclosureId, TurnHeading, WorkingTail};
 
 /// A stable semantic-row identity.
@@ -36,6 +36,8 @@ pub(crate) enum RowId {
     /// A long thread's date divider, before the first prompt of a new day,
     /// named by that prompt's block.
     Divider(BlockId),
+    /// A message on its way to the agent, by its id in the queue.
+    Unread(Rc<str>),
     /// What a package appends after the last row (the pending Decision).
     Tail,
     /// Over the first row, when earlier history is not shown.
@@ -92,6 +94,9 @@ pub(crate) enum RowKind {
     TurnFold,
     /// The live row at a running turn's tail: it spaces as the work does.
     LiveTail,
+    /// A message on its way to the agent (`RowShape::unread`): it spaces as
+    /// the prompt it becomes.
+    Unread,
     /// The tail row (the Decision), a line under the row before it.
     Tail,
     /// A date divider between turns on different days: a turn's gap above
@@ -112,6 +117,12 @@ pub(crate) enum RowKind {
 }
 
 impl RowKind {
+    /// Whether the presentation adds the row after the transcript's newest,
+    /// so it is not the content that follows what came before it.
+    pub(super) fn trails(self) -> bool {
+        matches!(self, Self::Working | Self::LiveTail | Self::Unread | Self::Tail)
+    }
+
     fn of(block: &Block) -> Self {
         match &block.body {
             Body::Prompt(_) => Self::Prompt,
@@ -155,7 +166,7 @@ pub(crate) fn gap_before(previous: Option<RowKind>, kind: RowKind, folded: bool,
     let step = |kind| matches!(kind, Activity | Group | Reasoning | Notice);
     let work = |kind| step(kind) || matches!(kind, Answer { narration: true } | Visual | Agents);
     match (previous, kind) {
-        (_, TurnEnd | Meta) | (Prompt | Answer { narration: false }, _) => 0.,
+        (_, TurnEnd | Meta) | (Prompt | Unread | Answer { narration: false }, _) => 0.,
         (previous, kind) if step(previous) && step(kind) => 0.,
         (previous, kind) if folded && work(previous) && work(kind) => pad(theme::S5),
         _ => pad(theme::S7),
@@ -181,6 +192,10 @@ pub(crate) struct RowShape {
     /// The folds opened, by the prompt each stands under
     /// (`DisclosureId::Turn`); every other fold is shut.
     pub open_folds: std::collections::BTreeSet<BlockId>,
+    /// The messages on their way to the agent, oldest first: under the
+    /// running turn that is to take them, over a line that says an agent is
+    /// starting.
+    pub unread: Vec<Unread>,
     /// The row after the last (the pending Decision).
     pub tail: Option<TranscriptTail>,
     pub pending_call: Option<String>,
@@ -219,13 +234,14 @@ pub(crate) struct TranscriptRow {
 }
 
 /// What a row the presentation adds draws, taken from the shape it was
-/// projected from: the running turn's header and live row, the Decision
-/// after the last row, and the divider of the Thread that delegated this
+/// projected from: the running turn's header and live row, the messages it
+/// has not read, the Decision after the last row, and the divider of the Thread that delegated this
 /// one.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Held {
     Heading(TurnHeading),
     Live(WorkingTail),
+    Unread(Unread),
     Tail(TranscriptTail),
     Parent(ParentLink),
 }
@@ -829,12 +845,23 @@ fn project(blocks: &[Block], shape: &RowShape, reading: f32) -> Vec<Rc<Transcrip
             )),
         }
     }
+    let unread = || {
+        shape.unread.iter().map(|unread| {
+            held(RowId::Unread(unread.id.clone()), &[], RowKind::Unread, Held::Unread(unread.clone()))
+        })
+    };
+    if shape.working.is_none() {
+        rows.extend(unread());
+    }
     if let Some(working) = &shape.live {
         let work = match live.map_or(&[][..], |live| &blocks[live..]) {
             [] => running_agent(blocks, shape),
             work => work,
         };
         rows.push(held(RowId::LiveTail, work, RowKind::LiveTail, Held::Live(working.clone())));
+    }
+    if shape.working.is_some() {
+        rows.extend(unread());
     }
     if let Some(tail) = &shape.tail {
         rows.push(held(RowId::Tail, &[], RowKind::Tail, Held::Tail(tail.clone())));
@@ -1504,6 +1531,38 @@ mod tests {
         assert!(!shown.iter().any(|(_, calls)| calls.contains("late-ok")), "{shown:?}");
         assert!(!shown.iter().any(|(_, calls)| calls == "a"), "{shown:?}");
         assert_eq!(shown[1].0, TurnFold);
+    }
+
+    /// What the agent has not read yet stands under the live row of the turn
+    /// that is to take it, and over the line of an agent still starting,
+    /// which the message waits on.
+    #[test]
+    fn unread_messages_follow_the_turn_and_lead_a_start() {
+        use RowKind::*;
+        let unread = |id: &str| crate::transcript::Unread {
+            id: id.into(),
+            text: "also this".into(),
+            steer: true,
+            takes_back: true,
+            sends_now: false,
+            uploading: false,
+        };
+        let mut transcript = Transcript::default();
+        prompt(&mut transcript, "go");
+        text(&mut transcript, "On it.");
+        let running = RowShape {
+            unread: vec![unread("a"), unread("b")],
+            ..self::running()
+        };
+        let rows = kinds(&transcript, &running);
+        assert_eq!(rows[rows.len() - 3..], [LiveTail, Unread, Unread]);
+        let starting = RowShape {
+            unread: vec![unread("a")],
+            working: None,
+            ..running
+        };
+        let rows = kinds(&transcript, &starting);
+        assert_eq!(rows[rows.len() - 2..], [Unread, LiveTail]);
     }
 
     /// A steer splits its turn's work: the top fold keeps the whole turn's

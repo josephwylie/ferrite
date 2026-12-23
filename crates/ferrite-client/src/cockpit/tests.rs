@@ -16,6 +16,7 @@ use ferrite_core::SessionEvent;
 use ferrite_core::transcript::Input;
 use ferrite_engine::engine::*;
 use crate::cockpit::Cockpit;
+use ferrite_core::prompt_queue::FollowUp;
 use ferrite_core::roster::PaneIdentity;
 use ferrite_core::ThreadKey;
 use std::cell::RefCell;
@@ -446,7 +447,7 @@ fn a_fixture_forge_answers_a_checkout_reached_through_a_link() {
     core.fixture_forge_numbered(root, 7, read.clone());
 
     assert!(core.has_forge_fixture(&linked));
-    let answer = core.review_pull_request(core.first_machine(), &linked, Some(7)).unwrap();
+    let answer = core.review_pull_request(core.first_machine(), &linked, Some(7), None).unwrap();
     assert_eq!(answer.recv().unwrap().unwrap(), read);
     let _ = std::fs::remove_dir_all(&base);
 }
@@ -1394,7 +1395,7 @@ fn deleting_a_thread_preserves_a_shared_registered_worktree() {
 }
 
 /// A Thread from before the registry, bound to an unregistered worktree,
-/// takes its clean tree with it.
+/// takes its clean tree with it, once no other Thread works there.
 #[test]
 fn deleting_a_legacy_worktree_thread_removes_its_tree() {
     let root = scratch("delete-legacy-worktree");
@@ -1418,8 +1419,11 @@ fn deleting_a_legacy_worktree_thread_removes_its_tree() {
     };
     let (thread, writer) = store.create(Provider::Claude, None, binding).unwrap();
     drop(writer);
+    let fork = store.fork(thread, None, None).unwrap();
     let mut engine = Engine::try_new(store, Box::new(Fake::default())).unwrap();
 
+    engine.delete(fork).unwrap();
+    assert!(path.exists(), "the Thread it was forked from works there");
     engine.delete(thread).unwrap();
 
     assert!(!path.exists(), "the clean tree is removed");
@@ -2893,7 +2897,11 @@ fn replacing_a_claude_session_does_not_resubmit_native_pending_work() {
         .borrow()
         .iter()
         .any(|text| text.ends_with("pending text")));
-    assert!(cockpit.thread(thread).unwrap().transcript().blocks().iter().any(|block| matches!(&block.body, Body::Notice(text) if text.contains("delivery is uncertain"))));
+    assert_eq!(
+        cockpit.take_retrieved_prompt(thread).and_then(|ask| ask.now().unwrap()).map(|(text, _)| text),
+        Some("pending text".into()),
+        "it comes back to the Composer instead"
+    );
 }
 
 /// After a failed watchdog restart the Thread sits in the cockpit with
@@ -3462,7 +3470,7 @@ fn send_now_steers_a_queued_prompt_into_the_running_turn() {
 /// Claude's queue folds into the running turn at its next tool round
 /// (`claude-steer-2.1.318`): while a turn runs, a queued prompt says
 /// `Steering` yet can still be taken back, and send now hands it over
-/// again — never an interrupt. Idle, it is queued as ever.
+/// again — never an interrupt.
 #[test]
 fn a_queue_that_folds_says_steering_and_send_now_never_interrupts() {
     let (mut cockpit, fake) = cockpit("send-now-folds");
@@ -3483,6 +3491,97 @@ fn a_queue_that_folds_says_steering_and_send_now_never_interrupts() {
     assert_eq!(*fake.interrupts.borrow(), 0, "nothing was stopped");
     let native = fake.native.borrow().clone();
     assert_eq!(native.last().unwrap().1, "also this", "handed over again");
+}
+
+/// Texts of `thread`'s chat not read yet, and of its queue strip.
+fn unread_and_waiting(cockpit: &Cockpit, thread: ThreadKey) -> (Vec<String>, Vec<String>) {
+    let open = cockpit.thread(thread).unwrap();
+    let texts = |items: &mut dyn Iterator<Item = &ferrite_core::prompt_queue::QueueItem>| {
+        items.map(|item| item.text.clone()).collect()
+    };
+    (texts(&mut open.unread()), texts(&mut open.waiting_turns()))
+}
+
+/// Of two messages sent mid-turn, the one to steer is at the provider and
+/// in the chat at once; the one to queue stays with Ferrite until the turn
+/// ends, then opens a turn of its own, once.
+#[test]
+fn a_message_to_queue_waits_for_the_turn_a_steer_joins() {
+    let (mut cockpit, fake) = cockpit("follow-up-queue");
+    *fake.steers.borrow_mut() = true;
+    *fake.folds.borrow_mut() = true;
+    let thread = cockpit.open(cockpit.first_machine(), Provider::Claude, main_choice()).unwrap();
+    let _ = cockpit.send(thread, "start".into());
+    fake.streams.borrow()[0].send(text("working")).unwrap();
+    cockpit.pump();
+    for (text, follow_up) in [("after", FollowUp::Queue), ("now", FollowUp::Steer)] {
+        assert_eq!(cockpit.follow_up(thread, text.into(), follow_up).now().unwrap(), ferrite_core::prompt_queue::Admission::Delivered);
+    }
+    cockpit.pump();
+    assert_eq!(unread_and_waiting(&cockpit, thread), (vec!["now".into()], vec!["after".into()]));
+    let native = fake.native.borrow().clone();
+    assert_eq!(native.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>(), ["now"]);
+
+    fake.streams.borrow()[0]
+        .send(SessionEvent::Queue(ferrite_core::QueueEvent::Started {
+            historical: false,
+            client_id: native[0].0.clone(),
+            text: Some("now".into()),
+        }))
+        .unwrap();
+    cockpit.pump();
+    assert_eq!(unread_and_waiting(&cockpit, thread), (vec![], vec!["after".into()]));
+
+    fake.streams.borrow()[0].send(ended()).unwrap();
+    for _ in 0..3 {
+        cockpit.pump();
+    }
+    let handed: Vec<String> = fake
+        .native
+        .borrow()
+        .iter()
+        .map(|(_, text)| text.clone())
+        .chain(fake.sent.borrow().iter().cloned())
+        .filter(|text| text == "after")
+        .collect();
+    assert_eq!(handed, ["after"], "handed over once the turn ended");
+}
+
+/// A provider that takes nothing mid-turn queues what was meant to steer.
+#[test]
+fn a_steer_queues_where_the_turn_takes_none() {
+    let (mut cockpit, fake) = cockpit("follow-up-no-steer");
+    let thread = cockpit.open(cockpit.first_machine(), Provider::Claude, main_choice()).unwrap();
+    let _ = cockpit.send(thread, "start".into());
+    fake.streams.borrow()[0].send(text("working")).unwrap();
+    cockpit.pump();
+    let _ = cockpit.follow_up(thread, "also".into(), FollowUp::Steer);
+    cockpit.pump();
+    assert_eq!(cockpit.thread(thread).unwrap().follow_up(FollowUp::Steer), FollowUp::Queue);
+    assert_eq!(unread_and_waiting(&cockpit, thread), (vec![], vec!["also".into()]));
+}
+
+/// A Session that goes away gives the messages it never read back.
+#[test]
+fn messages_not_read_come_back_when_the_session_goes() {
+    let (mut cockpit, fake) = cockpit("follow-up-session-gone");
+    *fake.steers.borrow_mut() = true;
+    *fake.folds.borrow_mut() = true;
+    let thread = cockpit.open(cockpit.first_machine(), Provider::Claude, main_choice()).unwrap();
+    let _ = cockpit.send(thread, "start".into());
+    fake.streams.borrow()[0].send(text("working")).unwrap();
+    cockpit.pump();
+    assert_eq!(cockpit.follow_up(thread, "after".into(), FollowUp::Queue).now().unwrap(), ferrite_core::prompt_queue::Admission::Delivered);
+    cockpit.pump();
+    fake.streams.borrow()[0]
+        .send(SessionEvent::Closed { reason: "gone".into() })
+        .unwrap();
+    cockpit.pump();
+    assert_eq!(unread_and_waiting(&cockpit, thread), (vec![], vec![]));
+    assert_eq!(
+        cockpit.take_retrieved_prompt(thread).and_then(|ask| ask.now().unwrap()).map(|(text, _)| text),
+        Some("after".into())
+    );
 }
 
 /// On a provider that cannot steer, send now stops the running turn, as
@@ -4570,7 +4669,7 @@ fn effort_changes_in_place_and_persists() {
     let blocks = cockpit.thread(thread).unwrap().transcript().blocks();
     assert!(matches!(
         &blocks.last().unwrap().body,
-        Body::Notice(line) if line == "effort changed to max"
+        Body::Notice(line) if line == "effort changed to Max"
     ));
     // The same choice again is a no-op.
     let attempts = *fake.attempts.borrow();
@@ -4668,7 +4767,7 @@ fn an_effort_change_commits_when_the_provider_accepts_it() {
         cockpit.engine().store().peek(thread.thread()).unwrap().effort.as_deref(),
         Some("high")
     );
-    assert_eq!(last_notice(&cockpit, thread), "effort changed to high");
+    assert_eq!(last_notice(&cockpit, thread), "effort changed to High");
 }
 
 /// A change the provider refuses, or never answers, changes nothing,

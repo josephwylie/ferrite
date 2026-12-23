@@ -28,6 +28,7 @@ pub mod motion;
 pub mod pill;
 pub mod platform_text;
 pub mod pointer;
+pub mod resize;
 pub mod project_badge;
 pub mod provider;
 pub mod pull_request;
@@ -38,6 +39,7 @@ pub mod sheet;
 pub mod source;
 pub mod status_mark;
 pub mod stop;
+pub mod surface_head;
 pub mod tab_scroll;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;

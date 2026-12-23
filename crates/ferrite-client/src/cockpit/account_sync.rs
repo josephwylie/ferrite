@@ -491,11 +491,11 @@ impl Cockpit {
         self.account_sync.asked.get(&machine)?.failed.as_deref()
     }
 
-    /// Have each machine read the usage of every account it can run that
-    /// has no reading there, which each does once in its Server's life:
-    /// Settings › Accounts is open. A Server before it answers
-    /// `unsupported`, and nothing waits on any answer.
-    pub fn read_missing_usage(&mut self) {
+    /// Have each machine read the usage of every account it can run whose
+    /// reading there is missing or old: Settings › Accounts or the Usage
+    /// page is open. A Server before it answers `unsupported`, and nothing
+    /// waits on any answer.
+    pub fn refresh_usage(&mut self) {
         let machines: Vec<MachineId> = self.machines().collect();
         for machine in machines {
             let _ = self.account_step(machine, AccountsStep::ReadUsage);

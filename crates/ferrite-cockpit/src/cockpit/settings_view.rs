@@ -10,7 +10,8 @@
 use super::*;
 use ferrite_client::cockpit::{Ask, ServerState};
 use ferrite_core::account::{Account, AccountId};
-use ferrite_settings::accounts::{AccountsEvent, AccountsInputs, AccountsView, MachineFacts};
+use ferrite_core::protocol::WireAccount;
+use ferrite_settings::accounts::{AccountsEvent, AccountsInputs, AccountsView, MachineFacts, SignIn};
 use ferrite_settings::endpoint::{Connect, EndpointEvent, EndpointView, Finder, Kept, Purpose};
 use ferrite_settings::sheet::{ProviderInputs, SettingsEvent, SettingsInputs, SettingsView};
 use ferrite_settings::sign_in::{SignInEvent, SignInView, Step};
@@ -91,7 +92,7 @@ impl CockpitView {
                     .accounts(machine)
                     .filter_map(|(provider, state)| {
                         let account = Account::try_from(&state.account).ok()?;
-                        Some((provider, account, state.label.clone(), state.limits))
+                        Some((provider, account, state.label.clone(), state.limits.clone()))
                     })
                     .collect(),
                 reading: cockpit
@@ -101,7 +102,15 @@ impl CockpitView {
                     .collect(),
                 sign_ins: Provider::ALL
                     .into_iter()
-                    .filter_map(|provider| Some((provider, self.sign_ins().of(machine, provider)?)))
+                    .filter_map(|provider| {
+                        let said = self.sign_ins().of(machine, provider);
+                        // The CLI calls itself signed in until it is used.
+                        let expired = said != Some(SignIn::SignedOut)
+                            && cockpit.accounts(machine).any(|(of, state)| {
+                                of == provider && state.account == WireAccount::Cli && state.sign_in_expired
+                            });
+                        Some((provider, if expired { SignIn::Expired } else { said? }))
+                    })
                     .collect(),
                 failure: cockpit.account_sync_failure(machine).map(|failure| failure.to_string().into()),
             })
@@ -129,7 +138,7 @@ impl CockpitView {
             AccountsEvent::Renew(id, name) => return self.account_sheet(Some((id, name)), cx),
             AccountsEvent::SignIn(machine, provider) => return self.sign_in_cli(machine, provider, cx),
             AccountsEvent::Shown => {
-                self.cockpit.update(cx, |cockpit, _| cockpit.read_missing_usage());
+                self.cockpit.update(cx, |cockpit, _| cockpit.refresh_usage());
                 return;
             }
             AccountsEvent::Activate(provider, account) => self

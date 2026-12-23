@@ -4,31 +4,31 @@
 //!
 //! - **Header:** the repo and `#N` on the left, `#N` in its state's ink
 //!   and opening the PR on the forge; on the right the primary action
-//!   (Merge, armed on the first press: "Confirm merge?") or, once the PR is
-//!   merged or closed, its state pill, then `⋯`.
-//! - **`⋯`:** hand-offs (Ask a question prepares the current composer; Explain, Fix
-//!   findings and Write guide ask the Thread's agent), the PR's state
-//!   (Ready for review or Convert to draft, Merge now, Enable auto-merge,
-//!   Allow edits from maintainers), the destructive rows (Close, Revert,
-//!   Delete branch), armed as every destructive row is, and copies. Ferrite
-//!   runs no forge writes of its own: the PR's state changes are asked of
-//!   the agent, which has `gh`, as `Create PR` is.
+//!   (Merge, whose menu has a row for each method the repository allows,
+//!   each naming the branch it lands on) or, once the PR is merged or
+//!   closed, its state pill, then `⋯`.
+//! - **`⋯`:** hand-offs (Ask a question prepares the current composer;
+//!   Explain, Fix findings and Write guide ask the Thread's agent), the
+//!   PR's state (Ready for review or Convert to draft, Allow edits from
+//!   maintainers), the destructive rows (Close, Revert, Delete branch),
+//!   armed as every destructive row is, Reopen, and copies. `gh` on the
+//!   Thread's machine changes the PR's state (`action`).
 //! - **Views:** Summary, Guide, Timeline and Code as a segmented group,
 //!   the checks and comment counts after it; the one chosen is kept on the
-//!   Surface (`ThreadSurfaces::pr_tabs`). Code reads the requested PR's published
-//!   files when its tab is hovered or shown.
+//!   Surface (`ThreadSurfaces::pr_tabs`). Code reads the requested PR's
+//!   published files when its tab is hovered or shown.
 //!
 //! The PR's facts (its number, state, checks) are the nav's reading
 //! (`facts.pr`); its whole snapshot (body, checks, conversation) is read
 //! when the Surface opens (`Cockpit::review_pull_request`).
 //!
 //! The reader is a view of its own (ADR 0041), `PullRequestView`: it owns
-//! every read, every action's course and the Merge armed. What it draws
-//! of the window it reads through a `Source` the root makes over itself
-//! (`pr_inputs`); what it asks of the window (a read, a view kept, Code's
-//! diff, a hand-off, the `⋯`) it says as a `PrEvent`. The forge and the
-//! Thread's agent are the window's, so the window asks them and hands the
-//! answers to the view. Its controls are stops of the Panel's row: the
+//! every read and every action's course. What it draws of the window it
+//! reads through a `Source` the root makes over itself (`pr_inputs`); what
+//! it asks of the window (a read, a view kept, Code's diff, a hand-off,
+//! the `⋯`) it says as a `PrEvent`. The forge and the Thread's agent are
+//! the window's, so the window asks them and hands the answers to the
+//! view. Its controls are stops of the Panel's row: the
 //! view declares them (`tab_stops`), the root enters them as it draws the
 //! Surface and hands each one's handle back through the inputs. Code's
 //! body is Changes', a view the root hands it (`ChangesPane`).
@@ -38,7 +38,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use ferrite_core::protocol::{
-    WireCheckStatus, WirePr, WirePrCommentKind, WirePrState, WirePrUnread,
+    WireCheckStatus, WireMerge, WirePr, WirePrCommentKind, WirePrState, WirePrUnread,
 };
 use ferrite_core::pull_request::{PrSource, PrState, PrTarget};
 use ferrite_core::ThreadKey;
@@ -48,6 +48,7 @@ use ferrite_ui::list_row::{group_head, group_row};
 use ferrite_ui::menu;
 use ferrite_ui::pointer::{Pointer as _, PointerPressed as _};
 use ferrite_ui::source::Source;
+use ferrite_ui::surface_head::{surface_head, SurfaceHead};
 use ferrite_ui::status_mark::Mark;
 use ferrite_ui::stop::{self, Semantics};
 use gpui::prelude::*;
@@ -57,7 +58,8 @@ use gpui::{
 };
 
 use crate::PrTab;
-use action::{ActionState, PrActions, Stage};
+pub use action::PrAction;
+use action::{merge_blocked, merges_later, ActionState, PrActions, Retry, Stage};
 use read::{stamp_age, Answer, PrFailure, PrRead, PrReads};
 
 pub mod action;
@@ -131,131 +133,11 @@ impl PrTone {
     pub fn chip(self) -> Div {
         use ferrite_ui::theme::*;
         ferrite_ui::components::chip()
+            .pr(px(S4))
             .font_weight(W_LABEL)
             .text_color(rgb(self.ink()))
             .child(icon(self.glyph(), ICON_SM, self.ink()))
             .child(self.label())
-    }
-}
-
-/// One thing the PR Surface's `⋯` or its primary action does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PrAction {
-    Ask,
-    Explain,
-    FixFindings,
-    WriteGuide,
-    ReadyForReview,
-    ConvertToDraft,
-    MergeNow,
-    AutoMerge,
-    AllowEdits,
-    Close,
-    Revert,
-    DeleteBranch,
-    CopyLink,
-    CopyBranch,
-}
-
-impl PrAction {
-    fn label(self, guide: bool) -> &'static str {
-        match self {
-            Self::Ask => "Ask a question",
-            Self::Explain => "Explain this PR",
-            Self::FixFindings => "Fix findings",
-            Self::WriteGuide if guide => "Rewrite guide",
-            Self::WriteGuide => "Write guide",
-            Self::ReadyForReview => "Ready for review",
-            Self::ConvertToDraft => "Convert to draft",
-            Self::MergeNow => "Merge now",
-            Self::AutoMerge => "Enable auto-merge",
-            Self::AllowEdits => "Allow edits from maintainers",
-            Self::Close => "Close PR",
-            Self::Revert => "Revert changes",
-            Self::DeleteBranch => "Delete branch",
-            Self::CopyLink => "Copy link",
-            Self::CopyBranch => "Copy branch name",
-        }
-    }
-
-    /// Whether the row asks the Thread's agent (and so is one action in
-    /// flight at a time), rather than copying or opening a side chat.
-    pub fn hands_off(self) -> bool {
-        !matches!(self, Self::Ask | Self::CopyLink | Self::CopyBranch)
-    }
-
-    /// Whether the row arms before it runs.
-    fn destructive(self) -> bool {
-        matches!(
-            self,
-            Self::MergeNow | Self::AutoMerge | Self::Close | Self::Revert | Self::DeleteBranch
-        )
-    }
-
-    /// Whether the row applies to a PR in `tone`.
-    fn applies(self, tone: PrTone) -> bool {
-        match self {
-            Self::ReadyForReview => tone == PrTone::Draft,
-            Self::ConvertToDraft | Self::MergeNow => tone == PrTone::Open,
-            Self::AutoMerge | Self::AllowEdits | Self::Close | Self::FixFindings => !tone.settled(),
-            Self::Revert => tone == PrTone::Merged,
-            Self::DeleteBranch => tone.settled(),
-            Self::Ask | Self::Explain | Self::WriteGuide | Self::CopyLink | Self::CopyBranch => {
-                true
-            }
-        }
-    }
-
-    /// What the Thread's agent is asked, for a row that hands off.
-    pub fn prompt(self, pr: &WirePr) -> Option<String> {
-        let n = pr.number;
-        let head = &pr.head;
-        Some(match self {
-            Self::Ask | Self::CopyLink | Self::CopyBranch => return None,
-            Self::Explain => format!(
-                "Explain pull request #{n} ({url}): what it changes and why, in the order a \
-                 reviewer should read it, and anything that deserves a close look. Read it \
-                 with `gh pr view {n}` and `gh pr diff {n}`.",
-                url = pr.url
-            ),
-            Self::FixFindings => format!(
-                "Address the open review findings on pull request #{n}. Read the unresolved \
-                 review comments with `gh pr view {n} --comments`, fix each one on this \
-                 branch, commit and push, and say what changed for each."
-            ),
-            Self::WriteGuide => format!(
-                "Write a review guide for pull request #{n}: walk a reviewer through the \
-                 change in the order to read it, file by file, with what to check in each. \
-                 Post it with `gh pr comment {n}`, its first line `{GUIDE_HEAD}`."
-            ),
-            Self::ReadyForReview => {
-                format!("Mark pull request #{n} ready for review with `gh pr ready {n}`.")
-            }
-            Self::ConvertToDraft => {
-                format!("Convert pull request #{n} to a draft with `gh pr ready {n} --undo`.")
-            }
-            Self::MergeNow => format!(
-                "Merge pull request #{n} now with `gh pr merge {n}`, using the repository's \
-                 default merge method, and report the result."
-            ),
-            Self::AutoMerge => format!(
-                "Enable auto-merge on pull request #{n} with `gh pr merge {n} --auto`, using \
-                 the repository's default merge method."
-            ),
-            Self::AllowEdits => format!(
-                "Turn on \"Allow edits from maintainers\" for pull request #{n} \
-                 (`gh api -X PATCH repos/{{owner}}/{{repo}}/pulls/{n} -F maintainer_can_modify=true`)."
-            ),
-            Self::Close => format!("Close pull request #{n} with `gh pr close {n}`."),
-            Self::Revert => format!(
-                "Revert pull request #{n}: open a pull request that reverts its changes \
-                 (`gh pr revert {n}`), and report its URL."
-            ),
-            Self::DeleteBranch => format!(
-                "Delete the branch `{head}` of pull request #{n} on the remote with \
-                 `git push origin --delete {head}`."
-            ),
-        })
     }
 }
 
@@ -270,11 +152,14 @@ const MENU: [&[PrAction]; 4] = [
     &[
         PrAction::ReadyForReview,
         PrAction::ConvertToDraft,
-        PrAction::MergeNow,
-        PrAction::AutoMerge,
         PrAction::AllowEdits,
     ],
-    &[PrAction::Close, PrAction::Revert, PrAction::DeleteBranch],
+    &[
+        PrAction::Close,
+        PrAction::Reopen,
+        PrAction::Revert,
+        PrAction::DeleteBranch,
+    ],
     &[PrAction::CopyLink, PrAction::CopyBranch],
 ];
 
@@ -331,11 +216,11 @@ fn checks_line(pr: &WirePr) -> Option<(String, u32)> {
 }
 
 /// The pull request reader (ADR 0041): what each PR it shows knows of its
-/// pull request, what each action on one became, the Merge waiting for
-/// its second press, and the prose it renders. One view for the window:
-/// the Panel's PR Surface is its render, and the PRs destination, which
-/// holds it as its child, draws its detail with it (`pr_content`), so the
-/// two may stand in one frame while the Panel slides shut.
+/// pull request, what each action on one became, and the prose it renders.
+/// One view for the window: the Panel's PR Surface is its render, and the
+/// PRs destination, which holds it as its child, draws its detail with it
+/// (`pr_content`), so the two may stand in one frame while the Panel slides
+/// shut.
 pub struct PullRequestView {
     /// The PR the Panel shows, as the window has it.
     inputs: Source<PrInputs>,
@@ -353,8 +238,6 @@ pub struct PullRequestView {
     rich: ferrite_pane::rich::TextCache,
     /// What each PR's action in flight has become.
     actions: PrActions,
-    /// The PR whose Merge waits for its second press.
-    armed: Option<PrTarget>,
     /// When the operator last chose another view of a pull request
     /// (Summary, Guide, Timeline, Code): its body fades in from then.
     picked: Option<std::time::Instant>,
@@ -377,7 +260,23 @@ pub enum PrStop {
     Number,
     Primary,
     More,
+    /// The notice's buttons: do it again, and leave it be.
+    Retry,
+    Dismiss,
     View(PrTab),
+    /// A failed read's Retry.
+    ReadAgain,
+}
+
+impl PrStop {
+    /// A notice's button is one or the other.
+    fn of_notice(retry: bool) -> Self {
+        if retry {
+            Self::Retry
+        } else {
+            Self::Dismiss
+        }
+    }
 }
 
 /// What the Panel's PR Surface draws from, as the Cockpit has it.
@@ -386,7 +285,8 @@ pub struct PrInputs {
     /// The nav's reading of the Thread's PR, its state and address: the
     /// header's until the PR is read.
     pub reading: Option<(PrTone, Option<String>)>,
-    /// The `⋯` button's door.
+    /// Merge's door, and the `⋯` button's.
+    pub merge: MenuDoor,
     pub more: MenuDoor,
     /// The handle of each stop `tab_stops` declared, as the window entered
     /// them in the Panel's row.
@@ -403,9 +303,13 @@ pub enum PrEvent {
     SelectTab(PrTarget, PrTab),
     /// Code came near: read the PR's published files.
     EnsureCode(PrTarget),
-    /// Merge confirmed, Ready for review, Write guide, or a failed
-    /// hand-off's Retry: ask the Thread's agent.
+    /// Ready for review, Cancel auto-merge, Write guide, or a failed
+    /// hand-off's Retry: do it.
     Run(PrTarget, PrAction),
+    /// `gh` answered the action, whatever it said: read the PR again.
+    Written(PrTarget),
+    /// Merge pressed: its methods, or to shut them.
+    Merge(PrTarget),
     /// The `⋯` pressed: its menu, or to shut it.
     More(PrTarget),
 }
@@ -426,7 +330,6 @@ impl PullRequestView {
             reads: PrReads::default(),
             rich: Default::default(),
             actions: PrActions::default(),
-            armed: None,
             picked: None,
         }
     }
@@ -446,6 +349,11 @@ impl PullRequestView {
     /// `again`) it has been read: the request to wait on.
     pub fn begin_read(&mut self, target: PrTarget, again: bool) -> Option<u64> {
         self.reads.begin(target, again)
+    }
+
+    /// Whether a read of `target` is out.
+    pub fn reading(&self, target: PrTarget) -> bool {
+        self.reads.get(target).is_some_and(PrRead::reading)
     }
 
     /// `target` read as `pr`, as a fixture world has it.
@@ -485,6 +393,7 @@ impl PullRequestView {
     ) {
         if !self.wanted.read(&target, cx).unwrap_or(false) {
             self.reads.forget(target);
+            self.action_checked(target, cx);
             return;
         }
         let answer = match read {
@@ -528,16 +437,6 @@ impl PullRequestView {
         }
     }
 
-    /// Merge armed on a PR Surface no longer `shown` (another tab, the
-    /// Panel hidden, another Thread or PR) is disarmed: one press, much
-    /// later, must not merge. The root asks every frame, the Surface
-    /// drawn or not.
-    pub fn disarm_unless(&mut self, shown: Option<PrTarget>) {
-        if self.armed.is_some() && self.armed != shown {
-            self.armed = None;
-        }
-    }
-
     /// Forget what was read of, and done to, the PRs of Threads that are gone.
     pub fn retain_threads(&mut self, keep: impl Fn(ThreadKey) -> bool) {
         let kept = |target: &PrTarget| match target.source {
@@ -559,7 +458,6 @@ impl PullRequestView {
             self.picked = Some(cx.background_executor().now());
         }
         if let PrSource::Thread(_) = target.source {
-            self.armed = None;
             self.actions.clear_done(target);
         }
         cx.emit(PrEvent::SelectTab(target, tab));
@@ -577,12 +475,10 @@ impl PullRequestView {
         let PrSource::Thread(_) = target.source else {
             return Vec::new();
         };
-        let snapshot = self.reads.snapshot(target);
-        let Some(tone) = snapshot.map(PrTone::of_snapshot) else {
+        let Some(pr) = self.reads.snapshot(target) else {
             return Vec::new();
         };
-        let guide = snapshot.and_then(guide).is_some();
-        let busy = self.actions.pending(target);
+        let tone = PrTone::of_snapshot(pr);
         let mut rows = Vec::new();
         for group in MENU {
             let group: Vec<_> = group
@@ -602,22 +498,39 @@ impl PullRequestView {
             if !rows.is_empty() {
                 rows.push(None);
             }
-            for action in group {
-                let mut item = menu::Item::new(action.label(guide));
-                if action.destructive() {
-                    item = item.destructive();
-                }
-                if action.hands_off() {
-                    if let Some(why) = snapshot.and_then(|pr| action.blocked_by(pr)) {
-                        item = item.disabled_because(why);
-                    } else if busy {
-                        item = item.disabled_because("Another action on this PR is in flight");
-                    }
-                }
-                rows.push(Some((item, *action)));
-            }
+            rows.extend(group.into_iter().map(|action| Some((self.menu_row(target, pr, *action), *action))));
         }
         rows
+    }
+
+    /// Merge's rows: each method the repository allows, the operator's
+    /// usual one first.
+    pub fn merge_rows(&self, target: PrTarget) -> Vec<Option<(menu::Item, PrAction)>> {
+        let Some(pr) = self.reads.snapshot(target) else {
+            return Vec::new();
+        };
+        let auto = merges_later(pr);
+        let methods = pr.merging.methods.iter();
+        methods
+            .map(|method| PrAction::Merge { method: *method, auto })
+            .map(|action| Some((self.menu_row(target, pr, action), action)))
+            .collect()
+    }
+
+    fn menu_row(&self, target: PrTarget, pr: &WirePr, action: PrAction) -> menu::Item {
+        let mut item = menu::Item::new(action.label(pr));
+        if action.destructive() {
+            item = item.destructive();
+        }
+        if !action.acts() {
+            item
+        } else if let Some(why) = action.blocked_by(pr) {
+            item.disabled_because(why)
+        } else if self.actions.pending(target) {
+            item.disabled_because("Another action on this PR is in flight")
+        } else {
+            item
+        }
     }
 
     /// The PR's state as its header shows it: its snapshot's, else the
@@ -630,13 +543,18 @@ impl PullRequestView {
             .unwrap_or(PrTone::Open)
     }
 
-    /// An open PR's primary action and what it says: Merge, armed on the
-    /// first press; a draft's, Ready for review.
-    fn primary(&self, target: PrTarget, tone: PrTone) -> (PrAction, &'static str) {
-        match tone {
-            PrTone::Draft => (PrAction::ReadyForReview, "Ready for review"),
-            _ if self.armed == Some(target) => (PrAction::MergeNow, "Confirm merge?"),
-            _ => (PrAction::MergeNow, "Merge"),
+    /// An open PR's primary button: what it does, or `None` for Merge, whose
+    /// menu has the methods, and what it says.
+    fn primary(&self, target: PrTarget, tone: PrTone) -> (Option<PrAction>, &'static str) {
+        let snapshot = self.reads.snapshot(target);
+        if tone == PrTone::Draft {
+            (Some(PrAction::ReadyForReview), "Ready for review")
+        } else if snapshot.is_some_and(|pr| pr.merging.auto.is_some()) {
+            (Some(PrAction::CancelAutoMerge), "Cancel auto-merge")
+        } else if snapshot.is_some_and(merges_later) {
+            (None, "Auto-merge")
+        } else {
+            (None, "Merge")
         }
     }
 
@@ -658,9 +576,16 @@ impl PullRequestView {
             stops.push((PrStop::Primary, Semantics::button(self.primary(target, tone).1)));
         }
         stops.push((PrStop::More, Semantics::button("More pull request actions")));
+        let buttons = self.pr_action_words(target).map_or_else(Vec::new, |(_, _, buttons)| buttons);
+        stops.extend(
+            buttons.into_iter().map(|(_, label, retry)| (PrStop::of_notice(retry), Semantics::button(label))),
+        );
         stops.extend(
             PrTab::ALL.map(|tab| (PrStop::View(tab), Semantics::tab(tab.label(), tab == shown.tab))),
         );
+        if self.reads.get(target).is_some_and(|read| read.failure().is_some()) {
+            stops.push((PrStop::ReadAgain, Semantics::button("Retry")));
+        }
         stops
     }
 
@@ -676,6 +601,7 @@ impl PullRequestView {
         let PrInputs {
             shown,
             reading,
+            merge,
             more,
             stops,
         } = inputs;
@@ -689,8 +615,8 @@ impl PullRequestView {
             .flex_1()
             .min_h_0()
             .text_size(px(T_SM))
-            .child(self.pr_header(target, shown.branch, reading, more, &stops, cx))
-            .children(self.pr_action_notice(target, cx))
+            .child(self.pr_header(shown, reading, merge, more, &stops, cx))
+            .children(self.pr_action_notice(target, &stops, cx))
             .child(self.pr_content(shown, code, &stops, &this, cx))
             .into_any_element()
     }
@@ -723,7 +649,7 @@ impl PullRequestView {
         };
         let notice = read.and_then(|read| match (read.reading(), read.failure()) {
             (true, _) if snapshot.is_some() => Some(pr_refreshing()),
-            (_, Some(failure)) => Some(pr_failed(target, failure, snapshot.is_some(), this, cx)),
+            (_, Some(failure)) => Some(pr_failed(target, failure, snapshot.is_some(), stops.get(&PrStop::ReadAgain), this, cx)),
             _ => None,
         });
         div()
@@ -741,17 +667,18 @@ impl PullRequestView {
             ))
     }
 
-    /// T3's header grid: the crumbs, then the actions.
+    /// The row under the tabs: the crumbs, then the actions.
     fn pr_header(
         &self,
-        target: PrTarget,
-        branch_pr: bool,
+        shown: PrShown,
         reading: Option<(PrTone, Option<String>)>,
+        merge: MenuDoor,
         more: MenuDoor,
         stops: &HashMap<PrStop, FocusHandle>,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> SurfaceHead {
         use ferrite_ui::theme::*;
+        let target = shown.target;
         let number = target.number;
         let (reading_tone, reading_url) = reading.unzip();
         let tone = self.tone(target, reading_tone);
@@ -766,13 +693,12 @@ impl PullRequestView {
         let number_at = self.number_at.clone();
         let crumbs = div()
             .debug_selector(|| "pr-crumbs".into())
+            .ml(px(S4))
             .flex()
             .flex_1()
             .min_w_0()
             .items_center()
             .gap(px(S2))
-            .h(px(ROW))
-            .pl(px(S6))
             .children(repo.map(|repo| {
                 div()
                     .min_w_0()
@@ -811,10 +737,10 @@ impl PullRequestView {
                         }
                     }),
             );
-        let primary = if tone.settled() || !branch_pr {
+        let primary = if tone.settled() || !shown.branch {
             tone.chip().debug_selector(|| "pr-pill".into()).into_any_element()
         } else {
-            self.pr_primary(target, tone, stops, cx)
+            self.pr_primary(target, tone, merge, stops, cx)
         };
         let more_semantics = Semantics::button("More pull request actions");
         let face = match stops.get(&PrStop::More) {
@@ -836,97 +762,95 @@ impl PullRequestView {
         };
         let press_more = cx.listener(move |_, _: &(), _, cx| cx.emit(PrEvent::More(target)));
         let more = more.button(face, "More", move |window, cx| press_more(&(), window, cx));
-        div()
-            .debug_selector(|| "pr-header".into())
-            .bg(ferrite_ui::theme::TRANSPARENT)
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(S4))
-            .border_b(px(HAIRLINE_W))
-            .border_color(LINE)
-            .child(crumbs)
-            .child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap(px(S2))
-                    .h(px(ROW))
-                    .mr(px(S6))
-                    .child(primary)
-                    .child(more),
-            )
+        surface_head("pr-header").lead(crumbs).action(primary).action(more)
     }
 
-    /// An open PR's primary action: Merge, which asks once more before it
-    /// hands off; a draft's, Ready for review. While an action is in
-    /// flight on the PR, or the forge's reading rules Merge out, it is
-    /// there but cannot be pressed (`pr_action_notice` says why).
+    /// Whether the primary button is off: nothing read to act on, an action
+    /// in flight, or a Merge the forge rules out.
+    fn primary_held(&self, target: PrTarget, action: Option<PrAction>) -> bool {
+        self.actions.pending(target)
+            || self.reads.snapshot(target).is_none_or(|pr| {
+                action.is_none() && (pr.merging.queued || merge_blocked(pr).is_some())
+            })
+    }
+
+    /// Whether the primary button is Merge, its methods there to open.
+    pub fn offers_merge(&self, target: PrTarget) -> bool {
+        let tone = self.tone(target, None);
+        let (action, _) = self.primary(target, tone);
+        action.is_none() && !tone.settled() && !self.primary_held(target, action)
+    }
+
+    /// An open PR's primary action: Merge, which opens its methods; a
+    /// draft's, Ready for review. While an action is in flight on the PR,
+    /// or the forge's reading rules Merge out, it is there but cannot be
+    /// pressed (`pr_action_notice` says why).
     fn pr_primary(
         &self,
         target: PrTarget,
         tone: PrTone,
+        merge: MenuDoor,
         stops: &HashMap<PrStop, FocusHandle>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         use ferrite_ui::theme::*;
         let (action, label) = self.primary(target, tone);
-        let held = self.actions.pending(target)
-            || self
-                .reads
-                .snapshot(target)
-                .is_some_and(|pr| action.blocked_by(pr).is_some());
+        let held = self.primary_held(target, action);
+        let ink = if held { TEXT_2 } else { TEXT };
         let key = ferrite_ui::pointer::hover_key(&gpui::ElementId::from("pr-primary"));
         let semantics = Semantics::button(label);
-        div()
+        let button = div()
             .id("pr-primary")
             .debug_selector(|| "pr-primary".into())
             .flex()
             .flex_shrink_0()
             .items_center()
+            .gap(px(S2))
             .h(px(CTL_SM))
             .px(px(S4))
             .rounded(px(R_CTL))
             .bg(SEL)
             .font_weight(W_LABEL)
-            .text_color(rgb(if held { TEXT_2 } else { TEXT }))
+            .text_color(rgb(ink))
             .when(!held, |button| button.hover_control(key).press_control())
             .map(|primary| match stops.get(&PrStop::Primary) {
                 Some(handle) => stop::focusable(primary, handle, &semantics),
                 None => primary,
             })
             .child(label)
-            .when(!held, |button| {
-                button.on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-                    cx.stop_propagation();
-                    if action == PrAction::MergeNow && view.armed != Some(target) {
-                        view.armed = Some(target);
-                        cx.notify();
-                        return;
-                    }
-                    view.armed = None;
-                    cx.emit(PrEvent::Run(target, action));
-                    cx.notify();
-                }))
-            })
-            .into_any_element()
+            .when(action.is_none(), |button| {
+                button.child(icon(icons::CHEVRON_DOWN, ICON_SM, TEXT_2))
+            });
+        match action {
+            _ if held => button,
+            Some(action) => button.on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                cx.emit(PrEvent::Run(target, action));
+            })),
+            None => {
+                let press = cx.listener(move |_, _: &(), _, cx| cx.emit(PrEvent::Merge(target)));
+                merge.button(button, "Merge method", move |window, cx| press(&(), window, cx))
+            }
+        }
+        .into_any_element()
     }
 
     /// What an action on `target`'s PR stands at, or what keeps Merge from
     /// it, in a line under the header: queued, running, failed with its
-    /// retry, done. Merge armed says what it will merge with and what the
-    /// panel does not know of it.
+    /// retry, done.
     pub fn pr_action_words(&self, target: PrTarget) -> Option<PrNotice> {
         use ferrite_ui::theme::*;
         let number = target.number;
         let notice = match self.actions.get(target) {
             Some(ActionState::Pending { action, stage, .. }) => {
+                if action.by_gh() {
+                    return Some((format!("{} #{number}\u{2026}", action.working()), TEXT_2, Vec::new()));
+                }
                 let what = match stage {
                     Stage::Handing => "handing it to the agent",
                     Stage::Queued(_) => "queued behind the agent's running turn",
                     Stage::Running => "the agent is on it",
-                    Stage::Checking => "checking the PR",
+                    Stage::Writing | Stage::Checking => "checking the PR",
                 };
                 (
                     format!("{} #{number}: {what}.", action.working()),
@@ -934,14 +858,15 @@ impl PullRequestView {
                     vec![("pr-action-dismiss", "Stop waiting", false)],
                 )
             }
-            Some(ActionState::Failed { action, error, .. }) => (
-                format!("{} #{number} failed. {error}", action.working()),
-                DANGER,
-                vec![
-                    ("pr-action-retry", "Retry", true),
-                    ("pr-action-dismiss", "Dismiss", false),
-                ],
-            ),
+            Some(ActionState::Failed { action, error, retry }) => {
+                let again = !action.by_gh() || *retry == Retry::Read;
+                let retry = again.then_some(("pr-action-retry", "Retry", true));
+                (
+                    format!("{} #{number} failed. {error}", action.working()),
+                    DANGER,
+                    retry.into_iter().chain([("pr-action-dismiss", "Dismiss", false)]).collect(),
+                )
+            }
             Some(ActionState::Done { action }) => (
                 format!("{} #{number}.", action.done()),
                 TEXT_2,
@@ -949,13 +874,20 @@ impl PullRequestView {
             ),
             None => {
                 let pr = self.reads.snapshot(target)?;
-                let (said, ink) = match (PrTone::of_snapshot(pr), pr.merge) {
-                    (PrTone::Open, _) if self.armed == Some(target) => (
-                        "Merges with the repository's default method. Your permission and the methods it allows are not read here.".to_string(),
-                        TEXT_2,
-                    ),
-                    (PrTone::Open, _) => (PrAction::MergeNow.blocked_by(pr).map(|why| format!("Merge unavailable. {why}"))?, DANGER),
-                    _ => return None,
+                if PrTone::of_snapshot(pr) != PrTone::Open {
+                    return None;
+                }
+                let (said, ink) = if pr.merging.queued {
+                    (format!("In the merge queue for {}.", pr.base), TEXT_2)
+                } else if let Some(method) = pr.merging.auto {
+                    let merge = PrAction::Merge { method, auto: true };
+                    let on = format!("Auto-merge is on. {}.", merge.label(pr));
+                    match merge_blocked(pr).filter(|_| pr.merge == WireMerge::Conflicting) {
+                        Some(why) => (format!("{on} {why}"), DANGER),
+                        None => (on, TEXT_2),
+                    }
+                } else {
+                    (merge_blocked(pr).map(|why| format!("Merge unavailable. {why}"))?, DANGER)
                 };
                 (said, ink, Vec::new())
             }
@@ -964,7 +896,12 @@ impl PullRequestView {
     }
 
     /// `pr_action_words`, drawn.
-    fn pr_action_notice(&self, target: PrTarget, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn pr_action_notice(
+        &self,
+        target: PrTarget,
+        stops: &HashMap<PrStop, FocusHandle>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         use ferrite_ui::theme::*;
         let (said, ink, buttons) = self.pr_action_words(target)?;
         let buttons = buttons.into_iter().map(|(id, label, retry)| {
@@ -977,7 +914,11 @@ impl PullRequestView {
                     } else {
                         view.dismiss(target, cx);
                     }
-                }));
+                }))
+                .map(|chip| match stops.get(&PrStop::of_notice(retry)) {
+                    Some(handle) => stop::button_stop(chip, handle, &Semantics::button(label)),
+                    None => chip,
+                });
             // The leaving chip holds one width and the right edge, in
             // every state, so a second click on Retry never lands on the
             // Stop waiting that replaces it.
@@ -1405,6 +1346,7 @@ fn pr_failed(
     target: PrTarget,
     failure: &PrFailure,
     stale: bool,
+    stop: Option<&FocusHandle>,
     this: &WeakEntity<PullRequestView>,
     cx: &gpui::App,
 ) -> AnyElement {
@@ -1423,7 +1365,11 @@ fn pr_failed(
         .on_click(on(this, move |_, _: &ClickEvent, _, cx| {
             cx.stop_propagation();
             cx.emit(PrEvent::Read(target));
-        }));
+        }))
+        .map(|chip| match stop {
+            Some(handle) => stop::button_stop(chip, handle, &Semantics::button("Retry")),
+            None => chip,
+        });
     div()
         .debug_selector(|| "pr-failed".into())
         .flex()

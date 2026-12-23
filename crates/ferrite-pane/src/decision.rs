@@ -912,7 +912,7 @@ pub fn labelled(label: impl Into<SharedString>, keys: Vec<SharedString>) -> Div 
         .children(caps)
 }
 
-/// `Allow once` (the prototype's `.btn.pri`): its words and `⌘` `⏎`, then
+/// `Allow once` (the prototype's `.btn.pri` while ⏎ gives it): its words and `⌘` `⏎`, then
 /// `more`, the `⌄` that opens the other answers, inside the same face and
 /// `S4` from its end as its own `⌄` stands. A press on the face allows
 /// once.
@@ -921,15 +921,16 @@ pub fn allow_button(
     label: impl Into<SharedString>,
     more: impl IntoElement,
     stacked: bool,
+    kind: components::ButtonKind,
     disabled: bool,
     cx: &App,
 ) -> gpui::component::button::Button {
-    components::text_button_face(id, components::ButtonKind::Primary, disabled, cx)
+    components::text_button_face(id, kind, disabled, cx)
         // `more`'s square is `CTL_XS` round an `ICON_SM` glyph.
         .pr(px(theme::S4 - (theme::CTL_XS - theme::ICON_SM) / 2.0))
         .when(stacked, |button| button.w_full())
         .child(
-            labelled(label, chord_keys("cockpit::AllowOnce", "Decision"))
+            labelled(label, chord_keys("cockpit::CommandEnter", ferrite_ui::keymap::COCKPIT))
                 // `more`'s glyph, not its square, stands `S3` from the keys.
                 .child(div().ml(px(-(theme::CTL_XS - theme::ICON_SM) / 2.0)).child(more)),
         )
@@ -963,6 +964,17 @@ pub fn allow_menu_row(
     }
     item.note = note;
     choice::answer(id, &item, cursor, press)
+}
+
+/// The menu's lasting answer, as it acts: the provider's own words for one
+/// that names no pattern (`Use Accept edits for this session` allows more
+/// than this command), else `always_allow_words` of its pattern.
+pub fn lasting_words(decision: &Decision, workspace: Option<&Path>) -> (SharedString, Option<SharedString>) {
+    if let Some((at, None)) = standing_choice(decision) {
+        return (decision.suggestions[at].label.clone().into(), None);
+    }
+    let (label, note) = always_allow_words(&option_two_pattern(decision, workspace));
+    (label, Some(note))
 }
 
 /// The menu's standing answer: `Always allow <pattern>`, a prefix rule
@@ -1361,6 +1373,18 @@ mod tests {
         assert!(always_allow_words("gh issue *")
             .1
             .contains("for the rest of this thread"));
+    }
+
+    /// A lasting answer that changes the session's mode says so, and never
+    /// that it allows this one command.
+    #[test]
+    fn the_lasting_answer_says_what_it_does() {
+        let mut decision = bash("gh issue close 212");
+        assert_eq!(lasting_words(&decision, None).0, "Always allow gh issue");
+        let words = "Use Accept edits for this session";
+        let mode = serde_json::json!({"type": "setMode", "mode": "acceptEdits", "destination": "session"});
+        decision.suggestions = vec![choice(words, mode, true)];
+        assert_eq!(lasting_words(&decision, None), (words.into(), None));
     }
 
     /// A forbidden plain Allow leaves its row unable to act, and the cursor

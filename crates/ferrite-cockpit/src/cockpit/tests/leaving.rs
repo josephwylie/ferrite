@@ -37,7 +37,7 @@ fn closing_while_an_agent_works_asks_first(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(!cx.has_pending_prompt());
     view.read_with(cx, |view, cx| {
-        assert!(!view.leave_asked, "the next ⌘Q asks again");
+        assert!(!view.asking, "the next ⌘Q asks again");
         assert_eq!(
             view.cockpit.read(cx).threads(),
             vec![thread],

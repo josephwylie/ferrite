@@ -76,6 +76,7 @@ impl CockpitView {
             self.visible_indices(cx)
                 .into_iter()
                 .filter_map(|index| self.panes[index].thread())
+                .chain(self.side_chat_drawn(cx))
                 .collect()
         };
         let standing = asked
@@ -90,7 +91,7 @@ impl CockpitView {
         let (wall, focused) = if asked.due.is_empty() {
             (std::time::SystemTime::UNIX_EPOCH, None)
         } else {
-            (ferrite_core::clock::system_time(), self.focused_thread(cx))
+            (ferrite_core::clock::system_time(), self.board_thread(cx))
         };
         let due = asked
             .due
@@ -188,19 +189,19 @@ impl CockpitView {
     /// Where the kit's toasts stand, as their margins from the window's
     /// right edge and foot: over the Composer of the board's lower right
     /// Pane (`lower_right`), their right edge on its box's and their foot
-    /// `TOAST_GAP` over its stack, or over what the operator answers at its
-    /// transcript's foot when they would cover it (`toast_foot`). With no
-    /// Composer there, or the Factory or the pull requests in the board's
+    /// `TOAST_GAP` over its stack, a draft's question included, or over what
+    /// the operator answers at its transcript's foot when they would cover it
+    /// (`toast_foot`). With no Composer there, or the Factory or the pull requests in the board's
     /// place, the board's lower right corner (`TOAST_FOOT`). A sheet up
     /// holds the keys and the pointer: the row under it waits, and the
     /// toasts stay home rather than rise into its card. So do they for a
     /// row scrolled out of sight, whose bounds are as it was last drawn.
     pub(super) fn toast_home(&self, window: &Window, cx: &gpui::App) -> (Pixels, Pixels) {
-        use ferrite_ui::theme::{HEAD, TOAST_BOX_RIGHT, TOAST_FOOT, TOAST_GAP};
+        use ferrite_ui::theme::{HEAD, LH_HOME_TITLE, S6, TOAST_BOX_RIGHT, TOAST_FOOT, TOAST_GAP};
         let viewport = window.viewport_size();
         // A Pane the board does not show keeps where it was last drawn.
         let panes_shown =
-            self.cockpit.read(cx).environment_available() && self.factory().is_none() && !self.prs_shown();
+            self.cockpit.read(cx).environment_available() && !self.destination_shown();
         let panes = if panes_shown { self.pane_rects(window, cx) } else { Vec::new() };
         let answerable = !self.sheet_up(cx);
         let tall = toasts_tall(window, cx);
@@ -215,7 +216,8 @@ impl CockpitView {
                 .filter(|_| answerable && in_sight())
                 .map(|cards| (cards, answers.buttons.unwrap_or(cards)));
             let head = px(pane.y + HEAD + TOAST_GAP);
-            let foot = toast_foot(stack.top() - px(TOAST_GAP), field.right(), tall, head, answers);
+            let question = if shown.identity.draft().is_some() { LH_HOME_TITLE + S6 } else { 0. };
+            let foot = toast_foot(stack.top() - px(question + TOAST_GAP), field.right(), tall, head, answers);
             Some((field.right(), foot))
         });
         let (right, foot) = over_composer.unwrap_or_else(|| {
@@ -281,6 +283,9 @@ fn toast_foot(
         _ => home,
     }
 }
+
+/// An asked toast that stays until dismissed, by its title.
+struct LeftUp;
 
 type FreshNotice = (NoticeId, ThreadKey, bool);
 type LiveRequest = (DecisionNoticeId, ThreadKey, bool);
@@ -355,15 +360,26 @@ impl CockpitView {
                 });
             }
             Asked::Notification {
+                machine,
                 title,
                 body,
                 sound,
                 important,
             } => {
+                let title = match self.machine_label(machine, cx) {
+                    Some(machine) => format!("{machine} \u{203a} {title}"),
+                    None => title,
+                };
+                let title = SharedString::from(title);
                 let mut toast = Notification::new()
-                    .title(title)
+                    .title(title.clone())
                     .with_type(NotificationType::Info)
                     .autohide(!important);
+                // One left up is what holds now: said again, it takes the
+                // place of the last.
+                if important {
+                    toast = toast.id1::<LeftUp>(title);
+                }
                 if let Some(body) = body {
                     toast = toast.message(body);
                 }
@@ -390,31 +406,18 @@ impl CockpitView {
         self.present_account_expiries(window, cx);
     }
 
-    /// A provider's 5-hour or weekly window rising past one of the
-    /// operator's thresholds: one toast per crossing, left up — the
-    /// allowance is the account's, and every Thread on it draws it down.
-    /// It names the account where its CLI reported a name (ADR 0055).
+    /// A window of a provider's account rising past one of the
+    /// operator's thresholds: one toast per crossing, left up. It names
+    /// the window, and the account where its CLI reported a name (ADR 0055).
     /// The prototype drew none: it is a request card's words in the
-    /// card's frame (`decision::notice`), which allowance in its `WARN`
+    /// card's frame (`decision::notice`), whose allowance in its `WARN`
     /// eyebrow, how much is used as its title.
     fn present_allowance_warnings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use ferrite_core::allowance::LimitWindow;
         use ferrite_ui::theme::{FLOAT, HAIRLINE_W, LINE_2, R_CARD, S5};
         use gpui::component::notification::Notification;
         use gpui::component::WindowExt as _;
         for warning in self.cockpit.update(cx, |cockpit, _| cockpit.take_allowance_warnings()) {
-            let span = match warning.window {
-                LimitWindow::FiveHour => "5-hour",
-                LimitWindow::Weekly => "weekly",
-            };
-            let provider = ferrite_ui::provider::title(warning.provider);
-            let eyebrow = SharedString::from(format!("{provider} {span} allowance"));
-            let title = SharedString::from(format!("{:.0}% used", warning.used_fraction * 100.0));
-            let note = SharedString::from(allowance_note(
-                warning.threshold,
-                provider,
-                warning.name.as_deref(),
-            ));
+            let [eyebrow, title, note] = allowance_words(&warning).map(SharedString::from);
             window.push_notification(
                 Notification::new()
                     .content(move |_, _, _| {
@@ -493,15 +496,16 @@ impl CockpitView {
             Verb::OpenThread(thread) => self.land_on_thread(thread, cx),
             Verb::Open(machine, id) => {
                 self.drop_toast(machine, &ferrite_nav::notifications::RowTarget::Notice(id), cx);
-                if let Some((_, landed)) = self
+                if let Some((thread, landed)) = self
                     .cockpit
                     .update(cx, |cockpit, _| cockpit.open_notice(machine, id))
                 {
                     self.when_answered(
                         landed,
-                        |view, landed, cx| {
+                        move |view, landed, cx| {
                             if landed.is_ok() {
                                 view.sync_panes(cx);
+                                view.land_on_side_chat(thread, cx);
                                 cx.notify();
                             }
                         },
@@ -558,6 +562,7 @@ impl CockpitView {
                         move |view, landed, cx| {
                             if landed.is_ok() {
                                 view.sync_panes(cx);
+                                view.land_on_side_chat(thread, cx);
                                 view.select_subject_from_notice(thread, subject, cx);
                             } else {
                                 pending(view, cx);
@@ -767,14 +772,14 @@ impl CockpitView {
     }
 }
 
-/// What an allowance warning's toast says under its use: the threshold it
-/// passed, and who draws on the allowance.
-fn allowance_note(threshold: u8, provider: &str, account: Option<&str>) -> String {
-    let who = match account {
-        Some(name) => format!("Thread on {name}"),
-        None => format!("{provider} Thread"),
-    };
-    format!("Past your {threshold}% warning. Every {who} draws on it.")
+/// What an allowance warning's toast says: its eyebrow, title and note.
+fn allowance_words(warning: &ferrite_core::allowance::AllowanceWarning) -> [String; 3] {
+    let account = warning.name.as_ref().map(|name| format!(" on {name}")).unwrap_or_default();
+    [
+        format!("{} allowance", ferrite_ui::provider::title(warning.provider)),
+        format!("{:.0}% used", warning.used_fraction * 100.0),
+        format!("{}{account} is past your {}% warning.", warning.window.name(), warning.threshold),
+    ]
 }
 
 /// What an expiry toast says of the account and the machine it is on.
@@ -792,15 +797,32 @@ mod tests {
         layout::Rect { x, y, w, h }
     }
 
+    /// Its heading is short whatever the window is called; the note, which
+    /// wraps, names the window and the account.
     #[test]
-    fn a_warning_says_its_account_where_one_is_named() {
+    fn a_warning_names_its_window_and_its_account() {
+        use ferrite_core::allowance::{AllowanceWarning, LimitWindow};
+        let warning = |window: LimitWindow, name: Option<&str>| {
+            allowance_words(&AllowanceWarning {
+                provider: ferrite_core::provider::Provider::Codex,
+                account: ferrite_core::account::Account::Cli,
+                name: name.map(str::to_owned),
+                window,
+                threshold: 80,
+                used_fraction: 0.82,
+            })
+        };
         assert_eq!(
-            allowance_note(80, "Claude", Some("work@example.com")),
-            "Past your 80% warning. Every Thread on work@example.com draws on it."
+            warning(LimitWindow::weekly().of("GPT-5.3-Codex-Spark"), Some("work@example.com")),
+            [
+                "Codex allowance",
+                "82% used",
+                "Weekly \u{b7} GPT-5.3-Codex-Spark on work@example.com is past your 80% warning."
+            ]
         );
         assert_eq!(
-            allowance_note(80, "Claude", None),
-            "Past your 80% warning. Every Claude Thread draws on it."
+            warning(LimitWindow::five_hour(), None),
+            ["Codex allowance", "82% used", "5-hour is past your 80% warning."]
         );
     }
 

@@ -2,7 +2,9 @@
 //! selects a passage of the transcript (anyone's words, the operator's or
 //! the agent's) ends with a glass button at the pointer, `Cite`, which
 //! quotes the passage into the Composer (`TranscriptEvent::Reply`, a Reply
-//! card in the Pane's tray). A passage too long to quote offers a disabled
+//! card in the Pane's tray). Beside it `Ask in side chat`, where the agent
+//! can start one, puts the passage in the Thread's side chat instead
+//! (`TranscriptEvent::AskAside`). A passage too long to quote offers a disabled
 //! `Shorten selection` instead.
 //!
 //! The button is placed just past where the mouse went up (`S2` right,
@@ -10,7 +12,7 @@
 //! `SELECTION_CITE_EDGE`; where the pointer is not on the selection (a
 //! keyboard or a far release) it stands at the selection's last line's end,
 //! `SELECTION_CITE_BELOW` under it. It shows at once, or
-//! `SELECTION_CITE_MULTI_CLICK_MS` after a double or triple click. A press
+//! `DOUBLE_PRESS_MS` after a double or triple click. A press
 //! clears the selection (the text selection's capture phase), so the
 //! button acts on the press, not the click. It goes when the selection
 //! does (a press anywhere else), on Escape, and a scroll fades it out over
@@ -67,10 +69,41 @@ impl TranscriptView {
         &mut self,
         event: &MouseDownEvent,
         _: &mut Window,
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
         if event.button == MouseButton::Left {
-            self.pressed_at = Some(event.position);
+            self.hold_selection(true, cx);
+        }
+    }
+
+    /// A left press anywhere else: a drag from there selects nothing here.
+    pub(super) fn pressed_elsewhere(
+        &mut self,
+        event: &MouseDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.button == MouseButton::Left {
+            self.hold_selection(false, cx);
+        }
+    }
+
+    /// Whether a drag selects this transcript's text. The press says, before
+    /// the drag it begins: the keyboard follows only a frame later, by when
+    /// the drag would have begun in the text that had it.
+    fn hold_selection(&mut self, holds: bool, cx: &mut Context<Self>) {
+        if self.holds_selection != holds {
+            self.holds_selection = holds;
+            self.document.set_scope(self.selection_scope(), cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn selection_scope(&self) -> gpui::base::TextSelectionScopeId {
+        if self.holds_selection {
+            gpui::base::TextSelectionScopeId::default()
+        } else {
+            self.input.presentation.selection_scope
         }
     }
 
@@ -82,13 +115,13 @@ impl TranscriptView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.pressed_at = None;
-        if !self.input.presentation.focused || !self.input.presentation.quotes {
+        // A drag that began in another chat selected that one's words.
+        if !self.holds_selection || !self.input.presentation.focused || !self.input.presentation.quotes {
             return;
         }
         let at = event.position;
         let delay = if event.click_count >= 2 {
-            Duration::from_millis(theme::SELECTION_CITE_MULTI_CLICK_MS)
+            Duration::from_millis(theme::DOUBLE_PRESS_MS)
         } else {
             Duration::ZERO
         };
@@ -183,6 +216,14 @@ impl TranscriptView {
             reply.selector = Some(ferrite_core::replies::Selector { part, start: selector.start, end: selector.end, prefix: selector.prefix, suffix: selector.suffix });
         }
         cx.emit(TranscriptEvent::Reply(reply, block, anchor));
+        cx.notify();
+    }
+
+    /// The passage goes to the Thread's side chat.
+    fn ask_aside(&mut self, passage: String, _: Option<BlockId>, window: &mut Window, cx: &mut Context<Self>) {
+        gpui::base::TextSelection::clear(window, cx);
+        self.reply = None;
+        cx.emit(TranscriptEvent::AskAside(Reply::new(passage, "")));
         cx.notify();
     }
 
@@ -402,7 +443,16 @@ impl TranscriptView {
             }
             None => 1.,
         };
-        let size = cite_size(reply.passage.is_none(), window);
+        // What can fork at a message can fork whole, which a side chat is.
+        let aside = reply.passage.clone().filter(|_| self.input.presentation.rewind.is_some());
+        let size = pills_size(
+            match (&reply.passage, &aside) {
+                (None, _) => &[(None, TOO_LONG)],
+                (Some(_), None) => &[CITE],
+                (Some(_), Some(_)) => &[CITE, ASIDE],
+            },
+            window,
+        );
         let rects = gpui::base::TextSelection::painted_bounds(window, cx);
         let place = cite_place(
             self.scroll.list_state().viewport_bounds(),
@@ -423,26 +473,29 @@ impl TranscriptView {
         )));
         // On the press, not the click: the press clears the selection,
         // and with it this button, before a release could land on it.
+        type Act = fn(&mut TranscriptView, String, Option<BlockId>, &mut Window, &mut Context<TranscriptView>);
+        let pill = |face: PillFace, id: &'static str, passage: String, act: Act| {
+            let weak = weak.clone();
+            cite_pill(&namespace, face, id).when(!fading, |button| {
+                button.on_mouse_down(
+                    MouseButton::Left,
+                    move |_: &MouseDownEvent, window: &mut Window, cx: &mut gpui::App| {
+                        cx.stop_propagation();
+                        let passage = passage.clone();
+                        let _ = weak.update(cx, |view, cx| act(view, passage, block, window, cx));
+                    },
+                )
+            })
+        };
         let cite = match passage {
-            Some(passage) => cite_pill(&namespace, Some(icons::QUOTE), "Cite")
-                .when(!fading, |button| {
-                    let weak = weak.clone();
-                    button.on_mouse_down(
-                        MouseButton::Left,
-                        move |_: &MouseDownEvent, window: &mut Window, cx: &mut gpui::App| {
-                            cx.stop_propagation();
-                            let passage = passage.clone();
-                            let _ = weak.update(cx, |view, cx| {
-                                view.cite_passage(passage, block, window, cx)
-                            });
-                        },
-                    )
-                }),
-            None => cite_pill(&namespace, None, "Shorten selection")
+            Some(passage) => pill(CITE, "selection-reply-quote", passage, Self::cite_passage),
+            None => cite_pill(&namespace, (None, TOO_LONG), "selection-reply-quote")
                 .cursor_default()
                 .opacity(0.5)
-            .tooltip(ferrite_ui::menu::tooltip("Selection is too long to cite")),
+                .tooltip(ferrite_ui::menu::tooltip("Selection is too long to cite")),
         };
+        let aside = aside.map(|passage| pill(ASIDE, "selection-reply-aside", passage, Self::ask_aside));
+        let pills = gpui::div().flex().gap(px(theme::S2)).child(cite).children(aside);
         let row = gpui::div()
             .id(id)
             .debug_selector(|| "selection-reply".into())
@@ -454,7 +507,7 @@ impl TranscriptView {
             })
             .child(motion::fade_in(
                 SharedString::from(format!("selection-reply-in-{namespace}")),
-                cite,
+                pills,
                 motion::POPOVER_IN,
                 1.,
             ));
@@ -521,42 +574,46 @@ fn cite_place(
     )
 }
 
-/// The pill's size (`pill::Pill::Cite`): `CTL_SM` tall, its words shaped
-/// at `T_SM` after Cite's icon, each side padded `S4`.
-fn cite_size(too_long: bool, window: &mut Window) -> Size<Pixels> {
+/// A pill's glyph and words.
+type PillFace = (Option<&'static str>, &'static str);
+
+const CITE: PillFace = (Some(icons::QUOTE), "Cite");
+const ASIDE: PillFace = (Some(icons::MESSAGES_SQUARE), "Ask in side chat");
+const TOO_LONG: &str = "Shorten selection";
+
+/// The row's size: each pill (`pill::Pill::Cite`) `CTL_SM` tall, its words
+/// shaped at `T_SM` after its icon, each side padded `S4`, `S2` between.
+fn pills_size(pills: &[PillFace], window: &mut Window) -> Size<Pixels> {
     let mut face = window.text_style();
     face.font_family = theme::FONT_UI.into();
     face.font_weight = theme::W_LABEL;
-    let words = if too_long { "Shorten selection" } else { "Cite" };
-    let mut width = window
-        .text_system()
-        .shape_line(
-            words.into(),
-            px(theme::T_SM),
-            &[face.to_run(words.len())],
-            None,
-        )
-        .width()
-        + px(2. * theme::S4);
-    if !too_long {
-        width += px(theme::ICON_SM + theme::S3);
+    let mut width = px(theme::S2) * pills.len().saturating_sub(1) as f32;
+    for (glyph, words) in pills {
+        width += window
+            .text_system()
+            .shape_line((*words).into(), px(theme::T_SM), &[face.to_run(words.len())], None)
+            .width()
+            + px(2. * theme::S4);
+        if glyph.is_some() {
+            width += px(theme::ICON_SM + theme::S3);
+        }
     }
     gpui::size(width.ceil(), px(theme::CTL_SM))
 }
 
-/// The Cite pill (`pill::Pill::Cite`).
+/// A pill of the row (`pill::Pill::Cite`), selected as `id`.
 fn cite_pill(
     namespace: &str,
-    glyph: Option<&'static str>,
-    label: &'static str,
+    (glyph, label): PillFace,
+    id: &'static str,
 ) -> gpui::Stateful<ferrite_ui::glass::GlassSurface> {
     ferrite_ui::pill::glass_pill(
-        SharedString::from(format!("selection-reply-quote-{namespace}")),
+        SharedString::from(format!("{id}-{namespace}")),
         ferrite_ui::pill::Pill::Cite,
         glyph,
         label,
     )
-    .debug_selector(|| "selection-reply-quote".into())
+    .debug_selector(move || id.into())
 }
 
 #[cfg(test)]

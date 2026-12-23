@@ -3,9 +3,8 @@
 
 use super::*;
 use ferrite_core::account::Account;
-use ferrite_core::transcript::RateLimits;
 use ferrite_ui::components::MenuItem;
-use ferrite_core::{ContextDetails, RateLimitWindow};
+use ferrite_core::{RateLimitWindow, RateLimits};
 
 /// What a Composer's usage ring and its card read: the windows of the
 /// account shown, its plan where it was named, and the accounts its Thread
@@ -69,8 +68,8 @@ impl AccountChoices {
 /// The footer's plan-usage ring (Claude's): the fullest window of the
 /// account shown, drawn round a `CONTEXT_RING` circle in an icon button's
 /// square (`components::icon_frame`, the prototype's `.ib`). Under the
-/// pointer its tooltip reads that window in one line (`Weekly · all
-/// models: 17% · Resets Tue 3:30 pm`); `press` opens its card
+/// pointer its tooltip reads that window in one line (`Weekly:
+/// 17% · Resets Tue 3:30 pm`); `press` opens its card
 /// (`plan_usage_card`) through `door`, which the box wears while it is up.
 /// None while no window is reported and there is no account to choose: no
 /// reading is invented. Context fill is the side panel's.
@@ -82,15 +81,14 @@ pub fn plan_usage_ring(
     cx: &gpui::App,
 ) -> Option<impl IntoElement> {
     let now = ferrite_core::clock::system_time();
-    let fullest =
-        plan_windows(usage.limits).max_by(|a, b| a.1.used_fraction.total_cmp(&b.1.used_fraction));
+    let fullest = usage.limits.iter().max_by(|a, b| a.used_fraction.total_cmp(&b.used_fraction));
     if fullest.is_none() && usage.accounts.is_none() {
         return None;
     }
-    let used = fullest.map_or(0., |(_, limit, _)| limit.used_fraction.clamp(0., 1.));
+    let used = fullest.map_or(0., |limit| limit.used_fraction.clamp(0., 1.));
     let tip = match fullest {
-        Some((name, limit, span)) => std::iter::once(format!("{name}: {}", percent(used)))
-            .chain(reset_label(limit.resets_at, span, now).map(|reset| reset.to_string()))
+        Some(limit) => std::iter::once(format!("{}: {}", limit.window.name(), percent(used)))
+            .chain(reset_label(limit, now).map(|reset| reset.to_string()))
             .collect::<Vec<_>>()
             .join(" \u{b7} "),
         None => "Plan usage".into(),
@@ -115,61 +113,9 @@ pub fn plan_usage_ring(
     Some(door.hung(div().flex().child(trigger)))
 }
 
-/// A plan-usage card opened from `trigger` (the nav foot's Usage button):
-/// the ring's popover, rising from the trigger's top-left corner.
-pub fn plan_usage_popover(
-    id: impl Into<gpui::ElementId>,
-    trigger: impl IntoElement,
-    limits: RateLimits,
-) -> impl IntoElement {
-    let now = ferrite_core::clock::system_time();
-    gpui::component::popover::Popover::new(id)
-        .appearance(false)
-        .anchor(gpui::Anchor::BottomLeft)
-        .bottom(px(theme::S4))
-        .trigger(PlainTrigger(trigger.into_any_element()))
-        .content(move |_, _, _| plan_usage_card(limits, None, now, None))
-}
-
-/// A popover's trigger drawn as it is, never in the kit's selected face.
-struct PlainTrigger(gpui::AnyElement);
-
-impl gpui::component::Selectable for PlainTrigger {
-    fn selected(self, _: bool) -> Self {
-        self
-    }
-
-    fn is_selected(&self) -> bool {
-        false
-    }
-}
-
-impl IntoElement for PlainTrigger {
-    type Element = gpui::AnyElement;
-
-    fn into_element(self) -> Self::Element {
-        self.0
-    }
-}
-
 /// The ring's reading: the fullest window reported, or None.
-pub fn plan_usage_fraction(limits: RateLimits) -> Option<f32> {
-    plan_windows(limits)
-        .map(|(_, limit, _)| limit.used_fraction.clamp(0., 1.))
-        .reduce(f32::max)
-}
-
-/// The account windows the provider reported, as the popover names them,
-/// with their spans.
-fn plan_windows(
-    limits: RateLimits,
-) -> impl Iterator<Item = (&'static str, RateLimitWindow, Duration)> {
-    [
-        ("5-hour \u{b7} all models", limits.five_hour, 5 * 3_600),
-        ("Weekly \u{b7} all models", limits.weekly, 7 * 86_400),
-    ]
-    .into_iter()
-    .filter_map(|(name, limit, span)| Some((name, limit?, Duration::from_secs(span))))
+pub fn plan_usage_fraction(limits: &RateLimits) -> Option<f32> {
+    limits.iter().map(|limit| limit.used_fraction.clamp(0., 1.)).reduce(f32::max)
 }
 
 /// A share as the usage surfaces print it: `18%`.
@@ -180,19 +126,20 @@ fn percent(fraction: f32) -> String {
 /// The ring's popover, the prototype's usage float: the float's heading
 /// (`menu::section`) naming the plan where the provider did, then each
 /// reported window (`.urow`) — its name and the share used in `TEXT_3`,
-/// its meter (`components::meter`) in `usage_bar_ink`, and when it resets
+/// its meter (`components::paced_meter`) in `usage_bar_ink`, and when it resets
 /// (`Resets Tue 3:30 pm`) in 11px `TEXT_3`, all inside the float's
 /// `USAGE_POP_W` column, wider where an account's name needs it, then
 /// `accounts`, a Thread's Account section
-/// (`account_section`), where it has one. No `See all`: nothing in Ferrite
-/// stands behind it.
+/// (`account_section`), where it has one.
 pub fn plan_usage_card(
-    limits: RateLimits,
+    limits: &RateLimits,
     plan: Option<SharedString>,
     now: SystemTime,
     accounts: Option<Div>,
 ) -> Div {
-    let window = |(name, limit, span): (&'static str, RateLimitWindow, Duration)| {
+    let window = |limit: &RateLimitWindow| {
+        let name = limit.window.name();
+        let mark = SharedString::from(format!("plan-usage-pace-{name}"));
         let used = limit.used_fraction.clamp(0., 1.);
         let reading = percent(used);
         let selector = format!("plan-usage-{}", reading.trim_end_matches('%'));
@@ -216,8 +163,11 @@ pub fn plan_usage_card(
                             .child(reading),
                     )),
             )
-            .child(components::meter(used, usage_bar_ink(used)).mt(px(theme::S3)))
-            .children(reset_label(limit.resets_at, span, now).map(|reset| {
+            .child(
+                components::paced_meter(mark, used, usage_bar_ink(used), limit.pace(now), theme::FLOAT)
+                    .mt(px(theme::S3)),
+            )
+            .children(reset_label(limit, now).map(|reset| {
                 div()
                     .text_size(px(theme::T_XS))
                     .line_height(px(theme::LH_SM))
@@ -246,7 +196,7 @@ pub fn plan_usage_card(
                     None,
                     None,
                 ))
-                .children(plan_windows(limits).map(window))
+                .children(limits.iter().map(window))
                 .children(accounts),
         )
 }
@@ -325,24 +275,14 @@ impl RenderOnce for UsageRing {
 }
 
 /// When a subscription window resets, as the popover reads it: `Resets
-/// 3:30 pm` today, `Resets Tue 3:30 pm` later in the week. Providers
-/// disagree on the field's units, so only a future value inside the
-/// window's own span is read as a Unix instant: a guess is worse than none.
-pub fn reset_label(
-    resets_at: Option<u64>,
-    span: Duration,
-    now: SystemTime,
-) -> Option<SharedString> {
-    let seconds = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-    let at = resets_at?;
-    at.checked_sub(seconds)
-        .filter(|remaining| (1..=span.as_secs()).contains(remaining))?;
-    let at = UNIX_EPOCH + Duration::from_secs(at);
+/// 3:30 pm` today, `Resets Tue 3:30 pm` later in the week.
+pub fn reset_label(limit: &RateLimitWindow, now: SystemTime) -> Option<SharedString> {
+    let at = now + limit.remaining(now)?;
     Some(format!("Resets {}", ferrite_core::clock::day_label(at, now)).into())
 }
 
 /// A token count as the Overview reads it: only as precise as it needs to
-/// be — `640`, `1.5k`, `64k`, `109.9k`, `1.2M`.
+/// be — `640`, `1.5k`, `64k`, `109.9k`, `1.2M`, `3.4B`.
 pub fn compact_count(count: u64) -> String {
     fn trimmed(value: f64) -> String {
         let text = format!("{value:.1}");
@@ -351,7 +291,8 @@ pub fn compact_count(count: u64) -> String {
     match count {
         0..=999 => count.to_string(),
         1_000..=999_999 => format!("{}k", trimmed(count as f64 / 1_000.)),
-        _ => format!("{}M", trimmed(count as f64 / 1_000_000.)),
+        1_000_000..=999_999_999 => format!("{}M", trimmed(count as f64 / 1_000_000.)),
+        _ => format!("{}B", trimmed(count as f64 / 1_000_000_000.)),
     }
 }
 
@@ -367,7 +308,7 @@ fn category_in_window(name: &str) -> bool {
 /// category that takes room — Claude's Free space is what the window has
 /// left, so the window's contents and it add up to the window. A breakdown
 /// without Free space leaves the window unknown: a guess is worse than none.
-pub(super) fn context_window(
+pub fn context_window(
     reported: Option<u64>,
     categories: &[ferrite_core::ContextCategory],
 ) -> Option<u64> {
@@ -386,48 +327,6 @@ pub(super) fn context_window(
     (window > 0).then_some(window)
 }
 
-/// The Overview's Context, the prototype's: `27% used · 109.9k / 400k` in
-/// 12 `TEXT_3`, then a `meter` `METER_TOP` under it, its fill in
-/// `context_ink`. A window the provider does not size reads its count
-/// alone (`64k tokens`), over no meter. Counts are reported values, never
-/// estimates.
-pub fn context_reading(usage: ferrite_core::transcript::Usage, details: Option<&ContextDetails>) -> Div {
-    let categories = details.map_or(&[][..], |details| details.categories.as_slice());
-    let current = usage.total_tokens;
-    let window = context_window(usage.context_window, categories);
-    let words = match window {
-        Some(window) => format!(
-            "{} used \u{b7} {} / {}",
-            percent(current as f32 / window as f32),
-            compact_count(current),
-            compact_count(window),
-        ),
-        None => format!("{} tokens", compact_count(current)),
-    };
-    div()
-        .debug_selector(move || format!("context-usage-current-{current}"))
-        .flex()
-        .flex_col()
-        .child(
-            components::tabular(div())
-                .debug_selector(move || match window {
-                    Some(window) => format!("context-usage-maximum-{window}"),
-                    None => "context-usage-maximum-unknown".into(),
-                })
-                .text_size(px(theme::T_SM))
-                .line_height(px(theme::LH_SM))
-                .text_color(rgb(TEXT_3))
-                .child(words),
-        )
-        .children(window.map(|window| {
-            let fraction = current as f32 / window as f32;
-            let share = percent(fraction);
-            components::meter(fraction, context_ink(fraction))
-                .debug_selector(move || format!("context-usage-context-{}", share.trim_end_matches('%')))
-                .mt(px(theme::METER_TOP))
-        }))
-}
-
 /// A usage reading's ink: neutral `TEXT` until the window runs tight
 /// (`USAGE_TIGHT`), then `WARN`. There is no `DANGER` step: a full
 /// window stops nothing until the provider says so. Colour is state; a
@@ -444,18 +343,6 @@ pub fn usage_ink(fraction: f32) -> u32 {
 /// the window runs tight (`USAGE_TIGHT`), then `WARN`.
 fn usage_bar_ink(fraction: f32) -> u32 {
     if fraction >= theme::USAGE_TIGHT {
-        WARN
-    } else {
-        theme::TEXT_2
-    }
-}
-
-/// The context meter's fill: `TEXT_2` while the window has room, `WARN`
-/// from `CTX_METER_WARN`, `DANGER` from `CTX_METER_FULL`.
-pub fn context_ink(fraction: f32) -> u32 {
-    if fraction >= theme::CTX_METER_FULL {
-        DANGER
-    } else if fraction >= theme::CTX_METER_WARN {
         WARN
     } else {
         theme::TEXT_2

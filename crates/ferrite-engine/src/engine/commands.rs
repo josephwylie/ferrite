@@ -44,6 +44,7 @@ impl Engine {
                 | Op::CancelQueued { .. }
                 | Op::TakeRecovered { .. }
                 | Op::Recall { .. }
+                | Op::LocalServers { .. }
         );
         if let Some(thread) = op.thread().filter(|_| !routine) {
             self.hold(thread);
@@ -75,8 +76,9 @@ impl Engine {
                 thread,
                 text,
                 prompt_id,
+                follow_up,
             } => {
-                if self.queue_as(*thread, text.clone(), prompt_id.as_deref()) {
+                if self.queue_as(*thread, text.clone(), prompt_id.as_deref(), *follow_up) {
                     Ok(None)
                 } else {
                     Err(failed("the provider did not take the prompt"))
@@ -210,6 +212,11 @@ impl Engine {
             } => Err(failed("Watching a pull request needs the Ferrite server.")),
             // Only a Server follows Delegates (ADR 0047).
             Op::CancelDelegate { .. } => Err(failed("Cancelling a Delegate needs the Ferrite server.")),
+            Op::LocalServers { thread } => self
+                .local_servers(*thread)
+                .servers()
+                .map(|servers| Some(Done::LocalServers { servers }))
+                .map_err(failed),
             Op::WatchPr {
                 thread,
                 url,
@@ -302,9 +309,11 @@ impl Engine {
             | Op::Tree { .. }
             | Op::Changes { .. }
             | Op::ListRepo { .. }
+            | Op::MachineLoad
             | Op::Repositories
             | Op::ListCommands { .. }
             | Op::ListSessions { .. }
+            | Op::UsageHistory
             | Op::ReviewDiff { .. }
             | Op::ReviewRead { .. }
             | Op::ReviewPullRequestDiff { .. }
@@ -312,6 +321,7 @@ impl Engine {
             | Op::SearchRepo { .. }
             | Op::ReadFile { .. }
             | Op::ReviewPullRequest { .. }
+            | Op::WritePullRequest { .. }
             | Op::ListPullRequests { .. }
             | Op::ListFiles { .. }
             | Op::ListBases { .. }

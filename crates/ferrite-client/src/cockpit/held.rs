@@ -14,13 +14,16 @@ use std::time::{Duration, Instant, SystemTime};
 
 use super::{mirror, parked, remote, shared, Ask, Asked, Said, Unread};
 use ferrite_core::clock::ServerClock;
+use ferrite_core::local_server::LocalServer;
 use ferrite_core::machine::Bridge;
+use ferrite_core::machine_load::MachineLoad;
 use ferrite_core::pane_update::PaneUpdate;
 use ferrite_core::protocol::{
     CliAction, Done, GitHubAsk, Op, ReviewPullRequest, ReviewPullRequests, ServerMessage, WireError,
     WirePrFilter,
 };
 use ferrite_core::provider::Provider;
+use ferrite_core::pull_request::PrWrite;
 use ferrite_core::roster::{BootstrapResult, Bootstrapped, DraftId, Roster};
 use ferrite_core::{MachineId, MachineKey, ProjectKey, ThreadId, ThreadKey};
 use ferrite_reviewr::ferrite::{Bases, FileSides, Read};
@@ -197,11 +200,12 @@ impl HeldMachine {
             account,
             name,
             window,
+            other,
             threshold,
             used_fraction,
         } = &message
         {
-            if let (Ok(window), Ok(account)) = ((*window).try_into(), account.try_into()) {
+            if let (Some(window), Ok(account)) = (window.named(other.as_ref()), account.try_into()) {
                 said.allowance_warnings
                     .push(ferrite_core::allowance::AllowanceWarning {
                         provider: *provider,
@@ -241,6 +245,7 @@ impl HeldMachine {
                 sound,
                 important,
             } => said.asked.push(Asked::Notification {
+                machine: self.id,
                 title: title.clone(),
                 body: body.clone(),
                 sound: sound.sound(),
@@ -381,7 +386,7 @@ impl HeldMachine {
         self.mirrors
             .threads()
             .into_iter()
-            .chain(self.parked.thread_ids())
+            .chain(self.parked.named().into_iter().flatten().copied())
     }
 
     /// Its Server, for what only a Server does.
@@ -436,6 +441,10 @@ pub(super) trait Link {
     /// (`Capability::Endpoints`). One that does not is never given one:
     /// it would keep it as a subscription.
     fn holds_endpoints(&self) -> bool;
+
+    /// Whether its Engine gives back the prompts of a parked Thread that no
+    /// agent read (`Capability::GivesBack`).
+    fn gives_back(&self) -> bool;
 
     /// Whether an act is carried out by the time it returns, so what it
     /// changed is the window's to take in at once (`Cockpit::settle`). A
@@ -494,6 +503,10 @@ pub(super) trait Link {
     /// found by its machine's Server (ADR 0049).
     fn list_sessions(&mut self, cap: usize) -> Ask<ferrite_core::session_file::Found>;
 
+    /// What its machine's provider CLIs spent, as far as its Server has
+    /// counted.
+    fn usage_history(&mut self) -> Ask<ferrite_core::usage_history::UsageHistory>;
+
     /// The commands `provider`'s CLI on its machine finds in `cwd` there.
     fn list_commands(
         &mut self,
@@ -537,6 +550,8 @@ pub(super) trait Link {
         request: ferrite_core::file_operations::Request,
     ) -> io::Result<Receiver<io::Result<ferrite_core::file_operations::Reply>>>;
 
+    fn machine_load(&mut self) -> io::Result<Receiver<io::Result<MachineLoad>>>;
+
     fn repositories(&mut self) -> io::Result<Receiver<io::Result<ferrite_core::protocol::Repositories>>>;
 
     fn review_diff(&mut self, path: &Path, read: &Read) -> io::Result<Receiver<io::Result<Vec<FileSides>>>>;
@@ -557,7 +572,15 @@ pub(super) trait Link {
         &mut self,
         path: &Path,
         number: Option<u64>,
+        url: Option<&str>,
     ) -> io::Result<Receiver<io::Result<ReviewPullRequest>>>;
+
+    fn write_pull_request(
+        &mut self,
+        path: &Path,
+        url: &str,
+        write: PrWrite,
+    ) -> io::Result<Receiver<io::Result<()>>>;
 
     fn list_pull_requests(
         &mut self,
@@ -581,6 +604,9 @@ pub(super) trait Link {
 
     /// A `cancel_delegate`: answered once it is cancelled.
     fn cancel_delegate(&mut self, op: Op) -> io::Result<Receiver<io::Result<()>>>;
+
+    /// The servers `thread`'s agent has listening on its machine.
+    fn local_servers(&mut self, thread: ThreadId) -> io::Result<Receiver<io::Result<Vec<LocalServer>>>>;
 
     /// What a GitHub start's picker lists (#225).
     fn github_names(&mut self, ask: GitHubAsk) -> io::Result<Receiver<io::Result<Vec<String>>>>;

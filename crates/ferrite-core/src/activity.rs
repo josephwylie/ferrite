@@ -24,6 +24,10 @@ impl AgentKey {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+    fn is_claudes(&self) -> bool {
+        serde_json::from_str::<(Provider, String, String)>(&self.0)
+            .is_ok_and(|(provider, ..)| provider == Provider::Claude)
+    }
     /// The provider's own id this key was made from (`new`'s `native`):
     /// for a Claude agent, the tool call that started it.
     fn native(&self) -> Option<String> {
@@ -345,6 +349,15 @@ pub enum ActivityInput {
         subject: Subject,
         timings: HashMap<String, Duration>,
     },
+    /// How long the turn of `subject` that runs at `at` has run, and the
+    /// calls it has open, each with how long: what a replay of the log
+    /// cannot say.
+    Running {
+        subject: Subject,
+        turn: Option<Duration>,
+        calls: HashMap<String, Duration>,
+        at: Instant,
+    },
     /// Keep this projection resident before replaying its stored content.
     Retain(Subject),
     /// Forget only the rendered projection; identity/runtime/Decisions survive.
@@ -531,11 +544,21 @@ impl SubjectState {
                     }
                 }
             }
-            // A launch into the background: its clock runs on to the handback.
+            // A launch into the background: its clock counts from here to
+            // the handback, not from the call, which an approval may hold.
             Input::Event(SessionEvent::ToolCompleted {
+                id,
                 result: ToolResult::Background { .. },
                 ..
-            }) => {}
+            }) => {
+                let launches = self
+                    .transcript
+                    .tool(id)
+                    .is_some_and(|tool| tool.state == transcript::ToolState::Running && tool.background.is_none());
+                if live && launches {
+                    self.timings.insert(id.clone(), ToolTiming::Running(at));
+                }
+            }
             Input::Event(SessionEvent::ToolCompleted { id, result, .. }) => {
                 if !self.retained {
                     // Completed timings belong to cached transcript history.
@@ -612,6 +635,25 @@ impl SubjectState {
                 ToolTiming::Done(total) => *total,
             })
         })
+    }
+
+    /// The calls that run at `at`, and for how long each has.
+    fn running_calls(&self, at: Instant) -> HashMap<String, Duration> {
+        self.transcript
+            .blocks()
+            .iter()
+            .filter_map(|block| match &block.body {
+                transcript::Body::Tool(tool) if tool.state == transcript::ToolState::Running => {
+                    match self.timings.get(&tool.call)? {
+                        ToolTiming::Running(since) => {
+                            Some((tool.call.clone(), at.saturating_duration_since(*since)))
+                        }
+                        ToolTiming::Done(_) => None,
+                    }
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     /// Whether `call` launched background work that has not reported back.
@@ -1291,6 +1333,31 @@ impl Activity {
                     }
                 }
             }
+            ActivityInput::Running { subject, turn, calls, at } => {
+                let Some(state) = self.state_mut(&subject) else {
+                    return ActivityUpdate {
+                        rejected: true,
+                        ..ActivityUpdate::default()
+                    };
+                };
+                let since = |elapsed| at.checked_sub(elapsed).unwrap_or(at);
+                if let Some(elapsed) = turn {
+                    state.transcript.resume_turn(since(elapsed));
+                }
+                let mut blocks = transcript::Update::default();
+                for (call, elapsed) in calls {
+                    if let Some(block) = state.transcript.resume_tool(&call) {
+                        blocks.dirty.push(block);
+                        state.timings.insert(call, ToolTiming::Running(since(elapsed)));
+                    }
+                }
+                state.timings_revision = state.timings_revision.saturating_add(1);
+                ActivityUpdate {
+                    changed: vec![subject.clone()],
+                    blocks: vec![(subject, blocks)],
+                    ..ActivityUpdate::default()
+                }
+            }
             ActivityInput::Retain(subject) => self.retain(subject),
             ActivityInput::Evict(subject) => self.evict(subject),
             ActivityInput::DrainHighlights => self.drain_highlights(),
@@ -1300,6 +1367,12 @@ impl Activity {
     }
 
     fn replay_event(&mut self, event: ActivityEvent) -> ActivityUpdate {
+        if self.only_a_call(&event) {
+            return ActivityUpdate {
+                rejected: true,
+                ..ActivityUpdate::default()
+            };
+        }
         let subject = match &event {
             ActivityEvent::Content { key, .. }
             | ActivityEvent::HistoryContent { key, .. }
@@ -1982,6 +2055,45 @@ impl Activity {
         update
     }
 
+    /// Whether a saved `event` names an agent nothing has shown to be one.
+    /// Ferrite once took a Claude call's heartbeat for an agent's word, and
+    /// logs keep what it wrote then: a key with nothing said of it, the
+    /// heartbeat, and the end of the call's own task. An agent's first word,
+    /// its work or a fact about it is none of these, and introduces it.
+    fn only_a_call(&self, event: &ActivityEvent) -> bool {
+        let key = match event {
+            ActivityEvent::Discovered(info) if *info == AgentInfo::new(info.key.clone()) => {
+                &info.key
+            }
+            ActivityEvent::Status { key, state }
+                if !matches!(
+                    state,
+                    AgentStatus::Pending | AgentStatus::Working | AgentStatus::Waiting
+                ) =>
+            {
+                key
+            }
+            ActivityEvent::Content { key, event, .. }
+            | ActivityEvent::HistoryContent { key, event, .. }
+                if matches!(
+                    event,
+                    ExecutionEvent::Notice { .. }
+                        | ExecutionEvent::Progress {
+                            event: crate::progress::ProgressEvent::Tool { .. }
+                        }
+                ) =>
+            {
+                key
+            }
+            ActivityEvent::CompletionObservation {
+                subject: Subject::Subagent(key),
+                ..
+            } => key,
+            _ => return false,
+        };
+        !self.agents.contains_key(&self.resolve(key)) && key.is_claudes()
+    }
+
     fn ensure_agent(&mut self, key: AgentKey) -> bool {
         if self.agents.contains_key(&key) {
             return true;
@@ -2428,7 +2540,8 @@ impl<'a> ActivityView<'a> {
             || self.main().transcript().progress().working_background() > 0
     }
     /// What runs right now, as the inputs that say so: Main's turn, its
-    /// background tasks (shells, monitors) and each live Subagent's status.
+    /// background tasks (shells, monitors), each live Subagent's status,
+    /// and how long each one's turn and open calls have run.
     /// A replay never reads anything as running and a `Connect` retires
     /// what it did read, so a watcher fed the log is told these after.
     pub fn now(self, at: Instant) -> Vec<ActivityInput> {
@@ -2465,7 +2578,25 @@ impl<'a> ActivityView<'a> {
                 },
                 at,
             });
-        main.chain(agents).collect()
+        let open = std::iter::once((Subject::Main, &self.activity.main))
+            .chain(
+                self.activity
+                    .agents
+                    .iter()
+                    .filter(|(_, agent)| agent.state.fresh)
+                    .map(|(key, agent)| (Subject::Subagent(key.clone()), &agent.state)),
+            )
+            .filter_map(|(subject, state)| {
+                let turn = state
+                    .transcript
+                    .turn_started()
+                    .map(|started| at.saturating_duration_since(started));
+                let calls = state.running_calls(at);
+                (turn.is_some() || !calls.is_empty())
+                    .then_some(ActivityInput::Running { subject, turn, calls, at })
+            });
+        // These last: a status starts a turn's clock, or retires calls.
+        main.chain(agents).chain(open).collect()
     }
     /// Is an operator prompt out and unanswered — from the live prompt
     /// until the root turn end that answers it? True before the provider
@@ -2852,7 +2983,7 @@ fn reports(input: &Input) -> bool {
                 | SessionEvent::UsageDetails { .. }
                 | SessionEvent::ContextUsage { .. }
                 | SessionEvent::ContextDetails { .. }
-                | SessionEvent::RateLimits { .. }
+                | SessionEvent::RateLimits(_)
                 | SessionEvent::ThinkingTokens { .. }
                 | SessionEvent::AccountLabel(_)
                 | SessionEvent::Handshake { .. }
@@ -3063,6 +3194,8 @@ fn merge_updates(mut first: transcript::Update, second: transcript::Update) -> t
     first
 }
 
+#[cfg(test)]
+mod replay_tests;
 #[cfg(test)]
 mod retention_tests;
 #[cfg(test)]

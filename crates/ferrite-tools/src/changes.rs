@@ -41,6 +41,7 @@ use ferrite_pane::hunks::{hunks_element, shown, Layout, Line, Shown, Sign};
 use ferrite_ui::answer::answered;
 use ferrite_ui::components::{IconState, MenuDoor};
 use ferrite_ui::source::Source;
+use ferrite_ui::surface_head::{surface_head, SurfaceHead};
 use ferrite_ui::theme;
 use ferrite_ui::{icons, menu};
 use gpui::prelude::*;
@@ -977,6 +978,8 @@ impl ChangesView {
                 Some(
                     ferrite_ui::components::tabular(div())
                         .debug_selector(|| "changes-total".into())
+                        // Over the files' own counts, which end `S4` further in.
+                        .mr(px(S4))
                         .flex_shrink_0()
                         .text_size(px(T_SM))
                         .child(ferrite_pane::pane::trail_diff_stat(added as usize, removed as usize)),
@@ -1034,25 +1037,10 @@ impl ChangesView {
                         })),
                 )
         });
-        div()
-            .debug_selector(|| "changes-toolbar".into())
-            .flex()
-            .flex_col()
-            .flex_shrink_0()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(S4))
-                    .pt(px(S2))
-                    .pb(px(S4))
-                    .pl(px(S2))
-                    .pr(px(S5))
-                    .children(picker)
-                    .child(div().flex_1())
-                    .children(total),
-            )
-            .children(comparing)
+        let row = surface_head("changes-toolbar");
+        let row = picker.into_iter().fold(row, SurfaceHead::lead);
+        let row = total.into_iter().fold(row, SurfaceHead::action);
+        div().flex().flex_col().flex_shrink_0().child(row).children(comparing)
     }
 
     /// The list's `item`th file, as wide as the list so an unwrapped

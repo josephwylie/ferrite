@@ -1,7 +1,8 @@
 //! The terminal's grid as an entity: the mono face on the theme's rows,
 //! each cell's colours, a block cursor (blue and blinking while the grid
 //! holds the keyboard, a hollow outline while it does not), the scrollback
-//! under the wheel, a selection by press and drag (a double press takes a
+//! under the wheel (or the program's own scrolling, `wheel`), a find's
+//! matches (`search`), a selection by press and drag (a double press takes a
 //! word, a triple a line), ⌘-press on an address to open it, copy, paste
 //! and select all, and the shell's size following the pane's. The grid takes the keyboard as a text field does:
 //! no key of the window's reaches it but the command chords.
@@ -22,14 +23,16 @@ use ferrite_ui::theme;
 use gpui::prelude::*;
 use gpui::{
     actions, div, fill, font, point, px, relative, rgb, size, App, Bounds, ClipboardItem, Context,
-    DispatchPhase, Element, ElementId, EventEmitter, FocusHandle, Focusable, GlobalElementId,
-    Hsla, InspectorElementId, IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Render, ScrollWheelEvent, SharedString, Style,
-    TextAlign, TextRun, Window,
+    DispatchPhase, Element, ElementId, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla,
+    InspectorElementId, IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Render, ScrollDelta, ScrollWheelEvent, SharedString,
+    Style, TextAlign, TextRun, Window,
 };
 
 use crate::palette;
+use crate::search::{self, Mark, Needle, Place};
 use crate::session::Terminal;
+use crate::wheel::{self, Wheel};
 
 /// How often the view looks at what the shell has said.
 const POLL_MS: u64 = 16;
@@ -73,8 +76,8 @@ impl Default for Settings {
 /// What the grid tells whoever holds it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TerminalEvent {
-    /// The shell named its window.
-    Title(String),
+    /// The shell named its window, or took the name back.
+    Title(Option<String>),
     /// The shell ended.
     Exited,
     /// The child ended with an unsuccessful status.
@@ -97,6 +100,10 @@ pub struct TerminalView {
     selecting: bool,
     /// Where a single press landed: a drag makes it a selection's start.
     pending: Option<(Point, Side)>,
+    /// What a find looks for, while one is open.
+    needle: Option<Needle>,
+    /// Whether the operator has given the shell anything to run.
+    used: bool,
     /// Wheel pixels not yet worth a line.
     scroll_rest: Pixels,
     /// The selection's last painted rows, where the `Attach` pill hangs.
@@ -104,6 +111,8 @@ pub struct TerminalView {
     /// The grid's own bounds as last painted.
     bounds: Option<Bounds<Pixels>>,
     exited: bool,
+    /// Whether the grid held the keyboard as last drawn.
+    focused: bool,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -151,17 +160,21 @@ impl TerminalView {
             blink_on: true,
             selecting: false,
             pending: None,
+            needle: None,
+            used: false,
             scroll_rest: px(0.),
             selection_rect: None,
             bounds: None,
             exited: false,
+            focused: false,
         }
     }
 
     fn handle(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
             Event::Wakeup => {}
-            Event::Title(title) => cx.emit(TerminalEvent::Title(title)),
+            Event::Title(title) => cx.emit(TerminalEvent::Title(Some(title))),
+            Event::ResetTitle => cx.emit(TerminalEvent::Title(None)),
             Event::PtyWrite(text) => self.terminal.write(text.into_bytes()),
             Event::ChildExit(status) if !self.exited && !status.success() => {
                 self.exited = true;
@@ -192,6 +205,48 @@ impl TerminalView {
         self.exited
     }
 
+    /// Whether the grid held the keyboard as last drawn.
+    pub fn focused(&self) -> bool {
+        self.focused
+    }
+
+    /// The programs the shell runs beside itself, by name.
+    pub fn jobs(&self) -> Vec<String> {
+        self.terminal.jobs()
+    }
+
+    /// Whether the operator has given the shell anything to run.
+    pub fn used(&self) -> bool {
+        self.used
+    }
+
+    /// Go to the match `pick` names: it is given every line written, the
+    /// scrollback's first, and where the match the find was on starts.
+    pub fn find(
+        &mut self,
+        pick: impl FnOnce(&[String], Option<(usize, usize)>, &App) -> Option<Place>,
+        cx: &mut Context<Self>,
+    ) {
+        self.terminal
+            .with(|term| search::find(term, |lines, on| pick(lines, on, cx)));
+        cx.notify();
+    }
+
+    /// Mark every match of `needle` until the find ends.
+    pub fn mark(&mut self, needle: Needle, cx: &mut Context<Self>) {
+        self.needle = Some(needle);
+        cx.notify();
+    }
+
+    /// The find is over: no marks, and no match left selected for the next
+    /// copy to take.
+    pub fn end_find(&mut self, cx: &mut Context<Self>) {
+        if self.needle.take().is_some() {
+            self.terminal.clear_selection();
+            cx.notify();
+        }
+    }
+
     /// Whether the grid has been drawn: only then is its focus handle in the
     /// window's dispatch tree, and focusing it takes.
     pub fn is_drawn(&self) -> bool {
@@ -216,6 +271,7 @@ impl TerminalView {
 
     pub fn paste(&mut self, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            self.used = true;
             self.terminal.scroll(Scroll::Bottom);
             self.terminal.paste(&text);
             cx.notify();
@@ -244,6 +300,7 @@ impl TerminalView {
 
     /// Bytes typed into the shell.
     pub fn write(&mut self, bytes: &'static [u8]) {
+        self.used = true;
         self.terminal.scroll(Scroll::Bottom);
         self.terminal.write(bytes);
     }
@@ -251,6 +308,7 @@ impl TerminalView {
     fn key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let mode = self.terminal.with(|term| *term.mode());
         if let Some(bytes) = crate::keys::encode(&event.keystroke, mode) {
+            self.used = true;
             self.terminal.scroll(Scroll::Bottom);
             self.terminal.clear_selection();
             self.terminal.write(bytes);
@@ -309,6 +367,30 @@ impl TerminalView {
             _ => {}
         }
     }
+
+    /// The wheel turned over the grid.
+    fn wheel(&mut self, event: &ScrollWheelEvent, metrics: &Metrics, cx: &mut Context<Self>) {
+        let delta = event.delta.pixel_delta(metrics.line_height);
+        self.scroll_rest += wheel::upright(delta, event.modifiers.shift);
+        let lines = (self.scroll_rest / metrics.line_height) as i32;
+        if lines == 0 {
+            return;
+        }
+        self.scroll_rest -= metrics.line_height * lines as f32;
+        let Some((at, _)) = self.cell_at(event.position, metrics) else {
+            return;
+        };
+        let (mode, offset) = self
+            .terminal
+            .with(|term| (*term.mode(), term.grid().display_offset() as i32));
+        let cell = (at.column.0, (at.line.0 + offset) as usize);
+        let notch = matches!(event.delta, ScrollDelta::Lines(_));
+        match wheel::turn(lines, notch, cell, event.modifiers.shift, mode) {
+            Wheel::Program(bytes) => self.terminal.write(bytes),
+            Wheel::Scrollback(lines) => self.terminal.scroll(Scroll::Delta(lines)),
+        }
+        cx.notify();
+    }
 }
 
 /// The cell's size in pixels, as the last paint measured it.
@@ -327,7 +409,9 @@ impl Focusable for TerminalView {
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus.is_focused(window);
-        let pill = (!self.terminal_selection_is_empty())
+        self.focused = focused;
+        // The match a find is on is no selection of the operator's.
+        let pill = (self.needle.is_none() && !self.terminal_selection_is_empty())
             .then(|| self.selection_rect.zip(self.bounds))
             .flatten();
         let this = cx.entity();
@@ -339,8 +423,17 @@ impl Render for TerminalView {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| view.key_down(event, cx)))
             .on_action(cx.listener(|view, _: &Copy, _, cx| {
-                if !view.copy(cx) {
-                    cx.propagate();
+                let copied = view.copy(cx);
+                if cfg!(target_os = "macos") {
+                    if !copied {
+                        cx.propagate();
+                    }
+                } else if copied {
+                    // The chord also stops a program: pressed again, it does.
+                    view.terminal.clear_selection();
+                    cx.notify();
+                } else {
+                    view.write(b"\x03");
                 }
             }))
             .on_action(cx.listener(|view, _: &Paste, _, cx| view.paste(cx)))
@@ -399,6 +492,7 @@ struct Frame {
     rows: Vec<Row>,
     cursor: Option<(usize, usize, char, Hsla)>,
     selection: Vec<(usize, usize, usize)>,
+    marks: Vec<Mark>,
     cursor_shape: CursorShape,
 }
 
@@ -469,7 +563,8 @@ impl Element for TerminalElement {
         let scheme = self.view.update(cx, |view, _| {
             view.terminal.resize(columns, lines, f32::from(cell_width) as u16, theme::LH_DIFF as u16);
             view.bounds = Some(grid);
-            view.terminal.with(|term| frame(term, &face))
+            let needle = view.needle.as_ref();
+            view.terminal.with(|term| frame(term, needle, &face))
         });
         (metrics, scheme, grid)
     }
@@ -497,11 +592,21 @@ impl Element for TerminalElement {
         for (line, from, to) in &frame.selection {
             window.paint_quad(fill(cell(*line, *from, to - from), theme::ACCENT_SOFT));
         }
-        let font_size = px(theme::T_SM);
         for (line, row) in frame.rows.iter().enumerate() {
             for (from, to, color) in &row.backgrounds {
                 window.paint_quad(fill(cell(line, *from, to - from), *color));
             }
+        }
+        for mark in &frame.marks {
+            let wash = if mark.active {
+                theme::FIND_ACTIVE_WASH
+            } else {
+                theme::FIND_MARK
+            };
+            window.paint_quad(fill(cell(mark.row, mark.from, mark.to - mark.from), wash));
+        }
+        let font_size = px(theme::T_SM);
+        for (line, row) in frame.rows.iter().enumerate() {
             if row.text.trim().is_empty() {
                 continue;
             }
@@ -620,23 +725,18 @@ impl TerminalElement {
             if phase != DispatchPhase::Bubble || !bounds.contains(&event.position) {
                 return;
             }
-            view.update(cx, |view, cx| {
-                let delta = event.delta.pixel_delta(metrics.line_height).y;
-                view.scroll_rest += delta;
-                let lines = (view.scroll_rest / metrics.line_height) as i32;
-                if lines != 0 {
-                    view.scroll_rest -= metrics.line_height * lines as f32;
-                    view.terminal.scroll(Scroll::Delta(lines));
-                    cx.notify();
-                }
-            });
+            view.update(cx, |view, cx| view.wheel(event, &metrics, cx));
         });
     }
 }
 
 /// Read the visible grid: each row's text with a run per change of ink and
 /// style, the backgrounds, the cursor and the selection's rows.
-fn frame(term: &alacritty_terminal::term::Term<crate::session::Listener>, face: &gpui::Font) -> Frame {
+fn frame(
+    term: &alacritty_terminal::term::Term<crate::session::Listener>,
+    needle: Option<&Needle>,
+    face: &gpui::Font,
+) -> Frame {
     let content = term.renderable_content();
     let (columns, lines) = (term.columns(), term.screen_lines());
     let offset = content.display_offset as i32;
@@ -690,7 +790,8 @@ fn frame(term: &alacritty_terminal::term::Term<crate::session::Listener>, face: 
         })
     };
     let mut selection = Vec::new();
-    if let Some(range) = content.selection {
+    // A find's match is marked, not selected, to the eye.
+    if let Some(range) = content.selection.filter(|_| needle.is_none()) {
         for line in 0..lines as i32 {
             let grid_line = alacritty_terminal::index::Line(line - offset);
             if grid_line < range.start.line || grid_line > range.end.line {
@@ -701,7 +802,16 @@ fn frame(term: &alacritty_terminal::term::Term<crate::session::Listener>, face: 
             selection.push((line as usize, from.min(columns), to.min(columns)));
         }
     }
-    Frame { rows, cursor, selection, cursor_shape: content.cursor.shape }
+    let marks = needle
+        .map(|needle| search::marks(term, needle))
+        .unwrap_or_default();
+    Frame {
+        rows,
+        cursor,
+        selection,
+        marks,
+        cursor_shape: content.cursor.shape,
+    }
 }
 
 fn push(row: &mut Row, ch: char, face: &gpui::Font, color: Hsla, flags: Flags) {

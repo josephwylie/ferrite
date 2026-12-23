@@ -81,6 +81,8 @@ pub(crate) struct RowCx<'a> {
     pub grid: Grid,
     /// The Session's skills: a prompt's `/name` that names one is blue.
     pub skills: &'a [ferrite_core::SessionCommand],
+    /// What its group calls the files its calls are on.
+    pub names: &'a text::FileNames,
 }
 
 impl RowCx<'_> {
