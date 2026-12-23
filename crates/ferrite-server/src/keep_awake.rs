@@ -19,8 +19,18 @@ const RETRY_MOST: Duration = Duration::from_secs(10 * 60);
 /// The system's word that it stays awake, until this is dropped or the
 /// process ends, however it ends.
 pub(super) trait Hold {
-    /// Whether the system still keeps to it.
-    fn stands(&mut self) -> bool;
+    fn standing(&mut self) -> Standing;
+}
+
+/// How far a hold has come.
+// Windows gives or refuses one at once, and keeps to it.
+#[cfg_attr(windows, allow(dead_code))]
+pub(super) enum Standing {
+    /// Asked for, and not given yet.
+    Starting,
+    Stands,
+    /// The system does not keep to it, or never gave it: why.
+    Over(String),
 }
 
 pub(super) type Take = dyn Fn() -> io::Result<Box<dyn Hold>>;
@@ -31,9 +41,15 @@ pub(super) struct KeepAwake {
     /// [`GRACE`], or a test's.
     pub grace: Duration,
     take: Box<Take>,
-    held: Option<Box<dyn Hold>>,
+    held: Option<Held>,
     worked_at: Option<Instant>,
     refused: Option<Refused>,
+}
+
+struct Held {
+    hold: Box<dyn Hold>,
+    /// It stood, and the log says so.
+    stood: bool,
 }
 
 struct Refused {
@@ -76,26 +92,27 @@ impl KeepAwake {
             self.let_go();
             return;
         }
-        if let Some(held) = &mut self.held {
-            if held.stands() {
-                return;
+        let waits = |refused: &Refused| now.saturating_duration_since(refused.at) < refused.wait;
+        if self.held.is_none() && !self.refused.as_ref().is_some_and(waits) {
+            match (self.take)() {
+                Ok(hold) => self.held = Some(Held { hold, stood: false }),
+                Err(error) => self.refuse(now, &error.to_string()),
             }
-            self.held = None;
-            self.refuse(now, "the system ended the hold");
         }
-        if self
-            .refused
-            .as_ref()
-            .is_some_and(|refused| now.saturating_duration_since(refused.at) < refused.wait)
-        {
+        let Some(held) = &mut self.held else {
             return;
-        }
-        match (self.take)() {
-            Ok(held) => {
-                self.held = Some(held);
-                ferrite_core::log!("server: keeping the computer awake while agents work");
+        };
+        match held.hold.standing() {
+            Standing::Starting => {}
+            Standing::Stands => {
+                if !std::mem::replace(&mut held.stood, true) {
+                    ferrite_core::log!("server: keeping the computer awake while agents work");
+                }
             }
-            Err(error) => self.refuse(now, &error.to_string()),
+            Standing::Over(why) => {
+                self.held = None;
+                self.refuse(now, &why);
+            }
         }
     }
 
@@ -104,7 +121,7 @@ impl KeepAwake {
     /// otherwise leave the old hold standing beside the new one.
     pub fn let_go(&mut self) {
         self.refused = None;
-        if self.held.take().is_some() {
+        if self.held.take().is_some_and(|held| held.stood) {
             ferrite_core::log!("server: the computer may sleep again");
         }
     }
@@ -125,7 +142,7 @@ pub(super) use system::take;
 
 #[cfg(unix)]
 mod system {
-    use super::{io, Hold};
+    use super::{io, Hold, Standing};
     use std::process::{Child, Command, Stdio};
     use std::sync::mpsc::{sync_channel, Receiver, TryRecvError};
     use std::thread;
@@ -138,19 +155,21 @@ mod system {
     }
 
     impl Hold for Holder {
-        fn stands(&mut self) -> bool {
-            if self.child.is_none() {
-                match self.starting.try_recv() {
-                    Ok(Ok(child)) => self.child = Some(child),
-                    Ok(Err(error)) => {
-                        ferrite_core::log!("server: what keeps the computer awake did not start: {error}");
-                        return false;
-                    }
-                    Err(TryRecvError::Empty) => return true,
-                    Err(TryRecvError::Disconnected) => return false,
-                }
+        fn standing(&mut self) -> Standing {
+            let child = match &mut self.child {
+                Some(child) => child,
+                None => match self.starting.try_recv() {
+                    Ok(Ok(child)) => self.child.insert(child),
+                    Ok(Err(error)) => return Standing::Over(error.to_string()),
+                    Err(TryRecvError::Empty) => return Standing::Starting,
+                    Err(TryRecvError::Disconnected) => return Standing::Over("its start stopped".into()),
+                },
+            };
+            match child.try_wait() {
+                Ok(None) => Standing::Stands,
+                Ok(Some(status)) => Standing::Over(format!("what holds it ended: {status}")),
+                Err(error) => Standing::Over(error.to_string()),
             }
-            self.child.as_mut().is_some_and(|child| matches!(child.try_wait(), Ok(None)))
         }
     }
 
@@ -220,7 +239,7 @@ mod system {
 
 #[cfg(windows)]
 mod system {
-    use super::{io, Hold};
+    use super::{io, Hold, Standing};
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::System::Power::{
@@ -235,8 +254,8 @@ mod system {
     struct Request(#[allow(dead_code)] OwnedHandle);
 
     impl Hold for Request {
-        fn stands(&mut self) -> bool {
-            true
+        fn standing(&mut self) -> Standing {
+            Standing::Stands
         }
     }
 
