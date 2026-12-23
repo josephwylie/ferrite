@@ -5125,16 +5125,17 @@ fn stale_board_launch_after_handover_resumes_the_current_provider() {
         core.pump();
         core.park(thread).now().unwrap();
         core.engine_mut()
-            .revive_with(
+            .revive(
                 thread.thread(),
-                ferrite_engine::engine::Launch {
+                Some(ferrite_engine::engine::Launch {
                     launch_provider: Some(from),
                     args: args.into_iter().map(String::from).collect(),
                     resume: Some("old-conversation".into()),
                     ..Default::default()
-                },
+                }),
             )
             .unwrap();
+        core.engine_mut().await_saves().unwrap();
         assert_eq!(
             core.engine().thread(thread.thread()).unwrap().provider(),
             to
@@ -5221,7 +5222,7 @@ fn reopening_an_open_thread_lands_on_it_without_starting_it_again() {
     assert_eq!(fake.args.borrow().len(), 1, "one Session");
     assert_eq!(core.roster().focused_thread(), Some(thread));
     assert!(
-        core.engine_mut().revive(thread.thread()).is_err(),
+        core.engine_mut().revive(thread.thread(), None).is_err(),
         "the Engine refuses to revive an open Thread"
     );
     assert_eq!(fake.args.borrow().len(), 1, "still one Session");
@@ -5248,8 +5249,9 @@ fn a_thread_revived_with_a_new_launch_keeps_its_id() {
         ..Default::default()
     };
     core.engine_mut()
-        .revive_with(thread.thread(), again)
+        .revive(thread.thread(), Some(again))
         .unwrap();
+    core.engine_mut().await_saves().unwrap();
     assert!(core.engine().thread(thread.thread()).is_some());
     assert_eq!(fake.models.borrow().last().unwrap().as_deref(), Some("opus"));
     assert!(fake.args.borrow().last().unwrap().is_empty(), "the model is the Thread's");
@@ -5264,8 +5266,9 @@ fn a_thread_revived_with_a_new_launch_keeps_its_id() {
         ..Default::default()
     };
     core.engine_mut()
-        .revive_with(thread.thread(), resumed)
+        .revive(thread.thread(), Some(resumed))
         .unwrap();
+    core.engine_mut().await_saves().unwrap();
     assert_eq!(
         fake.resumed.borrow().last().unwrap().as_deref(),
         Some("sess-1")

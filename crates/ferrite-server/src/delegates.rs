@@ -212,7 +212,6 @@ impl Server {
             .iter_mut()
             .find(|launch| launch.request == request)
         {
-            self.api.owe(caller, id);
             launch.callers.push((caller, id.to_string()));
             return None;
         }
@@ -269,7 +268,6 @@ impl Server {
             ferrite_core::spawn::serve_the_operator();
             let _ = tell.send(start::launch(&peers, &machine, place, start));
         });
-        self.api.owe(caller, id);
         self.delegation.launches.push(Launch {
             parent,
             request,

@@ -316,6 +316,7 @@ impl Server {
                 return Err(error);
             }
         }
+        self.factory.settle(self.now_ms());
         let mut successor = (self.relaunch)(executable, file)?;
         let engine = successor.transfer(handoff)?;
         let document = Handoff {

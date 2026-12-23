@@ -23,6 +23,13 @@ fn agent() -> Agent {
     }
 }
 
+/// The Factory kept in `store`, once all handed to that is on disk.
+fn opened(store: &std::path::Path) -> Factory {
+    let kept = crate::store::Store::open(store).unwrap();
+    kept.settle_all();
+    Factory::open(store, kept.documents().clone())
+}
+
 fn start(factory: &mut Factory, instructions: &str) -> TaskId {
     match factory.command(
         Command::Start {
@@ -63,7 +70,7 @@ fn status(factory: &Factory, task: &TaskId) -> Status {
 /// A Task started, its Worker up as `WORKER`, working on its first turn.
 fn working(factory: &mut Factory) -> TaskId {
     let task = start(factory, "Fix the flaky test");
-    factory.step(1, &BTreeMap::new());
+    factory.saved_step(1, &BTreeMap::new());
     factory
         .command(
             Command::WorkerStarted {
@@ -74,7 +81,7 @@ fn working(factory: &mut Factory) -> TaskId {
             2,
         )
         .unwrap();
-    assert!(factory.step(3, &seen(true, 0)).is_empty());
+    assert!(factory.saved_step(3, &seen(true, 0)).is_empty());
     task
 }
 
@@ -525,6 +532,7 @@ fn a_worker_that_cannot_start_stops_the_task() {
         .command(
             Command::WorkerFailed {
                 task: task.clone(),
+                thread: None,
                 why: "branch factory/t-1 exists".into(),
             },
             2,
@@ -538,30 +546,33 @@ fn a_worker_that_cannot_start_stops_the_task() {
 }
 
 /// Persist, then act: a change is on disk before the effect that depends
-/// on it is handed out, and a Factory that cannot write changes nothing.
+/// on it is handed out, and one the disk refuses is withdrawn.
 #[test]
 fn a_change_is_written_before_its_effects() {
     let dir = std::env::temp_dir().join(format!("factory-persist-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.clone();
-    let mut factory = Factory::open(&path);
+    let mut factory = opened(&path);
     let task = start(&mut factory, "Fix it");
-    let effects = factory.step(1, &BTreeMap::new());
+    let effects = factory.saved_step(1, &BTreeMap::new());
     assert!(matches!(effects.as_slice(), [Effect::StartWorker { .. }]));
-    let reread = Factory::open(&path);
+    let reread = opened(&path);
     assert_eq!(status(&reread, &task), Status::Working);
-    let next = start(&mut Factory::open(&path), "Another");
+    let next = start(&mut opened(&path), "Another");
     assert_ne!(next, task, "ids are never given twice");
 
     // Where its part is written cannot be.
+    drop(opened(&path));
     std::fs::remove_dir_all(&dir).unwrap();
-    std::fs::create_dir_all(&dir).unwrap();
+    let documents = crate::store::Store::open(&path).unwrap().documents().clone();
+    let mut factory = Factory::open(&path, documents.clone());
     std::fs::write(dir.join(DIR_NAME), b"not a directory").unwrap();
-    let refused = factory.command(Command::Stop { task: task.clone() }, 2);
-    assert_eq!(refused.unwrap_err().code, RefusalCode::Failed);
-    assert_eq!(status(&factory, &task), Status::Working);
-    assert!(factory.step(3, &seen(true, 0)).is_empty());
+    let task = start(&mut factory, "Fix it");
+    let refused = documents.owed().iter().try_for_each(crate::store::Receipt::wait);
+    assert!(refused.unwrap_err().contains("could not be saved"));
+    assert!(factory.saved_step(3, &seen(true, 0)).is_empty());
+    assert_eq!(factory.task(&task), None, "a refused change is withdrawn");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

@@ -49,7 +49,7 @@ fn reviewed(factory: &mut Factory, change: ApprovalChange) -> (WorkflowId, Vec<S
 /// A Task on `id`, its first Step's Worker up as FIRST.
 fn running(factory: &mut Factory, id: &str) -> TaskId {
     let task = run(factory, id, "Add the flag");
-    factory.step(7, &BTreeMap::new());
+    factory.saved_step(7, &BTreeMap::new());
     started(factory, &task, FIRST);
     task
 }
@@ -794,14 +794,14 @@ fn a_redirect_survives_a_reload() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.clone();
-    let mut factory = Factory::open(&path);
+    let mut factory = opened(&path);
     let (id, steps) = three(&mut factory);
     let task = running(&mut factory, &id);
     redirect(&mut factory, &task, &steps[2], &[&steps[1]], ThenReturn::Me).unwrap();
-    factory.step(31, &BTreeMap::new());
+    factory.saved_step(31, &BTreeMap::new());
     started(&mut factory, &task, THIRD);
 
-    let mut reread = Factory::open(&path);
+    let mut reread = opened(&path);
     let held = the(&reread, &task).clone();
     assert_eq!(held.oversight.superseded, [FIRST]);
     assert_eq!(

@@ -280,7 +280,9 @@ impl Run {
         let processes = Processes::default();
         let (spawn, gate) = Spawn::new(&processes);
         let mut engine = Engine::try_new(Store::open(&dir).unwrap(), Box::new(spawn)).unwrap();
-        engine.revive(thread).unwrap();
+        // Read here, on this thread's clock.
+        let read = engine.reopen_later(thread).unwrap().read().unwrap();
+        engine.take_in(read);
         let mirror = Mirror::new(thread, engine.store.activity_limits());
         let mut run = Run {
             engine,
@@ -682,7 +684,8 @@ fn a_thread_still_starting_is_left_out_and_reopened() {
     assert!(failures.is_empty());
     assert!(!engine.threads.contains_key(&thread), "it is not taken over");
     assert_eq!(engine.store.open_threads().unwrap(), vec![thread], "it is still open");
-    engine.revive(thread).unwrap();
+    engine.revive(thread, None).unwrap();
+    engine.await_openings();
     assert!(engine.threads[&thread].session.is_none(), "it reopens with nothing running");
 }
 
@@ -789,7 +792,8 @@ fn a_thread_left_out_ends_within_the_freeze_heard_to_its_last_word() {
 
     let (spawn, _) = Spawn::new(&processes);
     let mut engine = Engine::try_new(Store::open(&dir).unwrap(), Box::new(spawn)).unwrap();
-    engine.revive(thread).unwrap();
+    engine.revive(thread, None).unwrap();
+    engine.await_openings();
     let logged = dump(&engine.threads[&thread].activity.activity);
     assert!(logged["main"].to_string().contains("the crate"), "its log holds it: {logged}");
     assert!(logged["children"].to_string().contains("the build"), "{logged}");
@@ -1065,7 +1069,8 @@ fn a_thread_not_taken_over_ends_the_process_it_handed_over() {
     let dir = scratch("refused-restarted");
     copy_dir(&origin, &dir);
     let mut engine = Engine::try_new(Store::open(&dir).unwrap(), Box::new(Rests)).unwrap();
-    engine.revive(thread).unwrap();
+    engine.revive(thread, None).unwrap();
+    engine.await_openings();
     assert_eq!(engine.send(thread, "rest".into()), Admission::Delivered);
     let pid = engine.threads[&thread]
         .session

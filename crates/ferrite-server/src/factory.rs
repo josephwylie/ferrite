@@ -16,7 +16,7 @@ use ferrite_engine::api::schema::{
     TaskListParams, TaskParams, TaskRedirectParams, TaskReworkParams, TaskStartParams,
     TaskSubmitParams, WorkflowCreateParams,
 };
-use ferrite_engine::api::{ApiError, Code};
+use ferrite_engine::api::{ApiError, CallerId, Code};
 use ferrite_core::checkout::{WorkspaceBinding, WorkspaceChoice};
 use ferrite_engine::engine::Launch;
 use ferrite_engine::factory::{self, Answer, Command, Effect, Seen};
@@ -26,6 +26,7 @@ use ferrite_core::project::ProjectId;
 use ferrite_core::protocol::{Done, ServerMessage, TaskAction, WireError, WorkflowAction};
 use ferrite_core::provider::ProviderChoice;
 use ferrite_core::settings::Settings;
+use ferrite_engine::store::{Receipt, Store};
 use ferrite_engine::workspace;
 use ferrite_core::{Attention, ThreadId, ThreadOwner};
 
@@ -49,13 +50,26 @@ pub(super) struct SkillsSeen {
 /// The Factory kept in the Store's directory. One whose file cannot be
 /// read says so on the board and in every refusal, and does nothing: it
 /// is never started afresh over the Tasks it holds, nor written (#226).
-pub(super) fn load(store_dir: &std::path::Path) -> factory::Factory {
-    let factory = factory::Factory::open(store_dir);
+pub(super) fn load(store: &Store) -> factory::Factory {
+    let factory = factory::Factory::open(store.dir(), store.documents().clone());
     let board = factory.changes();
     for trouble in board.trouble.iter().chain(board.troubles.values()) {
         ferrite_core::log!("server: {trouble}");
     }
     factory
+}
+
+/// Told what a Task's deletion left behind of its worktree, or why it was
+/// refused.
+pub(super) type Deleted = Box<dyn FnOnce(&mut Server, Result<Option<String>, ApiError>)>;
+
+/// A Worker the Factory asked for (`Effect::StartWorker`).
+struct Hire {
+    task: String,
+    project: ProjectId,
+    agent: Agent,
+    branch: String,
+    prompt: String,
 }
 
 /// A Factory refusal as a window's error.
@@ -96,16 +110,14 @@ impl Server {
         (self.clock)()
     }
 
-    /// One pass of the Factory, and its effects carried out. What a
-    /// deleted Task's worktree removal left behind is said back. While a
+    /// One pass of the Factory, and its effects carried out. While a
     /// restart is due nothing is stepped: what the Factory decides then is
     /// put off, and carried out by the successor (`ServerHandoff`), or here
     /// should the restart fall back.
-    pub(super) fn step_factory(&mut self) -> Vec<String> {
+    pub(super) fn step_factory(&mut self) {
         if self.restart_due() {
-            return Vec::new();
+            return;
         }
-        let mut kept = Vec::new();
         for heard in self.github_answers() {
             if let Err(refusal) = self.factory.command(heard, self.now_ms()) {
                 ferrite_core::log!("server: the Factory did not take a GitHub read: {refusal}");
@@ -120,13 +132,10 @@ impl Server {
                 break;
             }
             for effect in effects {
-                if let Some(note) = self.carry_out(effect) {
-                    kept.push(note);
-                }
+                self.carry_out(effect);
             }
         }
         self.tune_coordinators();
-        kept
     }
 
     /// What each Worker's Thread is doing, the ones not open (parked by
@@ -135,6 +144,7 @@ impl Server {
         let decisions = self.engine.unanswered_decisions();
         self.factory
             .watched()
+            .filter(|thread| self.engine.opening(*thread).is_none())
             .filter_map(|thread| {
                 let Some(view) = self.engine.thread(thread) else {
                     let closed = Seen {
@@ -174,16 +184,34 @@ impl Server {
     }
 
     /// One command, and at once what it set off.
-    pub(super) fn factory_command(
-        &mut self,
-        command: Command,
-    ) -> Result<(Answer, Vec<String>), ApiError> {
+    pub(super) fn factory_command(&mut self, command: Command) -> Result<Answer, ApiError> {
         let answer = self.factory.command(command, self.now_ms())?;
-        let kept = self.step_factory();
-        Ok((answer, kept))
+        self.step_factory();
+        Ok(answer)
     }
 
-    fn carry_out(&mut self, effect: Effect) -> Option<String> {
+    /// Tell the Factory what the Server did, on disk after `after`.
+    pub(super) fn report(&mut self, fact: Command, after: Vec<Receipt>) {
+        if let Err(refusal) = self.factory.command_after(fact, self.now_ms(), after) {
+            ferrite_core::log!("server: the Factory did not take what the Server did: {refusal}");
+        }
+    }
+
+    fn carry_out(&mut self, effect: Effect) {
+        // It waits its turn behind the Thread's opening, and what ends one,
+        // or removes its checkout, behind its making.
+        let turn = match &effect {
+            Effect::Prompt { thread, .. } | Effect::Interrupt { thread } => self.engine.opening(*thread),
+            Effect::Park { thread } | Effect::DeleteThread { thread } => {
+                self.engine.opening(*thread).or_else(|| self.engine.making(*thread))
+            }
+            Effect::RemoveWorktree { path } | Effect::Tidy { path, .. } => self.engine.making_worktree(path),
+            _ => None,
+        };
+        if let Some(turn) = turn {
+            self.once_saved(vec![turn], move |server, _| server.carry_out(effect));
+            return;
+        }
         match effect {
             Effect::StartWorker {
                 task,
@@ -192,45 +220,8 @@ impl Server {
                 branch,
                 worktree,
                 prompt,
-            } => {
-                self.adopt_strays(&task);
-                let command =
-                    match self.start_worker(&task, project, agent, branch, worktree, prompt) {
-                        Ok((thread, worktree)) => Command::WorkerStarted {
-                            task,
-                            thread,
-                            worktree,
-                        },
-                        Err(why) => Command::WorkerFailed { task, why },
-                    };
-                if let Err(refusal) = self.factory.command(command, self.now_ms()) {
-                    ferrite_core::log!("server: the Factory did not take a Worker's start: {refusal}");
-                }
-            }
-            Effect::Prompt { thread, text } => {
-                if !self.wake_coordinator(thread, &text) {
-                    return None;
-                }
-                // A parked Worker is reopened in place to be told.
-                if self.engine.thread(thread).is_none() && self.factory.task_of(thread).is_some() {
-                    if let Err(error) = self.execute(ferrite_core::protocol::Op::Revive { thread }) {
-                        ferrite_core::log!(
-                            "server: parked Worker {thread} could not be reopened: {}",
-                            error.message
-                        );
-                    }
-                }
-                let prompt = AgentPromptParams {
-                    thread,
-                    text,
-                    wait: false,
-                    timeout_ms: None,
-                    until: Vec::new(),
-                };
-                if let Err(error) = self.prompt(&prompt) {
-                    ferrite_core::log!("server: a Worker could not be prompted: {}", error.message);
-                }
-            }
+            } => self.start_worker(Hire { task, project, agent, branch, prompt }, worktree),
+            Effect::Prompt { thread, text } => self.tell(thread, text),
             Effect::Interrupt { thread } => {
                 if self.engine.thread(thread).is_some() {
                     if let Err(error) = self.execute(ferrite_core::protocol::Op::Interrupt { thread }) {
@@ -253,7 +244,14 @@ impl Server {
                     ferrite_core::log!("server: a Worker could not be deleted: {}", error.message);
                 }
             }
-            Effect::RemoveWorktree { path } => return self.remove_task_worktree(&path),
+            Effect::RemoveWorktree { path } => {
+                let deleted = self.deletions.remove(&path);
+                self.remove_task_worktree(path, move |server, kept| {
+                    if let Some(deleted) = deleted {
+                        deleted(server, Ok(kept));
+                    }
+                });
+            }
             Effect::ReadGitHub {
                 workflow,
                 version,
@@ -265,11 +263,9 @@ impl Server {
                 number,
             } => self.read_head(task, repository, number),
             Effect::Tidy { task, path } => {
-                let kept = self.remove_task_worktree(&path);
-                let tidied = Command::WorktreeTidied { task, kept };
-                if let Err(refusal) = self.factory.command(tidied, self.now_ms()) {
-                    ferrite_core::log!("server: the Factory did not take a worktree's removal: {refusal}");
-                }
+                self.remove_task_worktree(path, move |server, kept| {
+                    server.report(Command::WorktreeTidied { task, kept }, Vec::new());
+                });
             }
             Effect::StartCoordinator {
                 project,
@@ -291,15 +287,76 @@ impl Server {
                 detail,
             }),
         }
-        None
+    }
+
+    /// Prompt a Worker or a Coordinator: a parked one is reopened in place
+    /// to be told.
+    fn tell(&mut self, thread: ThreadId, text: String) {
+        let owned = self.factory.task_of(thread).is_some() || self.factory.coordinates(thread);
+        if !owned || self.engine.thread(thread).is_some() {
+            self.say_to(thread, text);
+            return;
+        }
+        match self.engine.revive(thread, None) {
+            Ok(opened) => self.once_saved(vec![opened], move |server, opened| match opened {
+                Ok(()) => server.say_to(thread, text),
+                Err(why) => server.not_reopened(thread, text, &why),
+            }),
+            Err(error) => self.not_reopened(thread, text, &error.to_string()),
+        }
+    }
+
+    fn say_to(&mut self, thread: ThreadId, text: String) {
+        let prompt = AgentPromptParams {
+            thread,
+            text,
+            wait: false,
+            timeout_ms: None,
+            until: Vec::new(),
+        };
+        if let Err(error) = self.prompt(&prompt) {
+            ferrite_core::log!("server: a Worker could not be prompted: {}", error.message);
+        }
+    }
+
+    /// A Worker that cannot be reopened hears nothing; a Coordinator is
+    /// started afresh with `text`.
+    fn not_reopened(&mut self, thread: ThreadId, text: String, why: &str) {
+        ferrite_core::log!("server: parked Thread {thread} could not be reopened: {why}");
+        self.restart_coordinator(thread, text);
     }
 
     /// Delete `task` with every Worker it owns, a stray it never recorded
-    /// too: what its worktree's removal left behind.
-    fn delete_task(&mut self, task: String) -> Result<Vec<String>, ApiError> {
+    /// too: `then` hears what its worktree's removal left behind.
+    pub(super) fn delete_task(
+        &mut self,
+        task: String,
+        then: impl FnOnce(&mut Server, Result<Option<String>, ApiError>) + 'static,
+    ) {
         self.adopt_strays(&task);
-        let (_, kept) = self.factory_command(Command::Delete { task })?;
-        Ok(kept)
+        let worktree = self.factory.task(&task).and_then(|task| task.worktree.clone());
+        let (deleted, owed) = self.owing(|server| server.factory.command(Command::Delete { task }, server.now_ms()));
+        match (deleted, worktree) {
+            (Err(refusal), _) => then(self, Err(refusal.into())),
+            // Its removal comes out of a step once the disk has the delete.
+            (Ok(_), Some(path)) => {
+                self.deletions.insert(path.clone(), Box::new(then));
+                self.once_saved(owed, move |server, saved| {
+                    if let Err(why) = saved {
+                        if let Some(then) = server.deletions.remove(&path) {
+                            then(server, Err(ApiError::new(Code::Failed, why)));
+                        }
+                    }
+                });
+                self.step_factory();
+            }
+            (Ok(_), None) => {
+                self.once_saved(owed, move |server, saved| {
+                    then(server, saved.map(|()| None).map_err(|why| ApiError::new(Code::Failed, why)));
+                });
+                self.step_factory();
+            }
+        }
     }
 
     /// An open Thread `task` owns but never heard of was a Worker whose
@@ -333,72 +390,95 @@ impl Server {
                 thread,
                 worktree,
             };
-            if let Err(refusal) = self.factory.command(found, self.now_ms()) {
-                ferrite_core::log!("server: the Factory did not take a stray Worker: {refusal}");
-            }
+            self.report(found, Vec::new());
         }
     }
 
     /// Open the Task's Worker in its worktree (a new one of its Project on
     /// its branch, when it has none yet), owned by it, titled as it and
     /// its Step, and give it its first prompt.
-    fn start_worker(
-        &mut self,
-        task: &str,
-        project: ProjectId,
-        agent: Agent,
-        branch: String,
-        worktree: Option<std::path::PathBuf>,
-        prompt: String,
-    ) -> Result<(ThreadId, Option<std::path::PathBuf>), String> {
-        let repo = self
-            .engine
-            .registry()
-            .project(project)
-            .map(|project| project.root.clone())
-            .ok_or("its Project is gone")?;
-        let title = self
-            .factory
-            .task(task)
-            .map(|task| match task.current_step() {
-                Some(step) => format!("{} \u{b7} {}", task.title, step.name),
-                None => task.title.clone(),
-            });
-        // A start whose record was lost may have made the Task's worktree
-        // already: its branch is reused, never made twice.
-        let worktree = worktree
-            .or_else(|| self.factory.task(task)?.worktree.clone())
-            .or_else(|| {
-                git_read::worktrees(&repo)
+    fn start_worker(&mut self, hire: Hire, worktree: Option<std::path::PathBuf>) {
+        self.adopt_strays(&hire.task);
+        let Some(project) = self.engine.registry().project(hire.project) else {
+            let why = "its Project is gone".into();
+            self.report(Command::WorkerFailed { task: hire.task, thread: None, why }, Vec::new());
+            return;
+        };
+        let repo = project.root.clone();
+        let known = worktree.or_else(|| self.factory.task(&hire.task)?.worktree.clone());
+        let (listed, branch) = (repo.clone(), hire.branch.clone());
+        let standing = move || {
+            // A start whose record was lost may have made the Task's
+            // worktree already: its branch is reused, never made twice.
+            let known = known.or_else(|| {
+                git_read::worktrees(&listed)
                     .ok()?
                     .into_iter()
                     .find(|listed| listed.branch.as_deref() == Some(branch.as_str()))
                     .map(|listed| listed.path)
             });
-        let workspace = match worktree.filter(|path| path.exists()) {
-            Some(path) => WorkspaceChoice::ExistingWorktree { repo, path },
-            None => WorkspaceChoice::NamedWorktree {
-                repo,
-                branch,
-                base: None,
-            },
+            Ok(known.filter(|path| path.exists()))
         };
+        self.apart(standing, move |server, standing| {
+            // Stopped or deleted meanwhile, it wants no Worker.
+            let task = server.factory.task(&hire.task);
+            let wanted = task.is_some_and(|task| task.status == factory_board::Status::Working);
+            if wanted {
+                server.open_worker(hire, repo, standing);
+            }
+        });
+    }
+
+    fn open_worker(
+        &mut self,
+        hire: Hire,
+        repo: std::path::PathBuf,
+        standing: Result<Option<std::path::PathBuf>, ApiError>,
+    ) {
+        let Hire { task, project, agent, branch, prompt } = hire;
+        let title = self
+            .factory
+            .task(&task)
+            .map(|task| match task.current_step() {
+                Some(step) => format!("{} \u{b7} {}", task.title, step.name),
+                None => task.title.clone(),
+            });
         let launch = Launch {
             project: Some(project),
-            owner: Some(ThreadOwner::Task(task.to_string())),
+            owner: Some(ThreadOwner::Task(task.clone())),
             ..Default::default()
         };
-        let thread = self.open_owned(agent, workspace, launch, title, prompt)?;
+        let (opened, owed) = self.owing(|server| {
+            let workspace = match standing.map_err(|error| error.message)? {
+                Some(path) => WorkspaceChoice::ExistingWorktree { repo, path },
+                None => WorkspaceChoice::NamedWorktree { repo, branch, base: None },
+            };
+            server.open_owned(agent, workspace, launch, title, prompt)
+        });
+        let thread = match opened {
+            Ok(thread) => thread,
+            Err(why) => {
+                self.report(Command::WorkerFailed { task, thread: None, why }, Vec::new());
+                return;
+            }
+        };
         let worktree = match self.engine.thread(thread).and_then(|view| view.workspace()) {
             Some(WorkspaceBinding::Worktree { path, .. }) => Some(path.clone()),
             _ => None,
         };
-        Ok((thread, worktree))
+        // On disk only after its Thread is.
+        let made = self.engine.unsaved(thread).into_iter().collect();
+        self.report(Command::WorkerStarted { task: task.clone(), thread, worktree }, made);
+        self.once_saved(owed, move |server, made| {
+            if let Err(why) = made {
+                server.report(Command::WorkerFailed { task, thread: Some(thread), why }, Vec::new());
+            }
+        });
     }
 
     /// Open a Thread the Factory owns on `agent`'s Provider, model and
     /// Effort, title it, and give it its first prompt: a Worker or a
-    /// Coordinator.
+    /// Coordinator. What it owes says whether it could be made.
     pub(super) fn open_owned(
         &mut self,
         agent: Agent,
@@ -447,29 +527,28 @@ impl Server {
     }
 
     /// A deleted Task's worktree goes only when its checkout is clean;
-    /// otherwise it stays, and why is said. Its branch always stays.
-    fn remove_task_worktree(&mut self, path: &std::path::Path) -> Option<String> {
-        if !path.exists() {
-            return None;
-        }
-        match workspace::is_clean(path) {
-            Ok(true) => match self.remove_worktree(path) {
-                Ok(_) => None,
-                Err(error) => Some(format!(
+    /// otherwise it stays, and `then` hears why. Its branch always stays.
+    fn remove_task_worktree(
+        &mut self,
+        path: std::path::PathBuf,
+        then: impl FnOnce(&mut Server, Option<String>) + 'static,
+    ) {
+        self.remove_worktree(path.clone(), move |server, removed| {
+            let kept = removed.err().and_then(|error| match error.code {
+                // Never made, or gone by hand.
+                Code::WorktreeNotFound => None,
+                Code::DirtyWorktreeRequiresForce => Some(format!(
+                    "The worktree {} has uncommitted changes, so it was left in place.",
+                    path.display()
+                )),
+                _ => Some(format!(
                     "The worktree {} was left in place: {}",
                     path.display(),
                     error.message
                 )),
-            },
-            Ok(false) => Some(format!(
-                "The worktree {} has uncommitted changes, so it was left in place.",
-                path.display()
-            )),
-            Err(error) => Some(format!(
-                "The worktree {} was left in place: {error}",
-                path.display()
-            )),
-        }
+            });
+            then(server, kept);
+        });
     }
 
     /// What the operator says to a Worker from a window is its Task's.
@@ -525,14 +604,8 @@ impl Server {
                     workflow,
                     pr,
                 };
-                let (answer, _) = self.factory_command(start).map_err(wire_error)?;
+                let answer = self.factory_command(start).map_err(wire_error)?;
                 Ok(Some(done(answer)))
-            }
-            TaskAction::Delete { task } => {
-                let kept = self.delete_task(task).map_err(wire_error)?;
-                Ok(Some(Done::Deleted {
-                    kept: (!kept.is_empty()).then(|| kept.join(" ")),
-                }))
             }
             other => match factory::task_command(other) {
                 Some(command) => self.task_changed(command).map_err(wire_error),
@@ -545,7 +618,7 @@ impl Server {
     }
 
     fn task_changed(&mut self, command: Command) -> Result<Option<Done>, ApiError> {
-        let (answer, _) = self.factory_command(command)?;
+        let answer = self.factory_command(command)?;
         Ok(Some(done(answer)))
     }
 
@@ -680,7 +753,7 @@ impl Server {
             let from_window = std::mem::take(&mut catalog.skills);
             *catalog = self.catalog(Some(&workflow.clone()), from_window);
         }
-        let (answer, _) = self.factory_command(command).map_err(wire_error)?;
+        let answer = self.factory_command(command).map_err(wire_error)?;
         Ok(Some(done(answer)))
     }
 
@@ -704,7 +777,7 @@ impl Server {
             pr: params.pr,
         };
         match self.factory_command(start)? {
-            (Answer::Task(task), _) => Ok(json!({ "task": self.task_json(&task)? })),
+            Answer::Task(task) => Ok(json!({ "task": self.task_json(&task)? })),
             _ => Err(ApiError::new(Code::Failed, "no Task was made")),
         }
     }
@@ -719,7 +792,7 @@ impl Server {
             template: params.template.unwrap_or(factory_board::Template::Blank),
             agent: self.factory_agent.clone(),
         };
-        let (Answer::Workflow(workflow), _) = self.factory_command(create)? else {
+        let Answer::Workflow(workflow) = self.factory_command(create)? else {
             return Err(ApiError::new(Code::Failed, "no Workflow was made"));
         };
         if let Some(name) = params.name {
@@ -772,7 +845,7 @@ impl Server {
         workflow: String,
         command: Command,
     ) -> Result<Value, ApiError> {
-        let (answer, _) = self.factory_command(command)?;
+        let answer = self.factory_command(command)?;
         let extra = match answer {
             Answer::Step(step) => Some(("step", json!(step))),
             Answer::Changed(changed) => Some(("changed", json!(changed))),
@@ -786,7 +859,7 @@ impl Server {
             workflow: workflow.clone(),
             catalog: self.catalog(Some(&workflow), Vec::new()),
         };
-        let (answer, _) = self.factory_command(save)?;
+        let answer = self.factory_command(save)?;
         let version = match answer {
             Answer::Version(version) => version,
             _ => 0,
@@ -801,7 +874,7 @@ impl Server {
         workflow: String,
         command: Command,
     ) -> Result<Value, ApiError> {
-        let (answer, _) = self.factory_command(command)?;
+        let answer = self.factory_command(command)?;
         let changed = answer == Answer::Changed(true);
         self.api_workflow_answer(&workflow, Some(("changed", json!(changed))))
     }
@@ -815,10 +888,10 @@ impl Server {
             instructions: params.instructions,
         };
         match self.factory_command(submit)? {
-            (Answer::Task(task), _) => {
+            Answer::Task(task) => {
                 Ok(json!({ "task": self.task_json(&task)?, "duplicate": false }))
             }
-            (Answer::Duplicate(task), _) => {
+            Answer::Duplicate(task) => {
                 Ok(json!({ "task": self.task_json(&task)?, "duplicate": true }))
             }
             _ => Err(ApiError::new(Code::Failed, "no Task was made")),
@@ -888,7 +961,7 @@ impl Server {
     /// Clear: the Project's Completed Tasks go to its Archive (#226).
     pub(super) fn api_task_clear(&mut self, params: TaskClearParams) -> Result<Value, ApiError> {
         let project = self.project_of(params.project.as_deref(), params.cwd.as_deref())?;
-        let (answer, _) = self.factory_command(Command::Clear { project })?;
+        let answer = self.factory_command(Command::Clear { project })?;
         Ok(json!({ "changed": answer == Answer::Changed(true) }))
     }
 
@@ -896,13 +969,17 @@ impl Server {
         Ok(json!({ "task": self.task_json(&params.task)? }))
     }
 
-    pub(super) fn api_task_delete(&mut self, params: TaskParams) -> Result<Value, ApiError> {
-        let kept = self.delete_task(params.task.clone())?;
-        let mut answer = json!({ "deleted": params.task });
-        if !kept.is_empty() {
-            answer["kept"] = json!(kept.join(" "));
-        }
-        Ok(answer)
+    pub(super) fn api_task_delete(&mut self, caller: CallerId, id: String, params: TaskParams) {
+        self.delete_task(params.task.clone(), move |server, deleted| {
+            let deleted = deleted.map(|kept| {
+                let mut answer = json!({ "deleted": params.task });
+                if let Some(kept) = kept {
+                    answer["kept"] = json!(kept);
+                }
+                answer
+            });
+            server.api.reply(caller, id, deleted);
+        });
     }
 
     pub(super) fn api_report(
@@ -951,7 +1028,7 @@ impl Server {
         worker: ThreadId,
         command: Command,
     ) -> Result<Value, ApiError> {
-        let (answer, _) = self.factory_command(command)?;
+        let answer = self.factory_command(command)?;
         let task = self
             .factory
             .task_of(worker)
@@ -969,7 +1046,7 @@ impl Server {
         task: &str,
         command: Command,
     ) -> Result<Value, ApiError> {
-        let (answer, _) = self.factory_command(command)?;
+        let answer = self.factory_command(command)?;
         let changed = answer == Answer::Changed(true);
         Ok(json!({ "task": self.task_json(task)?, "changed": changed }))
     }

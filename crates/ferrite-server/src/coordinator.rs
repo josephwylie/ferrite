@@ -11,7 +11,7 @@ use super::Server;
 use ferrite_engine::api::schema::{
     CoordinatorSayParams, CoordinatorSetParams, ProposalRaiseParams, ProposedAct, TaskListParams,
 };
-use ferrite_engine::api::{ApiError, Code};
+use ferrite_engine::api::{ApiError, CallerId, Code};
 use ferrite_core::checkout::WorkspaceChoice;
 use ferrite_engine::engine::Launch;
 use ferrite_engine::factory::{Answer, Command};
@@ -30,12 +30,22 @@ impl Server {
         prompt: String,
     ) {
         let agent = agent.unwrap_or_else(|| self.factory_agent.clone());
-        let command = match self.open_coordinator(project, agent, prompt) {
-            Ok(thread) => Command::CoordinatorStarted { project, thread },
-            Err(why) => Command::CoordinatorFailed { project, why },
-        };
-        if let Err(refusal) = self.factory.command(command, self.now_ms()) {
-            ferrite_core::log!("server: the Factory did not take a Coordinator's start: {refusal}");
+        let (opened, owed) = self.owing(|server| server.open_coordinator(project, agent, prompt));
+        match opened {
+            Err(why) => self.report(Command::CoordinatorFailed { project, why }, Vec::new()),
+            Ok(thread) => {
+                // On disk only after its Thread is.
+                let made = self.engine.unsaved(thread).into_iter().collect();
+                self.report(Command::CoordinatorStarted { project, thread }, made);
+                self.once_saved(owed, move |server, made| {
+                    if let Err(why) = made {
+                        server.report(Command::CoordinatorFailed { project, why }, Vec::new());
+                    }
+                });
+            }
+        }
+        for (caller, id) in self.hails.remove(&project).unwrap_or_default() {
+            self.api.reply(caller, id, Ok(self.coordinator_json(project)));
         }
     }
 
@@ -125,39 +135,28 @@ impl Server {
         }
     }
 
-    /// Before a Coordinator is prompted: a parked one is revived; one
-    /// that is gone is started afresh with `text` (false: nothing more to
-    /// send).
-    pub(super) fn wake_coordinator(&mut self, thread: ThreadId, text: &str) -> bool {
-        if self.engine.thread(thread).is_some() {
-            return true;
-        }
+    /// `thread`, if it is a Coordinator's, is gone: the Factory starts the
+    /// Project another, told `text`.
+    pub(super) fn restart_coordinator(&mut self, thread: ThreadId, text: String) {
         let Some(project) = self
             .factory
             .coordinators()
             .find(|coordinator| coordinator.thread == Some(thread))
             .map(|coordinator| coordinator.project)
         else {
-            return true;
+            return;
         };
-        if self.execute(Op::Revive { thread }).is_ok() && self.engine.thread(thread).is_some() {
-            return true;
-        }
         let now = self.now_ms();
         let gone = Command::CoordinatorFailed {
             project,
             why: "its Thread is gone".into(),
         };
-        let again = Command::CoordinatorSay {
-            project,
-            text: text.to_string(),
-        };
+        let again = Command::CoordinatorSay { project, text };
         for command in [gone, again] {
             if let Err(refusal) = self.factory.command(command, now) {
                 ferrite_core::log!("server: the Factory did not take a Coordinator's restart: {refusal}");
             }
         }
-        false
     }
 
     /// A window's Coordinator command.
@@ -182,7 +181,7 @@ impl Server {
             let from_window = std::mem::take(&mut catalog.skills);
             *catalog = self.catalog(workflow.as_deref(), from_window);
         }
-        let (answer, _) = self
+        let answer = self
             .factory_command(command)
             .map_err(super::factory::wire_error)?;
         Ok(Some(done(answer)))
@@ -257,7 +256,7 @@ impl Server {
             catalog: self.catalog(saves.as_deref(), Vec::new()),
         };
         match self.factory_command(propose)? {
-            (Answer::Proposal(proposal), _) => Ok(json!({
+            Answer::Proposal(proposal) => Ok(json!({
                 "proposal": self.proposal_json(&proposal)?,
                 "said": "Proposed. Nothing happens until the user accepts it in the Coordinator view.",
             })),
@@ -307,7 +306,7 @@ impl Server {
                 proposal: proposal.clone(),
             }
         };
-        let (answer, _) = self.factory_command(command)?;
+        let answer = self.factory_command(command)?;
         Ok(json!({
             "proposal": self.proposal_json(&proposal)?,
             "changed": answer != Answer::Changed(false),
@@ -316,19 +315,31 @@ impl Server {
 
     fn coordinator_json(&self, project: ProjectId) -> Value {
         let board = self.factory.board();
-        json!(board.coordinator(project))
+        json!({ "coordinator": board.coordinator(project) })
     }
 
-    pub(super) fn api_coordinator_say(
-        &mut self,
-        params: CoordinatorSayParams,
-    ) -> Result<Value, ApiError> {
-        let project = self.project_of(params.project.as_deref(), params.cwd.as_deref())?;
-        self.factory_command(Command::CoordinatorSay {
-            project,
-            text: params.text,
-        })?;
-        Ok(json!({ "coordinator": self.coordinator_json(project) }))
+    /// Say it, and answer `id` with the Coordinator: one that has to be
+    /// started, once it is, since only this names its Thread.
+    pub(super) fn api_coordinator_say(&mut self, caller: CallerId, id: String, params: CoordinatorSayParams) {
+        let said = self
+            .project_of(params.project.as_deref(), params.cwd.as_deref())
+            .and_then(|project| {
+                let text = params.text;
+                self.factory_command(Command::CoordinatorSay { project, text })?;
+                Ok(project)
+            });
+        let project = match said {
+            Ok(project) => project,
+            Err(refused) => return self.api.reply(caller, id, Err(refused)),
+        };
+        let owed = self.engine.owed();
+        self.once_saved(owed, move |server, saved| match saved {
+            Err(why) => server.api.reply(caller, id, Err(ApiError::new(Code::Failed, why))),
+            Ok(()) if server.factory.board().coordinator(project).is_some_and(|found| found.starting) => {
+                server.hails.entry(project).or_default().push((caller, id));
+            }
+            Ok(()) => server.api.reply(caller, id, Ok(server.coordinator_json(project))),
+        });
     }
 
     pub(super) fn api_coordinator_set(
@@ -336,7 +347,7 @@ impl Server {
         params: CoordinatorSetParams,
     ) -> Result<Value, ApiError> {
         let project = self.project_of(params.project.as_deref(), params.cwd.as_deref())?;
-        let (answer, _) = self.factory_command(Command::CoordinatorAgent {
+        let answer = self.factory_command(Command::CoordinatorAgent {
             project,
             agent: Agent {
                 provider: params.provider,
@@ -344,9 +355,8 @@ impl Server {
                 effort: params.effort.filter(|effort| !effort.is_empty()),
             },
         })?;
-        Ok(json!({
-            "coordinator": self.coordinator_json(project),
-            "changed": answer == Answer::Changed(true),
-        }))
+        let mut said = self.coordinator_json(project);
+        said["changed"] = json!(answer == Answer::Changed(true));
+        Ok(said)
     }
 }

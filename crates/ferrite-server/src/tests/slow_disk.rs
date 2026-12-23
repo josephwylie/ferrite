@@ -29,6 +29,8 @@ struct Stage {
     harness: Harness,
     window: Window,
     thread: ThreadId,
+    /// Another open Thread, which the other window types in.
+    beside: ThreadId,
     provider: doorbell::Sender<SessionEvent>,
     delay: Duration,
     asked: u64,
@@ -51,8 +53,8 @@ const ROWS: &[Row] = &[
     Row { action: "a prompt waits for the turn's end", syncs: 2, act: queued },
     Row { action: "first send, known Project", syncs: 0, act: first_send },
     Row { action: "first send, new Project", syncs: 0, act: first_send_elsewhere },
-    Row { action: "a parked Thread opens", syncs: 1, act: revive },
-    Row { action: "a Thread parks and opens again", syncs: 1, act: park_and_revive },
+    Row { action: "a parked Thread opens", syncs: 0, act: revive },
+    Row { action: "a Thread parks and opens again", syncs: 0, act: park_and_revive },
     Row { action: "a Thread parks", syncs: 0, act: park },
     Row { action: "a rewind", syncs: 0, act: rewind },
     Row { action: "a Thread is renamed", syncs: 0, act: rename },
@@ -60,7 +62,7 @@ const ROWS: &[Row] = &[
     Row { action: "a Project is renamed", syncs: 0, act: rename_project },
     Row { action: "this machine's defaults change", syncs: 0, act: defaults },
     Row { action: "the active account changes", syncs: 0, act: account },
-    Row { action: "a Factory Task starts", syncs: 4, act: task },
+    Row { action: "a Factory Task starts", syncs: 0, act: task },
     Row { action: "a window attaches and watches", syncs: 0, act: attaches },
 ];
 
@@ -109,6 +111,32 @@ fn a_keystroke_is_answered_while_an_agent_asks_and_the_disk_takes_5_s() {
     assert!(waited.worst < ANSWERED, "{waited:?}");
 }
 
+/// A window opens the Thread while its words wait to be written: it reads
+/// each of them once, and those that follow.
+#[test]
+fn a_window_that_opens_mid_stream_reads_every_word_once() {
+    let harness = start("disk-mid-stream");
+    let mut first = attach(&harness.address);
+    let (thread, provider) = open(&mut first, &harness);
+    first.watch(thread, None);
+    first.command(2, Op::Send { thread, text: "go".into(), prompt_id: None });
+    let words = |range: std::ops::Range<usize>| range.map(|n| format!("w{n} ")).collect::<String>();
+    let says = |window: &Window, words: &str| window.said(thread).iter().any(|said| said.contains(words));
+    for word in 0..20 {
+        provider.send(text(&format!("w{word} "))).unwrap();
+    }
+    first.until(|window| says(window, "w19"));
+    slow::delay(Duration::from_millis(50));
+    let mut second = attach(&harness.address);
+    second.watch(thread, None);
+    for word in 20..40 {
+        provider.send(text(&format!("w{word} "))).unwrap();
+    }
+    second.until(|window| says(window, "w39"));
+    slow::delay(Duration::ZERO);
+    assert!(says(&second, words(0..40).trim_end()), "{:?}", second.said(thread));
+}
+
 const SLOW: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
@@ -130,13 +158,13 @@ fn measure(name: &str, delay: Duration, act: fn(Stage)) -> Waited {
     let (probing, probed) = mpsc::channel();
     let name = name.to_string();
     let acting = std::thread::spawn(move || act(Stage::set(&name, delay, ready, probed)));
-    let (address, pump, thread) = staged.recv_timeout(PATIENCE).unwrap();
+    let (address, pump, beside) = staged.recv_timeout(PATIENCE).unwrap();
     let mut other = attach(&address);
     let mut keystroke = 0;
     let mut answered = |other: &mut Window| {
         keystroke += 1;
         let asked = Instant::now();
-        answer(other, keystroke, Op::Composing { thread, unsent: false });
+        answer(other, keystroke, Op::Composing { thread: beside, unsent: false });
         asked.elapsed()
     };
     answered(&mut other);
@@ -184,8 +212,9 @@ impl Stage {
     ) -> Self {
         let harness = start(name);
         let mut window = attach(&harness.address);
+        let (beside, _) = open(&mut window, &harness);
         let (thread, provider) = open(&mut window, &harness);
-        let mut stage = Self { harness, window, thread, provider, delay, asked: 100, ready, probed };
+        let mut stage = Self { harness, window, thread, beside, provider, delay, asked: 100, ready, probed };
         stage.watch();
         stage.prompt("go", None);
         stage.say("working");
@@ -201,7 +230,7 @@ impl Stage {
         self.rest();
         self.harness.spawn.apart.store(true, std::sync::atomic::Ordering::SeqCst);
         let pump = self.harness.server.thread().id();
-        self.ready.send((self.harness.address.clone(), pump, self.thread)).unwrap();
+        self.ready.send((self.harness.address.clone(), pump, self.beside)).unwrap();
         self.probed.recv_timeout(PATIENCE).unwrap();
     }
 
@@ -380,7 +409,7 @@ fn revive(mut stage: Stage) {
     stage.rest();
 }
 
-/// The revive waits for what the park left the Store's worker.
+/// The revive's read waits for what the park left the Store's worker.
 fn park_and_revive(mut stage: Stage) {
     let thread = stage.thread;
     stage.go();
@@ -458,7 +487,7 @@ fn account(mut stage: Stage) {
     stage.rest();
 }
 
-/// Its Worker works in a worktree, which git makes on the pump.
+/// Its Worker works in a worktree, which git makes off the pump.
 fn task(mut stage: Stage) {
     // Not in the open Thread's Project, which would be the Task's.
     let repo = repo_in(&scratch(&format!("disk-repo-{}", stage.delay.as_millis())));

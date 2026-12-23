@@ -142,18 +142,36 @@ impl Server {
     pub(super) fn create_worktree(
         &mut self,
         params: WorktreeCreateParams,
-    ) -> Result<Value, ApiError> {
-        let repo = workspace::checkout_of(&params.cwd)
-            .ok_or_else(|| ApiError::new(Code::InvalidRequest, "cwd is not in a git checkout"))?
-            .repo;
-        let (project, path) = self
-            .engine
-            .create_worktree(&repo, &params.branch, params.base.as_deref())
-            .map_err(failed)?;
-        Ok(json!({
-            "worktree": { "path": path, "branch": params.branch },
-            "project": api::project_id(project),
-        }))
+        then: impl FnOnce(&mut Server, Result<Value, ApiError>) + 'static,
+    ) {
+        let WorktreeCreateParams { cwd, branch, base } = params;
+        let look = move || {
+            workspace::checkout_of(&cwd)
+                .map(|checkout| checkout.repo)
+                .ok_or_else(|| ApiError::new(Code::InvalidRequest, "cwd is not in a git checkout"))
+        };
+        self.apart(look, move |server, repo| {
+            let placed = repo.and_then(|repo| {
+                let (project, path) = server.engine.place_worktree(&repo, &branch).map_err(failed)?;
+                Ok((repo, project, path))
+            });
+            let (repo, project, path) = match placed {
+                Ok(placed) => placed,
+                Err(error) => return then(server, Err(error)),
+            };
+            let (tree, named) = (path.clone(), branch.clone());
+            let add = move || workspace::add_worktree(&repo, &tree, &named, base.as_deref()).map_err(failed);
+            server.apart(add, move |server, added| {
+                let made = added.and_then(|()| {
+                    server.engine.worktree_made(project, &branch, &path).map_err(failed)?;
+                    Ok(json!({
+                        "worktree": { "path": path, "branch": branch },
+                        "project": api::project_id(project),
+                    }))
+                });
+                then(server, made);
+            });
+        });
     }
 
     /// Remove the worktree at `path`, as Herdr's `worktree remove` does:
@@ -161,37 +179,59 @@ impl Server {
     /// and left whole; otherwise every open Thread in it is parked, the
     /// worktree removed, and its Threads bound to the repository's main
     /// checkout. The branch stays: it keeps the work reachable.
-    pub(crate) fn remove_worktree(&mut self, path: &Path) -> Result<Value, ApiError> {
-        let not_found = || {
-            ApiError::new(
-                Code::WorktreeNotFound,
-                format!("no linked worktree is at {}", path.display()),
-            )
-        };
-        let checkout = workspace::checkout_of(path)
-            .filter(|checkout| checkout.linked)
-            .ok_or_else(not_found)?;
-        if !workspace::is_clean(path).map_err(failed)? {
-            return Err(ApiError::new(
-                Code::DirtyWorktreeRequiresForce,
-                format!(
-                    "{} has modified or untracked files; nothing was removed",
-                    path.display()
-                ),
-            ));
-        }
-        let threads = self.engine.threads_in_worktree(path).map_err(failed)?;
-        for &thread in &threads {
-            if self.engine.thread(thread).is_some() {
-                self.park(thread)?;
+    pub(crate) fn remove_worktree(
+        &mut self,
+        path: PathBuf,
+        then: impl FnOnce(&mut Server, Result<Value, ApiError>) + 'static,
+    ) {
+        let (tree, bound) = (path.clone(), self.engine.threads_in_worktree(&path));
+        let look = move || {
+            let checkout = workspace::checkout_of(&tree)
+                .filter(|checkout| checkout.linked)
+                .ok_or_else(|| {
+                    ApiError::new(
+                        Code::WorktreeNotFound,
+                        format!("no linked worktree is at {}", tree.display()),
+                    )
+                })?;
+            if !workspace::is_clean(&tree).map_err(failed)? {
+                return Err(ApiError::new(
+                    Code::DirtyWorktreeRequiresForce,
+                    format!(
+                        "{} has modified or untracked files; nothing was removed",
+                        tree.display()
+                    ),
+                ));
             }
-        }
-        workspace::remove_worktree(&checkout.repo, path).map_err(failed)?;
-        for &thread in &threads {
-            self.engine.retire_worktree(thread).map_err(failed)?;
-        }
-        self.engine.forget_worktree(path).map_err(failed)?;
-        Ok(json!({ "removed": path, "parked": threads }))
+            Ok((checkout.repo, bound().map_err(failed)?))
+        };
+        self.apart(look, move |server, looked| {
+            let parked = looked.and_then(|(repo, bound)| {
+                for (thread, ..) in &bound {
+                    if server.engine.thread(*thread).is_some() {
+                        server.park(*thread)?;
+                    }
+                }
+                Ok((repo, bound))
+            });
+            let (repo, bound) = match parked {
+                Ok(parked) => parked,
+                Err(error) => return then(server, Err(error)),
+            };
+            let tree = path.clone();
+            let remove = move || workspace::remove_worktree(&repo, &tree).map_err(failed);
+            server.apart(remove, move |server, removed| {
+                let retired = removed.and_then(|()| {
+                    let threads: Vec<ThreadId> = bound.iter().map(|(thread, ..)| *thread).collect();
+                    for (thread, repo, path) in bound {
+                        server.engine.retire_worktree(thread, repo, &path).map_err(failed)?;
+                    }
+                    server.engine.forget_worktree(&path).map_err(failed)?;
+                    Ok(json!({ "removed": path, "parked": threads }))
+                });
+                then(server, retired);
+            });
+        });
     }
 
     /// The saved machines a command can ask instead (`--machine`), each by

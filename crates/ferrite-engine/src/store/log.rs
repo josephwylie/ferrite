@@ -283,7 +283,7 @@ impl ThreadWriter {
 
     /// The Thread's facts, as they were last changed.
     pub fn facts(&self) -> Facts {
-        Facts::clone(&lock(&self.log.pending).facts)
+        self.log.facts()
     }
 
     /// Change the Thread's facts by `change` and hand over the result. The
@@ -512,6 +512,10 @@ impl Log {
             shared: self.shared.clone(),
         });
         Ok(())
+    }
+
+    pub(super) fn facts(&self) -> Facts {
+        Facts::clone(&lock(&self.pending).facts)
     }
 
     pub(super) fn path(&self) -> &Path {
@@ -811,6 +815,8 @@ impl Log {
             disk.ended()
         };
         for receipt in ended {
+            #[cfg(any(test, feature = "test-support"))]
+            ferrite_core::disk::slow::step();
             receipt.settle(Ok(()));
         }
         #[cfg(any(test, feature = "test-support"))]
@@ -970,6 +976,8 @@ impl Disk {
             } => {
                 let saved = wait_all(&after)
                     .and_then(|()| self.commit(record).map_err(|error| error.to_string()));
+                #[cfg(any(test, feature = "test-support"))]
+                ferrite_core::disk::slow::step();
                 receipt.settle(saved);
             }
             Entry::Finish(receipt) => self.finish(receipt),

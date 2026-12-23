@@ -651,7 +651,7 @@ fn the_coordinator_and_proposals_survive_a_reload() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.clone();
-    let mut factory = Factory::open(&path);
+    let mut factory = opened(&path);
     coordinating(&mut factory);
     let id = proposed(
         &mut factory,
@@ -660,7 +660,7 @@ fn the_coordinator_and_proposals_survive_a_reload() {
             workflow: None,
         },
     );
-    let reread = Factory::open(&path);
+    let reread = opened(&path);
     assert_eq!(reread.board().proposals, factory.board().proposals);
     assert_eq!(
         reread.board().coordinator(project()).and_then(|c| c.thread),
@@ -675,6 +675,7 @@ fn the_coordinator_and_proposals_survive_a_reload() {
         },
     );
     assert_ne!(second, id, "ids are never given twice");
+    reread.settle_all(9);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

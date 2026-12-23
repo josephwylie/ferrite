@@ -35,7 +35,8 @@ mod log;
 use log::Log;
 pub use log::{CompletionFacts, ThreadWriter};
 mod receipt;
-pub use receipt::{poll_all, wait_all, Receipt, Saved};
+pub(crate) use receipt::Settles;
+pub use receipt::{apart, poll_all, wait_all, Receipt, Saved};
 mod worker;
 #[cfg(any(test, feature = "test-support"))]
 pub use worker::lock as worker_lock;
@@ -1080,9 +1081,9 @@ impl Store {
     }
 
     /// Mint a new Thread from an already-resolved workspace binding. The
-    /// Thread is durable before this returns (`begin` does not wait). The store runs no git and places no paths — worktree
-    /// placement is the registry's (#29) — it only writes the resolved
-    /// truth down.
+    /// Thread is durable before this returns (`begin` does not wait). The
+    /// store runs no git and places no paths (worktree placement is the
+    /// registry's, #29): it only writes the resolved truth down.
     pub fn create(
         &self,
         provider: Provider,
@@ -1372,6 +1373,7 @@ impl Store {
 
     /// Remember an explicit park. Missing markers are also the legacy format,
     /// in which Threads were all considered parked on startup.
+    #[cfg(test)]
     pub fn mark_parked(&self, id: ThreadId) -> io::Result<()> {
         self.writable()?;
         self.place_marker(&self.dir.join(OPEN_STATE_MARKER))?;
@@ -1449,8 +1451,12 @@ impl Store {
     }
 
     pub fn peek(&self, id: ThreadId) -> Result<ThreadMeta, LoadError> {
-        use std::io::BufRead;
         self.settle(id)?;
+        self.peek_written(id)
+    }
+
+    fn peek_written(&self, id: ThreadId) -> Result<ThreadMeta, LoadError> {
+        use std::io::BufRead;
         let mut first = Vec::new();
         io::BufReader::new(self.read_log(id)?).read_until(b'\n', &mut first)?;
         let header: Header = serde_json::from_slice(&first).map_err(|_| LoadError::Corrupt {
@@ -1555,6 +1561,17 @@ impl Store {
         Ok(summary.public())
     }
 
+    /// What a Thread is, without its counts: from memory while its log is
+    /// still being written, so nobody waits for that, else off the log.
+    pub fn facts(&self, id: ThreadId) -> Result<ThreadMeta, LoadError> {
+        let path = self.log_path(id);
+        let written = self.shared.worker.get().and_then(|worker| worker.facts(&path));
+        match written {
+            Some(facts) => Ok(facts.meta()),
+            None => self.peek_written(id),
+        }
+    }
+
     /// Whether a prompt was ever sent on this Thread — what locks its
     /// provider — without a full load when the log can say so cheaply.
     pub fn prompted(&self, id: ThreadId) -> Result<bool, LoadError> {
@@ -1607,17 +1624,7 @@ impl Store {
         if self.writable().is_err() {
             return;
         }
-        // A cache: written whole and renamed, never synced; a lost one is
-        // counted again.
-        let path = self.dir.join(SUMMARIES);
-        let tmp = temp_beside(&path);
-        let written = serde_json::to_vec(&*entries)
-            .map_err(io::Error::other)
-            .and_then(|bytes| fs::write(&tmp, bytes))
-            .and_then(|()| fs::rename(&tmp, &path));
-        if written.is_err() {
-            let _ = fs::remove_file(&tmp);
-        }
+        self.documents.derive(self.dir.join(SUMMARIES), &*entries);
     }
 
     /// The summary cache, loaded on first use.

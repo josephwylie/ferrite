@@ -868,8 +868,8 @@ pub struct Api {
     /// Callers that ask nothing more, kept while a wait, a subscription
     /// or an answer still owes them lines.
     hung_up: BTreeSet<CallerId>,
-    /// The requests the Server answers later ([`Api::owe`]), by caller and
-    /// request id.
+    /// The requests not answered yet ([`Api::owe`]), by caller and request
+    /// id.
     owed: BTreeSet<(CallerId, String)>,
 }
 
@@ -886,9 +886,8 @@ impl Api {
         self.release_hung_up();
     }
 
-    /// The Server answers `caller`'s request `id` later, with
-    /// [`Api::reply`]: `caller` is kept until then, though it hangs up
-    /// first, as an agent's tool call does at once.
+    /// `caller` asked `id`: it is kept until [`Api::reply`] answers that,
+    /// though it hangs up first, as an agent's tool call does at once.
     pub fn owe(&mut self, caller: CallerId, id: &str) {
         self.owed.insert((caller, id.to_owned()));
     }

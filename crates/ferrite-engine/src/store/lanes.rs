@@ -203,10 +203,14 @@ impl Lanes {
 impl Save {
     fn run(self, path: &Path) {
         let ready = wait_all(&self.after);
+        #[cfg(any(test, feature = "test-support"))]
+        ferrite_core::disk::slow::step();
         let saved = (self.job)(ready).map_err(|error| error.to_string());
         if let Err(error) = &saved {
-            ferrite_core::log!("{} could not be saved: {error}", path.display());
+            ferrite_core::log!("{}: {error}", path.display());
         }
+        #[cfg(any(test, feature = "test-support"))]
+        ferrite_core::disk::slow::step();
         self.receipt.settle(saved);
     }
 }

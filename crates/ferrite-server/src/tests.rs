@@ -24,6 +24,7 @@ mod browser_annotations;
 mod browser_lifetime;
 #[cfg(unix)]
 mod browser_providers;
+mod crash;
 mod delegated;
 mod delegates;
 mod drive;
@@ -3115,7 +3116,9 @@ fn a_thread_parked_again_is_read_again() {
     engine.park(thread).unwrap();
     assert_eq!(next_parked(&mut engine)[0].turns, Some(0));
 
-    engine.revive(thread).unwrap();
+    engine.revive(thread, None).unwrap();
+
+    engine.await_saves().unwrap();
     let _ = engine.send(thread, "again".into());
     engine.park(thread).unwrap();
     assert_eq!(next_parked(&mut engine)[0].turns, Some(1));
@@ -5667,7 +5670,8 @@ fn a_revived_thread_is_still_held_when_its_window_watches_it() {
     engine.take_messages();
 
     let start = engine.log_bytes_read();
-    engine.revive(thread).unwrap();
+    engine.revive(thread, None).unwrap();
+    engine.await_saves().unwrap();
     engine.take_messages();
     let revived = engine.log_bytes_read() - start;
     assert!(revived > 0, "the revive reads the log");

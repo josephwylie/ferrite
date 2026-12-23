@@ -122,6 +122,26 @@ macro_rules! operations {
     };
 }
 
+impl Method {
+    /// The Thread this is asked of, open or parked: what waits while that
+    /// Thread is being opened.
+    pub fn thread(&self) -> Option<ThreadId> {
+        match self {
+            Self::ThreadGet(on) | Self::ThreadFocus(on) | Self::ThreadClose(on) | Self::AgentInterrupt(on) => {
+                Some(on.thread)
+            }
+            Self::ThreadRename(on) => Some(on.thread),
+            Self::ThreadRevive(on) => Some(on.thread),
+            Self::AgentPrompt(on) => Some(on.thread),
+            Self::AgentWait(on) => Some(on.thread),
+            Self::AgentRead(on) => Some(on.thread),
+            Self::DecisionList(on) => on.thread,
+            Self::DecisionAnswer(on) => Some(on.thread),
+            _ => None,
+        }
+    }
+}
+
 operations! {
     ThreadStart(ThreadStartParams) => "thread.start", [], Operator,
         "Start a Thread: a new agent Session working in a directory.";

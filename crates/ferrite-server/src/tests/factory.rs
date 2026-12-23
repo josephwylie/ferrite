@@ -431,7 +431,8 @@ fn a_task_is_stopped_resumed_and_deleted_leaving_dirty_work_alone() {
     caller.answer("w", "agent.wait", serde_json::json!({ "thread": worker }));
 
     let resumed = caller.answer("4", "task.resume", serde_json::json!({ "task": task }));
-    assert_eq!(resumed["result"]["task"]["status"], "working", "{resumed}");
+    assert!(resumed.get("error").is_none(), "{resumed}");
+    task_until(&mut caller, &task, |task| task["status"] == "working");
     let deadline = Instant::now() + PATIENCE;
     while !read(&mut caller, worker).contains("resumed this task") {
         assert!(Instant::now() < deadline, "never told to carry on");

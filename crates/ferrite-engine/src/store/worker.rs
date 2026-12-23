@@ -9,6 +9,7 @@
 
 use super::log::Log;
 use super::Shared;
+use ferrite_core::thread_log::Facts;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
@@ -75,6 +76,13 @@ impl Worker {
     /// The logs it holds, collected without locking any of them.
     pub(super) fn held(&self) -> Vec<Arc<Log>> {
         self.queue().held.clone()
+    }
+
+    /// What the log at `path` was last told its Thread is, while it is
+    /// followed.
+    pub(super) fn facts(&self, path: &std::path::Path) -> Option<Facts> {
+        let logs = self.queue().logs();
+        logs.iter().find(|log| log.path() == path).map(|log| log.facts())
     }
 
     /// Start the worker for one store. It lives while the store or any of

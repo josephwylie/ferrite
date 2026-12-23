@@ -866,7 +866,7 @@ fn an_old_parked_log_is_counted_once_and_the_count_survives_its_upgrade() {
         store.bytes_read() - read <= 64 * 1024,
         "only the header was read"
     );
-    assert!(dir.join(SUMMARIES).is_file());
+    assert!(store.documents().read(&dir.join(SUMMARIES)).unwrap().is_some());
 
     // The first rename upgrades the log; its mark keeps the count.
     amend_parked(&store, id, |facts| facts.title = Some("renamed".into())).unwrap();
@@ -1009,33 +1009,89 @@ fn an_amendment_never_waits_for_the_drive() {
     store.settle_all();
 }
 
-/// A parked-row lookup reads on a background thread while the UI thread
-/// writes: the two never wait on each other's locks.
+/// Several Threads are written at once, in any interleaving, with syncs
+/// under way, parks and reopens between, and another thread reading them:
+/// each log holds what its Thread was handed, in that order, and nobody
+/// waits for ever.
 #[test]
-fn reads_on_another_thread_never_deadlock_with_writes() {
-    let dir = scratch("worker-locks");
+fn each_log_holds_what_it_was_handed_in_that_order() {
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        (0..24).for_each(hand_over_in_some_order);
+        let _ = done.send(());
+    });
+    let over = finished.recv_timeout(std::time::Duration::from_secs(60));
+    over.expect("no lock is waited for in a circle, and every seed holds");
+}
+
+fn hand_over_in_some_order(seed: u64) {
+    let dir = scratch(&format!("handed-{seed}"));
     let store = Store::open(&dir).unwrap();
-    let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
-    let (parked, parked_writer) = store.create(Provider::Codex, None, main()).unwrap();
-    parked_writer.park();
-    let reader = store.clone();
-    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let stop = done.clone();
-    let reading = std::thread::spawn(move || {
-        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-            reader.peek(parked).unwrap();
-            reader.peek(id).unwrap();
+    *worker::lock(&store.faults().sync_delay) = std::time::Duration::from_millis(1);
+    let mut rolled = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut roll = move |sides: u64| {
+        rolled ^= rolled << 13;
+        rolled ^= rolled >> 7;
+        rolled ^= rolled << 17;
+        rolled % sides
+    };
+    let mut threads: Vec<(ThreadId, Option<ThreadWriter>, Vec<String>)> = (0..3)
+        .map(|_| {
+            let (id, writer) = store.create(Provider::Claude, None, main()).unwrap();
+            (id, Some(writer), Vec::new())
+        })
+        .collect();
+    let ids: Vec<ThreadId> = threads.iter().map(|(id, ..)| *id).collect();
+    let (reader, reading) = (store.clone(), std::sync::Arc::new(()));
+    let read_on = std::sync::Arc::downgrade(&reading);
+    let reads = std::thread::spawn(move || {
+        while read_on.upgrade().is_some() {
+            ids.iter().for_each(|id| drop(reader.peek(*id).unwrap()));
         }
     });
-    let started = std::time::Instant::now();
-    while started.elapsed() < std::time::Duration::from_millis(500) {
-        writer.record_prompt("again");
-        writer.record_event(&turn_end(), None);
-        writer.write_now().unwrap();
+    let mut receipts = Vec::new();
+    for step in 0..150 {
+        let (id, writer, handed) = &mut threads[roll(3) as usize];
+        let word = format!("<{step}>");
+        let open = writer.get_or_insert_with(|| store.revive(*id).unwrap().take_writer());
+        match roll(8) {
+            0 | 1 => open.record_prompt(&word),
+            2..=4 => open.record_event(&SessionEvent::TextDelta { text: word.clone() }, None),
+            5 => {
+                let title = Some(word.clone());
+                receipts.extend(open.amend(|facts| facts.title = title).unwrap());
+            }
+            6 => {
+                open.record_event(&turn_end(), None);
+                continue;
+            }
+            _ => {
+                writer.take().expect("open").park();
+                continue;
+            }
+        }
+        handed.push(word);
     }
-    done.store(true, std::sync::atomic::Ordering::Relaxed);
-    reading.join().unwrap();
-    store.rescue();
+    drop(reading);
+    reads.join().unwrap();
+    let written: Vec<_> = threads
+        .into_iter()
+        .map(|(id, writer, handed)| {
+            drop(writer);
+            (id, handed)
+        })
+        .collect();
+    store.settle_all();
+    assert!(receipts.iter().all(|receipt| receipt.poll() == Some(Ok(()))), "seed {seed}");
+    for (id, handed) in written {
+        let log = fs::read_to_string(dir.join(id.to_string()).join("log.jsonl")).unwrap();
+        let at: Vec<Option<usize>> = handed.iter().map(|word| log.find(word.as_str())).collect();
+        assert!(
+            at.iter().all(Option::is_some) && at.is_sorted(),
+            "seed {seed}, Thread {id}: {handed:?} are at {at:?}"
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Deleting a Thread the worker is still finishing lets go of its log

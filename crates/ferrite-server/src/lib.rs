@@ -23,16 +23,17 @@ use std::task::{Context, Wake, Waker};
 use std::time::{Duration, Instant};
 
 use ferrite_engine::api::tools::Tools;
-use ferrite_engine::api::Api;
-use ferrite_engine::engine::{Engine, Reopened};
+use ferrite_engine::api::{Api, ApiError, Code};
+use ferrite_engine::engine::{Engine, Reopen};
 use ferrite_engine::connection::{self, ClientId, Connection, Heard, Ring};
 use ferrite_core::doorbell::{self, Hears};
 use ferrite_core::link;
 use ferrite_core::protocol::{
     self, Capability, ClientMessage, ClosedBy, Command, Done, ErrorCode, Op, ServerInfo,
-    ServerMessage, When, WireError, WireFile, WireHandle,
+    ServerMessage, TaskAction, When, WireError, WireFile, WireHandle,
 };
 use ferrite_core::header::LoadError;
+use ferrite_core::project::ProjectId;
 use ferrite_core::provider::Provider;
 use ferrite_core::roster::DraftId;
 use ferrite_engine::providers::clis::{Clis, Host};
@@ -40,7 +41,7 @@ use ferrite_engine::github::{GitHub, Gh};
 use ferrite_core::server::{settings_dir, store_dir, ServerId};
 use ferrite_core::settings::{ServerDefaults, SessionDefaults, Settings};
 use ferrite_engine::spawner::{ProcessRss, Spawn, RSS_LIMIT};
-use ferrite_engine::store::{poll_all, Change, Receipt, Saved, Store};
+use ferrite_engine::store::{apart, poll_all, Change, Receipt, Saved, Store};
 use ferrite_engine::usage_history;
 use ferrite_core::ThreadId;
 
@@ -420,13 +421,14 @@ fn revive_launch(engine: &mut Engine, threads: Vec<ThreadId>) {
     loop {
         let room = at_once - reading.len();
         let next = threads.by_ref().take(room);
-        reading.extend(next.map(|thread| (thread, read_later(engine, thread))));
+        reading.extend(next.map(|thread| (thread, engine.reopen_later(thread).map(Reopen::begin))));
         let Some((thread, read)) = reading.pop_front() else {
             return;
         };
-        let read = read
-            .recv()
-            .unwrap_or_else(|_| Err(LoadError::Io(io::Error::other("its read panicked"))));
+        let read = read.and_then(|read| {
+            read.recv()
+                .unwrap_or_else(|_| Err(LoadError::Io(io::Error::other("its read panicked"))))
+        });
         match read {
             Ok(reopened) => engine.take_unwatched(reopened),
             Err(error) => ferrite_core::log!("thread {thread} could not be revived: {error:?}"),
@@ -434,23 +436,6 @@ fn revive_launch(engine: &mut Engine, threads: Vec<ThreadId>) {
         // Nobody to tell: a window attaching reads the snapshot.
         drop(engine.take_messages());
     }
-}
-
-/// `thread`'s reopening, read on a thread of its own.
-fn read_later(engine: &Engine, thread: ThreadId) -> Receiver<Result<Reopened, LoadError>> {
-    let (read, reopened) = mpsc::sync_channel(1);
-    match engine.reopen_later(thread) {
-        Ok(reopen) => {
-            std::thread::spawn(move || {
-                ferrite_core::spawn::serve_the_operator();
-                let _ = read.send(reopen.read());
-            });
-        }
-        Err(error) => {
-            let _ = read.send(Err(error));
-        }
-    }
-    reopened
 }
 
 struct Client {
@@ -554,7 +539,8 @@ struct Server {
     browser_observed:
         BTreeMap<ThreadId, (ferrite_core::browser::Document, u64, ferrite_core::browser::Observation)>,
     searches: Vec<Search>,
-    /// What waits for the disk to have what it relies on (`once_saved`).
+    /// What waits for the disk to have what it relies on, or for its Thread
+    /// to be open (`once_saved`), in the order it came.
     unsaved: Vec<(Vec<Receipt>, Box<dyn FnOnce(&mut Server, Saved)>)>,
     reads: Vec<Read>,
     /// The pump's own channel: what is answered off the pump is heard on
@@ -604,6 +590,11 @@ struct Server {
     forge: ferrite_reviewr::config::PluginConfig,
     /// Every Project's Factory (ADR 0037), stepped once a pass.
     factory: ferrite_engine::factory::Factory,
+    /// Who waits to hear what a deleted Task's worktree, by its path, left
+    /// behind.
+    deletions: HashMap<PathBuf, factory::Deleted>,
+    /// Who said something to a Coordinator that is being started.
+    hails: BTreeMap<ProjectId, Vec<(ferrite_engine::api::CallerId, String)>>,
     /// The board revision the windows were last told.
     told_factory: Option<u64>,
     /// Task alerts held until the board that shows them goes, so a window
@@ -684,7 +675,7 @@ impl Server {
     ) -> Self {
         let browser = browser::load(engine.browser_store());
         let browser_disk = browser::Disk::new(engine.browser_store().clone());
-        let factory = factory::load(engine.browser_store().dir());
+        let factory = factory::load(engine.browser_store());
         let tools = Tools::new(heard.clone());
         let usage_history = usage_history::History::new(engine.browser_store().dir(), usage_history::roots());
         // A machine run for a test keeps no token in the operator's
@@ -737,6 +728,8 @@ impl Server {
             relaunch: Box::new(handoff::relaunch),
             forge: Default::default(),
             factory,
+            deletions: HashMap::new(),
+            hails: BTreeMap::new(),
             told_factory: None,
             task_alerts: Vec::new(),
             told_archive: None,
@@ -808,6 +801,8 @@ impl Server {
                 return 1;
             }
             self.engine.settle_saves();
+            self.factory.settle(self.now_ms());
+            self.answer_saved();
             self.tell_watched();
             for (thread, branch) in self.checkouts.answered() {
                 self.engine.set_branch(thread, branch);
@@ -839,7 +834,6 @@ impl Server {
                     if let Ok(mut uploads) = uploads.try_lock() { uploads.expire(); }
                 }
             }
-            self.answer_saved();
             self.answer_bootstraps();
             self.answer_searches();
             self.answer_reads();
@@ -946,6 +940,16 @@ impl Server {
                     self.send(id, held);
                 }
             }
+            return;
+        }
+        let on = match &message {
+            ClientMessage::Watch { thread, .. } | ClientMessage::Unwatch { thread } => Some(*thread),
+            ClientMessage::Command(command) => command.op.thread(),
+            _ => None,
+        };
+        // What is asked of a Thread being opened waits its turn behind it.
+        if let Some(opening) = on.and_then(|thread| self.engine.opening(thread)) {
+            self.once_saved(vec![opening], move |server, _| server.message(id, message));
             return;
         }
         match message {
@@ -1532,6 +1536,15 @@ impl Server {
                 self.stopping = Some(*when);
                 Ok(None)
             }
+            Op::Task { action: TaskAction::Delete { task } } => {
+                self.delete_task(task.clone(), move |server, deleted| {
+                    let deleted = deleted
+                        .map(|kept| Some(Done::Deleted { kept }))
+                        .map_err(factory::wire_error);
+                    server.reply(id, request, deleted);
+                });
+                return;
+            }
             Op::Task { action } => self.task_command(action),
             Op::Workflow { action } => self.workflow_command(action),
             Op::Coordinator { action } => self.coordinator_command(action),
@@ -1659,6 +1672,40 @@ impl Server {
             Some(saved) => then(self, saved),
             None => self.unsaved.push((receipts, Box::new(then))),
         }
+    }
+
+    /// Run `work` on a thread of its own, then `then` on the pump with what
+    /// it gave.
+    fn apart<T: Send + 'static>(
+        &mut self,
+        work: impl FnOnce() -> Result<T, ApiError> + Send + 'static,
+        then: impl FnOnce(&mut Self, Result<T, ApiError>) + 'static,
+    ) {
+        let (told, given) = mpsc::channel();
+        let over = apart(move || {
+            let _ = told.send(work());
+            Ok(())
+        });
+        self.once_saved(vec![over], move |server, over| {
+            let given = over
+                .map_err(|why| ApiError::new(Code::Failed, why))
+                .and_then(|()| given.recv().expect("sent before it was over"));
+            // What nobody asked for owes this act nothing.
+            drop(server.engine.owed());
+            then(server, given);
+        });
+    }
+
+    /// Run `act`: what it gives, and what it alone waits for the disk to
+    /// have.
+    fn owing<T>(&mut self, act: impl FnOnce(&mut Self) -> T) -> (T, Vec<Receipt>) {
+        let before = self.engine.owed();
+        let given = act(self);
+        let owed = self.engine.owed();
+        for receipt in before {
+            self.engine.browser_store().documents().owe(receipt);
+        }
+        (given, owed)
     }
 
     /// Go on with what waited for a save that is over now.

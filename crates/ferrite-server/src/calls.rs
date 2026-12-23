@@ -21,6 +21,7 @@ use ferrite_engine::api::{
 use ferrite_core::checkout::WorkspaceChoice;
 use ferrite_core::drive::Action;
 use ferrite_engine::engine::{Launch, ReadBack};
+use ferrite_engine::store::Receipt;
 use ferrite_core::protocol::{Done, Op, ProjectAction, ServerMessage, WireAnswer};
 use ferrite_core::provider::Provider;
 use ferrite_core::runtime_mode::RuntimeMode;
@@ -37,7 +38,17 @@ impl Server {
     pub(super) fn api_heard(&mut self, heard: api::Heard) {
         match heard {
             api::Heard::Joined(caller, answers) => self.api.join(caller, answers),
-            api::Heard::Request(caller, request) => self.api_request(caller, request),
+            api::Heard::Request(caller, request) => {
+                self.api.owe(caller, &request.id);
+                let on = request.method.thread();
+                match on.and_then(|thread| self.engine.opening(thread)) {
+                    // It waits its turn behind the Thread's opening.
+                    Some(opening) => self.once_saved(vec![opening], move |server, _| {
+                        server.api_request(caller, request);
+                    }),
+                    None => self.api_request(caller, request),
+                }
+            }
             api::Heard::Hungup(caller) => self.api.hang_up(caller),
         }
     }
@@ -83,13 +94,13 @@ impl Server {
                             None => Wait::until(Until::Ready, within, now),
                         }
                     });
-                    match (self.start_thread(from, params), ready) {
-                        (Ok(thread), Some(wait)) => {
-                            self.api.wait(&self.engine, caller_id, id, thread, wait);
+                    match self.start_thread(from, params) {
+                        Ok(thread) => {
+                            let owed = self.engine.owed();
+                            self.answer_open(caller_id, id, thread, owed, ready);
                             return;
                         }
-                        (Ok(thread), None) => thread_result(&self.engine, thread),
-                        (Err(error), _) => Err(error),
+                        Err(error) => Err(error),
                     }
                 }
             }
@@ -99,13 +110,12 @@ impl Server {
                     Wait::until(Until::Ready, Some(within), now)
                 });
                 let thread = params.thread;
-                match (self.revive_thread(params), ready) {
-                    (Ok(()), Some(wait)) => {
-                        self.api.wait(&self.engine, caller_id, id, thread, wait);
+                match self.revive_thread(params) {
+                    Ok(opened) => {
+                        self.answer_open(caller_id, id, thread, vec![opened], ready);
                         return;
                     }
-                    (Ok(()), None) => thread_result(&self.engine, thread),
-                    (Err(error), _) => Err(error),
+                    Err(error) => Err(error),
                 }
             }
             Method::ThreadList(_) => {
@@ -260,8 +270,14 @@ impl Server {
             Method::ProjectClose(params) => self
                 .project(&params.project)
                 .and_then(|project| self.close_project(project)),
-            Method::WorktreeCreate(params) => self.create_worktree(params),
-            Method::WorktreeRemove(params) => self.remove_worktree(&params.path),
+            Method::WorktreeCreate(params) => {
+                self.create_worktree(params, move |server, made| server.answer_api(caller_id, id, made));
+                return;
+            }
+            Method::WorktreeRemove(params) => {
+                self.remove_worktree(params.path, move |server, removed| server.answer_api(caller_id, id, removed));
+                return;
+            }
             Method::MachineList(params) => match self.api_machine_list(caller_id, &id, &params) {
                 Some(result) => result,
                 None => return,
@@ -301,7 +317,10 @@ impl Server {
                 &params.task.clone(),
                 ferrite_engine::factory::Command::Resume { task: params.task },
             ),
-            Method::TaskDelete(params) => self.api_task_delete(params),
+            Method::TaskDelete(params) => {
+                self.api_task_delete(caller_id, id, params);
+                return;
+            }
             Method::ReportOutcome(params) => caller
                 .worker()
                 .and_then(|worker| self.api_report(worker, params)),
@@ -425,7 +444,10 @@ impl Server {
             Method::ProposalList(params) => self.api_proposal_list(params),
             Method::ProposalAccept(params) => self.api_proposal_answer(params.proposal, true),
             Method::ProposalDismiss(params) => self.api_proposal_answer(params.proposal, false),
-            Method::CoordinatorSay(params) => self.api_coordinator_say(params),
+            Method::CoordinatorSay(params) => {
+                self.api_coordinator_say(caller_id, id, params);
+                return;
+            }
             Method::CoordinatorSet(params) => self.api_coordinator_set(params),
             Method::WindowKey(keys) => return self.drive(caller_id, id, Action::Key(keys)),
             Method::WindowType(text) => return self.drive(caller_id, id, Action::Type(text)),
@@ -488,8 +510,12 @@ impl Server {
                 Ok(json!({ "windows": self.windows() }))
             }
         };
-        // What the request changed reaches the windows before its answer,
-        // and the disk before the caller hears it is done.
+        self.answer_api(caller_id, id, result);
+    }
+
+    /// Answer `id`: what the request changed reaches the windows before
+    /// that, and the disk before the caller hears it is done.
+    fn answer_api(&mut self, caller: CallerId, id: String, result: Result<Value, ApiError>) {
         self.broadcast();
         let owed = match &result {
             Ok(_) => self.engine.owed(),
@@ -497,7 +523,29 @@ impl Server {
         };
         self.once_saved(owed, move |server, saved| {
             let result = saved.map_err(|error| ApiError::new(Code::Failed, error)).and(result);
-            server.api.reply(caller_id, id, result);
+            server.api.reply(caller, id, result);
+        });
+    }
+
+    /// Answer `id` with `thread` once `owed` is settled, or once it is
+    /// `ready` after that.
+    fn answer_open(
+        &mut self,
+        caller: CallerId,
+        id: String,
+        thread: ThreadId,
+        owed: Vec<Receipt>,
+        ready: Option<Wait>,
+    ) {
+        self.broadcast();
+        self.once_saved(owed, move |server, opened| {
+            let opened = opened
+                .map_err(|error| ApiError::new(Code::Failed, error))
+                .and_then(|()| thread_result(&server.engine, thread));
+            match (opened, ready) {
+                (Ok(_), Some(wait)) => server.api.wait(&server.engine, caller, id, thread, wait),
+                (opened, _) => server.api.reply(caller, id, opened),
+            }
         });
     }
 
@@ -678,7 +726,7 @@ impl Server {
     /// Start a parked Thread's agent again in place, as `params` says. An
     /// open Thread is refused: it is closed first (`thread.close`), as
     /// Herdr's pane is quit before its agent is started again.
-    fn revive_thread(&mut self, params: ThreadReviveParams) -> Result<(), ApiError> {
+    fn revive_thread(&mut self, params: ThreadReviveParams) -> Result<Receipt, ApiError> {
         let thread = params.thread;
         if self.engine.thread(thread).is_some() {
             return Err(ApiError::new(
@@ -707,7 +755,7 @@ impl Server {
             refuse_widening(provider, &launch.args)?;
         }
         self.engine
-            .revive_with(thread, launch)
+            .revive(thread, Some(launch))
             .map_err(|error| ApiError::new(Code::Failed, error.to_string()))
     }
 

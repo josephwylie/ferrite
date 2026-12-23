@@ -39,7 +39,9 @@ impl Documents {
         let document = path.clone();
         let job = Box::new(move |ready: Saved| {
             ready.map_err(io::Error::other)?;
-            change.make(&document)
+            change.make(&document).map_err(|error| {
+                io::Error::new(error.kind(), format!("{} could not be saved: {error}", document.display()))
+            })
         });
         let receipt = self.shared.lanes.promise(&self.shared, path, after, job)?;
         self.owe(receipt.clone());

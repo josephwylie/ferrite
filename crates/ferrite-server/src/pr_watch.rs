@@ -274,11 +274,7 @@ impl Server {
             caller,
             id: id.to_string(),
         };
-        let started = self.start_watch(asker, thread, target, until);
-        if started.is_none() {
-            self.api.owe(caller, id);
-        }
-        started
+        self.start_watch(asker, thread, target, until)
     }
 
     /// A window's `watch_pr` that starts a watch, at its default `until`,

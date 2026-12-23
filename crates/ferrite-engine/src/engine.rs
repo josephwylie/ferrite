@@ -38,7 +38,7 @@ use ferrite_core::provider::{Provider, ProviderChoice};
 use crate::providers::{ResumeFailure, Session, SettingAck};
 use ferrite_core::roster::{BootstrapResult, Bootstrapped, DraftId};
 use crate::session::SessionLifecycle;
-use crate::store::{wait_all, Receipt, Saved, Store, ThreadWriter};
+use crate::store::{wait_all, Receipt, Saved, Settles, Store, ThreadWriter};
 use ferrite_core::thread_log::{Facts, PersistedBinding};
 use crate::suggest::Suggestion;
 use ferrite_core::transcript::{Input, Transcript, Update};
@@ -1161,10 +1161,17 @@ impl Thread {
         unseen
     }
 
-    /// The Session, once it can take what is asked of it: started, and not
-    /// being replaced.
+    /// The Session, once it can take what is asked of it: started, not
+    /// being replaced, and no rewind before it.
     fn ready_session(&mut self) -> Option<&mut (dyn Session + 'static)> {
-        if self.replacement.is_some() || self.rewinding.as_ref().is_some_and(rewind::Rewinding::cutting) {
+        if self.rewinding.as_ref().is_some_and(rewind::Rewinding::holds) {
+            return None;
+        }
+        self.started_session()
+    }
+
+    fn started_session(&mut self) -> Option<&mut (dyn Session + 'static)> {
+        if self.replacement.is_some() {
             return None;
         }
         self.session
@@ -1488,6 +1495,8 @@ pub struct Engine {
     /// Deletes under way: a Thread the disk will not let go of is listed
     /// again.
     deletes: Vec<Receipt>,
+    /// The parked Threads being read to open (`Engine::revive`).
+    openings: BTreeMap<ThreadId, reopen::Opening>,
     revision: u64,
     spawner: Box<dyn Spawner>,
     /// Whoever gave it Sessions it did not start: it thaws those through
@@ -1595,6 +1604,7 @@ impl Engine {
             parked_listing: parked::ParkedListing::default(),
             creates: Vec::new(),
             deletes: Vec::new(),
+            openings: BTreeMap::new(),
             revision: 0,
             spawner,
             given: Box::new(handoff::RefuseGiven),
@@ -1646,6 +1656,7 @@ impl Engine {
     /// Wait until what is owed is on disk, for a caller that may: whether
     /// the disk took it all.
     pub fn await_saves(&mut self) -> Saved {
+        self.await_openings();
         let saved = self.owed().iter().map(Receipt::wait).fold(Ok(()), Result::and);
         self.settle_saves();
         saved
@@ -1663,6 +1674,7 @@ impl Engine {
     /// refused is withdrawn.
     pub fn settle_saves(&mut self) {
         self.registry.settle();
+        self.settle_openings();
         let creates = std::mem::take(&mut self.creates);
         for (id, made) in creates {
             match made.poll() {
@@ -2085,28 +2097,47 @@ impl Engine {
         )
     }
 
-    /// Make a worktree of `repo` on the new `branch`, from `base` (the
-    /// repo's HEAD when none), placed and registered as the registry's own
-    /// are; its Project and path. Git refuses a branch that already
-    /// exists.
-    pub fn create_worktree(
-        &mut self,
-        repo: &Path,
-        branch: &str,
-        base: Option<&str>,
-    ) -> io::Result<(ProjectId, PathBuf)> {
+    /// Where a new worktree of `repo` on `branch` goes, as the registry
+    /// places its own: its Project and path. Whoever asked makes it, off
+    /// this thread, and says so (`worktree_made`).
+    pub fn place_worktree(&mut self, repo: &Path, branch: &str) -> io::Result<(ProjectId, PathBuf)> {
         let project = self.registry.register(repo)?;
-        let path = self.registry.place(project, branch);
-        workspace::add_worktree(repo, &path, branch, base).map_err(io::Error::other)?;
-        self.registry.register_worktree(project, branch, &path)?;
-        Ok((project, path))
+        Ok((project, self.registry.place(project, branch)))
+    }
+
+    /// The worktree `place_worktree` placed is made: the registry holds it.
+    pub fn worktree_made(&mut self, project: ProjectId, branch: &str, path: &Path) -> io::Result<()> {
+        self.registry.register_worktree(project, branch, path)
+    }
+
+    /// What `thread`'s last change waits for, if it is not on disk: its
+    /// first is that it exists.
+    pub fn unsaved(&self, thread: ThreadId) -> Option<Receipt> {
+        self.threads.get(&thread)?.writer.unsaved()
+    }
+
+    /// Whether `thread` is still being made: settled once it is, its
+    /// checkout too, or could not be.
+    pub fn making(&self, thread: ThreadId) -> Option<Receipt> {
+        let (_, made) = self.creates.iter().find(|(id, _)| *id == thread)?;
+        Some(made.clone())
+    }
+
+    /// `making`, of the Thread the worktree at `path` is made for.
+    pub fn making_worktree(&self, path: &Path) -> Option<Receipt> {
+        let (_, made) = self.creates.iter().find(|(id, _)| {
+            self.threads.get(id).is_some_and(|state| {
+                state.workspace.as_ref().is_some_and(|bound| bound.cwd() == path)
+            })
+        })?;
+        Some(made.clone())
     }
 
     /// `effort` is the Thread's own reasoning level from its first breath
     /// (a draft's chip); None is the operator's default for the provider.
     /// A Factory Step's Worker and a Coordinator open this way (ADR 0037).
-    /// `make` says whether the branch switch or worktree the choice asks
-    /// for is made before this answers or by the first start (ADR 0018).
+    /// `make` says whether whoever asked waits for the branch switch or
+    /// worktree the choice asks for (`owed`, ADR 0018).
     /// Every new Thread starts here, so here a pending restart refuses it
     /// (`hold_for_restart`).
     pub fn open_choice(
@@ -2257,16 +2288,18 @@ impl Engine {
                 }
             }
         }
-        self.creates.push((id, made.clone()));
-        self.store.documents().owe(made);
         let place = placement(&self.registry, self.store.dir(), Some(&binding), id, None);
+        let (told, prepared) = Settles::pending();
         let prepare: Preparation = Box::new(move || {
             // Its log first: no agent starts for a Thread a crash would lose.
-            wait_all(&saves).map_err(io::Error::other)?;
-            if let Some(first) = first {
-                first.run().map_err(io::Error::other)?;
-            }
-            place()
+            let ready = wait_all(&saves).map_err(io::Error::other).and_then(|()| {
+                if let Some(first) = first {
+                    first.run().map_err(io::Error::other)?;
+                }
+                place()
+            });
+            told.settle(ready.as_ref().map(drop).map_err(io::Error::to_string));
+            ready
         });
         let request = SpawnRequest {
             thread: Some(id),
@@ -2289,11 +2322,7 @@ impl Engine {
             cap,
             delegated_from: delegated_from.as_ref(),
         };
-        let started = match make {
-            MakeCheckout::BeforeReply => prepare().and_then(|()| self.spawner.start(request)),
-            MakeCheckout::InFirstStart => self.spawner.start_after(prepare, request),
-        };
-        let session = match started {
+        let session = match self.spawner.start_after(prepare, request) {
             Ok(session) => session,
             // The bootstrap's failure contract: no Thread. A worktree made
             // already stays (real, registered, adoptable); one never made
@@ -2303,6 +2332,12 @@ impl Engine {
                 return Err(e);
             }
         };
+        let made = match make {
+            MakeCheckout::BeforeReply => prepared,
+            MakeCheckout::InFirstStart => made,
+        };
+        self.creates.push((id, made.clone()));
+        self.store.documents().owe(made);
         self.threads.insert(
             id,
             Thread::fresh(
@@ -2348,15 +2383,16 @@ impl Engine {
         Ok(())
     }
 
-    /// The disk refused `id`'s log, and nothing of the Thread is left. A
-    /// first send's start fails with it, and hands its prompt back itself.
+    /// The disk refused `id`'s log, or git its checkout: nothing of the
+    /// Thread is left. A first send's start fails with it, and hands its
+    /// prompt back itself.
     fn forget_unmade_thread(&mut self, id: ThreadId) {
         if self.bootstraps.contains_key(&id) {
             return;
         }
         let reserved = self.threads.remove(&id).and_then(|state| state.reserved_worktree);
         self.open.retain(|open| *open != id);
-        self.forget_unmade(reserved);
+        self.undo_new(id, reserved);
     }
 
     /// A worktree a new Thread registered whose tree never came to stand is
@@ -2528,7 +2564,7 @@ impl Engine {
             if self.store.prompted(thread).map_err(ProvisionError::Store)? {
                 return Err(ProvisionError::Locked);
             }
-            let standing = self.store.peek(thread).map_err(ProvisionError::Store)?;
+            let standing = self.store.facts(thread).map_err(ProvisionError::Store)?;
             let effort = (standing.provider == choice.provider).then_some(standing.effort).flatten();
             return self
                 .amend(thread, move |facts| {
@@ -2853,7 +2889,7 @@ impl Engine {
     pub fn try_project_id(&self, thread: ThreadId) -> Result<Option<ProjectId>, LoadError> {
         match self.threads.get(&thread) {
             Some(state) => Ok(state.project),
-            None => self.store.peek(thread).map(|meta| meta.project_id),
+            None => self.store.facts(thread).map(|meta| meta.project_id),
         }
     }
 
@@ -2871,7 +2907,7 @@ impl Engine {
         // Damaged, from a newer Ferrite, missing or held by another
         // program: whatever keeps a log from reading, the store's delete
         // below says whether its files went.
-        let legacy = match self.store.peek(thread) {
+        let legacy = match self.store.facts(thread) {
             Ok(meta) => match (meta.project_id, meta.workspace) {
                 (None, Some(WorkspaceBinding::Worktree { repo, path })) => Some((repo, path)),
                 _ => None,
@@ -2988,28 +3024,6 @@ impl Engine {
         #[cfg(any(test, feature = "test-support"))]
         if self.refuse_park.contains(&thread) {
             return Err(io::Error::other("stub refused to park"));
-        }
-        Ok(())
-    }
-
-    /// Reopen a parked Thread: its history is replayed from the log into a
-    /// fresh Transcript, with nothing running in it (ADR 0032). Its Session
-    /// starts when the Thread is used, told where to resume.
-    pub fn revive(&mut self, thread: ThreadId) -> Result<(), LoadError> {
-        self.reopen(thread, None).map(drop)
-    }
-
-    /// Reopen a parked Thread as `launch` says (`thread.revive`, ADR 0031):
-    /// its arguments replace the saved ones, and
-    /// its Session carries on `launch.resume`'s conversation, or starts a
-    /// new one under the Thread's history when there is none. The Thread
-    /// keeps its id, as a Herdr pane does when its agent is started again.
-    /// Its Session starts now; one that cannot parks the Thread again.
-    pub fn revive_with(&mut self, thread: ThreadId, launch: Launch) -> Result<(), LoadError> {
-        let first_args = self.reopen(thread, Some(launch))?;
-        if let Err(error) = self.start_session(thread, first_args.as_ref()) {
-            self.park(thread)?;
-            return Err(LoadError::Io(error));
         }
         Ok(())
     }
@@ -3427,7 +3441,7 @@ impl Engine {
         match self.threads.get(&thread) {
             Some(state) => state.cap.map(|cap| (state.provider, cap)),
             None => {
-                let meta = self.store.peek(thread).ok()?;
+                let meta = self.store.facts(thread).ok()?;
                 meta.cap.map(|cap| (meta.provider, cap))
             }
         }
@@ -3476,50 +3490,56 @@ impl Engine {
         if self.threads.contains_key(&thread) {
             return None;
         }
-        self.store.peek(thread).ok()?.workspace
+        self.store.facts(thread).ok()?.workspace
     }
 
-    /// A parked Thread whose worktree was removed for good
+    /// A parked Thread whose worktree at `path` was removed for good
     /// (`worktree.remove`) is bound to its repo's main checkout, so a
     /// revive does not rebuild the tree on demand, and the worktree menu
     /// forgets the tree. Refused for an open Thread: its Session works
     /// there.
-    pub fn retire_worktree(&mut self, thread: ThreadId) -> io::Result<()> {
+    pub fn retire_worktree(&mut self, thread: ThreadId, repo: PathBuf, path: &Path) -> io::Result<()> {
         if self.threads.contains_key(&thread) {
             return Err(io::Error::other("the Thread is open"));
         }
-        let meta = self.store.peek(thread).map_err(io::Error::other)?;
-        let Some(WorkspaceBinding::Worktree { repo, path }) = meta.workspace else {
-            return Ok(());
-        };
         self.parked_listing.reread(thread);
         let main = PersistedBinding::from_live(&WorkspaceBinding::Main { checkout: repo });
         self.amend(thread, |facts| facts.workspace = Some(main))?;
-        self.registry.remove_worktree(&path)
+        self.registry.remove_worktree(path)
     }
 
     /// Every Thread, open or parked, working in the worktree at `path`,
-    /// however the path is spelled: what `worktree.remove` parks and
-    /// retires. Read while the tree is still on disk.
-    pub fn threads_in_worktree(&self, path: &Path) -> io::Result<Vec<ThreadId>> {
-        let here = |binding: Option<&WorkspaceBinding>| match binding {
-            Some(WorkspaceBinding::Worktree { path: bound, .. }) => {
-                workspace::same_dir(bound, path)
-            }
-            _ => false,
-        };
-        let mut threads: Vec<ThreadId> = self
+    /// however the path is spelled, with its own repo and path: what
+    /// `worktree.remove` parks and retires. Read off this thread, while the
+    /// tree is still on disk.
+    pub fn threads_in_worktree(
+        &self,
+        path: &Path,
+    ) -> impl FnOnce() -> io::Result<Vec<(ThreadId, PathBuf, PathBuf)>> + Send + 'static {
+        let open: BTreeMap<ThreadId, Option<WorkspaceBinding>> = self
             .threads
             .iter()
-            .filter(|(_, state)| here(state.workspace.as_ref()))
-            .map(|(thread, _)| *thread)
+            .map(|(thread, state)| (*thread, state.workspace.clone()))
             .collect();
-        for thread in self.parked()? {
-            if here(self.parked_workspace(thread).as_ref()) {
-                threads.push(thread);
-            }
+        let (store, path) = (self.store.clone(), path.to_path_buf());
+        move || {
+            let parked: Vec<_> = store
+                .thread_ids()?
+                .into_iter()
+                .filter(|thread| !open.contains_key(thread))
+                .map(|thread| (thread, store.peek(thread).ok().and_then(|meta| meta.workspace)))
+                .collect();
+            Ok(open
+                .into_iter()
+                .chain(parked)
+                .filter_map(|(thread, bound)| match bound? {
+                    WorkspaceBinding::Worktree { repo, path: bound } => {
+                        workspace::same_dir(&bound, &path).then_some((thread, repo, bound))
+                    }
+                    WorkspaceBinding::Main { .. } => None,
+                })
+                .collect())
         }
-        Ok(threads)
     }
 
     /// The registry forgets the worktree at `path`, removed for good with
@@ -5053,7 +5073,7 @@ impl Engine {
         let (provider, standing) = match self.threads.get(&thread) {
             Some(state) => (state.provider, state.model.clone()),
             None => {
-                let meta = self.store.peek(thread).map_err(ProvisionError::Store)?;
+                let meta = self.store.facts(thread).map_err(ProvisionError::Store)?;
                 (meta.provider, meta.model)
             }
         };
@@ -5067,7 +5087,7 @@ impl Engine {
         match self.threads.get(&thread) {
             Some(state) => Ok((state.model.clone(), state.effort.clone())),
             None => {
-                let meta = self.store.peek(thread).map_err(ProvisionError::Store)?;
+                let meta = self.store.facts(thread).map_err(ProvisionError::Store)?;
                 Ok((meta.model, meta.effort))
             }
         }
@@ -5239,7 +5259,9 @@ impl Engine {
     /// Whether every Thread is at rest and nothing waits to be sent: what
     /// the Server may stop or restart at without cutting an agent off.
     pub fn idle(&self) -> bool {
-        self.bootstraps.is_empty() && self.threads.values().all(Thread::at_rest)
+        self.bootstraps.is_empty()
+            && self.openings.is_empty()
+            && self.threads.values().all(Thread::at_rest)
     }
 
     /// Whether any agent works with nobody needed.
@@ -6609,10 +6631,11 @@ fn place_worktree(repo: &Path, path: &Path, branch: &str) -> Result<(), git_read
     workspace::ensure_worktree(repo, path, branch)
 }
 
-/// When a new Thread's checkout is made. Before `open_choice` answers, for
-/// a caller whose reply says whether it could be (`thread.start`, a Factory
-/// Worker), on the loop. Or by the first start, off the loop, for a first
-/// send, whose rollback reports a refusal (`take_bootstrap_results`).
+/// What a new Thread owes whoever asked for it. Its checkout is made off
+/// the loop either way, by its first start: before the reply, for a caller
+/// whose reply says whether it could be (`thread.start`, a Factory Worker),
+/// or after it, for a first send, whose rollback reports a refusal
+/// (`take_bootstrap_results`).
 pub enum MakeCheckout {
     BeforeReply,
     InFirstStart,
