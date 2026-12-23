@@ -184,6 +184,36 @@ fn a_thread_past_its_cap_says_where_its_history_starts_and_copies_all_of_it(
     assert!(copied.contains(&format!("turn {} ", DRAWN_ROWS - 1)), "and the newest turn too");
 }
 
+/// A turn that says more than one page holds ends on another page than its
+/// prompt is on. What acts on the prompt finds it all the same.
+#[gpui::test]
+fn a_prompt_on_an_older_page_is_sent_again(cx: &mut TestAppContext) {
+    let (mut core, fake, _workspace) = bound_cockpit("retention-older-prompt", Provider::Claude);
+    let thread = core.threads()[0];
+    core.send(thread, "say a lot".into()).now().unwrap();
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    let say = |event| fake.streams.borrow()[0].send(event).unwrap();
+    for at in 0..6 {
+        say(SessionEvent::TextDelta { text: format!("{}\n\n", "w".repeat(1 << 20)) });
+        let (id, name) = (format!("call-{at}"), "Bash".to_string());
+        say(SessionEvent::ToolStarted { id: id.clone(), name, input: serde_json::json!({}) });
+        let result = ferrite_core::ToolResult::Opaque;
+        say(SessionEvent::ToolCompleted { id, output: "ok".into(), is_error: false, result });
+        pump(&view, cx);
+    }
+    say(SessionEvent::TurnEnded { outcome: ferrite_core::TurnOutcome::Error("no".into()), cost_usd: None });
+    for _ in 0..4 {
+        pump(&view, cx);
+    }
+    view.read_with(cx, |view, cx| {
+        let open = view.cockpit.read(cx).thread(thread).unwrap();
+        assert!(!plain_text(open.transcript().blocks()).contains("say a lot"), "one page holds it all");
+    });
+    view.update(cx, |view, cx| view.retry_failed_turn(thread, cx));
+    pump(&view, cx);
+    assert_eq!(fake.sent.borrow().iter().filter(|prompt| prompt.contains("say a lot")).count(), 2);
+}
+
 /// ⌘-click routes and laid-out link boxes belong to live transcripts. A
 /// history regenerated in place re-keys its transcript; the old key's
 /// entries go with it. A Subject switch keeps the hidden Subject's own.

@@ -921,7 +921,7 @@ impl CockpitView {
         original: &Path,
         cx: &gpui::App,
     ) -> Option<ferrite_core::browser_annotations::Annotation> {
-        self.cockpit.read(cx).thread(thread)?.transcript().blocks().iter().find_map(|block| {
+        self.cockpit.read(cx).thread(thread)?.last(&ferrite_core::activity::Subject::Main).rows.into_iter().find_map(|block| {
             let ferrite_core::transcript::Body::Prompt(words) = &block.body else {
                 return None;
             };

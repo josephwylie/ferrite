@@ -329,12 +329,9 @@ impl CockpitView {
             return;
         };
         let prompt = self.cockpit.read(cx).thread(thread).and_then(|open| {
-            let main = open
-                .activity()
-                .subject(&ferrite_core::activity::Subject::Main)?;
-            main.transcript()
-                .blocks()
-                .iter()
+            open.last(&ferrite_core::activity::Subject::Main)
+                .rows
+                .into_iter()
                 .rev()
                 .find_map(|block| match &block.body {
                     ferrite_core::transcript::Body::Prompt(line) => Some((line.clone(), block.wake.is_some())),
@@ -428,9 +425,9 @@ impl CockpitView {
         cx: &mut Context<Self>,
     ) {
         let Some(prompt) = self.cockpit.read(cx).thread(thread).and_then(|open| {
-            open.transcript()
-                .blocks()
-                .iter()
+            open.last(&ferrite_core::activity::Subject::Main)
+                .rows
+                .into_iter()
                 .find(|shown| shown.id == block)?
                 .prompt_id
                 .clone()
@@ -478,9 +475,9 @@ impl CockpitView {
         self.cockpit
             .read(cx)
             .thread(thread)?
-            .transcript()
-            .blocks()
-            .iter()
+            .last(&ferrite_core::activity::Subject::Main)
+            .rows
+            .into_iter()
             .rev()
             .find(|shown| shown.prompt_id.is_some())
             .map(|shown| shown.id)

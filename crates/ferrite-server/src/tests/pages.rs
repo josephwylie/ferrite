@@ -235,6 +235,37 @@ fn times_are_the_servers_whatever_a_windows_clock_says() {
     assert!((20..5_000).contains(&watched[0]), "{watched:?}");
 }
 
+/// What a call of a Subagent would change is known while no Pane shows its
+/// rows, for the card that asks to allow it.
+#[test]
+fn a_call_that_runs_is_known_on_a_page_that_does_not_show() {
+    let mut scene = Scene::new("page-gated");
+    let mut info = AgentInfo::new(child());
+    info.parent = Some(Subject::Main);
+    info.coverage = TranscriptCoverage::Live;
+    scene.says(SessionEvent::Activity(ActivityEvent::Discovered(info)));
+    let edits = |scene: &Scene, call: &str| {
+        let (id, name, input) = (call.to_string(), "Edit".into(), serde_json::json!({}));
+        scene.child(ExecutionEvent::ToolStarted { id, name, input });
+        let edits = vec![ferrite_core::FileEdit { path: format!("{call}.rs"), hunks: Vec::new() }];
+        scene.child(ExecutionEvent::FileChanges { id: call.into(), edits });
+    };
+    let subject = Subject::Subagent(child());
+    let thread = scene.thread;
+    let asks = |window: &Window, call: &str| {
+        let view = window.mirrors.view(thread);
+        let subject = view.and_then(|view| view.activity().subject(&subject));
+        let call = subject.and_then(|subject| subject.transcript().call(|id| id == call));
+        call.is_some_and(|call| !call.diffs.is_empty())
+    };
+    edits(&scene, "before");
+    scene.window.watch(thread);
+    scene.window.until(|window| asks(window, "before"));
+    edits(&scene, "after");
+    scene.window.until(|window| asks(window, "after"));
+    assert!(rows(&scene.window, thread, &subject).is_empty(), "nobody shows it");
+}
+
 /// A line that cannot be read hides what is above it, and the window knows.
 #[test]
 fn a_damaged_log_says_that_its_history_is_not_all_here() {

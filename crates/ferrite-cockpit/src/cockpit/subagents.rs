@@ -303,18 +303,8 @@ impl CockpitView {
                 let id = &request.decision.tool_use_id;
                 let subject = request.subject.clone().unwrap_or(Subject::Main);
                 let view = activity.subject(&subject)?;
-                view.transcript()
-                    .blocks()
-                    .iter()
-                    .rev()
-                    .find_map(|block| match &block.body {
-                        ferrite_core::transcript::Body::Tool(tool)
-                            if ferrite_pane::transcript::gated(&tool.call, id) =>
-                        {
-                            tool.diffs.first().map(|diff| (id.clone(), diff.clone()))
-                        }
-                        _ => None,
-                    })
+                let call = view.transcript().call(|call| ferrite_pane::transcript::gated(call, id))?;
+                call.diffs.first().map(|diff| (id.clone(), diff.clone()))
             })
             .collect();
         let (provider, context) = self.decision_context(thread, cx);

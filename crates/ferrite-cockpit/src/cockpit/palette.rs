@@ -795,8 +795,8 @@ impl CockpitView {
         let supports =
             |kind: ferrite_core::ControlKind| open.is_some_and(|open| open.supports_control(kind));
         let has_prompt = open.is_some_and(|open| {
-            open.transcript()
-                .blocks()
+            open.last(&ferrite_core::activity::Subject::Main)
+                .rows
                 .iter()
                 .any(|block| matches!(block.body, ferrite_core::transcript::Body::Prompt(_)))
         });

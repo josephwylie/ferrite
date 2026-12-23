@@ -2061,6 +2061,15 @@ impl Transcript {
         &self.blocks[self.unseen..]
     }
 
+    /// The last call that `is` names, of those that show and those that still
+    /// run on a page that does not.
+    pub fn call(&self, is: impl Fn(&str) -> bool) -> Option<&ToolBlock> {
+        self.blocks.iter().rev().find_map(|block| match &block.body {
+            Body::Tool(tool) if is(&tool.call) => Some(tool),
+            _ => None,
+        })
+    }
+
     pub fn apply(&mut self, input: Input) -> Update {
         let prompted = prompts(&input, self.spared.as_ref());
         let update = self.apply_inner(input);
