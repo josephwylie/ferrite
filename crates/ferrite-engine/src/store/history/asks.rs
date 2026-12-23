@@ -9,6 +9,7 @@ use ferrite_core::activity::{
     Reader, Subject,
 };
 use ferrite_core::clock::ThreadFixture;
+use ferrite_core::disk::slow;
 use ferrite_core::provider::Provider;
 use ferrite_core::thread_log::page::{Answer, Older, Question};
 use ferrite_core::transcript::{BlockId, Body, Input};
@@ -261,6 +262,7 @@ fn a_busy_subagent_shows_on_the_first_answer() {
     let mut thread = Thread::of(1, 1);
     thread.hear(agent_says("one "));
     thread.writer.write_now().unwrap();
+    slow::crash_after(Some(0));
     thread.hear(agent_says("two "));
     thread.hear(agent_says("three"));
     let on_disk = std::fs::read_to_string(thread.store.log_path(thread.id)).unwrap();
@@ -272,6 +274,7 @@ fn a_busy_subagent_shows_on_the_first_answer() {
     assert_eq!(thread.says(&agent()), ["one two three"]);
     thread.hear(agent_says(", four"));
     assert_eq!(thread.says(&agent()), ["one two three, four"]);
+    slow::crash_after(None);
 }
 
 #[test]
