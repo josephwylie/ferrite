@@ -30,12 +30,6 @@ ASKS = re.compile(r"\bfs::(?!File\b|Metadata\b|Permissions\b)\w+\(|\bFile::(open
 SAYS = re.compile(r"\bwaits\(\)|\basks\(\)")
 ONLY_TESTS = re.compile(r"#\[cfg\((test|any\(test\b[^\]]*)\)\]")
 FN = re.compile(r"\bfn (\w+)")
-# What asks nothing, though it is written like a call that does.
-NOT_A_CALL = {
-    # What was read of a folder already says what each entry is.
-    ("crates/ferrite-engine/src/providers/claude/discovery.rs", "walk"),
-    ("crates/ferrite-engine/src/workspace/mod.rs", "scan"),
-}
 
 
 class Bare(NamedTuple):
@@ -72,8 +66,7 @@ def bare(file: str, source: str) -> Iterator[Bare]:
         if not around or any(SAYS.search(text, start, end) for _, start, end in around):
             continue
         name, start, _ = around[-1]
-        if (file, name) not in NOT_A_CALL:
-            yield Bare(file, text.count("\n", 0, call.start()) + 1, name, start)
+        yield Bare(file, text.count("\n", 0, call.start()) + 1, name, start)
 
 
 def files(root: Path) -> Iterator[tuple[str, str]]:

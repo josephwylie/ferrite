@@ -47,6 +47,14 @@ class PumpDiskTests(unittest.TestCase):
         source = "fn outer() {\n    waits();\n    fn inner() { fs::read(path); }\n}\n"
         self.assertEqual(list(bare("a.rs", source)), [])
 
+    def test_no_function_is_excused(self):
+        for file, name in [
+            ("crates/ferrite-engine/src/workspace/mod.rs", "scan"),
+            ("crates/ferrite-engine/src/providers/claude/discovery.rs", "walk"),
+        ]:
+            source = f"fn {name}(dir: &Path) {{ fs::read_dir(dir); }}\n"
+            self.assertEqual([call.function for call in bare(file, source)], [name])
+
     def test_the_engine_and_the_server_say_each_wait(self):
         self.assertEqual(main(), 0, "each is printed above")
 

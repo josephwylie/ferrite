@@ -44,6 +44,7 @@ pub fn list(root: &Path, cap: usize) -> io::Result<Vec<Candidate>> {
 }
 
 fn walk(dir: &Path, paths: &mut Vec<PathBuf>) -> io::Result<()> {
+    ferrite_core::disk::pump::waits();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let file_type = entry.file_type()?;

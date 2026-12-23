@@ -69,6 +69,7 @@ pub fn nested_repositories(root: &Path) -> Vec<PathBuf> {
 }
 
 fn scan(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) {
+    ferrite_core::disk::pump::waits();
     let git = dir.join(".git");
     if depth > 0 && (git.is_dir() || git.is_file()) {
         found.push(dir.to_path_buf());
