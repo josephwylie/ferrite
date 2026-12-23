@@ -130,8 +130,8 @@ fn kinds_in(store: &Store, id: ThreadId) -> Vec<String> {
         .collect()
 }
 
-pub(super) fn read(store: &Store, id: ThreadId, cuts: Cuts) -> History {
-    History::read(id, File::open(store.log_path(id)).unwrap(), cuts).unwrap()
+pub(super) fn read(store: &Store, id: ThreadId, cuts: Cuts) -> LogPages {
+    LogPages::read(id, File::open(store.log_path(id)).unwrap(), cuts).unwrap()
 }
 
 /// However much of its last lines a read finds, the next goes on from there.

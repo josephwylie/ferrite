@@ -1,4 +1,4 @@
-//! What a `Reader` asks, what `History` answers, and what becomes of an
+//! What a `Reader` asks, what `LogPages` answers, and what becomes of an
 //! answer that comes at another time than it was asked for.
 
 use std::time::Duration;
@@ -12,7 +12,7 @@ use ferrite_core::transcript::{BlockId, Body, Input};
 use ferrite_core::{SessionEvent, ThreadId};
 
 use super::lived::as_heard;
-use super::{Cuts, History};
+use super::{Cuts, LogPages};
 use crate::store::compat_tests::scratch;
 use crate::store::{Store, ThreadWriter};
 
@@ -22,7 +22,7 @@ struct Thread {
     id: ThreadId,
     writer: ThreadWriter,
     whole: Activity,
-    history: History,
+    history: LogPages,
     reader: Reader,
 }
 
@@ -43,7 +43,7 @@ impl Thread {
             }
         }
         let cuts = Cuts { page, piece: 1 };
-        let mut history = store.history_cut(id, &writer, cuts).unwrap();
+        let mut history = store.log_pages_cut(id, &writer, cuts).unwrap();
         let reader = Reader::open(history.opening().unwrap());
         let mut thread = Self {
             store,

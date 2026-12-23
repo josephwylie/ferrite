@@ -20,7 +20,7 @@ use ferrite_core::transcript::{Block, BlockId, Body};
 use ferrite_core::ThreadId;
 
 use super::track::Piece;
-use super::{History, Run, CUTS};
+use super::{LogPages, Run, CUTS};
 
 /// What shows on the row of `block` and no Block holds: how long its call
 /// took, and whether it runs on in the background.
@@ -56,7 +56,7 @@ fn clock(began: Instant) -> String {
 }
 
 /// The part of it a Subject shows with none of its content loaded.
-fn standing(subject: SubjectView) -> Vec<(&'static str, String)> {
+fn status_of(subject: SubjectView) -> Vec<(&'static str, String)> {
     let transcript = subject.transcript();
     vec![
         ("status", format!("{:?}", subject.status())),
@@ -119,7 +119,7 @@ pub(super) fn roster(view: ActivityView) -> Vec<(&'static str, String)> {
     for agent in view.children() {
         roster.push(("agent", format!("{:?} {:?}", agent.info(), agent.ran())));
         let subject = view.subject(&agent.subject()).expect("a listed agent");
-        roster.extend(standing(subject));
+        roster.extend(status_of(subject));
     }
     roster
 }
@@ -247,7 +247,7 @@ impl Report {
         else {
             return self.differ(format!("{who}: who knows it"), subject, "");
         };
-        self.states(who, standing(whole), standing(live));
+        self.states(who, status_of(whole), status_of(live));
         let coverage = [whole, live].map(|view| view.coverage());
         if coverage[0] != coverage[1] {
             self.differ(format!("{who}: coverage"), coverage[0], coverage[1]);
@@ -307,7 +307,7 @@ impl Report {
             let what = format!("{who}: more Blocks than a reload");
             return self.differ(what, all.len(), shown.len());
         };
-        self.stands_reloaded(view, reader, subject);
+        self.status_reloaded(view, reader, subject);
         let names = |rows: &[Row]| -> Vec<_> { rows.iter().map(|(row, _)| *row).collect() };
         let [names, shown_names] = [names(&all[left..]), names(&shown)];
         if !names.is_sorted_by(|name, next| name < next) {
@@ -343,7 +343,7 @@ impl Report {
     /// that a log can tell: not whether a Session is there, nor since when it
     /// runs, nor that a question waits. A replay reads nothing as working, so
     /// what works is held to its Transcript's status alone.
-    fn stands_reloaded(&mut self, reloaded: SubjectView, reader: &Reader, subject: &Subject) {
+    fn status_reloaded(&mut self, reloaded: SubjectView, reader: &Reader, subject: &Subject) {
         let pending = reader.view().pending_decisions().iter();
         let asks = pending
             .filter(|pending| pending.decision.blocks_execution())
@@ -365,12 +365,12 @@ impl Report {
             "transcript_status" | "turn_outcome" => asks,
             _ => false,
         };
-        let [told, now] = [reloaded, now].map(|view| {
-            let mut told = standing(view);
-            told.retain(|(name, _)| !live(name));
-            told
+        let [reloaded, now] = [reloaded, now].map(|view| {
+            let mut says = status_of(view);
+            says.retain(|(name, _)| !live(name));
+            says
         });
-        self.states(&format!("{} reloaded", who(subject)), told, now);
+        self.states(&format!("{} reloaded", who(subject)), reloaded, now);
     }
 
     /// What `reader` goes on from in `subject`, against what `whole` does.
@@ -444,10 +444,10 @@ impl fmt::Display for Report {
 }
 
 /// A log's index, before anything else is read of it: what
-/// `History::check` compares.
-pub fn index(log: &Path) -> Result<(History, Duration), LoadError> {
+/// `LogPages::check` compares.
+pub fn index(log: &Path) -> Result<(LogPages, Duration), LoadError> {
     let began = Instant::now();
-    let history = History::read(ThreadId::new(0), File::open(log)?, CUTS)?;
+    let history = LogPages::read(ThreadId::new(0), File::open(log)?, CUTS)?;
     Ok((history, began.elapsed()))
 }
 
@@ -462,7 +462,7 @@ fn linked<T>(sent: T) -> io::Result<T> {
     Ok(sent)
 }
 
-impl History {
+impl LogPages {
     /// Fold every page of every Subject and compare with one whole replay.
     pub fn check(&mut self) -> Result<Report, LoadError> {
         let whole = self.reload()?;

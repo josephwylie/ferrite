@@ -20,7 +20,7 @@ use ferrite_core::{Decision, DecisionDelivery, SessionEvent, ThreadId};
 
 use super::check::{linked, roster, subjects, Report};
 use super::tests::{read, WAYS};
-use super::{Cuts, History};
+use super::{Cuts, LogPages};
 use crate::store::compat_tests::scratch;
 use crate::store::{Store, ThreadWriter};
 
@@ -129,7 +129,7 @@ struct Paged {
     most: usize,
     link: Link,
     clock: Rc<ThreadFixture>,
-    history: History,
+    history: LogPages,
     reader: Reader,
     window: Window,
     /// The first row the window looks at, of each Subject it scrolled.
@@ -156,7 +156,7 @@ impl Paged {
         (cuts, most): (Cuts, usize),
         link: Link,
     ) -> Self {
-        let mut history = store.history_cut(id, writer, cuts).unwrap();
+        let mut history = store.log_pages_cut(id, writer, cuts).unwrap();
         let mut reader = Reader::open(linked(history.opening().unwrap()).unwrap());
         reader.grow_to(most);
         let mut paged = Self {
@@ -624,7 +624,7 @@ pub(super) fn as_heard(input: Input) -> ActivityInput {
 
 /// The Thread as a reopen without limits holds it, with no places: the Engine
 /// applies what it hears before that has any.
-fn whole(history: &History) -> Activity {
+fn whole(history: &LogPages) -> Activity {
     let mut whole = Activity::new(ActivityLimits::NONE);
     for (_, input) in history.replayed().unwrap() {
         whole.apply(input);

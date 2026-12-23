@@ -24,7 +24,7 @@ use ferrite_core::thread_log::page::Place;
 use ferrite_core::thread_log::LogRecord;
 use ferrite_core::transcript::Input;
 use ferrite_core::SessionEvent;
-use ferrite_engine::store::history::{check, History};
+use ferrite_engine::store::history::{check, LogPages};
 
 /// The heap, and the most it has held since `PEAK` was last set.
 struct Counted;
@@ -214,7 +214,7 @@ fn scroll(log: &Path) -> Result<(), Box<dyn Error>> {
 }
 
 /// Read each older page again, as when a line had changed it.
-fn reread(history: &mut History, reader: &mut Reader) -> Result<(), Box<dyn Error>> {
+fn reread(history: &mut LogPages, reader: &mut Reader) -> Result<(), Box<dyn Error>> {
     let mut took = Vec::new();
     let ask = |reader: &mut Reader| {
         reader.unanswered();

@@ -45,7 +45,7 @@ pub struct Span {
     pub read: Place,
 }
 
-/// What a `Reader` asks the log's side (`Reader::ask`, `History::answer`): it
+/// What a `Reader` asks the log's side (`Reader::ask`, `LogPages::answer`): it
 /// says what it holds, and so what it lacks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Question {

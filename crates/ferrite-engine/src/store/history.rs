@@ -64,7 +64,7 @@ impl Run {
 
 /// One log, indexed as far as it was read, ready to read a page of. Reading
 /// moves its place in the file, so one reads at a time.
-pub struct History {
+pub struct LogPages {
     index: Index,
     page_bytes: u64,
     /// Where the lines read so far end.
@@ -78,23 +78,23 @@ impl super::Store {
     /// Index `id`'s log, which `writer` writes, holding of it only what later
     /// lines still touch. All it answers has every line `writer` took by
     /// then, so that a Subject busy as it is asked for shows at once.
-    pub fn history(&self, id: ThreadId, writer: &ThreadWriter) -> Result<History, LoadError> {
-        self.history_cut(id, writer, CUTS)
+    pub fn log_pages(&self, id: ThreadId, writer: &ThreadWriter) -> Result<LogPages, LoadError> {
+        self.log_pages_cut(id, writer, CUTS)
     }
 
-    fn history_cut(
+    fn log_pages_cut(
         &self,
         id: ThreadId,
         writer: &ThreadWriter,
         cuts: Cuts,
-    ) -> Result<History, LoadError> {
-        let mut history = History::read(id, File::open(self.log_path(id))?, cuts)?;
+    ) -> Result<LogPages, LoadError> {
+        let mut history = LogPages::read(id, File::open(self.log_path(id))?, cuts)?;
         history.writer = Some(std::sync::Arc::downgrade(&writer.state));
         Ok(history)
     }
 }
 
-impl History {
+impl LogPages {
     fn read(id: ThreadId, file: File, cuts: Cuts) -> Result<Self, LoadError> {
         let mut line = Vec::new();
         BufReader::new(&file).read_until(b'\n', &mut line)?;
@@ -171,16 +171,16 @@ impl History {
         let page = |pieces| self.page(&subject, track, pieces);
 
         let last = self.newest_of(track);
-        let stands = held.newest.filter(|newest| {
+        let current = held.newest.filter(|newest| {
             let start = starts(track, newest.start);
             let whole = track.joined <= newest.read.offset();
             whole && start.is_some_and(|start| !held.long || start >= last.start)
         });
-        let newest = match stands {
+        let newest = match current {
             Some(_) => None,
             None => Some(page(last.clone())?),
         };
-        let first = stands.map_or(track.pieces[last.start].start, |held| held.start.offset());
+        let first = current.map_or(track.pieces[last.start].start, |held| held.start.offset());
 
         // Cover again all that was, with what still stands and pages for the
         // rest, and one page more when asked.
@@ -188,20 +188,20 @@ impl History {
             track.pieces[track.piece_of(from.offset())].start
         });
         let kept = held.older.iter().filter(|page| !page.again);
-        let mut standing: BTreeMap<u64, Span> = kept
+        let mut kept: BTreeMap<u64, Span> = kept
             .filter_map(|page| Some((page.span.end?.offset(), page.span)))
             .filter(|(_, span)| self.is_current(track, span))
             .collect();
         let mut older = Vec::new();
         let (mut end, mut more) = (first, held.more);
         while end > covered || end > 0 && std::mem::take(&mut more) {
-            let read = match standing.remove(&end) {
+            let read = match kept.remove(&end) {
                 Some(span) => Older::Held(span),
                 None => {
                     let before = starts(track, Place::at(end)).expect("a page starts there");
                     let mut start = self.start_of(track, before);
                     // Not again what still stands.
-                    let next = standing.range(..end).next_back();
+                    let next = kept.range(..end).next_back();
                     if let Some(next) = next.and_then(|(at, _)| starts(track, Place::at(*at))) {
                         start = start.max(next);
                     }
@@ -218,7 +218,7 @@ impl History {
             newest,
             older,
         };
-        Ok((!same || stands.is_none()).then_some(lacked))
+        Ok((!same || current.is_none()).then_some(lacked))
     }
 
     /// The pieces of the newest page of `track`.

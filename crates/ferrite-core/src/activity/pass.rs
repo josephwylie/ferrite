@@ -20,27 +20,27 @@ pub struct Pass(Activity);
 
 /// What a line says of one Subject's content.
 #[derive(Debug, Clone)]
-pub struct Told {
+pub struct Effect {
     pub subject: Subject,
     /// The items it is part of.
     pub adds: Vec<String>,
     /// The items it rewrites or takes back wherever they stand.
     pub changes: Vec<String>,
-    /// Whether it says how the Subject stands.
-    pub stands: bool,
+    /// Whether it says what of the Subject's turn runs.
+    pub sets_status: bool,
     /// Whether a turn that has its prompt runs after it, if it says.
     pub prompts: Option<bool>,
     /// What its Transcript takes, unless it is of the Subject alone.
     pub input: Option<Input>,
 }
 
-impl Told {
-    fn alone(subject: Subject, stands: bool) -> Self {
+impl Effect {
+    fn alone(subject: Subject, sets_status: bool) -> Self {
         Self {
             subject,
             adds: Vec::new(),
             changes: Vec::new(),
-            stands,
+            sets_status,
             prompts: None,
             input: None,
         }
@@ -59,7 +59,7 @@ impl Told {
             subject,
             adds: part.clone(),
             changes: part,
-            stands: matches!(
+            sets_status: matches!(
                 input,
                 Input::Retired
                     | Input::Revived
@@ -90,7 +90,7 @@ pub struct Heard {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Standing {
     pub(super) status: AgentStatus,
-    pub(super) told: Option<AgentStatus>,
+    pub(super) last_status: Option<AgentStatus>,
     pub(super) transcript: transcript::Standing,
 }
 
@@ -115,9 +115,9 @@ impl Default for Pass {
 impl Pass {
     /// What `input` says of a Subject's content. `None` for what says only
     /// who a Subagent is.
-    pub fn told(&self, input: Input) -> Option<Told> {
+    pub fn effect(&self, input: Input) -> Option<Effect> {
         let Input::Event(SessionEvent::Activity(event)) = input else {
-            return Some(Told::of(Subject::Main, input));
+            return Some(Effect::of(Subject::Main, input));
         };
         let (subject, id, event) = match event {
             ActivityEvent::MainContent { id, event } => (Subject::Main, id, event),
@@ -126,18 +126,18 @@ impl Pass {
                 (Subject::Subagent(self.0.resolve(&key)), id, event)
             }
             ActivityEvent::BackgroundTurnEnded { .. } => {
-                return Some(Told::alone(Subject::Main, true));
+                return Some(Effect::alone(Subject::Main, true));
             }
             ActivityEvent::CompletionObservation { subject, .. } => {
-                return Some(Told::alone(self.0.resolve_subject(&subject), false));
+                return Some(Effect::alone(self.0.resolve_subject(&subject), false));
             }
             ActivityEvent::Status { key, .. } => {
                 let key = self.0.resolve(&key);
-                return Some(Told::alone(Subject::Subagent(key), true));
+                return Some(Effect::alone(Subject::Subagent(key), true));
             }
             ActivityEvent::Detached { key } => {
                 let key = self.0.resolve(&key);
-                return Some(Told::alone(Subject::Subagent(key), false));
+                return Some(Effect::alone(Subject::Subagent(key), false));
             }
             ActivityEvent::Discovered(_)
             | ActivityEvent::Coverage { .. }
@@ -151,9 +151,9 @@ impl Pass {
             ExecutionEvent::Retract { ids } => {
                 let kinds = ["text", "thinking", "other"];
                 let of = |id: &String| kinds.map(|kind| format!("{kind}:{id}"));
-                return Some(Told {
+                return Some(Effect {
                     changes: ids.iter().flat_map(of).collect(),
-                    ..Told::alone(subject, false)
+                    ..Effect::alone(subject, false)
                 });
             }
             ExecutionEvent::TextDelta { .. } => (item("text"), vec![]),
@@ -164,10 +164,10 @@ impl Pass {
             ExecutionEvent::ThinkingSnapshot { .. } => (item("thinking"), item("thinking")),
             _ => (item("other"), vec![]),
         };
-        let mut told = Told::of(subject, event.into_input());
-        told.adds.extend(adds);
-        told.changes.extend(changes);
-        Some(told)
+        let mut effect = Effect::of(subject, event.into_input());
+        effect.adds.extend(adds);
+        effect.changes.extend(changes);
+        Some(effect)
     }
 
     pub fn resolve(&self, key: &AgentKey) -> AgentKey {
@@ -201,14 +201,14 @@ impl Pass {
     }
 
     /// Whether what call `call` left is still here for a line to land on.
-    pub fn holds(&self, subject: &Subject, call: &str) -> bool {
+    pub fn has_call(&self, subject: &Subject, call: &str) -> bool {
         self.state(subject)
-            .is_some_and(|state| state.transcript.holds(call))
+            .is_some_and(|state| state.transcript.has_call(call))
     }
 
-    /// Whether a page can start with the line that says `told`.
-    pub fn begins(&self, told: &Told) -> bool {
-        let state = self.state(&told.subject).zip(told.input.as_ref());
+    /// Whether a page can start with the line that has `effect`.
+    pub fn begins(&self, effect: &Effect) -> bool {
+        let state = self.state(&effect.subject).zip(effect.input.as_ref());
         state.is_some_and(|(state, input)| state.transcript.begins(input))
     }
 
@@ -227,7 +227,7 @@ impl Pass {
         let limits = self.0.limits;
         let state = self.0.state_mut(subject)?;
         let carried = state.cut(at, state.open(), limits);
-        let runs = |call: &String| state.transcript.holds(call);
+        let runs = |call: &String| state.transcript.has_call(call);
         state.timings.retain(|call, _| runs(call));
         Some(carried)
     }
@@ -240,7 +240,7 @@ impl Pass {
 
     /// What `subject` was told by id so far.
     pub fn told_ids(&self, subject: &Subject) -> Option<ToldIds> {
-        self.state(subject).map(SubjectState::told)
+        self.state(subject).map(ToldIds::of)
     }
 
     /// Which rows before the last cut of each Subject the line just heard
@@ -254,16 +254,16 @@ impl Pass {
         landed
     }
 
-    /// Hold `page`, its Subject's newest, in place of what was held of it.
+    /// Hold `page`, its Subject's newest, in place of what was here of it.
     pub fn resume(&mut self, mut page: Page) {
         let limits = self.0.limits;
         let subject = self.0.resolve_subject(&page.subject);
         let told = page.told.take();
         let (page, _) = Activity::alone(page);
-        if let (Some(told), Some(held)) = (told, self.0.state_mut(&subject)) {
-            held.adopt(page, told, limits);
+        if let (Some(told), Some(state)) = (told, self.0.state_mut(&subject)) {
+            state.adopt(page, told, limits);
             // The lines of the page landed when they were first heard.
-            held.transcript.landed();
+            state.transcript.landed();
         }
     }
 
@@ -303,7 +303,7 @@ impl SubjectState {
         Carried {
             standing: Standing {
                 status: self.status,
-                told: self.told,
+                last_status: self.last_status,
                 transcript: self.transcript.standing(open),
             },
             lines: self

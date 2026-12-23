@@ -7,8 +7,8 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Block, BlockId, Body, Compacted, Input, Progress, Runtime, Status, Stood, ToolState,
-    Transcript, TurnOutcome, VISUAL_UNFINISHED,
+    Block, BlockId, Body, Compacted, Input, Progress, Runtime, Status, ToolState, Transcript,
+    TurnOutcome, TurnState, VISUAL_UNFINISHED,
 };
 use crate::progress::Phase;
 use crate::visual;
@@ -27,7 +27,7 @@ pub(crate) struct Standing {
     prompted: bool,
     past_prompted: bool,
     compacting: bool,
-    /// The calls still held that a turn or a Session ended without.
+    /// The calls still open that a turn or a Session ended without.
     unfinished: Vec<String>,
     /// Those that were stopped.
     stopped: Vec<String>,
@@ -44,8 +44,8 @@ pub(crate) struct Open {
 }
 
 impl Standing {
-    pub(crate) fn stood(&self) -> Stood {
-        Stood {
+    pub(crate) fn turn_state(&self) -> TurnState {
+        TurnState {
             status: self.status,
             prompted: self.prompted,
         }
@@ -53,24 +53,24 @@ impl Standing {
 }
 
 impl Transcript {
-    /// `open`: what is still held.
+    /// `open`: what is kept.
     pub(crate) fn standing(&self, open: &Open) -> Standing {
-        let held = || {
+        let kept = || {
             let rows = self.blocks.iter();
             rows.filter(|block| open.rows.contains(&block.id))
         };
-        let stands = |state: ToolState| {
-            held().filter_map(move |block| match &block.body {
+        let calls_in = |state: ToolState| {
+            kept().filter_map(move |block| match &block.body {
                 Body::Tool(tool) if tool.state == state => Some(tool.call.clone()),
                 _ => None,
             })
         };
-        let visuals = held().filter_map(|block| match &block.body {
+        let visuals = kept().filter_map(|block| match &block.body {
             Body::Visual(visual) if unfinished(visual) => Some(visual.id.clone()),
             _ => None,
         });
         Standing {
-            status: self.stood().status,
+            status: self.turn_state().status,
             turn_outcome: self.turn_outcome.clone(),
             phase: self.progress.phase,
             detail: self.progress.detail.clone(),
@@ -78,13 +78,13 @@ impl Transcript {
             prompted: self.prompted,
             past_prompted: self.past_prompted,
             compacting: self.compacting(),
-            unfinished: visuals.chain(stands(ToolState::Unavailable)).collect(),
-            stopped: stands(ToolState::Stopped).collect(),
+            unfinished: visuals.chain(calls_in(ToolState::Unavailable)).collect(),
+            stopped: calls_in(ToolState::Stopped).collect(),
         }
     }
 
-    /// Go on from `standing`, with the rows still open held (`hide`).
-    pub(crate) fn stand(&mut self, standing: Standing) {
+    /// Go on from `standing`, with the rows still open here, unseen (`set_unseen`).
+    pub(crate) fn go_on_from(&mut self, standing: Standing) {
         self.status = standing.status;
         self.turn_outcome = standing.turn_outcome;
         self.progress.phase = standing.phase;
@@ -171,8 +171,8 @@ impl Transcript {
         let early = self.orphan_results.iter().map(|(call, _)| call);
         let denied = self.denied.iter().filter(|call| !self.draws(call));
         open.early = early.chain(denied).cloned().collect();
-        let held = self.pending_next_steps.iter();
-        open.calls.extend(held.map(|steps| steps.call.clone()));
+        let placed_later = self.pending_next_steps.iter();
+        open.calls.extend(placed_later.map(|steps| steps.call.clone()));
         open
     }
 
@@ -183,7 +183,7 @@ impl Transcript {
     }
 
     /// Whether call `id` has left its row here, or its next steps.
-    pub(crate) fn holds(&self, id: &str) -> bool {
+    pub(crate) fn has_call(&self, id: &str) -> bool {
         self.draws(id) || self.is_next_steps_call(id)
     }
 
@@ -221,7 +221,7 @@ impl Transcript {
         self.progress.phase = None;
     }
 
-    /// The held rows that changed since last asked.
+    /// The unseen rows that changed since last asked.
     pub(crate) fn landed(&mut self) -> BTreeSet<BlockId> {
         std::mem::take(&mut self.landed)
     }
@@ -236,7 +236,7 @@ impl Transcript {
     /// Drop every Block, for a rebuild to draw those still open.
     pub(crate) fn shed(&mut self) {
         self.blocks.clear();
-        self.hidden = 0;
+        self.unseen = 0;
     }
 }
 

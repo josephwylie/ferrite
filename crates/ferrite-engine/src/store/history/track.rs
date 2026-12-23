@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use ferrite_core::activity::{Carried, Standing, Subject, Told};
+use ferrite_core::activity::{Carried, Effect, Standing, Subject};
 use ferrite_core::progress::ProgressEvent;
 use ferrite_core::thread_log::page::Place;
 use ferrite_core::transcript::Input;
@@ -78,8 +78,8 @@ pub(super) struct Track {
     calls: HashMap<String, Call>,
     /// Where each item began.
     items: HashMap<String, u64>,
-    /// The line that last said how the Subject stands.
-    stood: Option<Run>,
+    /// The line that last set how much of its turn runs.
+    status_set: Option<Run>,
     /// The prompt of the turn that runs.
     prompt: Option<Run>,
     turns: Vec<Turn>,
@@ -95,7 +95,7 @@ impl Track {
             names: vec![(0, subject)],
             calls: HashMap::new(),
             items: HashMap::new(),
-            stood: None,
+            status_set: None,
             prompt: None,
             turns: Vec::new(),
             joined: 0,
@@ -206,11 +206,11 @@ impl Track {
         }
     }
 
-    /// The first piece `told` reaches back into, to change what stands there.
-    /// `holds`: whether the fold still has what a call left.
-    pub fn reaches(&self, told: &Told, holds: impl Fn(&str) -> bool) -> Option<usize> {
-        let changed = told.changes.iter().filter_map(|item| self.items.get(item));
-        let input = told.input.as_ref();
+    /// The first piece `effect` reaches back into, to change what stands there.
+    /// `has_call`: whether the fold still has what a call left.
+    pub fn reaches(&self, effect: &Effect, has_call: impl Fn(&str) -> bool) -> Option<usize> {
+        let changed = effect.changes.iter().filter_map(|item| self.items.get(item));
+        let input = effect.input.as_ref();
         let first = match input {
             Some(Input::Rewind { prompt, .. }) => Some(self.prompted_at(prompt)),
             // These find no row to change either way.
@@ -221,7 +221,7 @@ impl Track {
             )) => None,
             _ => {
                 let call = input.and_then(|input| self.call_of(input));
-                let gone = call.filter(|(id, _)| !holds(id));
+                let gone = call.filter(|(id, _)| !has_call(id));
                 gone.map(|(_, call)| call.start.at)
             }
         };
@@ -254,37 +254,37 @@ impl Track {
         }
     }
 
-    /// The fold took `line`, which says `told` and changed the rows that began
+    /// The fold took `line`, which has `effect` and changed the rows that began
     /// at `landed`.
-    pub fn hear(&mut self, line: Run, told: Told, landed: Vec<Place>) {
+    pub fn hear(&mut self, line: Run, effect: Effect, landed: Vec<Place>) {
         self.take(line);
-        if let Some(Input::Rewind { prompt, .. }) = &told.input {
+        if let Some(Input::Rewind { prompt, .. }) = &effect.input {
             self.rewind(self.prompted_at(prompt), line.at);
             return;
         }
-        let call = told.input.as_ref().and_then(|input| self.call_of(input));
+        let call = effect.input.as_ref().and_then(|input| self.call_of(input));
         let call = call.map(|(_, call)| call);
-        let by = match &told.input {
+        let by = match &effect.input {
             Some(Input::Event(SessionEvent::ToolOutputDelta { .. })) => Landing::GoesOn,
             _ => Landing::Settles,
         };
-        // Whether it ends a turn depends on how the Subject stood.
-        let stood = self.stood.filter(|_| told.stands);
-        let prompt = self.prompt.filter(|_| told.stands);
+        // Whether it ends a turn depends on what of its turn ran.
+        let set = self.status_set.filter(|_| effect.sets_status);
+        let prompt = self.prompt.filter(|_| effect.sets_status);
         for row in landed {
             let home = self.piece_of(row.offset());
-            for stood in stood.into_iter().chain(prompt) {
-                self.owe(home, stood, None, by);
+            for earlier in set.into_iter().chain(prompt) {
+                self.owe(home, earlier, None, by);
             }
             self.owe(home, line, call, by);
         }
-        if told.stands {
-            self.stood = Some(line);
+        if effect.sets_status {
+            self.status_set = Some(line);
         }
-        if let Some(prompted) = told.prompts {
+        if let Some(prompted) = effect.prompts {
             self.prompt = prompted.then_some(line);
         }
-        self.note(line, told);
+        self.note(line, effect);
     }
 
     /// A Session started at `line`, which ended the calls whose rows began at
@@ -299,11 +299,11 @@ impl Track {
     }
 
     /// Note what `line` names, for a later line to name again.
-    fn note(&mut self, line: Run, told: Told) {
-        for item in told.adds {
+    fn note(&mut self, line: Run, effect: Effect) {
+        for item in effect.adds {
             self.items.entry(item).or_insert(line.at);
         }
-        match told.input {
+        match effect.input {
             Some(Input::Prompt(_) | Input::Wake(_)) => self.turns.push(Turn {
                 at: line.at,
                 prompt_id: None,

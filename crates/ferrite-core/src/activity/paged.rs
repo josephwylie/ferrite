@@ -43,6 +43,20 @@ pub struct ToldIds {
     retracted: Ids,
 }
 
+impl ToldIds {
+    pub(super) fn of(state: &SubjectState) -> Self {
+        let mut runtime = RuntimeState::capture(state);
+        // They show on rows, and come with the page that draws those.
+        runtime.timings.clear();
+        Self {
+            coverage: state.coverage,
+            runtime,
+            seen: state.seen.clone(),
+            retracted: state.retracted.clone(),
+        }
+    }
+}
+
 impl Roster {
     pub(super) fn of<E>(
         activity: &Activity,
@@ -178,16 +192,16 @@ impl Activity {
         let subject = self.resolve_subject(&page.subject);
         let (limits, read) = (self.limits, page.span.read.offset());
         let told = page.told.take();
-        let late = |held: &&mut SubjectState| held.heard <= read;
+        let late = |state: &&mut SubjectState| state.heard <= read;
         let (page, _) = Self::alone(page);
-        let (Some(told), Some(held)) = (told, self.state_mut(&subject).filter(late)) else {
+        let (Some(told), Some(state)) = (told, self.state_mut(&subject).filter(late)) else {
             return ActivityUpdate {
                 rejected: true,
                 ..ActivityUpdate::default()
             };
         };
-        let blocks = held.adopt(page, told, limits);
-        held.heard = read;
+        let blocks = state.adopt(page, told, limits);
+        state.heard = read;
         self.said = self.said.max(read);
         ActivityUpdate {
             changed: vec![subject.clone()],
@@ -284,9 +298,9 @@ impl Activity {
         let state = alone.state_mut(&page.known_as).expect(known);
         if goes_on {
             state.status = standing.status;
-            state.told = standing.told;
-            state.transcript.hide();
-            state.transcript.stand(standing.transcript.clone());
+            state.last_status = standing.last_status;
+            state.transcript.set_unseen();
+            state.transcript.go_on_from(standing.transcript.clone());
             state.start = Some(Start {
                 at: page.span.start.offset(),
                 standing,
@@ -325,28 +339,16 @@ impl Activity {
 }
 
 impl SubjectState {
-    pub(super) fn told(&self) -> ToldIds {
-        let mut runtime = RuntimeState::capture(self);
-        // They show on rows, and come with the page that draws those.
-        runtime.timings.clear();
-        ToldIds {
-            coverage: self.coverage,
-            runtime,
-            seen: self.seen.clone(),
-            retracted: self.retracted.clone(),
-        }
-    }
-
     /// Hold `page`, this Subject's newest, and nothing else. `told` says how
-    /// the log leaves it, and what is held, what only a live Subject knows.
+    /// the log leaves it, and what it was, what only a live Subject knows.
     pub(super) fn adopt(
         &mut self,
         page: SubjectState,
         told: ToldIds,
         limits: ActivityLimits,
     ) -> crate::transcript::Update {
-        let held = std::mem::replace(self, page);
-        let mut runtime = RuntimeState::capture(&held);
+        let was = std::mem::replace(self, page);
+        let mut runtime = RuntimeState::capture(&was);
         runtime.transcript = told.runtime.transcript.live_as(runtime.transcript);
         runtime.transcript.run_calls_of(&self.transcript);
         runtime.timings.extend(std::mem::take(&mut self.timings));
@@ -354,14 +356,14 @@ impl SubjectState {
         self.coverage = told.coverage;
         self.seen = told.seen;
         self.retracted = told.retracted;
-        self.revision = held.revision.wrapping_add(1);
-        let evicted: Vec<_> = held
+        self.revision = was.revision.wrapping_add(1);
+        let evicted: Vec<_> = was
             .transcript
             .blocks()
             .iter()
             .map(|block| block.id)
             .collect();
-        self.redraw(held.records, held.transcript.drafts(), limits);
+        self.redraw(was.records, was.transcript.drafts(), limits);
         self.transcript
             .set_earlier_dropped(self.truncated || self.start.is_some());
         crate::transcript::Update {
@@ -428,7 +430,7 @@ impl Activity {
             .map(|(call, _)| call)
             .collect();
         let mut carried = vec![
-            ("told", format!("{:?}", state.told)),
+            ("last status", format!("{:?}", state.last_status)),
             (
                 "seen",
                 format!("{:?}", state.seen.iter().collect::<Vec<_>>()),

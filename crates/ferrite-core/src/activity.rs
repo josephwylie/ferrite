@@ -8,7 +8,7 @@ use std::sync::{mpsc::Receiver, Arc};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::provider::Provider;
-use crate::transcript::{self, BlockId, Input, Lexer, Stood, Transcript};
+use crate::transcript::{self, BlockId, Input, Lexer, Transcript, TurnState};
 use crate::{Decision, SessionEvent, ToolResult, TurnOutcome};
 
 mod ids;
@@ -18,7 +18,7 @@ mod reader;
 
 use ids::Ids;
 pub use paged::{Roster, ToldIds};
-pub use pass::{Carried, Heard, Pass, Standing, Told};
+pub use pass::{Carried, Effect, Heard, Pass, Standing};
 pub use reader::Reader;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
@@ -471,23 +471,23 @@ struct Record {
     /// Set once two names of the Subject join, on what settled one of them:
     /// what of the other it did not end.
     spares: Option<transcript::Spared>,
-    /// How the Subject stood after it.
-    stood: Stood,
+    /// What of its turn ran after it.
+    turn_state: TurnState,
 }
 
 impl Record {
     /// Another name of the Subject joins at `join`, which started `calls`.
-    /// `stood`: how it stood once the line at a place was heard.
-    fn spare(&mut self, calls: &BTreeSet<String>, stood: impl Fn(u64) -> Stood, join: u64) {
+    /// `turn_state`: what of its turn ran once the line at a place was heard.
+    fn spare(&mut self, calls: &BTreeSet<String>, turn_state: impl Fn(u64) -> TurnState, join: u64) {
         match &mut self.input {
             Input::Retired | Input::Event(SessionEvent::TurnEnded { .. }) => {
                 let spares = self.spares.get_or_insert_default();
                 for call in calls {
                     spares.calls.entry(call.clone()).or_insert(join);
                 }
-                spares.stood = spares.stood.and(stood(self.sequence));
+                spares.turn_state = spares.turn_state.and(turn_state(self.sequence));
             }
-            Input::Joined { stood, .. } => *stood = None,
+            Input::Joined { turn_state, .. } => *turn_state = None,
             _ => {}
         }
     }
@@ -548,7 +548,7 @@ struct SubjectState {
     busy: bool,
     /// The status it was last told to have, until it says more. Live that
     /// makes it work again; a replay leaves the status as told.
-    told: Option<AgentStatus>,
+    last_status: Option<AgentStatus>,
     /// The item it said last, and whether that is a thought. Its whole text
     /// may yet come where its rows are not held.
     last_item: Option<(String, bool)>,
@@ -597,7 +597,7 @@ impl SubjectState {
             covered: None,
             fresh: false,
             busy: false,
-            told: None,
+            last_status: None,
             last_item: None,
             coverage: TranscriptCoverage::Unavailable,
             last_outcome: None,
@@ -614,22 +614,22 @@ impl SubjectState {
         }
     }
 
-    /// How it stands now that the record at `at` is applied. What is said of
-    /// what is over leaves that as it was.
-    fn stood_after(&self, at: usize) -> Stood {
+    /// What of its turn runs now that the record at `at` is applied. What is
+    /// said of what is over leaves that as it was.
+    fn turn_state_after(&self, at: usize) -> TurnState {
         match at.checked_sub(1) {
-            _ if !self.records[at].past => self.transcript.stood(),
-            Some(before) => self.records[before].stood,
-            None => Stood::default(),
+            _ if !self.records[at].past => self.transcript.turn_state(),
+            Some(before) => self.records[before].turn_state,
+            None => TurnState::default(),
         }
     }
 
-    /// How it stood once the line at `at` was heard.
-    fn stood_at(&self, at: u64) -> Stood {
+    /// What of its turn ran once the line at `at` was heard.
+    fn turn_state_at(&self, at: u64) -> TurnState {
         let heard = self.records.partition_point(|record| record.sequence <= at);
-        let before = heard.checked_sub(1).map(|last| self.records[last].stood);
+        let before = heard.checked_sub(1).map(|last| self.records[last].turn_state);
         let start = self.start.as_ref().filter(|start| start.at <= at);
-        let start = start.map(|start| start.standing.transcript.stood());
+        let start = start.map(|start| start.standing.transcript.turn_state());
         before.or(start).unwrap_or_default()
     }
 
@@ -642,12 +642,12 @@ impl SubjectState {
 
     fn tell(&mut self, status: AgentStatus) {
         self.status = status;
-        self.told = Some(status);
+        self.last_status = Some(status);
     }
 
     /// It goes on: its turn, if settled, runs again.
     fn goes_on(&mut self, status: AgentStatus, live: bool) {
-        self.told = None;
+        self.last_status = None;
         if live {
             self.status = status;
             self.busy = true;
@@ -901,14 +901,14 @@ impl SubjectState {
                 serial: self.serials,
                 reach: None,
                 spares: None,
-                stood: Stood::default(),
+                turn_state: TurnState::default(),
             });
             self.serials += 1;
             self.records.len() - 1
         });
-        let stood = self.stood_after(at);
+        let turn_state = self.turn_state_after(at);
         let record = &mut self.records[at];
-        record.stood = stood;
+        record.turn_state = turn_state;
         let reach = attribute(
             &mut self.authors,
             &self.transcript,
@@ -1160,7 +1160,7 @@ impl SubjectState {
         self.begin(sequence);
         let mut update = self.transcript.apply(over.clone());
         update.evicted.extend(undrafted);
-        let ended = !update.dirty.is_empty() || update.held.is_some() || self.transcript.ran() != ran;
+        let ended = !update.dirty.is_empty() || update.unseen.is_some() || self.transcript.ran() != ran;
         if self.retained {
             let reach = attribute(
                 &mut self.authors,
@@ -1211,7 +1211,7 @@ impl SubjectState {
     /// began, and so may no longer show that the turn ran.
     fn cuts_turn(&self, over: &Input) -> bool {
         let ends = matches!(over, Input::Revived | Input::Event(SessionEvent::Closed { .. }));
-        ends && self.transcript.stood().runs()
+        ends && self.transcript.turn_state().runs()
     }
 
     /// Keep an input the Transcript has taken, for a rebuild to take again.
@@ -1230,7 +1230,7 @@ impl SubjectState {
             serial: self.serials,
             reach,
             spares: None,
-            stood: self.transcript.stood(),
+            turn_state: self.transcript.turn_state(),
         });
         self.serials += 1;
         self.bytes += bytes;
@@ -1252,13 +1252,13 @@ impl SubjectState {
         for at in 0..self.records.len() {
             let sequence = self.records[at].sequence;
             if let Some(start) = start.take_if(|start| start.at <= sequence) {
-                self.transcript.hide();
-                self.transcript.stand(start.standing.transcript);
+                self.transcript.set_unseen();
+                self.transcript.go_on_from(start.standing.transcript);
             }
             self.begin(sequence);
             let serial = at as u64;
             let record = &mut self.records[at];
-            let stood = record.past.then(|| self.transcript.runtime());
+            let before = record.past.then(|| self.transcript.runtime());
             if record.past {
                 self.transcript.swap_past();
             }
@@ -1286,25 +1286,25 @@ impl SubjectState {
                 &update,
                 newest,
             );
-            if let Some(stood) = stood {
+            if let Some(before) = before {
                 self.transcript.swap_past();
-                self.transcript.restore_runtime(stood);
+                self.transcript.restore_runtime(before);
             }
-            self.records[at].stood = self.stood_after(at);
+            self.records[at].turn_state = self.turn_state_after(at);
             adopt_orphans(&mut self.records, at);
             if rewound {
                 self.forget_authors(&update);
             }
         }
         if let Some(start) = start {
-            self.transcript.hide();
-            self.transcript.stand(start.standing.transcript);
+            self.transcript.set_unseen();
+            self.transcript.go_on_from(start.standing.transcript);
         }
         self.serials = self.records.len() as u64;
         self.transcript
             .set_earlier_dropped(self.truncated || self.start.is_some());
         self.transcript.restore_runtime(runtime);
-        // Nothing lands on a held row by being drawn again.
+        // Nothing lands on an unseen row by being drawn again.
         self.transcript.landed();
         self.revision = self.revision.wrapping_add(1);
         transcript::Update {
@@ -1378,7 +1378,7 @@ impl SubjectState {
                             reach: None,
                             spares: None,
                             // The rebuild below says.
-                            stood: Stood::default(),
+                            turn_state: TurnState::default(),
                         });
                     }
                     if record.stream.as_ref() != Some(identity) {
@@ -1443,7 +1443,7 @@ struct RuntimeState {
     fresh: bool,
     busy: bool,
     #[serde(default)]
-    told: Option<AgentStatus>,
+    last_status: Option<AgentStatus>,
     #[serde(default)]
     last_item: Option<(String, bool)>,
     outcome: Option<TurnOutcome>,
@@ -1457,7 +1457,7 @@ impl RuntimeState {
             covered: state.covered,
             fresh: state.fresh,
             busy: state.busy,
-            told: state.told,
+            last_status: state.last_status,
             last_item: state.last_item.clone(),
             outcome: state.last_outcome.clone(),
             timings: state.timings.clone(),
@@ -1469,7 +1469,7 @@ impl RuntimeState {
         state.covered = self.covered;
         state.fresh = self.fresh;
         state.busy = self.busy;
-        state.told = self.told;
+        state.last_status = self.last_status;
         state.last_item = self.last_item;
         state.last_outcome = self.outcome;
         state.timings = self.timings;
@@ -2090,7 +2090,7 @@ impl Activity {
                 }
                 let subject = Subject::Subagent(key.clone());
                 let agent = self.agents.get_mut(&key).expect("ensured child");
-                let settled = agent.state.told == Some(*state);
+                let settled = agent.state.last_status == Some(*state);
                 agent.state.tell(*state);
                 agent.state.fresh = live && *state != AgentStatus::NotLoaded;
                 agent.state.busy =
@@ -2641,7 +2641,7 @@ impl Activity {
             state.status = state.covered.take().unwrap_or(AgentStatus::Unknown);
         }
         state.transcript.set_attention(false, state.busy);
-        if state.told != Some(AgentStatus::Waiting) {
+        if state.last_status != Some(AgentStatus::Waiting) {
             return;
         }
         let (sequence, limits) = (self.sequence, self.limits);
@@ -2816,13 +2816,13 @@ impl Activity {
                 };
                 let mut runtime = RuntimeState::capture(newer);
                 runtime.transcript.join(older.transcript.runtime());
-                let stood = Some(runtime.transcript.stood());
+                let turn_state = Some(runtime.transcript.turn_state());
                 let calls = [&target.state, &source.state].map(|state| state.transcript.calls());
                 for record in &mut source.state.records {
-                    record.spare(&calls[0], |at| target.state.stood_at(at), self.sequence);
+                    record.spare(&calls[0], |at| target.state.turn_state_at(at), self.sequence);
                 }
                 for record in &mut target.state.records {
-                    record.spare(&calls[1], |at| source.state.stood_at(at), self.sequence);
+                    record.spare(&calls[1], |at| source.state.turn_state_at(at), self.sequence);
                 }
                 target.ran = if source_is_newer {
                     source.ran.or(target.ran)
@@ -2861,7 +2861,7 @@ impl Activity {
                 target.state.records = records.into();
                 target.state.bytes = target.state.records.iter().map(|record| record.bytes).sum();
                 let join = self.sequence;
-                let joined = Input::Joined { stood, join };
+                let joined = Input::Joined { turn_state, join };
                 target.state.record(joined, self.sequence, None);
                 target.state.trim(self.limits);
                 let blocks = target.state.rebuild(self.limits);
@@ -3458,7 +3458,7 @@ fn attribute(
         authors.insert(id, serial);
     }
     let drawn = update.dirty.iter().copied().max().max(consulted);
-    drawn.or(update.held)
+    drawn.or(update.unseen)
 }
 
 /// A result that came before its call's row wrote nothing; the start that

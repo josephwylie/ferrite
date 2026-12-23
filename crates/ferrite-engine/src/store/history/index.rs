@@ -6,7 +6,7 @@ use std::fs::File;
 use std::io::{self, Seek, SeekFrom};
 use std::ops::Range;
 
-use ferrite_core::activity::{ActivityEvent, AgentKey, Pass, Subject, Told};
+use ferrite_core::activity::{ActivityEvent, AgentKey, Effect, Pass, Subject};
 use ferrite_core::thread_log::page::{Line, Page, Place, Span, Stretch};
 use ferrite_core::thread_log::LogRecord;
 use ferrite_core::transcript::Input;
@@ -97,13 +97,13 @@ impl Index {
                 return self.alias(line, record, from, to);
             }
             Input::Retired | Input::Revived | Input::Event(SessionEvent::Closed { .. }) => {
-                let told = self.pass.told(input).expect("Main hears it");
-                self.reach(&told, line)?;
-                self.part(&told, place);
+                let effect = self.pass.effect(input).expect("Main hears it");
+                self.reach(&effect, line)?;
+                self.part(&effect, place);
                 self.pass.hear(record, None);
                 for (subject, landed) in self.pass.landed() {
                     match subject {
-                        Subject::Main => self.tracks.main.hear(line, told.clone(), landed),
+                        Subject::Main => self.tracks.main.hear(line, effect.clone(), landed),
                         _ => self.tracks.of_mut(&subject).connected(line, landed),
                     }
                 }
@@ -114,25 +114,25 @@ impl Index {
         if let Some(name) = self.pass.introduces(&input) {
             self.tracks.met.insert(name, line);
         }
-        let Some(told) = self.pass.told(input) else {
+        let Some(effect) = self.pass.effect(input) else {
             self.pass.hear(record, None);
             return Ok(());
         };
-        self.reach(&told, line)?;
-        self.part(&told, place);
-        let heard = self.pass.hear(record, Some(&told.subject));
+        self.reach(&effect, line)?;
+        self.part(&effect, place);
+        let heard = self.pass.hear(record, Some(&effect.subject));
         if heard.taken {
-            let track = self.tracks.of_mut(&told.subject);
-            track.hear(line, told, heard.landed);
+            let track = self.tracks.of_mut(&effect.subject);
+            track.hear(line, effect, heard.landed);
         }
         Ok(())
     }
 
-    /// Hold whole again the pieces that `told` changes something in.
-    fn reach(&mut self, told: &Told, line: Run) -> io::Result<()> {
-        let subject = &told.subject;
+    /// Hold whole again the pieces that `effect` changes something in.
+    fn reach(&mut self, effect: &Effect, line: Run) -> io::Result<()> {
+        let subject = &effect.subject;
         let track = self.tracks.of_mut(subject);
-        let home = track.reaches(told, |call| self.pass.holds(subject, call));
+        let home = track.reaches(effect, |call| self.pass.has_call(subject, call));
         match home {
             Some(home) if home + 1 < track.pieces.len() => {
                 track.fuse(home, line.at);
@@ -142,14 +142,14 @@ impl Index {
         }
     }
 
-    /// Start a piece at `place`, where the line that says `told` stands, if
+    /// Start a piece at `place`, where the line that has `effect` stands, if
     /// the last is long enough and the fold can be cut there.
-    fn part(&mut self, told: &Told, place: Place) {
-        let track = self.tracks.of_mut(&told.subject);
-        if track.bytes < self.piece || !self.pass.begins(told) {
+    fn part(&mut self, effect: &Effect, place: Place) {
+        let track = self.tracks.of_mut(&effect.subject);
+        if track.bytes < self.piece || !self.pass.begins(effect) {
             return;
         }
-        if let Some(carried) = self.pass.cut(&told.subject, place) {
+        if let Some(carried) = self.pass.cut(&effect.subject, place) {
             track.cut(place.offset(), carried);
         }
     }

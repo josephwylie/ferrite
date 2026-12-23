@@ -996,11 +996,11 @@ pub enum Input {
     /// one name still ran when the other's turn ended runs no more from
     /// here, and the Subject stands as the name heard from last did, in a
     /// turn that has its prompt or not. `None` once a third name joins: this
-    /// says nothing of how that one stood. `join` tells this join from the
+    /// says nothing of what of its turn ran. `join` tells this join from the
     /// Subject's others.
     /// Never recorded: the log holds the alias.
     Joined {
-        stood: Option<Stood>,
+        turn_state: Option<TurnState>,
         join: u64,
     },
     /// A highlighter's answer, arriving whenever it is ready.
@@ -1051,8 +1051,8 @@ pub enum Input {
 pub struct Update {
     /// Exactly the Blocks whose content changed.
     pub dirty: Vec<BlockId>,
-    /// The newest that changed of those that do not show (`Transcript::hide`).
-    pub(crate) held: Option<BlockId>,
+    /// The newest that changed of those that do not show (`Transcript::set_unseen`).
+    pub(crate) unseen: Option<BlockId>,
     /// Blocks that fell off the far end of the transcript and no longer exist.
     pub evicted: Vec<BlockId>,
     /// A point the log is worth flushing at — never mid-delta.
@@ -1085,11 +1085,11 @@ pub enum Boundary {
 }
 
 pub struct Transcript {
-    /// Everything folded, the first `hidden` of it unseen: rows of an older
-    /// page not loaded yet, held for what still lands on them (`hide`).
+    /// Everything folded, the first `unseen` of it rows of an older page
+    /// not loaded yet, kept for what still lands on them (`set_unseen`).
     blocks: Vec<Block>,
-    hidden: usize,
-    /// The held rows that changed (`landed`).
+    unseen: usize,
+    /// The unseen rows that changed (`landed`).
     landed: std::collections::BTreeSet<BlockId>,
     /// The line that is heard, which names what it draws (`BlockId`).
     line: u64,
@@ -1470,8 +1470,8 @@ pub(crate) struct Runtime {
 
 impl Runtime {
     /// Its status, and whether the turn that runs has its prompt.
-    pub(crate) fn stood(&self) -> Stood {
-        Stood {
+    pub(crate) fn turn_state(&self) -> TurnState {
+        TurnState {
             status: self.covered.unwrap_or(self.status),
             prompted: self.prompted == Some(true),
         }
@@ -1491,24 +1491,24 @@ impl Runtime {
 pub(crate) struct Spared {
     /// Its calls, each with the join (its sequence) that brought it in.
     pub(crate) calls: std::collections::BTreeMap<String, u64>,
-    /// How it stood, and goes on.
-    pub(crate) stood: Stood,
+    /// What of its turn ran, and runs on.
+    pub(crate) turn_state: TurnState,
 }
 
 /// What of a turn runs.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct Stood {
+pub struct TurnState {
     pub(crate) status: Status,
     /// It has its prompt, so another only steers it.
     pub(crate) prompted: bool,
 }
 
-impl Stood {
+impl TurnState {
     pub(crate) fn runs(self) -> bool {
         matches!(self.status, Status::Streaming | Status::Blocked)
     }
 
-    /// How two names of one Subject stand together.
+    /// What runs of a turn two names of one Subject share.
     pub(crate) fn and(self, other: Self) -> Self {
         Self {
             status: if self.runs() { self.status } else { other.status },
@@ -1523,10 +1523,10 @@ impl Stood {
 pub(crate) fn prompts(input: &Input, spared: Option<&Spared>) -> Option<bool> {
     match input {
         Input::Prompt(_) | Input::Wake(_) => Some(true),
-        Input::Retired => Some(spared.is_some_and(|spared| spared.stood.prompted)),
+        Input::Retired => Some(spared.is_some_and(|spared| spared.turn_state.prompted)),
         Input::Revived
         | Input::Event(SessionEvent::TurnEnded { .. } | SessionEvent::Closed { .. }) => Some(false),
-        Input::Joined { stood, .. } => stood.map(|stood| stood.prompted),
+        Input::Joined { turn_state, .. } => turn_state.map(|turn| turn.prompted),
         _ => None,
     }
 }
@@ -1553,7 +1553,7 @@ impl Transcript {
     pub fn with_capacity(highlighter: Arc<dyn Highlighter>, capacity: usize) -> Self {
         Self {
             blocks: Vec::new(),
-            hidden: 0,
+            unseen: 0,
             landed: Default::default(),
             line: 0,
             last_id: BlockId { line: 0, nth: 0 },
@@ -1662,13 +1662,13 @@ impl Transcript {
         }
     }
 
-    /// How it stands but for a Decision that waits.
-    fn stands(&mut self) -> &mut Status {
+    /// Its status but for a Decision that waits.
+    fn own_status(&mut self) -> &mut Status {
         self.covered.as_mut().unwrap_or(&mut self.status)
     }
 
-    pub(crate) fn stood(&self) -> Stood {
-        Stood {
+    pub(crate) fn turn_state(&self) -> TurnState {
+        TurnState {
             status: self.covered.unwrap_or(self.status),
             prompted: self.prompted,
         }
@@ -2035,7 +2035,7 @@ impl Transcript {
     }
 
     pub fn blocks(&self) -> &[Block] {
-        &self.blocks[self.hidden..]
+        &self.blocks[self.unseen..]
     }
 
     pub fn apply(&mut self, input: Input) -> Update {
@@ -2047,7 +2047,7 @@ impl Transcript {
         }
         // Activity can resume without a prompt in this window (replay or a
         // revived Session). The previous turn's result must not follow it.
-        if self.stood().runs() {
+        if self.turn_state().runs() {
             self.turn_outcome = None;
         }
         // The turn's clock starts with the prompt — or, for a Thread revived
@@ -2063,13 +2063,13 @@ impl Transcript {
         self.finish(update)
     }
 
-    /// `update` of the rows that show. What it did to held ones is `landed`.
+    /// `update` of the rows that show. What it did to unseen ones is `landed`.
     fn finish(&mut self, mut update: Update) -> Update {
-        if self.hidden > 0 {
-            let held = update.dirty.extract_if(.., |id| self.hides(*id));
-            let held: Vec<_> = held.collect();
-            update.held = held.iter().max().copied();
-            self.landed.extend(held);
+        if self.unseen > 0 {
+            let unseen = update.dirty.extract_if(.., |id| self.is_unseen(*id));
+            let unseen: Vec<_> = unseen.collect();
+            update.unseen = unseen.iter().max().copied();
+            self.landed.extend(unseen);
         }
         self.advance_revision();
         update
@@ -2144,7 +2144,7 @@ impl Transcript {
 
     /// A turn runs here, whatever says so.
     pub(crate) fn run(&mut self) {
-        *self.stands() = Status::Streaming;
+        *self.own_status() = Status::Streaming;
     }
 
     /// Drop every Block up to `through`, oldest first: the history its
@@ -2227,14 +2227,14 @@ impl Transcript {
 
     /// Take Blocks out, answering those that showed.
     fn drop_blocks(&mut self, range: Range<usize>) -> Vec<BlockId> {
-        let hidden = range.len().min(self.hidden.saturating_sub(range.start));
-        self.hidden -= hidden;
-        for held in &self.blocks[range.start..range.start + hidden] {
-            self.landed.remove(&held.id);
+        let unseen = range.len().min(self.unseen.saturating_sub(range.start));
+        self.unseen -= unseen;
+        for row in &self.blocks[range.start..range.start + unseen] {
+            self.landed.remove(&row.id);
         }
         self.blocks
             .drain(range)
-            .skip(hidden)
+            .skip(unseen)
             .map(|block| block.id)
             .collect()
     }
@@ -2262,13 +2262,13 @@ impl Transcript {
         shown
     }
 
-    /// The rows held unseen.
+    /// The rows that do not show.
     pub(crate) fn unseen(&self) -> &[Block] {
-        &self.blocks[..self.hidden]
+        &self.blocks[..self.unseen]
     }
 
     /// Whether `id` is one of them.
-    fn hides(&self, id: BlockId) -> bool {
+    fn is_unseen(&self, id: BlockId) -> bool {
         self.unseen().last().is_some_and(|last| id <= last.id)
     }
 
@@ -2277,9 +2277,9 @@ impl Transcript {
         self.line = line;
     }
 
-    /// Everything folded so far belongs to an older page: hold it unseen.
-    pub(crate) fn hide(&mut self) {
-        self.hidden = self.blocks.len();
+    /// Everything folded so far belongs to an older page, and does not show.
+    pub(crate) fn set_unseen(&mut self) {
+        self.unseen = self.blocks.len();
         // Nothing shown goes on from words unseen.
         if let Some(last) = self.blocks.last_mut() {
             last.markdown_run = None;
@@ -2468,9 +2468,9 @@ impl Transcript {
                     &event,
                     ProgressEvent::Phase { .. } | ProgressEvent::Tool { .. }
                 ) {
-                    let stands = self.stands();
-                    if !matches!(stands, Status::Blocked | Status::Closed) {
-                        *stands = Status::Streaming;
+                    let status = self.own_status();
+                    if !matches!(status, Status::Blocked | Status::Closed) {
+                        *status = Status::Streaming;
                     }
                 }
                 if let ProgressEvent::Compacted(report) = &event {
@@ -2764,7 +2764,7 @@ impl Transcript {
                 }
             }
             Input::Retired => {
-                if !self.spared.as_ref().is_some_and(|spared| spared.stood.runs()) {
+                if !self.spared.as_ref().is_some_and(|spared| spared.turn_state.runs()) {
                     if matches!(self.status, Status::Streaming | Status::Blocked) {
                         self.status = Status::Idle;
                     }
@@ -2777,9 +2777,9 @@ impl Transcript {
                     ..Update::default()
                 }
             }
-            Input::Joined { stood, join } => {
-                if let Some(stood) = stood {
-                    self.status = stood.status;
+            Input::Joined { turn_state, join } => {
+                if let Some(turn) = turn_state {
+                    self.status = turn.status;
                 }
                 Update {
                     dirty: self.end_cut(join),
@@ -2844,7 +2844,7 @@ impl Transcript {
             // on, its clock, count, plan and diff still its own. A turn that
             // ran before any prompt (a subagent, working before its brief
             // lands) takes the first as its own prompt, not a steer.
-            Input::Prompt(line) if self.stood().runs() => {
+            Input::Prompt(line) if self.turn_state().runs() => {
                 let steer = self.prompted;
                 let id = self.push(Body::Prompt(line));
                 if let Some(block) = self.blocks.last_mut() {
@@ -2865,8 +2865,8 @@ impl Transcript {
                 self.latest_reasoning_part = None;
                 self.progress.phase(Phase::Working);
                 // A Closed session stays closed: nothing streams in it.
-                if self.stood().status == Status::Idle {
-                    *self.stands() = Status::Streaming;
+                if self.turn_state().status == Status::Idle {
+                    *self.own_status() = Status::Streaming;
                     self.turn_started = Some(crate::clock::instant());
                     self.turn_output_tokens = 0;
                     self.last_report = 0;
@@ -3475,7 +3475,7 @@ impl Transcript {
     /// Drop the oldest Blocks once the Pane holds more than it keeps.
     fn evict(&mut self) -> Vec<BlockId> {
         let over = self.blocks().len().saturating_sub(self.capacity);
-        let evicted = self.drop_blocks(self.hidden..self.hidden + over);
+        let evicted = self.drop_blocks(self.unseen..self.unseen + over);
         if !evicted.is_empty() {
             self.earlier_dropped = true;
             self.forget_evicted();

@@ -1,6 +1,6 @@
 //! A Thread as a window reads it: an Activity that lives on, and above each
 //! Subject it shows, the older pages scrolled back to. It holds no log. It
-//! says what it lacks (`ask`), the log's side answers (`History::answer`), and
+//! says what it lacks (`ask`), the log's side answers (`LogPages::answer`), and
 //! it takes the answer (`take`), in this process or over a link.
 //!
 //! What it shows is what a reload of the log would, if its caller

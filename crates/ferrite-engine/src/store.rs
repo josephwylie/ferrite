@@ -31,7 +31,7 @@ mod activity;
 mod base;
 pub mod history;
 use base::Tracker;
-pub use history::History;
+pub use history::LogPages;
 mod worker;
 #[cfg(any(test, feature = "test-support"))]
 pub use worker::lock as worker_lock;
