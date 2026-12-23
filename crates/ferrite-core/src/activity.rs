@@ -1548,6 +1548,13 @@ impl Activity {
         }
     }
 
+    /// Whether what is heard tells how the Thread stands: live, or from its
+    /// log as it is read whole. A replay into a connected Thread is of
+    /// before all it holds.
+    fn is_now(&self, live: bool) -> bool {
+        live || !self.connected
+    }
+
     fn invalidate(&mut self) -> ActivityUpdate {
         let mut changed = vec![Subject::Main];
         let at = crate::clock::instant();
@@ -1631,7 +1638,7 @@ impl Activity {
         update.blocks.push((Subject::Main, blocks));
         // After the append: the transcript must see the close while its turn
         // is still running, so a mid-turn close ends that turn as failed.
-        if live && closed {
+        if closed && self.is_now(live) {
             let invalid = self.invalidate();
             update.changed.extend(invalid.changed);
             update.blocks.extend(invalid.blocks);
@@ -3274,6 +3281,8 @@ fn merge_updates(mut first: transcript::Update, second: transcript::Update) -> t
     first
 }
 
+#[cfg(test)]
+mod reload_tests;
 #[cfg(test)]
 mod replay_tests;
 #[cfg(test)]
