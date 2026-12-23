@@ -5076,6 +5076,21 @@ impl Engine {
         self.hold(thread);
     }
 
+    /// Fixtures only: a turn of `thread` ended at `stamp`, as its log alone
+    /// says.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fixture_did_something(&mut self, thread: ThreadId, stamp: &str) {
+        let writer = &mut self.threads.get_mut(&thread).expect("an open Thread").writer;
+        writer.record_input(&Input::CompletionObservation {
+            elapsed_ms: 1,
+            completed_at: stamp.into(),
+            input_tokens: None,
+            output_tokens: None,
+            account: None,
+        });
+        writer.write_now().expect("a disk that takes it");
+    }
+
     /// Fixtures only (the mockups): `thread`'s log was last written at
     /// `at`, as its digest says from the next pump (`Digest::written_ms`).
     #[cfg(any(test, feature = "test-support"))]

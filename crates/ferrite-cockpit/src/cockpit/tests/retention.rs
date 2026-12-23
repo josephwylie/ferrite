@@ -102,7 +102,7 @@ fn a_transcript_at_its_retention_cap_keeps_its_text_identity_as_it_streams(
     let thread = core
         .open(core.first_machine(), Provider::Claude, WorkspaceChoice::Main { checkout: here() })
         .unwrap();
-    did_something_now(&dir, thread);
+    did_something_now(&mut core, thread);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     // Past the answer the display keeps.
     for at in 0..66 {
@@ -155,7 +155,7 @@ fn a_thread_past_its_cap_says_where_its_history_starts_and_copies_all_of_it(
     let thread = core
         .open(core.first_machine(), Provider::Claude, WorkspaceChoice::Main { checkout: here() })
         .unwrap();
-    did_something_now(&dir, thread);
+    did_something_now(&mut core, thread);
     assert_eq!(core.send(thread, "the very first question".into()).now().unwrap(), ferrite_core::prompt_queue::Admission::Delivered);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     hold_nav_open(&view, cx);

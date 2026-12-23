@@ -993,6 +993,13 @@ impl Cockpit {
         self.receive_from(thread.machine());
     }
 
+    /// A turn of a fixture world's open `thread` ended at `stamp`, as its log
+    /// alone says.
+    pub fn fixture_did_something(&mut self, thread: ThreadKey, stamp: &str) {
+        self.in_process_of(thread)
+            .fixture_did_something(thread.thread(), stamp);
+    }
+
     /// A fixture world's open `thread` was last written at `at`, as its
     /// digest says from the next pump.
     pub fn fixture_written(&mut self, thread: ThreadKey, at: std::time::SystemTime) {

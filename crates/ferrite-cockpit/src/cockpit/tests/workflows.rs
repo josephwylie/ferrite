@@ -39,7 +39,7 @@ fn workflows_window<'a>(
     let thread = core
         .open(core.first_machine(), Provider::Claude, WorkspaceChoice::Main { checkout: here() })
         .unwrap();
-    did_something_now(&dir, thread);
+    did_something_now(&mut core, thread);
     let project = core.project_of(core.threads()[0]).unwrap();
     core.fixture_live_factory();
     bind_production_keys(cx);
