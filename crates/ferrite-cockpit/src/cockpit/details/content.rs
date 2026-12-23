@@ -110,7 +110,7 @@ impl CockpitView {
     /// opens in the Panel's Changes.
     fn details_changes(&self, thread: ThreadKey, cx: &gpui::App) -> Option<Row> {
         use ferrite_core::checkout::DiffBase;
-        let diff = self.facts.get(thread)?.status.as_ref()?.changes.as_ref()?;
+        let diff = self.facts.get(thread)?.work.as_ref()?;
         Some(Row {
             glyph: icons::DIFF,
             line: Line::Tally {

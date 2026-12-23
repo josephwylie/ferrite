@@ -326,7 +326,7 @@ cannot, the window does without.
   as a draft shows it (one at a time), and `main` when the machine
   cannot say. Whether a chosen worktree still stands is the Server's to say
   when it starts (`DraftBinding::resolve(registry, here)`).
-- **No git here.** The branch labels and status (`workspace::branch_status`),
+- **No git here.** The branch labels and the work's line counts (`git_read::branch_diff`),
   the worktree listing that lets a binding follow its agent
   (`refresh_branches`), the checkout and default-branch lookups, and
   the `@` menu's walk of the checkout are skipped on a machine. A review
