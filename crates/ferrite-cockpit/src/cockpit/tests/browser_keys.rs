@@ -388,18 +388,9 @@ fn an_empty_tab_offers_recent_pages_and_the_threads_servers(cx: &mut TestAppCont
         "no server runs yet"
     );
     let overview = view.read_with(cx, |view, _| view.panel.overview.clone());
-    // The window reads the Thread's machine too, where none runs.
-    until(cx, |cx| {
-        overview.update(cx, |overview, cx| {
-            let server = ferrite_core::local_server::LocalServer {
-                port: 5173,
-                process: "node".into(),
-            };
-            overview.set_servers(thread, vec![server], cx)
-        });
-        cx.run_until_parked();
-        cx.debug_bounds("panel-server-5173").is_some()
-    });
+    let server = ferrite_core::local_server::LocalServer { port: 5173, process: "node".into() };
+    overview.update(cx, |overview, cx| overview.serve_only(thread, vec![server], cx));
+    tick(cx);
     assert!(
         cx.debug_bounds("browser-recent-2").is_none(),
         "each page once"
