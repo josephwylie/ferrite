@@ -74,7 +74,7 @@ pub(crate) fn later_boundary() -> AnyElement {
         .w_full()
         .pt(px(theme::S2))
         // Scroll to end stands under it, not over it.
-        .pb(px(theme::S6 + theme::S4))
+        .pb(px(theme::S6 + theme::S6 + theme::S4))
         .font_family(theme::FONT_UI)
         .text_size(px(theme::T_SM))
         .line_height(px(theme::LH_SM))
