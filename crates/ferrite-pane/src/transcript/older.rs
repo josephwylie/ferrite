@@ -95,6 +95,7 @@ impl TranscriptView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transcript::rows::RowKind;
     use crate::transcript::tests::{finish, linking_view, read, say};
     use crate::transcript::{Earlier, ScrollTarget, TranscriptBody, TranscriptPresentation};
     use crate::pane::{AgentFace, AgentRun};
@@ -127,11 +128,19 @@ mod tests {
         });
     }
 
+    /// The row that ends with `block`. A date line stands for the prompt under
+    /// it, so it is not the row of one.
+    fn row_ending(rows: &TranscriptRows, block: BlockId) -> Option<usize> {
+        rows.rows()
+            .iter()
+            .position(|row| row.kind() != RowKind::Divider && row.blocks().last().is_some_and(|last| last.id == block))
+    }
+
     /// Where each row in view ends, by its last Block: more of a row coming
     /// above does not move its end.
     fn ends_in_view(view: &gpui::Entity<TranscriptView>, cx: &mut gpui::VisualTestContext) -> Vec<(BlockId, gpui::Bounds<gpui::Pixels>)> {
         view.read_with(cx, |view, _| {
-            let rows = view.scroll.rows_in_view(&view.rows);
+            let rows = view.scroll.rows_in_view(&view.rows).filter(|(_, row)| row.kind() != RowKind::Divider);
             rows.filter_map(|(bounds, row)| Some((row.blocks().last()?.id, bounds))).collect()
         })
     }
@@ -149,7 +158,7 @@ mod tests {
         view.read_with(cx, |view, _| {
             let list = view.scroll.list_state();
             for (block, was) in before {
-                let at = crate::transcript::reply::row_of(&view.rows, *block);
+                let at = row_ending(&view.rows, *block);
                 let now = at.and_then(|at| list.bounds_for_item(at));
                 let expected = was.bottom() + gpui::px(by);
                 match now {
@@ -175,13 +184,14 @@ mod tests {
     /// frame: what the reader sees moves by the wheel and no more. The page's
     /// edge may fall between turns, inside a group of calls, inside an
     /// answer or inside a settled turn, and the reader may be at the very
-    /// top, on the row that says there is more.
+    /// top, on the row that says there is more. Each prompt was sent on a day
+    /// of its own.
     #[gpui::test]
     fn a_page_added_above_leaves_what_is_read_where_it_is(cx: &mut gpui::TestAppContext) {
         let history = |edge: &str| {
             let mut transcript = Transcript::default();
             for turn in 0..36 {
-                transcript.apply(Input::Prompt(format!("Step {turn}")));
+                send(&mut transcript, &format!("Step {turn}"), turn);
                 match edge {
                     "turns" => say(&mut transcript, "Done.\n\nAs asked."),
                     "group" => {
@@ -244,6 +254,71 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// The operator sends `text`, `day` days into October.
+    fn send(transcript: &mut Transcript, text: &str, day: usize) {
+        transcript.apply(Input::Prompt(text.into()));
+        transcript.apply(Input::PromptObservation {
+            sent_at: format!("2026-{:02}-{:02}T10:00:00+00:00", 10 + day / 28, 1 + day % 28),
+            prompt_id: None,
+        });
+    }
+
+    /// The oldest page held starts inside a turn, and the next prompt was sent
+    /// a day later: its date line is known only once the page above comes. It
+    /// is drawn as soon as the prompt has left the view, whichever way, and
+    /// that moves nothing in view either.
+    #[gpui::test]
+    fn a_date_line_comes_once_its_prompt_is_out_of_view(cx: &mut gpui::TestAppContext) {
+        let mut transcript = Transcript::default();
+        for turn in 0..6 {
+            send(&mut transcript, &format!("Step {turn}"), turn);
+            for point in 0..12 {
+                say(&mut transcript, &format!("## Point {point}\n\nAbout it.\n\n"));
+            }
+            finish(&mut transcript);
+        }
+        let blocks = transcript.blocks();
+        let prompts: Vec<usize> =
+            (0..blocks.len()).filter(|at| matches!(blocks[*at].body, Body::Prompt(_))).collect();
+        let (first, later) = (blocks[prompts[3]].id, blocks[prompts[5]].id);
+        let edge = prompts[3] - 5;
+        let pages: [Arc<[Block]>; 2] = [blocks[..edge].into(), blocks[edge..].into()];
+        for (away, to) in [("up", first), ("down", later)] {
+            let (view, cx) = linking_view("dated-transcript", cx);
+            let dated = |cx: &mut gpui::VisualTestContext, prompt| {
+                view.read_with(cx, |view, _| view.rows.position(&RowId::Divider(prompt)).is_some())
+            };
+            show_pages(&view, &pages[1..], true, cx);
+            cx.run_until_parked();
+            view.update(cx, |view, cx| view.scroll_to(ScrollTarget::Top, cx));
+            cx.run_until_parked();
+            let before = ends_in_view(&view, cx);
+            assert!(before.iter().any(|(block, _)| *block == first), "{away}: the prompt is in view");
+            show_pages(&view, &pages, false, cx);
+            cx.run_until_parked();
+            assert_ends(&view, &before, 0., away, cx);
+            assert!(!dated(cx, first), "{away}: its date line waits");
+            assert!(dated(cx, later), "{away}: a prompt out of view has its own");
+
+            // Under the prompt, or a view's height over it.
+            view.update(cx, |view, cx| {
+                let list = view.scroll.list_state();
+                let item_ix = row_ending(&view.rows, to).expect("its row");
+                let offset_in_item = gpui::px(0.);
+                list.scroll_to(gpui::ListOffset { item_ix, offset_in_item });
+                if away == "up" {
+                    list.scroll_by(gpui::px(-700.));
+                }
+                cx.notify();
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let before = ends_in_view(&view, cx);
+            cx.run_until_parked();
+            assert!(dated(cx, first), "{away}: its date line has come");
+            assert_ends(&view, &before, 0., away, cx);
         }
     }
 
@@ -316,10 +391,8 @@ mod tests {
             assert_ends(&view, &before, 0., &case, cx);
             assert_eq!(events.borrow().iter().collect::<Vec<_>>(), held, "{case}");
 
-            // Once the steer is out of view, its fold has its row.
+            // The steer leaving the view is enough for its fold to have its row.
             view.update(cx, |view, cx| view.scroll_to(ScrollTarget::Top, cx));
-            cx.run_until_parked();
-            show_pages(&view, &pages, true, cx);
             cx.run_until_parked();
             let marked = view.read_with(cx, |view, _| view.rows.position(&RowId::TurnFold(steer_id)).is_some());
             assert!(marked, "{case}");
@@ -396,5 +469,51 @@ mod tests {
             body.expanded.insert(DisclosureId::Tool("atlas".into()));
         });
         assert_eq!(opened, 1, "a call opened");
+    }
+
+    /// The words of a thought in a shut group are not on screen, so copy has
+    /// none of them, and has them again once the group is open.
+    #[gpui::test]
+    fn a_shut_group_of_thoughts_gives_copy_none_of_its_words(cx: &mut gpui::TestAppContext) {
+        let mut transcript = Transcript::default();
+        transcript.apply(Input::Prompt("Fix the nav".into()));
+        for thought in 0..3 {
+            transcript.apply(Input::Event(ferrite_core::SessionEvent::ReasoningSummaryPart {
+                item_id: format!("thought-{thought}"),
+                summary_index: 0,
+                text: format!("Thought number {thought}"),
+                snapshot: false,
+            }));
+        }
+        say(&mut transcript, "Fixed.");
+        let page: Arc<[Block]> = transcript.blocks().into();
+        let (view, cx) = linking_view("thoughts-transcript", cx);
+        show_pages(&view, std::slice::from_ref(&page), false, cx);
+        let shown = |cx: &mut gpui::VisualTestContext, page: &[Block], expanded: &[DisclosureId]| {
+            view.update(cx, |view, cx| {
+                let mut presentation = view.input.presentation.clone();
+                presentation.content_revision.0 += 1;
+                let body = TranscriptBody {
+                    pages: vec![page.into()],
+                    preview: view.input.preview.clone(),
+                    expanded: expanded.iter().cloned().collect(),
+                    target: None,
+                };
+                view.reconcile(presentation, || body, crate::select::TranscriptText::default(), cx);
+            });
+            cx.run_until_parked();
+            view.read_with(cx, |view, _| {
+                let rows = view.texts.rows();
+                rows.iter().flat_map(|row| &row.texts).any(|text| text.source.contains("Thought number 1"))
+            })
+        };
+        let stops = view.read_with(cx, |view, _| view.disclosures());
+        let [group] = &stops[..] else { panic!("one group: {stops:?}") };
+        let thought = DisclosureId::Reasoning(page[2].id);
+        let open = [group.clone(), thought.clone()];
+        assert!(!shown(cx, &[], &open), "nothing said");
+        assert!(shown(cx, &page, &open), "it comes open");
+        assert!(!shown(cx, &page, &[thought]), "shut");
+        assert!(shown(cx, &page, &open), "open again");
     }
 }

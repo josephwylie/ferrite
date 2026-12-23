@@ -405,6 +405,31 @@ fn a_fold_held_open_stays_open(cx: &mut TestAppContext) {
     }
 }
 
+/// A group of thoughts the reader opened stays open as the turn goes on.
+#[gpui::test]
+fn an_opened_group_of_thoughts_stays_open(cx: &mut TestAppContext) {
+    let (core, fake) = cockpit("opened-thoughts", 1);
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    cx.simulate_resize(gpui::size(px(1000.), px(700.)));
+    let send = |event| fake.streams.borrow()[0].send(event).unwrap();
+    for thought in 0..3 {
+        send(SessionEvent::ReasoningSummaryPart {
+            item_id: format!("thought-{thought}"),
+            summary_index: 0,
+            text: format!("Thought number {thought}"),
+            snapshot: false,
+        });
+    }
+    send(SessionEvent::TextDelta { text: "Fixed.".into() });
+    tick(cx);
+    let stops = send_scroll::transcript(&view, cx).read_with(cx, |transcript, _| transcript.disclosures());
+    let [group] = &stops[..] else { panic!("one group: {stops:?}") };
+    view.update(cx, |view, cx| view.panes[0].update(cx, |pane, _| pane.toggle_tool(group)));
+    send(SessionEvent::TextDelta { text: " And the tests.".into() });
+    tick(cx);
+    view.read_with(cx, |view, cx| assert!(view.panes[0].read(cx).tool_expanded(group)));
+}
+
 /// What stands open in an older page stays open as the Thread goes on, though
 /// core no longer holds its Blocks. What no page holds is forgotten.
 #[gpui::test]
