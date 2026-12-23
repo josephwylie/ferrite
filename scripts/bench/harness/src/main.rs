@@ -111,6 +111,32 @@ const METRICS: &[Metric] = &[
         ],
     },
     Metric {
+        name: "agents",
+        what: "window-thread time per progress line of a running Subagent, by how much history is held",
+        cases: &[
+            Case {
+                name: "agents20",
+                what: "20 older pages of 200 Blocks each, every turn of which started a Subagent",
+                run: || pages::agents(20),
+            },
+            Case {
+                name: "agents1",
+                what: "1 such page",
+                run: || pages::agents(1),
+            },
+            Case {
+                name: "turn20",
+                what: "one settled turn over 21 pages, which left the Subagents running",
+                run: || pages::turn(20),
+            },
+            Case {
+                name: "turn1",
+                what: "one settled turn over 2 pages",
+                run: || pages::turn(1),
+            },
+        ],
+    },
+    Metric {
         name: "switch",
         what: "time from a click on a Thread's nav row to its transcript drawn",
         cases: &[

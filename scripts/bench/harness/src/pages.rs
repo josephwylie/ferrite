@@ -1,12 +1,13 @@
 //! `pages`: a transcript's own view, holding a long history in pages, as
-//! words stream into its newest page.
+//! words stream into its newest page. `agents`: the same view, as its running
+//! Subagents report their progress.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ferrite_core::transcript::{Block, HighlightRequest, Highlighter, Input, Transcript};
 use ferrite_core::{SessionEvent, ThreadId, ToolResult, TurnOutcome};
-use ferrite_pane::pane::{working_tail, WorkingFacts};
+use ferrite_pane::pane::{working_tail, AgentFace, AgentFaces, AgentRun, DisclosureId, WorkingFacts};
 use ferrite_pane::preview::Preview;
 use ferrite_pane::transcript::{TranscriptBody, TranscriptPresentation, TranscriptView};
 use gpui::{AppContext as _, Entity};
@@ -18,6 +19,9 @@ use crate::{fixture, median, Sample};
 const PAGE_BLOCKS: usize = 200;
 
 const DELTAS: usize = 120;
+
+/// The Subagents still running, whose calls are in view.
+const RUNNING: usize = 4;
 
 struct Plain;
 
@@ -55,23 +59,37 @@ struct History {
     transcript: Transcript,
     older: Vec<Arc<[Block]>>,
     calls: usize,
+    /// Every Subagent its calls started, and what stands open.
+    agents: AgentFaces,
+    open: Option<DisclosureId>,
 }
 
 impl History {
-    fn new(older: usize) -> Self {
-        let mut this = Self {
+    fn empty() -> Self {
+        Self {
             transcript: Transcript::with_capacity(Arc::new(Plain), usize::MAX),
             older: Vec::new(),
             calls: 0,
-        };
+            agents: AgentFaces::default(),
+            open: None,
+        }
+    }
+
+    /// The first `older` pages of what was said until now are the older ones.
+    fn page(&mut self, older: usize) {
+        self.older = self.transcript.blocks()[..older * PAGE_BLOCKS]
+            .chunks(PAGE_BLOCKS)
+            .map(Arc::from)
+            .collect();
+    }
+
+    fn new(older: usize) -> Self {
+        let mut this = Self::empty();
         while this.transcript.blocks().len() < older * PAGE_BLOCKS {
             this.settled_turn();
         }
         this.transcript.apply(Input::Prompt("Walk the reconcile path and report.".into()));
-        this.older = this.transcript.blocks()[..older * PAGE_BLOCKS]
-            .chunks(PAGE_BLOCKS)
-            .map(Arc::from)
-            .collect();
+        this.page(older);
         for paragraph in 0..100 {
             this.read();
             this.say(&format!("{}\n\n", fixture::answer_paragraph(paragraph)));
@@ -80,11 +98,54 @@ impl History {
         this
     }
 
+    /// Settled turns that each started a Subagent, and under them a turn that
+    /// waits for `RUNNING` more.
+    fn delegating(older: usize) -> Self {
+        let mut this = Self::empty();
+        while this.transcript.blocks().len() < older * PAGE_BLOCKS {
+            this.transcript.apply(Input::Prompt(format!("Hand step {} over.", this.calls)));
+            this.agent(AgentRun::Done);
+            this.answer_and_end();
+        }
+        this.transcript.apply(Input::Prompt("Hand the rest over.".into()));
+        this.page(older);
+        for paragraph in 0..98 {
+            this.read();
+            this.say(&format!("{}\n\n", fixture::answer_paragraph(paragraph)));
+        }
+        (0..RUNNING).for_each(|_| this.agent(AgentRun::Running));
+        this.say("SEEDEND waiting");
+        this
+    }
+
+    /// One turn over every page, settled, that left `RUNNING` Subagents behind.
+    fn one_turn(older: usize) -> Self {
+        let mut this = Self::empty();
+        this.transcript.apply(Input::Prompt("Walk every step.".into()));
+        while this.transcript.blocks().len() < (older + 1) * PAGE_BLOCKS - 10 {
+            this.say(&format!("{}\n\n", fixture::answer_paragraph(this.calls)));
+            this.read();
+        }
+        this.page(older);
+        (0..RUNNING).for_each(|_| this.agent(AgentRun::Running));
+        this.say("SEEDEND settled");
+        this.end();
+        this
+    }
+
     fn settled_turn(&mut self) {
         self.transcript.apply(Input::Prompt(format!("What did step {} move?", self.calls)));
         self.read();
         self.read();
+        self.answer_and_end();
+    }
+
+    fn answer_and_end(&mut self) {
         self.say(&fixture::answer_paragraph(self.calls));
+        self.end();
+    }
+
+    fn end(&mut self) {
         self.event(SessionEvent::TurnEnded {
             outcome: TurnOutcome::Completed,
             cost_usd: None,
@@ -115,6 +176,37 @@ impl History {
         self.calls += 1;
     }
 
+    /// A background Subagent, whose call returned at once.
+    fn agent(&mut self, run: AgentRun) {
+        let id = format!("toolu_{}", self.calls);
+        self.event(SessionEvent::ToolStarted {
+            id: id.clone(),
+            name: "Agent".into(),
+            input: serde_json::json!({ "description": format!("Step {}", self.calls), "prompt": "Do it." }),
+        });
+        self.event(SessionEvent::ToolCompleted {
+            id: id.clone(),
+            output: "Async agent launched".into(),
+            is_error: false,
+            result: ToolResult::Opaque,
+        });
+        self.stands(id, run, "Reading the step");
+        self.calls += 1;
+    }
+
+    fn stands(&mut self, call: String, run: AgentRun, summary: &str) {
+        self.agents.insert(
+            call,
+            AgentFace {
+                run,
+                summary: Some(summary.into()),
+                result: None,
+                clock: None,
+                on: None,
+            },
+        );
+    }
+
     fn say(&mut self, text: &str) {
         self.event(SessionEvent::TextDelta { text: text.into() });
     }
@@ -131,6 +223,7 @@ impl History {
             view.reconcile(
                 TranscriptPresentation {
                     content_revision: (self.transcript.revision(), older as u64),
+                    agents: self.agents.clone(),
                     working: working_tail(WorkingFacts {
                         transcript: &self.transcript,
                         thread: shown.presentation.thread,
@@ -148,7 +241,7 @@ impl History {
                     TranscriptBody {
                         pages,
                         preview: shown.preview.clone(),
-                        expanded: Default::default(),
+                        expanded: self.open.iter().cloned().collect(),
                         target: None,
                     }
                 },
@@ -160,59 +253,117 @@ impl History {
     }
 }
 
-/// Stream `DELTAS` words into the newest page under `older` older ones, which
-/// come one at a time first, each above what is held.
-pub fn stream(older: usize) -> Sample {
-    let mut history = History::new(older);
-    let mut shown = None;
-    let mut window = Window::holding(|_, cx| shown.insert(Shown::new(cx)).view.clone().into());
-    let shown = shown.expect("the window built its content");
-    let mut sample = Sample::default();
-    window.update(|cx| history.show(0, &shown, cx));
-    let mut added = Vec::new();
-    for held in 1..=older {
-        window.step();
-        let started = Instant::now();
-        window.update(|cx| history.show(held, &shown, cx));
-        added.push(ms(started.elapsed()));
-    }
-    window.run_for(Duration::from_secs(1));
-    if !window.answer_shows("SEEDEND") {
-        eprintln!("bench: the seeded transcript was never drawn");
-        sample.errors += 1;
-    }
-    let oldest = history.transcript.blocks()[0].id;
-    let (rows, holds) = window.update(|cx| {
-        let view = shown.view.read(cx);
-        (view.scroll().list_state().item_count(), view.holds_block(oldest))
-    });
-    if !holds {
-        eprintln!("bench: the oldest page has no rows");
-        sample.errors += 1;
-    }
-    window.shot("pages-seeded");
+/// The view in a window, all of `history` in it: its `older` pages came one at
+/// a time, each above what was held.
+struct Stage {
+    history: History,
+    older: usize,
+    shown: Shown,
+    window: Window,
+    sample: Sample,
+    rows: usize,
+}
 
-    let (mut taken, mut whole) = (Vec::new(), Vec::new());
-    for delta in 0..DELTAS {
-        let word = format!("w{delta:04}");
-        history.say(&format!(" {word}"));
-        let started = Instant::now();
-        taken.push(ms(window.update(|cx| history.show(older, &shown, cx))));
-        whole.push(ms(started.elapsed()));
-        if !window.answer_shows(&word) {
+impl Stage {
+    fn new(history: History) -> Self {
+        let older = history.older.len();
+        let mut shown = None;
+        let mut window = Window::holding(|_, cx| shown.insert(Shown::new(cx)).view.clone().into());
+        let shown = shown.expect("the window built its content");
+        let mut sample = Sample::default();
+        window.update(|cx| history.show(0, &shown, cx));
+        let mut added = Vec::new();
+        for held in 1..=older {
+            window.step();
+            let started = Instant::now();
+            window.update(|cx| history.show(held, &shown, cx));
+            added.push(ms(started.elapsed()));
+        }
+        sample.set("page_added_ms", median(&added));
+        window.run_for(Duration::from_secs(1));
+        if !window.answer_shows("SEEDEND") {
+            eprintln!("bench: the seeded transcript was never drawn");
             sample.errors += 1;
         }
-        window.step();
+        let oldest = history.transcript.blocks()[0].id;
+        let (rows, holds) = window.update(|cx| {
+            let view = shown.view.read(cx);
+            (view.scroll().list_state().item_count(), view.holds_block(oldest))
+        });
+        if !holds {
+            eprintln!("bench: the oldest page has no rows");
+            sample.errors += 1;
+        }
+        window.shot("pages-seeded");
+        Self { history, older, shown, window, sample, rows }
     }
-    window.shot("pages-end");
-    sample.set("delta_ms", median(&whole));
-    sample.set("delta_p90_ms", percentile(&whole, 0.9));
-    sample.set("delta_reconcile_ms", median(&taken));
-    sample.set("page_added_ms", median(&added));
-    sample.work = format!(
-        "{} deltas into {} Blocks, {older} older pages of {PAGE_BLOCKS}, {rows} rows",
-        whole.len(),
-        history.transcript.blocks().len() - older * PAGE_BLOCKS,
-    );
-    sample
+
+    /// Show what `change` did to the history, `DELTAS` times over; it answers
+    /// where the text it changed is drawn, and that text.
+    fn time(&mut self, name: &str, mut change: impl FnMut(&mut History, usize) -> (&'static str, String)) {
+        let (mut taken, mut whole) = (Vec::new(), Vec::new());
+        for at in 0..DELTAS {
+            let (selector, text) = change(&mut self.history, at);
+            let started = Instant::now();
+            taken.push(ms(self.window.update(|cx| self.history.show(self.older, &self.shown, cx))));
+            whole.push(ms(started.elapsed()));
+            if !self.window.text(selector).iter().any(|line| line.contains(&text)) {
+                self.sample.errors += 1;
+            }
+            self.window.step();
+        }
+        self.sample.set(&format!("{name}_ms"), median(&whole));
+        self.sample.set(&format!("{name}_p90_ms"), percentile(&whole, 0.9));
+        self.sample.set(&format!("{name}_reconcile_ms"), median(&taken));
+    }
+
+    fn done(mut self, what: &str) -> Sample {
+        self.window.shot("pages-end");
+        self.sample.work = format!(
+            "{DELTAS} {what} into {} Blocks, {} older pages of {PAGE_BLOCKS}, {} rows",
+            self.history.transcript.blocks().len() - self.older * PAGE_BLOCKS,
+            self.older,
+            self.rows,
+        );
+        self.sample
+    }
+}
+
+/// Stream words into the newest page under `older` older ones.
+pub fn stream(older: usize) -> Sample {
+    let mut stage = Stage::new(History::new(older));
+    stage.time("delta", |history, at| {
+        let word = format!("w{at:04}");
+        history.say(&format!(" {word}"));
+        ("transcript-answer", word)
+    });
+    stage.done("deltas")
+}
+
+/// A Subagent of the running turn says what it does now, `older` pages of
+/// turns that started others held. Then a call in view opens and shuts.
+pub fn agents(older: usize) -> Sample {
+    let mut stage = Stage::new(History::delegating(older));
+    let first = stage.history.calls - RUNNING;
+    stage.time("progress", |history, at| progress(history, first, at));
+    let read = DisclosureId::Tool(format!("toolu_{}", first - 1));
+    stage.time("open", |history, at| {
+        history.open = (at % 2 == 0).then(|| read.clone());
+        ("transcript-answer", "SEEDEND".into())
+    });
+    stage.done("progress lines")
+}
+
+/// The same with one settled turn over all the pages, its fold shut.
+pub fn turn(older: usize) -> Sample {
+    let mut stage = Stage::new(History::one_turn(older));
+    let first = stage.history.calls - RUNNING;
+    stage.time("progress", |history, at| progress(history, first, at));
+    stage.done("progress lines")
+}
+
+fn progress(history: &mut History, first: usize, at: usize) -> (&'static str, String) {
+    let line = format!("Reading part {at:04}");
+    history.stands(format!("toolu_{}", first + at % RUNNING), AgentRun::Running, &line);
+    ("agent-detail", line)
 }
