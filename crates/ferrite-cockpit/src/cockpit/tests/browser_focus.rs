@@ -9,6 +9,7 @@ use super::browser_keys::{active, focus_page, go, keys_given, press};
 use super::*;
 use ferrite_core::browser::Action;
 use ferrite_pane::visual::web::fake::FakeEngine;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const DRAFT: &str = "not finished";
 const OTHER: &str = "http://localhost:5173/other";
@@ -112,13 +113,18 @@ impl<'a> At<'a> {
     }
 }
 
+/// Numbers the folders of `stays!`: a socket stands in each, and its path may
+/// not be as long as a test's name makes it.
+static STAYS: AtomicUsize = AtomicUsize::new(0);
+
 /// Every way what has the keyboard can go, each from a page with the
 /// keyboard, and where it then is.
 macro_rules! stays {
     ($($name:ident: $go:expr => $rests:ident;)*) => {$(
         #[gpui::test]
         fn $name(cx: &mut TestAppContext) {
-            let mut at = At::page(cx, concat!("bf-", stringify!($name)));
+            let dir = format!("bf-{}", STAYS.fetch_add(1, Ordering::Relaxed));
+            let mut at = At::page(cx, &dir);
             let go: fn(&mut At) = $go;
             go(&mut at);
             at.$rests();
