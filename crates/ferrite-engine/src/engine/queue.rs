@@ -80,7 +80,7 @@ pub(super) struct Queue {
     admitting: Vec<String>,
     path: PathBuf,
     /// The making of a new Thread's directory: before it is over nothing can
-    /// be saved there, and `made` saves what is queued by then.
+    /// be saved there, and `settle` saves what is queued by then.
     #[serde(skip)]
     making: Option<Receipt>,
     cancel: Option<Cancelling>,
@@ -123,8 +123,12 @@ impl Queue {
         Self { path, making: Some(making), ..Self::default() }
     }
 
-    /// The Thread's directory is on disk.
-    pub fn made(&mut self) {
+    /// Save what was queued before the Thread's directory was made, once it
+    /// is.
+    pub fn settle(&mut self) {
+        if !matches!(self.making.as_ref().and_then(Receipt::poll), Some(Ok(()))) {
+            return;
+        }
         self.making = None;
         if self.metadata != Metadata::default() || !self.awaiting.is_empty() || !self.recovered.is_empty() {
             self.save_or_log();

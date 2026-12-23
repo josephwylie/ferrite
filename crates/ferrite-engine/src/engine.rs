@@ -1710,13 +1710,13 @@ impl Engine {
         self.settle_readings();
         let creates = std::mem::take(&mut self.creates);
         for (id, made) in creates {
-            match made.poll() {
+            let over = made.poll();
+            if let Some(state) = self.threads.get_mut(&id) {
+                state.native_queue.settle();
+            }
+            match over {
                 None => self.creates.push((id, made)),
-                Some(Ok(())) => {
-                    if let Some(state) = self.threads.get_mut(&id) {
-                        state.native_queue.made();
-                    }
-                }
+                Some(Ok(())) => {}
                 Some(Err(_)) => self.forget_unmade_thread(id),
             }
         }
@@ -2370,12 +2370,12 @@ impl Engine {
                 return Err(e);
             }
         };
-        let made = match make {
+        let done = match make {
             MakeCheckout::BeforeReply => prepared,
-            MakeCheckout::InFirstStart => made,
+            MakeCheckout::InFirstStart => made.clone(),
         };
-        self.creates.push((id, made.clone()));
-        self.store.documents().owe(made.clone());
+        self.creates.push((id, done.clone()));
+        self.store.documents().owe(done);
         self.threads.insert(
             id,
             Thread::fresh(
