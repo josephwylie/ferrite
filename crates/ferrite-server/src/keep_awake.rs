@@ -127,28 +127,68 @@ pub(super) use system::take;
 mod system {
     use super::{io, Hold};
     use std::process::{Child, Command, Stdio};
+    use std::sync::mpsc::{sync_channel, Receiver, TryRecvError};
+    use std::thread;
 
-    struct Holder(Child);
+    /// A process that holds the computer awake, started on a thread of its
+    /// own: a start reads the disk, and the pump asks for it.
+    struct Holder {
+        starting: Receiver<io::Result<Child>>,
+        child: Option<Child>,
+    }
 
     impl Hold for Holder {
         fn stands(&mut self) -> bool {
-            matches!(self.0.try_wait(), Ok(None))
+            if self.child.is_none() {
+                match self.starting.try_recv() {
+                    Ok(Ok(child)) => self.child = Some(child),
+                    Ok(Err(error)) => {
+                        ferrite_core::log!("server: what keeps the computer awake did not start: {error}");
+                        return false;
+                    }
+                    Err(TryRecvError::Empty) => return true,
+                    Err(TryRecvError::Disconnected) => return false,
+                }
+            }
+            self.child.as_mut().is_some_and(|child| matches!(child.try_wait(), Ok(None)))
         }
     }
 
     impl Drop for Holder {
         fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
+            if let Some(child) = self.child.take() {
+                return end(child);
+            }
+            let (_, none) = sync_channel(0);
+            let starting = std::mem::replace(&mut self.starting, none);
+            // Started already, it ends before this returns: a restart may be
+            // about to `exec`, which ends every thread.
+            match starting.try_recv() {
+                Ok(Ok(child)) => end(child),
+                Err(TryRecvError::Empty) => {
+                    thread::spawn(move || {
+                        if let Ok(Ok(child)) = starting.recv() {
+                            end(child);
+                        }
+                    });
+                }
+                _ => {}
+            }
         }
     }
 
+    fn end(mut child: Child) {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
     pub(crate) fn take() -> io::Result<Box<dyn Hold>> {
-        let child = holder()
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
-        Ok(Box::new(Holder(child)))
+        let (started, starting) = sync_channel(1);
+        thread::Builder::new().name("ferrite-keep-awake".into()).spawn(move || {
+            ferrite_core::disk::pump::waits();
+            let _ = started.send(holder().stdout(Stdio::null()).stderr(Stdio::null()).spawn());
+        })?;
+        Ok(Box::new(Holder { starting, child: None }))
     }
 
     /// Ends with this process, by its pid.
