@@ -52,6 +52,9 @@ struct Pending {
     /// How large `unwritten` may grow before the owner is `behind`.
     unwritten_limit: usize,
     facts: Known,
+    /// Its file is open, or a change of a parked Thread queued its opening
+    /// (`claim_opening`).
+    opens: bool,
     /// A prompt was accepted since it is followed.
     prompted: bool,
     /// How many Subagents the Thread's Activity knows, for the next mark.
@@ -456,6 +459,7 @@ impl Log {
                     Some(facts) => Known::Read(Document::new(facts)),
                     None => Known::Unread(Vec::new()),
                 },
+                opens: false,
                 prompted: false,
                 subagents: None,
                 written: SystemTime::now(),
@@ -506,6 +510,7 @@ impl Log {
                 pending.written = tail.written;
             }
             pending.know(tail.facts.clone());
+            pending.opens = true;
         }
         // What a log that broke still held goes into the repaired one.
         let (buffer, buffered) = disk
@@ -635,9 +640,24 @@ impl Log {
         Ok(with(disk))
     }
 
-    pub(super) fn opened(&self) -> bool {
-        // Locked, it is being written or opened.
-        self.disk.try_lock().map_or(true, |disk| disk.is_some())
+    /// Whether the caller is to queue its file's opening: it is not open, and
+    /// nobody was told so before. That the file is locked says nothing, as
+    /// the worker locks it just to look.
+    pub(super) fn claim_opening(&self) -> bool {
+        !std::mem::replace(&mut lock(&self.pending).opens, true)
+    }
+
+    /// The opening it claimed could not be queued: the next change tries.
+    pub(super) fn disclaim_opening(&self) {
+        lock(&self.pending).opens = false;
+    }
+
+    /// Run `during` while its file is locked, as the worker locks it to look.
+    #[cfg(test)]
+    pub(super) fn looked_at<R>(&self, during: impl FnOnce() -> R) -> R {
+        let looking = lock(&self.disk);
+        assert!(looking.is_none(), "its file is open");
+        during()
     }
 
     /// Nothing more is written: its file was never made, or goes. Whoever

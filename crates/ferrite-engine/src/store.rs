@@ -1907,9 +1907,9 @@ impl Store {
     ) -> io::Result<Option<Receipt>> {
         let log = self.log(id);
         let saved = log.amend(change)?;
-        if !log.opened() {
+        if log.claim_opening() {
             let (store, unopened) = (self.clone(), log.clone());
-            self.shared.lanes.promise(
+            let queued = self.shared.lanes.promise(
                 &self.shared,
                 self.log_path(id),
                 Vec::new(),
@@ -1918,7 +1918,11 @@ impl Store {
                         .open_once(&store, || store.open_log(id))
                         .map_err(io::Error::other)
                 }),
-            )?;
+            );
+            if let Err(error) = queued {
+                log.disclaim_opening();
+                return Err(error);
+            }
         }
         log.end_again();
         Ok(saved)
