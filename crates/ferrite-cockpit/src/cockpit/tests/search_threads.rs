@@ -1,0 +1,223 @@
+//! A search across past Threads in ⌘K, as an operator does it: type a few
+//! words, step to a message that says them, press ⏎, and read it where it
+//! was said.
+use super::*;
+use ferrite_core::thread_log::LogRecord;
+use ferrite_core::transcript::Input;
+use std::path::Path;
+
+/// A log of `turns`, each a prompt and its answer, a minute apart.
+fn log(title: &str, turns: impl IntoIterator<Item = (String, String)>) -> String {
+    let mut lines = vec![format!(r#"{{"schema":20,"provider":"claude","title":"{title}"}}"#)];
+    for (turn, (asked, answered)) in turns.into_iter().enumerate() {
+        let sent_at = format!("2026-10-{:02}T{:02}:{:02}:00Z", 1 + turn / 1440, turn / 60 % 24, turn % 60);
+        for input in [
+            Input::Prompt(asked),
+            Input::PromptObservation { sent_at, prompt_id: Some(format!("prompt-{turn}")) },
+            Input::Event(SessionEvent::TextDelta { text: answered }),
+            Input::Event(SessionEvent::TurnEnded {
+                outcome: ferrite_core::TurnOutcome::Completed,
+                cost_usd: None,
+            }),
+        ] {
+            lines.push(serde_json::to_string(&LogRecord::of(&input, None).unwrap()).unwrap());
+        }
+    }
+    lines.join("\n") + "\n"
+}
+
+/// `turns` turns, the answer of turn `at` saying the words looked for.
+fn long(turns: usize, at: usize) -> String {
+    let turn = |turn| {
+        let answered = if turn == at { "The harbour gate opens at dawn.".into() } else { format!("answer {turn}") };
+        (format!("question {turn}"), answered)
+    };
+    log("Long ago", (0..turns).map(turn))
+}
+
+fn plant(store: &Path, thread: u64, log: &str) {
+    let dir = store.join(thread.to_string());
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("log.jsonl"), log).unwrap();
+}
+
+/// A window of one open Thread, over a store that holds `logs` as Threads
+/// 1, 2, … parked.
+fn over<'a>(
+    name: &str,
+    logs: &[String],
+    cx: &'a mut TestAppContext,
+) -> (Entity<CockpitView>, Fake, std::path::PathBuf, &'a mut gpui::VisualTestContext) {
+    let (dir, fake) = (scratch(name), Fake::default());
+    for (thread, log) in (1..).zip(logs) {
+        plant(&dir, thread, log);
+    }
+    let mut core = Cockpit::new(Store::open(&dir).unwrap(), Box::new(fake.clone()));
+    core.open(core.first_machine(), Provider::Claude, WorkspaceChoice::Main { checkout: plain_folder(name) }).unwrap();
+    let (view, cx) = operated(core, cx);
+    tick(cx);
+    (view, fake, dir, cx)
+}
+
+/// Type `words` in ⌘K, and what it lists once every Thread has been read.
+fn look_for(words: &str, cx: &mut gpui::VisualTestContext) {
+    cx.simulate_keystrokes("cmd-k");
+    tick(cx);
+    cx.simulate_input(words);
+    until(cx, |cx| cx.debug_bounds("palette-section-messages").is_some() || nothing(cx));
+}
+
+fn nothing(cx: &mut gpui::VisualTestContext) -> bool {
+    let empty = cx.update(|window, _| window.debug_text("palette-empty")).unwrap_or_default();
+    empty.iter().any(|line| line.contains("No matches"))
+}
+
+/// The act of the row the palette's cursor is on.
+fn on(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> Option<crate::palette::Act> {
+    view.read_with(cx, |view, cx| view.floats.palette.as_ref()?.read(cx).act())
+}
+
+/// ⏎ on the first message, and the Thread it opened drawn.
+pub(super) fn go(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) {
+    assert!(cx.debug_bounds("palette-section-messages").is_some(), "messages are listed");
+    for _ in 0..40 {
+        if matches!(on(view, cx), Some(crate::palette::Act::Message { .. })) {
+            break;
+        }
+        cx.simulate_keystrokes("down");
+    }
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    assert!(cx.debug_bounds("palette").is_none(), "the palette shuts");
+}
+
+pub(super) fn shown(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> Entity<ferrite_pane::transcript::TranscriptView> {
+    view.read_with(cx, |view, cx| view.panes[view.focused(cx)].read(cx).transcript().unwrap())
+}
+
+pub(super) fn settled(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) {
+    for _ in 0..6 {
+        shown(view, cx).update(cx, |_, cx| cx.notify());
+        tick(cx);
+    }
+}
+
+/// The marked words are painted inside the transcript the operator reads.
+#[track_caller]
+fn assert_landed(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) {
+    until(cx, |cx| {
+        settled(view, cx);
+        shown(view, cx).read_with(cx, |transcript, _| transcript.cited_painted().is_some())
+    });
+    shown(view, cx).read_with(cx, |transcript, _| {
+        let words = transcript.cited_painted().expect("the words are marked");
+        let area = transcript.scroll().bounds();
+        assert!(words.top() >= area.top() && words.bottom() <= area.bottom(), "{words:?} in {area:?}");
+        assert!(!transcript.is_following_tail());
+    });
+}
+
+fn in_passage(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> bool {
+    view.read_with(cx, |view, cx| view.panes[view.focused(cx)].read(cx).passage.is_some())
+}
+
+fn thread(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> u64 {
+    view.read_with(cx, |view, cx| view.panes[view.focused(cx)].read(cx).thread().unwrap().thread().get())
+}
+
+#[gpui::test]
+fn messages_follow_what_the_palette_lists_and_move_no_cursor(cx: &mut TestAppContext) {
+    let past = log("Ports", [("why new thread rows".into(), "a new thread row is one line".into())]);
+    let (view, _fake, _dir, cx) = over("search-order", &[past], cx);
+    cx.simulate_keystrokes("cmd-k n");
+    leap(cx, Duration::from_secs(1));
+    assert!(cx.debug_bounds("palette-section-messages").is_none(), "one letter looks for nothing");
+    cx.simulate_input("ew thread");
+    until(cx, |cx| cx.debug_bounds("palette-section-messages").is_some());
+    let messages = cx.debug_bounds("palette-section-messages").expect("messages are listed");
+    let first = cx.debug_bounds("palette-row-0").expect("the palette's own rows");
+    assert!(first.top() < messages.top());
+    assert!(!matches!(on(&view, cx), Some(crate::palette::Act::Message { .. })), "the cursor is on the first row");
+}
+
+#[gpui::test]
+fn a_message_in_a_parked_thread_opens_it_there(cx: &mut TestAppContext) {
+    let (view, fake, _dir, cx) = over("search-drawn", &[long(60, 3), long(4, 9)], cx);
+    look_for("harbour gate", cx);
+    go(&view, cx);
+    assert_eq!(thread(&view, cx), 1);
+    assert_landed(&view, cx);
+    assert!(!in_passage(&view, cx), "its own rows hold it");
+    assert!(fake.sent.borrow().is_empty());
+}
+
+#[gpui::test]
+fn a_message_above_what_is_drawn_is_read_where_it_was_said(cx: &mut TestAppContext) {
+    let (view, _fake, _dir, cx) = over("search-undrawn", &[long(400, 150)], cx);
+    look_for("harbour gate", cx);
+    go(&view, cx);
+    assert_landed(&view, cx);
+    assert!(in_passage(&view, cx));
+
+    // End goes back to the conversation as it stands.
+    shown(&view, cx).update(cx, |transcript, cx| transcript.page(ferrite_pane::transcript::Page::Bottom, cx));
+    settled(&view, cx);
+    assert!(!in_passage(&view, cx));
+    assert!(shown(&view, cx).read_with(cx, |transcript, _| transcript.is_following_tail()));
+}
+
+#[gpui::test]
+fn a_message_the_transcript_no_longer_holds_is_still_read(cx: &mut TestAppContext) {
+    let (view, fake, _dir, cx) = over("search-folded", &[long(1300, 2)], cx);
+    look_for("harbour gate", cx);
+    go(&view, cx);
+    assert_landed(&view, cx);
+    assert!(in_passage(&view, cx));
+
+    // A prompt sent from there is answered at the live end.
+    cx.simulate_input("carry on");
+    cx.simulate_keystrokes("enter");
+    settled(&view, cx);
+    assert_eq!(fake.sent.borrow().as_slice(), ["carry on"]);
+    assert!(!in_passage(&view, cx));
+}
+
+#[gpui::test]
+fn the_way_back_from_a_passage_is_the_pill(cx: &mut TestAppContext) {
+    let (view, _fake, _dir, cx) = over("search-pill", &[long(400, 150)], cx);
+    look_for("harbour gate", cx);
+    go(&view, cx);
+    assert_landed(&view, cx);
+    leap(cx, Duration::from_secs(1));
+    settled(&view, cx);
+    let pill = cx.debug_bounds("scroll-to-end").expect("the pill");
+    cx.simulate_click(pill.center(), gpui::Modifiers::none());
+    settled(&view, cx);
+    assert!(!in_passage(&view, cx));
+}
+
+/// The log changed between the answer and ⏎: the Thread opens and says so.
+#[gpui::test]
+fn a_message_since_gone_says_so(cx: &mut TestAppContext) {
+    let (view, _fake, dir, cx) = over("search-gone", &[long(20, 15)], cx);
+    look_for("harbour gate", cx);
+    plant(&dir, 1, &long(3, 9));
+    go(&view, cx);
+    assert_eq!(thread(&view, cx), 1);
+    let gone = Body::Notice("That message is no longer in this thread".into());
+    until(cx, |cx| {
+        view.read_with(cx, |view, cx| {
+            let open = view.panes[view.focused(cx)].read(cx).thread();
+            let open = view.cockpit.read(cx).thread(open.unwrap()).unwrap();
+            open.transcript().blocks().last().is_some_and(|block| block.body == gone)
+        })
+    });
+}
+
+#[gpui::test]
+fn nothing_found_is_the_palettes_own_words(cx: &mut TestAppContext) {
+    let (_view, _fake, _dir, cx) = over("search-none", &[long(4, 1)], cx);
+    look_for("zzqx vanished", cx);
+    assert!(nothing(cx));
+    assert!(cx.debug_bounds("palette-searching").is_none());
+}
