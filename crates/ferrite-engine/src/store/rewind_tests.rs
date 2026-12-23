@@ -64,6 +64,29 @@ fn a_rewind_takes_its_prompts_out_of_recall_for_good() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A wake is a turn a rewind counts, and no prompt to recall.
+#[test]
+fn a_rewind_after_a_wake_takes_its_prompts_out_of_recall() {
+    let dir = scratch("rewind-wake");
+    let store = Store::open(&dir).unwrap();
+    let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
+    writer.record_prompt("one").unwrap();
+    let wake = Input::Wake(ferrite_core::wake::Wake {
+        text: "done".into(),
+        outcome: ferrite_core::wake::Outcome::Updated,
+        summary: "done".into(),
+        source: ferrite_core::wake::Source::Subagents,
+    });
+    writer.record_input(&wake).unwrap();
+    writer.record_prompt("two").unwrap();
+    writer.record_prompt_observation("7:31 pm", Some("p2")).unwrap();
+    rewind(&mut writer, "p2", 1);
+    writer.flush().unwrap();
+    assert_eq!(store.load(id).unwrap().prompt_texts(), vec!["one"]);
+    drop(writer);
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A resume at an earlier entry holds until the conversation moves on from
 /// it: the next prompt takes an in-place one, the next Init a forked one.
 #[test]

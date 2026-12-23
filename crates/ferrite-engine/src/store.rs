@@ -2910,16 +2910,19 @@ impl ThreadSnapshot {
             match record {
                 Record::Prompt { text } => {
                     ids.prompt();
-                    prompts.push(text.clone())
+                    prompts.push(Some(text.clone()))
                 }
                 // Not the operator's words, but a turn a rewind counts.
-                Record::Wake { .. } => ids.prompt(),
+                Record::Wake { .. } => {
+                    ids.prompt();
+                    prompts.push(None)
+                }
                 Record::PromptObservation { prompt_id, .. } => ids.observe(prompt_id),
                 Record::Rewind { prompt, dropped } => prompts.truncate(ids.cut(prompt, *dropped)),
                 _ => {}
             }
         }
-        prompts
+        prompts.into_iter().flatten().collect()
     }
 
     /// Where the next Session resumes the provider's conversation when not
