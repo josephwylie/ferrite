@@ -599,6 +599,8 @@ struct Window {
     joined: usize,
     /// The next line does not reach it.
     loses: bool,
+    /// When the Server booted, by its own clock.
+    boot: Instant,
 }
 
 fn attach(address: &Path) -> Window {
@@ -636,6 +638,7 @@ fn attach(address: &Path) -> Window {
         answers: 0,
         joined: 0,
         loses: false,
+        boot: Instant::now(),
     };
     window.mirrors.attached_to(&window.boot_id);
     for state in snapshot.threads {
@@ -662,7 +665,7 @@ impl Window {
                     matches!(&message, ServerMessage::Input { heard, .. } if heard.last() > heard.seq),
                 );
                 self.openings += usize::from(matches!(message, ServerMessage::Opening { .. }));
-                self.mirrors.receive(message, Instant::now());
+                self.mirrors.receive(message, self.boot);
             }
         }
     }

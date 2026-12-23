@@ -985,6 +985,44 @@ fn an_older_server_back_on_the_same_boot_has_not_restarted() {
     let _ = std::fs::remove_dir_all(&store);
 }
 
+/// A Server that writes a Thread's history another way shows this window
+/// nothing, however often it is tried. The window can still tell it to
+/// restart, and attaches once it is this version's.
+#[test]
+fn a_server_of_another_version_shows_nothing_until_it_restarts() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    static RESTARTED: AtomicBool = AtomicBool::new(false);
+    let store = scratch("other-version");
+    let taken = server_welcoming(
+        &store,
+        usize::MAX,
+        |op| {
+            RESTARTED.store(matches!(op, Op::Restart { .. }), SeqCst);
+            Some(Ok(Done::Text { text: String::new() }))
+        },
+        |_| {
+            let mut welcome = protocol::welcome(1, server_info(), "b-1".into(), 0, server_id(), 0, "i-1".into(), 0);
+            if let ServerMessage::Welcome { history, .. } = &mut welcome {
+                *history = history.filter(|_| RESTARTED.load(SeqCst));
+            }
+            Some(welcome)
+        },
+    );
+    let (mut window, _) = window_on(&store);
+    let machine = window.first_machine();
+    let refused = |window: &super::super::Cockpit| {
+        let state = window.server(machine);
+        matches!(state, Some(ServerState::Detached { attention: Some(Failure::OtherVersion), .. }))
+    };
+    pump_until(&mut window, refused);
+    assert!(taken.try_recv().is_err(), "it asked for nothing");
+
+    window.restart_server(machine, When::Now).unwrap();
+    assert!(matches!(taken.recv_timeout(Duration::from_secs(5)), Ok(Op::Restart { when: When::Now })));
+    pump_until(&mut window, |window| matches!(window.server(machine), Some(ServerState::Attached { .. })));
+    let _ = std::fs::remove_dir_all(&store);
+}
+
 /// A restart that lets the window go and is back at the same Server
 /// process did not happen: it reads failed at once, not after 30 s.
 #[test]

@@ -198,6 +198,43 @@ fn a_subagent_shows_while_it_talks() {
     assert!(heard(&window, thread, &subject, "0 words"));
 }
 
+/// What began when, and how long it took, is what the Server says, by a
+/// window that watched it and one that came later on a computer whose clock is
+/// an hour from this one's.
+#[test]
+fn times_are_the_servers_whatever_a_windows_clock_says() {
+    use ferrite_core::activity::ToolTiming;
+    let mut scene = Scene::new("page-clocks");
+    scene.window.watch(scene.thread);
+    let start = |id: &str| SessionEvent::ToolStarted {
+        id: id.into(),
+        name: "Bash".into(),
+        input: serde_json::json!({ "command": "ls" }),
+    };
+    scene.says(start("done"));
+    std::thread::sleep(Duration::from_millis(30));
+    let (output, result) = ("ok".into(), ToolResult::Opaque);
+    scene.says(SessionEvent::ToolCompleted { id: "done".into(), output, is_error: false, result });
+    scene.says(start("runs"));
+
+    let mut later = attach(&scene.harness.address);
+    later.boot += Duration::from_secs(3600);
+    let thread = scene.thread;
+    let times = |window: &mut Window| {
+        window.until(|window| rows(window, thread, &Subject::Main).len() == 2);
+        let view = window.mirrors.view(thread).unwrap();
+        ["done", "runs"].map(|call| match view.timing(&Subject::Main, call) {
+            Some(ToolTiming::Done(took)) => took.as_millis(),
+            Some(ToolTiming::Running(since)) => since.duration_since(window.boot).as_millis(),
+            None => panic!("{call} was not measured"),
+        })
+    };
+    let watched = times(&mut scene.window);
+    later.watch(thread);
+    assert_eq!(times(&mut later), watched);
+    assert!((30..5_000).contains(&watched[0]), "{watched:?}");
+}
+
 /// A line that cannot be read hides what is above it, and the window knows.
 #[test]
 fn a_damaged_log_says_that_its_history_is_not_all_here() {
