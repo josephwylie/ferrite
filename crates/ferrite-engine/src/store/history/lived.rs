@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ferrite_core::activity::{
     Activity, ActivityEvent, ActivityInput, ActivityLimits, ActivityUpdate, Reader, Subject,
@@ -461,12 +461,17 @@ pub(super) fn outcome(steps: &[Step]) -> Result<Answers, Differs> {
     })
 }
 
-/// The fewest of `steps` that still differ in `what`.
+/// The fewest of `steps` that still differ in `what`, as far as a short while
+/// finds them.
 pub(super) fn shrink(mut steps: Vec<Step>, what: &str) -> Vec<Step> {
+    let until = Instant::now() + Duration::from_secs(15);
     let mut size = steps.len() / 2;
     while size > 0 {
         let (mut at, before) = (1, steps.len());
         while at < steps.len() {
+            if Instant::now() > until {
+                return steps;
+            }
             let mut fewer = steps.clone();
             fewer.drain(at..(at + size).min(steps.len()));
             let opens = fewer.iter().any(|step| matches!(step, Step::Open));
