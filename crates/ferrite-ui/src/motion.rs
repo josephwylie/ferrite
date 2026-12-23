@@ -1970,13 +1970,13 @@ pub fn pulse_parked(cx: &App) -> bool {
 // A blend read by a cached view goes unread for as long as that view is
 // reused, so an entry's own reads say nothing about whether its element is
 // still mounted; the element's listener does, which gpui keeps for as long
-// as the element is in the window, its view reused or not. An entry is
-// forgotten once its listener is gone and it is unread for `HOVER_FORGET`
-// (an element that unmounted mid-hover never hears its leave), or once it
-// has faded back to rest.
+// as the element is in the window, its view reused or not. An entry ends
+// with its element, which never hears a leave as it goes: one that comes
+// back starts at rest, and gpui tells it at once if the pointer is on it.
+// Otherwise an entry is forgotten once it has faded back to rest.
 
-/// How long the blend of an element that is gone is kept: past a row's
-/// coming back into a list, short of a hover anyone would see come back.
+/// How long a blend no listener holds (a press's, a key's cursor before its
+/// row is drawn) is kept unread.
 const HOVER_FORGET: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone)]
@@ -1991,8 +1991,8 @@ struct FadeEntry {
     spec: MotionSpec,
     /// The view whose listener set it: drawn again while it fades.
     view: Option<EntityId>,
-    /// Held by its element's listener.
-    mounted: Weak<()>,
+    /// Held by its element's listener, once one has it.
+    mounted: Option<Weak<()>>,
 }
 
 impl FadeEntry {
@@ -2007,6 +2007,11 @@ impl FadeEntry {
     fn settled(&self, now: Instant) -> bool {
         self.origin == self.target
             || now.saturating_duration_since(self.started) >= self.spec.duration()
+    }
+
+    /// Its element has left the window.
+    fn gone(&self) -> bool {
+        self.mounted.as_ref().is_some_and(|mounted| mounted.strong_count() == 0)
     }
 }
 
@@ -2038,7 +2043,7 @@ impl HoverFades {
         view: Option<EntityId>,
     ) {
         let target = if hovered { 1.0 } else { 0.0 };
-        let Some(current) = self.entries.get(key).map(|entry| entry.value(now)) else {
+        let Some(current) = self.entry(key).map(|entry| entry.value(now)) else {
             if hovered {
                 let origin = if reduced { target } else { 0.0 };
                 self.insert(key, origin, target, now, spec, view);
@@ -2066,42 +2071,52 @@ impl HoverFades {
             read: now,
             spec,
             view,
-            mounted: self.entries.get(key).map_or_else(Weak::new, |entry| entry.mounted.clone()),
+            mounted: self.entries.get(key).and_then(|entry| entry.mounted.clone()),
         };
         self.entries.insert(key.clone(), entry);
     }
 
-    /// What a listener for `key` holds while it is mounted, the one the
-    /// frame before it held if its blend is not at rest.
-    fn mounted(&self, key: &str) -> Rc<()> {
-        self.entries.get(key).and_then(|entry| entry.mounted.upgrade()).unwrap_or_default()
+    /// `key`'s entry, forgotten here if its element is gone.
+    fn entry(&mut self, key: &str) -> Option<&mut FadeEntry> {
+        if self.entries.get(key).is_some_and(FadeEntry::gone) {
+            self.entries.remove(key);
+        }
+        self.entries.get_mut(key)
     }
 
-    /// `key`'s blend is kept for as long as `mounted` is held.
-    fn keep_while(&mut self, key: &str, mounted: &Rc<()>) {
+    /// What a listener for `key` holds while it is mounted: what the frame
+    /// before it held, if its blend is not at rest.
+    fn mounted(&mut self, key: &str) -> Rc<()> {
+        let held = self.entry(key).and_then(|entry| entry.mounted.as_ref()?.upgrade()).unwrap_or_default();
+        self.hold(key, &held);
+        held
+    }
+
+    /// `key`'s blend ends with `mounted`.
+    fn hold(&mut self, key: &str, mounted: &Rc<()>) {
         if let Some(entry) = self.entries.get_mut(key) {
-            entry.mounted = Rc::downgrade(mounted);
+            entry.mounted = Some(Rc::downgrade(mounted));
         }
     }
 
     /// Hover progress (0..1) for `key` at `now`; stamps it as drawn.
     pub fn value_at(&mut self, key: &str, now: Instant) -> f32 {
-        self.entries.get_mut(key).map_or(0.0, |entry| {
+        self.entry(key).map_or(0.0, |entry| {
             entry.read = now;
             entry.value(now)
         })
     }
 
-    /// Once per frame: drop entries back at rest, or unmounted and unread
-    /// for `HOVER_FORGET`, note the views whose blend is mid-flight, and say
-    /// whether any is.
+    /// Once per frame: drop entries back at rest, whose element is gone, or
+    /// that no listener holds and nobody read for `HOVER_FORGET`; note the
+    /// views whose blend is mid-flight, and say whether any is.
     pub fn tick_at(&mut self, now: Instant) -> bool {
         let mut active = false;
         let fading = &mut self.fading;
         fading.clear();
         self.entries.retain(|_, entry| {
             let unread = now.saturating_duration_since(entry.read);
-            if unread > HOVER_FORGET && entry.mounted.strong_count() == 0 {
+            if entry.gone() || entry.mounted.is_none() && unread > HOVER_FORGET {
                 return false;
             }
             let settled = entry.settled(now);
@@ -2159,16 +2174,7 @@ pub fn hover_listener(key: SharedString) -> impl Fn(&bool, &mut Window, &mut App
 /// [`hover_listener`] for a row (a nav row, a menu row, the sidebar's own
 /// buttons), blending over `HOVER_ROW`.
 pub fn hover_row(key: SharedString) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
-    hover_row_in(key, None)
-}
-
-/// [`hover_row`], painted by `view` when called from outside a painted
-/// listener (a key moving a cursor).
-pub fn hover_row_in(
-    key: SharedString,
-    view: Option<EntityId>,
-) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
-    hover_listener_in(key, HOVER_ROW, HOVER_ROW, view)
+    hover_listener_with(key, HOVER_ROW, HOVER_ROW)
 }
 
 /// [`hover_listener`] blending in over `enter` and out over `leave`: what
@@ -2178,44 +2184,40 @@ pub fn hover_listener_with(
     enter: MotionSpec,
     leave: MotionSpec,
 ) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
-    hover_listener_in(key, enter, leave, None)
+    let mounted = HOVER_FADES.with(|fades| fades.borrow_mut().mounted(&key));
+    move |hovered, window, cx| {
+        let view = window.hover_listener_view();
+        turn(&key, *hovered, if *hovered { enter } else { leave }, view, window, cx);
+        HOVER_FADES.with(|fades| fades.borrow_mut().hold(&key, &mounted));
+    }
 }
 
-/// [`hover_listener_with`], painted by `painter` when called from outside a
-/// painted listener (a key moving a cursor): it redraws that view, not the
-/// window.
-pub fn hover_listener_in(
-    key: SharedString,
-    enter: MotionSpec,
-    leave: MotionSpec,
-    painter: Option<EntityId>,
-) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
-    let mounted = HOVER_FADES.with(|fades| {
-        let mut fades = fades.borrow_mut();
-        let mounted = fades.mounted(&key);
-        fades.keep_while(&key, &mounted);
-        mounted
-    });
-    move |hovered, window, cx| {
-        let reduced = reduced_motion(cx);
-        let now = cx.background_executor().now();
-        let view = window.hover_listener_view().or(painter);
-        let spec = if *hovered { enter } else { leave };
-        HOVER_FADES.with(|fades| {
-            let mut fades = fades.borrow_mut();
-            fades.set_with(&key, *hovered, reduced, now, spec, view);
-            fades.keep_while(&key, &mounted);
-        });
-        // Only the view that painted the blend draws it: notifying that
-        // view (through the one that redraws it most cheaply) redraws it
-        // and its ancestors, and reuses every other cached view (the
-        // transcripts, the Cockpit's parts). Called from outside a painted
-        // listener with no painter, refresh, as a gpui `.hover()` style
-        // does on the same event.
-        match view {
-            Some(view) => cx.notify(frames_through(view)),
-            None => window.refresh(),
-        }
+/// Turns the row behind `key` as [`hover_row`] does, with no pointer: a key
+/// moving a cursor. It redraws `painter`, the view that paints the row, or
+/// the window.
+pub fn turn_row(key: &SharedString, hovered: bool, painter: Option<EntityId>, window: &mut Window, cx: &mut App) {
+    turn(key, hovered, HOVER_ROW, painter, window, cx);
+}
+
+fn turn(
+    key: &SharedString,
+    hovered: bool,
+    spec: MotionSpec,
+    view: Option<EntityId>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let reduced = reduced_motion(cx);
+    let now = cx.background_executor().now();
+    HOVER_FADES.with(|fades| fades.borrow_mut().set_with(key, hovered, reduced, now, spec, view));
+    // Only the view that painted the blend draws it: notifying that view
+    // (through the one that redraws it most cheaply) redraws it and its
+    // ancestors, and reuses every other cached view (the transcripts, the
+    // Cockpit's parts). With no view, refresh, as a gpui `.hover()` style
+    // does on the same event.
+    match view {
+        Some(view) => cx.notify(frames_through(view)),
+        None => window.refresh(),
     }
 }
 
@@ -2769,8 +2771,7 @@ mod tests {
         assert!(!fades.tick_at(ms(450)));
         assert!(fades.entries.is_empty(), "rest entries are pruned");
 
-        // Unmounted mid-hover: its leave never comes; unread past
-        // `HOVER_FORGET`, it is forgotten.
+        // Held by no listener: unread past `HOVER_FORGET`, it is forgotten.
         fades.set_at(&key, true, false, ms(500));
         fades.tick_at(ms(516));
         assert_eq!(fades.entries.len(), 1, "a frame unread is no unmount");
@@ -2798,15 +2799,53 @@ mod tests {
             "still under the pointer, still underlined"
         );
 
-        // For as long as the pointer rests there, and no longer than the
-        // link does.
-        let mounted = Rc::new(());
-        fades.keep_while("link", &mounted);
+        let mounted = fades.mounted("link");
         fades.tick_at(ms(60_000));
         assert_eq!(fades.value_at("link", ms(60_000)), 1.0, "a minute on");
         drop(mounted);
-        fades.tick_at(ms(120_000));
-        assert_eq!(fades.value_at("link", ms(120_000)), 0.0, "gone with its link");
+        assert_eq!(fades.value_at("link", ms(60_016)), 0.0, "gone with its link");
+    }
+
+    /// A row the press on it took off screen comes back as the pointer
+    /// finds it: at rest with the pointer elsewhere, lit with it there.
+    #[gpui::test]
+    fn an_element_that_comes_back_is_lit_only_under_the_pointer(cx: &mut TestAppContext) {
+        struct Row(bool);
+        impl Render for Row {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                hover_frame_start(cx);
+                let row = div().id("row").size(px(40.)).on_hover(hover_listener("comes-back".into()));
+                let view = div().size_full().children(self.0.then_some(row));
+                hover_fades_active();
+                view
+            }
+        }
+        fn show(row: &gpui::Entity<Row>, shown: bool, cx: &mut gpui::VisualTestContext) {
+            row.update(cx, |row, cx| {
+                row.0 = shown;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.executor().advance_clock(HOVER_FADE.duration());
+            row.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        }
+        hover_reset();
+        let at = |x: f32| gpui::point(px(x), px(20.));
+        let (row, cx) = cx.add_window_view(|_, _| Row(true));
+        cx.simulate_mouse_move(at(20.), None, gpui::Modifiers::none());
+        show(&row, true, cx);
+        assert_eq!(hover_t("comes-back"), 1.0, "under the pointer");
+
+        show(&row, false, cx);
+        show(&row, true, cx);
+        assert_eq!(hover_t("comes-back"), 1.0, "back under the pointer");
+
+        show(&row, false, cx);
+        cx.simulate_mouse_move(at(200.), None, gpui::Modifiers::none());
+        show(&row, true, cx);
+        assert_eq!(hover_t("comes-back"), 0.0, "back with the pointer elsewhere");
+        hover_reset();
     }
 
     /// The views that painted a blend still mid-flight are named, once each,

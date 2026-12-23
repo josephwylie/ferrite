@@ -921,9 +921,8 @@ fn build(state: &str, label: &str) -> (Scene, Setup) {
             let (scene, _) = nav();
             let setup: Setup = Box::new(|view, window, cx| {
                 let thread = view.cockpit.read(cx).roster().focused_thread().expect("focus");
-                ferrite_ui::motion::hover_listener(format!("nav-thread-0-{}", thread.thread().get()).into())(
-                    &true, window, cx,
-                );
+                let row = format!("nav-thread-0-{}", thread.thread().get());
+                ferrite_ui::motion::turn_row(&row.into(), true, None, window, cx);
                 right_click_when_drawn(thread, 8, false, window, cx);
             });
             (scene, setup)
@@ -933,9 +932,8 @@ fn build(state: &str, label: &str) -> (Scene, Setup) {
             let (scene, _) = nav();
             let setup: Setup = Box::new(|view, window, cx| {
                 let thread = view.cockpit.read(cx).roster().focused_thread().expect("focus");
-                ferrite_ui::motion::hover_listener(format!("nav-thread-0-{}", thread.thread().get()).into())(
-                    &true, window, cx,
-                );
+                let row = format!("nav-thread-0-{}", thread.thread().get());
+                ferrite_ui::motion::turn_row(&row.into(), true, None, window, cx);
                 right_click_when_drawn(thread, 8, true, window, cx);
             });
             (scene, setup)

@@ -1205,9 +1205,8 @@ fn head_breadcrumb() -> (Scene, Setup) {
     let scene = conversation("head-breadcrumb");
     let setup: Setup = Box::new(|view, window, cx| {
         if let Some(thread) = view.focused_thread(cx) {
-            ferrite_ui::motion::hover_listener(format!("view-title-hover-{}", thread.thread().get()).into())(
-                &true, window, cx,
-            );
+            let title = format!("view-title-hover-{}", thread.thread().get());
+            ferrite_ui::motion::turn_row(&title.into(), true, None, window, cx);
         }
     });
     (scene, setup)
