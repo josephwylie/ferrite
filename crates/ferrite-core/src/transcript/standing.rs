@@ -269,10 +269,7 @@ impl Runtime {
             turn_started: live.turn_started,
             settled_at: live.settled_at,
             live: live.live,
-            mcp_servers: live.mcp_servers,
-            mcp_authorizations: live.mcp_authorizations,
-            rate_limits: live.rate_limits,
-            plan: live.plan,
+            session: live.session,
             ..self
         }
     }

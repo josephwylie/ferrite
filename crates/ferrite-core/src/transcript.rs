@@ -1058,23 +1058,7 @@ pub struct Transcript {
     usage: Option<Usage>,
     usage_details: Option<crate::UsageDetails>,
     context_details: Option<crate::ContextDetails>,
-    mcp_servers: Vec<crate::McpServer>,
-    mcp_authorizations: std::collections::BTreeMap<String, String>,
-    /// Deliberately not restored from the transcript log: a persisted
-    /// percentage becomes misleading as soon as its rolling window resets.
-    rate_limits: RateLimits,
-    /// The account's plan, as the provider names it (`SessionEvent::AccountLabel`).
-    plan: Option<String>,
-    /// The CLI's version, as the live Session announced it (HD75).
-    cli_version: Option<String>,
-    /// The tools the CLI had loaded at its handshake (HD14).
-    cli_tools: Vec<String>,
-    /// How each user hook the CLI ran ended, by id (`None` while it runs):
-    /// the name and the outcome (HD18).
-    hooks: std::collections::BTreeMap<String, (String, Option<String>)>,
-    /// Background tasks the provider refused to stop, by task id: how many
-    /// times, and the last reason. Live only.
-    stop_refusals: std::collections::BTreeMap<String, (u32, String)>,
+    session: SessionFacts,
     /// When the running turn began — the operator's prompt went out — for
     /// the working line's clock. None between turns.
     turn_started: Option<std::time::Instant>,
@@ -1360,6 +1344,31 @@ fn tail_of(text: &str, bytes: usize) -> &str {
     &text[start..]
 }
 
+/// What a live Session says that is no part of the conversation and that no
+/// log keeps. It outlives the rows: a rebuild, a page shown again and a
+/// restart all carry it over whole.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct SessionFacts {
+    mcp_servers: Vec<crate::McpServer>,
+    mcp_authorizations: std::collections::BTreeMap<String, String>,
+    /// A persisted percentage would mislead as soon as its rolling window
+    /// resets.
+    rate_limits: RateLimits,
+    /// The account's plan, as the provider names it (`SessionEvent::AccountLabel`).
+    plan: Option<String>,
+    /// The CLI's version, as it announced it (HD75).
+    cli_version: Option<String>,
+    /// The tools the CLI had loaded at its handshake (HD14).
+    cli_tools: Vec<String>,
+    /// How each user hook the CLI ran ended, by id (`None` while it runs):
+    /// the name and the outcome (HD18).
+    hooks: std::collections::BTreeMap<String, (String, Option<String>)>,
+    /// Background tasks the provider refused to stop, by task id: how many
+    /// times, and the last reason.
+    stop_refusals: std::collections::BTreeMap<String, (u32, String)>,
+}
+
 /// Runtime observations travel separately from replayable content. Activity
 /// preserves these while rebuilding an item or loading older child history.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -1388,10 +1397,8 @@ pub(crate) struct Runtime {
     turn_diff: Option<TurnDiff>,
     usage_details: Option<crate::UsageDetails>,
     context_details: Option<crate::ContextDetails>,
-    mcp_servers: Vec<crate::McpServer>,
-    mcp_authorizations: std::collections::BTreeMap<String, String>,
-    rate_limits: RateLimits,
-    plan: Option<String>,
+    #[serde(flatten)]
+    session: SessionFacts,
 }
 
 impl Runtime {
@@ -1449,14 +1456,7 @@ impl Transcript {
             usage: None,
             usage_details: None,
             context_details: None,
-            mcp_servers: Vec::new(),
-            mcp_authorizations: std::collections::BTreeMap::new(),
-            rate_limits: RateLimits::default(),
-            plan: None,
-            cli_version: None,
-            cli_tools: Vec::new(),
-            hooks: Default::default(),
-            stop_refusals: Default::default(),
+            session: SessionFacts::default(),
             turn_started: None,
             turn_output_tokens: 0,
             last_report: 0,
@@ -1569,10 +1569,7 @@ impl Transcript {
             turn_diff: self.turn_diff.clone(),
             usage_details: self.usage_details.clone(),
             context_details: self.context_details.clone(),
-            mcp_servers: self.mcp_servers.clone(),
-            mcp_authorizations: self.mcp_authorizations.clone(),
-            rate_limits: self.rate_limits.clone(),
-            plan: self.plan.clone(),
+            session: self.session.clone(),
         }
     }
 
@@ -1675,10 +1672,7 @@ impl Transcript {
         self.turn_diff = runtime.turn_diff;
         self.usage_details = runtime.usage_details;
         self.context_details = runtime.context_details;
-        self.mcp_servers = runtime.mcp_servers;
-        self.mcp_authorizations = runtime.mcp_authorizations;
-        self.rate_limits = runtime.rate_limits;
-        self.plan = runtime.plan;
+        self.session = runtime.session;
         self.advance_revision();
     }
 
@@ -1739,26 +1733,27 @@ impl Transcript {
     }
 
     pub fn mcp_servers(&self) -> &[crate::McpServer] {
-        &self.mcp_servers
+        &self.session.mcp_servers
     }
 
     pub fn mcp_authorizations(&self) -> &std::collections::BTreeMap<String, String> {
-        &self.mcp_authorizations
+        &self.session.mcp_authorizations
     }
 
     pub fn rate_limits(&self) -> &RateLimits {
-        &self.rate_limits
+        &self.session.rate_limits
     }
 
     /// The account's plan (`Max`), when the provider named it.
     pub fn plan(&self) -> Option<&str> {
-        self.plan.as_deref()
+        self.session.plan.as_deref()
     }
 
     /// The user hooks the CLI ran, by id: name, and outcome once it ended
     /// (HD18).
     pub fn hooks(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
-        self.hooks
+        self.session
+            .hooks
             .values()
             .map(|(name, outcome)| (name.as_str(), outcome.as_deref()))
     }
@@ -1767,7 +1762,8 @@ impl Transcript {
     /// `id`, and why the last time. A caller that sent a stop compares the
     /// count with the one it saw before, to learn its own was refused.
     pub fn stop_refusal(&self, id: &str) -> Option<(u32, &str)> {
-        self.stop_refusals
+        self.session
+            .stop_refusals
             .get(id)
             .map(|(count, why)| (*count, why.as_str()))
     }
@@ -1775,12 +1771,12 @@ impl Transcript {
     /// The tools the CLI had loaded, when the live Session announced them
     /// (HD14): what the model could call, never inferred from what it did.
     pub fn cli_tools(&self) -> &[String] {
-        &self.cli_tools
+        &self.session.cli_tools
     }
 
     /// The CLI's version, when the live Session announced it (HD75).
     pub fn cli_version(&self) -> Option<&str> {
-        self.cli_version.as_deref()
+        self.session.cli_version.as_deref()
     }
 
     /// Grows each time a settled call may have moved the workspace's git
@@ -2533,22 +2529,22 @@ impl Transcript {
                 Update::default()
             }
             Input::Event(SessionEvent::RateLimits(limits)) => {
-                self.rate_limits = limits;
+                self.session.rate_limits = limits;
                 Update::default()
             }
             Input::Event(SessionEvent::AccountLabel(label)) => {
                 if label.plan.is_some() {
-                    self.plan = label.plan;
+                    self.session.plan = label.plan;
                 }
                 Update::default()
             }
             Input::Event(SessionEvent::HookRan { id, name, outcome }) => {
-                self.hooks.insert(id, (name, outcome));
+                self.session.hooks.insert(id, (name, outcome));
                 Update::default()
             }
             Input::Event(SessionEvent::ControlRefused { control, message }) => match control {
                 crate::SessionControl::StopTask { id } => {
-                    let refusals = self.stop_refusals.entry(id).or_default();
+                    let refusals = self.session.stop_refusals.entry(id).or_default();
                     *refusals = (refusals.0 + 1, message);
                     Update::default()
                 }
@@ -2566,8 +2562,8 @@ impl Transcript {
                 _ => Update::default(),
             },
             Input::Event(SessionEvent::Handshake { version, tools }) => {
-                self.cli_version = Some(version);
-                self.cli_tools = tools;
+                self.session.cli_version = Some(version);
+                self.session.cli_tools = tools;
                 Update::default()
             }
             Input::Event(SessionEvent::ThinkingTokens { estimated }) => {
@@ -2626,11 +2622,10 @@ impl Transcript {
                 }
             }
             Input::Revived => {
-                self.mcp_servers.clear();
-                self.mcp_authorizations.clear();
-                self.stop_refusals.clear();
+                self.session.mcp_servers.clear();
+                self.session.mcp_authorizations.clear();
+                self.session.stop_refusals.clear();
                 self.progress.disconnected();
-                self.mcp_servers.clear();
                 self.turn_started = None;
                 let mut dirty = self.retire_tools(Retire::All);
                 // The log ended inside a turn (a crash, a kill, a restart):
@@ -3104,23 +3099,23 @@ impl Transcript {
                 }
             }
             Input::Event(SessionEvent::McpServers { servers }) => {
-                self.mcp_servers = servers;
+                self.session.mcp_servers = servers;
                 Update::default()
             }
             Input::Event(SessionEvent::McpAuthorization { server, url }) => {
                 if let Some(url) = url {
-                    self.mcp_authorizations.insert(server, url);
+                    self.session.mcp_authorizations.insert(server, url);
                 } else {
-                    self.mcp_authorizations.remove(&server);
+                    self.session.mcp_authorizations.remove(&server);
                 }
                 Update::default()
             }
             Input::Event(SessionEvent::Closed { reason }) => {
                 self.orphan_results.clear();
-                self.mcp_servers.clear();
-                self.mcp_authorizations.clear();
+                self.session.mcp_servers.clear();
+                self.session.mcp_authorizations.clear();
                 self.progress.disconnected();
-                self.mcp_servers.clear();
+                self.session.mcp_servers.clear();
                 self.latest_reasoning_part = None;
                 let mut dirty = self.retire_tools(Retire::All);
                 // The stream ended inside a turn with no result: that turn
