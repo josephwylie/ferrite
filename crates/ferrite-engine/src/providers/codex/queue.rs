@@ -429,6 +429,26 @@ mod tests {
         assert_eq!(missed(&queue.missed()), ["c1"]);
     }
 
+    /// The Server before this one handed its queue over with a steer in
+    /// flight, and it did not write down into which turn. That is the turn
+    /// that runs.
+    #[test]
+    fn a_steer_an_earlier_server_sent_is_missed_with_the_turn_that_runs() {
+        let ends = json!({"method":"turn/completed","params":{"threadId":"root","turn":{"id":"turn-1","status":"interrupted"}}});
+        let next = json!({"method":"turn/started","params":{"threadId":"root","turn":{"id":"turn-2"}}});
+        for over in [ends, next] {
+            let mut queue: Queue = serde_json::from_value(json!({
+                "supported": true, "thread": "root", "next": 1, "listing": false, "dirty": false,
+                "early": [], "paused": false, "page": [],
+                "requests": {"ferrite-queue-1": {"Steer": {"client_id": "c1", "input": [{"type":"text","text":"also"}]}}},
+            }))
+            .unwrap();
+            queue.observe(&over);
+            let (events, _) = queue.observe(&json!({"id": "ferrite-queue-1", "result": {"turnId": "turn-1"}}));
+            assert_eq!(missed(&events), ["c1"], "{over}");
+        }
+    }
+
     /// Mid-turn input steers the running turn, and a steer can never be
     /// deleted.
     #[test]

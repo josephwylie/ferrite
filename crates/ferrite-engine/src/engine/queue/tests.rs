@@ -482,3 +482,31 @@ fn an_earlier_servers_queue_is_taken_whole() {
     let Ok(Carried::Now(again)) = again else { panic!("this build's own is read as its own") };
     assert_eq!(again.listing(false), queue.listing(false));
 }
+
+/// It had asked its provider for a prompt back, and for one it had let go of
+/// itself, when it handed over. The answers mean here what they did there.
+#[test]
+fn what_an_earlier_server_asked_its_provider_is_answered_here() {
+    let earlier = serde_json::json!({
+        "items": [{"id": "native", "client_id": "queued", "text": "wire"}],
+        "metadata": {"pending": {"queued": "queued"}, "consumed": ["resent"]},
+        "admitting": [],
+        "path": "queue.json",
+        "cancel": {"id": "native", "text": "wire", "then": "Resend"},
+        "recovered": [],
+        "resend": ["goes out", "then this"],
+        "dropped": ["let go"],
+    });
+    let carried: Carried = serde_json::from_value(earlier).unwrap();
+    let mut queue = carried.open(Vec::new(), codex(), Vec::new());
+    let answered = |id: &str, cancelled| QueueEvent::Cancelled { id: id.into(), cancelled, error: None };
+    assert_eq!(queue.observe(answered("let go", false), &codex()).notice, None, "it is no news");
+    assert_eq!(queue.next_to_go().unwrap().text, "goes out");
+    queue.observe(answered("native", true), &codex());
+    let mut goes = Vec::new();
+    while let Some(next) = queue.next_to_go() {
+        queue.sent(&next.id);
+        goes.push(next.text);
+    }
+    assert_eq!(goes, ["queued", "goes out", "then this"]);
+}
