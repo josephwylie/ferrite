@@ -204,8 +204,8 @@ pub struct Changes {
     /// The branches `Compare against ›` lists, as of the last read.
     branches: Vec<String>,
     /// The commits `Commits ›` lists, newest first, as of the menu's last
-    /// opening.
-    commits: Vec<CommitRow>,
+    /// opening, or why there are none to list.
+    commits: Result<Vec<CommitRow>, String>,
     /// Bumped by every read, so a late answer for an old scope is dropped.
     generation: u64,
     stage_generation: u64,
@@ -236,7 +236,7 @@ impl Changes {
             load: Load::Reading,
             view,
             branches: Vec::new(),
-            commits: Vec::new(),
+            commits: Err("Reading commits\u{2026}".into()),
             generation: 0,
             stage_generation: 0,
             stage_failure: None,
@@ -337,6 +337,8 @@ pub enum ChangesEvent {
     Open { thread: ThreadKey, path: String },
     /// A press on the scope picker.
     Scope { diff: Diff },
+    /// The commits `Commits ›` lists are read.
+    Commits { diff: Diff },
     /// The base dropdown, at the press.
     Base { diff: Diff, at: Point<Pixels> },
 }
@@ -500,8 +502,7 @@ impl ChangesView {
             })
     }
 
-    /// Wait on git's `answer` for the commits `Commits ›` lists. A failure
-    /// lists none.
+    /// Wait on git's `answer` for the commits `Commits ›` lists.
     pub fn wait_commits(
         &mut self,
         diff: Diff,
@@ -509,12 +510,18 @@ impl ChangesView {
         cx: &mut Context<Self>,
     ) {
         cx.spawn(async move |view, cx| {
-            let mut commits = answered(answer, cx).await.unwrap_or_default();
-            commits.truncate(LISTED);
+            let commits = match answered(answer, cx).await {
+                Ok(commits) if commits.is_empty() => Err("No commits on this branch".into()),
+                Ok(mut commits) => {
+                    commits.truncate(LISTED);
+                    Ok(commits)
+                }
+                Err(why) => Err(sentence(&why.to_string())),
+            };
             view.update(cx, |view, cx| {
                 if let Some(changes) = view.diffs.get_mut(&diff) {
                     changes.commits = commits;
-                    cx.notify();
+                    cx.emit(ChangesEvent::Commits { diff });
                 }
             })
             .ok();
@@ -703,7 +710,7 @@ impl ChangesView {
                 changes.scope = match verb {
                     Verb::All => Scope::All,
                     Verb::LastTurn => Scope::LastTurn,
-                    Verb::Commit(at) => match changes.commits.get(at) {
+                    Verb::Commit(at) => match changes.commits.iter().flatten().nth(at) {
                         Some(commit) => Scope::Commit { sha: commit.sha.clone(), subject: commit.subject.clone() },
                         None => return,
                     },
@@ -751,12 +758,17 @@ impl ChangesView {
             item.checked = checked;
             Some((item, Row::Verb(verb)))
         };
+        let mut commits = menu::Item::new("Commits").checked(matches!(changes.scope, Scope::Commit { .. }));
+        if let Err(why) = &changes.commits {
+            commits = commits.disabled_because(why.clone());
+        }
+        let against = menu::Item::new("Compare against").checked(matches!(changes.scope, Scope::Against(_)));
         vec![
             row("All changes", changes.scope == Scope::All, Verb::All),
             row("Uncommitted changes", changes.scope == Scope::Uncommitted, Verb::Uncommitted),
             row("Last turn", changes.scope == Scope::LastTurn, Verb::LastTurn),
-            Some((menu::Item::new("Commits").disabled(changes.commits.is_empty()), Row::Sub(Sub::Commits))),
-            Some((menu::Item::new("Compare against"), Row::Sub(Sub::Branches))),
+            Some((commits, Row::Sub(Sub::Commits))),
+            Some((against, Row::Sub(Sub::Branches))),
             None,
             row("Hide whitespace changes", view.hides_whitespace(), Verb::ToggleWhitespace),
             row("Hide test files", view.hides_tests(), Verb::ToggleTests),
@@ -775,7 +787,7 @@ impl ChangesView {
                 item.checked = matches!(&changes.scope, Scope::Commit { sha, .. } if *sha == commit.sha);
                 (item, Verb::Commit(at))
             };
-            return changes.commits.iter().enumerate().map(row).collect();
+            return changes.commits.iter().flatten().enumerate().map(row).collect();
         }
         changes
             .branches

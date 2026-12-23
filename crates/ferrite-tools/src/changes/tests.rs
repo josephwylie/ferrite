@@ -463,21 +463,31 @@ fn the_rows_buttons_set_the_diff_and_read_it_again(cx: &mut TestAppContext) {
         refs: Vec::new(),
         merge: false,
     };
-    let no_commits = |cx: &mut VisualTestContext| {
-        changes.read_with(cx, |changes, cx| changes.menu_rows(diff(), cx)[3].clone().unwrap().0.disabled)
+    let commits_row = |cx: &mut VisualTestContext| {
+        let (row, _) = changes.read_with(cx, |changes, cx| changes.menu_rows(diff(), cx)[3].clone().unwrap());
+        (row.disabled, row.why.map(String::from), row.checked)
     };
-    assert!(no_commits(cx), "a branch with no commits of its own opens no list of them");
-    let (send, answer) = mpsc::channel();
-    send.send(Ok(vec![commit])).unwrap();
-    changes.update(cx, |changes, cx| changes.wait_commits(diff(), Ok(answer), cx));
-    settle(cx);
-    assert!(!no_commits(cx));
+    let answer = |read: std::io::Result<Vec<CommitRow>>, cx: &mut VisualTestContext| {
+        let (send, answer) = mpsc::channel();
+        send.send(read).unwrap();
+        changes.update(cx, |changes, cx| changes.wait_commits(diff(), Ok(answer), cx));
+        settle(cx);
+    };
+    assert_eq!(commits_row(cx), (true, Some("Reading commits\u{2026}".into()), false));
+    answer(Ok(Vec::new()), cx);
+    assert_eq!(commits_row(cx), (true, Some("No commits on this branch".into()), false));
+    answer(Err(std::io::Error::other("not a git repository")), cx);
+    assert_eq!(commits_row(cx), (true, Some("Not a git repository".into()), false));
+    answer(Ok(vec![commit]), cx);
+    assert_eq!(commits_row(cx), (false, None, false));
     changes.update(cx, |changes, cx| {
         let rows = changes.sub_rows(diff(), Sub::Commits);
         assert_eq!(rows.iter().map(|(item, _)| item.label.to_string()).collect::<Vec<_>>(), ["fix: it"]);
         changes.run_verb(diff(), rows[0].1, cx);
         let (_, reading) = changes.begin_read(diff(), false, cx).unwrap();
         assert_eq!(reading, Reading::Review(ReviewRead::Commits(CommitPick::single("abc"))));
+        let current: Vec<_> = changes.menu_rows(diff(), cx).into_iter().flatten().filter(|(row, _)| row.checked).collect();
+        assert_eq!(current.iter().map(|(row, _)| row.label.as_ref()).collect::<Vec<_>>(), ["Commits"]);
     });
     read(&changes, two_files(), cx);
     press_head(0, cx);

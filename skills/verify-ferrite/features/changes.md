@@ -40,7 +40,10 @@ Preconditions:
   diff-row-<n>-0` opens the first one. A shot shows the numbers and the colours.
 - **A commit's diff.** Commit twice on a branch. `fv click --selector changes-scope`, press
   `Commits`, then a subject: the diff is that commit's, and the picker says its subject,
-  cut short when it is long.
+  cut short when it is long. The menu, opened again, ticks `Commits`. On a branch with no
+  commits of its own `Commits` is greyed, resting on it opens nothing and its tooltip says why.
+- **Staging twice.** Click `diff-file-0`, then `diff-stage-0` by its point. Wait 5 s and click
+  the same point: the file is staged, then unstaged (`git status`).
 - **The last turn.** Pick `Last turn` with no turn run yet: the tab says so in words. Edit a
   file, then have a signed-in agent (`fv launch --operator-home`) edit two others: only its
   two show. What you edit after the turn shows too (ADR 0021).

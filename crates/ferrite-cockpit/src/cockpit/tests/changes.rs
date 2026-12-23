@@ -122,6 +122,22 @@ fn the_menus_hold_what_the_spec_names_and_a_scope_rereads(cx: &mut TestAppContex
             ("Hide test files".into(), false),
         ]
     );
+    // `Commits`, greyed in a menu opened while git is asked, takes its answer.
+    until(cx, |cx| {
+        view.read_with(cx, |view, _| !view.context_menu().unwrap().rows[3].as_ref().unwrap().0.disabled)
+    });
+    let (send, answer) = std::sync::mpsc::channel();
+    send.send(Ok(Vec::new())).unwrap();
+    view.update(cx, |view, cx| {
+        view.tools.changes.update(cx, |changes, cx| changes.wait_commits(Diff::Changes(thread), Ok(answer), cx))
+    });
+    tick(cx);
+    let row = cx.debug_bounds("context-menu-row-3").unwrap().center();
+    cx.simulate_mouse_move(row, None, gpui::Modifiers::none());
+    leap(cx, Duration::from_secs(1));
+    assert!(cx.debug_bounds("context-submenu").is_none(), "a greyed row has no list to open");
+    let says = cx.update(|window, _| window.debug_text("tooltip"));
+    assert_eq!(says.unwrap(), ["No commits on this branch"]);
     press("changes-scope", cx);
     assert_eq!(names(&view, cx), None, "a second press shuts it");
     press("changes-scope", cx);

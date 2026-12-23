@@ -197,6 +197,7 @@ impl CockpitView {
                 }
                 self.toggle_door(Door::new(MenuTarget::ChangesScope(*diff), Edge::Left), cx)
             }
+            ChangesEvent::Commits { diff } => self.refresh_context_menu(MenuTarget::ChangesScope(*diff), cx),
             ChangesEvent::Base { diff, at } => {
                 self.open_context_menu(MenuTarget::ChangesBase(*diff), *at, cx)
             }

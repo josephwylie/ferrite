@@ -765,8 +765,27 @@ impl CockpitView {
         self.submenu_rows(target, kind, cx)
     }
 
+    /// What `target`'s menu lists has changed: its rows are read again if it
+    /// is up, and those of its open submenu.
+    pub(super) fn refresh_context_menu(&mut self, target: MenuTarget, cx: &mut Context<Self>) {
+        let Some(open) = self.context_menu().filter(|open| open.target == target) else {
+            return;
+        };
+        let parent = open.sub.as_ref().map(|(at, _)| *at);
+        let rows = self.context_rows(target, cx);
+        let sub = parent.and_then(|at| match rows.get(at)? {
+            Some((item, MenuVerb::Submenu(kind))) if !item.disabled => Some((at, self.submenu_rows(target, *kind, cx))),
+            _ => None,
+        });
+        if let Some(open) = self.context_menu_mut() {
+            open.rows = rows;
+            open.sub = sub;
+            cx.notify();
+        }
+    }
+
     /// Open row `parent`'s submenu beside it (a second press on the parent
-    /// keeps it open).
+    /// keeps it open). A disabled row opens none.
     pub(super) fn open_submenu(&mut self, parent: usize, kind: Submenu, cx: &mut Context<Self>) {
         let Some(target) = self.context_menu().map(|open| open.target) else {
             return;
@@ -776,8 +795,9 @@ impl CockpitView {
             if open.sub.as_ref().is_some_and(|(at, _)| *at == parent) {
                 return;
             }
+            let live = open.rows.get(parent).and_then(Option::as_ref).is_some_and(|(item, _)| !item.disabled);
             open.armed = None;
-            open.sub = Some((parent, rows));
+            open.sub = live.then_some((parent, rows));
             cx.notify();
         }
     }
