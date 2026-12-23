@@ -1263,11 +1263,22 @@ impl Store {
         history: Vec<Record>,
         mut after: Vec<Receipt>,
     ) -> io::Result<(ThreadId, Receipt)> {
-        self.writable()?;
         let (id, raised) = self.mint()?;
         after.push(raised);
+        Ok((id, self.write_new(id, facts, history, after)?))
+    }
+
+    /// `adopt`, as the minted `id`.
+    fn write_new(
+        &self,
+        id: ThreadId,
+        facts: Facts,
+        history: Vec<Record>,
+        after: Vec<Receipt>,
+    ) -> io::Result<Receipt> {
+        self.writable()?;
         let store = self.clone();
-        let made = self.shared.lanes.promise(
+        self.shared.lanes.promise(
             &self.shared,
             self.log_path(id),
             after,
@@ -1275,8 +1286,7 @@ impl Store {
                 ready.map_err(io::Error::other)?;
                 store.write_whole(id, facts, &history)
             }),
-        )?;
-        Ok((id, made))
+        )
     }
 
     /// Write the log of a new Thread holding `history`, ending in a mark.
@@ -1302,17 +1312,32 @@ impl Store {
         })
     }
 
-    /// A new Thread holding `source`'s conversation since its last reset
-    /// up to the prompt `prompt` names, without it (all of it for `None`):
-    /// `source`'s facts but its title, and its records but the provider
-    /// conversation ids they name — the fork takes up `native` instead, or
-    /// starts afresh.
+    /// `write_fork`, as a Thread minted here.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn fork(
         &self,
         source: LogAt,
         prompt: Option<&str>,
         native: Option<&ResumePoint>,
     ) -> Result<ThreadId, LoadError> {
+        let minted = self.mint()?;
+        let id = minted.0;
+        self.write_fork(minted, source, prompt, native)?;
+        Ok(id)
+    }
+
+    /// Write the minted Thread, holding `source`'s conversation since its
+    /// last reset up to the prompt `prompt` names, without it (all of it for
+    /// `None`): `source`'s facts but its title, and its records but the
+    /// provider conversation ids they name — the fork takes up `native`
+    /// instead, or starts afresh. It waits for the disk.
+    pub(crate) fn write_fork(
+        &self,
+        (id, raised): (ThreadId, Receipt),
+        source: LogAt,
+        prompt: Option<&str>,
+        native: Option<&ResumePoint>,
+    ) -> Result<(), LoadError> {
         let snapshot = source.whole()?;
         let records = &snapshot.records;
         let cut = match prompt {
@@ -1363,15 +1388,15 @@ impl Store {
             .cloned()
             .chain(native.map(ResumePoint::record))
             .collect();
-        let (id, made) = self.adopt(facts, history, Vec::new())?;
+        let made = self.write_new(id, facts, history, vec![raised])?;
         made.wait().map_err(io::Error::other)?;
-        Ok(id)
+        Ok(())
     }
 
     /// Take the next Thread id. Ids are never reused: the high-water mark is
     /// on disk before the Thread's directory exists, which waits for the
     /// receipt, so a crash can skip an id but never hand one out twice.
-    fn mint(&self) -> io::Result<(ThreadId, Receipt)> {
+    pub(crate) fn mint(&self) -> io::Result<(ThreadId, Receipt)> {
         #[cfg(any(test, feature = "test-support"))]
         if self.fail_create {
             return Err(io::Error::other("stub refused Thread creation"));

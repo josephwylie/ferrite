@@ -42,8 +42,8 @@ enum Stage {
         saved: Receipt,
         files: Option<FilesRestored>,
     },
-    /// The new Thread is written from this one's log, and read to open.
-    Forking(reopen::Reading),
+    /// The new Thread is written from this one's log, and opens.
+    Forking { fork: ThreadId, opened: Receipt },
 }
 
 /// What the agent is to be asked.
@@ -184,6 +184,8 @@ impl Engine {
     /// Ask the agents that can now take their rewind or fork, and carry out
     /// the answers that came back.
     pub(super) fn settle_rewinds(&mut self) -> Vec<PaneUpdate> {
+        // A fork opens as any Thread does, and its source hears of it here.
+        self.settle_openings();
         let waiting: Vec<ThreadId> = self
             .threads
             .iter()
@@ -240,7 +242,7 @@ impl Engine {
                     Ok(outcome) => match outcome? {
                         Outcome::Rewound(rewound) => self.record_rewind(thread, rewound),
                         Outcome::Forked(forked) => {
-                            self.write_fork(thread, forked);
+                            self.write_fork(thread, forked)?;
                             Ok(false)
                         }
                     },
@@ -280,17 +282,15 @@ impl Engine {
                     Ok(true)
                 }
             },
-            Stage::Forking(read) => match read.try_recv() {
-                Ok(fork) => {
-                    self.finish_fork(thread, fork.map_err(io::Error::other)?);
-                    Ok(true)
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    pending.stage = Stage::Forking(read);
+            Stage::Forking { fork, opened } => match opened.poll() {
+                None => {
+                    pending.stage = Stage::Forking { fork, opened };
                     Ok(false)
                 }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    Err(io::Error::other("the new Thread's writing stopped"))
+                Some(over) => {
+                    over.map_err(io::Error::other)?;
+                    self.finish_fork(thread, fork);
+                    Ok(true)
                 }
             },
         }
@@ -374,7 +374,7 @@ impl Engine {
 
     /// The agent said where the fork's conversation comes from: the new
     /// Thread is written from this one's log.
-    fn write_fork(&mut self, thread: ThreadId, forked: Forked) {
+    fn write_fork(&mut self, thread: ThreadId, forked: Forked) -> io::Result<()> {
         let native = match forked {
             Forked::Thread(session) => Some(ResumePoint {
                 session,
@@ -402,17 +402,16 @@ impl Engine {
         // said, the permission mode among it, is the fork's until its own
         // says otherwise.
         let said = state.announced.hand_on();
-        let read = self.fork_apart(source, before, native, said);
+        let (fork, opened) = self.fork_apart(source, before, native, said)?;
         let state = self.threads.get_mut(&thread).expect("checked by caller");
         let pending = state.rewinding.as_mut().expect("checked by caller");
-        pending.stage = Stage::Forking(read);
+        pending.stage = Stage::Forking { fork, opened };
+        Ok(())
     }
 
-    /// The new Thread opens, its draft in its Composer, and the windows land
-    /// on it (Claude opens a fork).
-    fn finish_fork(&mut self, thread: ThreadId, reopened: reopen::Reopened) {
-        let fork = reopened.thread();
-        self.take_in(reopened);
+    /// The new Thread opened: its draft goes in its Composer, and the windows
+    /// land on it (Claude opens a fork), unless it was closed at once.
+    fn finish_fork(&mut self, thread: ThreadId, fork: ThreadId) {
         let state = self.threads.get_mut(&thread).expect("checked by caller");
         let pending = state.rewinding.take().expect("checked by caller");
         state.apply(Input::Notice(match &pending.text {
@@ -425,7 +424,10 @@ impl Engine {
         let Ask::Fork { draft, .. } = pending.ask else {
             unreachable!("a fork's answer");
         };
-        if let (Some(draft), Some(state)) = (draft, self.threads.get_mut(&fork)) {
+        let Some(state) = self.threads.get_mut(&fork) else {
+            return;
+        };
+        if let Some(draft) = draft {
             state.native_queue.give_back(draft, false);
         }
         self.ask_focus(fork, Some(thread));
@@ -447,7 +449,7 @@ impl Rewinding {
 
     /// Whether its agent has answered, and it waits for the disk alone.
     pub(super) fn answered(&self) -> bool {
-        self.cutting() || matches!(self.stage, Stage::Forking(_))
+        self.cutting() || matches!(self.stage, Stage::Forking { .. })
     }
 
     fn request(&self) -> &RewindRequest {

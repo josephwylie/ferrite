@@ -3528,7 +3528,7 @@ impl Engine {
     /// Threads the store holds that no Pane is showing — what a restart finds,
     /// and what "reopen" reopens.
     pub fn parked(&self) -> io::Result<Vec<ThreadId>> {
-        parked_ids(&self.store, &self.threads)
+        parked_ids(&self.store, &self.threads, &self.openings)
     }
 
     /// A parked Thread's binding, read from its log's header; `None` for an
@@ -5845,8 +5845,8 @@ impl Engine {
     /// Publish the parked Threads' rows once they are all read: only the
     /// rows of Threads that changed are read again.
     fn publish_parked(&mut self) {
-        let (store, threads) = (&self.store, &self.threads);
-        let parked = || parked_ids(store, threads).unwrap_or_default();
+        let (store, threads, openings) = (&self.store, &self.threads, &self.openings);
+        let parked = || parked_ids(store, threads, openings).unwrap_or_default();
         let Some(rows) = self.parked_listing.poll(store, parked) else {
             return;
         };
@@ -6681,12 +6681,17 @@ fn apply_move(state: &mut Thread, moved: Move) -> bool {
     true
 }
 
-/// The Threads `store` holds that are not `open`, in creation order.
-fn parked_ids(store: &Store, open: &Threads) -> io::Result<Vec<ThreadId>> {
+/// The Threads `store` holds that are not `open`, in creation order: one
+/// that is opening is among them, but for a fork, which was never parked.
+fn parked_ids(
+    store: &Store,
+    open: &Threads,
+    openings: &BTreeMap<ThreadId, reopen::Opening>,
+) -> io::Result<Vec<ThreadId>> {
     Ok(store
         .thread_ids()?
         .into_iter()
-        .filter(|id| !open.contains_key(id))
+        .filter(|id| !open.contains_key(id) && openings.get(id).is_none_or(reopen::Opening::listed))
         .collect())
 }
 

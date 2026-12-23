@@ -558,7 +558,7 @@ fn reopened(store: &Path, thread: ThreadId) -> Engine {
     let (spawner, _providers) = spawn();
     let mut engine = engine(store, spawner);
     let read = engine.reopen_later(thread).unwrap().read().unwrap();
-    engine.take_unwatched(read);
+    engine.take_unwatched(read).unwrap();
     engine
 }
 

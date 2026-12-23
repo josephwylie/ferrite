@@ -757,7 +757,7 @@ impl Engine {
                 Err(error) => {
                     ferrite_core::log!("thread {id}: not taken over, reopened: {error}");
                     let read = engine.reopen_later(id).and_then(reopen::Reopen::read);
-                    if let Err(error) = read.map(|reopened| engine.take_in(reopened)) {
+                    if let Err(error) = read.and_then(|reopened| engine.take_in(reopened)) {
                         ferrite_core::log!("thread {id}: could not be reopened: {error}");
                     }
                     failures.push(ThawFailure {

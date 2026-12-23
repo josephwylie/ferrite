@@ -430,9 +430,8 @@ fn revive_launch(engine: &mut Engine, threads: Vec<ThreadId>) {
             read.recv()
                 .unwrap_or_else(|_| Err(LoadError::Io(io::Error::other("its read panicked"))))
         });
-        match read {
-            Ok(reopened) => engine.take_unwatched(reopened),
-            Err(error) => ferrite_core::log!("thread {thread} could not be revived: {error:?}"),
+        if let Err(error) = read.and_then(|reopened| engine.take_unwatched(reopened)) {
+            ferrite_core::log!("thread {thread} could not be revived: {error:?}");
         }
         // Nobody to tell: a window attaching reads the snapshot.
         drop(engine.take_messages());
