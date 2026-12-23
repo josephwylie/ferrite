@@ -243,6 +243,19 @@ fn a_visual_told_twice_how_it_went_replaces_one() {
         .lives();
 }
 
+/// Its row is the live fold's until a shorter newest page lets go of it.
+#[test]
+fn a_call_that_ends_on_a_page_already_here_stays_ended_as_the_thread_grows() {
+    Story::new()
+        .prompt("ask")
+        .main(None, started("one"))
+        .turns(1)
+        .then([Step::Open, Step::Connect, Step::Load(0), Step::Look])
+        .main(None, settled("one", false))
+        .turns(8)
+        .lives();
+}
+
 #[test]
 fn a_failure_after_its_turn_ended_says_how_long_its_call_took() {
     Story::new()
