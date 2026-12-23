@@ -22,7 +22,7 @@ impl Engine {
         opening
             .or_else(|| self.readings.get(&thread).map(|reading| reading.told.receipt()))
             .or_else(|| self.shut.get(&thread).filter(|open| open.poll().is_none()).cloned())
-            .or_else(|| self.roots.get(&thread).filter(|look| look.poll().is_none()).cloned())
+            .or_else(|| self.roots.get(&thread).and_then(root::Root::over))
             .or_else(|| self.partings.get(&thread).map(following::Parting::over))
     }
 

@@ -1545,7 +1545,7 @@ pub struct Engine {
     /// again.
     deletes: Vec<Receipt>,
     /// Whether the root a Thread names stands, being asked (`root`).
-    roots: BTreeMap<ThreadId, Receipt>,
+    roots: BTreeMap<ThreadId, root::Root>,
     /// Parked Threads whose agents' last steps are still being judged.
     partings: BTreeMap<ThreadId, following::Parting>,
     /// Imports whose Threads are not on disk yet, so not listed.
@@ -1750,6 +1750,7 @@ impl Engine {
         self.registry.settle();
         self.settle_openings();
         self.settle_readings();
+        self.settle_roots();
         self.place_parks();
         let creates = std::mem::take(&mut self.creates);
         for (id, made) in creates {
@@ -3196,6 +3197,7 @@ impl Engine {
     /// that is not UUID-shaped is no id.
     pub fn send_as(&mut self, thread: ThreadId, text: String, id: Option<&str>) -> Admission {
         let id = id.filter(|id| ferrite_core::prompt_queue::is_prompt_id(id));
+        let vanished = self.vanished_root(thread);
         if let Some(took) = id.and_then(|id| self.took_already(thread, id)) {
             return took;
         }
@@ -3223,7 +3225,6 @@ impl Engine {
             self.visible_subjects.remove(&thread);
         }
         self.follow_account(thread);
-        let vanished = self.vanished_root(thread);
         let Some(state) = self.threads.get_mut(&thread) else {
             return Admission::Refused("no such Thread".into());
         };
@@ -4444,6 +4445,7 @@ impl Engine {
     /// whatever the provider does with its own queue.
     pub fn queue_as(&mut self, thread: ThreadId, text: String, id: Option<&str>, follow_up: FollowUp) -> bool {
         let id = id.filter(|id| ferrite_core::prompt_queue::is_prompt_id(id));
+        let vanished = self.vanished_root(thread);
         if id.is_some_and(|id| self.took_already(thread, id).is_some()) {
             return true;
         }
@@ -4456,7 +4458,6 @@ impl Engine {
                 ferrite_core::log!("thread {thread}: could not wake: {error}");
             }
         }
-        let vanished = self.vanished_root(thread);
         let Some(state) = self.threads.get_mut(&thread) else {
             return false;
         };

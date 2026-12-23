@@ -1856,12 +1856,19 @@ impl Server {
         self.once_saved(saves, move |server, saved| then(server, answer(saved)));
     }
 
-    /// Go on with what waited for a save that is over now.
+    /// Go on with what waited for a save that is over now, and with what
+    /// waited behind that: nothing heard later goes ahead of it.
     fn answer_saved(&mut self) {
-        for (receipts, then) in std::mem::take(&mut self.unsaved) {
-            match poll_all(&receipts) {
-                Some(saved) => then(self, saved),
-                None => self.unsaved.push((receipts, then)),
+        let mut went_on = true;
+        while std::mem::take(&mut went_on) {
+            for (receipts, then) in std::mem::take(&mut self.unsaved) {
+                match poll_all(&receipts) {
+                    Some(saved) => {
+                        then(self, saved);
+                        went_on = true;
+                    }
+                    None => self.unsaved.push((receipts, then)),
+                }
             }
         }
     }

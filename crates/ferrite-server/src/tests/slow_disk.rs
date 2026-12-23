@@ -265,6 +265,23 @@ fn a_draft_told_of_as_its_window_closes_is_nobodys() {
     assert!(harness.sessions.try_recv().is_err(), "its agent started for nobody");
 }
 
+/// An act that ends lets the one behind it go before anything else is heard.
+#[test]
+fn what_waits_behind_an_act_goes_on_with_it() {
+    let mut server = stop::peer("disk-behind").server;
+    let ((first, first_over), (second, second_over)) = (Settles::pending(), Settles::pending());
+    let (went, order) = mpsc::channel();
+    let behind = went.clone();
+    server.once_saved(vec![second_over], move |_, _| behind.send("behind").unwrap());
+    server.once_saved(vec![first_over], move |_, _| {
+        went.send("first").unwrap();
+        second.settle(Ok(()));
+    });
+    first.settle(Ok(()));
+    server.answer_saved();
+    assert_eq!(order.try_iter().collect::<Vec<_>>(), ["first", "behind"]);
+}
+
 /// The disk has not said yet where the agent went when the Thread parks.
 #[test]
 fn a_thread_parked_as_its_agent_moves_opens_where_it_went() {
