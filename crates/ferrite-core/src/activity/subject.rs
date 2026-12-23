@@ -388,12 +388,8 @@ impl SubjectState {
         live: bool,
         limits: ActivityLimits,
     ) -> transcript::Update {
-        let separates_item = stream.as_ref().is_some_and(|stream| {
-            let mut said = self.records.iter().rev();
-            said.find(|record| says(record))
-                .and_then(|record| record.stream.as_ref())
-                .is_some_and(|previous| previous != stream)
-        });
+        let separates_item =
+            stream.is_some() && self.last_item.is_some() && self.last_item != stream;
         if separates_item {
             self.append(
                 Input::Event(SessionEvent::ContentBoundary),
@@ -406,7 +402,7 @@ impl SubjectState {
             );
         }
         self.bookkeeping(&input, at, live);
-        if stream.is_some() {
+        if stream.is_some() || extends(&input) {
             self.last_item.clone_from(&stream);
         }
         if !self.retained {

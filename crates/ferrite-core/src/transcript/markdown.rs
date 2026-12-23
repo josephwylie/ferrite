@@ -14,6 +14,9 @@ pub(super) struct OpenSection {
     scan: Scan,
     /// What `block` keeps folded for good between deltas.
     folded: Option<Folded>,
+    /// The Block of the section before, which takes the blank lines that
+    /// follow it.
+    closed: Option<BlockId>,
 }
 
 /// What a delta did to the Blocks: those it changed, and those whose section
@@ -130,6 +133,11 @@ impl OpenSection {
         self.block
     }
 
+    /// The Block more of the answer may still change.
+    pub(super) fn last(&self) -> Option<BlockId> {
+        self.block.or(self.closed)
+    }
+
     pub(super) fn clear(&mut self) {
         *self = Self::default();
     }
@@ -154,7 +162,7 @@ impl OpenSection {
                 let changed = write(&mut self.block, blocks, body, &section, &mut mint);
                 grown.dirty.extend(changed);
                 grown.closed.extend(changed.or(self.block));
-            } else if let Some(block) = blocks.last_mut() {
+            } else if let Some(block) = open(self.closed, blocks) {
                 // Blank lines carry Markdown structure even though they do
                 // not have a visual block of their own.
                 if let Some(markdown) = &mut block.markdown {
@@ -162,7 +170,7 @@ impl OpenSection {
                     grown.dirty.push(block.id);
                 }
             }
-            self.block = None;
+            self.closed = self.block.take().or(self.closed);
         }
         if let Some(block) = open(self.block, blocks) {
             let id = block.id;

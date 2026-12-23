@@ -506,7 +506,8 @@ impl LogPages {
         let mut timed = Vec::new();
         self.each(|line, record| {
             timed.extend(record.durations());
-            if !record.is_bookkeeping() && !matches!(record, Record::ResumeAt { .. }) {
+            let silent = record.is_bookkeeping() || record.says_nothing();
+            if !silent && !matches!(record, Record::ResumeAt { .. }) {
                 let place = Some(Place::at(line.at));
                 inputs.push(Heard::new(place, ActivityInput::Replay(record.input())));
             }

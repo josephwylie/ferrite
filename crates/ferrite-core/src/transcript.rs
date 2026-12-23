@@ -2156,7 +2156,7 @@ impl Transcript {
         }
         let evicted = self.drop_blocks(0..end);
         self.earlier_dropped = true;
-        if self.section.block().is_some_and(|open| open <= through) {
+        if self.section.last().is_some_and(|last| last <= through) {
             self.section.clear();
         }
         if self.latest_reasoning_part.is_some_and(|id| id <= through) {

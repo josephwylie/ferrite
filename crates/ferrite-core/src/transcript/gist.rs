@@ -271,7 +271,7 @@ impl Transcript {
     /// Whether the next line may go on with the last row: the paragraph being
     /// written.
     pub(crate) fn unfinished(&self) -> bool {
-        self.section.block().is_some()
+        self.section.last().is_some()
     }
 
     /// The end of a turn that was cut short, if nothing came after it. The
