@@ -2848,6 +2848,93 @@ mod tests {
         hover_reset();
     }
 
+    /// A control in a cached view, writing down the hover each draw reads.
+    struct Control {
+        shown: bool,
+        listens: bool,
+        drawn: Rc<RefCell<Vec<f32>>>,
+    }
+
+    impl Render for Control {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.drawn.borrow_mut().push(hover_t("control"));
+            let control = div().id("control").size_full();
+            div().size_full().children(self.shown.then(|| {
+                if self.listens {
+                    control.on_hover(hover_row("control".into()))
+                } else {
+                    control
+                }
+            }))
+        }
+    }
+
+    /// The window's root, ticking the blends as the Cockpit does.
+    struct Root(gpui::Entity<Control>);
+
+    impl Render for Root {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            hover_frame_start(cx);
+            hover_fades_active();
+            gpui::AnyView::from(self.0.clone())
+                .cached(gpui::StyleRefinement::default().size_full())
+        }
+    }
+
+    /// A hover lasts as long as the element under the pointer: past any
+    /// spell its cached view is reused for, and no longer than the element
+    /// is drawn and listening.
+    #[gpui::test]
+    fn a_hover_lives_as_long_as_its_element(cx: &mut TestAppContext) {
+        let drawn = Rc::new(RefCell::new(Vec::new()));
+        let log = drawn.clone();
+        let mut control = None;
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let made = cx.new(|_| Control { shown: true, listens: true, drawn: log });
+            control = Some(made.clone());
+            Root(made)
+        });
+        let control = control.unwrap();
+        let (on, off) = (gpui::point(px(20.), px(20.)), gpui::point(px(-20.), px(-20.)));
+        // Change the control and draw it: the hover each draw read.
+        let change = |cx: &mut gpui::VisualTestContext, change: fn(&mut Control)| {
+            let before = drawn.borrow().len();
+            control.update(cx, |control, cx| {
+                change(control);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            drawn.borrow()[before..].to_vec()
+        };
+        cx.run_until_parked();
+        cx.simulate_mouse_move(on, None, gpui::Modifiers::none());
+        assert_eq!(change(cx, |_| ()), [1.0], "under the pointer");
+
+        let before = drawn.borrow().len();
+        for _ in 0..50 {
+            cx.executor().advance_clock(Duration::from_millis(100));
+            root.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        }
+        assert_eq!(drawn.borrow().len(), before, "the premise: 5s of frames reuse the view");
+        assert_eq!(change(cx, |_| ()), [1.0], "still under the pointer");
+
+        change(cx, |control| control.shown = false);
+        cx.simulate_mouse_move(off, None, gpui::Modifiers::none());
+        let back = change(cx, |control| control.shown = true);
+        assert_eq!(back, [0.0], "unmounted under the pointer, it comes back at rest");
+
+        cx.simulate_mouse_move(on, None, gpui::Modifiers::none());
+        assert_eq!(change(cx, |_| ()), [1.0]);
+        change(cx, |control| control.listens = false);
+        cx.simulate_mouse_move(off, None, gpui::Modifiers::none());
+        let back = change(cx, |control| control.listens = true);
+        assert!(
+            !back.is_empty() && back.iter().all(|hover| *hover == 0.0),
+            "and so does one that stopped listening: {back:?}"
+        );
+    }
+
     /// The views that painted a blend still mid-flight are named, once each,
     /// so the root can draw them again with its next frame.
     #[test]

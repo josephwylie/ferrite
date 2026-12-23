@@ -877,7 +877,8 @@ impl Element for TextView {
                 document_order,
             );
             if let Some((document, _)) = &self.selection_document {
-                document.register_visible(adapter.handle(), registration, window, cx);
+                let view = state.entity_id();
+                document.register_visible(adapter.handle(), registration, view, window, cx);
             } else {
                 adapter.register(
                     prepaint.hitbox.clone(),

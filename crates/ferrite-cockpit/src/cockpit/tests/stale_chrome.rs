@@ -4,6 +4,7 @@
 //! drew) follows. One Thread on screen, the motion kit live, an active
 //! window, the keyboard in the first Pane.
 
+use super::transcript_pointer::copied;
 use super::*;
 use ferrite_core::roster::PaneIdentity;
 use ferrite_ui::status_mark::Mark;
@@ -283,4 +284,145 @@ fn the_model_picker_opens_placed_and_its_cursor_follows_the_arrows(cx: &mut Test
     b.cx.simulate_keystrokes("up");
     frames(b.cx, 50);
     assert_eq!(cursor(&b.view, b.cx), start, "and ↑ back");
+}
+
+/// The pointer rests on a prompt while an answer streams under it for
+/// longer than any redraw of the prompt's own: the row's controls stay
+/// shown when something at last draws every row again.
+#[gpui::test]
+fn a_resting_hover_outlives_a_stream_into_another_row(cx: &mut TestAppContext) {
+    let _clock = hold_wall_clock();
+    let b = solo("stale-row-hover", true, cx);
+    let shown = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, _| window.debug_text("prompt-sent-at"))
+            .is_some_and(|text| !text.is_empty())
+    };
+    b.send(0, SessionEvent::TextDelta { text: "The answer".into() });
+    tick(b.cx);
+    frames(b.cx, 300);
+    let time = b.cx.debug_bounds("prompt-sent-at").expect("the prompt's send time");
+    assert!(!shown(b.cx), "hidden at rest");
+    let beside = gpui::point(time.left() - px(60.), time.center().y);
+    b.cx.simulate_mouse_move(beside, None, gpui::Modifiers::none());
+    frames(b.cx, 300);
+    assert!(shown(b.cx), "shown under the pointer");
+    for _ in 0..30 {
+        b.send(0, SessionEvent::TextDelta { text: " goes on".into() });
+        tick(b.cx);
+        frames(b.cx, 100);
+    }
+    b.send(
+        0,
+        SessionEvent::ToolStarted {
+            id: "after-the-words".into(),
+            name: "Bash".into(),
+            input: serde_json::json!({ "command": "echo hi" }),
+        },
+    );
+    tick(b.cx);
+    frames(b.cx, 100);
+    assert!(shown(b.cx), "the pointer never left it");
+}
+
+/// Words that arrive while another Thread is on screen are drawn on the way
+/// back, and so are the ones after them.
+#[gpui::test]
+fn a_thread_shown_again_draws_the_words_it_was_sent_meanwhile(cx: &mut TestAppContext) {
+    ferrite_ui::motion::testing::drive();
+    let (core, fake) = cockpit("stale-switch", 2);
+    let mut b = open(core, fake, &[0], cx);
+    let say = |b: &mut Board, text: &str| {
+        b.send(0, SessionEvent::TextDelta { text: text.into() });
+        tick(b.cx);
+        frames(b.cx, 300);
+    };
+    let show = |b: &mut Board, thread: usize| {
+        let thread = b.threads[thread];
+        b.view.update(b.cx, |view, cx| view.focus_thread(thread, cx));
+        tick(b.cx);
+        frames(b.cx, 300);
+    };
+    let answer = |b: &mut Board| {
+        b.cx.update(|window, _| window.debug_text("transcript-answer"))
+            .map(|lines| lines.concat())
+    };
+    say(&mut b, "Before");
+    say(&mut b, " the switch");
+    assert_eq!(answer(&mut b).as_deref(), Some("Before the switch"));
+    show(&mut b, 1);
+    assert_eq!(answer(&mut b), None, "the other Thread is on screen");
+    say(&mut b, ", during it");
+    show(&mut b, 0);
+    assert_eq!(answer(&mut b).as_deref(), Some("Before the switch, during it"));
+    say(&mut b, " and after");
+    assert_eq!(
+        answer(&mut b).as_deref(),
+        Some("Before the switch, during it and after")
+    );
+}
+
+/// A selection over several rows lives through words streaming into another:
+/// mid-drag, where the rows it goes on to are still there to select, and
+/// once let go, where every row goes on painting its part.
+#[gpui::test]
+fn a_selection_over_several_rows_survives_streamed_words(cx: &mut TestAppContext) {
+    let (mut core, fake) = cockpit("drag-over-streamed-words", 1);
+    let thread = core.threads()[0];
+    let _ = core.send(thread, "the prompt words".into());
+    bind_production_keys(cx);
+    let Board { view, fake, cx, .. } = open(core, fake, &[], cx);
+    let send = |event| fake.streams.borrow()[0].send(event).unwrap();
+    for (call, words) in [("one", "alpha beta gamma"), ("two", "bravo delta")] {
+        send(SessionEvent::TextDelta { text: format!("{words}\n\n") });
+        send(SessionEvent::ToolStarted {
+            id: call.into(),
+            name: "Bash".into(),
+            input: serde_json::json!({ "command": format!("echo {call}") }),
+        });
+        send(SessionEvent::ToolCompleted {
+            id: call.into(),
+            output: "done".into(),
+            is_error: false,
+            result: ferrite_core::ToolResult::Opaque,
+        });
+    }
+    let stream = |text: &str, cx: &mut gpui::VisualTestContext| {
+        fake.streams.borrow()[0]
+            .send(SessionEvent::TextDelta { text: text.into() })
+            .unwrap();
+        tick(cx);
+    };
+    let washes = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, _| window.painted_quads())
+            .into_iter()
+            .filter(|quad| quad.background.as_solid() == Some(ferrite_ui::theme::SELECTION.hsla()))
+            .map(|quad| quad.bounds)
+            .collect::<Vec<_>>()
+    };
+    stream("The last", cx);
+    stream(" step", cx);
+
+    let (from, over, to) = (caret(&view, cx, 0, 4), caret(&view, cx, 1, 5), caret(&view, cx, 3, 5));
+    let (left, none) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_down(from, left, none);
+    cx.simulate_mouse_move(over, left, none);
+    stream(" goes", cx);
+    stream(" on", cx);
+    cx.simulate_mouse_move(to, left, none);
+    cx.simulate_mouse_up(to, left, none);
+    tick(cx);
+    let held = copied(cx).expect("the selection");
+    assert!(held.starts_with("prompt words\n"), "{held}");
+    assert!(held.contains("alpha beta gamma"), "{held}");
+    assert!(held.ends_with("bravo"), "{held}");
+    let painted = washes(cx);
+    assert!(painted.len() >= 3, "a wash on each row: {painted:?}");
+
+    for _ in 0..3 {
+        stream(" and on", cx);
+        assert_eq!(washes(cx), painted, "each row paints its part");
+        assert_eq!(copied(cx).as_ref(), Some(&held));
+    }
+    let answer = cx.update(|window, _| window.debug_text("transcript-answer")).unwrap();
+    assert_eq!(answer.concat(), "The last step goes on and on and on and on");
 }

@@ -11,7 +11,7 @@ use std::{
     rc::Rc,
 };
 
-use gpui::{prelude::*, App, Bounds, Pixels, SharedString, Window};
+use gpui::{prelude::*, App, SharedString, Window};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileLink {
@@ -220,15 +220,13 @@ pub(crate) struct ScopeRoute {
     pub pull_request: OpenPullRequest,
 }
 
-/// Where ⌘-click on a target goes, by the transcript namespace hosting it,
-/// and where each target last laid out (a scene's `preview_path` anchors on
-/// it). Main-thread state: path elements carry only their scope key, so a
+/// Where ⌘-click on a target goes, by the transcript namespace hosting it.
+/// Main-thread state: path elements carry only their scope key, so a
 /// Markdown link renderer (which must be `Send`) can build them. A scope
 /// lives as long as the transcript hosting it under that namespace.
 #[derive(Default)]
 pub(crate) struct PathScopes {
     open: HashMap<SharedString, (gpui::EntityId, ScopeRoute)>,
-    laid_out: HashMap<SharedString, HashMap<PathBuf, Bounds<Pixels>>>,
 }
 
 impl gpui::Global for PathScopes {}
@@ -247,9 +245,8 @@ pub(crate) fn register_scope(
 }
 
 /// The transcript `owner` no longer hosts `scope`: it was released, or its
-/// history regenerated under a new namespace. Forget the scope's route and
-/// where its targets laid out, unless another transcript has taken the
-/// scope since. Answers whether the scope was `owner`'s to forget.
+/// history regenerated under a new namespace. Forget the scope's route,
+/// unless another transcript has taken the scope since. Answers whether the scope was `owner`'s to forget.
 pub(crate) fn release_scope(scope: &str, owner: gpui::EntityId, cx: &mut App) -> bool {
     let owned = cx.try_global::<PathScopes>().is_some_and(|scopes| {
         scopes
@@ -258,9 +255,7 @@ pub(crate) fn release_scope(scope: &str, owner: gpui::EntityId, cx: &mut App) ->
             .is_some_and(|(held, _)| *held == owner)
     });
     if owned {
-        let scopes = cx.default_global::<PathScopes>();
-        scopes.open.remove(scope);
-        scopes.laid_out.remove(scope);
+        cx.default_global::<PathScopes>().open.remove(scope);
     }
     owned
 }
@@ -313,102 +308,51 @@ pub(crate) fn open_pull_request(
     handler.map(|open| open(number, url, window, cx)).is_some()
 }
 
-/// A transcript renders `scope` anew: the first target of each path laid
-/// out from here (the topmost) is the one `laid_out` names.
-pub(crate) fn begin_layout(scope: &str, cx: &mut App) {
-    if cx
-        .try_global::<PathScopes>()
-        .is_some_and(|scopes| scopes.laid_out.contains_key(scope))
-    {
-        cx.default_global::<PathScopes>().laid_out.remove(scope);
-    }
-}
-
-/// The scopes holding a ⌘-click route, and those holding laid-out targets.
+/// The scopes holding a ⌘-click route.
 #[cfg(any(test, feature = "test-support"))]
-pub fn scopes(cx: &App) -> (Vec<SharedString>, Vec<SharedString>) {
-    let Some(scopes) = cx.try_global::<PathScopes>() else {
-        return Default::default();
-    };
-    let sorted = |keys: Vec<SharedString>| {
-        let mut keys = keys;
-        keys.sort();
-        keys
-    };
-    (
-        sorted(scopes.open.keys().cloned().collect()),
-        sorted(scopes.laid_out.keys().cloned().collect()),
-    )
-}
-
-/// Where a target naming `path` in `scope` last laid out: the exact path,
-/// else one that names the same file by a path suffix.
-#[cfg_attr(not(feature = "visual-reference"), allow(dead_code))]
-pub fn laid_out(scope: &str, path: &Path, cx: &App) -> Option<Bounds<Pixels>> {
-    let targets = cx.try_global::<PathScopes>()?.laid_out.get(scope)?;
-    targets.get(path).copied().or_else(|| {
-        targets
-            .iter()
-            .find(|(at, _)| same_file(at, path))
-            .map(|(_, bounds)| *bounds)
-    })
-}
-
-/// Whether two paths name one file: equal, or one is the other's tail at a
-/// component boundary.
-pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
-    a == b
-        || (a.is_absolute() && !b.is_absolute() && a.ends_with(b))
-        || (b.is_absolute() && !a.is_absolute() && b.ends_with(a))
+pub fn scopes(cx: &App) -> Vec<SharedString> {
+    let mut scopes: Vec<_> = cx
+        .try_global::<PathScopes>()
+        .map(|scopes| scopes.open.keys().cloned().collect())
+        .unwrap_or_default();
+    scopes.sort();
+    scopes
 }
 
 thread_local! {
-    /// A path underline mid-fade was drawn this frame: the transcript keeps
-    /// rendering until it settles (`take_fading`).
-    static PATH_FADING: Cell<bool> = const { Cell::new(false) };
+    /// A hover blend mid-fade was drawn: the row that drew it is drawn again
+    /// until it settles (`take_fading`).
+    static HOVER_FADING: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Whether an underline was drawn mid-fade since the last ask.
+/// Whether a hover blend was drawn mid-fade since the last ask.
 pub(crate) fn take_fading() -> bool {
-    PATH_FADING.with(|fading| fading.replace(false))
+    HOVER_FADING.with(|fading| fading.replace(false))
 }
 
-/// Something else mid-fade was drawn this frame (a hover blend, a Markdown
-/// link's underline): the transcript keeps rendering until it
-/// settles, on the same clock as the path underlines.
+/// A hover blend mid-fade was drawn: its row draws again until it settles.
 pub(crate) fn mark_fading() {
-    PATH_FADING.with(|fading| fading.set(true));
+    HOVER_FADING.with(|fading| fading.set(true));
 }
 
 /// Wire `element` as a path target: the pointer cursor, its underline's
-/// fade, ⌘-click to the preview, and its laid-out box kept.
+/// fade, and ⌘-click to the preview.
 fn wire_target(
     element: gpui::Stateful<gpui::Div>,
     target: PathTarget,
     fade: SharedString,
 ) -> gpui::Stateful<gpui::Div> {
-    let recorded = target.clone();
-    let clicked = target;
     let fade = ferrite_ui::motion::hover_listener(fade);
-    ferrite_ui::components::on_bounds(element, move |laid, _, cx| {
-        if let Some(scope) = recorded.scope.clone() {
-            cx.default_global::<PathScopes>()
-                .laid_out
-                .entry(scope)
-                .or_default()
-                .entry(recorded.path.clone())
-                .or_insert(laid);
-        }
-    })
-    .cursor_pointer()
-    .on_hover(move |over, window, cx| fade(over, window, cx))
-    .on_click(move |event, window, cx| {
-        if event.modifiers().secondary() {
-            cx.stop_propagation();
-            gpui::base::TextSelection::end(window, cx);
-            open_target(&clicked, window, cx);
-        }
-    })
+    element
+        .cursor_pointer()
+        .on_hover(move |over, window, cx| fade(over, window, cx))
+        .on_click(move |event, window, cx| {
+            if event.modifiers().secondary() {
+                cx.stop_propagation();
+                gpui::base::TextSelection::end(window, cx);
+                open_target(&target, window, cx);
+            }
+        })
 }
 
 /// Wire an inline file chip (`attachments::inline_file`) as a path target.
@@ -535,13 +479,15 @@ impl LinkedProse {
         }
     }
 
-    /// Resolve against `context` from here: a different one links every
-    /// answer again.
-    pub(crate) fn resolve_against(&mut self, context: TargetContext) {
-        if self.context != context {
+    /// Resolve against `context` from here. Whether it differs from the last
+    /// one, which links every answer again.
+    pub(crate) fn resolve_against(&mut self, context: TargetContext) -> bool {
+        let moved = self.context != context;
+        if moved {
             self.context = context;
             self.answers.get_mut().clear();
         }
+        moved
     }
 
     /// The answer `id` reading `source`, linked.

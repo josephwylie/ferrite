@@ -13,6 +13,7 @@ mod landing;
 mod pill;
 mod render_row;
 mod reply;
+mod row_view;
 #[cfg(any(test, feature = "test-support"))]
 pub use find::FindState;
 mod rows;
@@ -242,6 +243,19 @@ impl TranscriptPresentation<'_> {
             ..self
         }
     }
+
+    /// Whether this is `before` with more of its running turn streamed.
+    fn streams_on(&mut self, before: &Self) -> bool {
+        if self.working.is_none() || before.working.is_none() {
+            return false;
+        }
+        let revision = std::mem::replace(&mut self.content_revision, before.content_revision);
+        let working = std::mem::replace(&mut self.working, before.working.clone());
+        let same = self == before;
+        self.content_revision = revision;
+        self.working = working;
+        same
+    }
 }
 
 /// Built only when the presentation changes. The retained render window and
@@ -401,8 +415,8 @@ pub struct TranscriptView {
     /// A turn's work folding away under its fold at its end.
     fold_away: Option<fold_away::FoldAway>,
     /// When the streaming answer last grew: its new words fade in by the
-    /// run (`rich::Markdown::streaming`), and this transcript asks for the
-    /// frames until the last has landed.
+    /// run (`rich::Markdown::streaming`), and its row asks for the frames
+    /// until the last has landed (`row_view`).
     streamed_at: Option<Instant>,
     /// When the turn last ended: every streamed fade still running lands
     /// within `motion::STREAM_LAND` of it (Claude's fast finish).
@@ -475,6 +489,8 @@ pub struct TranscriptView {
     message_menu: Option<message_menu::MessageMenu>,
     /// The answers pinned as chapters (`message_menu`), by last block.
     pinned: HashSet<BlockId>,
+    /// The views of the rows the last frame drew.
+    row_views: HashMap<RowId, gpui::Entity<row_view::RowView>>,
 }
 
 /// The scroll room a prompt jump adds under the last row: the jump's row and
@@ -610,6 +626,7 @@ impl TranscriptView {
             holds_selection: false,
             message_menu: None,
             pinned: HashSet::new(),
+            row_views: HashMap::new(),
         };
         view.register_scope(cx);
         view.sync_members(cx);
@@ -656,8 +673,8 @@ impl TranscriptView {
 
     /// Nothing under this transcript's namespace can be drawn again: the
     /// transcript was released, or its history regenerated under a new
-    /// namespace. Release its ⌘-click route, its laid-out targets and its
-    /// native text, unless another transcript has taken the namespace.
+    /// namespace. Release its ⌘-click route and its native text, unless
+    /// another transcript has taken the namespace.
     /// A Subject switch keeps both transcripts and their namespaces.
     fn forget_namespace(&self, owner: gpui::EntityId, cx: &mut App) {
         if crate::file_links::release_scope(&self.input.presentation.namespace, owner, cx) {
@@ -686,6 +703,7 @@ impl TranscriptView {
         relative_paths(&mut input);
         self.reader_took_scrollbar(cx);
         let before = &self.input.presentation;
+        let streams_on = input.presentation.streams_on(before);
         let after = &input.presentation;
         let namespace_changed = before.namespace != after.namespace;
         // An agent's standing is its call's: it changes the blocks.
@@ -704,6 +722,15 @@ impl TranscriptView {
         let shape_changed = self.input.shape() != input.shape();
         let display_changed = before != after || disclosure_changed;
         let workspace_changed = before.workspace != after.workspace;
+        // What a row draws besides itself: with none of it changed, a delta
+        // draws again only the rows it changed.
+        let last = |input: &TranscriptInput| input.body.blocks.last().map(|block| block.id);
+        let mut rows_alone = streams_on
+            && !disclosure_changed
+            && last(&self.input) == last(&input)
+            && self.find_marks().is_none()
+            && self.landing.is_none()
+            && self.fold_away.is_none();
         if namespace_changed {
             self.forget_namespace(cx.entity_id(), cx);
         }
@@ -713,15 +740,18 @@ impl TranscriptView {
             self.register_scope(cx);
         }
         if content_changed || workspace_changed {
-            self.linked.resolve_against(target_context(&self.input));
+            rows_alone &= !self.linked.resolve_against(target_context(&self.input));
         }
         if content_changed {
-            self.answer_times = answer_times(&self.input.body.blocks);
+            let times = answer_times(&self.input.body.blocks);
+            rows_alone &= times == self.answer_times;
+            self.answer_times = times;
         }
         // The turn ended: what still fades lands quickly from here.
         if working_ended {
             self.landed_at = Some(cx.background_executor().now());
         }
+        let mut changed_rows = None;
         // The gap table is part of the rows: a reading-size change
         // re-projects them, re-spacing every row whose gap scales; a diff
         // opening or the top padding and tail changing re-project them too.
@@ -740,7 +770,7 @@ impl TranscriptView {
                 self.fold_away = None;
             }
             self.drop_fold_away();
-            self.reproject();
+            changed_rows = self.reproject();
             // A turn's end: its fold rises in as its work on screen shuts.
             if !namespace_changed {
                 self.note_turn_end(&previous, cx);
@@ -797,7 +827,10 @@ impl TranscriptView {
                     .retain(|block| reply::row_of(rows, *block).is_none());
             }
             self.land(cx);
-            cx.notify();
+            match changed_rows.filter(|_| rows_alone) {
+                Some(changed) => self.notify_rows(&changed, cx),
+                None => cx.notify(),
+            }
         }
         true
     }
@@ -907,11 +940,16 @@ impl TranscriptView {
     /// view as the list was last laid out.
     pub fn tail_in_view(&self) -> bool {
         let rows = self.rows.rows();
-        let Some(at) = rows.len().checked_sub(1).filter(|&at| rows[at].kind() == RowKind::Tail) else {
-            return false;
-        };
+        rows.len()
+            .checked_sub(1)
+            .is_some_and(|at| rows[at].kind() == RowKind::Tail && self.row_in_view(at))
+    }
+
+    /// Whether the row at `index` stood in the view as the list was last
+    /// laid out.
+    fn row_in_view(&self, index: usize) -> bool {
         let list = self.scroll.list_state();
-        list.bounds_for_item(at).is_some_and(|row| row.intersects(&list.viewport_bounds()))
+        list.bounds_for_item(index).is_some_and(|row| row.intersects(&list.viewport_bounds()))
     }
 
     /// The next prompt to arrive scrolls to the top of the view, leaving
@@ -1128,14 +1166,6 @@ impl TranscriptView {
             })
     }
 
-    /// The scope this transcript's path targets register under (what
-    /// `file_links::laid_out` finds them by): a headless driver points the
-    /// mouse at one.
-    #[cfg(feature = "visual-reference")]
-    pub fn namespace(&self) -> SharedString {
-        self.input.presentation.namespace.clone()
-    }
-
     /// The hover key the newest answer's actions blend under: a headless
     /// driver rests the pointer on it.
     #[cfg(feature = "visual-reference")]
@@ -1312,14 +1342,17 @@ impl TranscriptView {
         shape
     }
 
-    /// Project the rows again from the input and the view's own state.
-    fn reproject(&mut self) {
+    /// Project the rows again from the input and the view's own state. The
+    /// rows that changed, when one of them is in view and none came or went.
+    fn reproject(&mut self) -> Option<Vec<usize>> {
         let delta = self.rows.reconcile(
             &self.input.body.blocks,
             &self.row_shape(),
             self.grid().size,
         );
+        let in_view = delta.remeasure.iter().any(|&index| self.row_in_view(index));
         self.scroll.reconcile(&delta);
+        (in_view && delta.splices.is_empty()).then_some(delta.remeasure)
     }
 
     /// A visual's page changed height: the list re-measures its row (off
@@ -1446,8 +1479,8 @@ impl Render for TranscriptView {
         // The working row's spinner and shimmer are loops: the overlay
         // draws them, so their steps rebuild nothing of this transcript.
         ferrite_ui::loops_overlay::begin(window, cx.entity_id());
-        self.document.begin_viewport_update(cx);
-        crate::file_links::begin_layout(&self.input.presentation.namespace, cx);
+        self.row_views
+            .retain(|_, view| window.drew_view(view.entity_id()));
         // The answers' file links are this transcript's path targets.
         self.rich
             .set_path_scope(self.input.presentation.namespace.clone());
@@ -1458,7 +1491,6 @@ impl Render for TranscriptView {
             window.request_animation_frame();
         }
         let rows = self.rows.clone();
-        let selection = self.text_runs();
         let view = cx.entity();
         if self.scroll.is_following_tail() {
             self.scroll.scroll_to_bottom();
@@ -1467,61 +1499,14 @@ impl Render for TranscriptView {
         let solo = self.input.presentation.solo;
         let list = list(
             self.scroll.list_state().clone(),
-            move |index, window, cx| {
-                let Some(row) = rows.get(index).cloned() else {
+            move |index, _, cx| {
+                let Some(row) = rows.get(index) else {
                     return div().into_any_element();
                 };
-                let (element, arrival, folding) = view.update(cx, |view, cx| {
-                    selection.begin_row();
-                    let element =
-                        view.render_row(&row, &selection, Some(cx.entity()), window, cx);
-                    // A path underline mid-fade: draw again next frame.
-                    if crate::file_links::take_fading() {
-                        cx.notify();
-                    }
-                    (element, view.arrival(row.id(), cx), view.folding(row.id(), cx))
-                });
-                // Every row is wrapped: a list item is laid out as its own
-                // root, where a bare row's `w_full` has no parent width to
-                // resolve against and shrinks to its text. The wrapper holds
-                // the column's side padding (`S6`), centres the text column
-                // (`TX_TEXT_W` at most, the prototype's 672 `.tx` less its
-                // padding), and holds the row's own gap above it (the first
-                // row's is the body's top padding: the list's own top
-                // padding flickers mid-scroll).
-                let gap = row.gap();
-                let wrapper = div().w_full().pt(px(gap)).px(px(theme::S6));
-                // A row appended live comes in where it stands (its frames
-                // come from the transcript's render, `fading`): the sent
-                // bubble pops from its right edge, a step and what a turn's
-                // end brings rise, the rest fade.
-                let column = div()
-                    .w_full()
-                    .max_w(px(theme::TX_TEXT_W))
-                    .mx_auto()
-                    .child(element);
-                let wrapper = match (arrival, arrival::Entrance::of(row.kind())) {
-                    (Some(t), arrival::Entrance::Pop) => {
-                        wrapper.child(ferrite_ui::motion::bubble_face(column, t))
-                    }
-                    (Some(t), arrival::Entrance::Rise(_)) => {
-                        wrapper.child(ferrite_ui::motion::rise_face(column, t))
-                    }
-                    (Some(t), arrival::Entrance::Fade) => wrapper.opacity(t).child(column),
-                    (None, _) => wrapper.child(column),
-                };
-                // A turn's work folding away under its fold shuts, its gap
-                // with it.
-                match folding {
-                    None => wrapper.into_any_element(),
-                    Some(fold_away::Folding::Hidden) => div().into_any_element(),
-                    Some(fold_away::Folding::Shutting(t)) => ferrite_ui::motion::fold_body(
-                        SharedString::from(format!("fold-away-{:?}", row.id())),
-                        1. - t,
-                        wrapper,
-                    )
-                    .into_any_element(),
-                }
+                view.update(cx, |view, cx| view.row_view(row, cx))
+                    .into_element()
+                    .cached_at_content_size()
+                    .into_any_element()
             },
         )
         // The bottom padding is the list's own: it counts in the scroll
@@ -1539,6 +1524,7 @@ impl Render for TranscriptView {
         let shelf = self.visuals.clone();
         let list_w = self.list_w.clone();
         let list_h = self.list_h.clone();
+        let groups_open = !self.group_lists.borrow().is_empty();
         let reading = self.input.presentation.reading_size;
         let pad_b = theme::body_pad_b(solo);
         let list = div()
@@ -1663,7 +1649,9 @@ impl Render for TranscriptView {
                         shelf.reach(&state, &visuals, &height_of, reading, theme::S6, window, cx);
                     });
                 }
-                list_h.set(f32::from(scroll.list_state().viewport_bounds().size.height));
+                let height = f32::from(scroll.list_state().viewport_bounds().size.height);
+                // An open group's list is capped by it: draw again.
+                again |= list_h.replace(height) != height && groups_open;
                 let width = scroll.list_state().viewport_bounds().size.width;
                 if (f32::from(width) - list_w.get()).abs() >= 0.5 {
                     // A visual row lays its page out from it: draw again.
@@ -1714,9 +1702,6 @@ impl Render for TranscriptView {
             .on_mouse_down_out(cx.listener(Self::pressed_elsewhere))
             .text_selection_scope(self.selection_scope());
         let latest = self.scroll_to_end_pill(cx);
-        if crate::file_links::take_fading() {
-            cx.notify();
-        }
         let reply = self.reply_float(window, cx);
         let message_menu = self.message_menu_float(cx);
         let find_bar = self.find_bar(cx);
@@ -2151,5 +2136,47 @@ mod tests {
         let answers = answers(&view, cx);
         assert_eq!(answers.len(), 4, "{answers:?}");
         assert!(answers.iter().all(|answer| answer.contains(NAV)), "{answers:?}");
+    }
+
+    /// A streamed word draws the row it lands in; the rows beside it are
+    /// replayed. What a row draws besides itself still reaches them all.
+    #[gpui::test]
+    fn a_streamed_word_draws_its_own_row_alone(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = linking_view("one-row-transcript", cx);
+        let drawn = |cx: &mut gpui::VisualTestContext| {
+            let drawn = cx.update(|_, cx| crate::rich::testing::rendered_identities_with_prefix("markdown-", cx));
+            cx.update(|_, cx| crate::rich::testing::reset_renders(cx));
+            drawn
+        };
+        let mut transcript = Transcript::default();
+        transcript.apply(Input::Prompt("Walk the nav".into()));
+        for step in 0..3 {
+            say(&mut transcript, &format!("Step {step}.\n\n"));
+            read(&mut transcript, &format!("read-{step}"), "src/nav.rs");
+        }
+        say(&mut transcript, "The last");
+        drawn(cx);
+        show_live(&view, &transcript, 1, cx);
+        assert_eq!(drawn(cx).len(), 4, "every answer, first drawn in place");
+        say(&mut transcript, " step");
+        show_live(&view, &transcript, 2, cx);
+        assert_eq!(drawn(cx).len(), 4, "then drawn into its cache");
+        let grew = view.read_with(cx, |view, _| view.texts.last().unwrap().1.key.clone());
+        let mut said = String::from("The last step");
+        for revision in 3..6 {
+            say(&mut transcript, " reads");
+            said.push_str(" reads");
+            show_live(&view, &transcript, revision, cx);
+            assert_eq!(drawn(cx), [grew.clone()], "the answer that grew");
+            let newest = cx.update(|window, _| window.debug_text("transcript-answer"));
+            assert_eq!(newest.expect("an answer on screen").concat(), said);
+        }
+
+        transcript.apply(Input::Event(SessionEvent::TurnEnded {
+            outcome: ferrite_core::TurnOutcome::Completed,
+            cost_usd: None,
+        }));
+        show_live(&view, &transcript, 6, cx);
+        assert!(drawn(cx).len() > 1, "the turn's end reaches the other answers");
     }
 }

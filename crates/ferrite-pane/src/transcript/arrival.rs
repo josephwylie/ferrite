@@ -161,7 +161,7 @@ impl TranscriptView {
     }
 
     /// Whether the streaming answer's newest words still fade at `now`.
-    fn streaming_fade(&self, now: Instant) -> bool {
+    pub(super) fn streaming_fade(&self, now: Instant) -> bool {
         self.streamed_at
             .is_some_and(|at| self.streamed_progress(at, now) < 1.)
     }
@@ -173,16 +173,15 @@ impl TranscriptView {
             .filter(|_| self.input.presentation.working.is_none() && self.streaming_fade(now))
     }
 
-    /// Whether a fade is still running (a row arriving, the streaming
-    /// answer's newest words): the transcript asks for its next frame, from
-    /// this one place.
+    /// Whether the rows still move (one arriving, a turn's work folding, a
+    /// programmatic scroll): the transcript asks for its next frame, from
+    /// this one place. The streaming answer's row asks for its own.
     pub(super) fn fading(&self, cx: &App) -> bool {
         if ferrite_ui::motion::reduced_motion(cx) {
             return false;
         }
         let now = cx.background_executor().now();
         self.scroll.easing()
-            || self.streaming_fade(now)
             || self.arrivals.values().any(|arrival| arrival.moving(now))
             || self.fold_away.is_some()
     }
