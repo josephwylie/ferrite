@@ -168,6 +168,7 @@ pub fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
             .chain(Some(0))
             .collect::<Vec<u16>>()
     };
+    let (from_path, to_path) = (from, to);
     let (from, to) = (wide(from), wide(to));
     // SAFETY: both paths are NUL-terminated wide strings alive for the call.
     if unsafe {
@@ -180,6 +181,8 @@ pub fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
     {
         return Err(io::Error::last_os_error());
     }
+    #[cfg(any(test, feature = "test-support"))]
+    slow::renamed(from_path, to_path);
     Ok(())
 }
 

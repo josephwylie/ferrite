@@ -61,8 +61,8 @@ struct Disk {
     took: Option<Vec<Took>>,
     /// How many more steps are taken before every writer stops.
     steps: Option<usize>,
-    /// Whether one stopped.
-    stopped: bool,
+    /// The writers that stopped.
+    stopped: Vec<ThreadId>,
     /// How much of each file a sync covered.
     synced: Vec<(FileId, u64)>,
 }
@@ -72,7 +72,7 @@ static DISK: Mutex<Disk> = Mutex::new(Disk {
     syncing: Vec::new(),
     took: None,
     steps: None,
-    stopped: false,
+    stopped: Vec::new(),
     synced: Vec::new(),
 });
 
@@ -97,13 +97,18 @@ pub fn take() -> Vec<Took> {
 /// where it is, as a crash there would; `None` lets them go on.
 pub fn crash_after(steps: Option<usize>) {
     let mut disk = disk();
-    (disk.steps, disk.stopped) = (steps, false);
+    (disk.steps, disk.stopped) = (steps, Vec::new());
     GO_ON.notify_all();
 }
 
 /// Whether a writer stopped (`crash_after`).
 pub fn crashed() -> bool {
-    disk().stopped
+    !disk().stopped.is_empty()
+}
+
+/// Whether `thread` stopped.
+pub fn crashed_on(thread: ThreadId) -> bool {
+    disk().stopped.contains(&thread)
 }
 
 /// A writer is about to write, sync, rename, or say that it did.
@@ -114,11 +119,11 @@ pub fn step() {
             *left = fewer;
             return;
         }
-        disk.stopped = true;
+        disk.stopped.push(std::thread::current().id());
     }
     drop(
         GO_ON
-            .wait_while(disk, |disk| disk.stopped)
+            .wait_while(disk, |disk| !disk.stopped.is_empty())
             .unwrap_or_else(PoisonError::into_inner),
     );
 }
@@ -130,6 +135,25 @@ pub fn synced(file: &File) -> u64 {
     let disk = disk();
     disk.synced.iter().find(|(synced, _)| *synced == file).map_or(0, |(_, len)| *len)
 }
+
+/// `from` now goes by `to`, beside it: what is on the drive of it goes along.
+#[cfg(windows)]
+pub fn renamed(from: &Path, to: &Path) {
+    let Some((name, to)) = from.file_name().zip(File::open(to).ok().and_then(|to| id(&to))) else {
+        return;
+    };
+    let from = Some(to.with_file_name(name));
+    let to = Some(to);
+    let mut disk = disk();
+    disk.synced.retain(|(file, _)| *file != to);
+    if let Some((file, _)) = disk.synced.iter_mut().find(|(file, _)| *file == from) {
+        *file = to;
+    }
+}
+
+/// Elsewhere a file is known by its number, which it keeps.
+#[cfg(not(windows))]
+pub fn renamed(_: &Path, _: &Path) {}
 
 /// Whether a sync is running.
 pub fn syncing() -> bool {

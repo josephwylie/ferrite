@@ -572,9 +572,11 @@ fn persist_private(path: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
         #[cfg(any(test, feature = "test-support"))]
         drop(syncing);
         if replace {
-            std::fs::rename(&temporary, path)?;
+            crate::disk::rename_over(&temporary, path)?;
         } else {
             std::fs::hard_link(&temporary, path)?;
+            #[cfg(any(test, feature = "test-support"))]
+            crate::disk::slow::renamed(&temporary, path);
             std::fs::remove_file(&temporary)?;
         }
         #[cfg(unix)]

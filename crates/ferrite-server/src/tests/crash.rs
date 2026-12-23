@@ -8,14 +8,16 @@
 //! copy.
 
 use super::*;
+use ferrite_core::account::AccountId;
 use ferrite_core::disk::slow;
+use ferrite_core::protocol::{AccountsStep, ProjectAction, Withheld};
 
 /// What the drive holds after the crash.
 #[derive(Clone, Copy)]
 enum Crash {
     /// Ferrite died: all it wrote.
     Killed,
-    /// The machine lost its power: of a log, what was synced.
+    /// The machine lost its power: of each file, what was synced.
     PowerCut,
 }
 
@@ -85,12 +87,34 @@ impl Scene {
         }
     }
 
-    /// The replies the window has to what was asked last.
-    fn replied(&self) -> bool {
+    /// Hear all that is told on the strength of the steps taken so far. A
+    /// pass answers what it hears before it tells what was saved, so the
+    /// second answer comes after all of the first one's pass. A pump that
+    /// stopped tells nothing more.
+    fn hear_out(&mut self) {
+        let pump = self.harness.server.thread().id();
+        for id in [9_001, 9_002] {
+            let op = Op::Composing { thread: self.thread, unsent: false };
+            self.window.client.send(&ClientMessage::Command(Command { id, op })).unwrap();
+            let deadline = Instant::now() + PATIENCE;
+            while !self.answered(id) && !slow::crashed_on(pump) {
+                assert!(Instant::now() < deadline, "the pump stopped answering");
+                std::thread::sleep(Duration::from_millis(1));
+                self.receive();
+            }
+        }
+    }
+
+    fn answered(&self, asked: u64) -> bool {
         self.window
             .replies
             .iter()
-            .any(|reply| matches!(reply, ServerMessage::Reply { id, .. } if *id == self.asked))
+            .any(|reply| matches!(reply, ServerMessage::Reply { id, .. } if *id == asked))
+    }
+
+    /// Whether the window has the reply to what was asked last.
+    fn replied(&self) -> bool {
+        self.answered(self.asked)
     }
 }
 
@@ -115,9 +139,7 @@ fn crash_at_every_step(name: &str, act: Act) {
             std::thread::sleep(Duration::from_millis(1));
             scene.receive();
         }
-        // Whatever is told on the strength of the steps before is told now.
-        std::thread::sleep(Duration::from_millis(60));
-        scene.receive();
+        scene.hear_out();
         let (crashed, told) = (slow::crashed(), (act.told)(&scene));
         let after = scratch(&format!("crash-{name}-{steps}-after"));
         copy(&scene.harness.dir, &after, act.crash);
@@ -147,8 +169,10 @@ fn crash_at_every_step(name: &str, act: Act) {
     }
 }
 
-/// The Store and the settings at `from`, as `crash` leaves them.
+/// The Store and the settings at `from`, as `crash` leaves them. A
+/// repository is git's to sync.
 fn copy(from: &Path, to: &Path, crash: Crash) {
+    let crash = if from.join(".git").exists() { Crash::Killed } else { crash };
     for entry in std::fs::read_dir(from).unwrap().flatten() {
         let (path, to) = (entry.path(), to.join(entry.file_name()));
         let Ok(kind) = entry.file_type() else { continue };
@@ -158,7 +182,7 @@ fn copy(from: &Path, to: &Path, crash: Crash) {
         } else if entry.file_name() != ".lock" && kind.is_file() {
             // Gone meanwhile: the temporary of a save that went on.
             let Ok(mut bytes) = std::fs::read(&path) else { continue };
-            if let (Crash::PowerCut, "log.jsonl") = (crash, &*entry.file_name().to_string_lossy()) {
+            if let Crash::PowerCut = crash {
                 bytes.truncate(slow::synced(&std::fs::File::open(&path).unwrap()) as usize);
             }
             std::fs::write(&to, bytes).unwrap();
@@ -180,7 +204,13 @@ fn a_new_thread_outlives_a_power_cut_once_it_is_told() {
                 vec![Op::Open { provider: Provider::Claude, workspace: WireChoice::Main { checkout } }]
             },
             told: |scene| scene.replied() || scene.started > 0,
-            kept: |_, window| window.mirrors.view(ThreadId::new(2)).is_some(),
+            kept: |harness, window| {
+                let checkout = harness.dir.clone();
+                let another = Op::Open { provider: Provider::Claude, workspace: WireChoice::Main { checkout } };
+                let opened = window.command(1, another);
+                window.mirrors.view(ThreadId::new(2)).is_some()
+                    && matches!(opened, ServerMessage::Reply { error: None, .. })
+            },
         },
     );
 }
@@ -241,11 +271,7 @@ fn a_task_outlives_a_power_cut_once_it_is_told() {
         Act {
             crash: Crash::PowerCut,
             ask: |scene| {
-                let repo = repo_in(&scene.harness.dir);
-                let opened = call(&scene.harness)
-                    .answer("p", "project.open", serde_json::json!({ "cwd": repo }));
-                let project = opened["result"]["project"]["id"].as_str().expect("the Project opens");
-                let project = serde_json::from_value(project.parse::<u64>().unwrap().into()).unwrap();
+                let project = opened_project(scene);
                 vec![Op::Task {
                     action: ferrite_core::protocol::TaskAction::Start {
                         project,
@@ -260,6 +286,54 @@ fn a_task_outlives_a_power_cut_once_it_is_told() {
             kept: |harness, _| {
                 let listed = call(harness).answer("t", "task.list", serde_json::json!({}));
                 listed["result"]["tasks"].as_array().is_some_and(|tasks| tasks.len() == 1)
+            },
+        },
+    );
+}
+
+/// A Project keeps the name the window was told it has.
+#[test]
+fn a_projects_name_outlives_a_power_cut_once_it_is_told() {
+    crash_at_every_step(
+        "project",
+        Act {
+            crash: Crash::PowerCut,
+            ask: |scene| vec![Op::Project {
+                action: ProjectAction::Rename { project: opened_project(scene), title: "Renamed".into() },
+            }],
+            told: Scene::replied,
+            kept: |harness, _| {
+                let listed = call(harness).answer("l", "project.list", serde_json::json!({}));
+                listed.to_string().contains("Renamed")
+            },
+        },
+    );
+}
+
+/// An account held on this computer is there with its token once the window
+/// was told it is.
+#[test]
+fn an_account_outlives_a_power_cut_once_it_is_told() {
+    const TOKEN: &str = "not-a-real-token";
+    crash_at_every_step(
+        "account",
+        Act {
+            crash: Crash::PowerCut,
+            ask: |_| vec![Op::Accounts {
+                step: AccountsStep::Put {
+                    id: AccountId::new("work"),
+                    provider: Provider::Claude,
+                    label: Default::default(),
+                    made_ms: 1,
+                    token: Withheld::new(TOKEN),
+                    changed_ms: None,
+                    endpoint: None,
+                },
+            }],
+            told: Scene::replied,
+            kept: |_, window| {
+                let taken = window.command(1, Op::Accounts { step: AccountsStep::Take { id: AccountId::new("work") } });
+                matches!(&taken, ServerMessage::Reply { ok: Some(Done::AccountToken { token, .. }), .. } if token.reveal() == TOKEN)
             },
         },
     );
@@ -333,6 +407,13 @@ fn what_is_asked_of_an_opening_thread_waits_in_order() {
     store.settle_all();
     let log = std::fs::read_to_string(store.dir().join("1").join("log.jsonl")).unwrap();
     assert!(log.find("Renamed") < log.find("then this"), "{log}");
+}
+
+fn opened_project(scene: &Scene) -> ferrite_core::project::ProjectId {
+    let repo = repo_in(&scene.harness.dir);
+    let opened = call(&scene.harness).answer("p", "project.open", serde_json::json!({ "cwd": repo }));
+    let project = opened["result"]["project"]["id"].as_str().expect("the Project opens");
+    serde_json::from_value(project.parse::<u64>().unwrap().into()).unwrap()
 }
 
 fn provider(window: &Window, thread: ThreadId) -> Option<Provider> {
