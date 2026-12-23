@@ -216,6 +216,8 @@ beyond the host cache. Logical inline/UTF-8 positions preserve partial ranges
 through reflow; paint and copy share their projection. Copy callbacks supply
 never-mounted intermediate text. See
 [ADR 0006](../docs/adr/0006-retained-transcript-rendering.md).
+`splice_members` replaces one range of a document's members, so a streamed
+word visits the members of its own row and not those of a long history.
 
 Cargo applies this through the root `[patch.crates-io]`. Remove the patch when
 an upstream release includes equivalent behavior. Registry cache markers and
@@ -460,6 +462,15 @@ browser does, so the same CSS geometry lands on the same device pixels:
   resolves it from `style.aspect_ratio` instead of clobbering it with the raw
   unscaled pixel dimension. Remove when upstream fixes fractional image sizing.
 
+- **A list held in place as items come above** (`elements/list.rs`). Older
+  history is spliced in above what is read, in the middle of a fling. Upstream
+  scrolled from the scroll top it had painted, so a wheel event after a splice
+  jumped by the items that had come, and it took an item not yet measured for
+  0px tall, so a fast scroll up ran past it. The wheel moves the list from
+  where it stands now, and a scroll that ends above unmeasured items stays an
+  offset over them until the next layout measures them (`measure_up_to`).
+  `ListState::hold_item` puts an item at a height in the viewport, for rows
+  that come between two that stay. Remove when upstream holds the place.
 - **A spring reads the executor's clock** (`elements/animation.rs`). A
   spring element stepped by `Instant::now()`, so its tests' fake clock did
   not move it: it moved by the real time between two frames, and under
