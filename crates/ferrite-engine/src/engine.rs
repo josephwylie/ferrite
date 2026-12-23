@@ -802,19 +802,31 @@ impl Thread {
         self.model.as_deref().or(self.transcript().model())
     }
 
-    /// A Thread ready to serve from `start`, and its Session when it starts
-    /// with one.
+    /// A Thread as its log says it is, ready to serve from `start`, and its
+    /// Session when it starts with one.
     fn fresh(
         start: Start,
         session: Option<SessionLifecycle>,
         writer: ThreadWriter,
-        provider: Provider,
-        model: Option<String>,
-        effort: Option<String>,
         resume: Option<String>,
-        workspace: Option<WorkspaceBinding>,
-        session_project_root: Option<PathBuf>,
     ) -> Self {
+        let Facts {
+            provider,
+            workspace,
+            session_project_root,
+            model,
+            project_id,
+            title,
+            snooze,
+            effort,
+            owner,
+            delegated_from,
+            request: _,
+            cap,
+            pr_watch,
+            delegates,
+            pin,
+        } = writer.facts();
         let Start {
             generation,
             activity,
@@ -833,16 +845,16 @@ impl Thread {
             writer,
             provider,
             account: Account::Cli,
-            pin: None,
+            pin,
             model,
             effort,
-            title: None,
-            snooze: None,
-            owner: None,
-            delegated_from: None,
-            cap: None,
-            pr_watch: Default::default(),
-            delegates: Default::default(),
+            title,
+            snooze,
+            owner,
+            delegated_from,
+            cap,
+            pr_watch,
+            delegates,
             managed_subagents: BTreeMap::new(),
             next_subagent: 0,
             wake_waiting: false,
@@ -856,7 +868,7 @@ impl Thread {
             resend_held_on_turn_end: false,
             prompt_history: PromptHistory::new(Vec::new()),
             resume,
-            workspace,
+            workspace: workspace.as_ref().map(PersistedBinding::live),
             session_project_root,
             branch: None,
             follow: Follow::default(),
@@ -869,7 +881,7 @@ impl Thread {
             suggestion_revision: 0,
             tuning: None,
             agent_args: None,
-            project: None,
+            project: project_id,
             state_changed: true,
             shown_wait: None,
             resume_at: None,
@@ -1704,18 +1716,14 @@ impl Engine {
         }
     }
 
-    /// Change what the log says of `thread`, open or parked. Whatever
+    /// Change what the log says of `thread`, open, opening or parked. Whatever
     /// answers the act that asked waits for the disk (`owed`).
     fn amend(
         &mut self,
         thread: ThreadId,
         change: impl FnOnce(&mut Facts) + Send + 'static,
     ) -> io::Result<()> {
-        let saved = match self.threads.get_mut(&thread) {
-            Some(state) => state.writer.amend(change)?,
-            None => Some(self.store.amend_parked(thread, change)?),
-        };
-        if let Some(saved) = saved {
+        if let Some(saved) = self.store.amend(thread, change)? {
             self.store.documents().owe(saved);
         }
         Ok(())
@@ -2347,22 +2355,12 @@ impl Engine {
                 Start::new(self.boot, self.store.activity_limits(), &self.store, id),
                 Some(session),
                 writer,
-                provider,
-                model,
-                effort,
                 resume,
-                Some(binding),
-                None,
             ),
         );
         if let Some(state) = self.threads.get_mut(&id) {
             state.agent_args = agent_args;
-            state.project = Some(project);
-            state.owner = owner;
-            state.delegated_from = delegated_from;
-            state.cap = cap;
             state.account = account;
-            state.pin = pin;
             state.reserved_worktree = reserved;
         }
         self.note_open(id);

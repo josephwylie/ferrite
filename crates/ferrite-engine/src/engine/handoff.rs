@@ -834,27 +834,7 @@ impl Engine {
         };
         let writer = revival.take_writer();
         let snapshot = revival.snapshot();
-        let mut state = Thread::fresh(
-            start,
-            None,
-            writer,
-            snapshot.provider(),
-            snapshot.model(),
-            snapshot.effort(),
-            live.resume,
-            snapshot.workspace(),
-            snapshot.session_project_root(),
-        );
-        // The log's own, as a reopen reads them (`take_in`).
-        state.title = snapshot.title().map(str::to_string);
-        state.snooze = snapshot.snooze();
-        state.owner = snapshot.owner().cloned();
-        state.delegated_from = snapshot.delegated_from().cloned();
-        state.cap = snapshot.cap();
-        state.pin = snapshot.pin().cloned();
-        state.pr_watch = snapshot.pr_watch().clone();
-        state.delegates = snapshot.delegates().clone();
-        state.project = snapshot.project_id();
+        let mut state = Thread::fresh(start, None, writer, live.resume);
         state.prompt_history = PromptHistory::new(snapshot.prompt_texts());
         state.resume_at = snapshot.resume_at();
         // What it held beside them.

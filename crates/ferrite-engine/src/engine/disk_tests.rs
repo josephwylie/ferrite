@@ -4,6 +4,7 @@ use std::fs;
 use std::sync::mpsc;
 
 use super::*;
+use ferrite_core::disk::slow;
 
 /// A Session that hears nothing and says what the test sends it.
 struct Talker(mpsc::Receiver<SessionEvent>);
@@ -55,14 +56,21 @@ fn talking(store: Store) -> (Engine, ThreadId, mpsc::Sender<SessionEvent>) {
     (engine, thread, sessions.recv_timeout(PATIENCE).unwrap())
 }
 
-/// Pump until the Thread's transcript shows `words`.
-fn until_shown(engine: &mut Engine, thread: ThreadId, words: &str) {
+fn until(mut met: impl FnMut() -> bool, never: &str) {
     let deadline = Instant::now() + PATIENCE;
-    while !format!("{:?}", engine.threads[&thread].transcript().blocks()).contains(words) {
-        assert!(Instant::now() < deadline, "{words:?} was never shown");
-        engine.pump();
+    while !met() {
+        assert!(Instant::now() < deadline, "{never}");
         std::thread::sleep(Duration::from_millis(1));
     }
+}
+
+/// Pump until the Thread's transcript shows `words`.
+fn until_shown(engine: &mut Engine, thread: ThreadId, words: &str) {
+    let shown = || {
+        engine.pump();
+        format!("{:?}", engine.threads[&thread].transcript().blocks()).contains(words)
+    };
+    until(shown, &format!("{words:?} was never shown"));
 }
 
 /// A turn that says more, between two boundaries, than may wait for the
@@ -76,4 +84,40 @@ fn a_turn_longer_than_may_wait_for_the_disk_goes_on() {
     }
     said.send(SessionEvent::TextDelta { text: " and last".into() }).unwrap();
     until_shown(&mut engine, thread, "and last");
+}
+
+/// A Thread changed while it is being read to open keeps the change, and
+/// what comes after it.
+#[test]
+fn a_thread_renamed_while_it_opens_keeps_its_name() {
+    let store = Store::open(scratch("renamed-opening")).unwrap();
+    let marker = |thread: ThreadId| store.dir().join(thread.to_string()).join(".open");
+    let (mut engine, thread, said) = talking(store.clone());
+    said.send(SessionEvent::TextDelta { text: "before the park".into() }).unwrap();
+    until_shown(&mut engine, thread, "before the park");
+    engine.saved(io::Error::other, |engine| engine.park(thread)).unwrap();
+    store.settle_all();
+    assert!(!marker(thread).exists());
+
+    slow::delay(Duration::from_millis(500));
+    engine.revive(thread, None).unwrap();
+    until(|| marker(thread).exists(), "its read never got to marking it open");
+    engine.rename_thread(thread, "renamed").unwrap();
+    until(
+        || {
+            engine.settle_saves();
+            engine.threads.contains_key(&thread)
+        },
+        "it never opened",
+    );
+    slow::delay(Duration::ZERO);
+    assert_eq!(engine.threads[&thread].title.as_deref(), Some("renamed"));
+
+    let later = std::time::SystemTime::now() + Duration::from_secs(3600);
+    engine.saved(io::Error::other, |engine| engine.snooze_thread(thread, Some(later))).unwrap();
+    drop(engine);
+    store.settle_all();
+    let said = store.peek(thread).unwrap();
+    assert_eq!(said.title.as_deref(), Some("renamed"));
+    assert!(said.snooze.is_some());
 }

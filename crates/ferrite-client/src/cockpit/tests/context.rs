@@ -167,8 +167,9 @@ fn lab_store_costs_on_a_real_log() {
         checkout: checkout.clone(),
     });
     store
-        .amend_parked(ThreadId::new(3), |facts| facts.workspace = Some(bound))
+        .amend(ThreadId::new(3), |facts| facts.workspace = Some(bound))
         .unwrap()
+        .expect("a change")
         .wait()
         .unwrap();
     let fake = Fake::default();

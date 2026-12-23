@@ -49,6 +49,10 @@ impl Settles {
         (Self(over.clone()), over)
     }
 
+    pub(crate) fn receipt(&self) -> Receipt {
+        self.0.clone()
+    }
+
     pub(crate) fn settle(self, saved: Saved) {
         self.end(saved);
     }

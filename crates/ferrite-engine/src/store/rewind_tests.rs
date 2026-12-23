@@ -244,7 +244,8 @@ fn a_fork_watches_nothing_and_a_wake_is_no_prompt() {
     let mut fact = ferrite_core::pull_request::WatchFact::default();
     let target = ferrite_core::pull_request::Target::of("acme/app", 7).unwrap();
     assert!(!fact.watch(target, None, None, 1));
-    amend(&mut writer, |facts| facts.pr_watch = fact.clone()).unwrap();
+    let watched = fact.clone();
+    amend(&mut writer, |facts| facts.pr_watch = watched).unwrap();
     writer.record_wake(&ferrite_core::wake::Wake {
         text: "Update on pull request #7".into(),
         outcome: ferrite_core::wake::Outcome::Failed,

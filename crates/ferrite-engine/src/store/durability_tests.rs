@@ -615,7 +615,7 @@ fn a_failed_rollback_closes_the_writer_until_reopened() {
     reopened.write_now().unwrap();
     assert_eq!(
         store.load(id).unwrap().prompt_texts(),
-        vec!["after the reopen"]
+        vec!["after", "after the reopen"]
     );
 }
 

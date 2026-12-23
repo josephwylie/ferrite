@@ -997,6 +997,7 @@ fn streaming_child_reader_recovers_torn_tail_and_refuses_future_header() {
     let checkpoint = store.log_at(thread, &mut writer);
     writer.write_now().unwrap();
     drop(writer);
+    store.settle_all();
     let mut file = OpenOptions::new()
         .append(true)
         .open(store.log_path(thread))

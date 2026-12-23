@@ -15,7 +15,10 @@ pub(crate) fn scratch(name: &str) -> PathBuf {
 }
 
 /// Change what an open log says of its Thread, and wait for the disk.
-pub(crate) fn amend(writer: &mut ThreadWriter, change: impl FnOnce(&mut Facts)) -> io::Result<()> {
+pub(crate) fn amend(
+    writer: &mut ThreadWriter,
+    change: impl FnOnce(&mut Facts) + Send + 'static,
+) -> io::Result<()> {
     let saved = writer.amend(change)?.expect("a change");
     writer.write_now()?;
     saved.wait().map_err(io::Error::other)
@@ -28,7 +31,8 @@ pub(crate) fn amend_parked(
     change: impl FnOnce(&mut Facts) + Send + 'static,
 ) -> io::Result<()> {
     store
-        .amend_parked(id, change)?
+        .amend(id, change)?
+        .expect("a change")
         .wait()
         .map_err(io::Error::other)
 }

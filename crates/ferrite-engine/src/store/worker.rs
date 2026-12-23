@@ -9,7 +9,7 @@
 
 use super::log::Log;
 use super::Shared;
-use ferrite_core::thread_log::Facts;
+use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
@@ -26,6 +26,8 @@ pub(super) struct Worker {
 
 #[derive(Default)]
 pub(super) struct Queue {
+    /// Every log there is. A Thread has one at a time: whoever opens or
+    /// changes one that is still followed is given that one.
     live: Vec<Weak<Log>>,
     /// Logs their owners let go of (parked Threads, dropped writers), held
     /// until all they were handed is synced.
@@ -40,11 +42,15 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Queue {
     /// Every log, its owner's or held.
     pub(super) fn logs(&self) -> Vec<Arc<Log>> {
+        self.live.iter().filter_map(Weak::upgrade).collect()
+    }
+
+    /// The Thread's one log at `path`.
+    fn log(&self, path: &Path) -> Option<Arc<Log>> {
         self.live
             .iter()
             .filter_map(Weak::upgrade)
-            .chain(self.held.iter().cloned())
-            .collect()
+            .find(|log| log.path() == path && log.closed().is_none())
     }
 }
 
@@ -60,7 +66,7 @@ impl Worker {
 
     /// Write what waits for the log at `path`, then close it for good: its
     /// Thread is going.
-    pub(super) fn forget(&self, path: &std::path::Path) {
+    pub(super) fn forget(&self, path: &Path) {
         let logs: Vec<_> = self.queue().logs();
         for log in logs.iter().filter(|log| log.path() == path) {
             let _ = log.write();
@@ -78,11 +84,20 @@ impl Worker {
         self.queue().held.clone()
     }
 
-    /// What the log at `path` was last told its Thread is, while it is
-    /// followed.
-    pub(super) fn facts(&self, path: &std::path::Path) -> Option<Facts> {
-        let logs = self.queue().logs();
-        logs.iter().find(|log| log.path() == path).map(|log| log.facts())
+    /// The log followed at `path`, if any is.
+    pub(super) fn log(&self, path: &Path) -> Option<Arc<Log>> {
+        self.queue().log(path)
+    }
+
+    /// The log followed at `path`, or the one `make` gives, followed from
+    /// here on.
+    pub(super) fn log_or(&self, path: &Path, make: impl FnOnce() -> Arc<Log>) -> Arc<Log> {
+        let mut queue = self.queue();
+        queue.log(path).unwrap_or_else(|| {
+            let log = make();
+            queue.live.push(Arc::downgrade(&log));
+            log
+        })
     }
 
     /// Start the worker for one store. It lives while the store or any of
@@ -105,15 +120,12 @@ impl Worker {
         lock(&self.queue)
     }
 
-    /// Follow a log: sync what is written to it.
-    pub(super) fn follow(&self, log: &Arc<Log>) {
-        self.queue().live.push(Arc::downgrade(log));
-    }
-
     /// Hold a log its owner let go of until it is finished.
-    pub(super) fn hold(&self, log: Arc<Log>) {
+    pub(super) fn hold(&self, log: &Arc<Log>) {
         let mut queue = self.queue();
-        queue.held.push(log);
+        if !queue.held.iter().any(|held| Arc::ptr_eq(held, log)) {
+            queue.held.push(log.clone());
+        }
         queue.dirty = true;
         self.wake.notify_all();
     }
@@ -154,12 +166,10 @@ impl Worker {
                 log.sync();
             }
             drop(logs);
-            // Never a log's lock while holding the queue's: whoever writes a
-            // log takes the queue's (to poke) while holding it.
-            let finished: Vec<_> = self.held().into_iter().filter(|log| log.finished()).collect();
-            self.queue()
-                .held
-                .retain(|held| !finished.iter().any(|log| Arc::ptr_eq(log, held)));
+            // Asked while the queue is held, so a log changed meanwhile is
+            // held again after this (`Log::end_again`). It waits for no
+            // log's file: whoever writes one takes the queue to poke.
+            self.queue().held.retain(|log| !log.finished());
             self.passed.notify_all();
         }
     }

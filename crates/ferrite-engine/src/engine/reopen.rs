@@ -26,6 +26,9 @@ pub(super) struct Opening {
 /// A parked Thread to reopen (`Engine::reopen_later`).
 pub struct Reopen {
     thread: ThreadId,
+    /// Its log's one writer: what is changed of the Thread meanwhile goes
+    /// through the same log.
+    writer: ThreadWriter,
     launch: Option<Launch>,
     store: Store,
     boot: Instant,
@@ -40,12 +43,6 @@ pub struct Reopened {
     revival: Revival,
     /// Its history replayed.
     start: Start,
-    /// Where the read differs from the log: an agent's worktree gone while
-    /// parked goes back to main; a launch, or the saved arguments, name the
-    /// model, the effort and the conversation.
-    workspace: Option<WorkspaceBinding>,
-    model: Option<String>,
-    effort: Option<String>,
     resume: Option<String>,
     agent_args: Option<launch_args::LaunchArgs>,
     /// What its first Session starts with.
@@ -63,13 +60,14 @@ impl Reopen {
     pub fn read(self) -> Result<Reopened, LoadError> {
         let Self {
             thread,
+            writer,
             launch,
             store,
             boot,
             registry,
         } = self;
         // Bounded: what Activity retains, not the whole log (ADR 0009).
-        let mut revival = store.revive(thread)?;
+        let mut revival = store.revive_on(thread, writer)?;
         let snapshot = revival.snapshot();
         let provider = snapshot.provider();
         // The board may still remember the Provider from before a handover.
@@ -80,9 +78,7 @@ impl Reopen {
                 .launch_provider
                 .is_none_or(|target| target == provider)
         });
-        let mut workspace = snapshot.workspace();
-        let model = snapshot.model();
-        let effort = snapshot.effort();
+        let workspace = snapshot.workspace();
         let resume = match &launch {
             Some(launch) => launch.resume.clone(),
             None => snapshot.resume_target().map(str::to_string),
@@ -102,7 +98,6 @@ impl Reopen {
                 };
                 let bound = PersistedBinding::from_live(&main);
                 revival.writer().amend(|facts| facts.workspace = Some(bound))?;
-                workspace = Some(main);
             }
         }
         let saved = launch_args::path(store.dir(), thread);
@@ -129,13 +124,11 @@ impl Reopen {
                 .wait()
                 .map_err(io::Error::other)?;
         }
-        let model = named.model.or(model);
-        let effort = named.effort.or(effort);
         if retuned {
-            let tuned = (model.clone(), effort.clone());
-            revival
-                .writer()
-                .amend(|facts| (facts.model, facts.effort) = tuned)?;
+            revival.writer().amend(|facts| {
+                facts.model = named.model.or(facts.model.take());
+                facts.effort = named.effort.or(facts.effort.take());
+            })?;
         }
 
         let mut start = Start::new(boot, store.activity_limits(), &store, thread);
@@ -168,9 +161,6 @@ impl Reopen {
             thread,
             revival,
             start,
-            workspace,
-            model,
-            effort,
             resume,
             agent_args,
             first_args,
@@ -276,7 +266,8 @@ impl Engine {
         let registry = (*self.registry).clone();
         read_apart(move || {
             let thread = store.fork(source, prompt.as_deref(), native.as_ref())?;
-            Reopen { thread, launch: None, store, boot, registry }.read()
+            let writer = store.take(thread)?;
+            Reopen { thread, writer, launch: None, store, boot, registry }.read()
         })
     }
 
@@ -309,6 +300,7 @@ impl Engine {
         }
         Ok(Reopen {
             thread,
+            writer: self.store.take(thread)?,
             launch,
             store: self.store.clone(),
             boot: self.boot,
@@ -324,9 +316,6 @@ impl Engine {
             thread,
             mut revival,
             start,
-            workspace,
-            model,
-            effort,
             resume,
             agent_args,
             first_args,
@@ -334,27 +323,8 @@ impl Engine {
     ) -> Option<launch_args::LaunchArgs> {
         let writer = revival.take_writer();
         let snapshot = revival.snapshot();
-        let mut state = Thread::fresh(
-            start,
-            None,
-            writer,
-            snapshot.provider(),
-            model,
-            effort,
-            resume,
-            workspace,
-            snapshot.session_project_root(),
-        );
-        state.title = snapshot.title().map(str::to_string);
-        state.snooze = snapshot.snooze();
-        state.owner = snapshot.owner().cloned();
-        state.delegated_from = snapshot.delegated_from().cloned();
-        state.cap = snapshot.cap();
-        state.pin = snapshot.pin().cloned();
+        let mut state = Thread::fresh(start, None, writer, resume);
         state.follow(&self.active_accounts);
-        state.pr_watch = snapshot.pr_watch().clone();
-        state.delegates = snapshot.delegates().clone();
-        state.project = snapshot.project_id();
         state.agent_args = agent_args;
         // A switch whose carry never went out (parked before the next
         // prompt) still owes it: the new Provider has heard nothing yet.

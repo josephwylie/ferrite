@@ -927,11 +927,13 @@ impl Store {
         self
     }
 
-    /// A writer appending to `file`, the open log of Thread `id`, which ends
-    /// as `tail` says.
-    fn writer_on(&self, id: ThreadId, file: File, tail: Tail) -> io::Result<ThreadWriter> {
-        let log = Log::on(self, self.log_path(id), file, tail)?;
-        Ok(ThreadWriter { log })
+    /// The one log of Thread `id`: the one still followed, whoever held it
+    /// last, or a new one nobody has opened yet.
+    fn log(&self, id: ThreadId) -> std::sync::Arc<Log> {
+        let path = self.log_path(id);
+        self.shared
+            .worker()
+            .log_or(&path, || Log::unopened(self, path.clone(), None))
     }
 
     /// Wait until what was handed over for a Thread's log is on disk
@@ -1067,9 +1069,9 @@ impl Store {
         };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while std::time::Instant::now() < deadline {
-            let held_done = worker.held().iter().all(|log| log.finished());
+            let let_go = worker.held().is_empty();
             let logs = worker.queue().logs();
-            if held_done && logs.iter().all(|log| log.settled()) {
+            if let_go && logs.iter().all(|log| log.settled()) {
                 return;
             }
             worker.wait_pass(std::time::Duration::from_millis(20));
@@ -1147,8 +1149,11 @@ impl Store {
         let (id, raised) = self.mint()?;
         after.push(raised);
         let path = self.log_path(id);
-        let log = Log::unmade(self, path.clone(), facts.clone());
-        let (store, made) = (self.clone(), log.clone());
+        let log = self.shared.worker().log_or(&path, || {
+            Log::unopened(self, path.clone(), Some(facts.clone()))
+        });
+        let writer = log.owned();
+        let (store, made) = (self.clone(), log);
         let receipt = self.shared.lanes.promise(
             &self.shared,
             path,
@@ -1160,7 +1165,7 @@ impl Store {
                 making.inspect_err(|error| made.close(&error.to_string()))
             }),
         )?;
-        Ok((id, ThreadWriter { log }, receipt))
+        Ok((id, writer, receipt))
     }
 
     /// Make the directory and the log of a new Thread, synced, or neither.
@@ -1481,6 +1486,14 @@ impl Store {
     }
 
     fn peek_written(&self, id: ThreadId) -> Result<ThreadMeta, LoadError> {
+        let (facts, summary) = self.read_facts(id)?;
+        let mut meta = facts.meta();
+        meta.summary = summary.as_ref().map(Summary::public);
+        Ok(meta)
+    }
+
+    /// The facts and the counts at the end of a log as the disk has it now.
+    fn read_facts(&self, id: ThreadId) -> Result<(Facts, Option<Summary>), LoadError> {
         use std::io::BufRead;
         let mut first = Vec::new();
         io::BufReader::new(self.read_log(id)?).read_until(b'\n', &mut first)?;
@@ -1495,7 +1508,7 @@ impl Store {
         }
         if header.schema < 13 {
             // Before amendments, the header was the only place facts lived.
-            return Ok(header.facts().meta());
+            return Ok((header.facts(), None));
         }
         // Back from the end to the newest mark: the newest facts on the way,
         // and the prompts and resets after the mark, which its counts miss.
@@ -1551,9 +1564,7 @@ impl Store {
                 subagents: mark.subagents,
             }),
         };
-        let mut meta = facts.unwrap_or_else(|| header.facts()).meta();
-        meta.summary = summary.as_ref().map(Summary::public);
-        Ok(meta)
+        Ok((facts.unwrap_or_else(|| header.facts()), summary))
     }
 
     /// A parked Thread's counts without replaying it: off its tail
@@ -1590,11 +1601,15 @@ impl Store {
     /// still being written, so nobody waits for that, else off the log.
     pub fn facts(&self, id: ThreadId) -> Result<ThreadMeta, LoadError> {
         let path = self.log_path(id);
-        let written = self.shared.worker.get().and_then(|worker| worker.facts(&path));
-        match written {
-            Some(facts) => Ok(facts.meta()),
-            None => self.peek_written(id),
+        let Some(log) = self.shared.worker.get().and_then(|worker| worker.log(&path)) else {
+            return self.peek_written(id);
+        };
+        if let Some(facts) = log.facts() {
+            return Ok(facts.meta());
         }
+        let (read, _) = self.read_facts(id)?;
+        log.know(read.clone());
+        Ok(log.facts().unwrap_or(read).meta())
     }
 
     /// Whether a prompt was ever sent on this Thread — what locks its
@@ -1779,33 +1794,31 @@ impl Store {
         receive
     }
 
-    /// Change a parked Thread's facts by `change`, a delta applied to the
-    /// facts its log holds, and append the result, leaving the log synced
-    /// through the drive's cache.
-    pub fn amend_parked(
+    /// Change a Thread's facts by `change`, whoever has its log open or is
+    /// opening it: the receipt of the change they then rest on, if that is
+    /// not on disk yet.
+    pub fn amend(
         &self,
         id: ThreadId,
         change: impl FnOnce(&mut Facts) + Send + 'static,
-    ) -> io::Result<Receipt> {
-        self.writable()?;
-        let store = self.clone();
-        self.shared.lanes.promise(
-            &self.shared,
-            self.log_path(id),
-            Vec::new(),
-            Box::new(move |_| {
-                store.settle_parked(id)?;
-                let mut writer = store.open_log(id).map_err(io::Error::other)?;
-                let saved = writer.amend(change)?;
-                let written = writer.write_now();
-                writer.close();
-                written?;
-                match saved {
-                    Some(saved) => saved.wait().map_err(io::Error::other),
-                    None => Ok(()),
-                }
-            }),
-        )
+    ) -> io::Result<Option<Receipt>> {
+        let log = self.log(id);
+        let saved = log.amend(change)?;
+        if !log.opened() {
+            let (store, unopened) = (self.clone(), log.clone());
+            self.shared.lanes.promise(
+                &self.shared,
+                self.log_path(id),
+                Vec::new(),
+                Box::new(move |_| {
+                    unopened
+                        .open_once(&store, || store.open_log(id))
+                        .map_err(io::Error::other)
+                }),
+            )?;
+        }
+        log.end_again();
+        Ok(saved)
     }
 
     /// Reopen one Thread's log for appending — how a revived Thread's next
@@ -1818,12 +1831,27 @@ impl Store {
     ///
     /// A log a crash left torn is repaired first (`repair`).
     pub fn writer(&self, id: ThreadId) -> Result<ThreadWriter, LoadError> {
-        self.writable()?;
-        self.settle(id)?;
-        self.open_log(id)
+        let writer = self.take(id)?;
+        self.open_taken(id, &writer)?;
+        Ok(writer)
     }
 
-    fn open_log(&self, id: ThreadId) -> Result<ThreadWriter, LoadError> {
+    /// The writer of a parked Thread's log, its file still to be opened
+    /// (`open_taken`): waits for nothing.
+    pub(crate) fn take(&self, id: ThreadId) -> io::Result<ThreadWriter> {
+        self.writable()?;
+        Ok(self.log(id).owned())
+    }
+
+    /// Open the log `writer` took, once its park is over.
+    fn open_taken(&self, id: ThreadId, writer: &ThreadWriter) -> Result<(), LoadError> {
+        self.settle(id)?;
+        writer.log.open_once(self, || self.open_log(id))?;
+        writer.log.take_back();
+        Ok(())
+    }
+
+    fn open_log(&self, id: ThreadId) -> Result<(File, Tail), LoadError> {
         use std::io::BufRead;
         self.sweep_temps(id);
         let mut first = Vec::new();
@@ -1849,7 +1877,7 @@ impl Store {
     /// newest mark that parses — which vouches for every line before it —
     /// to the end. Every line in that stretch must parse; the first that
     /// does not, and everything after it, is repaired away (`repair`).
-    fn reopen(&self, id: ThreadId, first: &[u8]) -> Result<ThreadWriter, LoadError> {
+    fn reopen(&self, id: ThreadId, first: &[u8]) -> Result<(File, Tail), LoadError> {
         let header_end = first.len() as u64;
         let header: Header = serde_json::from_slice(first).map_err(|_| LoadError::Corrupt {
             detail: format!("thread {id} has no readable header"),
@@ -1906,8 +1934,7 @@ impl Store {
             Some((at, mark_len, _, _, base)) => (Some(at), mark_len as usize, base),
             None => (None, 0, None),
         };
-        Ok(self.writer_on(
-            id,
+        Ok((
             file,
             Tail {
                 facts,
@@ -1919,7 +1946,7 @@ impl Store {
                 tracker,
                 base,
             },
-        )?)
+        ))
     }
 
     /// Upgrade an older log to the current schema before anything is
@@ -1929,7 +1956,7 @@ impl Store {
         id: ThreadId,
         bytes: &[u8],
         parsed: Parsed,
-    ) -> Result<ThreadWriter, LoadError> {
+    ) -> Result<(File, Tail), LoadError> {
         let facts = parsed.snapshot.facts();
         let mut summary = Summary::default();
         for record in &parsed.snapshot.records {
@@ -1960,8 +1987,7 @@ impl Store {
         let marked = line(&mark(&summary))?;
         let (file, _) = self.rewrite_from(id, bytes, parsed, |_| {}, Some(mark(&summary)))?;
         let len = file.metadata()?.len();
-        Ok(self.writer_on(
-            id,
+        Ok((
             file,
             Tail {
                 facts,
@@ -1973,7 +1999,7 @@ impl Store {
                 tracker: Some(tracker),
                 base,
             },
-        )?)
+        ))
     }
 
     /// Remove temp files a crash left beside one Thread's log. Only this
@@ -2050,8 +2076,13 @@ impl Store {
     /// A switch whose carry never went out still gets every exchange, read
     /// whole (invariant 3).
     pub fn revive(&self, id: ThreadId) -> Result<Revival, LoadError> {
-        let writer = self.writer(id)?;
-        let (base, len) = writer.log.with_disk(|disk| (disk.inherited.clone(), disk.len));
+        self.revive_on(id, self.take(id)?)
+    }
+
+    /// `revive`, its writer taken already (`take`).
+    pub(crate) fn revive_on(&self, id: ThreadId, writer: ThreadWriter) -> Result<Revival, LoadError> {
+        self.open_taken(id, &writer)?;
+        let (base, len) = writer.log.with_disk(|disk| (disk.inherited.clone(), disk.len))?;
         let bounded = match base {
             Some(base) => read_from(self.read_log(id)?, &base, len, self.base_cost())?,
             None => None,
@@ -2069,9 +2100,9 @@ impl Store {
         };
         // From here the writer follows the log, so its marks name fresh bases.
         let counted = writer.log.with_disk(|disk| {
-            disk.tracker = Some(tracker);
+            disk.tracker.get_or_insert(tracker);
             disk.summary.as_ref().is_some_and(|summary| summary.prompted)
-        });
+        })?;
         let snapshot = ThreadSnapshot::of(id, writer.facts(), records);
         let owed = match snapshot.last_handover() {
             Some(handover) if !handover.delivered => self.load(id)?.last_handover(),
@@ -3094,6 +3125,7 @@ mod tests {
         writer.record_prompt("hello");
         writer.write_fully().unwrap();
         drop(writer);
+        store.settle_all();
         let path = dir.join(id.to_string()).join("log.jsonl");
         let past = SystemTime::now() - std::time::Duration::from_secs(20 * 86_400);
         OpenOptions::new()

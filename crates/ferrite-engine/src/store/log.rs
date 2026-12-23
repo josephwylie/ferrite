@@ -45,10 +45,13 @@ struct Pending {
     unwritten: usize,
     /// When the oldest record its lane was not told of was accepted.
     since: Option<Instant>,
+    /// How many hold it to write: at none it is let go of, and followed
+    /// until it is all on disk.
+    owners: usize,
     flush_interval: Duration,
     /// How large `unwritten` may grow before the owner is `behind`.
     unwritten_limit: usize,
-    facts: Document<Facts>,
+    facts: Known,
     /// How many Subagents the Thread's Activity knows, for the next mark.
     subagents: Option<usize>,
     /// When the Thread was last written to (`ThreadWriter::written`).
@@ -59,6 +62,16 @@ struct Pending {
     /// Why nothing more is ever written: the log was never made, or its
     /// Thread was deleted.
     closed: Option<String>,
+}
+
+/// A change of a Thread's facts.
+type Amendment = Box<dyn FnOnce(&mut Facts) + Send>;
+
+/// The Thread's facts, as far as anyone has read them.
+enum Known {
+    /// What was asked of them already is made of them once they are read.
+    Unread(Vec<(Amendment, Settles)>),
+    Read(Document<Facts>),
 }
 
 enum Entry {
@@ -134,8 +147,6 @@ pub(super) struct Disk {
     /// full sync.
     released: bool,
     finishing: Vec<Settles>,
-    /// The mark it ends in is written.
-    end_marked: bool,
     /// The open marker a park removes, and the store's open-state marker.
     unmark: Option<(PathBuf, PathBuf)>,
     #[cfg(any(test, feature = "test-support"))]
@@ -259,7 +270,7 @@ impl ThreadWriter {
 
     /// Point the next Session at `point` (`ThreadSnapshot::resume_at`).
     pub fn record_resume_at(&mut self, point: &super::ResumePoint) -> io::Result<Receipt> {
-        self.log.commit(point.record(), Vec::new())
+        self.log.commit(point.record())
     }
 
     /// Record a provider switch after the first prompt the old way: a
@@ -281,18 +292,16 @@ impl ThreadWriter {
 
     /// The Thread's facts, as they were last changed.
     pub fn facts(&self) -> Facts {
-        self.log.facts()
+        self.log.facts().expect("read before it is appended to")
     }
 
     /// Change the Thread's facts by `change` and hand over the result. The
     /// receipt of the change the facts now rest on, if they changed.
-    pub fn amend(&mut self, change: impl FnOnce(&mut Facts)) -> io::Result<Option<Receipt>> {
-        let mut facts = self.facts();
-        change(&mut facts);
-        if facts == *lock(&self.log.pending).facts {
-            return Ok(lock(&self.log.pending).facts.unsaved().cloned());
-        }
-        self.restate(facts.clone(), Record::Facts { facts }).map(Some)
+    pub fn amend(
+        &mut self,
+        change: impl FnOnce(&mut Facts) + Send + 'static,
+    ) -> io::Result<Option<Receipt>> {
+        self.log.amend(change)
     }
 
     /// Commit a provider switch: one line, carrying the facts it switches
@@ -316,7 +325,7 @@ impl ThreadWriter {
             model,
             facts: Some(facts.clone()),
         };
-        let receipt = self.restate(facts, record)?;
+        let receipt = self.log.restate(facts, record)?;
         let handover = super::Handover {
             from,
             exchanges,
@@ -325,26 +334,16 @@ impl ThreadWriter {
         Ok((handover, receipt))
     }
 
-    /// Hand over `record`, which restates the Thread's facts as `facts`.
-    fn restate(&mut self, facts: Facts, record: Record) -> io::Result<Receipt> {
-        let after = lock(&self.log.pending).facts.unsaved().cloned();
-        let receipt = self.log.commit(record, after.into_iter().collect())?;
-        lock(&self.log.pending)
-            .facts
-            .change(facts, |_| Ok(receipt.clone()))?;
-        Ok(receipt)
-    }
-
     /// The change its facts rest on that is not on disk yet: no agent starts
     /// before it is.
     pub(crate) fn unsaved(&self) -> Option<Receipt> {
-        lock(&self.log.pending).facts.unsaved().cloned()
+        lock(&self.log.pending).facts.read()?.unsaved().cloned()
     }
 
     /// Why the disk refused a change of the Thread's facts, if it did since
     /// this was last asked: `facts` says what they are now.
     pub fn withdrawn(&mut self) -> Option<String> {
-        lock(&self.log.pending).facts.settle()
+        lock(&self.log.pending).facts.read()?.settle()
     }
 
     /// Have everything accepted written now, not at the next boundary.
@@ -404,7 +403,7 @@ impl ThreadWriter {
     /// Fixtures only: the log was last written at `at`.
     pub fn fixture_written(&self, at: SystemTime) {
         lock(&self.log.pending).written = at;
-        self.log.with_disk(|disk| disk.written = at);
+        let _ = self.log.with_disk(|disk| disk.written = at);
     }
 
     /// The Thread is parked: its open marker goes, and its log ends in a
@@ -440,15 +439,17 @@ impl Drop for ThreadWriter {
     /// Its log is followed until all that was accepted is written and
     /// synced.
     fn drop(&mut self) {
+        lock(&self.log.pending).owners -= 1;
         self.log.wake();
-        self.log.shared.worker().hold(self.log.clone());
+        self.log.shared.worker().hold(&self.log);
     }
 }
 
 impl Log {
-    /// A log whose file is made later (`open`), by its lane.
-    pub(super) fn unmade(store: &Store, path: PathBuf, facts: Facts) -> Arc<Self> {
-        let log = Arc::new(Self {
+    /// A log whose file is opened later (`open`). `facts` where they are
+    /// known already.
+    pub(super) fn unopened(store: &Store, path: PathBuf, facts: Option<Facts>) -> Arc<Self> {
+        Arc::new(Self {
             path,
             shared: store.shared.clone(),
             pending: Mutex::new(Pending {
@@ -456,9 +457,13 @@ impl Log {
                 accepted: 0,
                 unwritten: 0,
                 since: None,
+                owners: 0,
                 flush_interval: store.flush_interval,
                 unwritten_limit: store.unwritten_limit,
-                facts: Document::new(facts),
+                facts: match facts {
+                    Some(facts) => Known::Read(Document::new(facts)),
+                    None => Known::Unread(Vec::new()),
+                },
                 subagents: None,
                 written: SystemTime::now(),
                 unwritable: None,
@@ -467,26 +472,58 @@ impl Log {
             }),
             disk: Mutex::new(None),
             syncing: AtomicBool::new(false),
-        });
-        store.shared.worker().follow(&log);
-        log
+        })
     }
 
-    /// A log appending to `file`, which ends as `tail` says.
-    pub(super) fn on(store: &Store, path: PathBuf, file: File, tail: Tail) -> io::Result<Arc<Self>> {
-        let log = Self::unmade(store, path, tail.facts.clone());
-        lock(&log.pending).written = tail.written;
-        log.open(store, file, tail)?;
-        Ok(log)
+    /// Open its file by `open`, unless it is open and sound: whoever comes
+    /// second waits for the first. Failed, the log is closed.
+    pub(super) fn open_once<E: From<io::Error> + ToString>(
+        self: &Arc<Self>,
+        store: &Store,
+        open: impl FnOnce() -> Result<(File, Tail), E>,
+    ) -> Result<(), E> {
+        let mut disk = lock(&self.disk);
+        if let Some(why) = self.closed() {
+            return Err(io::Error::other(why).into());
+        }
+        if disk.as_ref().is_some_and(|disk| disk.broken.is_none()) {
+            return Ok(());
+        }
+        let opened = open().and_then(|(file, tail)| Ok(self.place(&mut disk, store, file, tail)?));
+        drop(disk);
+        match opened {
+            Ok(()) => self.wake(),
+            Err(error) => {
+                self.close(&error.to_string());
+                return Err(error);
+            }
+        }
+        Ok(())
     }
 
     /// Append to `file` from here on, which ends as `tail` says.
     pub(super) fn open(&self, store: &Store, file: File, tail: Tail) -> io::Result<()> {
-        *lock(&self.disk) = Some(Disk {
+        self.place(&mut lock(&self.disk), store, file, tail)
+    }
+
+    fn place(&self, disk: &mut Option<Disk>, store: &Store, file: File, tail: Tail) -> io::Result<()> {
+        let synced_through = Arc::new(OpenOptions::new().write(true).open(&self.path)?);
+        {
+            let mut pending = lock(&self.pending);
+            if pending.accepted == 0 {
+                pending.written = tail.written;
+            }
+            pending.know(tail.facts.clone());
+        }
+        // What a log that broke still held goes into the repaired one.
+        let (buffer, buffered) = disk
+            .take()
+            .map_or_else(Default::default, |broken| (broken.buffer, broken.buffered));
+        *disk = Some(Disk {
             file,
-            synced_through: Arc::new(OpenOptions::new().write(true).open(&self.path)?),
-            buffer: Vec::new(),
-            buffered: 0,
+            synced_through,
+            buffer,
+            buffered,
             pending_flush: None,
             full_sync_interval: store.full_sync_interval,
             fully_synced: Instant::now(),
@@ -505,7 +542,6 @@ impl Log {
             full_synced: tail.len,
             released: false,
             finishing: Vec::new(),
-            end_marked: false,
             unmark: None,
             #[cfg(any(test, feature = "test-support"))]
             shared: self.shared.clone(),
@@ -513,17 +549,92 @@ impl Log {
         Ok(())
     }
 
-    pub(super) fn facts(&self) -> Facts {
-        Facts::clone(&lock(&self.pending).facts)
+    /// The Thread's facts, as they were last changed, once they are read.
+    pub(super) fn facts(&self) -> Option<Facts> {
+        let mut pending = lock(&self.pending);
+        pending.settle_unowned();
+        pending.facts.read().map(|facts| Facts::clone(facts))
+    }
+
+    /// The facts are `read`, unless someone read them before.
+    pub(super) fn know(self: &Arc<Self>, read: Facts) {
+        lock(&self.pending).know(read);
+        self.wake();
+    }
+
+    pub(super) fn owned(self: &Arc<Self>) -> ThreadWriter {
+        lock(&self.pending).owners += 1;
+        ThreadWriter { log: self.clone() }
+    }
+
+    pub(super) fn closed(&self) -> Option<String> {
+        lock(&self.pending).closed.clone()
+    }
+
+    /// Change the facts by `change`, once they are read: the receipt of the
+    /// change they then rest on, if that is not on disk.
+    pub(super) fn amend(
+        self: &Arc<Self>,
+        change: impl FnOnce(&mut Facts) + Send + 'static,
+    ) -> io::Result<Option<Receipt>> {
+        self.shared.writable()?;
+        let saved = {
+            let mut pending = lock(&self.pending);
+            pending.takes_commit()?;
+            pending.settle_unowned();
+            pending.amend(Box::new(change))
+        };
+        self.wake();
+        Ok(saved)
+    }
+
+    /// Hand over `record`, which leaves the facts as `facts`.
+    fn restate(self: &Arc<Self>, facts: Facts, record: Record) -> io::Result<Receipt> {
+        self.shared.writable()?;
+        let (told, receipt) = Settles::pending();
+        {
+            let mut pending = lock(&self.pending);
+            pending.takes_commit()?;
+            pending.restate(facts, record, told);
+        }
+        self.wake();
+        Ok(receipt)
+    }
+
+    /// Its Thread is parked and its log on disk: nothing more of the park is
+    /// left to do, and it is appended to again.
+    pub(super) fn take_back(&self) {
+        if let Some(disk) = lock(&self.disk).as_mut() {
+            disk.released = false;
+        }
+    }
+
+    /// Changed while nobody holds it: it ends again, and is followed until
+    /// it has.
+    pub(super) fn end_again(self: &Arc<Self>) {
+        if lock(&self.pending).owners == 0 {
+            self.release(false);
+            self.shared.worker().hold(self);
+        }
     }
 
     pub(super) fn path(&self) -> &Path {
         &self.path
     }
 
-    /// Read or change the file's side of an open log.
-    pub(super) fn with_disk<R>(&self, with: impl FnOnce(&mut Disk) -> R) -> R {
-        with(lock(&self.disk).as_mut().expect("the log is open"))
+    /// Read or change the file's side of an open log: refused once its
+    /// Thread is deleted.
+    pub(super) fn with_disk<R>(&self, with: impl FnOnce(&mut Disk) -> R) -> io::Result<R> {
+        let mut disk = lock(&self.disk);
+        let disk = disk.as_mut().ok_or_else(|| {
+            io::Error::other(self.closed().unwrap_or_else(|| "its log is not open".into()))
+        })?;
+        Ok(with(disk))
+    }
+
+    pub(super) fn opened(&self) -> bool {
+        // Locked, it is being written or opened.
+        self.disk.try_lock().map_or(true, |disk| disk.is_some())
     }
 
     /// Nothing more is written: its file was never made, or goes. Whoever
@@ -535,7 +646,14 @@ impl Log {
         pending.closed = Some(why.into());
         pending.unwritten = 0;
         let waiting = std::mem::take(&mut pending.entries);
+        let unread = match &mut pending.facts {
+            Known::Unread(asked) => std::mem::take(asked),
+            Known::Read(_) => Vec::new(),
+        };
         drop(pending);
+        for (_, told) in unread {
+            told.settle(Err(why.into()));
+        }
         let finishing = disk.take().map(|disk| disk.finishing).unwrap_or_default();
         drop(disk);
         for entry in waiting {
@@ -581,23 +699,11 @@ impl Log {
         }
     }
 
-    fn commit(self: &Arc<Self>, record: Record, after: Vec<Receipt>) -> io::Result<Receipt> {
+    fn commit(self: &Arc<Self>, record: Record) -> io::Result<Receipt> {
         self.shared.writable()?;
-        {
-            let pending = lock(&self.pending);
-            if let Some(why) = &pending.closed {
-                return Err(io::Error::other(why.clone()));
-            }
-            let waiting = pending
-                .entries
-                .iter()
-                .filter(|entry| matches!(entry, Entry::Commit { .. }));
-            if waiting.count() >= super::lanes::WAITING {
-                return Err(io::Error::other(BEHIND));
-            }
-        }
+        lock(&self.pending).takes_commit()?;
         let (told, receipt) = Settles::pending();
-        self.hand(Entry::Commit { record, after, told });
+        self.hand(Entry::Commit { record, after: Vec::new(), told });
         Ok(receipt)
     }
 
@@ -618,7 +724,7 @@ impl Log {
     }
 
     /// Have the log's lane write what waits.
-    fn wake(self: &Arc<Self>) {
+    pub(super) fn wake(self: &Arc<Self>) {
         {
             let mut pending = lock(&self.pending);
             pending.since = None;
@@ -732,7 +838,7 @@ impl Log {
     fn write_fully(&self) -> io::Result<()> {
         self.write()?;
         let (told, _) = Settles::pending();
-        self.with_disk(|disk| disk.finish(told));
+        self.with_disk(|disk| disk.finish(told))?;
         while self.sync_step()? {}
         Ok(())
     }
@@ -781,9 +887,11 @@ impl Log {
                     }
                 };
                 log.syncing.store(false, Ordering::Release);
+                let worker = log.shared.worker();
+                drop(log);
                 // One that failed is tried again on the worker's sweep.
                 if synced {
-                    log.shared.worker().poke();
+                    worker.poke();
                 }
             });
         if spawned.is_err() {
@@ -839,7 +947,8 @@ impl Log {
         let written = pending.entries.is_empty() && pending.unwritable.is_none();
         match slot.as_ref() {
             Some(disk) => written && disk.finished(),
-            None => pending.closed.is_some(),
+            // Never opened, or closed.
+            None => pending.entries.is_empty() && !pending.asked(),
         }
     }
 
@@ -860,7 +969,7 @@ impl Log {
     pub(super) fn parking(&self) -> Option<Option<String>> {
         let unparked = lock(&self.disk)
             .as_ref()
-            .is_some_and(|disk| disk.released && (disk.unmark.is_some() || !disk.end_marked));
+            .is_some_and(|disk| disk.released && (disk.unmark.is_some() || !disk.marked()));
         let pending = lock(&self.pending);
         (unparked || pending.entries.iter().any(|entry| matches!(entry, Entry::Release { .. })))
             .then(|| pending.unwritable.clone().or(pending.unsyncable.clone()))
@@ -905,6 +1014,85 @@ fn heard<T>(refusal: &mut Option<String>, said: &io::Result<T>) {
 }
 
 impl Pending {
+    /// Refuse a commit where none can land, or too many wait already.
+    fn takes_commit(&self) -> io::Result<()> {
+        if let Some(why) = &self.closed {
+            return Err(io::Error::other(why.clone()));
+        }
+        let waiting = self
+            .entries
+            .iter()
+            .filter(|entry| matches!(entry, Entry::Commit { .. }))
+            .count();
+        let unread = match &self.facts {
+            Known::Unread(asked) => asked.len(),
+            Known::Read(_) => 0,
+        };
+        if waiting + unread >= super::lanes::WAITING {
+            return Err(io::Error::other(BEHIND));
+        }
+        Ok(())
+    }
+
+    fn asked(&self) -> bool {
+        matches!(&self.facts, Known::Unread(asked) if !asked.is_empty())
+    }
+
+    fn know(&mut self, read: Facts) {
+        let Known::Unread(asked) = &mut self.facts else {
+            return;
+        };
+        let asked = std::mem::take(asked);
+        self.facts = Known::Read(Document::new(read));
+        for (change, told) in asked {
+            self.make(change, told);
+        }
+    }
+
+    fn amend(&mut self, change: Amendment) -> Option<Receipt> {
+        let (told, receipt) = Settles::pending();
+        if let Known::Unread(asked) = &mut self.facts {
+            asked.push((change, told));
+            return Some(receipt);
+        }
+        self.make(change, told);
+        self.facts.read().and_then(|facts| facts.unsaved().cloned())
+    }
+
+    /// Make `change` of the facts read, `told` once it is on disk.
+    fn make(&mut self, change: Amendment, told: Settles) {
+        let now = Facts::clone(self.facts.read().expect("the caller read them"));
+        let mut next = now.clone();
+        change(&mut next);
+        if next == now {
+            return told.settle(Ok(()));
+        }
+        self.restate(next.clone(), Record::Facts { facts: next }, told);
+    }
+
+    fn restate(&mut self, facts: Facts, record: Record, told: Settles) {
+        let receipt = told.receipt();
+        let entries = &mut self.entries;
+        self.facts
+            .read()
+            .expect("the caller read them")
+            .change(facts, |after| {
+                entries.push_back(Entry::Commit { record, after, told });
+                Ok(receipt)
+            })
+            .expect("it is only handed over");
+    }
+
+    /// Nobody owns the log to be told of a refusal (`withdrawn`): the facts
+    /// go back to what it holds.
+    fn settle_unowned(&mut self) {
+        if self.owners == 0 {
+            if let Some(facts) = self.facts.read() {
+                facts.settle();
+            }
+        }
+    }
+
     /// Whether its oldest record has waited as long as one may.
     fn aged(&self) -> bool {
         self.since.is_some_and(|since| since.elapsed() >= self.flush_interval)
@@ -912,6 +1100,15 @@ impl Pending {
 
     fn behind(&self) -> bool {
         self.unwritten >= self.unwritten_limit
+    }
+}
+
+impl Known {
+    fn read(&mut self) -> Option<&mut Document<Facts>> {
+        match self {
+            Known::Unread(_) => None,
+            Known::Read(facts) => Some(facts),
+        }
     }
 }
 
@@ -1074,12 +1271,10 @@ impl Disk {
 
     fn finish(&mut self, told: Settles) {
         self.finishing.push(told);
-        self.end_marked = self.since_mark() == 0;
     }
 
     fn release(&mut self) {
         self.released = true;
-        self.end_marked = self.since_mark() == 0;
     }
 
     /// Whether the log ends here: in a mark, then a sync through the drive's
@@ -1100,13 +1295,12 @@ impl Disk {
             let _ = std::fs::remove_file(&marker);
         }
         // A mark vouches for every line before it, so it follows their sync.
-        if self.synced == self.len && (self.mark_due() || self.ending() && !self.end_marked) {
+        if self.synced == self.len && (self.mark_due() || self.ending() && !self.marked()) {
             self.mark()?;
-            self.end_marked |= self.ending();
         }
         // An ended log has one full sync, after its mark: barrier first.
         let full_due = self.full_synced < self.len
-            && (self.ending() && self.end_marked
+            && (self.ending() && self.marked()
                 || self.fully_synced.elapsed() >= self.full_sync_interval);
         let level = if full_due {
             SyncLevel::Full
@@ -1123,7 +1317,7 @@ impl Disk {
         self.unmark.is_some()
             || self.synced < self.len
             || self.mark_due()
-            || self.ending() && !(self.end_marked && self.full_synced >= self.len)
+            || self.ending() && !(self.marked() && self.full_synced >= self.len)
             || self.full_synced < self.len && self.fully_synced.elapsed() >= self.full_sync_interval
     }
 
@@ -1148,7 +1342,12 @@ impl Disk {
         self.buffer.is_empty()
             && self.unmark.is_none()
             && self.synced >= self.len
-            && (!self.ending() || self.end_marked && self.full_synced >= self.len)
+            && (!self.ending() || self.marked() && self.full_synced >= self.len)
+    }
+
+    /// Whether it ends in a mark.
+    fn marked(&self) -> bool {
+        self.since_mark() == 0
     }
 
     /// Whether a mark is due: the bytes since the last one.
