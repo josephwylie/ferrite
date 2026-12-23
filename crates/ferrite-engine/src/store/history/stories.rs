@@ -106,6 +106,23 @@ fn started(call: &str) -> ExecutionEvent {
     }
 }
 
+fn visual(call: &str, replace: bool) -> ExecutionEvent {
+    ExecutionEvent::ToolStarted {
+        id: call.into(),
+        name: "mcp__ferrite__show_visual".into(),
+        input: serde_json::json!({ "title": "t", "html": "<p>", "replace": replace }),
+    }
+}
+
+fn settled(call: &str, is_error: bool) -> ExecutionEvent {
+    ExecutionEvent::ToolCompleted {
+        id: call.into(),
+        output: String::new(),
+        is_error,
+        result: ToolResult::Opaque,
+    }
+}
+
 fn phase(phase: Phase) -> ExecutionEvent {
     ExecutionEvent::Progress {
         event: ProgressEvent::Phase {
@@ -180,25 +197,34 @@ fn a_message_that_a_rewind_dropped_unloaded_shows_when_told_again() {
 
 #[test]
 fn a_visual_replaces_the_same_one_where_an_older_one_still_draws() {
-    let visual = |call: &str, replace: bool| ExecutionEvent::ToolStarted {
-        id: call.into(),
-        name: "mcp__ferrite__show_visual".into(),
-        input: serde_json::json!({ "title": "t", "html": "<p>", "replace": replace }),
-    };
-    let shown = |call: &str| ExecutionEvent::ToolCompleted {
-        id: call.into(),
-        output: String::new(),
-        is_error: false,
-        result: ToolResult::Opaque,
-    };
     Story::new()
         .prompt("ask")
         .main(None, visual("still draws", false))
         .main(None, visual("first", false))
-        .main(None, shown("first"))
+        .main(None, settled("first", false))
         .main(None, visual("second", true))
-        .main(None, shown("second"))
+        .main(None, settled("second", false))
         .turns(3)
+        .then([Step::Open, Step::Connect])
+        .lives();
+}
+
+#[test]
+fn a_visual_told_twice_how_it_went_replaces_one() {
+    let ended = ExecutionEvent::TurnEnded {
+        outcome: TurnOutcome::Completed,
+        cost_usd: None,
+    };
+    Story::new()
+        .prompt("ask")
+        .main(None, visual("first", false))
+        .main(None, visual("second", false))
+        .main(None, ended)
+        .prompt("ask again")
+        .main(None, visual("third", true))
+        .main(None, settled("third", false))
+        .main(None, settled("third", true))
+        .turns(1)
         .then([Step::Open, Step::Connect])
         .lives();
 }
