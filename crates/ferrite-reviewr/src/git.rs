@@ -11,7 +11,6 @@ use crate::model::{ChangeKind, ChangedFile};
 
 /// Every git process reviewr runs, read-only on the real index (**No writes**).
 fn git_command(repo: &Path) -> std::process::Command {
-    #[cfg(test)]
     GIT_COMMANDS.with(|n| n.set(n.get() + 1));
     let mut cmd = crate::proc::command("git");
     cmd.arg("-C")
@@ -24,10 +23,9 @@ fn git_command(repo: &Path) -> std::process::Command {
     cmd
 }
 
-#[cfg(test)]
 thread_local! {
     /// Git processes this thread built, for tests that pin a build's spawn budget.
-    pub(crate) static GIT_COMMANDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static GIT_COMMANDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn git(repo: &Path, args: &[&str]) -> Result<String> {
@@ -1244,14 +1242,52 @@ pub enum DiffSides {
     Binary,
 }
 
-/// `path`'s sides from `old` to `new` (the worktree when `None`); a rename or copy reads `source`.
+/// A file to read the sides of: its path, and a rename's or a copy's source.
+pub type SidesOf<'a> = (&'a str, Option<&'a str>);
+
+/// The sides of each of `files` from `old` to `new` (the worktree when `None`), a rename's or a
+/// copy's old side its source's. One `git diff` prints them all where they are the `whole`
+/// change; else one does for each command line's worth of their names.
 pub fn diff_sides(
     repo: &Path,
     old: &str,
     new: Option<&str>,
-    path: &str,
-    source: Option<&str>,
-) -> Result<DiffSides> {
+    files: &[SidesOf<'_>],
+    whole: bool,
+) -> Vec<Result<DiffSides>> {
+    let mut sides = Vec::with_capacity(files.len());
+    let mut rest = files;
+    while !rest.is_empty() {
+        let mut bytes = 0;
+        let named = rest.iter().take_while(|(path, source)| {
+            bytes += path.len() + source.map_or(0, str::len) + 2;
+            bytes <= PATHSPEC_BYTES
+        });
+        let fits = if whole { rest.len() } else { named.count().max(1) };
+        let (batch, after) = rest.split_at(fits);
+        rest = after;
+        match printed_sides(repo, old, new, batch, whole) {
+            Ok(read) => sides.extend(read),
+            Err(error) if batch.len() == 1 => sides.push(Err(error)),
+            // A file git cannot read fails the whole diff, and is to cost only itself.
+            Err(_) => {
+                let (one, other) = batch.split_at(batch.len() / 2);
+                sides.extend(diff_sides(repo, old, new, one, false));
+                sides.extend(diff_sides(repo, old, new, other, false));
+            }
+        }
+    }
+    sides
+}
+
+/// [`diff_sides`] in one `git diff`, and one `git cat-file` for the sides it does not print.
+fn printed_sides(
+    repo: &Path,
+    old: &str,
+    new: Option<&str>,
+    files: &[SidesOf<'_>],
+    whole: bool,
+) -> Result<Vec<Result<DiffSides>>> {
     // Git before 2.50 overflows twice a wider context on Windows; a longer side opens too large.
     let context = format!("-U{}", crate::diff::MAX_LINES);
     let mut args = vec![
@@ -1279,57 +1315,109 @@ pub fn diff_sides(
     ];
     args.extend(new);
     args.push("--");
-    args.extend(source);
-    args.push(path);
+    if !whole {
+        args.extend(files.iter().flat_map(|(path, source)| source.iter().chain([path])));
+    }
     let out = git(repo, &args)?;
-    let sections = sections(&out);
-    // A pathspec matches below a directory of the same name too, so each side is its own section.
-    let side = |name: &str, new_side: bool| -> Side {
-        let quoted = quote_path(name);
+    let mut sections: HashMap<&str, Vec<Section<'_>>> = HashMap::new();
+    for section in cut_sections(&out) {
+        sections.entry(section.name()).or_default().push(section);
+    }
+    let of = |path: &str| sections.get(quote_path(path).as_str()).map_or(&[][..], Vec::as_slice);
+    // A file that became a link has a section for each side.
+    let side = |path: &str, new_side: bool| -> Side {
         let holds = |s: &&Section<'_>| if new_side { s.adds() } else { s.removes() };
-        match sections.iter().filter(holds).find(|s| s.names(&quoted)).map(|s| parse_sides(s.body))
-        {
-            None | Some(None) => Side::Absent,
-            Some(Some(DiffSides::Binary)) => Side::Binary,
-            Some(Some(DiffSides::Text { old, new })) => {
-                Side::Text(if new_side { new } else { old })
-            }
+        match of(path).iter().find(holds).and_then(|s| parse_sides(s.body)) {
+            None => Side::Absent,
+            Some(DiffSides::Binary) => Side::Binary,
+            Some(DiffSides::Text { old, new }) => Side::Text(if new_side { new } else { old }),
         }
     };
-    // A rename's old side is its source's, never what stands at its path now.
-    let (old_side, new_side) = (side(source.unwrap_or(path), false), side(path, true));
-    let quoted = quote_path(path);
-    let own = sections.iter().find(|s| s.is_for(&quoted));
-    Ok(match (old_side, new_side, source) {
-        (Side::Binary, _, _) | (_, Side::Binary, _) => DiffSides::Binary,
+    let printed: Vec<(Side, Side)> = files
+        .iter()
+        // A rename's old side is its source's, never what stands at its path now.
+        .map(|&(path, source)| (side(source.unwrap_or(path), false), side(path, true)))
+        .collect();
+    // The blob that says what git did not print: a copy's source, unchanged; or both sides of a
+    // file that is the same at both ends, or changed only its mode.
+    let unprinted = |&(path, source): &SidesOf<'_>, sides: &(Side, Side)| match (sides, source) {
+        ((Side::Absent, Side::Absent | Side::Text(_)), Some(source)) => {
+            Some(format!("{old}:{source}"))
+        }
         // An empty file added or deleted prints no hunk, so neither side holds text.
-        (Side::Absent, Side::Absent, None) if own.is_some_and(Section::adds_or_deletes) => {
-            DiffSides::Text { old: String::new(), new: String::new() }
+        ((Side::Absent, Side::Absent), None) if !of(path).iter().any(Section::adds_or_deletes) => {
+            Some(format!("{}:{path}", new.unwrap_or(old)))
         }
-        // Only its mode changed: one text both sides, which must read.
-        (Side::Absent, Side::Absent, None) if own.is_some() => {
-            let text = git(repo, &["show", &format!("{}:{path}", new.unwrap_or(old))])?;
-            DiffSides::Text { old: text.clone(), new: text }
+        _ => None,
+    };
+    let wanted: Vec<Option<String>> =
+        files.iter().zip(&printed).map(|(file, sides)| unprinted(file, sides)).collect();
+    let blobs = blobs(repo, wanted.iter().flatten())?;
+    let text = |side: Side| match side {
+        Side::Text(text) => text,
+        Side::Absent | Side::Binary => String::new(),
+    };
+    Ok(files
+        .iter()
+        .zip(printed)
+        .zip(wanted)
+        .map(|((&(path, source), (old_side, new_side)), wanted)| {
+            if matches!(old_side, Side::Binary) || matches!(new_side, Side::Binary) {
+                return Ok(DiffSides::Binary);
+            }
+            let Some(name) = wanted else {
+                return Ok(DiffSides::Text { old: text(old_side), new: text(new_side) });
+            };
+            let blob = match blobs.get(&name) {
+                Some(blob) => blob.clone(),
+                // git found it the same at both ends, so both ends lack it.
+                None if source.is_none() && of(path).is_empty() => String::new(),
+                None => bail!("git has no {name}"),
+            };
+            let new = if source.is_some() { text(new_side) } else { blob.clone() };
+            Ok(DiffSides::Text { old: blob, new })
+        })
+        .collect())
+}
+
+/// The blobs `names` name, each a `rev:path`, in one `git cat-file`; one that is not there is
+/// left out.
+fn blobs<'a>(
+    repo: &Path,
+    names: impl Iterator<Item = &'a String>,
+) -> Result<HashMap<String, String>> {
+    // `cat-file` takes a name a line.
+    let (odd, names): (Vec<&String>, Vec<&String>) = names.partition(|name| name.contains('\n'));
+    let mut blobs: HashMap<String, String> = odd
+        .into_iter()
+        .filter_map(|name| Some((name.clone(), git(repo, &["show", name]).ok()?)))
+        .collect();
+    if names.is_empty() {
+        return Ok(blobs);
+    }
+    let input = names.iter().map(|name| format!("{name}\n")).collect::<String>();
+    let args = ["cat-file", "--batch"];
+    let out = git_stdin_output(repo, &args, &input)?;
+    if !out.status.success() {
+        bail!(git_error(&args, "failed", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    let mut rest = out.stdout.as_slice();
+    for name in names {
+        // `<oid> <type> <size>`, then that many bytes; or `<name> missing`.
+        let Some(end) = rest.iter().position(|byte| *byte == b'\n') else { break };
+        let head = String::from_utf8_lossy(&rest[..end]);
+        rest = &rest[end + 1..];
+        let mut fields = head.rsplit(' ');
+        let Some(size) = fields.next().and_then(|size| size.parse::<usize>().ok()) else {
+            continue;
+        };
+        let Some(content) = rest.get(..size) else { break };
+        if fields.next() == Some("blob") {
+            blobs.insert(name.clone(), String::from_utf8_lossy(content).into_owned());
         }
-        // git found it the same at both ends, so where `show` misses it, both ends lack it.
-        (Side::Absent, Side::Absent, None) => {
-            let shown = git(repo, &["show", &format!("{}:{path}", new.unwrap_or(old))]);
-            let text = shown.unwrap_or_default();
-            DiffSides::Text { old: text.clone(), new: text }
-        }
-        (old_side, new_side, source) => DiffSides::Text {
-            old: match (old_side, source) {
-                (Side::Text(text), _) => text,
-                // A copy's source is unchanged, so git printed nothing for it; it must exist.
-                (Side::Absent, Some(source)) => git(repo, &["show", &format!("{old}:{source}")])?,
-                _ => String::new(),
-            },
-            new: match new_side {
-                Side::Text(text) => text,
-                _ => String::new(),
-            },
-        },
-    })
+        rest = rest.get(size + 1..).unwrap_or_default();
+    }
+    Ok(blobs)
 }
 
 /// One side of a file as `git diff` printed it.
@@ -1345,27 +1433,18 @@ struct Section<'a> {
     body: &'a str,
 }
 
-impl Section<'_> {
+impl<'a> Section<'a> {
     /// The lines before the first hunk, where no body line can pass for a header.
     fn header(&self) -> impl Iterator<Item = &str> {
         self.body.lines().take_while(|l| !l.starts_with("@@ "))
     }
 
-    /// Whether the section is `quoted`'s: its `---`/`+++` names or its binary verdict name it.
-    fn names(&self, quoted: &str) -> bool {
-        let name = |line: &str| line.trim_end_matches(['\n', '\t']) == quoted;
-        self.header().any(|l| {
-            l.strip_prefix("--- ").or_else(|| l.strip_prefix("+++ ")).is_some_and(name)
-                || l.strip_prefix("Binary files ").is_some_and(|rest| {
-                    rest.starts_with(&format!("{quoted} and "))
-                        || rest.ends_with(&format!(" and {quoted} differ"))
-                })
-        })
-    }
-
-    /// Whether the section is `quoted`'s by its `diff --git` line, hunk or not (no renames).
-    fn is_for(&self, quoted: &str) -> bool {
-        self.body.starts_with(&format!("diff --git {quoted} {quoted}\n"))
+    /// The file's path as git quotes it: with no renames and no prefix, the `diff --git` line
+    /// says it twice.
+    fn name(&self) -> &'a str {
+        let line = self.body.lines().next().unwrap_or_default();
+        let twice = line.strip_prefix("diff --git ").unwrap_or_default();
+        twice.get(..twice.len() / 2).unwrap_or_default()
     }
 
     /// Whether the section adds or deletes its file.
@@ -1385,7 +1464,7 @@ impl Section<'_> {
 }
 
 /// A `git diff` output cut at each file's `diff --git` line.
-fn sections(out: &str) -> Vec<Section<'_>> {
+fn cut_sections(out: &str) -> Vec<Section<'_>> {
     let mut starts: Vec<usize> = out.match_indices("diff --git ").map(|(i, _)| i).collect();
     starts.retain(|&i| i == 0 || out.as_bytes()[i - 1] == b'\n');
     starts
@@ -2703,7 +2782,9 @@ mod tests {
         git(&["commit", "-q", "-m", "init"]);
         let new = format!("first\n{}last\n", &old[2..old.len() - 6]);
         std::fs::write(repo.path().join("f.txt"), &new).unwrap();
-        let sides = super::diff_sides(repo.path(), "HEAD", None, "f.txt", None).unwrap();
+        let sides = super::diff_sides(repo.path(), "HEAD", None, &[("f.txt", None)], true)
+            .remove(0)
+            .unwrap();
         assert!(sides == super::DiffSides::Text { old, new }, "the sides are not the whole file");
     }
 

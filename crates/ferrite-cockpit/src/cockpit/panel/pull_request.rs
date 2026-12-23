@@ -91,7 +91,7 @@ impl CockpitView {
 
     /// `target`'s own address: as its Thread's branch has it, else as it was
     /// last read. A fork's clone has two repositories with a #48.
-    fn pr_url(&self, target: PrTarget, cx: &gpui::App) -> Option<String> {
+    pub(in crate::cockpit) fn pr_url(&self, target: PrTarget, cx: &gpui::App) -> Option<String> {
         let branch = match target.source {
             PrSource::Thread(thread) => self.facts.pr(thread).filter(|pr| pr.number == target.number),
             PrSource::Project(_) => None,
@@ -118,8 +118,10 @@ impl CockpitView {
     #[cfg(any(test, feature = "visual-reference"))]
     pub(crate) fn fixture_pr_snapshot(&mut self, thread: ThreadKey, pr: WirePr, cx: &mut Context<Self>) {
         let target = PrTarget::thread(thread, pr.number);
-        self.pull_request
-            .update(cx, |reader, _| reader.install(target, pr));
+        self.pull_request.update(cx, |reader, cx| {
+            reader.install(target, pr);
+            cx.notify();
+        });
     }
 
     /// Ask the forge again for `thread`'s open PR tab: its checks and
@@ -160,6 +162,19 @@ impl CockpitView {
         }
     }
 
+    /// The PR whose Code the window shows: the Panel's, or the PRs' open one.
+    pub(in crate::cockpit) fn shown_code(&self, cx: &gpui::App) -> Option<PrTarget> {
+        if self.prs_shown() {
+            return self.prs.read(cx).open().filter(|(_, tab)| *tab == PrTab::Code).map(|(target, _)| target);
+        }
+        let target = self.shown_pr(cx)?;
+        let PrSource::Thread(thread) = target.source else {
+            return None;
+        };
+        let tab = self.panel.surfaces.get(thread)?.pr_tab(target.number);
+        (tab == PrTab::Code).then_some(target)
+    }
+
     /// The snapshot of `thread`'s PR, once read.
     pub(crate) fn pr_snapshot<'a>(&self, thread: ThreadKey, cx: &'a gpui::App) -> Option<&'a WirePr> {
         self.pull_request.read(cx).snapshot(self.pr_tab_target(thread)?)
@@ -187,7 +202,7 @@ impl CockpitView {
         let wanted = Source::of(&root, |root: &Self, target: &PrTarget, _| Some(root.pr_tab_open(*target)));
         let shown = Source::of(&root, |root: &Self, _: &(), cx| {
             let (shown, _) = root.panel_pr(cx)?;
-            root.pr_code(shown)
+            root.pr_code(shown, cx)
         });
         let code = cx.new(|_| ferrite_tools::changes::ChangesPane::new(changes.clone(), shown));
         cx.new(|_| PullRequestView::new(inputs, wanted, code.into()))
@@ -198,9 +213,10 @@ impl CockpitView {
     pub(in crate::cockpit) fn pr_code(
         &self,
         shown: PrShown,
+        cx: &gpui::App,
     ) -> Option<(ferrite_tools::changes::Diff, ferrite_tools::changes::ChangesInputs)> {
         let diff = ferrite_tools::changes::Diff::PullRequest(shown.target);
-        (shown.tab == PrTab::Code).then(|| (diff, self.changes_inputs(diff)))
+        (shown.tab == PrTab::Code).then(|| (diff, self.changes_inputs(diff, cx)))
     }
 
     /// `target` in `tab`, as its reader draws it.

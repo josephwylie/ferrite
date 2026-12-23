@@ -1,4 +1,5 @@
 mod fixture;
+mod pump_disk;
 mod lines;
 mod scenarios;
 mod window;
@@ -151,18 +152,39 @@ const METRICS: &[Metric] = &[
         ],
     },
     Metric {
-        name: "stamp",
-        what: "one `checkout_stamp` of a checkout, on a warm cache",
+        name: "pump-disk",
+        what: "time the Server's pump spends in each call into the disk",
+        cases: &[
+            Case {
+                name: "stream",
+                what: "`stream-delta heavy`, from its first word on",
+                run: || pump_disk::during_stream(),
+            },
+            Case {
+                name: "turns",
+                what: "50 prompts, each a turn of its own a second long",
+                run: || pump_disk::during_prompts(false),
+            },
+            Case {
+                name: "steers",
+                what: "50 prompts, each sent into a running turn",
+                run: || pump_disk::during_prompts(true),
+            },
+        ],
+    },
+    Metric {
+        name: "idle",
+        what: "10 s of a window nobody touches, its details card open, by its checkout's size",
         cases: &[
             Case {
                 name: "files100k",
                 what: "100k tracked files",
-                run: || scenarios::stamp(100_000),
+                run: || scenarios::idle(100_000),
             },
             Case {
                 name: "files10",
                 what: "10 tracked files",
-                run: || scenarios::stamp(10),
+                run: || scenarios::idle(10),
             },
         ],
     },

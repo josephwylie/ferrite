@@ -729,7 +729,7 @@ fn a_pull_request_diff_sends_its_repository_and_number_without_local_fallback() 
     let mut remote = remote(&store);
     for number in [7, 8] {
         let answered = remote
-            .review_pull_request_diff(Path::new("/requested/repo"), number)
+            .review_pull_request_diff(Path::new("/requested/repo"), number, Some("https://github.com/me/r/pull/7"))
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         let result = loop {
@@ -742,7 +742,7 @@ fn a_pull_request_diff_sends_its_repository_and_number_without_local_fallback() 
         };
         assert_eq!(result.is_ok(), number == 7);
         assert!(
-            matches!(taken.recv().unwrap(), Op::ReviewPullRequestDiff { path, number: asked } if path == Path::new("/requested/repo") && asked == number)
+            matches!(taken.recv().unwrap(), Op::ReviewPullRequestDiff { path, number: asked, url: Some(url) } if path == Path::new("/requested/repo") && asked == number && url == "https://github.com/me/r/pull/7")
         );
     }
     assert!(

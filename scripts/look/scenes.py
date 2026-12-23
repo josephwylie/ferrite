@@ -994,16 +994,16 @@ def s_review(look):
     # (card.rs, composer.rs, tabs.rs, theme.rs): card.rs folds, theme.rs
     # opens, and under its row come its first line, the two greys removed,
     # then the first added line.
-    look.run.click("review-line-0")
+    look.run.click("diff-file-0")
     time.sleep(0.3)
-    look.run.click("review-line-3")
+    look.run.click("diff-row-0-2")
     time.sleep(0.3)
-    look.run.click("review-line-7")
+    look.run.click("diff-row-0-6")
     look.run.key("c")
-    look.run.wait("review-comment-field")
+    look.run.wait("diff-comment-field")
     look.run.type("Name these by job, not by depth.")
     look.run.key("enter")
-    look.run.wait("review-comment")
+    look.run.wait("diff-comment")
     look.run.click("composer-block")
     time.sleep(0.4)
 
@@ -1019,7 +1019,7 @@ def s_review_bases(look):
 def s_review_comment(look):
     review_open(look)
     look.run.key("c")
-    look.run.wait("review-comment-field")
+    look.run.wait("diff-comment-field")
 
 
 @state("draft", "A new Thread's draft: 'What should we build in Ferrite?'.", panel=False)
@@ -1791,7 +1791,7 @@ def prepare(look, sid, panel):
                           "model-picker", "plan-usage-card", "choice-menu", "answer-menu", "decision-allow-menu",
                           "composer-menu-drawer", "shortcuts-sheet", "project-editor-card",
                           "session-controls-card", "rename-field", "cite-comment-field",
-                          "selection-reply", "review-comment-field", "review-base-picker", "review", "new-task-card",
+                          "selection-reply", "diff-comment-field", "review-base-picker", "review", "new-task-card",
                           "task-panel", "factory-board", "prs-board") if run.find(s)]
         if not up:
             break

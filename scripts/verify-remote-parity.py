@@ -389,14 +389,14 @@ def workspace_flow(ui, protocol, screenshot):
     assert digest(root / "local-project/REMOTE_EDIT.rs") == ui.state["local_collision_sha256"]
     ui.shot(protocol + "-file-saved")
     ui.command("key", "cmd-shift-d")
-    ui.wait("changes-file-0")
+    ui.wait("diff-file-0")
     ui.shot(protocol + "-changes")
-    ui.click("changes-stage-0")
+    ui.click("diff-stage-0")
     until(lambda: "REMOTE_EDIT.rs" in BASE.command(ui.output, ["git", "diff", "--cached", "--name-only"], cwd=project).stdout,
           "Remote git index did not stage the selected file")
     assert not BASE.command(ui.output, ["git", "diff", "--cached", "--name-only"], cwd=root / "local-project").stdout
     ui.shot(protocol + "-changes-staged")
-    ui.click("changes-stage-0")
+    ui.click("diff-stage-0")
     until(lambda: not BASE.command(ui.output, ["git", "diff", "--cached", "--name-only"], cwd=project).stdout,
           "Remote git index did not unstage the selected file")
     ui.shot(protocol + "-changes-unstaged")

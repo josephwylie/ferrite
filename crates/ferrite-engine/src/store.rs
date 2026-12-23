@@ -132,7 +132,11 @@ enum SyncLevel {
 /// earlier one.
 fn sync_file(file: &File, level: SyncLevel) -> io::Result<()> {
     match level {
-        SyncLevel::Full => file.sync_data(),
+        SyncLevel::Full => {
+            #[cfg(any(test, feature = "test-support"))]
+            let _disk = ferrite_core::disk::slow::sync(file);
+            file.sync_data()
+        }
         SyncLevel::Barrier => ferrite_core::disk::sync_ordered(file),
     }
 }
@@ -244,6 +248,8 @@ pub struct Faults {
     pub sync_delay: std::sync::Mutex<std::time::Duration>,
     /// Fail every sync the worker runs.
     pub fail_sync: std::sync::atomic::AtomicBool,
+    /// Fail syncing a marker once it is made.
+    pub fail_marker: std::sync::atomic::AtomicBool,
 }
 
 /// The steps of putting a rewritten log in place, for fault injection.
@@ -848,22 +854,19 @@ impl Store {
 
     /// A writer appending to `file`, the open log of Thread `id`, which ends
     /// as `tail` says.
-    fn writer_on(&self, id: ThreadId, file: File, tail: Tail) -> ThreadWriter {
-        let state = std::sync::Arc::new(std::sync::Mutex::new(self.state_on(id, file, tail)));
-        self.shared.worker().follow(&state);
-        ThreadWriter { state }
-    }
-
-    fn state_on(&self, id: ThreadId, file: File, tail: Tail) -> WriterState {
-        WriterState {
+    fn writer_on(&self, id: ThreadId, file: File, tail: Tail) -> io::Result<ThreadWriter> {
+        let path = self.log_path(id);
+        let state = WriterState {
             file,
-            path: self.log_path(id),
+            synced_through: std::sync::Arc::new(OpenOptions::new().write(true).open(&path)?),
+            path,
             buffer: Vec::new(),
             flush_interval: self.flush_interval,
             buffered_since: None,
             pending_flush: None,
             full_sync_interval: self.full_sync_interval,
             fully_synced: std::time::Instant::now(),
+            written: tail.written,
             facts: tail.facts,
             len: tail.len,
             last_mark: tail.last_mark,
@@ -880,7 +883,10 @@ impl Store {
             park_marked: false,
             unmark: None,
             shared: self.shared.clone(),
-        }
+        };
+        let state = std::sync::Arc::new(std::sync::Mutex::new(state));
+        self.shared.worker().follow(&state);
+        Ok(ThreadWriter { state })
     }
 
     /// Wait until a parked Thread's log is as its park left it: the open
@@ -1132,13 +1138,14 @@ impl Store {
         let tail = Tail {
             facts: header.facts(),
             len: written.len() as u64,
+            written: SystemTime::now(),
             last_mark: None,
             mark_len: 0,
             summary: Some(Summary::default()),
             tracker: Some(Tracker::new(self.base_cost())),
             base: None,
         };
-        Ok((id, self.writer_on(id, file, tail)))
+        Ok((id, self.writer_on(id, file, tail)?))
     }
 
     /// A new Thread holding `source`'s conversation since its last reset
@@ -1304,24 +1311,41 @@ impl Store {
     /// conversation event.
     pub fn mark_open(&self, id: ThreadId) -> io::Result<()> {
         self.writable()?;
-        self.shared.sync(
-            &File::create(self.dir.join(OPEN_STATE_MARKER))?,
-            SyncLevel::Barrier,
-        )?;
-        self.shared.sync(
-            &File::create(self.dir.join(id.to_string()).join(OPEN_MARKER))?,
-            SyncLevel::Barrier,
-        )
+        self.place_marker(&self.dir.join(OPEN_STATE_MARKER))?;
+        self.place_marker(&self.dir.join(id.to_string()).join(OPEN_MARKER))
+    }
+
+    /// Put an empty file at `path`, synced. One already there says all it
+    /// can: nothing is written or synced for it. So one whose sync failed
+    /// is taken away again, and the next try places and syncs it.
+    fn place_marker(&self, path: &Path) -> io::Result<()> {
+        match File::create_new(path) {
+            Ok(marker) => self.sync_marker(&marker).inspect_err(|_| {
+                let _ = fs::remove_file(path);
+            }),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn sync_marker(&self, marker: &File) -> io::Result<()> {
+        #[cfg(any(test, feature = "test-support"))]
+        if self
+            .shared
+            .faults
+            .fail_marker
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return Err(io::Error::other("injected marker sync failure"));
+        }
+        self.shared.sync(marker, SyncLevel::Barrier)
     }
 
     /// Remember an explicit park. Missing markers are also the legacy format,
     /// in which Threads were all considered parked on startup.
     pub fn mark_parked(&self, id: ThreadId) -> io::Result<()> {
         self.writable()?;
-        self.shared.sync(
-            &File::create(self.dir.join(OPEN_STATE_MARKER))?,
-            SyncLevel::Barrier,
-        )?;
+        self.place_marker(&self.dir.join(OPEN_STATE_MARKER))?;
         match fs::remove_file(self.dir.join(id.to_string()).join(OPEN_MARKER)) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -1356,9 +1380,10 @@ impl Store {
     /// replay. A log that cannot be stat'd has no time; a row with no time
     /// simply says nothing, and sorts last.
     pub fn last_used(&self, id: ThreadId) -> Option<SystemTime> {
-        fs::metadata(self.log_path(id))
-            .and_then(|meta| meta.modified())
-            .ok()
+        let log = self.log_path(id);
+        #[cfg(any(test, feature = "test-support"))]
+        let _disk = ferrite_core::disk::slow::open(&log);
+        fs::metadata(log).and_then(|meta| meta.modified()).ok()
     }
 
     /// When the Thread last did something its operator would care about: the
@@ -1967,7 +1992,7 @@ impl Store {
         }
         self.repair_tail(id, from, &tail, readable)?;
         let file = OpenOptions::new().append(true).open(self.log_path(id))?;
-        let len = file.metadata()?.len();
+        let meta = file.metadata()?;
         let (last_mark, mark_len, base) = match mark {
             Some((at, mark_len, _, _, base)) => (Some(at), mark_len as usize, base),
             None => (None, 0, None),
@@ -1977,14 +2002,15 @@ impl Store {
             file,
             Tail {
                 facts,
-                len,
+                len: meta.len(),
+                written: meta.modified()?,
                 last_mark,
                 mark_len,
                 summary,
                 tracker,
                 base,
             },
-        ))
+        )?)
     }
 
     /// Upgrade an older log to the current schema before anything is
@@ -2031,13 +2057,14 @@ impl Store {
             Tail {
                 facts,
                 len,
+                written: SystemTime::now(),
                 last_mark: Some(len - marked.len() as u64),
                 mark_len: marked.len(),
                 summary: Some(summary),
                 tracker: Some(tracker),
                 base,
             },
-        ))
+        )?)
     }
 
     /// Remove temp files a crash left beside one Thread's log. Only this
@@ -3058,6 +3085,18 @@ impl ThreadWriter {
         self.lock().failure.clone()
     }
 
+    /// When the Thread was last written to, marks and amendments aside:
+    /// the log's modification time (`Store::last_used`), known without
+    /// asking the disk, which on Windows waits for a running sync.
+    pub fn written(&self) -> SystemTime {
+        self.lock().written
+    }
+
+    /// Fixtures only: the log was last written at `at`.
+    pub fn fixture_written(&self, at: SystemTime) {
+        self.lock().written = at;
+    }
+
     /// The Thread is parked: hand the writer to the worker, which removes
     /// the open marker, ends the log in a mark and syncs it through the
     /// drive's cache. Returns at once; everything buffered must already be
@@ -3123,6 +3162,10 @@ pub struct ThreadWriter {
 /// One Thread's open log and everything buffered for it.
 struct WriterState {
     file: File,
+    /// The same log, opened a second time for the worker's syncs. On
+    /// Windows a write waits for a running sync through its own handle or
+    /// a clone of it, and not for one through another handle.
+    synced_through: std::sync::Arc<File>,
     buffer: Vec<Record>,
     flush_interval: std::time::Duration,
     /// When the oldest unflushed record was buffered; `None` while empty.
@@ -3140,6 +3183,8 @@ struct WriterState {
     facts: Facts,
     /// The log's length, as far as this writer has written it.
     len: u64,
+    /// When the Thread was last written to (`ThreadWriter::written`).
+    written: SystemTime,
     /// Where the newest mark starts, and how long it is.
     last_mark: Option<u64>,
     mark_len: usize,
@@ -3171,6 +3216,7 @@ struct WriterState {
 struct Tail {
     facts: Facts,
     len: u64,
+    written: SystemTime,
     last_mark: Option<u64>,
     mark_len: usize,
     summary: Option<Summary>,
@@ -3369,6 +3415,8 @@ impl WriterState {
                 .as_ref()
                 .map_or(0, |append| append.bytes.len() as u64);
         let tracker = &mut self.tracker;
+        #[cfg(any(test, feature = "test-support"))]
+        let writing = wrote.then(|| ferrite_core::disk::slow::log(&self.file));
         flush_records(
             &mut self.file,
             &mut self.buffer,
@@ -3381,9 +3429,12 @@ impl WriterState {
                 at += len as u64;
             },
         )?;
+        #[cfg(any(test, feature = "test-support"))]
+        drop(writing);
         self.buffered_since = None;
         if wrote {
-            self.len = self.file.metadata()?.len();
+            self.len = at;
+            self.written = SystemTime::now();
             self.shared.worker().poke();
         }
         Ok(())
@@ -3460,19 +3511,20 @@ impl WriterState {
     }
 
     /// Run `write`, an append of Ferrite's own (a mark, an amendment), and
-    /// give the log back its modification time: the log's mtime is the time
-    /// of the Thread's last real write, which a reader (the bell, the nav's
-    /// ages, `Store::last_used`) takes for when it was used.
+    /// give the log the time of the Thread's last real write: a reader (the
+    /// bell, the nav's ages, `Store::last_used`) takes its modification time
+    /// for when the Thread was used. That time is the writer's own: on
+    /// Windows, once a time is set through a handle, writes through it no
+    /// longer move the file's.
     fn keeping_modified<R>(
         &mut self,
         write: impl FnOnce(&mut Self) -> io::Result<R>,
     ) -> io::Result<R> {
-        let before = self.file.metadata().and_then(|meta| meta.modified()).ok();
-        let written = write(self);
-        if let Some(at) = before {
-            let _ = self.file.set_modified(at);
-        }
-        written
+        let before = self.written;
+        let result = write(self);
+        self.written = before;
+        let _ = self.file.set_modified(before);
+        result
     }
 
     /// Append one record now, outside the buffer: an amendment or a handover
@@ -3500,6 +3552,8 @@ impl WriterState {
     fn append_now(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.usable()?;
         let before = self.len;
+        #[cfg(any(test, feature = "test-support"))]
+        let writing = ferrite_core::disk::slow::log(&self.file);
         let written = (|| {
             self.file.write_all(bytes)?;
             #[cfg(any(test, feature = "test-support"))]
@@ -3513,6 +3567,8 @@ impl WriterState {
             }
             Ok(())
         })();
+        #[cfg(any(test, feature = "test-support"))]
+        drop(writing);
         if let Err(error) = written {
             let rolled_back = (|| {
                 #[cfg(any(test, feature = "test-support"))]
@@ -3538,6 +3594,7 @@ impl WriterState {
             return Err(error);
         }
         self.len = before + bytes.len() as u64;
+        self.written = SystemTime::now();
         Ok(())
     }
 
@@ -3833,7 +3890,8 @@ mod tests {
         let store = Store::open(&dir).unwrap();
         let (id, mut writer) = store.create(Provider::Claude, None, main_choice()).unwrap();
         writer.record_prompt("hello").unwrap();
-        writer.flush().unwrap();
+        writer.flush_fully().unwrap();
+        drop(writer);
         let path = dir.join(id.to_string()).join("log.jsonl");
         let past = SystemTime::now() - std::time::Duration::from_secs(20 * 86_400);
         OpenOptions::new()
@@ -3842,6 +3900,7 @@ mod tests {
             .unwrap()
             .set_modified(past)
             .unwrap();
+        let mut writer = store.writer(id).unwrap();
 
         store
             .set_title(id, "A title".into(), Some(&mut writer))

@@ -921,7 +921,6 @@ impl Editor {
         let tokens = ferrite_core::transcript::highlight_tokens(self.language, source);
         let highlights: Vec<(Range<usize>, HighlightStyle)> =
             ferrite_pane::pane::code(source, Some(tokens.as_slice()));
-        let highlights = self.with_find_washes(line, source, highlights);
         let selection = self.text.selection();
         let within = (selection.start < range.end + 1 && selection.end > range.start)
             .then(|| {
@@ -929,6 +928,13 @@ impl Editor {
                     ..selection.end.min(range.end + 1) - range.start
             })
             .filter(|within| !within.is_empty());
+        // The selection runs one past the line's end where it takes the break.
+        let selected = within.as_ref().map(|within| within.start..within.end.min(source.len()));
+        let highlights = match selected.filter(|selected| !selected.is_empty()) {
+            Some(selected) => ferrite_pane::find::over_highlight(highlights, selected),
+            None => highlights,
+        };
+        let highlights = self.with_find_washes(line, source, highlights);
         let focused = self.focus.is_focused(window);
         let caret =
             (current && selection.is_empty() && focused).then(|| self.text.cursor() - range.start);

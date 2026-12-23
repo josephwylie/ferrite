@@ -15,7 +15,8 @@ target/release/ferrite-bench.exe stream-delta   # suspect 1
 target/release/ferrite-bench.exe switch         # suspect 2
 target/release/ferrite-bench.exe server-start   # suspect 3
 target/release/ferrite-bench.exe nav-parked     # suspect 4
-target/release/ferrite-bench.exe stamp          # suspect 5
+target/release/ferrite-bench.exe idle           # suspect 5
+target/release/ferrite-bench.exe pump-disk      # the Server pump and the disk
 target/release/ferrite-bench.exe provider-lines
 ```
 
@@ -43,15 +44,17 @@ together with its `ferrited`.
 | `stream-delta` | `heavy`: 200 Blocks (100 Reads, 100 long answer paragraphs, each with about 24 inline code spans, about 9 of them checkout paths). `easy`: one short answer. `long-answer`: one answer that already holds 40 KB of Markdown prose, which the words stream into. | 120 words streamed one at a time into the focused Pane, about 25 ms apart. Per delta: the window step that drew it (`carried_step_ms`), all window steps from the send until it was drawn, and the wall time from the agent's send to the frame (`send_to_drawn_wall_ms`). Also the window thread's busy share while streaming. |
 | `switch` | `4mb` and `50kb` of log, warm. `child180mb`: 180 MB of log, cold | From a click on the Thread's nav row to the first frame that draws its last answer (`click_to_drawn_ms`), and the window's busy time in between. `4mb` and `50kb` are warm: another client had the Server revive the Thread seconds before, and the Server holds a revived Thread for 60 s. The click finds it in memory, so these two time the history's trip to the window and the window's work, not the log's read. `child180mb` is cold: the Thread is parked, and the click on its row in the Parked shelf has the Server read and replay the log. It also reports `server_load_ms`, from the click until the Server tells its clients the Thread is open. Every case reports the Server process's working set before the click and its peak. |
 | `server-start` | `n20` and `n1` open Threads, about 2 MB logs each. `big1`: one, with `child180mb`'s log | From spawning `ferrited server` to the window welcome and to the first API answer (`thread.list`). Then the same start in this process, timed in parts: Store opened, Engine made, each Thread revived. |
-| `nav-parked` | `parked500` and `parked0` parked Threads | The `stream-delta` measurement on the easy transcript. Work done once at window start is timed apart, as `settle_ms`. |
-| `stamp` | `files100k` and `files10` tracked files | One `git_read::checkout_stamp` on a warm cache. `git status` is timed alongside it for scale. |
+| `nav-parked` | `parked500` and `parked0` parked Threads | The `stream-delta` measurement on the easy transcript. Work done once at window start is timed apart, as `settle_ms`; `settle_git_starts` counts the git processes the window started by then. |
+| `idle` | `files100k` and `files10` tracked files in the checkout | 10 s of a window nobody touches, one Thread's details card open: the window's busy time (its background tasks run on the same thread here), its longest step, its steps over 50 ms and the git processes it started. Then how long a file written in the checkout takes to change the card's Changes row (`edit_to_drawn_ms`). |
+| `pump-disk` | `stream`: `stream-delta heavy`. `turns`: 50 prompts, each its own turn of 40 words, 25 ms apart. `steers`: the same prompts sent into one running turn | Each call the Server's pump makes into the disk (`sync`, `rename`, `create`, `log_write`, and `look`, a file asked its time or length): count, median, p95, worst, and how many passed 100 ms (`_stalls`). Also the disk's share of the pump's busy time and of the wall clock, and the longest pump pass. Each call also goes to stderr as `DISKCALL <pump or worker> <call> <ms> <whether a sync of the same log was running>`, and each pass over 100 ms as `SLOWPASS` with how much of it was disk. |
 | `provider-lines` | `claude-stream`, `codex-stream`: 4,000 text deltas of a word each. `claude-tool`, `codex-tool`: 60 tool results of 16 KB to 1.5 MB of text, the median 64 KB | One line as the CLI prints it, taken in by the Session's reader up to the events it sends (`us_per_line_*`), with the allocations that took. The lines are the providers' own captures (`crates/ferrite-engine/tests/fixtures`) with other words, ids and outputs. |
 
 How each metric checks that the work really ran:
 - `stream-delta` and `nav-parked`: every delta must be drawn (read from the frame's text).
 - `switch`: the last answer must be absent before the click and drawn after it. In a cold case the Server must open the Thread after the click, not before.
 - `server-start`: the API must list N Threads.
-- `stamp`: moving a file's mtime back must change the stamp.
+- `idle`: the card must show its Changes row, and the edit must change it.
+- `pump-disk`: every delta must be drawn (`stream`), or every prompt must be in the Thread's log at the end (`turns`, `steers`).
 - `provider-lines`: every timed line must send one event. The work line has a digest of every event sent, so two builds that decode alike print the same one.
 
 A miss counts as an error.

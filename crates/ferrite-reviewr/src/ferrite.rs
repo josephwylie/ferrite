@@ -10,6 +10,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use similar::{DiffOp, TextDiff};
 
 use crate::config::PluginConfig;
 use crate::diff::{DiffCache, FileDiff, MAX_BYTES, Notice, Row, over_byte_budget};
@@ -17,8 +18,9 @@ use crate::file_list::Entry;
 use crate::forge::{PrInputError, PrView};
 use crate::git;
 use crate::highlight::Highlighter;
-use crate::model::{ChangeKind, ChangedFile, Comment, CommentStore, CommitPick, Side};
+use crate::model::{ChangeKind, ChangedFile, Comment, CommentStore, CommitPick, Side, Stands};
 use crate::search::{SearchCompletion, SearchJob, SearchOutcome, SearchResults};
+use crate::text::{line_body, lines};
 use crate::turn::{Status, TurnHost};
 
 /// The most file text one review carries; the files past it read as too large.
@@ -155,54 +157,81 @@ pub fn review_against(
         }
         .to_string());
     };
-    let mut carried = 0usize;
-    Ok(changeset
-        .files
+    let files = changeset.files;
+    let (mut sides, whole) = read_apart(repo, &files);
+    let together: Vec<git::SidesOf<'_>> = files
+        .iter()
+        .zip(&sides)
+        .filter(|(_, sides)| sides.is_none())
+        .map(|(file, _)| (file.path.as_str(), file.previous_path.as_deref()))
+        .collect();
+    let mut read =
+        git::diff_sides(repo, &ends.old, ends.new.as_deref(), &together, whole).into_iter();
+    for (file, sides) in files.iter().zip(&mut sides).filter(|(_, sides)| sides.is_none()) {
+        *sides = Some(match read.next() {
+            Some(Ok(git::DiffSides::Text { old, new })) => Ok((old, new)),
+            Some(Ok(git::DiffSides::Binary)) => Err(Notice::Binary),
+            Some(Err(error)) => {
+                logln!("diff of {} failed: {error:#}", file.path);
+                Err(Notice::Unreadable)
+            }
+            None => Err(Notice::Unreadable),
+        });
+    }
+    Ok(files
         .into_iter()
-        .map(|file| {
-            let sides = content_sides(repo, &ends, &file).and_then(|(old, new)| {
-                carried += old.len() + new.len();
-                if carried > MAX_REVIEW {
-                    return Err(Notice::TooLarge);
-                }
-                Ok((old, new))
-            });
-            FileSides { file, sides }
-        })
+        .zip(sides)
+        .map(|(file, sides)| FileSides { file, sides: sides.unwrap_or(Err(Notice::Unreadable)) })
         .collect())
 }
 
-/// `file`'s sides between `ends`: a notice, or one `git diff` of them. Upstream's
-/// `App::content_sides`.
-fn content_sides(
-    repo: &Path,
-    ends: &DiffEnds,
-    file: &ChangedFile,
-) -> Result<(String, String), Notice> {
-    if file.binary {
-        return Err(Notice::Binary);
-    }
-    // An untracked file is all new side, read raw.
-    if file.kind == ChangeKind::Untracked {
-        return worktree_content(repo, &file.path).map(|new| (String::new(), new));
-    }
-    // git diffs a tracked symlink as its target path, so the worktree side is the link's size.
-    let new_size = file
-        .new_size
-        .unwrap_or_else(|| std::fs::symlink_metadata(repo.join(&file.path)).map_or(0, |m| m.len()));
-    let total = file.old_size.saturating_add(new_size);
-    if over_byte_budget(usize::try_from(total).unwrap_or(usize::MAX)) {
-        return Err(Notice::TooLarge);
-    }
-    let source = file.previous_path.as_deref();
-    match git::diff_sides(repo, &ends.old, ends.new.as_deref(), &file.path, source) {
-        Ok(git::DiffSides::Text { old, new }) => Ok((old, new)),
-        Ok(git::DiffSides::Binary) => Err(Notice::Binary),
-        Err(error) => {
-            logln!("diff of {} failed: {error:#}", file.path);
-            Err(Notice::Unreadable)
+/// A file's sides, old then new, or the notice that stands in for them.
+type Sides = Result<(String, String), Notice>;
+
+/// The sides of the `files` that git's diff is not asked for: an untracked one's content, and the
+/// notice of a binary one and of any past the budgets, its own or the review's ([`MAX_REVIEW`]).
+/// `None` for the rest, and whether git may diff the whole change for them: not where that would
+/// read a file past a budget. After upstream's `App::content_sides`.
+fn read_apart(repo: &Path, files: &[ChangedFile]) -> (Vec<Option<Sides>>, bool) {
+    let (mut carried, mut whole) = (0usize, true);
+    let mut sides = Vec::with_capacity(files.len());
+    for file in files {
+        // An untracked file is all new side, read raw.
+        if file.kind == ChangeKind::Untracked {
+            sides.push(Some(if file.binary {
+                Err(Notice::Binary)
+            } else if carried > MAX_REVIEW {
+                Err(Notice::TooLarge)
+            } else {
+                worktree_content(repo, &file.path).and_then(|new| {
+                    carried += new.len();
+                    if carried > MAX_REVIEW {
+                        Err(Notice::TooLarge)
+                    } else {
+                        Ok((String::new(), new))
+                    }
+                })
+            }));
+            continue;
         }
+        // git diffs a tracked symlink as its target path, so the worktree side is the link's size.
+        let new_size = file.new_size.unwrap_or_else(|| {
+            std::fs::symlink_metadata(repo.join(&file.path)).map_or(0, |meta| meta.len())
+        });
+        let size = usize::try_from(file.old_size.saturating_add(new_size)).unwrap_or(usize::MAX);
+        let mut past = over_byte_budget(size);
+        if !past && !file.binary {
+            carried = carried.saturating_add(size);
+            past = carried > MAX_REVIEW;
+        }
+        whole &= !past;
+        sides.push(match (file.binary, past) {
+            (true, _) => Some(Err(Notice::Binary)),
+            (false, true) => Some(Err(Notice::TooLarge)),
+            (false, false) => None,
+        });
     }
+    (sides, whole)
 }
 
 /// `path`'s worktree content under the byte budget. Upstream's `app::worktree_content`.
@@ -527,12 +556,86 @@ pub fn anchor(selected: &[Row]) -> Option<(Side, u32, u32, String)> {
     Some((side, start, end, snippet))
 }
 
-/// Whether row `row` holds the last line of `comment`'s range, where its card hangs.
-pub fn ends_at(comment: &Comment, row: &Row) -> bool {
-    match comment.side {
-        Side::New => row.new_no() == Some(comment.end),
-        Side::Old => row.new_no().is_none() && row.old_no() == Some(comment.end),
+/// Where the lines of one reading of a file stand in a later one.
+pub struct Moves(Vec<(std::ops::Range<u32>, u32)>);
+
+/// How long two readings are compared before the rest is matched roughly.
+const MOVES_TIMEOUT: Duration = Duration::from_millis(50);
+
+impl Moves {
+    pub fn between(was: &str, now: &str) -> Self {
+        let (was, now) = (bodies(was), bodies(now));
+        let diff = TextDiff::configure().timeout(MOVES_TIMEOUT).diff_slices(&was, &now);
+        let kept = diff.ops().iter().filter_map(|op| match *op {
+            DiffOp::Equal { old_index, new_index, len } => {
+                let first = old_index as u32 + 1;
+                Some((first..first + len as u32, new_index as u32 + 1))
+            }
+            _ => None,
+        });
+        Self(kept.collect())
     }
+
+    /// Where line `line` stands now; none once it is changed or gone.
+    pub fn to(&self, line: u32) -> Option<u32> {
+        let (kept, now) = self.0.iter().find(|(kept, _)| kept.contains(&line))?;
+        Some(now + line - kept.start)
+    }
+}
+
+/// Where `comment`'s lines stand in `now`, its side of its file as it reads now: what is drawn, and
+/// what is sent. A comment from a saved draft has only its snippet to go by: the nearest place that
+/// reads it.
+pub fn stands(comment: &Comment, now: &str) -> Stands {
+    if let Some((text, stands)) = &comment.now
+        && **text == *now
+    {
+        return *stands;
+    }
+    let (start, end) = (comment.start, comment.end);
+    if let Some(was) = &comment.read {
+        if **was == *now {
+            return Stands::On { start, end, whole: true };
+        }
+        let moves = Moves::between(was, now);
+        let left: Vec<u32> = (start..=end).filter_map(|line| moves.to(line)).collect();
+        return match (left.first(), left.last()) {
+            (Some(&first), Some(&last)) => {
+                Stands::On { start: first, end: last, whole: left.len() as u32 == end - start + 1 }
+            }
+            _ => Stands::Gone {
+                after: (1..start).rev().find_map(|line| moves.to(line)).unwrap_or(0),
+            },
+        };
+    }
+    let quoted: Vec<&str> = comment
+        .lines
+        .lines()
+        .filter(|line| line.starts_with('-') == (comment.side == Side::Old))
+        .map(|line| line.get(1..).unwrap_or_default())
+        .collect();
+    // A pick over a fold quotes less than its lines.
+    if quoted.len() as u32 != end - start + 1 {
+        return Stands::About { start, end };
+    }
+    let ends: Vec<u32> = bodies(now)
+        .windows(quoted.len())
+        .zip(quoted.len() as u32..)
+        .filter(|(lines, _)| *lines == quoted)
+        .map(|(_, end)| end)
+        .collect();
+    let Some(&nearest) = ends.iter().min_by_key(|at| at.abs_diff(end)) else {
+        return Stands::Gone { after: 0 };
+    };
+    let first = nearest + start - end;
+    match (ends.len(), comment.stands()) {
+        (1, Stands::On { .. }) => Stands::On { start: first, end: nearest, whole: true },
+        _ => Stands::About { start: first, end: nearest },
+    }
+}
+
+fn bodies(text: &str) -> Vec<&str> {
+    lines(text).into_iter().map(|line| line_body(line).0).collect()
 }
 
 /// `text` with the review comments after it, as one prompt: the operator's words first,
@@ -722,6 +825,8 @@ mod tests {
             text: text.into(),
             diff_anchored: true,
             rev: Rev::Worktree,
+            read: None,
+            now: None,
             replies: Vec::new(),
         }
     }
@@ -759,9 +864,121 @@ mod tests {
         assert_eq!(markers, " -+");
         assert_eq!(anchor(&rows), Some((Side::New, 1, 2, " keep\n-old\n+new".into())));
         assert_eq!(anchor(&rows[1..2]), Some((Side::Old, 2, 2, "-old".into())));
-        let removed = Comment { side: Side::Old, ..comment("a.rs", 2, 2, "-old", "x") };
-        assert!(ends_at(&removed, &rows[1]) && !ends_at(&removed, &rows[2]));
-        assert!(ends_at(&comment("a.rs", 1, 2, "", "x"), &rows[2]));
+    }
+
+    #[test]
+    fn a_comment_stands_where_its_lines_do_now() {
+        let was = "a\n}\nb\n}\nc\n}\n";
+        let on = |start, end, lines| Comment {
+            read: Some(was.into()),
+            ..comment("a.rs", start, end, lines, "x")
+        };
+        let at = |start, end| Stands::On { start, end, whole: true };
+        let second = on(3, 4, "+b\n+}");
+        assert_eq!(stands(&second, was), at(3, 4));
+        assert_eq!(stands(&second, "n\n}\na\n}\nb\n}\nc\n}\n"), at(5, 6), "not the brace at 4");
+        let left = Stands::On { start: 3, end: 3, whole: false };
+        assert_eq!(stands(&second, "a\n}\nb\nc\n}\n"), left, "the last of its lines left");
+        let gone = Stands::Gone { after: 2 };
+        assert_eq!(stands(&second, "a\n}\nc\n}\n"), gone, "what stood above them");
+        assert_eq!(gone.last(), 2);
+        let first = stands(&on(1, 1, "+a"), "z\n");
+        assert_eq!((first, first.last()), (Stands::Gone { after: 0 }, 1));
+    }
+
+    #[test]
+    fn a_saved_comment_stands_by_its_snippet() {
+        let about = |start, end| Stands::About { start, end };
+        let saved = comment("a.rs", 3, 4, "+b\n+}", "x");
+        assert_eq!(
+            stands(&saved, "n\n}\na\n}\nb\n}\nc\n}\n"),
+            Stands::On { start: 5, end: 6, whole: true }
+        );
+        assert_eq!(stands(&saved, "a\n}\n"), Stands::Gone { after: 0 });
+        assert_eq!(stands(&comment("a.rs", 4, 4, "+}", "x"), "a\n}\nb\nc\n}\n"), about(5, 5));
+        assert_eq!(stands(&comment("a.rs", 1, 9, "+b", "x"), "b\n"), about(1, 9), "over a fold");
+        let gone = Comment { now: Some(("".into(), Stands::Gone { after: 0 })), ..saved };
+        assert_eq!(stands(&gone, "b\n}\n"), about(1, 2), "one that reads as they did");
+        let removed = Comment { side: Side::Old, ..comment("a.rs", 1, 1, "-b", "x") };
+        assert_eq!(stands(&removed, "a\n}\nb\n"), Stands::On { start: 3, end: 3, whole: true });
+    }
+
+    /// However many files changed, git runs as often; and each kind of change still reads as its
+    /// own diff would.
+    #[test]
+    fn a_review_of_many_files_starts_no_more_git_than_one_of_few() {
+        let (dir, git) = test_repo();
+        let repo = dir.path();
+        let write = |path: String, text: &str| std::fs::write(repo.join(path), text).unwrap();
+        let long: String = (0..40).map(|line| format!("line {line}\n")).collect();
+        for n in 0..60 {
+            write(format!("f{n}.txt"), &format!("{n}\n"));
+            write(format!("moved{n}.txt"), &format!("{n}\n{long}"));
+        }
+        write("blob.bin".into(), "a\0b");
+        write("large.txt".into(), "l\n");
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "root"]);
+        let spawned = |files: usize| {
+            let before = git::GIT_COMMANDS.with(std::cell::Cell::get);
+            let read = review(repo, &Read::Uncommitted).unwrap();
+            assert_eq!(read.len(), files);
+            (git::GIT_COMMANDS.with(std::cell::Cell::get) - before, read)
+        };
+        write("f0.txt".into(), "edited\n");
+        spawned(1);
+        let (few, _) = spawned(1);
+        for n in 0..60 {
+            let at = |name: &str| repo.join(format!("{name}{n}.txt"));
+            std::fs::rename(at("moved"), at("to")).unwrap();
+        }
+        git(&["add", "-A"]);
+        for n in 0..60 {
+            write(format!("f{n}.txt"), &format!("{n} edited\n"));
+            write(format!("to{n}.txt"), &format!("{n}\n{long}more\n"));
+            write(format!("new{n}.txt"), "new\n");
+        }
+        write("blob.bin".into(), "a\0c");
+        let (many, read) = spawned(181);
+        // An untracked file has git asked for its attributes, once for them all.
+        assert!(many <= few + 2, "{many} for 181 files, {few} for one");
+        let sides = |read: &[FileSides], path: &str| {
+            read.iter().find(|file| file.file.path == path).unwrap().sides.clone()
+        };
+        assert_eq!(sides(&read, "f7.txt"), Ok(("7\n".into(), "7 edited\n".into())));
+        assert_eq!(sides(&read, "new7.txt"), Ok((String::new(), "new\n".into())));
+        let moved = (format!("7\n{long}"), format!("7\n{long}more\n"));
+        assert_eq!(sides(&read, "to7.txt"), Ok(moved.clone()));
+        assert_eq!(sides(&read, "blob.bin"), Err(Notice::Binary));
+        // A file past the budget is left out of the diff, which then names the rest.
+        write("large.txt".into(), &"x".repeat(MAX_BYTES + 1));
+        let (_, read) = spawned(182);
+        assert_eq!(sides(&read, "large.txt"), Err(Notice::TooLarge));
+        assert_eq!(sides(&read, "f7.txt"), Ok(("7\n".into(), "7 edited\n".into())));
+        assert_eq!(sides(&read, "to7.txt"), Ok(moved));
+    }
+
+    /// Past what one review carries, a file reads as too large; those before it are whole.
+    #[test]
+    fn a_review_past_its_budget_keeps_the_files_before() {
+        let (dir, git) = test_repo();
+        let repo = dir.path();
+        let text = "0123456789\n".repeat(MAX_BYTES / 2 / 11);
+        for n in 0..12 {
+            std::fs::write(repo.join(format!("f{n:02}.txt")), "").unwrap();
+        }
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "root"]);
+        for n in 0..12 {
+            std::fs::write(repo.join(format!("f{n:02}.txt")), &text).unwrap();
+        }
+        let read = review(repo, &Read::Uncommitted).unwrap();
+        let held = MAX_REVIEW / text.len();
+        for (at, file) in read.iter().enumerate() {
+            let want =
+                if at < held { Ok((String::new(), text.clone())) } else { Err(Notice::TooLarge) };
+            assert!(file.sides == want, "file {at} of {held}");
+        }
     }
 
     #[test]
@@ -901,9 +1118,6 @@ mod tests {
         let (view, noun) = pull_request(dir.path(), &PluginConfig::default());
         assert_eq!(view, PrView::NeedsForgeRemote);
         assert!(pr_note(&view, noun).contains("remote named"));
-        assert_eq!(
-            pr_note(&PrView::NoPr, "PR"),
-            "No PR yet. Ready to ship?"
-        );
+        assert_eq!(pr_note(&PrView::NoPr, "PR"), "No PR yet. Ready to ship?");
     }
 }
