@@ -214,6 +214,9 @@ pub struct DraftInputs {
 pub struct ThreadInputs {
     /// Its Project's and branch's words, once its facts are known.
     pub facts: Option<(Option<SharedString>, Option<SharedString>)>,
+    /// A side chat with nothing in it past the Thread's history it began
+    /// with.
+    pub side_chat_empty: bool,
     /// The details card's menu is up, choosing what the card shows.
     pub details_menu_up: bool,
 }
@@ -548,6 +551,7 @@ fn content(
     let details_card = crate::details::card(
         thread,
         pane,
+        model,
         inputs.details_menu_up,
         details,
         asks,
@@ -593,7 +597,8 @@ fn content(
             .map(|(project, _)| match project.clone() {
                 Some(project) => pane::Hero::Project(project),
                 None => pane::Hero::Scratch,
-            }),
+            })
+            .or_else(|| inputs.side_chat_empty.then_some(pane::Hero::SideChat)),
     };
     cell.child(pane::render_pane(pane.read(cx), facts, wiring))
 }

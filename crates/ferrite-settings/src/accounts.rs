@@ -70,6 +70,8 @@ pub enum SignIn {
     Checking,
     SignedIn,
     SignedOut,
+    /// The CLI holds a sign-in its provider no longer takes.
+    Expired,
     /// The CLI cannot tell.
     Unknown,
 }
@@ -106,7 +108,7 @@ pub enum AccountsEvent {
 
 /// Which row is which, from one frame to the next.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Key {
+pub enum Key {
     Held(AccountId),
     /// A provider's CLI sign-in; Claude's by the name it reports.
     Cli(Provider, Option<String>),
@@ -134,6 +136,9 @@ struct Listed {
     limits: RateLimits,
     /// A Machine it counts is reading its usage now.
     reading: bool,
+    /// It is a CLI sign-in that expired on a Machine, and none that works
+    /// has read it.
+    expired: bool,
     machines: Vec<Standing>,
 }
 
@@ -191,7 +196,8 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 pub struct AccountsView {
     inputs: Source<AccountsInputs, ()>,
     selected: Option<Key>,
-    /// The row to select once the set lists it: a server just added.
+    /// The row to select once the set lists it: a server just added, or an
+    /// account the window opens the page on.
     wanted: Option<Key>,
     /// The account or server whose Remove waits for its confirm.
     asking: Option<AccountId>,
@@ -233,7 +239,11 @@ impl AccountsView {
     /// Select the server `id` as soon as the set lists it: one the window
     /// just added.
     pub fn select_endpoint(&mut self, id: AccountId, cx: &mut Context<Self>) {
-        self.wanted = Some(Key::Endpoint(id));
+        self.select(Key::Endpoint(id), cx);
+    }
+
+    pub fn select(&mut self, key: Key, cx: &mut Context<Self>) {
+        self.wanted = Some(key);
         cx.notify();
     }
 
@@ -530,6 +540,7 @@ impl AccountsView {
             active,
             limits,
             reading,
+            expired,
             machines,
         } = row;
         let account = match &key {
@@ -568,10 +579,12 @@ impl AccountsView {
             })
             .collect();
         let read = match read {
-            Some(read) => read,
-            None if windows.is_empty() && reading => READING.into(),
-            None if windows.is_empty() => NOT_REPORTED.into(),
-            None => SharedString::default(),
+            Some(read) => Some(read),
+            // Its Machine's line says why there is none.
+            None if windows.is_empty() && expired => None,
+            None if windows.is_empty() && reading => Some(READING.into()),
+            None if windows.is_empty() => Some(NOT_REPORTED.into()),
+            None => Some(SharedString::default()),
         };
         settings::AccountDetail {
             origin: Origin::Provider(provider),
@@ -728,6 +741,7 @@ fn listed(inputs: &AccountsInputs, now: SystemTime) -> Vec<Listed> {
                 active: active == account,
                 limits,
                 reading,
+                expired: false,
                 machines: inputs
                     .machines
                     .iter()
@@ -757,6 +771,12 @@ fn listed(inputs: &AccountsInputs, now: SystemTime) -> Vec<Listed> {
             };
             let limits = readings(inputs, provider, &Account::Cli, signed_in_as);
             let reading = being_read(inputs, provider, &Account::Cli, signed_in_as);
+            // A reading by a sign-in that works stands for the account.
+            let is = |machine: &MachineFacts, sign_in| {
+                signed_in_as(machine) && machine.sign_ins.contains(&(provider, sign_in))
+            };
+            let expired = inputs.machines.iter().any(|machine| is(machine, SignIn::Expired))
+                && readings(inputs, provider, &Account::Cli, |machine| is(machine, SignIn::SignedIn)).is_empty();
             let plan = inputs
                 .machines
                 .iter()
@@ -770,6 +790,7 @@ fn listed(inputs: &AccountsInputs, now: SystemTime) -> Vec<Listed> {
                 active: active == Account::Cli,
                 limits,
                 reading,
+                expired,
                 machines: inputs
                     .machines
                     .iter()
@@ -830,12 +851,16 @@ pub struct Runnable {
 
 /// An account's usage, as the Usage page lists it.
 pub(crate) struct AccountUsage {
+    pub key: Key,
     pub provider: Provider,
     pub name: SharedString,
     pub plan: Option<SharedString>,
     pub limits: RateLimits,
     /// A Machine is reading it now.
     pub reading: bool,
+    /// It is a CLI sign-in that expired on a Machine, and none that works
+    /// has read it.
+    pub expired: bool,
 }
 
 /// Every account's usage, in the page's order, but not a CLI sign-in that
@@ -849,6 +874,8 @@ pub(crate) fn usages(inputs: &AccountsInputs, now: SystemTime) -> Vec<AccountUsa
             !matches!(row.key, Key::Cli(..)) || !row.limits.is_empty() || !signed_out(row.provider)
         })
         .map(|row| AccountUsage {
+            key: row.key,
+            expired: row.expired,
             provider: row.provider,
             name: row.name,
             plan: row.plan,
@@ -1022,6 +1049,10 @@ fn cli_standing(machine: &MachineFacts, provider: Provider, name: Option<&str>) 
         (Some(SignIn::SignedOut), ..) => Standing {
             sign_in: Some((machine.key, provider)),
             ..standing(Tone::Bad, "Signed out")
+        },
+        (Some(SignIn::Expired), ..) => Standing {
+            sign_in: Some((machine.key, provider)),
+            ..standing(Tone::Bad, "Expired")
         },
         (_, Some(name), Some(reported)) if name != reported => {
             standing(Tone::Quiet, &format!("Signed in as {reported}"))
@@ -1369,6 +1400,21 @@ mod tests {
         keep(&kept, cx, |inputs| inputs.machines[1].reachable = false);
         assert_eq!(text(cx, "account-machine-status-1"), "Not reachable");
         assert!(!shows(cx, "account-sign-in-1"));
+    }
+
+    /// A CLI whose sign-in expired says so and offers to sign in.
+    #[gpui::test]
+    fn an_expired_sign_in_offers_sign_in(cx: &mut TestAppContext) {
+        let mut inputs = two();
+        inputs.machines[1].sign_ins = vec![(Provider::Codex, SignIn::Expired)];
+        let away = inputs.machines[1].key;
+        let (host, _kept, cx) = open(inputs, cx);
+        let heard = heard(&host, cx);
+        click(cx, "account-row-codex-0");
+        assert_eq!(text(cx, "account-machine-status-1"), "Expired");
+        assert!(!shows(cx, "account-usage-read"), "its Machine says why");
+        click(cx, "account-sign-in-1");
+        assert_eq!(heard.take(), [AccountsEvent::SignIn(away, Provider::Codex)]);
     }
 
     /// Claude's `+` adds an account; another provider's signs its CLI in

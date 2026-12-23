@@ -35,7 +35,7 @@ impl CockpitView {
     /// running command's row stops it.
     pub(super) fn user_command_rows(&self, cx: &gpui::App) -> Vec<PaletteRow> {
         let runnable = self
-            .focused_thread(cx)
+            .board_thread(cx)
             .is_some_and(|thread| self.thread_path(thread, cx).is_some());
         if !runnable {
             return Vec::new();
@@ -76,7 +76,7 @@ impl CockpitView {
         let Some(command) = self.prefs.settings.commands.get(index).cloned() else {
             return;
         };
-        let Some(thread) = self.focused_thread(cx) else {
+        let Some(thread) = self.board_thread(cx) else {
             return;
         };
         let Some(cwd) = self.thread_path(thread, cx) else {

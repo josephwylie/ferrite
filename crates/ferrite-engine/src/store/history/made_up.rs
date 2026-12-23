@@ -98,6 +98,7 @@ fn meanwhile(rng: &mut Rng) -> Vec<Step> {
         20 => vec![Step::Hear(Input::Event(SessionEvent::ThinkingTokens {
             estimated: rng.below(900),
         }))],
+        21 | 22 => vec![Step::Running],
         _ => vec![],
     }
 }

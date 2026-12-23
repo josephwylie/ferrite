@@ -10,9 +10,11 @@
 //!   the foot whatever the list's length, the **Working**, **Snoozed** and
 //!   **Parked** shelves, each a `ROW` header with its count and caret. A
 //!   shelf starts folded and remembers its fold (`Settings::open_shelves`);
-//!   folded, it still shows the shown Thread's row. Every row is one line
-//!   (`row::thread_row`); Snoozed and Parked rows have no status mark, and
-//!   Parked shows four at first and then `Show 25 more`.
+//!   folded, it still shows the shown Thread's row, and Parked any that waits
+//!   on the operator (`ThreadRow::stands`). Every row is one line
+//!   (`row::thread_row`); a Snoozed or Parked row has a status mark only
+//!   while it waits, and Parked shows four at first and then
+//!   `Show 25 more`.
 //! - **The foot**: the undo bar after a Park or a Snooze, then Settings,
 //!   Pull requests and Usage, and at the right free disk and the update
 //!   door.
@@ -355,6 +357,20 @@ impl std::fmt::Display for RowTag {
         } else {
             write!(f, "{thread}")
         }
+    }
+}
+
+impl ThreadRow {
+    /// Whether it waits on the operator.
+    pub(crate) fn waits(&self) -> bool {
+        matches!(self.status, ThreadState::Waiting(_))
+    }
+
+    /// Whether it shows on `shelf` however little of it is drawn: the
+    /// shown Thread's, and a parked one that waits on the operator. A
+    /// snoozed one was put off knowingly.
+    pub(crate) fn stands(&self, shelf: Shelf) -> bool {
+        self.selected || shelf == Shelf::Parked && self.waits()
     }
 }
 

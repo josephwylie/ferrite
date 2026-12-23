@@ -31,6 +31,8 @@ compile_error!("the `cef` feature (visuals) is built for macOS and Windows only"
 
 use std::time::Duration;
 
+use ferrite_core::browser_annotations::Viewport as CssViewport;
+
 /// What a view shows: the agent's HTML, and the host's theme as CSS custom
 /// properties (`--ferrite-*`), applied before the page's own styles.
 #[derive(Clone, Debug, PartialEq)]
@@ -97,6 +99,38 @@ pub struct PageContext {
     pub selection: Option<String>,
 }
 
+/// What a find in the page found so far. `active` counts from 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Found {
+    pub count: u32,
+    pub active: u32,
+}
+
+/// A step of the page's zoom.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Zoom {
+    In,
+    Out,
+    Reset,
+}
+
+impl Zoom {
+    /// The sizes a browser steps through, in percent.
+    const STEPS: [u16; 17] = [
+        25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500,
+    ];
+
+    /// The size this steps to from `percent`; the ends stay.
+    pub fn from(self, percent: u16) -> u16 {
+        match self {
+            Zoom::In => Self::STEPS.into_iter().find(|step| *step > percent),
+            Zoom::Out => Self::STEPS.into_iter().rev().find(|step| *step < percent),
+            Zoom::Reset => Some(100),
+        }
+        .unwrap_or(percent)
+    }
+}
+
 /// Navigation and lifecycle state, independently readable from frame updates.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BrowserState {
@@ -110,12 +144,22 @@ pub struct BrowserState {
     pub dirty: BrowserDirty,
     /// Only a website's own script dialog; never set for sealed visuals.
     pub dialog: Option<DialogRequest>,
+    /// The last find in this document ([`Input::Find`]).
+    pub found: Option<Found>,
 }
 
 /// A website tab. Its identity belongs to the conversation service; the
 /// optional target identifies only the current live Chromium incarnation.
 pub trait BrowserView: View {
     fn state(&self) -> BrowserState;
+    /// The page's zoom in percent. Sites keep their own, as in any browser.
+    fn zoom(&self) -> u16 {
+        100
+    }
+    #[cfg(feature = "browser-smoke")]
+    fn dev_tools_open(&self) -> bool {
+        false
+    }
     fn target_id(&self) -> Option<String>;
     fn start_annotation(&self, _generation: u64, _send_enabled: bool) -> Result<(), String> {
         Err("Live annotation requires Chromium".into())
@@ -128,6 +172,17 @@ pub trait BrowserView: View {
 
     fn browser_viewport(&self) -> Option<BrowserViewport> {
         None
+    }
+    /// The viewport as the page itself reads it: zoomed in, fewer CSS pixels
+    /// of more device pixels each.
+    fn css_viewport(&self) -> Option<CssViewport> {
+        let viewport = self.browser_viewport()?;
+        let zoom = f64::from(self.zoom()) / 100.;
+        Some(CssViewport {
+            width_css: f64::from(viewport.width) / zoom,
+            height_css: f64::from(viewport.height) / zoom,
+            device_scale: f64::from(viewport.scale) * zoom,
+        })
     }
     fn resize_browser(&self, viewport: BrowserViewport);
     fn navigate(&self, url: &str) -> Result<(), String>;
@@ -214,6 +269,17 @@ pub enum Input {
         down: bool,
         modifiers: Modifiers,
     },
+    /// Find `text` in the page, or the next one of it when it is what the
+    /// last find looked for; empty ends the find and its marks.
+    Find {
+        text: String,
+        match_case: bool,
+        forward: bool,
+    },
+    Zoom(Zoom),
+    /// Open the page's developer tools in a window of their own, or close
+    /// them.
+    DevTools,
 }
 
 /// One rendered frame: tightly packed BGRA, `width * height * 4` bytes, in

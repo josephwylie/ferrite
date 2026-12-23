@@ -34,13 +34,12 @@ fn on_rows<'a>(
         _ => None,
     });
     let tools: Vec<_> = tools.collect();
-    let timings: BTreeMap<&String, Duration> = tools
+    let timings: BTreeMap<&String, String> = tools
         .iter()
         .filter_map(|tool| {
-            // One still running tells this process's clock.
             let took = match timing(&tool.call)? {
-                ToolTiming::Running(_) => Duration::MAX,
-                ToolTiming::Done(took) => took,
+                ToolTiming::Running(since) => format!("since {}", clock(since)),
+                ToolTiming::Done(took) => format!("{took:?}"),
             };
             Some((&tool.call, took))
         })
@@ -55,6 +54,16 @@ fn on_rows<'a>(
         ("timings", format!("{timings:?}")),
         ("background", format!("{background:?}")),
     ]
+}
+
+/// When something began. Only a test holds the clock still, so that two folds
+/// of one log can agree on it.
+fn clock(began: Instant) -> String {
+    if cfg!(test) {
+        format!("{began:?}")
+    } else {
+        "some time".into()
+    }
 }
 
 /// The part of it a Subject shows with none of its content loaded.
@@ -86,6 +95,7 @@ fn standing(subject: SubjectView) -> Vec<(&'static str, String)> {
         ),
         ("turn_diff", format!("{:?}", transcript.turn_diff())),
         ("clock", format!("{:?}", transcript.clock())),
+        ("turn_started", format!("{:?}", transcript.turn_started().map(clock))),
         ("progress", format!("{:?}", transcript.progress())),
     ]
 }
@@ -122,8 +132,8 @@ pub(super) fn roster(view: ActivityView) -> Vec<(&'static str, String)> {
     roster
 }
 
-/// A Block with what a second fold cannot repeat taken out: its id, a run's
-/// id for how far back the run began, and when this process saw work start.
+/// A Block with what a second fold cannot repeat taken out: its id, and
+/// a run's id for how far back the run began.
 /// Code has its colours in both: each is asked to `DrainHighlights` first.
 fn shape(blocks: &[Block], at: usize) -> Block {
     let mut block = blocks[at].clone();
@@ -139,11 +149,6 @@ fn shape(blocks: &[Block], at: usize) -> Block {
         markdown.push_str(&format!("\0{began:?}"));
     }
     block.id = blocks[0].id;
-    if let Body::Tool(tool) = &mut block.body {
-        if let Some(background) = &mut tool.background {
-            background.launched = ferrite_core::clock::instant();
-        }
-    }
     block
 }
 
@@ -194,11 +199,6 @@ pub(super) fn subjects(view: ActivityView) -> Vec<Subject> {
 fn difference(whole: &Block, paged: &Block) -> Option<String> {
     let mut paged = paged.clone();
     paged.id = whole.id;
-    if let (Body::Tool(whole), Body::Tool(paged)) = (&whole.body, &mut paged.body) {
-        if let (Some(whole), Some(paged)) = (&whole.background, &mut paged.background) {
-            paged.launched = whole.launched;
-        }
-    }
     if *whole == paged {
         return None;
     }

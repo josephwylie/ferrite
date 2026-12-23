@@ -4,6 +4,8 @@
 
 use std::collections::BTreeSet;
 
+use ferrite_core::clock::ThreadFixture;
+
 use super::world::World;
 use super::*;
 use crate::store::compat_tests::scratch;
@@ -15,6 +17,7 @@ pub(super) const WAYS: [(u64, u64); 4] = [(1, 1), (300, 1), (300, 2_000), (2_000
 
 /// Cut one log several ways.
 fn check(store: &Store, id: ThreadId, seed: u64) -> usize {
+    let _still = ThreadFixture::install(chrono::Local::now());
     let mut pages = 0;
     let mut whole = None;
     for (piece, page) in WAYS {

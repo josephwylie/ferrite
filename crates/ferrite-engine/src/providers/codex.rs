@@ -1035,6 +1035,10 @@ impl CodexSession {
         result
     }
 
+    pub fn sign_in_expired(&self) -> bool {
+        lock(&self.shared.controls).sign_in_expired()
+    }
+
     /// Rename the thread server-side (`thread/name/set`), so the server's
     /// own thread list carries the Thread's title. A refusal is reported as
     /// a Main notice without ending its turn.
@@ -1113,6 +1117,11 @@ impl CodexSession {
     /// answers with the wrapper's child instead.
     pub fn pid(&self) -> Option<u32> {
         Some(lock(&self.shared.process).watchdog_pid())
+    }
+
+    #[cfg(windows)]
+    pub fn job(&self) -> Option<std::os::windows::io::OwnedHandle> {
+        lock(&self.shared.process).own_job()
     }
 
     /// The bounded event stream. Poll with `try_recv`/`try_iter`; the UI

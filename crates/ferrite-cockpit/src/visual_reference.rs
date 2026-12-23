@@ -521,7 +521,7 @@ const STATES: &[(&str, &[&str])] = &[
     // (end WP-E)
 
     // ---- WP-F states (append above the end line)
-    ("panel-context", &["app"]),
+    ("panel-overview", &["app"]),
     // (end WP-F)
 
     // ---- visuals (ADR 0013): agents' pages inline. With `--features cef`
@@ -556,7 +556,7 @@ const STATES: &[(&str, &[&str])] = &[
 
 /// The states paired with a Claude capture whose side panel is closed
 /// (CP4-REVIEW.md's pairs): they render with the panel closed too, so each
-/// pair compares like for like. `panel-context` is the one pair with it open.
+/// pair compares like for like. `panel-overview` is the one pair with it open.
 const PANEL_CLOSED: &[&str] = &[
     "conversation",
     "running",
@@ -1248,10 +1248,8 @@ fn build(state: &str, label: &str) -> (Scene, Setup) {
         // (end WP-E)
 
         // ---- WP-F scene arms (append above the end line)
-        // The Panel's Details tab, picked: environment, the context card
-        // with its category table open, connectors and a dev server left
-        // running.
-        "panel-context" => {
+        // The Panel's Overview: MCP servers and work left running.
+        "panel-overview" => {
             let scene = conversation(label);
             {
                 let feeds = scene.feeds.borrow();
@@ -1261,40 +1259,7 @@ fn build(state: &str, label: &str) -> (Scene, Setup) {
                     status,
                     error: None,
                 };
-                let category = |name: &str, tokens| ferrite_core::ContextCategory {
-                    name: name.into(),
-                    tokens,
-                };
-                let item = |name: &str, tokens| ferrite_core::ContextItem {
-                    name: name.into(),
-                    tokens,
-                };
                 for event in [
-                    SessionEvent::ContextDetails {
-                        details: ferrite_core::ContextDetails {
-                            is_auto_compact_enabled: Some(true),
-                            categories: vec![
-                                category("Messages", 38_400),
-                                category("System tools", 14_200),
-                                category("MCP tools", 6_200),
-                                category("System prompt", 3_400),
-                                category("Memory files", 1_200),
-                                category("Autocompact buffer", 33_000),
-                                category("Free space", 103_600),
-                                category("MCP tools (deferred)", 9_000),
-                            ],
-                            mcp_tools: vec![
-                                item("mcp__github__create_pull_request", 1_900),
-                                item("mcp__github__get_issue", 1_100),
-                                item("mcp__linear__list_issues", 1_800),
-                            ],
-                            skills: vec![item("release-notes", 1_300)],
-                            memory_files: vec![
-                                item("/Users/demo/.claude/CLAUDE.md", 400),
-                                item("/Users/demo/work/ferrite/CLAUDE.md", 800),
-                            ],
-                        },
-                    },
                     SessionEvent::McpServers {
                         servers: vec![
                             server("github", McpStatus::Connected),

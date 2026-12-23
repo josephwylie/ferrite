@@ -19,6 +19,7 @@
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use ferrite_core::attachment::{Destination, Source};
@@ -40,7 +41,7 @@ mod departed;
 pub use citations::{CancelComment, CommentOpened, OpenSource, SaveAndSendComment, SaveComment};
 
 use crate::line::Line;
-use ferrite_core::draft_content::{DraftContent, ReviewNote};
+use ferrite_core::draft_content::{DraftContent, MarkedImage, ReviewNote};
 use ferrite_core::replies::Reply;
 use ferrite_ui::pointer::Pointer;
 
@@ -159,13 +160,22 @@ pub(crate) fn key_context(role: Role, empty: bool, history: bool, menu: bool) ->
 /// `@` menus following what the operator is typing (#23).
 pub struct Edited;
 
+/// The operator asked to draw on the draft's image at this path.
+pub struct DrawOn(pub PathBuf);
+
 /// What one send took out of a Composer: the typed parts of the draft, kept
 /// apart so `Composer::restore` can put it back exactly, and the `prompt` the
 /// wire was given.
 #[derive(Clone, Debug)]
 pub struct SentDraft {
+    /// Which send of this window's it was: a later one has a higher number.
+    order: u64,
     prompt: String,
     content: DraftContent,
+    /// The line with its quotes and review comments, ahead of its files.
+    words: String,
+    /// The files as they stood, their uploads still running.
+    files: crate::draft_files::DraftFiles,
 }
 
 impl SentDraft {
@@ -182,6 +192,31 @@ impl SentDraft {
     /// The draft as its typed parts.
     pub fn content(&self) -> &DraftContent {
         &self.content
+    }
+
+    /// Whether a file is still on its way to the agent's machine, so the
+    /// words cannot name it yet.
+    pub fn landing(&self) -> bool {
+        self.files.landing()
+    }
+
+    /// The words with every file by its path here, for the chat to draw
+    /// while they land.
+    pub fn shown(&self) -> String {
+        browser_annotations::compose(&self.words, self.files.paths(), &self.content.annotations)
+    }
+
+    pub fn uploading_file(&self, path: &Path, attempt: u64) -> bool {
+        self.files.uploading(path, attempt)
+    }
+
+    /// Upload `attempt` of `path` ended. Whether the draft can still go.
+    pub fn finish_upload(&mut self, path: &Path, attempt: u64, result: Result<PathBuf, String>) -> bool {
+        self.files.uploaded(path, attempt, result);
+        self.content.uploaded = self.files.content_paths().2;
+        self.prompt =
+            browser_annotations::compose(&self.words, &self.files.wire_paths(), &self.content.annotations);
+        self.files.blocked().is_none()
     }
 }
 
@@ -208,6 +243,9 @@ pub struct Composer {
     /// 0021): one attachment on the shelf, sent after the line's text.
     review: CommentStore,
     browser_annotations: Vec<Annotation>,
+    /// The sends that came back and stand ahead of what is typed since, by
+    /// their order (`restore`).
+    back: Vec<(u64, DraftContent)>,
     /// Tokens the operator picked from a menu — an `@` mention's
     /// `@rel/path`, a `/` command's `/name`, a `$` skill's `$name`: any
     /// occurrence still standing whole in the text is a token, whichever
@@ -277,6 +315,7 @@ pub struct Composer {
 }
 
 impl EventEmitter<Edited> for Composer {}
+impl EventEmitter<DrawOn> for Composer {}
 
 impl Composer {
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -297,6 +336,7 @@ impl Composer {
             citations: citations::Citations::default(),
             review: CommentStore::new(),
             browser_annotations: Vec::new(),
+            back: Vec::new(),
             chips: Vec::new(),
             commands: Default::default(),
             skills: Default::default(),
@@ -413,6 +453,17 @@ impl Composer {
         self.files.blocked().is_some()
     }
 
+    /// Whether a file waits for an upload nothing has started: its machine
+    /// is not reached.
+    pub fn has_unstarted_upload(&self) -> bool {
+        self.files.unstarted()
+    }
+
+    /// Whether a file is still on its way to the agent's machine.
+    pub fn has_landing_file(&self) -> bool {
+        self.files.landing()
+    }
+
     /// Non-mutating check for whether any attached file currently blocks a send.
     pub fn has_blocked_attachment(&self) -> bool {
         self.files.blocked().is_some()
@@ -452,6 +503,34 @@ impl Composer {
         }
         self.edited(cx);
         true
+    }
+
+    /// What was drawn on the draft's image `path`, if anything was.
+    pub fn marks_on(&self, path: &Path) -> Option<&MarkedImage> {
+        self.files.marked().find(|marked| marked.file == path)
+    }
+
+    /// Whether the draft still holds the file `path`.
+    pub fn holds_file(&self, path: &Path) -> bool {
+        self.files.contains(path)
+    }
+
+    /// Whether the draft's file `path` is of this computer.
+    pub fn file_is_local(&self, path: &Path) -> bool {
+        self.files.local().iter().any(|kept| kept == path)
+    }
+
+    /// Where files kept for this draft go.
+    pub fn file_store(&self) -> &Path {
+        self.files.store()
+    }
+
+    /// Send `marked` in the place of the draft's image `path`; without one,
+    /// the image it was before it was drawn on.
+    pub fn mark_image(&mut self, path: &Path, marked: Option<MarkedImage>, cx: &mut Context<Self>) {
+        if self.files.mark(path, marked) {
+            self.edited(cx);
+        }
     }
 
     pub fn browser_annotations(&self) -> &[Annotation] {
@@ -534,6 +613,7 @@ impl Composer {
         let focus = composer.files_focus.clone();
         let remove_file = entity.downgrade();
         let retry_file = entity.downgrade();
+        let draw_on = entity.downgrade();
         let drop_review = entity.downgrade();
         let remove_annotation = entity.downgrade();
         let shelf = has_shelf.then(|| {
@@ -547,6 +627,9 @@ impl Composer {
                         composer.files.retry(path);
                         composer.edited(cx);
                     });
+                })
+                .on_draw(move |path, _, cx| {
+                    let _ = draw_on.update(cx, |_, cx| cx.emit(DrawOn(path.clone())));
                 })
                 .review(comments)
                 .annotations(annotations)
@@ -680,8 +763,16 @@ impl Composer {
     /// begins.
     pub fn fill(&mut self, text: String, cx: &mut Context<Self>) {
         self.set(text, cx);
-        self.line.place_caret(0);
-        cx.notify();
+        self.rest(cx);
+    }
+
+    /// Show the value from its start with nothing picked: a field to be
+    /// read, not one the operator is in.
+    pub fn rest(&mut self, cx: &mut Context<Self>) {
+        if self.line.selection() != (0..0) {
+            self.line.place_caret(0);
+            cx.notify();
+        }
     }
 
     /// Replace everything the Composer holds with `content`, as it was
@@ -710,6 +801,7 @@ impl Composer {
         self.reply_added = None;
         self.line.set(content.text);
         self.files.replace(content.files, content.local, content.uploaded);
+        self.files.keep_marked(content.marked);
         self.replies = content.replies;
         self.reset_citations();
         self.browser_annotations = content.annotations;
@@ -724,6 +816,7 @@ impl Composer {
             files,
             local,
             uploaded,
+            marked: self.files.marked().cloned().collect(),
             replies: self.replies.clone(),
             review: self.review.iter().map(ReviewNote::from).collect(),
             annotations: self.browser_annotations.clone(),
@@ -741,12 +834,15 @@ impl Composer {
     pub fn take_draft(&mut self, cx: &mut Context<Self>) -> SentDraft {
         // A comment still open in its field goes with its quote.
         self.commit_comment(cx);
+        static SENDS: AtomicU64 = AtomicU64::new(0);
         let draft = SentDraft {
+            order: SENDS.fetch_add(1, Ordering::Relaxed),
             prompt: self.prompt(),
             content: self.content(),
+            words: ferrite_reviewr::ferrite::attach(&self.quoted_line(), &self.review),
+            files: self.files.take(),
         };
         self.line.take();
-        self.files.clear();
         self.replies.clear();
         self.reset_citations();
         self.review.take_all();
@@ -755,38 +851,69 @@ impl Composer {
         self.files_added.clear();
         self.leaving.clear();
         self.reply_added = None;
+        self.back.clear();
         self.edited(cx);
         draft
     }
 
-    /// Put a `SentDraft` back whole beside what the operator has typed
-    /// since: the restored words go ahead of the new ones when `prepend`,
-    /// after them otherwise. Attachments already on the shelf are not added
-    /// twice.
-    pub fn restore(&mut self, draft: SentDraft, prepend: bool, cx: &mut Context<Self>) {
-        self.restore_content(draft.content, prepend, cx);
+    /// Put a `SentDraft` back whole: ahead of what the operator has typed
+    /// since, and beside the others that came back in the order they were
+    /// sent. Attachments already on the shelf are not added twice.
+    pub fn restore(&mut self, draft: SentDraft, cx: &mut Context<Self>) {
+        let typed = self.typed_since_back();
+        let at = self.back.partition_point(|(order, _)| *order < draft.order);
+        let ahead = joined(&self.back[..at]);
+        self.back.insert(at, (draft.order, draft.content.clone()));
+        let typed = DraftContent { text: typed, ..DraftContent::default() };
+        self.line.set(joined(&self.back).ahead_of(typed).text);
+        self.merge_parts(draft.content, Some(&ahead), cx);
+        self.files.adopt_failures(draft.files);
+    }
+
+    /// What the line holds after the sends that came back. Once the operator
+    /// has edited their words, all of it is their own typing.
+    fn typed_since_back(&mut self) -> String {
+        let line = self.line.text();
+        let back = joined(&self.back).text;
+        let typed = match line.strip_prefix(&back) {
+            Some(rest) if back.is_empty() || rest.is_empty() => Some(rest),
+            Some(rest) => rest.strip_prefix("\n\n"),
+            None => None,
+        };
+        let typed = typed.map(str::to_string);
+        typed.unwrap_or_else(|| {
+            self.back.clear();
+            self.line.text().to_string()
+        })
     }
 
     /// `restore` for typed parts that never went out as a send: a prompt
     /// handed back, a queued one taken back to edit.
     pub fn restore_content(
         &mut self,
-        content: DraftContent,
+        mut content: DraftContent,
         prepend: bool,
         cx: &mut Context<Self>,
     ) {
         let typed = self.line.text().to_string();
-        let line = match (content.text.is_empty(), typed.is_empty(), prepend) {
-            (_, true, _) => content.text,
+        let text = std::mem::take(&mut content.text);
+        let line = match (text.is_empty(), typed.is_empty(), prepend) {
+            (_, true, _) => text,
             (true, false, _) => typed,
-            (false, false, true) => format!("{}\n\n{typed}", content.text),
-            (false, false, false) => format!("{typed}\n\n{}", content.text),
+            (false, false, true) => format!("{text}\n\n{typed}"),
+            (false, false, false) => format!("{typed}\n\n{text}"),
         };
         self.line.set(line);
-        self.files.merge(content.files, content.local, content.uploaded, prepend);
-        merge(&mut self.replies, content.replies, prepend);
+        self.merge_parts(content, prepend.then(DraftContent::default).as_ref(), cx);
+    }
+
+    /// Everything of `content` but its text, placed as `merge` says.
+    fn merge_parts(&mut self, content: DraftContent, ahead: Option<&DraftContent>, cx: &mut Context<Self>) {
+        self.files.merge(content.files, content.local, content.uploaded, ahead.map(|ahead| &ahead.files[..]));
+        self.files.keep_marked(content.marked);
+        merge(&mut self.replies, content.replies, ahead.map(|ahead| &ahead.replies[..]));
         self.reset_citations();
-        merge(&mut self.browser_annotations, content.annotations, prepend);
+        merge(&mut self.browser_annotations, content.annotations, ahead.map(|ahead| &ahead.annotations[..]));
         for note in content.review {
             let comment = note.into();
             if !self.review.iter().any(|kept| kept == &comment) {
@@ -1417,8 +1544,9 @@ impl Render for Composer {
                 self.history_available,
                 self.menu_open,
             ))
-            .track_focus(&self.focus_handle(cx))
-            .tab_stop(true)
+            // A plain field is a stop on its form's walk. The prompt, and a
+            // line whose float has keys of its own, are reached by those.
+            .track_focus(&self.focus_handle(cx).tab_stop(self.role == Role::Field(None)))
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::left))
@@ -2476,15 +2604,21 @@ pub mod testing {
     }
 }
 
-/// `restored` joins `kept`, minus what `kept` already holds: ahead of it when
-/// `prepend`, else after.
-fn merge<T: PartialEq>(kept: &mut Vec<T>, mut restored: Vec<T>, prepend: bool) {
+/// The sends that came back as one draft, the first sent first.
+fn joined(back: &[(u64, DraftContent)]) -> DraftContent {
+    back.iter()
+        .fold(DraftContent::default(), |joined, (_, content)| joined.ahead_of(content.clone()))
+}
+
+/// `restored` joins `kept`, minus what `kept` already holds: at its head but
+/// behind those of `ahead` that stand there, or after everything with no
+/// `ahead`.
+pub(crate) fn merge<T: PartialEq>(kept: &mut Vec<T>, mut restored: Vec<T>, ahead: Option<&[T]>) {
     restored.retain(|item| !kept.contains(item));
-    if prepend {
-        kept.splice(0..0, restored);
-    } else {
-        kept.extend(restored);
-    }
+    let at = ahead.map_or(kept.len(), |ahead| {
+        kept.iter().rposition(|item| ahead.contains(item)).map_or(0, |last| last + 1)
+    });
+    kept.splice(at..at, restored);
 }
 
 #[cfg(test)]
@@ -2761,7 +2895,7 @@ mod tests {
         let path = std::env::temp_dir().join("literal-comment.png");
         let literal = format!("Comment\n\n<ferrite_browser_annotations version=\"1\">\n[]\n</ferrite_browser_annotations>\n@{}", serde_json::to_string(&path).unwrap());
         composer.update(cx, |composer, cx| {
-            composer.set_role(Role::Field(Some("AnnotationEditor")), cx);
+            composer.set_role(Role::Field(Some(crate::drawing_board::KEY_CONTEXT)), cx);
             composer.set(literal.clone(), cx);
             assert_eq!(
                 composer.text(),

@@ -70,6 +70,8 @@ pub(super) struct Unsent {
     /// The new Panes that went with a machine the window let go, kept to
     /// reopen once it holds that machine again (`put_away_drafts`).
     away: Vec<DraftId>,
+    /// The new Panes whose start failed behind another Pane, to say so.
+    failed_behind: Vec<DraftId>,
 }
 
 /// History hands back as text the draft it was given, so the typed parts of
@@ -89,6 +91,7 @@ impl Unsent {
             saving: false,
             walk: None,
             away: Vec::new(),
+            failed_behind: Vec::new(),
         }
     }
 
@@ -155,6 +158,14 @@ impl CockpitView {
                 self.unsent.drafts.keep_fresh(id, &binding, content)
             }
             (PaneIdentity::Draft(_), None) => false,
+        }
+    }
+
+    /// `thread`'s draft is `content`, on disk as this returns.
+    pub(super) fn keep_draft_now(&mut self, thread: ThreadKey, content: DraftContent, cx: &gpui::App) {
+        if let Some(thread) = self.cockpit.read(cx).saved(thread) {
+            self.unsent.drafts.keep_thread(thread, content);
+            self.save_drafts(cx);
         }
     }
 
@@ -351,6 +362,27 @@ impl CockpitView {
         }
     }
 
+    /// What was sent and no Server has taken, as the store holds it now.
+    /// Whether that changed anything.
+    pub(super) fn keep_unsettled(&mut self, cx: &gpui::App) -> bool {
+        let mut sent = std::collections::BTreeMap::<_, DraftContent>::new();
+        for (thread, draft) in self.sends.unsettled() {
+            if let Some(thread) = self.cockpit.read(cx).saved(thread) {
+                let earlier = sent.remove(&thread).unwrap_or_default();
+                sent.insert(thread, earlier.ahead_of(draft.content().clone()));
+            }
+        }
+        self.unsent.drafts.keep_unsettled(sent)
+    }
+
+    /// The window let go of `gone`: what was sent to their Threads and not
+    /// taken is their drafts again.
+    pub(super) fn draft_unsettled(&mut self, gone: &[ferrite_core::MachineId], cx: &gpui::App) {
+        self.sends.let_go(gone);
+        let cockpit = self.cockpit.read(cx);
+        self.unsent.drafts.draft_unsettled(|machine| cockpit.machine_saved_as(machine).is_some());
+    }
+
     /// Write the drafts now (the wait over, or the window quitting), the new
     /// Panes' choices as they stand.
     pub(super) fn save_drafts(&mut self, cx: &gpui::App) {
@@ -364,6 +396,7 @@ impl CockpitView {
         {
             self.snapshot_draft(identity, cx);
         }
+        self.keep_unsettled(cx);
         if let Err(error) = self.unsent.drafts.save(&self.prefs.dir) {
             ferrite_core::log!("drafts were not saved: {error}");
         }
@@ -390,7 +423,7 @@ impl CockpitView {
     pub(super) fn open_draft(&mut self, target: DraftTarget, cx: &mut Context<Self>) {
         let provider = self
             .panes
-            .get(self.focused(cx))
+            .get(self.board_pane(cx))
             .map(|pane| match pane.read(cx).draft() {
                 Some(draft) => draft.binding.provider().clone(),
                 None => {
@@ -467,34 +500,32 @@ impl CockpitView {
             .roster()
             .current_thread()
             .and_then(|thread| self.cockpit.read(cx).project_of(thread));
-        // A second press with a draft already up must not stack another:
-        // focus the standing draft and re-aim it at the caller's target.
+        // A second press with a draft already up must not stack another: it
+        // goes on to the next standing draft, so every one is in reach.
         // A draft mid-bootstrap is on its way out and does not count.
-        if let Some(index) = self.panes.iter().position(|pane| {
-            pane.identity
-                .draft()
-                .is_some_and(|draft| !self.cockpit.read(cx).draft_starting(draft))
-        }) {
+        let drafts = self.standing_drafts(cx);
+        let at = drafts.iter().position(|index| *index == self.focused(cx));
+        if let Some(&index) = drafts.get(at.map_or(0, |at| (at + 1) % drafts.len())) {
             // The standing draft is re-aimed at the Project as well: the
             // chip must not sit there naming the Project of an earlier
-            // press while the operator is in another.
+            // press while the operator is in another. Words that did not
+            // start, or that the key only walks past, stay aimed where they
+            // were, with why.
             let aim = chosen.or(current);
-            let identity = self.panes[index].identity;
-            self.panes[index].update_draft(cx, |draft| {
-                draft.binding.choose_target(target);
-                if let Some(aim) = aim {
-                    draft.binding.choose_project(aim);
-                    draft.error = None;
-                }
-            });
-            self.cockpit.update(cx, |cockpit, _| cockpit.focus(identity));
-            // The draft may be the Pane focused as the Factory or the PRs
-            // opened, so focus never moves to leave them: give the board
-            // back here.
-            self.leave_destination();
-            self.sync_panes(cx);
-            self.notify_part(parts::Part::Pane(identity), cx);
-            cx.notify();
+            let pane = self.panes[index].read(cx);
+            let walked = at.is_some() && drafts.len() > 1;
+            let failed = pane.draft().is_some_and(|draft| draft.error.is_some());
+            let keeps = chosen.is_none() && (walked || failed) && !pane.composer.read(cx).is_empty();
+            if !keeps {
+                self.panes[index].update_draft(cx, |draft| {
+                    draft.binding.choose_target(target);
+                    if let Some(aim) = aim {
+                        draft.binding.choose_project(aim);
+                        draft.error = None;
+                    }
+                });
+            }
+            self.show_draft(self.panes[index].identity, cx);
             return;
         }
         // A Project the caller named outright wins, then the current
@@ -514,6 +545,47 @@ impl CockpitView {
         cx.notify();
     }
 
+    /// The new Panes not on their way to a Thread, in the board's order.
+    fn standing_drafts(&self, cx: &gpui::App) -> Vec<usize> {
+        let stands = |pane: &CockpitPane| pane.identity.draft().is_some_and(|draft| self.draft_start(draft, cx).is_none());
+        (0..self.panes.len()).filter(|index| stands(&self.panes[*index])).collect()
+    }
+
+    /// An empty draft with the choices of the one just sent, but for the
+    /// checkout that one took: a new worktree is made for each, and any
+    /// other is the Project's own.
+    pub(super) fn open_draft_like(
+        &mut self,
+        mut binding: ferrite_core::draft::DraftBinding,
+        cx: &mut Context<Self>,
+    ) {
+        if *binding.target() != DraftTarget::New {
+            binding.choose_target(DraftTarget::Main);
+        }
+        let empty = |index: &usize| self.panes[*index].read(cx).composer.read(cx).is_empty();
+        let Some(index) = self.standing_drafts(cx).into_iter().find(empty) else {
+            self.spawn_draft_pane(binding, cx);
+            cx.notify();
+            return;
+        };
+        let identity = self.panes[index].identity;
+        self.rebind_draft(identity, binding.project(), cx);
+        self.panes[index].update_draft(cx, |draft| draft.binding = binding);
+        self.show_draft(identity, cx);
+    }
+
+    /// Show the standing draft `identity`.
+    fn show_draft(&mut self, identity: PaneIdentity, cx: &mut Context<Self>) {
+        self.cockpit.update(cx, |cockpit, _| cockpit.focus(identity));
+        // The draft may be the Pane focused as the Factory or the PRs
+        // opened, so focus never moves to leave them: give the board
+        // back here.
+        self.leave_destination();
+        self.sync_panes(cx);
+        self.notify_part(parts::Part::Pane(identity), cx);
+        cx.notify();
+    }
+
     /// A draft Pane aimed at `binding`, focused. The one place a draft Pane
     /// is built, for a press of cmd-t and for a draft kept across a restart.
     pub(super) fn spawn_draft_pane(
@@ -525,6 +597,7 @@ impl CockpitView {
             binding,
             band_focus: None,
             error: None,
+            landing: None,
         };
         let machine = binding.binding.project().machine();
         let draft = self.cockpit.update(cx, |cockpit, _| cockpit.open_draft());
@@ -534,6 +607,7 @@ impl CockpitView {
         pane.read(cx).preview.set_remote_files(self.elsewhere(machine, cx));
         self.aim_attachments(&pane.composer(cx), machine, cx);
         cx.subscribe(&pane.composer(cx), Self::composer_edited).detach();
+        cx.subscribe(&pane.composer(cx), Self::draw_on_image).detach();
         cx.subscribe(&pane.composer(cx), Self::composer_opens_source).detach();
             cx.subscribe(&pane.composer(cx), Self::composer_comment_opened).detach();
         self.panes.push(pane);
@@ -545,6 +619,10 @@ impl CockpitView {
     /// a Thread's start says it (`Start::of`): its Thread's wait, once its
     /// machine named that Thread.
     pub(super) fn draft_start(&self, id: DraftId, cx: &gpui::App) -> Option<pane::Start> {
+        let pane = self.panes.iter().find(|pane| pane.identity.draft() == Some(id))?;
+        if pane.read(cx).draft().is_some_and(|draft| draft.landing.is_some()) {
+            return Some(pane::Start::Uploading);
+        }
         let cockpit = self.cockpit.read(cx);
         cockpit.draft_starting(id).then(|| {
             let open = cockpit.draft_thread(id).and_then(|thread| cockpit.thread(thread));
@@ -561,6 +639,7 @@ impl CockpitView {
         else {
             return true;
         };
+        self.update_focused_draft(cx, |draft| draft.landing = None);
         match self.cockpit.update(cx, |cockpit, _| cockpit.cancel_draft_start(id)) {
             Ok(_) => true,
             Err(error) => {
@@ -576,22 +655,31 @@ impl CockpitView {
     /// the Thread. On any failure nothing is half-born: no Thread, the Pane
     /// stays draft, the error shows where the band is, and the prompt stays
     /// in the Composer.
-    pub(super) fn bootstrap_draft(&mut self, cx: &mut Context<Self>) {
-        let Some(pane) = self.panes.get(self.focused(cx)) else {
-            return;
+    /// Its files still on their way to the machine, it waits for them in the
+    /// Pane and goes by itself (`send_landed_draft`). Whether it is on its way.
+    pub(super) fn bootstrap_draft(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
+        let Some(pane) = self.panes.get(index) else {
+            return false;
         };
         let (Some(draft), Some(id)) = (pane.read(cx).draft(), pane.identity.draft()) else {
-            return;
+            return false;
         };
         let binding = draft.binding.clone();
         let composer = pane.read(cx).composer.clone();
         // A draft waiting on its copy runs where the copy goes, once it is in.
-        if self.waited_on(self.focused(cx), cx).is_some() || !self.admit_files(self.focused(cx), cx) {
-            return;
+        if self.waited_on(index, cx).is_some() || !self.admit_files(index, cx) {
+            return false;
+        }
+        let landing = composer.read(cx).has_landing_file().then(|| composer.read(cx).text().to_string());
+        let waits = landing.is_some();
+        self.panes[index].update_draft(cx, |draft| draft.landing = landing);
+        if waits {
+            cx.notify();
+            return true;
         }
         let text = composer.read(cx).prompt().trim().to_string();
         if text.is_empty() {
-            return;
+            return false;
         }
         let provider = binding.provider().clone();
         let effort = binding.effort().map(str::to_owned);
@@ -621,7 +709,32 @@ impl CockpitView {
                 })
                 .map_err(|e| e.to_string())
         });
+        let started = opened.is_ok();
         self.finish_draft_start(id, &text, opened, cx);
+        cx.notify();
+        started
+    }
+
+    /// An upload of `composer`'s ended: a first send that waited for its
+    /// files goes once all are in, unless one failed or the operator has
+    /// written on.
+    pub(super) fn send_landed_draft(&mut self, composer: &gpui::WeakEntity<Composer>, cx: &mut Context<Self>) {
+        let Some(index) = self.panes.iter().position(|pane| pane.read(cx).composer.downgrade() == *composer) else {
+            return;
+        };
+        let pane = self.panes[index].read(cx);
+        let Some(sent) = pane.draft().and_then(|draft| draft.landing.clone()) else {
+            return;
+        };
+        let line = pane.composer.read(cx);
+        let stands = line.text() == sent && !line.has_blocked_attachment();
+        if stands && line.has_landing_file() {
+            return;
+        }
+        self.panes[index].update_draft(cx, |draft| draft.landing = None);
+        if stands {
+            self.bootstrap_draft(index, cx);
+        }
         cx.notify();
     }
 
@@ -690,7 +803,37 @@ impl CockpitView {
             }
             Err(message) => {
                 self.panes[index].update_draft(cx, |draft| draft.error = Some(SharedString::from(message)));
+                if index != self.focused(cx) {
+                    self.unsent.failed_behind.push(id);
+                }
             }
+        }
+    }
+
+    /// A Thread that did not start behind another Pane: a toast, left up,
+    /// whose press shows its draft, as it was sent, with why.
+    pub(super) fn present_failed_starts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui::component::notification::{Notification, NotificationType};
+        use gpui::component::WindowExt as _;
+        for id in std::mem::take(&mut self.unsent.failed_behind) {
+            let Some(pane) = self.panes.iter().find(|pane| pane.identity == PaneIdentity::Draft(id)) else {
+                continue;
+            };
+            let Some(why) = pane.read(cx).draft().and_then(|draft| draft.error.clone()) else {
+                continue;
+            };
+            let show = cx.listener(move |view, _, _, cx| {
+                view.show_draft(PaneIdentity::Draft(id), cx);
+            });
+            window.push_notification(
+                Notification::new()
+                    .title("Thread not started")
+                    .message(why)
+                    .with_type(NotificationType::Error)
+                    .autohide(false)
+                    .on_click(show),
+                cx,
+            );
         }
     }
 

@@ -51,7 +51,6 @@ for _name, _result, _args in (
 QUERY_LIMITED = 0x1000
 STILL_ACTIVE = 259
 INVALID_HANDLE = wintypes.HANDLE(-1).value
-CREATE_NEW_PROCESS_GROUP = 0x0000_0200
 CREATE_NO_WINDOW = 0x0800_0000
 
 
@@ -91,8 +90,10 @@ def disowned(run, role, pid):
     if found is None:
         return f"pid {pid} is not running"
     image, created = found
-    if Path(image).resolve() != fv.BINARY.resolve():
-        return f"pid {pid} runs {image}, not {fv.BINARY}"
+    binary = Path(run.argv(role)[0])
+    # The Python that runs the wire may be a launcher for another image.
+    if role != "machine_wire" and Path(image).resolve() != binary.resolve():
+        return f"pid {pid} runs {image}, not {binary}"
     if str(created) != run.saved().get(f"{role.upper()}_STARTED"):
         return f"pid {pid} is not the {role} this run started (another creation time)"
     return None
@@ -124,10 +125,13 @@ def listens_on(pid, socket):
 
 def start(run, role, log):
     out = open(run.root / log, "w")
-    env = {**run.env(), "TERM": "dumb"}
-    child = subprocess.Popen([str(fv.BINARY), *run.role_args(role)], env=env, cwd=run.repo,
+    env = {**run.env(role), "TERM": "dumb"}
+    # What it starts takes ctrl-c, as from the desktop. A process group of its
+    # own would pass "ignore ctrl-c" on to every shell in the window.
+    kernel32.SetConsoleCtrlHandler(None, False)
+    child = subprocess.Popen(run.argv(role), env=env, cwd=run.repo,
                              stdin=subprocess.DEVNULL, stdout=out, stderr=out,
-                             creationflags=CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
+                             creationflags=CREATE_NO_WINDOW)
     run.remember(f"{role.upper()}_PID", child.pid)
     run.remember(f"{role.upper()}_STARTED", facts(child.pid)[1])
     return child
@@ -160,10 +164,10 @@ def descendants(roots):
 def stop(_args):
     run = fv.Run.current()
     failed = False
-    owned = {role: run.pid(role) for role in ("window", "server") if disowned(run, role, run.pid(role)) is None}
+    owned = {role: run.pid(role) for role in run.started() if disowned(run, role, run.pid(role)) is None}
     # Agent CLIs sit in kill-on-close jobs the Server holds; these are checked after.
     spawned = descendants(set(owned.values()))
-    for role in ("window", "server"):
+    for role in run.started():
         pid = run.pid(role)
         if role not in owned:
             print(f"skip {role}: {disowned(run, role, pid)}")
@@ -183,13 +187,7 @@ def stop(_args):
         if alive and alive[1] == created:
             failed = True
             print(f"FAIL pid {pid} the run spawned still runs: {alive[0]}")
-    logs = run.evidence / "logs"
-    if (run.root / "logs").is_dir():
-        shutil.copytree(run.root / "logs", logs, dirs_exist_ok=True)
-    logs.mkdir(parents=True, exist_ok=True)
-    for name in ("server.out", "window.out", "settings.json", "run.env"):
-        if (run.root / name).exists():
-            shutil.copy2(run.root / name, logs / name)
+    fv.keep_logs(run)
     if failed:
         print(f"FAIL kept {run.root}: a process of this run still runs")
         return 1

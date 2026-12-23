@@ -211,21 +211,18 @@ fn the_palette_toggles_the_panel(cx: &mut TestAppContext) {
     assert!(view.read_with(cx, |view, _| !view.prefs.settings.panel_shown));
 }
 
-/// A Thread's Panel opens on its Overview tab, one scroll of sections:
-/// Environment, then Changes and Context once they have something to say
-/// (no filler line stands in for them). Opening it from hidden shows it.
+/// A Thread's Panel opens on its Overview tab. With nothing to say it says
+/// so in one line, and repeats nothing of the details card. Opening it from
+/// hidden shows it.
 #[gpui::test]
-fn the_overview_is_one_scroll_of_sections(cx: &mut TestAppContext) {
+fn the_overview_says_when_it_has_nothing(cx: &mut TestAppContext) {
     let (view, cx) = solo("panel-sections", 1, 1600., cx);
     let thread = view.read_with(cx, |view, cx| view.cockpit.read(cx).threads()[0]);
-    for section in ["panel-environment-head", "panel-environment-machine"] {
-        assert!(cx.debug_bounds(section).is_some(), "{section}");
-    }
-    for section in ["panel-changes-head", "panel-context-head"] {
+    assert!(cx.debug_bounds("panel-overview-empty").is_some());
+    for section in ["panel-changes", "panel-servers", "panel-background", "panel-mcp"] {
         assert!(cx.debug_bounds(section).is_none(), "empty: {section}");
     }
     assert!(cx.debug_bounds("panel-tab-Overview").is_some(), "its one tab");
-    assert!(cx.debug_bounds("panel-pr").is_none(), "no pull request yet");
 
     view.update(cx, |view, cx| view.toggle_panel_now(cx));
     tick(cx);
@@ -261,73 +258,52 @@ fn the_pull_request_is_a_row_in_changes(cx: &mut TestAppContext) {
     assert_eq!(panel.size.width, px(SIDE_PANEL_DEFAULT_W));
 }
 
-/// The Context section reads the shown Thread's context, live: another
-/// Thread's usage is not this panel's, and showing that Thread brings its
-/// reading. It is the one context meter: the panel has no foot.
+/// The agent's local servers are over the MCP servers, a row each, and one
+/// opens in the Thread's Browser. However many MCP servers there are they
+/// are one line, until a press lists them.
 #[gpui::test]
-fn the_context_section_reads_the_shown_threads_context(cx: &mut TestAppContext) {
-    let (core, fake) = cockpit("panel-context", 2);
-    let threads = core.threads().to_vec();
+fn servers_lead_and_mcp_servers_are_one_line(cx: &mut TestAppContext) {
+    use ferrite_core::local_server::LocalServer;
+    use ferrite_core::McpStatus::{Connected, Failed, NeedsAuth};
+    let (core, fake) = cockpit("panel-servers", 1);
     bind_production_keys(cx);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    own_settings(&view, "panel-servers", cx);
     hold_nav_open(&view, cx);
     cx.simulate_resize(gpui::size(px(1600.), px(900.)));
-    view.update(cx, |view, cx| view.focus_thread(threads[0], cx));
-    tick(cx);
-    fake.streams.borrow()[1]
-        .send(SessionEvent::TokenUsage {
-            total_tokens: 99_000,
-            input_tokens: 99_000,
-            cached_input_tokens: 0,
-            output_tokens: 0,
-            reasoning_output_tokens: 0,
-            context_window: Some(200_000),
+    let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
+    let servers = (0..15)
+        .map(|at| ferrite_core::McpServer {
+            name: format!("server-{at}"),
+            status: [Failed, NeedsAuth].get(at).copied().unwrap_or(Connected),
+            error: None,
         })
-        .unwrap();
+        .collect();
+    fake.streams.borrow()[0].send(SessionEvent::McpServers { servers }).unwrap();
     tick(cx);
-    assert!(cx.debug_bounds("panel").is_some());
-    assert!(
-        cx.debug_bounds("panel-context-head").is_none(),
-        "an unshown Thread's usage is not the panel's"
-    );
-    view.update(cx, |view, cx| view.focus_thread(threads[1], cx));
-    tick(cx);
-    let head = cx.debug_bounds("panel-context-head").expect("its head");
-    let context = cx.debug_bounds("context-usage-current-99000").expect("its reading");
-    let environment = cx.debug_bounds("panel-environment-head").unwrap();
-    assert!(environment.top() < head.top() && head.top() < context.top());
-}
-
-/// Connectors, the prototype's: a row each server, `MCP · connected`
-/// under its name, the word coloured only when it needs the operator.
-#[gpui::test]
-fn connectors_list_each_server(cx: &mut TestAppContext) {
-    let (core, fake) = cockpit("panel-connectors", 1);
-    bind_production_keys(cx);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    own_settings(&view, "panel-connectors", cx);
-    hold_nav_open(&view, cx);
-    cx.simulate_resize(gpui::size(px(1600.), px(900.)));
-    let server = |name: &str, status| ferrite_core::McpServer {
-        name: name.into(),
-        status,
-        error: None,
+    let overview = view.read_with(cx, |view, _| view.panel.overview.clone());
+    let serve = |servers: Vec<LocalServer>, cx: &mut gpui::VisualTestContext| {
+        overview.update(cx, |overview, cx| overview.set_servers(thread, servers, cx));
+        tick(cx);
     };
-    fake.streams.borrow()[0]
-        .send(SessionEvent::McpServers {
-            servers: vec![
-                server("github", ferrite_core::McpStatus::Connected),
-                server("linear", ferrite_core::McpStatus::NeedsAuth),
-            ],
-        })
-        .unwrap();
+    serve(vec![LocalServer { port: 5173, process: "node".into() }], cx);
+    let server = cx.debug_bounds("panel-server-5173").expect("its row");
+    let mcp = cx.debug_bounds("panel-mcp").expect("their line");
+    assert!(server.bottom() <= mcp.top());
+    assert_eq!(mcp.size.height, px(ferrite_ui::theme::ROW), "one line");
+    assert!(cx.debug_bounds("panel-mcp-0").is_none());
+    cx.simulate_click(mcp.center(), gpui::Modifiers::none());
     tick(cx);
-    let head = cx
-        .debug_bounds("panel-connectors-head")
-        .expect("Connectors, with a server");
-    let github = cx.debug_bounds("panel-connector-0").expect("its first row");
-    let linear = cx.debug_bounds("panel-connector-1").expect("its second row");
-    assert!(head.bottom() <= github.top() && github.bottom() <= linear.top());
+    assert!(cx.debug_bounds("panel-mcp-14").is_some(), "a press lists every one");
+    cx.simulate_click(mcp.center(), gpui::Modifiers::none());
+    tick(cx);
+    assert!(cx.debug_bounds("panel-mcp-0").is_none(), "and folds them again");
+
+    cx.simulate_click(server.center(), gpui::Modifiers::none());
+    tick(cx);
+    assert!(view.read_with(cx, |view, _| view.browsers.threads.contains_key(&thread)), "its page is asked for");
+    serve(Vec::new(), cx);
+    assert!(cx.debug_bounds("panel-servers").is_none(), "gone with the last");
 }
 
 /// The branch is the panel's and the details card's: the head never says

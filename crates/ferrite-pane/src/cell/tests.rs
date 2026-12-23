@@ -61,6 +61,7 @@ fn draft_cell(
             DraftTarget::Main,
         ),
         band_focus: None,
+        landing: None,
         error: None,
     };
     let pane = cx.new(|cx| PaneView::new_draft(draft, binding, cx));

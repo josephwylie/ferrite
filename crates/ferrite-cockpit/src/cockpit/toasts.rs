@@ -76,6 +76,7 @@ impl CockpitView {
             self.visible_indices(cx)
                 .into_iter()
                 .filter_map(|index| self.panes[index].thread())
+                .chain(self.side_chat_drawn(cx))
                 .collect()
         };
         let standing = asked
@@ -90,7 +91,7 @@ impl CockpitView {
         let (wall, focused) = if asked.due.is_empty() {
             (std::time::SystemTime::UNIX_EPOCH, None)
         } else {
-            (ferrite_core::clock::system_time(), self.focused_thread(cx))
+            (ferrite_core::clock::system_time(), self.board_thread(cx))
         };
         let due = asked
             .due
@@ -188,15 +189,15 @@ impl CockpitView {
     /// Where the kit's toasts stand, as their margins from the window's
     /// right edge and foot: over the Composer of the board's lower right
     /// Pane (`lower_right`), their right edge on its box's and their foot
-    /// `TOAST_GAP` over its stack, or over what the operator answers at its
-    /// transcript's foot when they would cover it (`toast_foot`). With no
-    /// Composer there, or the Factory or the pull requests in the board's
+    /// `TOAST_GAP` over its stack, a draft's question included, or over what
+    /// the operator answers at its transcript's foot when they would cover it
+    /// (`toast_foot`). With no Composer there, or the Factory or the pull requests in the board's
     /// place, the board's lower right corner (`TOAST_FOOT`). A sheet up
     /// holds the keys and the pointer: the row under it waits, and the
     /// toasts stay home rather than rise into its card. So do they for a
     /// row scrolled out of sight, whose bounds are as it was last drawn.
     pub(super) fn toast_home(&self, window: &Window, cx: &gpui::App) -> (Pixels, Pixels) {
-        use ferrite_ui::theme::{HEAD, TOAST_BOX_RIGHT, TOAST_FOOT, TOAST_GAP};
+        use ferrite_ui::theme::{HEAD, LH_HOME_TITLE, S6, TOAST_BOX_RIGHT, TOAST_FOOT, TOAST_GAP};
         let viewport = window.viewport_size();
         // A Pane the board does not show keeps where it was last drawn.
         let panes_shown =
@@ -215,7 +216,8 @@ impl CockpitView {
                 .filter(|_| answerable && in_sight())
                 .map(|cards| (cards, answers.buttons.unwrap_or(cards)));
             let head = px(pane.y + HEAD + TOAST_GAP);
-            let foot = toast_foot(stack.top() - px(TOAST_GAP), field.right(), tall, head, answers);
+            let question = if shown.identity.draft().is_some() { LH_HOME_TITLE + S6 } else { 0. };
+            let foot = toast_foot(stack.top() - px(question + TOAST_GAP), field.right(), tall, head, answers);
             Some((field.right(), foot))
         });
         let (right, foot) = over_composer.unwrap_or_else(|| {
@@ -281,6 +283,9 @@ fn toast_foot(
         _ => home,
     }
 }
+
+/// An asked toast that stays until dismissed, by its title.
+struct LeftUp;
 
 type FreshNotice = (NoticeId, ThreadKey, bool);
 type LiveRequest = (DecisionNoticeId, ThreadKey, bool);
@@ -355,15 +360,26 @@ impl CockpitView {
                 });
             }
             Asked::Notification {
+                machine,
                 title,
                 body,
                 sound,
                 important,
             } => {
+                let title = match self.machine_label(machine, cx) {
+                    Some(machine) => format!("{machine} \u{203a} {title}"),
+                    None => title,
+                };
+                let title = SharedString::from(title);
                 let mut toast = Notification::new()
-                    .title(title)
+                    .title(title.clone())
                     .with_type(NotificationType::Info)
                     .autohide(!important);
+                // One left up is what holds now: said again, it takes the
+                // place of the last.
+                if important {
+                    toast = toast.id1::<LeftUp>(title);
+                }
                 if let Some(body) = body {
                     toast = toast.message(body);
                 }
@@ -480,15 +496,16 @@ impl CockpitView {
             Verb::OpenThread(thread) => self.land_on_thread(thread, cx),
             Verb::Open(machine, id) => {
                 self.drop_toast(machine, &ferrite_nav::notifications::RowTarget::Notice(id), cx);
-                if let Some((_, landed)) = self
+                if let Some((thread, landed)) = self
                     .cockpit
                     .update(cx, |cockpit, _| cockpit.open_notice(machine, id))
                 {
                     self.when_answered(
                         landed,
-                        |view, landed, cx| {
+                        move |view, landed, cx| {
                             if landed.is_ok() {
                                 view.sync_panes(cx);
+                                view.land_on_side_chat(thread, cx);
                                 cx.notify();
                             }
                         },
@@ -545,6 +562,7 @@ impl CockpitView {
                         move |view, landed, cx| {
                             if landed.is_ok() {
                                 view.sync_panes(cx);
+                                view.land_on_side_chat(thread, cx);
                                 view.select_subject_from_notice(thread, subject, cx);
                             } else {
                                 pending(view, cx);

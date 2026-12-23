@@ -39,6 +39,8 @@ pub(super) enum Step {
     Ask(usize, DecisionDelivery),
     /// The Decision that waits longest is allowed, denied or withdrawn.
     Answer(Option<bool>),
+    /// It is told how long all that runs has run, as a window that attaches is.
+    Running,
     /// What was logged so far reaches the disk.
     Flush,
     /// The operator shows the Subject at this place, or scrolls it back.
@@ -59,6 +61,7 @@ impl fmt::Display for Step {
             Self::Disconnect => write!(f, "-- disconnect"),
             Self::Ask(at, delivery) => write!(f, "-- ask {at} {delivery:?}"),
             Self::Answer(allowed) => write!(f, "-- answer {allowed:?}"),
+            Self::Running => write!(f, "-- running"),
             Self::Flush => write!(f, "-- flush"),
             Self::Load(at) => write!(f, "-- load {at}"),
             Self::Hide(at) => write!(f, "-- hide {at}"),
@@ -343,6 +346,15 @@ impl Lives {
                     }),
                     None => self.event(ActivityEvent::DecisionCancelled { id }),
                 }
+            }
+            Step::Running => {
+                self.clock.advance(Duration::from_secs(1));
+                let mut now = self.whole.view().now(clock::instant()).into_iter();
+                let running = |input: &ActivityInput| matches!(input, ActivityInput::Running { .. });
+                now.try_for_each(|input| match running(&input) {
+                    true => self.hear(input),
+                    false => Ok(()),
+                })
             }
             Step::Flush => {
                 self.writer.flush().unwrap();

@@ -142,5 +142,5 @@ requests remain reachable through Decision navigation.
 
 Superseded: the Subject tab strip over the transcript (`Main`, a kit tab
 per live Subagent, an `N done ▾` menu for the rest). A Subagent is reached
-from its step row, the Background work dialog and Lineage, and the head
+from its step row, the background-work line's list and Lineage, and the head
 names it in its crumbs (ADR 0039).

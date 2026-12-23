@@ -456,7 +456,7 @@ fn a_fixture_forge_answers_a_checkout_reached_through_a_link() {
     core.fixture_forge_numbered(root, 7, read.clone());
 
     assert!(core.has_forge_fixture(&linked));
-    let answer = core.review_pull_request(core.first_machine(), &linked, Some(7)).unwrap();
+    let answer = core.review_pull_request(core.first_machine(), &linked, Some(7), None).unwrap();
     assert_eq!(answer.recv().unwrap().unwrap(), read);
     let _ = std::fs::remove_dir_all(&base);
 }
@@ -1404,7 +1404,7 @@ fn deleting_a_thread_preserves_a_shared_registered_worktree() {
 }
 
 /// A Thread from before the registry, bound to an unregistered worktree,
-/// takes its clean tree with it.
+/// takes its clean tree with it, once no other Thread works there.
 #[test]
 fn deleting_a_legacy_worktree_thread_removes_its_tree() {
     let root = scratch("delete-legacy-worktree");
@@ -1428,8 +1428,11 @@ fn deleting_a_legacy_worktree_thread_removes_its_tree() {
     };
     let (thread, writer) = store.create(Provider::Claude, None, binding).unwrap();
     drop(writer);
+    let fork = store.fork(thread, None, None).unwrap();
     let mut engine = Engine::try_new(store, Box::new(Fake::default())).unwrap();
 
+    engine.delete(fork).unwrap();
+    assert!(path.exists(), "the Thread it was forked from works there");
     engine.delete(thread).unwrap();
 
     assert!(!path.exists(), "the clean tree is removed");
@@ -2994,7 +2997,11 @@ fn replacing_a_claude_session_does_not_resubmit_native_pending_work() {
         .borrow()
         .iter()
         .any(|text| text.ends_with("pending text")));
-    assert!(cockpit.thread(thread).unwrap().transcript().blocks().iter().any(|block| matches!(&block.body, Body::Notice(text) if text.contains("delivery is uncertain"))));
+    assert_eq!(
+        cockpit.take_retrieved_prompt(thread).and_then(|ask| ask.now().unwrap()).map(|(text, _)| text),
+        Some("pending text".into()),
+        "it comes back to the Composer instead"
+    );
 }
 
 /// After a failed watchdog restart the Thread sits in the cockpit with
@@ -4762,7 +4769,7 @@ fn effort_changes_in_place_and_persists() {
     let blocks = cockpit.thread(thread).unwrap().transcript().blocks();
     assert!(matches!(
         &blocks.last().unwrap().body,
-        Body::Notice(line) if line == "effort changed to max"
+        Body::Notice(line) if line == "effort changed to Max"
     ));
     // The same choice again is a no-op.
     let attempts = *fake.attempts.borrow();
@@ -4860,7 +4867,7 @@ fn an_effort_change_commits_when_the_provider_accepts_it() {
         cockpit.engine().store().peek(thread.thread()).unwrap().effort.as_deref(),
         Some("high")
     );
-    assert_eq!(last_notice(&cockpit, thread), "effort changed to high");
+    assert_eq!(last_notice(&cockpit, thread), "effort changed to High");
 }
 
 /// A change the provider refuses, or never answers, changes nothing,

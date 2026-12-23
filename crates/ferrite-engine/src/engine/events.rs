@@ -45,18 +45,11 @@ impl Hearing<'_> {
         if let SessionEvent::Queue(event) = event {
             let change = thread.native_queue.observe(event);
             if let Some(text) = change.prompt {
-                if let Err(error) = thread.writer.record_prompt(&text) {
-                    thread.report_store_error(error);
-                }
-                thread.prompt_history.append(text.clone());
                 if change.historical {
-                    update.absorb(
-                        thread
-                            .activity
-                            .apply(ActivityInput::Replay(Input::Prompt(text))),
-                        true,
-                    );
+                    let applied = thread.read_unheard(text);
+                    update.absorb(applied, true);
                 } else {
+                    thread.record_prompt(&text);
                     thread.invalidate_suggestion();
                     let sent_at = ferrite_core::clock::now_stamp();
                     let prompt_id = change.client_id.clone();
@@ -83,7 +76,7 @@ impl Hearing<'_> {
             // release, as a turn or into the running one.
             for text in std::mem::take(&mut thread.native_queue.resend) {
                 let id = client_id(thread.generation);
-                thread.awaiting.prompts.push_front(queue::Held { id, text });
+                thread.native_queue.await_session_first(queue::Held { id, text });
             }
             update.activity_changed = true;
             return;
@@ -242,15 +235,36 @@ impl Hearing<'_> {
 }
 
 impl Thread {
+    /// `text` went to its agent: it is history.
+    fn record_prompt(&mut self, text: &str) {
+        if let Err(error) = self.writer.record_prompt(text) {
+            self.report_store_error(error);
+        }
+        self.prompt_history.append(text.to_string());
+    }
+
+    /// Its agent read `text` with nobody here to hear it.
+    fn read_unheard(&mut self, text: String) -> ActivityUpdate {
+        self.record_prompt(&text);
+        self.activity.apply(ActivityInput::Replay(Input::Prompt(text)))
+    }
+
+    /// Its Session went, and what its provider had queued with it
+    /// (`Queue::disconnect`).
+    pub(super) fn queue_gone(&mut self) -> Vec<ActivityUpdate> {
+        let (provider, session) = (self.provider, self.resume.as_deref());
+        let unheard = self
+            .native_queue
+            .disconnect(provider == Provider::Codex, |ids| crate::providers::prompts_read(provider, session, ids));
+        unheard.into_iter().map(|text| self.read_unheard(text)).collect()
+    }
+
     /// Its Session said it ended: the provider's queue goes with it, and
     /// its Activity hears it go.
     pub(super) fn session_closed(&mut self, update: &mut PaneUpdate) {
         self.resend_held_on_turn_end = false;
-        if let Some(notice) = self
-            .native_queue
-            .disconnect(self.provider == Provider::Codex)
-        {
-            update.dirty.extend(self.say(notice).dirty);
+        for applied in self.queue_gone() {
+            update.absorb(applied, true);
         }
         self.end_session();
         self.history.clear();

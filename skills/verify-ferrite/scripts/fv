@@ -13,15 +13,20 @@ import re
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
+import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CHECKOUT = HERE.parent.parent.parent
 BINARY = CHECKOUT / "target" / "debug" / "ferrite"
 BUILD = ["cargo", "build", "--locked", "-p", "ferrite", "--features", "headless"]
+# With `headless` as above, so both share one build of the Server's crates.
+BUILD_GATEWAY = ["cargo", "build", "--locked", "-p", "ferrite", "-p", "ferrite-server",
+                 "--features", "ferrite/headless", "--bin", "ferrited"]
 MAC = sys.platform == "darwin"
 TEMP = Path("/tmp").resolve()
 OPERATOR_ENV = ("FERRITE_SOCKET", "FERRITE_THREAD_ID", "FERRITE_BIN")
@@ -33,7 +38,10 @@ RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,40}")
 SHOT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,80}")
 NO_RENDERER = ("no HeadlessRenderer", "render_to_image not available")
 READY_SELECTOR = "nav-search"
-HEADLESS_ONLY = ("find", "text", "focus", "resize", "drag")
+HEADLESS_ONLY = ("find", "text", "focus", "resize", "drag", "scroll")
+# A run's processes, in the order stop ends them. The `machine_` ones are the
+# second Server `fv machine` links.
+ROLES = ("window", "server", "machine_wire", "machine_gateway", "machine_server")
 # Seconds fv waits on one answer from the app or its window.
 TIMEOUT = "FV_TIMEOUT"
 
@@ -93,6 +101,7 @@ class Run:
         self.home = self.root / "home"
         self.store = self.root / "threads"
         self.repo = self.root / "repo"
+        self.machine = self.root / "machine"
         self.state = self.root / "run.env"
         self.evidence = CHECKOUT / "target" / "verify-ferrite" / run_id
         real = self.store.resolve()
@@ -114,12 +123,15 @@ class Run:
         run.operator_home = saved.get("HOME_OF") == "operator"
         return run
 
-    def env(self):
+    def store_of(self, role):
+        return self.machine / "threads" if role.startswith("machine_") else self.store
+
+    def env(self, role="server"):
         """The environment of every process of the run: its own Store, and
         its own home, so no agent setup of the operator's is read or synced,
         unless it was launched with --operator-home for signed-in agents."""
         env = {k: v for k, v in os.environ.items() if k not in OPERATOR_ENV}
-        env["FERRITE_STORE"] = str(self.store)
+        env["FERRITE_STORE"] = str(self.store_of(role))
         if self.operator_home:
             return env
         for name in AGENT_HOMES:
@@ -171,10 +183,24 @@ class Run:
             sys.stderr.write(done.stderr)
         return done
 
-    def role_args(self, role):
-        if role == "server":
-            return ["server"]
-        return ["--headless"] if self.mode == "headless" else []
+    def argv(self, role):
+        if role in ("server", "machine_server"):
+            return [str(BINARY), "server"]
+        if role == "window":
+            return [str(BINARY), *(["--headless"] if self.mode == "headless" else [])]
+        listen, public = self.saved()["MACHINE_PORTS"].split()
+        if role == "machine_gateway":
+            return [str(gateway_binary()), "remote", "serve", "--listen", f"127.0.0.1:{listen}",
+                    "--public-url", f"http://127.0.0.1:{public}", "--allow-loopback-http"]
+        return [sys.executable, str(HERE / "slow_link.py"), public, listen, self.saved()["MACHINE_KIB"]]
+
+    def started(self):
+        """The roles this run has started, in the order stop ends them."""
+        return [role for role in ROLES if self.pid(role)]
+
+
+def gateway_binary():
+    return BINARY.with_name(f"ferrited{BINARY.suffix}")
 
 
 def process(pid):
@@ -200,12 +226,16 @@ def disowned(run, role, pid):
     if facts is None:
         return f"pid {pid} is not running"
     words, env = facts
-    if not words or Path(words[0]).resolve() != BINARY.resolve():
-        return f"pid {pid} runs {words[0] if words else '?'}, not {BINARY}"
-    if words[1:] != run.role_args(role):
-        return f"pid {pid} is `{' '.join(words)}`, not `ferrite {' '.join(run.role_args(role))}`"
-    if env.get("FERRITE_STORE") != str(run.store):
-        return f"pid {pid} is on Store {env.get('FERRITE_STORE')}, not {run.store}"
+    argv = run.argv(role)
+    # Python may run as another image than sys.executable, and macOS hides
+    # its environment: the wire is told by its words, which hold its ports.
+    wire = role == "machine_wire"
+    if not words or not wire and Path(words[0]).resolve() != Path(argv[0]).resolve():
+        return f"pid {pid} runs {words[0] if words else '?'}, not {argv[0]}"
+    if words[1:] != argv[1:]:
+        return f"pid {pid} is `{' '.join(words)}`, not `{' '.join(argv)}`"
+    if not wire and env.get("FERRITE_STORE") != str(run.store_of(role)):
+        return f"pid {pid} is on Store {env.get('FERRITE_STORE')}, not {run.store_of(role)}"
     return None
 
 
@@ -229,12 +259,13 @@ def listens_on(pid, socket):
 
 
 def wait_until(what, ready, alive, seconds):
+    """What `ready` answered, once it answers something."""
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         if not alive():
             raise Refused(f"{what} exited before it answered")
-        if ready():
-            return
+        if answer := ready():
+            return answer
         time.sleep(0.25)
     raise Refused(f"{what} did not answer within {seconds}s")
 
@@ -297,11 +328,31 @@ def needs_mac(what):
 
 def start(run, role, log):
     out = open(run.root / log, "w")
-    env = {**run.env(), "TERM": "dumb"}
-    child = subprocess.Popen([str(BINARY), *run.role_args(role)], env=env, cwd=run.repo,
+    env = {**run.env(role), "TERM": "dumb"}
+    child = subprocess.Popen(run.argv(role), env=env, cwd=run.repo,
                              stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
     run.remember(f"{role.upper()}_PID", child.pid)
     return child
+
+
+def build(run, argv):
+    built = subprocess.run(argv, cwd=CHECKOUT, env=run.env(), capture_output=True, text=True)
+    run.record(argv, built, shown="cargo")
+    if built.returncode != 0:
+        sys.stderr.write(built.stderr[-4000:])
+        raise Refused(f"the build failed; see {run.evidence}")
+
+
+def seed(root):
+    """What a Server of a run starts on: a Store, scratch settings and a repo."""
+    (root / "threads").mkdir(parents=True)
+    (root / "settings.json").write_text(json.dumps(SETTINGS, indent=2) + "\n")
+    repo = root / "repo"
+    repo.mkdir()
+    (repo / "README.md").write_text("verify\n")
+    git = ["git", "-C", str(repo), "-c", "user.name=fv", "-c", "user.email=fv@localhost"]
+    for step in (["init", "-q", "-b", "main"], ["add", "README.md"], ["commit", "-q", "-m", "seed"]):
+        subprocess.run([*git, *step], check=True, capture_output=True)
 
 
 def launch(args):
@@ -316,20 +367,9 @@ def launch(args):
     if run.root.exists() or run.evidence.exists():
         raise Refused(f"run {run.id} exists; pick another run id")
     run.evidence.mkdir(parents=True)
-    built = subprocess.run(BUILD, cwd=CHECKOUT, env=run.env(), capture_output=True, text=True)
-    run.record(BUILD, built, shown="cargo")
-    if built.returncode != 0:
-        sys.stderr.write(built.stderr[-4000:])
-        raise Refused(f"the build failed; see {run.evidence}")
-
-    run.store.mkdir(parents=True)
+    build(run, BUILD)
+    seed(run.root)
     run.home.mkdir()
-    (run.root / "settings.json").write_text(json.dumps(SETTINGS, indent=2) + "\n")
-    run.repo.mkdir()
-    (run.repo / "README.md").write_text("verify\n")
-    git = ["git", "-C", str(run.repo), "-c", "user.name=fv", "-c", "user.email=fv@localhost"]
-    for step in (["init", "-q", "-b", "main"], ["add", "README.md"], ["commit", "-q", "-m", "seed"]):
-        subprocess.run([*git, *step], check=True, capture_output=True)
     run.remember("MODE", mode)
     run.remember("HOME_OF", "operator" if operator_home else "run")
     run.remember("CHECKOUT", CHECKOUT)
@@ -362,12 +402,99 @@ def settle(run):
     return server.pid, window.pid
 
 
+def free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def machine(args):
+    """Start a second Server on this computer, with a Store, gateway and repo
+    of its own, and link it to the run's window as Settings, Connections does."""
+    run = Run.current()
+    kib = args[0] if args else "0"
+    if len(args) > 1 or not kib.isdecimal():
+        raise Refused("usage: fv machine [<KiB per second>], what the window may send it, a whole number")
+    if run.mode != "headless":
+        raise Refused("machine needs the headless window (fv launch without --window)")
+    if run.machine.exists():
+        raise Refused(f"run {run.id} has its machine already; launch another run for another")
+    build(run, BUILD_GATEWAY)
+    seed(run.machine)
+    listen = free_port()
+    public = free_port() if int(kib) else listen
+    run.remember("MACHINE_KIB", kib)
+    run.remember("MACHINE_PORTS", f"{listen} {public}")
+    try:
+        code = pairing_code(run, f"http://127.0.0.1:{public}")
+        name = link_machine(run, f"http://127.0.0.1:{public}", code)
+    except Refused as refusal:
+        raise Refused(f"{refusal}; logs in {run.root}; clean up with fv stop") from None
+    print(f"machine={name} repo={run.machine / 'repo'} KiB/s={kib if int(kib) else 'unlimited'}")
+
+
+def pairing_code(run, origin):
+    """The machine's Server, its gateway and the slow wire up, and a code from it."""
+    server = start(run, "machine_server", "machine-server.out")
+    api = [str(BINARY), "project", "open", "--cwd", str(run.machine / "repo"), "--label", "machine"]
+    env = run.env("machine_server")
+    ask = lambda argv: bounded(run, argv, env=env, cwd=run.machine, capture_output=True, text=True)
+    wait_until("the machine's Server", lambda: ask(api).returncode == 0, lambda: server.poll() is None, 60)
+    gateway = start(run, "machine_gateway", "machine-gateway.out")
+    processes = [gateway]
+    if run.saved()["MACHINE_KIB"] != "0":
+        processes.append(start(run, "machine_wire", "machine-wire.out"))
+
+    def answers():
+        try:
+            with urllib.request.urlopen(f"{origin}/.well-known/ferrite/environment", timeout=5) as reply:
+                return reply.status == 200
+        except OSError:
+            return False
+
+    wait_until("the machine's gateway", answers, lambda: all(p.poll() is None for p in processes), 30)
+    paired = ask([str(gateway_binary()), "remote", "pairing", "create"])
+    if paired.returncode != 0:
+        raise Refused(f"no pairing code: {paired.stderr.strip()}")
+    return json.loads(paired.stdout)["code"]
+
+
+def link_machine(run, origin, code):
+    """Fill the window's Add Environment form, and wait until a CLI call of the
+    run reaches the machine with the credential the window kept."""
+    for step in (("key", "cmd-," if MAC else "ctrl-,"),
+                 ("click", "--selector", "settings-page-connections"),
+                 ("click", "--selector", "connection-add"),
+                 ("click", "--selector", "connection-mode-remote"),
+                 ("click", "--selector", "connection-remote-host"), ("type", "--", origin),
+                 ("click", "--selector", "connection-pairing-code"), ("type", "--", code),
+                 ("click", "--selector", "connection-submit")):
+        done = run.ferrite("window", *step, echo=False)
+        if done.returncode != 0:
+            raise Refused(f"the window refused `{shlex.join(step[:3])}`: {done.stderr.strip()}")
+
+    def saved():
+        try:
+            machines = json.loads((run.root / "settings.json").read_text()).get("machines", [])
+        except (OSError, ValueError):  # the window is replacing the file: Windows refuses the read
+            return None
+        return machines[0]["name"] if machines else None
+
+    alive = lambda: disowned(run, "window", run.pid("window")) is None
+    name = wait_until("the link (fv shot shows the form)", saved, alive, 60)
+    wait_until("the linked machine", lambda: run.ferrite("--machine", name, "thread", "list", echo=False, keep=False)
+               .returncode == 0, alive, 60)
+    run.ferrite("window", "key", "escape", echo=False)
+    return name
+
+
 def doctor(_args):
     run = Run.current()
     lines = []
     check = lambda good, text: lines.append(f"{'ok  ' if good else 'FAIL'} {text}")
     server, window = run.pid("server"), run.pid("window")
-    for role, pid in (("server", server), ("window", window)):
+    for role in dict.fromkeys(("server", "window", *run.started())):
+        pid = run.pid(role)
         why = disowned(run, role, pid)
         check(why is None, f"{role} pid {pid} is ours ({run.mode}){': ' + why if why else ''}")
     socket = run.store / "api.sock"
@@ -448,10 +575,21 @@ def shot(args):
     return done.returncode
 
 
+def keep_logs(run):
+    logs = run.evidence / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    for source, kept in ((run.root / "logs", logs), (run.machine / "logs", logs / "machine")):
+        if source.is_dir():
+            shutil.copytree(source, kept, dirs_exist_ok=True)
+    for path in (*run.root.glob("*.out"), run.root / "settings.json", run.root / "run.env"):
+        if path.exists():
+            shutil.copy2(path, logs / path.name)
+
+
 def stop(_args):
     run = Run.current()
     failed = False
-    for role in ("window", "server"):
+    for role in run.started():
         pid = run.pid(role)
         why = disowned(run, role, pid)
         if why:
@@ -464,20 +602,15 @@ def stop(_args):
         gone = process(pid) is None
         failed |= not gone
         print(f"{'ok  ' if gone else 'FAIL'} {role} pid {pid} {'stopped' if gone else 'did not exit; inspect it before killing harder'}")
-    logs = run.evidence / "logs"
-    if (run.root / "logs").is_dir():
-        shutil.copytree(run.root / "logs", logs, dirs_exist_ok=True)
-    logs.mkdir(parents=True, exist_ok=True)
-    for name in ("server.out", "window.out", "settings.json", "run.env"):
-        if (run.root / name).exists():
-            shutil.copy2(run.root / name, logs / name)
+    keep_logs(run)
     if not MAC:
+        stores = {str(run.store_of(role)) for role in ROLES}
         for entry in Path("/proc").iterdir():
             if entry.name.isdigit() and int(entry.name) != os.getpid():
                 facts = process(int(entry.name))
-                if facts and facts[1].get("FERRITE_STORE") == str(run.store):
+                if facts and facts[1].get("FERRITE_STORE") in stores:
                     failed = True
-                    print(f"FAIL pid {entry.name} still runs on this Store: {' '.join(facts[0])}")
+                    print(f"FAIL pid {entry.name} still runs on this run's Store: {' '.join(facts[0])}")
     if failed:
         print(f"FAIL kept {run.root}: a process of this run still runs")
         return 1
@@ -488,9 +621,10 @@ def stop(_args):
 
 COMMANDS = {
     "launch": launch,
+    "machine": machine,
     "doctor": doctor,
     "cli": cli,
-    **{verb: drive(verb) for verb in ("key", "type", "click", "find", "text", "focus", "resize", "drag")},
+    **{verb: drive(verb) for verb in ("key", "type", "click", "find", "text", "focus", "resize", "drag", "scroll")},
     "shot": shot,
     "stop": stop,
 }
@@ -498,6 +632,8 @@ COMMANDS = {
 USAGE = """usage: fv launch [--window] [--operator-home] [run-id]
                                         --window: the visible window, macOS only
                                         --operator-home: the operator's HOME, for signed-in agents
+       fv machine [KiB/s]               headless only; a second Server on this computer, linked;
+                                        KiB/s: the most the window sends it, for a slow upload
        fv doctor | fv stop
        fv cli -- <ferrite args>
        fv key <keys>...                 gpui syntax: cmd-, escape cmd-shift-n enter
@@ -509,6 +645,7 @@ USAGE = """usage: fv launch [--window] [--operator-home] [run-id]
        fv resize <width> <height>       headless only; window points
        fv drag --from-selector <s> | --from-x <n> --from-y <n>
                --to-selector <s> | --to-x <n> --to-y <n>   headless only
+       fv scroll <lines> [--up] --selector <s> | --x <n> --y <n>   headless only
        fv shot <name>                   macOS only for now"""
 
 

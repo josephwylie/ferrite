@@ -246,3 +246,14 @@ fn a_subagent_nobody_reads_stays_at_rest_as_its_words_are_told_whole() {
         .agent(Some("words"), ExecutionEvent::TextSnapshot { text: whole })
         .lives();
 }
+
+#[test]
+fn a_call_told_to_run_from_a_page_not_loaded_names_no_row() {
+    Story::new()
+        .prompt("ask")
+        .then([Step::Open, Step::Connect])
+        .main(None, started("long"))
+        .turns(20)
+        .then([Step::Look, Step::Running])
+        .lives();
+}
