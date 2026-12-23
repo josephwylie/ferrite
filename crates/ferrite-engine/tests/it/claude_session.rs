@@ -109,7 +109,7 @@ fn replay(name: &str) -> Vec<SessionEvent> {
 
 fn fold(events: &[SessionEvent]) -> Activity {
     let mut activity = Activity::default();
-    activity.apply(ActivityInput::Connect { generation: 1 });
+    activity.apply(ActivityInput::connect(1));
     for event in events.iter().cloned() {
         let at = Instant::now();
         activity.apply(match event {

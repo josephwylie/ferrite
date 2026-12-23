@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use ferrite_core::transcript::Input;
 use ferrite_core::{DecisionDelivery, RunState, SessionControl, SessionEvent};
 
-use super::lived::{outcome, shrink, Answers, Link, Lived, Step, IN_TURN, LINKS};
+use super::lived::{outcome, shrink, Lived, Step};
+use super::window::{Answers, Link, IN_TURN, LINKS};
 use super::world::World;
 use crate::store::compat_tests::scratch;
 use crate::store::revive_tests::Rng;
@@ -23,7 +24,8 @@ fn made_up(seed: u64) -> Vec<Step> {
     let mut steps = Vec::new();
     let mut started = BTreeSet::new();
     let mut running = BTreeSet::new();
-    for (at, line) in lines.into_iter().enumerate() {
+    let mut lines = lines.into_iter().enumerate().peekable();
+    while let Some((at, line)) = lines.next() {
         if at == open {
             // A crash can lose the last newline, once the header is there.
             let torn = at > 1 && rng.below(4) == 0;
@@ -45,7 +47,10 @@ fn made_up(seed: u64) -> Vec<Step> {
         }
         runs(&mut running, line);
         steps.push(Step::Line(line.to_owned()));
-        if at >= open {
+        // A prompt and what is known of it are heard at once.
+        let observed = |line: &str| line.starts_with(r#"{"type":"prompt_observation""#);
+        let parts = lines.peek().is_none_or(|(_, next)| !observed(next));
+        if at >= open && parts {
             steps.extend(meanwhile(&mut rng));
         }
     }
@@ -115,7 +120,7 @@ impl Call {
 fn meanwhile(rng: &mut Rng) -> Vec<Step> {
     let mut somewhere = || rng.below(5) as usize;
     let at = somewhere();
-    match rng.below(60) {
+    match rng.below(80) {
         0..=4 => vec![Step::Load(at)],
         5 => vec![Step::Load(at), Step::Look],
         6 => vec![Step::Hide(at)],
@@ -157,6 +162,25 @@ fn meanwhile(rng: &mut Rng) -> Vec<Step> {
                 message: format!("refused {}", rng.below(2)),
             }))]
         }
+        33..=36 => vec![Step::Attach(at)],
+        // One window opens and another at once: an answer to the first may
+        // still be on its way.
+        37 | 38 => vec![Step::Load(at), Step::Attach(at), Step::Load(at)],
+        39 => vec![Step::Unheard("taken unheard".into()), Step::Look, Step::Connect],
+        40 => vec![Step::HandOver],
+        41 | 42 => vec![Step::HandOff],
+        43 => vec![Step::Rewind(rng.below(3) as usize)],
+        44 | 45 => vec![Step::Nest(at)],
+        46 => vec![Step::Stick(true)],
+        47 => vec![Step::Stick(false)],
+        48 => vec![Step::Refuse],
+        49 => vec![Step::Ask(at, DecisionDelivery::Async), Step::Attach(at)],
+        50..=53 => ["a", "b"]
+            .map(|text| {
+                let text = text.into();
+                Step::Hear(Input::Event(SessionEvent::TextDelta { text }))
+            })
+            .into(),
         _ => vec![],
     }
 }

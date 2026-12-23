@@ -20,11 +20,12 @@
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ferrite_core::attachment::{Destination, Source};
 use ferrite_core::browser_annotations::{self, Annotation};
-use ferrite_reviewr::model::{Comment as ReviewComment, CommentStore};
+use ferrite_reviewr::model::{Comment as ReviewComment, CommentStore, Side};
 
 use gpui::prelude::*;
 use gpui::{
@@ -562,6 +563,14 @@ impl Composer {
     pub fn add_review_comment(&mut self, comment: ReviewComment, cx: &mut Context<Self>) {
         self.review.add(comment);
         self.edited(cx);
+    }
+
+    /// The worktree's `file` reads `now` on `side`: the review comments on it
+    /// are sent at where their lines stand there.
+    pub fn follow_review(&mut self, file: &str, side: Side, now: &Arc<str>, cx: &mut Context<Self>) {
+        if self.review.follow(file, side, now) {
+            self.edited(cx);
+        }
     }
 
     /// Drop the review comment `id` from the shelf, and only that one.

@@ -7,10 +7,11 @@ use std::ops::RangeInclusive;
 
 use serde::{Deserialize, Serialize};
 
-use super::paged::{Roster, ToldIds};
+use super::gone::Gone;
+use super::paged::Roster;
 use super::{
-    Activity, ActivityEvent, ActivityLimits, ActivityView, AgentKey, AgentStatus, ExecutionEvent,
-    Record, Start, Subject, SubjectState,
+    says, Activity, ActivityEvent, ActivityLimits, ActivityView, AgentKey, AgentStatus,
+    ExecutionEvent, Record, Start, Subject, SubjectState,
 };
 use crate::thread_log::page::{Line, Page, Place};
 use crate::transcript::{self, Input, Open};
@@ -82,7 +83,7 @@ impl Effect {
 
 /// What a line did.
 #[derive(Debug, Default)]
-pub struct Heard {
+pub struct Took {
     /// The conversation took it: it was not a repeat, nor of something
     /// retracted.
     pub taken: bool,
@@ -121,70 +122,7 @@ impl Pass {
     /// What `input` says of a Subject's content. `None` for what says only
     /// who a Subagent is.
     pub fn effect(&self, input: Input) -> Option<Effect> {
-        let Input::Event(SessionEvent::Activity(event)) = input else {
-            let rewinds = match &input {
-                Input::Rewind { prompt, .. } => Some(self.prompted_at(prompt)),
-                _ => None,
-            };
-            return Some(Effect {
-                rewinds,
-                ..Effect::of(Subject::Main, input)
-            });
-        };
-        let (subject, id, event) = match event {
-            ActivityEvent::MainContent { id, event } => (Subject::Main, id, event),
-            ActivityEvent::Content { key, id, event }
-            | ActivityEvent::HistoryContent { key, id, event } => {
-                (Subject::Subagent(self.0.resolve(&key)), id, event)
-            }
-            ActivityEvent::BackgroundTurnEnded { .. } => {
-                return Some(Effect::alone(Subject::Main, true));
-            }
-            ActivityEvent::CompletionObservation { subject, .. } => {
-                return Some(Effect::alone(self.0.resolve_subject(&subject), false));
-            }
-            ActivityEvent::Status { key, .. } => {
-                let key = self.0.resolve(&key);
-                return Some(Effect::alone(Subject::Subagent(key), true));
-            }
-            ActivityEvent::Detached { key } => {
-                let key = self.0.resolve(&key);
-                return Some(Effect::alone(Subject::Subagent(key), false));
-            }
-            ActivityEvent::Discovered(_)
-            | ActivityEvent::Coverage { .. }
-            | ActivityEvent::Decision { .. }
-            | ActivityEvent::DecisionReply { .. }
-            | ActivityEvent::DecisionCancelled { .. }
-            | ActivityEvent::Alias { .. } => return None,
-        };
-        let item = |kind: &str| id.iter().map(|id| format!("{kind}:{id}")).collect();
-        let (adds, changes): (Vec<String>, Vec<String>) = match &event {
-            ExecutionEvent::Retract { ids } => {
-                let kinds = ["text", "thinking", "other"];
-                let of = |id: &String| kinds.map(|kind| format!("{kind}:{id}"));
-                return Some(Effect {
-                    changes: ids.iter().flat_map(of).collect(),
-                    ..Effect::alone(subject, false)
-                });
-            }
-            ExecutionEvent::TextDelta { .. } => (item("text"), vec![]),
-            ExecutionEvent::TextSnapshot { .. } => (item("text"), item("text")),
-            ExecutionEvent::ThinkingDelta { .. } | ExecutionEvent::ReasoningSummaryDelta { .. } => {
-                (item("thinking"), vec![])
-            }
-            ExecutionEvent::ThinkingSnapshot { .. } => (item("thinking"), item("thinking")),
-            _ => (item("other"), vec![]),
-        };
-        let mut effect = Effect::of(subject, event.into_input());
-        effect.adds.extend(adds);
-        effect.changes.extend(changes);
-        Some(effect)
-    }
-
-    fn prompted_at(&self, prompt: &str) -> Place {
-        let target = self.0.view().main().rewind_target(prompt);
-        target.map_or(Place::at(0), |target| target.prompt.line())
+        self.0.effect(input)
     }
 
     pub fn resolve(&self, key: &AgentKey) -> AgentKey {
@@ -230,10 +168,10 @@ impl Pass {
     }
 
     /// Fold `line`, of `subject`'s content when it is of any.
-    pub fn hear(&mut self, line: Line, subject: Option<&Subject>) -> Heard {
+    pub fn hear(&mut self, line: Line, subject: Option<&Subject>) -> Took {
         let taken = !self.0.line(line).rejected;
         let state = subject.and_then(|subject| self.0.state_mut(subject));
-        Heard {
+        Took {
             taken,
             landed: state.map(SubjectState::landed).unwrap_or_default(),
         }
@@ -255,11 +193,10 @@ impl Pass {
         Some(state.carried(&state.unread()))
     }
 
-    /// What `subject` was told by id so far, for its page that starts at
-    /// `start`.
-    pub fn told_ids(&self, subject: &Subject, start: Place) -> Option<ToldIds> {
-        let state = self.state(subject)?;
-        Some(ToldIds::of(state, start))
+    /// What the rows of `subject` before `start` say, for its newest page,
+    /// which starts there.
+    pub fn gone_before(&self, subject: &Subject, start: Place) -> Option<Gone> {
+        self.state(subject).map(|state| state.gone_before(start))
     }
 
     /// Whether the next line may finish the last row of `subject`, which only
@@ -287,13 +224,12 @@ impl Pass {
     }
 
     /// Hold `page`, its Subject's newest, in place of what was here of it.
-    pub fn resume(&mut self, mut page: Page) {
+    pub fn resume(&mut self, page: Page) {
         let limits = self.0.limits;
         let subject = self.0.resolve_subject(&page.subject);
-        let told = page.told.take();
-        let (page, _) = Activity::alone(page);
-        if let (Some(told), Some(state)) = (told, self.0.state_mut(&subject)) {
-            state.adopt(page, told, limits);
+        let page = Activity::alone(page, Vec::new());
+        if let Some(state) = self.0.state_mut(&subject) {
+            state.adopt(page.state, limits);
             // The lines of the page landed when they were first heard.
             state.transcript.landed();
         }
@@ -303,6 +239,75 @@ impl Pass {
     /// nothing and goes on where the log ends.
     pub fn roster<E>(&self, rest: impl Fn(Subject) -> Result<Page, E>) -> Result<Roster, E> {
         Roster::of(&self.0, rest)
+    }
+}
+
+impl Activity {
+    /// What `input` says of a Subject's content. `None` for what says only
+    /// who a Subagent is.
+    pub(super) fn effect(&self, input: Input) -> Option<Effect> {
+        let Input::Event(SessionEvent::Activity(event)) = input else {
+            let rewinds = match &input {
+                Input::Rewind { prompt, .. } => {
+                    let target = self.view().main().rewind_target(prompt);
+                    Some(target.map_or(Place::at(0), |target| target.prompt.line()))
+                }
+                _ => None,
+            };
+            return Some(Effect {
+                rewinds,
+                ..Effect::of(Subject::Main, input)
+            });
+        };
+        let (subject, id, event) = match event {
+            ActivityEvent::MainContent { id, event } => (Subject::Main, id, event),
+            ActivityEvent::Content { key, id, event }
+            | ActivityEvent::HistoryContent { key, id, event } => {
+                (Subject::Subagent(self.resolve(&key)), id, event)
+            }
+            ActivityEvent::BackgroundTurnEnded { .. } => {
+                return Some(Effect::alone(Subject::Main, true));
+            }
+            ActivityEvent::CompletionObservation { subject, .. } => {
+                return Some(Effect::alone(self.resolve_subject(&subject), false));
+            }
+            ActivityEvent::Status { key, .. } => {
+                let key = self.resolve(&key);
+                return Some(Effect::alone(Subject::Subagent(key), true));
+            }
+            ActivityEvent::Detached { key } => {
+                let key = self.resolve(&key);
+                return Some(Effect::alone(Subject::Subagent(key), false));
+            }
+            ActivityEvent::Discovered(_)
+            | ActivityEvent::Coverage { .. }
+            | ActivityEvent::Decision { .. }
+            | ActivityEvent::DecisionReply { .. }
+            | ActivityEvent::DecisionCancelled { .. }
+            | ActivityEvent::Alias { .. } => return None,
+        };
+        let item = |kind: &str| id.iter().map(|id| format!("{kind}:{id}")).collect();
+        let (adds, changes): (Vec<String>, Vec<String>) = match &event {
+            ExecutionEvent::Retract { ids } => {
+                let kinds = ["text", "thinking", "other"];
+                let of = |id: &String| kinds.map(|kind| format!("{kind}:{id}"));
+                return Some(Effect {
+                    changes: ids.iter().flat_map(of).collect(),
+                    ..Effect::alone(subject, false)
+                });
+            }
+            ExecutionEvent::TextDelta { .. } => (item("text"), vec![]),
+            ExecutionEvent::TextSnapshot { .. } => (item("text"), item("text")),
+            ExecutionEvent::ThinkingDelta { .. } | ExecutionEvent::ReasoningSummaryDelta { .. } => {
+                (item("thinking"), vec![])
+            }
+            ExecutionEvent::ThinkingSnapshot { .. } => (item("thinking"), item("thinking")),
+            _ => (item("other"), vec![]),
+        };
+        let mut effect = Effect::of(subject, event.into_input());
+        effect.adds.extend(adds);
+        effect.changes.extend(changes);
+        Some(effect)
     }
 }
 
@@ -362,6 +367,13 @@ impl SubjectState {
             }
         }
         kept.extend(clock);
+        // A Session that ended parts a thought it left open from the next.
+        let over = |record: &Record| {
+            record.reach.is_none() && matches!(record.input, Input::Retired | Input::Revived)
+        };
+        let thinks = self.transcript.thinks().is_some_and(|row| open.rows.contains(&row));
+        let last = self.records.iter().rposition(says).filter(|_| thinks);
+        kept.extend(last.filter(|at| over(&self.records[*at])));
         kept
     }
 

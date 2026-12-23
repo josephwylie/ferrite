@@ -937,7 +937,7 @@ fn cache_restores_historical_failure_rows_without_replacing_matching_live_status
         max_children: 0,
         ..Default::default()
     });
-    activity.apply(ActivityInput::Connect { generation: 7 });
+    activity.apply(ActivityInput::connect(7));
     for state in [AgentStatus::Working, AgentStatus::Failed] {
         activity.apply(ActivityInput::Observe {
             generation: 7,

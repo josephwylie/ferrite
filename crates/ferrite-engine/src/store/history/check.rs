@@ -5,22 +5,22 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::fs::File;
-use std::io::{self, BufRead, BufReader, Seek};
+use std::io::{self, BufRead};
 use std::path::Path;
+use std::sync::Weak;
 use std::time::{Duration, Instant};
 
 use ferrite_core::activity::{
     Activity, ActivityInput, ActivityLimits, AgentStatus, ActivityView, Reader, Subject, SubjectView, ToolTiming,
 };
 use ferrite_core::header::LoadError;
+use ferrite_core::thread_log::heard::Heard;
 use ferrite_core::thread_log::page::Place;
 use ferrite_core::thread_log::Record;
 use ferrite_core::transcript::{Block, BlockId, Body};
-use ferrite_core::ThreadId;
 
 use super::track::Piece;
-use super::{LogPages, Run, CUTS};
+use super::{LogPages, Run, CUTS, END};
 
 mod facts;
 
@@ -264,7 +264,7 @@ impl Report {
         let (all, shown) = (rows(whole.transcript().blocks()), reader.rows(subject));
         let Some(left) = all.len().checked_sub(shown.len()) else {
             let what = format!("{who}: more Blocks than the log");
-            self.differ(what, all.len(), shown.len());
+            self.differ(what, &all, &shown);
             return None;
         };
         if left > 0 && reader.starts_the_log(subject) {
@@ -307,7 +307,7 @@ impl Report {
         let all = rows(view.transcript().blocks());
         let Some(left) = all.len().checked_sub(shown.len()) else {
             let what = format!("{who}: more Blocks than a reload");
-            return self.differ(what, all.len(), shown.len());
+            return self.differ(what, &all, &shown);
         };
         self.status_reloaded(view, reader, subject);
         let names = |rows: &[Row]| -> Vec<_> { rows.iter().map(|(row, _)| *row).collect() };
@@ -449,7 +449,7 @@ impl fmt::Display for Report {
 /// `LogPages::check` compares.
 pub fn index(log: &Path) -> Result<(LogPages, Duration), LoadError> {
     let began = Instant::now();
-    let history = LogPages::read(ThreadId::new(0), File::open(log)?, CUTS)?;
+    let history = LogPages::read(log, Weak::new(), CUTS)?;
     Ok((history, began.elapsed()))
 }
 
@@ -484,8 +484,7 @@ impl LogPages {
 
     /// Every record of the log, in order.
     fn each(&self, mut heard: impl FnMut(Run, Record) -> io::Result<()>) -> io::Result<()> {
-        let mut lines = BufReader::with_capacity(256 * 1024, &self.index.file);
-        lines.rewind()?;
+        let mut lines = self.index.log.lines_from(0)?;
         let mut bytes = Vec::new();
         let mut at = lines.read_until(b'\n', &mut bytes)? as u64;
         while let Some((line, record)) = super::next::<Record>(&mut lines, &mut bytes, at)? {
@@ -497,30 +496,30 @@ impl LogPages {
 
     /// What a reopen makes of the log, in order: each line, by its place, then
     /// what they timed.
-    pub(super) fn replayed(&self) -> io::Result<Vec<(Option<Place>, ActivityInput)>> {
-        let mut inputs = vec![(None, ActivityInput::Disconnect)];
+    pub(super) fn replayed(&self) -> io::Result<Vec<Heard>> {
+        let mut inputs = vec![Heard::unlogged(ActivityInput::disconnect())];
         let mut timed = Vec::new();
         self.each(|line, record| {
             timed.extend(record.durations());
             if !record.is_bookkeeping() && !matches!(record, Record::ResumeAt { .. }) {
                 let place = Some(Place::at(line.at));
-                inputs.push((place, ActivityInput::Replay(record.input())));
+                inputs.push(Heard::new(place, ActivityInput::Replay(record.input())));
             }
             Ok(())
         })?;
         inputs.extend(timed.into_iter().map(|(subject, call, took)| {
             let timings = [(call, took)].into();
-            (None, ActivityInput::RestoreTimings { subject, timings })
+            Heard::unlogged(ActivityInput::RestoreTimings { subject, timings })
         }));
-        inputs.push((None, ActivityInput::DrainHighlights));
+        inputs.push(Heard::unlogged(ActivityInput::DrainHighlights));
         Ok(inputs)
     }
 
     /// One replay of the whole log, as a reopen without limits does it.
     pub(super) fn reload(&self) -> io::Result<Activity> {
         let mut whole = Activity::placed(ActivityLimits::NONE);
-        for (place, input) in self.replayed()? {
-            whole.hear(place, input);
+        for heard in self.replayed()? {
+            whole.hear(heard);
         }
         Ok(whole)
     }
@@ -545,7 +544,7 @@ impl LogPages {
     /// Give `reader` what it lacks, which has heard all the log says.
     pub fn serve(&mut self, reader: &mut Reader) -> io::Result<()> {
         while let Some(question) = reader.ask() {
-            let answer = self.answer(&linked(question)?)?;
+            let answer = self.answer(&linked(question)?, END)?;
             let taken = reader.take(linked(answer)?);
             assert!(taken.is_some(), "it came in its turn");
         }
@@ -567,7 +566,7 @@ impl LogPages {
         let mut report = Report::default();
         let started = self.started()?;
         let began = Instant::now();
-        let opening = linked(self.opening()?)?;
+        let opening = linked(self.opening(None)?)?;
         report.read = began.elapsed();
         let began = Instant::now();
         let mut reader = Reader::open(opening);
@@ -586,7 +585,7 @@ impl LogPages {
             reader.show(subject);
             self.serve(&mut reader)?;
             report.carries(whole, &reader, subject, &started);
-            reader.hear(None, ActivityInput::DrainHighlights);
+            reader.colour();
             report.subject(whole, &reader, subject);
             report.reloads(whole, &reader, subject);
             while !reader.starts_the_log(subject) {

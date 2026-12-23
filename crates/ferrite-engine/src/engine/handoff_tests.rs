@@ -214,7 +214,7 @@ impl Mirror {
 
     fn apply(&mut self, input: &protocol::WireInput, at: Instant) {
         if let Some(input) = protocol::incoming(input, self.generation, at) {
-            if let ActivityInput::Connect { generation } = input {
+            if let ActivityInput::Connect { generation, .. } = input {
                 self.generation = generation;
             }
             self.activity.apply(input);
@@ -618,6 +618,47 @@ fn a_thread_continued_by_its_own_engine_reads_as_one_that_never_stopped() {
     let told = run.processes.all.lock().unwrap().remove(0);
     assert_eq!(told.answers, expected_told.answers, "the answer reached the provider");
     assert_eq!(told.prompts, expected_told.prompts);
+}
+
+/// The log has what was said of a question that waits, so a window that opens
+/// then is told only that it waits.
+#[test]
+fn a_question_that_waits_is_drawn_once_by_a_window_that_opens() {
+    let (origin, thread) = parked_thread("asks");
+    let mut run = Run::open(&origin, scratch("asks-watched"), thread, chrono::Local::now());
+    run.engine.send(thread, "build it".into());
+    run.started();
+    run.say(0, SessionEvent::DecisionRequested {
+        decision: Decision {
+            delivery: ferrite_core::DecisionDelivery::Async,
+            kind: Default::default(),
+            policy: Default::default(),
+            id: "ask-1".into(),
+            tool_use_id: "call-1".into(),
+            tool_name: "ask".into(),
+            description: "Which crate?".into(),
+            input: json!({}),
+            suggestions: vec![],
+        },
+    });
+    run.tick();
+
+    let mut opened = Mirror::new(thread, run.engine.store.activity_limits());
+    let mut messages = Vec::new();
+    let mut send = |message| {
+        messages.push(message);
+        Ok(())
+    };
+    run.engine.history(thread).unwrap().send(&mut send).unwrap();
+    opened.hear(&messages, run.engine.boot);
+    for mirror in [&run.mirror, &opened] {
+        let view = mirror.activity.view();
+        let rows = view.main().transcript().blocks().iter();
+        let asked = rows.filter(|row| format!("{:?}", row.body).contains("Which crate?"));
+        assert_eq!(asked.count(), 1);
+        assert_eq!(view.pending_decisions().len(), 1);
+    }
+    run.engine.halt_sessions();
 }
 
 /// A Thread whose Session is still starting cannot be frozen: it is left

@@ -5,7 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::activity::{Roster, Standing, Subject, ToldIds};
+use crate::activity::{Gone, Live, Roster, Standing, Subject};
+use crate::transcript::BlockId;
 
 use super::activity::{Execution, PersistedActivity};
 use super::{LogRecord, PersistedProgress, Record, StoredPhase};
@@ -20,6 +21,9 @@ use super::{LogRecord, PersistedProgress, Record, StoredPhase};
 pub struct Place(u64);
 
 impl Place {
+    /// After every line a log can have.
+    pub const LAST: Self = Self(u64::MAX);
+
     pub fn at(offset: u64) -> Self {
         Self(offset)
     }
@@ -76,8 +80,17 @@ pub struct Held {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Kept {
     pub span: Span,
-    /// It let the rows go and wants them back.
-    pub again: bool,
+    pub rows: Rows,
+}
+
+/// What a `Reader` has of a page's rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Rows {
+    Here,
+    /// Their names alone, which is enough: its window looks elsewhere.
+    Named,
+    /// It let them go and wants them back.
+    Wanted,
 }
 
 /// What a `Reader` lacked when the last line of the log was the one at
@@ -88,7 +101,7 @@ pub struct Answer {
     pub(crate) number: u64,
     pub(crate) read: Place,
     /// Nothing of a Subject that lacks nothing.
-    pub(crate) lacked: Vec<Lacked>,
+    pub lacked: Vec<Lacked>,
 }
 
 /// What a `Reader` lacked of one Subject.
@@ -106,6 +119,8 @@ pub enum Older {
     /// The one held that is this stretch still stands.
     Held(Span),
     Read(Page),
+    /// It changed while the window looks elsewhere: the names of its rows.
+    Named(Span, Vec<BlockId>),
 }
 
 impl Question {
@@ -122,7 +137,7 @@ impl Question {
 impl Older {
     pub fn span(&self) -> Span {
         match self {
-            Self::Held(span) => *span,
+            Self::Held(span) | Self::Named(span, _) => *span,
             Self::Read(page) => page.span,
         }
     }
@@ -137,9 +152,8 @@ pub struct Page {
     /// By the name it had where the page starts, which `stretch` may use.
     pub(crate) known_as: Subject,
     pub(crate) span: Span,
-    /// How the log leaves the Subject and what it was told by id, when this is
-    /// its newest page.
-    pub(crate) told: Option<ToldIds>,
+    /// What the rows before it say, when this is its Subject's newest page.
+    pub(crate) gone: Option<Gone>,
     pub(crate) stretch: Stretch,
 }
 
@@ -158,34 +172,50 @@ pub struct Stretch {
 }
 
 /// What opens a Thread (`Reader::open`): who its Subagents are and Main's
-/// newest page, from one read of its log.
+/// newest page, from one read of its log, and what the Thread was beside
+/// that log where it was read to.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Opening {
     pub(crate) roster: Roster,
     pub(crate) newest: Page,
+    pub(crate) live: Option<Live>,
 }
 
 impl Opening {
-    /// Both must come from one read.
-    pub fn new(roster: Roster, newest: Page) -> Self {
+    /// The two must come from one read, to where `live` is of.
+    pub fn new(roster: Roster, newest: Page, live: Option<Live>) -> Self {
         debug_assert_eq!((&newest.subject, newest.span.end), (&Subject::Main, None));
-        Self { roster, newest }
+        Self {
+            roster,
+            newest,
+            live,
+        }
     }
 }
 
 impl Page {
+    pub fn span(&self) -> Span {
+        self.span
+    }
+
+    /// The names of its rows.
+    pub fn names(self) -> Vec<BlockId> {
+        let (rows, _) = self.rows();
+        rows.iter().map(|row| row.id).collect()
+    }
+
     pub fn new(
         subject: Subject,
         known_as: Subject,
         span: Span,
+        gone: Option<Gone>,
         stretch: Stretch,
-        told: Option<ToldIds>,
     ) -> Self {
         Self {
             subject,
             known_as,
             span,
-            told,
+            gone,
             stretch,
         }
     }

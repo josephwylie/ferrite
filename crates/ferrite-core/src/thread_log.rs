@@ -18,6 +18,7 @@ use crate::transcript::Input;
 use crate::SessionEvent;
 
 pub mod activity;
+pub mod heard;
 pub mod page;
 use activity::PersistedActivity;
 
@@ -747,8 +748,8 @@ impl LogRecord {
         }))
     }
 
-    /// Extend this line with the next when the log would keep the two as
-    /// one (a run of deltas): what lets a waiting client take one line.
+    /// Extend this line with the next, a delta that goes on from it, for a
+    /// client that waits. The log keeps two, at places `heard::Heard` tells.
     pub fn coalesce(&mut self, next: &LogRecord) -> bool {
         self.0.coalesce(&next.0)
     }

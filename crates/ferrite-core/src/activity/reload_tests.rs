@@ -17,7 +17,7 @@ impl Lived {
 
     fn keeping(limits: ActivityLimits) -> Self {
         let mut live = Activity::new(limits);
-        live.apply(ActivityInput::Connect { generation: 1 });
+        live.apply(ActivityInput::connect(1));
         Self {
             live,
             log: Vec::new(),
@@ -103,7 +103,7 @@ impl Lived {
         use crate::protocol::{incoming, outgoing, Outgoing};
         let mut live = self.reloaded();
         let now = self.live.view().now(Instant::now());
-        for input in [ActivityInput::Connect { generation: 1 }].into_iter().chain(now) {
+        for input in [ActivityInput::connect(1)].into_iter().chain(now) {
             let Outgoing::Input(wire) = outgoing(&input, None) else {
                 panic!("{input:?} crosses as an input");
             };
@@ -229,7 +229,7 @@ fn a_prompt_after_a_crash_begins_a_turn() {
     });
     assert_eq!(thread.call(&subject).0, ToolState::Unavailable);
 
-    thread.live.apply(ActivityInput::Connect { generation: 1 });
+    thread.live.apply(ActivityInput::connect(1));
     thread.hear(Input::Prompt("go on".into()));
     thread.says(&a, prompt("again"));
     assert_eq!(

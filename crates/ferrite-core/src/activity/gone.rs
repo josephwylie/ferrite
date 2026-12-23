@@ -9,7 +9,7 @@ use crate::transcript::{Block, BlockId, Body, Gist, Row, Transcript};
 
 /// What the rows a Subject let go of still say.
 #[derive(Clone, Default, Serialize, Deserialize)]
-pub(super) struct Gone {
+pub struct Gone {
     /// In row order, and none of a row that is here.
     gists: Vec<Gist>,
     closing: Closing,

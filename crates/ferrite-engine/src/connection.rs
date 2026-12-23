@@ -393,8 +393,9 @@ impl Outbox {
     }
 }
 
-/// Merge `next` into `last` when both are deltas of one Thread the log
-/// would keep as one line. The merged input carries the later `seq`.
+/// Merge `next` into `last` when it is a delta that goes on from it. The
+/// merged input carries the later `seq`. Only what this names is ever merged:
+/// the log keeps two lines, so nothing told by place can be (`Heard`).
 fn merge(last: &mut ServerMessage, next: &ServerMessage) -> bool {
     let (
         ServerMessage::Input {

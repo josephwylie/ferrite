@@ -40,7 +40,7 @@ use ferrite_core::roster::{BootstrapResult, Bootstrapped, DraftId};
 use crate::session::SessionLifecycle;
 use crate::store::{Store, ThreadWriter};
 use crate::suggest::Suggestion;
-use ferrite_core::thread_log::page::Place;
+use ferrite_core::thread_log::heard::Heard;
 use ferrite_core::transcript::{Input, Transcript, Update};
 use crate::workspace;
 use crate::workspace::follow::{Follow, Move};
@@ -57,6 +57,8 @@ mod events;
 mod handoff;
 #[cfg(test)]
 mod handoff_tests;
+#[cfg(test)]
+mod start_tests;
 mod history;
 #[cfg(any(test, feature = "test-support"))]
 mod probe;
@@ -467,7 +469,7 @@ struct Journaled {
     /// What each Activity it makes retains: the Store's.
     limits: ActivityLimits,
     boot: Instant,
-    applied: Vec<ActivityInput>,
+    applied: Vec<Heard>,
     /// The Activity was replaced since the last publish: mirrors start over.
     reset: bool,
 }
@@ -486,19 +488,38 @@ impl Journaled {
 
     /// Apply `input` and log nothing: what the log says already, or never
     /// keeps. What a Thread hears goes through `Thread::take`.
-    fn apply_unlogged(&mut self, mut input: ActivityInput) -> ActivityUpdate {
+    fn apply_unlogged(&mut self, input: ActivityInput) -> ActivityUpdate {
+        self.apply_logged(Heard::unlogged(input))
+    }
+
+    /// Apply what a line of the log says already.
+    fn apply_logged(&mut self, heard: Heard) -> ActivityUpdate {
+        let place = heard.place();
+        let (input, update) = self.apply(heard.into_input());
+        self.tell(Heard::new(place, input));
+        update
+    }
+
+    /// Apply `input`, at its instant on the grid. Whoever calls this tells
+    /// the clients.
+    fn apply(&mut self, mut input: ActivityInput) -> (ActivityInput, ActivityUpdate) {
         if let ActivityInput::Main { at, .. }
         | ActivityInput::Observe { at, .. }
+        | ActivityInput::Connect { at, .. }
+        | ActivityInput::Disconnect { at }
         | ActivityInput::Answered { at, .. } = &mut input
         {
             *at = ferrite_core::protocol::instant_at(ferrite_core::protocol::ms_since(*at, self.boot), self.boot);
         }
         let update = self.activity.apply(input.clone());
+        (input, update)
+    }
+
+    fn tell(&mut self, heard: Heard) {
         // The highlighter is each side's own: a mirror drains its own.
-        if !matches!(input, ActivityInput::DrainHighlights) {
-            self.applied.push(input);
+        if !matches!(heard.input(), ActivityInput::DrainHighlights) {
+            self.applied.push(heard);
         }
-        update
     }
 
     fn view(&self) -> ActivityView<'_> {
@@ -852,8 +873,9 @@ impl Thread {
 struct Start {
     generation: u64,
     activity: Journaled,
-    /// What it heard before it had its Thread's log, for that to say.
-    owed: Vec<(ActivityInput, ActivityUpdate)>,
+    /// What it heard before it had its Thread's log, for that to say: where
+    /// among all it applied, and what came of it.
+    owed: Vec<(usize, ActivityUpdate)>,
     native_queue: queue::Queue,
     announced: announced::Announced,
 }
@@ -868,7 +890,7 @@ impl Start {
             native_queue: queue::Queue::open(dir.join("queue.json")),
             announced: announced::Announced::open(dir.join("announced.json")),
         };
-        start.take(ActivityInput::Connect { generation });
+        start.take(ActivityInput::connect(generation));
         if let Some(notice) = start.native_queue.take_unreadable() {
             start.say(notice);
         }
@@ -877,14 +899,21 @@ impl Start {
 
     /// Hear `input`, as `Thread::take` does.
     fn take(&mut self, input: ActivityInput) {
-        let applied = self.activity.apply_unlogged(input.clone());
-        self.owed.push((input, applied));
+        let applied = self.activity.apply_unlogged(input);
+        self.owed.push((self.activity.applied.len() - 1, applied));
     }
 
-    /// Have `log`, its Thread's, say what this heard.
+    /// Have `log`, its Thread's, say what this heard. A line it could not
+    /// write is still its next (`ThreadWriter::log`), and so are those after.
     fn settle(&mut self, log: &mut ThreadWriter) -> io::Result<()> {
-        let mut owed = self.owed.drain(..);
-        owed.try_for_each(|(input, applied)| log.log(&input, &applied).1)
+        let mut settled = Ok(());
+        for (at, applied) in self.owed.drain(..) {
+            let told = &mut self.activity.applied[at];
+            let (heard, written) = log.log(told.input().clone(), &applied);
+            *told = heard;
+            settled = settled.and(written);
+        }
+        settled
     }
 
     /// Say `notice`, unless its Thread was told it already: what is still so
@@ -957,7 +986,7 @@ fn read_back_inputs(
     let main = move |input| ActivityInput::Main { input, at };
     let announced = (!servers.is_empty())
         .then(|| main(Input::Event(SessionEvent::McpServers { servers })));
-    std::iter::once(ActivityInput::Disconnect)
+    std::iter::once(ActivityInput::disconnect())
         .chain(inputs)
         .chain(std::iter::once(main(Input::Revived)))
         .chain(announced)
@@ -1042,29 +1071,38 @@ impl Thread {
     }
 
     /// Hear `input`, the one way anything new reaches a Thread: its Activity
-    /// takes it and its log says so. Answers what changed, and the place of
-    /// the line that says it, by which a `Reader` hears `input` too; `None`
-    /// where the log keeps nothing of it.
-    fn take(&mut self, input: ActivityInput) -> (ActivityUpdate, Option<Place>) {
-        let applied = self.activity.apply_unlogged(input.clone());
+    /// takes it, its log says so, and its clients are told it by the place of
+    /// the line that does (`Heard`).
+    fn take(&mut self, input: ActivityInput) -> ActivityUpdate {
+        let (input, applied) = self.activity.apply(input);
         self.buffer_history(&applied);
-        let place = self.log(&input, &applied);
-        (applied, place)
-    }
-
-    fn log(&mut self, input: &ActivityInput, applied: &ActivityUpdate) -> Option<Place> {
-        let (place, written) = self.writer.log(input, applied);
+        let (heard, written) = self.writer.log(input, &applied);
+        self.activity.tell(heard);
         if let Err(error) = written {
             self.report_store_error(error);
         }
-        place
+        applied
+    }
+
+    /// Go on with `provider`, which its log says in one line, and so do its
+    /// Activity and its clients. Answers what the next prompt owes.
+    fn hand_over(
+        &mut self,
+        store: &Store,
+        provider: Provider,
+        model: Option<String>,
+        exchanges: Vec<(String, String)>,
+    ) -> Result<crate::store::Handover, LoadError> {
+        let (handover, heard) =
+            store.commit_handover(provider, model, &mut self.writer, exchanges)?;
+        self.activity.apply_logged(heard);
+        Ok(handover)
     }
 
     /// `take`, for what Main says.
     fn apply(&mut self, input: Input) -> Update {
         let at = ferrite_core::clock::instant();
-        let (applied, _) = self.take(ActivityInput::Main { input, at });
-        Self::of_main(applied)
+        Self::of_main(self.take(ActivityInput::Main { input, at }))
     }
 
     /// Say `notice` in Main's transcript, and in the log.
@@ -1338,9 +1376,7 @@ impl Thread {
     pub(super) fn ensure_activity_connected(&mut self) {
         if self.generation == 0 {
             self.generation = 1;
-            self.take(ActivityInput::Connect {
-                generation: self.generation,
-            });
+            self.take(ActivityInput::connect(self.generation));
         }
     }
 
@@ -1445,9 +1481,7 @@ impl Thread {
         self.history.clear();
         self.history_errors.clear();
         self.generation = next_generation();
-        self.take(ActivityInput::Connect {
-            generation: self.generation,
-        });
+        self.take(ActivityInput::connect(self.generation));
     }
 
     fn report_store_error(&mut self, error: io::Error) {
@@ -2581,11 +2615,8 @@ impl Engine {
         } = replacement;
         let state = self.threads.get_mut(&thread).expect("checked");
         let handover = if matches!(kind, ReplacementKind::Handover) {
-            let (handover, _) = self
-                .store
-                .commit_handover(provider, model.clone(), &mut state.writer, exchanges)
-                .map_err(ProvisionError::Store)?;
-            Some(handover)
+            let handover = state.hand_over(&self.store, provider, model.clone(), exchanges);
+            Some(handover.map_err(ProvisionError::Store)?)
         } else {
             self.store
                 .set_provider(
@@ -2610,14 +2641,6 @@ impl Engine {
                 state.carry = Some(carry_digest(handover.from, &handover.exchanges));
                 state.resume = None;
                 state.resume_lost = false;
-                // The one notice that is not `say`: the line of the switch,
-                // committed above, says it to a reload.
-                let notice =
-                    ferrite_core::thread_log::handover_notice(provider, model.as_deref());
-                state.activity.apply_unlogged(ActivityInput::Main {
-                    input: Input::Notice(notice),
-                    at: ferrite_core::clock::instant(),
-                });
             }
             ReplacementKind::Retune => {
                 if state.model != model {
@@ -5282,7 +5305,6 @@ impl Engine {
     /// the Session's connection, pending Decisions, MCP state, limits.
     /// Everything published so far is in it; inputs continue after `seq`.
     pub fn history(&mut self, thread: ThreadId) -> Option<History> {
-        use protocol::{Live, WireInput};
         // Its watcher holds it from here, before the Server next says so.
         if let Some(watched) = &mut self.watched {
             watched.insert(thread);
@@ -5306,38 +5328,12 @@ impl Engine {
         };
         let state = &self.threads[&thread];
         let view = state.activity.view();
-        let transcript = view.main().transcript();
-        let mut live = vec![WireInput::Live(Live::Connect {
-            generation: state.generation,
-        })];
-        live.extend(view.decisions().iter().map(|pending| {
-            WireInput::Live(match &pending.subject {
-                Some(Subject::Main) => Live::DecisionRequested {
-                    decision: (&pending.decision).into(),
-                },
-                subject => Live::Decision {
-                    subject: subject.as_ref().map(Into::into),
-                    decision: (&pending.decision).into(),
-                },
-            })
-        }));
-        live.push(WireInput::Live(Live::McpServers {
-            servers: transcript.mcp_servers().iter().map(Into::into).collect(),
-        }));
-        live.push(WireInput::Live(Live::RateLimits {
-            limits: transcript.rate_limits().clone(),
-        }));
-        if let Some(name) = transcript.plan() {
-            live.push(WireInput::Live(Live::AccountPlan { name: name.into() }));
-        }
-        // What runs now: the log never says, and the `Connect` above
-        // retires what it read.
-        live.extend(view.now(ferrite_core::clock::instant()).iter().filter_map(|input| {
-            match protocol::outgoing(input, None) {
-                protocol::Outgoing::Input(input) => Some(input),
-                _ => None,
-            }
-        }));
+        let live = view.beside_the_log(ferrite_core::clock::instant());
+        let live = live.iter().filter_map(|input| match protocol::outgoing(input, None) {
+            Outgoing::Input(input) => Some(input),
+            _ => None,
+        });
+        let live = live.collect();
         Some(History {
             thread,
             log,
@@ -5423,10 +5419,13 @@ impl Engine {
             published.digest_owed |= !applied.is_empty();
             // Taken, not drained: a revive's replay grows the journal to its
             // whole history, and a drained Vec keeps that capacity for good.
-            for input in applied {
+            for heard in applied {
+                let input = heard.into_input();
                 let at_ms = match &input {
                     ActivityInput::Main { at, .. }
                     | ActivityInput::Observe { at, .. }
+                    | ActivityInput::Connect { at, .. }
+                    | ActivityInput::Disconnect { at }
                     | ActivityInput::Answered { at, .. } => protocol::ms_since(*at, self.boot),
                     _ => now,
                 };
@@ -5662,9 +5661,7 @@ impl Engine {
             }
         };
         state.read_back(replay.activity_inputs());
-        state.take(ActivityInput::Connect {
-            generation: state.generation,
-        });
+        state.take(ActivityInput::connect(state.generation));
         state.activity.settle();
         state.held = true;
     }
@@ -5699,9 +5696,7 @@ impl Engine {
             return;
         }
         state.activity.activity = read.activity.activity;
-        state.take(ActivityInput::Connect {
-            generation: state.generation,
-        });
+        state.take(ActivityInput::connect(state.generation));
         state.activity.settle();
         state.held = true;
         state.read_back_at = Some(ferrite_core::clock::instant());
@@ -5928,7 +5923,7 @@ impl History {
                 Vec::new()
             }
         };
-        let inputs = std::iter::once(ActivityInput::Disconnect)
+        let inputs = std::iter::once(ActivityInput::disconnect())
             .chain(replay)
             .filter_map(|input| match protocol::outgoing(&input, None) {
                 Outgoing::Input(input) => Some(input),

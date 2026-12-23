@@ -2,8 +2,7 @@
 //! into pieces, and the pages those pieces make.
 
 use std::collections::{BTreeMap, HashMap};
-use std::fs::File;
-use std::io::{self, Seek, SeekFrom};
+use std::io;
 use std::ops::Range;
 
 use ferrite_core::activity::{ActivityEvent, AgentKey, Effect, Pass, Subject};
@@ -12,8 +11,9 @@ use ferrite_core::thread_log::LogRecord;
 use ferrite_core::transcript::Input;
 use ferrite_core::SessionEvent;
 
+use super::log::Log;
 use super::track::{Piece, Track};
-use super::{read, Run};
+use super::Run;
 use crate::store::resumption::Resumption;
 
 /// Every Subject's history, by the name it goes by where the log ends.
@@ -59,7 +59,7 @@ impl Tracks {
 /// The log so far, line by line.
 pub(super) struct Index {
     /// Read again where a line reaches back past a cut.
-    pub file: File,
+    pub log: Log,
     /// How long a piece grows before the next begins.
     piece: u64,
     pub pass: Pass,
@@ -70,15 +70,23 @@ pub(super) struct Index {
 }
 
 impl Index {
-    pub fn new(file: File, piece: u64) -> Self {
+    pub fn new(log: Log, piece: u64) -> Self {
         Self {
-            file,
+            log,
             piece,
             pass: Pass::default(),
             tracks: Tracks::new(),
             resumption: Resumption::default(),
             last: Place::at(0),
         }
+    }
+
+    /// Forget all that was read.
+    pub fn clear(&mut self) {
+        self.pass = Pass::default();
+        self.tracks = Tracks::new();
+        self.resumption = Resumption::default();
+        self.last = Place::at(0);
     }
 
     pub fn take(&mut self, line: Run, record: LogRecord) -> io::Result<()> {
@@ -215,7 +223,7 @@ impl Index {
         let read = |mut runs: Vec<Run>| -> io::Result<Vec<Line>> {
             runs.sort_unstable();
             runs.dedup();
-            read(&self.file, &runs)
+            self.log.lines(&runs)
         };
         let stretch = Stretch {
             standing: first.standing.clone(),
@@ -224,7 +232,7 @@ impl Index {
             owed: read(owed)?,
         };
         let start = Place::at(first.start);
-        let told = next.is_none().then(|| self.pass.told_ids(subject, start));
+        let gone = next.is_none().then(|| self.pass.gone_before(subject, start));
         let span = Span {
             start,
             end: next.map(Place::at),
@@ -235,8 +243,8 @@ impl Index {
             subject.clone(),
             known_as,
             span,
+            gone.flatten(),
             stretch,
-            told.flatten(),
         ))
     }
 
@@ -245,12 +253,8 @@ impl Index {
         let Some(track) = self.tracks.of(subject) else {
             return Ok(());
         };
-        // The pass over the log reads on from where it was.
-        let mut file = &self.file;
-        let reading = file.stream_position()?;
         let last = track.pieces.len() - 1;
         let page = self.page(subject, track, last..last + 1)?;
-        file.seek(SeekFrom::Start(reading))?;
         self.pass.resume(page);
         Ok(())
     }

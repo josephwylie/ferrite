@@ -281,7 +281,7 @@ mod tests {
         let key = |native| AgentKey::new(Provider::Claude, "root", native);
         let at = std::time::Instant::now();
         let mut activity = Activity::default();
-        activity.apply(ActivityInput::Connect { generation: 1 });
+        activity.apply(ActivityInput::connect(1));
         let mut info = AgentInfo::new(key("Atlas"));
         info.name = Some("Atlas".into());
         info.parent = Some(Subject::Main);
@@ -340,7 +340,7 @@ mod tests {
     fn a_parent_stopped_with_escape_reads_stopped() {
         let ended = |outcome| {
             let mut activity = Activity::default();
-            activity.apply(ActivityInput::Connect { generation: 1 });
+            activity.apply(ActivityInput::connect(1));
             activity.apply(ActivityInput::Main {
                 input: ferrite_core::transcript::Input::Event(
                     ferrite_core::SessionEvent::TurnEnded { outcome, cost_usd: None },

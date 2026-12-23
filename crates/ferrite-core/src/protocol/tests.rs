@@ -2426,7 +2426,10 @@ fn samples() -> Vec<(&'static str, Sample)> {
         ("reply_tree_unmade_failed", Sample::Server(ServerMessage::Reply { id: 325, ok: Some(Done::Tree { reply: crate::tree::Reply::Unmade(crate::tree::Refusal::Failed { error: "Access is denied. (os error 5)".into() }) }), error: None })),
         ("command_changes_read", command(315, Op::Changes { request: crate::changes::Request::Read { root: "/workspace".into(), scope: crate::changes::Scope::Against("main".into()) } })),
         ("command_changes_stage", command(316, Op::Changes { request: crate::changes::Request::SetStaged { root: "/workspace".into(), path: "a.rs".into(), staged: true } })),
-        ("reply_changes_read", Sample::Server(ServerMessage::Reply { id: 315, ok: Some(Done::Changes { reply: crate::changes::Reply::Read { files: vec![], branches: vec!["main".into()], staged: vec!["a.rs".into()] } }), error: None })),
+        ("reply_changes_read", Sample::Server(ServerMessage::Reply { id: 315, ok: Some(Done::Changes { reply: crate::changes::Reply::Read { files: vec![], branches: vec!["main".into()], staged: vec!["a.rs".into()], revision: None } }), error: None })),
+        ("command_changes_revision", command(317, Op::Changes { request: crate::changes::Request::Revision { root: "/workspace".into() } })),
+        ("reply_changes_read_revision", Sample::Server(ServerMessage::Reply { id: 318, ok: Some(Done::Changes { reply: crate::changes::Reply::Read { files: vec![], branches: vec![], staged: vec![], revision: Some("1766400000000000000".into()) } }), error: None })),
+        ("reply_changes_revision", Sample::Server(ServerMessage::Reply { id: 317, ok: Some(Done::Changes { reply: crate::changes::Reply::Revision { revision: Some("1766400000000000000".into()) } }), error: None })),
         ("reply_changes_stage", Sample::Server(ServerMessage::Reply { id: 316, ok: Some(Done::Changes { reply: crate::changes::Reply::Staged }), error: None })),
         ("command_file_operation_read", command(301, Op::FileOperation {
             request: crate::file_operations::Request::Read { root: "/workspace".into(), path: "/workspace/main.rs".into() },
@@ -4177,6 +4180,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
             live(
                 12,
                 Live::Decision {
+                    pending: false,
                     subject: Some(WireSubject::Subagent {
                         key: "[\"codex\",\"root\",\"t2\"]".into(),
                     }),
@@ -4939,8 +4943,8 @@ fn applied_inputs_survive_the_wire() {
             key: AgentKey::from_stored("[\"claude\",\"r\",\"a\"]".into()),
             state: crate::activity::AgentStatus::Idle,
         }),
-        ActivityInput::Connect { generation: 3 },
-        ActivityInput::Disconnect,
+        ActivityInput::Connect { generation: 3, at },
+        ActivityInput::Disconnect { at },
         ActivityInput::Prompted(subject.clone()),
         ActivityInput::AnswerSubmitted {
             handle: (&handle()).into(),

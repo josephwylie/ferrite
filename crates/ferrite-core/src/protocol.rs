@@ -605,6 +605,10 @@ pub enum Op {
     ReviewPullRequestDiff {
         path: PathBuf,
         number: u64,
+        /// That pull request's address, which names its repository: a
+        /// fork's clone has two.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
     },
     /// The branch's commits since its base at `path`, for a review's
     /// commits scope (ADR 0021). Replied `commits`.
@@ -2980,6 +2984,10 @@ pub enum Live {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         subject: Option<WireSubject>,
         decision: WireDecision,
+        /// It waited before the client came, and the history before this has
+        /// what was said of it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pending: bool,
     },
     DecisionReply {
         id: String,
@@ -3415,10 +3423,15 @@ pub fn outgoing(input: &ActivityInput, duration: Option<Duration>) -> Outgoing {
         .map_or(Outgoing::Local, |record| {
             Outgoing::Input(WireInput::Replay(WireRecord::Known(Box::new(record))))
         }),
-        ActivityInput::Connect { generation } => live(Live::Connect {
+        ActivityInput::Connect { generation, .. } => live(Live::Connect {
             generation: *generation,
         }),
-        ActivityInput::Disconnect => live(Live::Disconnect),
+        ActivityInput::Disconnect { .. } => live(Live::Disconnect),
+        ActivityInput::Pending { subject, decision } => live(Live::Decision {
+            subject: subject.as_ref().map(Into::into),
+            decision: decision.into(),
+            pending: true,
+        }),
         ActivityInput::Prompted(subject) => live(Live::Prompted {
             subject: subject.into(),
         }),
@@ -3579,6 +3592,7 @@ fn live_activity(event: &ActivityEvent) -> Option<Live> {
         ActivityEvent::Decision { subject, decision } => Live::Decision {
             subject: subject.as_ref().map(Into::into),
             decision: decision.into(),
+            pending: false,
         },
         ActivityEvent::DecisionReply { id, error } => Live::DecisionReply {
             id: id.clone(),
@@ -3638,8 +3652,9 @@ pub fn incoming(
                 },
                 Live::Connect { generation } => ActivityInput::Connect {
                     generation: *generation,
+                    at,
                 },
-                Live::Disconnect => ActivityInput::Disconnect,
+                Live::Disconnect => ActivityInput::Disconnect { at },
                 Live::Prompted { subject } => ActivityInput::Prompted(subject.try_into().ok()?),
                 Live::AnswerSubmitted { handle } => ActivityInput::AnswerSubmitted {
                     handle: handle.into(),
@@ -3652,13 +3667,21 @@ pub fn incoming(
                 Live::DecisionRequested { decision } => main(SessionEvent::DecisionRequested {
                     decision: decision.try_into().ok()?,
                 }),
-                Live::Decision { subject, decision } => observe(ActivityEvent::Decision {
-                    subject: match subject {
+                Live::Decision {
+                    subject,
+                    decision,
+                    pending,
+                } => {
+                    let subject = match subject {
                         Some(subject) => Some(subject.try_into().ok()?),
                         None => None,
-                    },
-                    decision: decision.try_into().ok()?,
-                }),
+                    };
+                    let decision = decision.try_into().ok()?;
+                    match pending {
+                        true => ActivityInput::Pending { subject, decision },
+                        false => observe(ActivityEvent::Decision { subject, decision }),
+                    }
+                }
                 Live::DecisionReply { id, error } => observe(ActivityEvent::DecisionReply {
                     id: id.clone(),
                     error: error.clone(),

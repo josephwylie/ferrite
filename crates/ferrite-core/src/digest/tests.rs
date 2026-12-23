@@ -18,7 +18,7 @@ fn wall_card(transcript: &Transcript, decision: Option<&Decision>) -> WallCard {
 /// A Thread's Activity with a live Session, the operator's prompt out.
 fn asked(prompt: &str) -> Activity {
     let mut activity = Activity::default();
-    activity.apply(ActivityInput::Connect { generation: 1 });
+    activity.apply(ActivityInput::connect(1));
     activity.apply(ActivityInput::Main {
         input: Input::Prompt(prompt.into()),
         at: crate::clock::instant(),

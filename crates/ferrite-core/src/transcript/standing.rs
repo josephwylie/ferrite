@@ -307,19 +307,6 @@ impl Transcript {
 }
 
 impl Runtime {
-    /// This, which a log says, with what no log says from `live`.
-    pub(crate) fn live_as(self, live: Runtime) -> Self {
-        Self {
-            status: live.covered.map_or(self.status, |_| live.status),
-            covered: live.covered.map(|_| self.status),
-            turn_started: live.turn_started,
-            settled_at: live.settled_at,
-            live: live.live,
-            session: live.session,
-            ..self
-        }
-    }
-
     /// Take the calls that run in `transcript` for those that do.
     pub(crate) fn run_calls_of(&mut self, transcript: &Transcript) {
         self.running_calls = transcript.runtime().running_calls;

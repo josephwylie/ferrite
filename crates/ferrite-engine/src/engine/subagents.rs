@@ -1227,7 +1227,7 @@ fn record_activity(
     at: Instant,
     update: Option<&mut PaneUpdate>,
 ) {
-    let (applied, _) = thread.take(ActivityInput::Observe {
+    let applied = thread.take(ActivityInput::Observe {
         generation: thread.generation,
         event,
         at,

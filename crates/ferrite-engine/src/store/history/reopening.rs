@@ -7,7 +7,7 @@ use ferrite_core::activity::RewindTarget;
 use ferrite_core::thread_log::page::Place;
 use ferrite_core::thread_log::{LogRecord, Record};
 
-use super::{read, LogPages, Run};
+use super::{LogPages, Run, END};
 use crate::store::resumption::{Exchanges, Handover, ResumePoint, Switch};
 
 /// How a Thread that opens goes on with its provider.
@@ -25,8 +25,9 @@ pub struct Reopening {
 }
 
 impl LogPages {
+    /// Of all its log, which nothing goes on writing until the Thread opens.
     pub fn reopening(&mut self) -> io::Result<Reopening> {
-        self.catch_up()?;
+        self.read_on(END)?;
         let resumption = &self.index.resumption;
         Ok(Reopening {
             resume: resumption.session().map(str::to_owned),
@@ -38,9 +39,13 @@ impl LogPages {
     }
 
     /// Where a rewind to before the prompt sent under `id` cuts, and the words
-    /// of that prompt.
-    pub fn rewind_target(&mut self, id: &str) -> io::Result<Option<(RewindTarget, String)>> {
-        self.catch_up()?;
+    /// of that prompt, in the log before `end` (`answer`).
+    pub fn rewind_target(
+        &mut self,
+        id: &str,
+        end: Place,
+    ) -> io::Result<Option<(RewindTarget, String)>> {
+        self.read_on(end)?;
         let main = self.index.pass.view().main();
         let Some(target) = main.rewind_target(id) else {
             return Ok(None);
@@ -71,7 +76,7 @@ impl LogPages {
             let end = piece
                 .lines
                 .partition_point(|line| line.at < owed.at.offset());
-            for line in read(&self.index.file, &piece.lines[..end])? {
+            for line in self.index.log.lines(&piece.lines[..end])? {
                 exchanges.observe(line.record.as_ref());
             }
         }
@@ -87,7 +92,7 @@ impl LogPages {
         let main = &self.index.tracks.main;
         let places = places.into_iter();
         let runs: Vec<Run> = places.filter_map(|at| main.line_at(at)).collect();
-        let lines = read(&self.index.file, &runs)?;
+        let lines = self.index.log.lines(&runs)?;
         Ok(lines.into_iter().map(|line| line.record).collect())
     }
 }

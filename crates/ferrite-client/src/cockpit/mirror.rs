@@ -256,7 +256,7 @@ impl Mirror {
             | ActivityInput::Running { .. } => true,
             _ => false,
         };
-        if let ActivityInput::Connect { generation } = input {
+        if let ActivityInput::Connect { generation, .. } = input {
             self.generation = generation;
         }
         update.absorb(self.activity.apply(input), content_changed);

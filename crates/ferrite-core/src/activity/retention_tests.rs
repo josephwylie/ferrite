@@ -351,7 +351,7 @@ fn trimmed_histories_read_as_rebuilds(seeds: u64) {
             ..ActivityLimits::default()
         };
         let mut activity = Activity::new(limits);
-        activity.apply(ActivityInput::Connect { generation: 1 });
+        activity.apply(ActivityInput::connect(1));
         let key = AgentKey::new(Provider::Codex, "root", "child");
         let mut info = AgentInfo::new(key.clone());
         info.parent = Some(Subject::Main);
@@ -458,7 +458,7 @@ fn a_rebuild_starts_no_turn_with_history_content() {
     };
     let text = |text: &str| text.to_owned();
     let mut activity = Activity::default();
-    activity.apply(ActivityInput::Connect { generation: 1 });
+    activity.apply(ActivityInput::connect(1));
     for event in [
         ActivityEvent::HistoryContent {
             key: key.clone(),
@@ -509,7 +509,7 @@ fn a_rebuild_leaves_joined_names_as_the_join_did() {
     };
     let text = |text: &str| text.to_owned();
     let mut activity = Activity::default();
-    activity.apply(ActivityInput::Connect { generation: 1 });
+    activity.apply(ActivityInput::connect(1));
     let mut rows = |event: ActivityEvent| -> Vec<_> {
         let update = activity.apply(ActivityInput::Observe {
             generation: 1,
@@ -568,7 +568,7 @@ fn a_join_of_silent_names_says_nothing_of_a_third() {
     };
     let steers = |silent: Vec<ActivityEvent>| -> Vec<_> {
         let mut activity = Activity::default();
-        activity.apply(ActivityInput::Connect { generation: 1 });
+        activity.apply(ActivityInput::connect(1));
         let said = [prompt(&a, "one")]
             .into_iter()
             .chain(silent)
@@ -605,7 +605,7 @@ fn each_turn_a_subagent_fails_ends_with_a_row_live_replayed_and_rebuilt() {
         state: AgentStatus::Failed,
     };
     let (mut live, mut replayed) = (Activity::default(), Activity::default());
-    live.apply(ActivityInput::Connect { generation: 1 });
+    live.apply(ActivityInput::connect(1));
     let mut hear = |event: ActivityEvent| {
         live.apply(ActivityInput::Observe {
             generation: 1,
@@ -660,7 +660,7 @@ fn a_steer_under_one_name_stays_one_once_two_join() {
             content_bytes_per_subject: 300,
             ..ActivityLimits::default()
         });
-        activity.apply(ActivityInput::Connect { generation: 1 });
+        activity.apply(ActivityInput::connect(1));
         let mut prompts = |event: &ActivityEvent| -> Vec<_> {
             let update = activity.apply(ActivityInput::Observe {
                 generation: 1,
@@ -726,7 +726,7 @@ fn a_record_streaming_into_a_trimmed_block_is_rebuilt_not_lost() {
 fn a_finished_calls_payload_is_held_as_its_bounded_preview() {
     let limits = ActivityLimits::default();
     let mut activity = Activity::new(limits);
-    activity.apply(ActivityInput::Connect { generation: 1 });
+    activity.apply(ActivityInput::connect(1));
     let main = |activity: &mut Activity, event: SessionEvent| {
         activity.apply(ActivityInput::Main {
             input: Input::Event(event),
@@ -946,7 +946,7 @@ fn joined_names_read_the_same_live_replayed_and_rebuilt() {
                 .chain(after.clone())
                 .chain([words.clone()]);
             let (mut live, mut replayed) = (Activity::default(), Activity::default());
-            live.apply(ActivityInput::Connect { generation: 1 });
+            live.apply(ActivityInput::connect(1));
             for event in heard {
                 live.apply(ActivityInput::Observe {
                     generation: 1,
@@ -1024,7 +1024,7 @@ fn a_join_keeps_what_a_running_call_has_printed() {
         for (from, to) in [(&a, &b), (&b, &a)] {
             let case = format!("{state:?}, then {from:?} is {to:?}");
             let (mut live, mut replayed) = (Activity::default(), Activity::default());
-            live.apply(ActivityInput::Connect { generation: 1 });
+            live.apply(ActivityInput::connect(1));
             let mut both = |event| {
                 hear(&mut live, &mut replayed, event);
                 assert_eq!(rows(&live), rows(&replayed), "{case}");

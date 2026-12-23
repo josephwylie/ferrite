@@ -2,7 +2,7 @@
 //! and its index, against one replay of all of its log.
 
 use std::collections::BTreeSet;
-use std::io::{self, Read, Seek};
+use std::io::{self, Read};
 
 use ferrite_core::activity::{Activity, ActivityView, Subject};
 use ferrite_core::digest::Digest;
@@ -10,7 +10,7 @@ use ferrite_core::header::LoadError;
 use ferrite_core::ThreadId;
 
 use super::{subjects, who, Report};
-use crate::store::history::LogPages;
+use crate::store::history::{LogPages, END};
 
 /// `view` as every window reads it, showing `subject` in its place.
 fn digest(view: ActivityView, subject: &Subject, boot: std::time::Instant) -> Digest {
@@ -76,8 +76,8 @@ impl LogPages {
         whole: &Activity,
         report: &mut Report,
     ) -> Result<(), LoadError> {
-        let snapshot = crate::store::parse(ThreadId::new(0), &self.bytes()?)?.snapshot;
         let read = self.reopening()?;
+        let snapshot = crate::store::parse(ThreadId::new(0), &self.bytes()?)?.snapshot;
         let owes = |handover: crate::store::Handover| (handover.from, handover.exchanges);
         let owed = snapshot.last_handover().filter(|last| !last.delivered);
         let all = [
@@ -112,7 +112,7 @@ impl LogPages {
                 let words = main.transcript().prompt(target.prompt);
                 (words.unwrap_or_default().to_owned(), target)
             });
-            let paged = self.rewind_target(&id)?;
+            let paged = self.rewind_target(&id, END)?;
             let paged = paged.map(|(target, words)| (words, target));
             if all != paged {
                 report.differ("what a rewind goes back to".into(), all, paged);
@@ -123,10 +123,9 @@ impl LogPages {
 
     /// The log as far as it was read.
     fn bytes(&self) -> io::Result<Vec<u8>> {
-        let mut file = &self.index.file;
-        file.rewind()?;
         let mut bytes = Vec::new();
-        file.take(self.end).read_to_end(&mut bytes)?;
+        let lines = self.index.log.lines_from(0)?;
+        lines.take(self.end).read_to_end(&mut bytes)?;
         Ok(bytes)
     }
 }

@@ -1118,7 +1118,7 @@ mod tests {
 
         let mut activity = Activity::default();
         let at = Instant::now();
-        activity.apply(ActivityInput::Connect { generation: 1 });
+        activity.apply(ActivityInput::connect(1));
 
         let apply_all = |activity: &mut Activity, events: Vec<SessionEvent>| {
             for event in events {

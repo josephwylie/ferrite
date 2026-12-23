@@ -541,7 +541,7 @@ fn push_range(ranges: &mut Vec<CharRange>, pos: u32, len: u32) {
 const FOLD_MARGIN: usize = 3;
 
 /// Fold each long context run, keeping `FOLD_MARGIN` lines by every change and file end.
-fn collapse_context(rows: &[Row]) -> Vec<Row> {
+pub fn collapse_context(rows: &[Row]) -> Vec<Row> {
     let n = rows.len();
     let mut keep = vec![false; n];
     for (i, row) in rows.iter().enumerate() {

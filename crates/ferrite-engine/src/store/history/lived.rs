@@ -3,23 +3,24 @@
 //! window looks, it shows what a Thread that has all of its log shows, and
 //! what a reload of that log would.
 
-use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::rc::Rc;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::{Duration, Instant};
 
 use ferrite_core::activity::{
-    Activity, ActivityEvent, ActivityInput, ActivityLimits, ActivityUpdate, Reader, Subject,
+    Activity, ActivityEvent, ActivityInput, ActivityLimits, AgentInfo, AgentKey, Subject,
 };
 use ferrite_core::clock::{self, ThreadFixture};
-use ferrite_core::thread_log::page::{Answer, Place, Question};
+use ferrite_core::provider::Provider;
+use ferrite_core::thread_log::heard::Heard;
 use ferrite_core::thread_log::LogRecord;
-use ferrite_core::transcript::{Block, BlockId, Input, Status};
+use ferrite_core::transcript::{Input, Status};
 use ferrite_core::{Decision, DecisionDelivery, SessionEvent, ThreadId};
 
-use super::check::{linked, roster, subjects, Report};
+use super::check::{linked, subjects};
 use super::tests::{read, WAYS};
+use super::window::{Answers, Link, Paged, VIEWPORT};
 use super::{Cuts, LogPages};
 use crate::store::compat_tests::scratch;
 use crate::store::{Store, ThreadWriter};
@@ -40,6 +41,23 @@ pub(super) enum Step {
     Ask(usize, DecisionDelivery),
     /// The Decision that waits longest is allowed, denied or withdrawn.
     Answer(Option<bool>),
+    /// The operator answers the one that waits longest, and the provider
+    /// refuses to take the answer.
+    Refuse,
+    /// The agent took a prompt while nobody listened to it, and no turn ran.
+    Unheard(String),
+    /// The Thread goes on with another provider.
+    HandOver,
+    /// Its Server is replaced by another, its Session running on.
+    HandOff,
+    /// It goes back to before a prompt, this many back, whatever runs.
+    Rewind(usize),
+    /// The Subject at this place starts a Subagent.
+    Nest(usize),
+    /// The disk takes no more, or does again.
+    Stick(bool),
+    /// Of every two windows, the one at this place opens anew.
+    Attach(usize),
     /// It is told how long all that runs has run, as a window that attaches is.
     Running,
     /// What was logged so far reaches the disk.
@@ -64,6 +82,14 @@ impl fmt::Display for Step {
             Self::Disconnect => write!(f, "-- disconnect"),
             Self::Ask(at, delivery) => write!(f, "-- ask {at} {delivery:?}"),
             Self::Answer(allowed) => write!(f, "-- answer {allowed:?}"),
+            Self::Refuse => write!(f, "-- refuse"),
+            Self::Unheard(text) => write!(f, "-- unheard {text}"),
+            Self::HandOver => write!(f, "-- hand over"),
+            Self::HandOff => write!(f, "-- hand off"),
+            Self::Rewind(back) => write!(f, "-- rewind {back}"),
+            Self::Nest(at) => write!(f, "-- nest {at}"),
+            Self::Stick(stuck) => write!(f, "-- stick {stuck}"),
+            Self::Attach(at) => write!(f, "-- attach {at}"),
             Self::Running => write!(f, "-- running"),
             Self::Flush => write!(f, "-- flush"),
             Self::Load(at) => write!(f, "-- load {at}"),
@@ -74,322 +100,12 @@ impl fmt::Display for Step {
     }
 }
 
-/// How often a Reader took an answer, and dropped one.
-#[derive(Debug, Default, Clone, Copy)]
-pub(super) struct Answers {
-    pub taken: usize,
-    pub dropped: usize,
-}
-
 /// A Thread that showed the same all along.
 pub(super) struct Lived {
     pub answers: Answers,
     /// What the rows of Main hold in the end.
     pub rows: Vec<String>,
     pub status: Status,
-}
-
-/// What becomes of what a Reader is sent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Link {
-    /// It comes in its turn, this many messages behind.
-    InTurn(usize),
-    /// As `InTurn`, but for the answers: they overtake what was sent before
-    /// them, wait for what is sent after, come twice, or are lost.
-    Astray(usize),
-}
-
-/// Those that lose no answer: each has to be taken.
-pub(super) const IN_TURN: [Link; 3] = [Link::InTurn(0), Link::InTurn(3), Link::InTurn(17)];
-
-pub(super) const LINKS: [Link; 5] = [
-    Link::InTurn(0),
-    Link::Astray(0),
-    Link::InTurn(3),
-    Link::Astray(6),
-    Link::InTurn(17),
-];
-
-enum Sent {
-    /// When it was said, which is what a clock reads as it is heard.
-    Heard(Duration, Option<Place>, ActivityInput),
-    Answered(Answer),
-}
-
-/// How many rows a window shows at once.
-const VIEWPORT: usize = 3;
-
-/// The rows a window drew of each Subject: it knows what its Reader's
-/// updates tell it and no more.
-type Window = BTreeMap<Subject, BTreeMap<BlockId, Option<Block>>>;
-
-/// One Reader and its window, and the Store's side that answers it.
-struct Paged {
-    cuts: Cuts,
-    most: usize,
-    link: Link,
-    clock: Rc<ThreadFixture>,
-    history: LogPages,
-    reader: Reader,
-    window: Window,
-    /// The first row the window looks at, of each Subject it scrolled.
-    looks: BTreeMap<Subject, BlockId>,
-    /// On its way, the oldest first.
-    sent: VecDeque<Sent>,
-    /// An answer that comes when more was sent.
-    late: Option<Answer>,
-    /// How many answers on their way are to a question it asked again since.
-    stale: usize,
-    asked: usize,
-    answers: Answers,
-    /// For each Subject that shows, how many rows were not here then. Whatever
-    /// it hears later, no more than those may be missing.
-    missing: BTreeMap<Subject, usize>,
-}
-
-impl Paged {
-    fn open(
-        store: &Store,
-        id: ThreadId,
-        writer: &ThreadWriter,
-        clock: &Rc<ThreadFixture>,
-        (cuts, most): (Cuts, usize),
-        link: Link,
-    ) -> Self {
-        let mut history = store.log_pages_cut(id, writer, cuts).unwrap();
-        let mut reader = Reader::open(linked(history.opening().unwrap()).unwrap());
-        reader.grow_to(most);
-        let mut paged = Self {
-            cuts,
-            most,
-            link,
-            clock: clock.clone(),
-            history,
-            reader,
-            window: BTreeMap::new(),
-            looks: BTreeMap::new(),
-            sent: VecDeque::new(),
-            late: None,
-            stale: 0,
-            asked: 0,
-            answers: Answers::default(),
-            missing: BTreeMap::new(),
-        };
-        paged.redraw(&Subject::Main);
-        paged
-    }
-
-    fn way(&self) -> String {
-        let (cuts, link) = (self.cuts, self.link);
-        format!("{cuts:?}, {} Blocks at most, {link:?}", self.most)
-    }
-
-    /// Draw `subject` for the first time.
-    fn redraw(&mut self, subject: &Subject) {
-        let rows = self.reader.rows(subject).into_iter();
-        let rows = rows.map(|(row, block)| (row, block.cloned()));
-        self.window.insert(subject.clone(), rows.collect());
-    }
-
-    /// Its Thread heard `input`, whose line stands at `place`.
-    fn hear(&mut self, place: Option<Place>, input: ActivityInput) -> Result<(), String> {
-        let said = self.clock.elapsed();
-        self.sent.push_back(Sent::Heard(said, place, input));
-        self.ask();
-        let (Link::InTurn(behind) | Link::Astray(behind)) = self.link;
-        while self.sent.len() > behind {
-            self.receive()?;
-        }
-        Ok(())
-    }
-
-    /// Ask what it lacks, if anything. The answer is made at once, and sent.
-    fn ask(&mut self) -> bool {
-        let Some(question) = self.reader.ask() else {
-            return false;
-        };
-        let question: Question = linked(question).unwrap();
-        let answer = linked(self.history.answer(&question).unwrap()).unwrap();
-        self.asked += 1;
-        let answers = self
-            .sent
-            .iter()
-            .filter(|sent| matches!(sent, Sent::Answered(_)));
-        self.stale = answers.count();
-        let becomes = match self.link {
-            Link::InTurn(_) => 4,
-            Link::Astray(_) => self.asked % 5,
-        };
-        match becomes {
-            0 => self.sent.push_front(Sent::Answered(answer)),
-            1 => self.late = Some(answer),
-            2 => {
-                self.sent.push_back(Sent::Answered(answer.clone()));
-                self.late = Some(answer);
-            }
-            3 => self.reader.unanswered(),
-            _ => self.sent.push_back(Sent::Answered(answer)),
-        }
-        true
-    }
-
-    /// The first of what is on its way comes.
-    fn receive(&mut self) -> Result<(), String> {
-        let update = match self.sent.pop_front() {
-            None => return Ok(()),
-            Some(Sent::Heard(said, place, input)) => {
-                let now = self.clock.elapsed();
-                self.clock.turn_to(said);
-                let update = self.reader.hear(place, input);
-                self.clock.turn_to(now);
-                self.sent.extend(self.late.take().map(Sent::Answered));
-                update
-            }
-            Some(Sent::Answered(answer)) => match self.reader.take(answer) {
-                Some(update) => {
-                    self.answers.taken += 1;
-                    update
-                }
-                None => {
-                    self.answers.dropped += 1;
-                    if self.stale == 0 && matches!(self.link, Link::InTurn(_)) {
-                        return Err("it dropped an answer that came in its turn".into());
-                    }
-                    self.stale = self.stale.saturating_sub(1);
-                    return Ok(());
-                }
-            },
-        };
-        self.draw(update)?;
-        self.ask();
-        Ok(())
-    }
-
-    /// Draw what `update` says changed.
-    fn draw(&mut self, update: ActivityUpdate) -> Result<(), String> {
-        for (from, _) in update.redirects {
-            self.window.remove(&Subject::Subagent(from));
-        }
-        for (subject, blocks) in update.blocks {
-            if !self.reader.shown().contains(&subject) {
-                self.window.remove(&subject);
-                continue;
-            }
-            let rows: BTreeMap<_, _> = self.reader.rows(&subject).into_iter().collect();
-            let window = self.window.entry(subject).or_default();
-            for row in &blocks.evicted {
-                window.remove(row);
-            }
-            for row in blocks.dirty {
-                match rows.get(&row) {
-                    Some(block) => drop(window.insert(row, block.cloned())),
-                    None if blocks.evicted.contains(&row) => {}
-                    None => return Err("an update names a row that is not there".into()),
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Have all it was sent, and all it asks for.
-    fn settle(&mut self) -> Result<(), String> {
-        for _ in 0..1000 {
-            self.sent.extend(self.late.take().map(Sent::Answered));
-            if !self.ask() && self.sent.is_empty() && self.late.is_none() {
-                return Ok(());
-            }
-            self.receive()?;
-        }
-        Err("it asks for ever".into())
-    }
-
-    /// Look at the rows of `subject` from the one at `first` on.
-    fn look(&mut self, subject: &Subject, first: usize) {
-        let rows = self.reader.rows(subject);
-        let last = (first + VIEWPORT).min(rows.len());
-        let Some(shown) = rows.get(first..last).filter(|rows| !rows.is_empty()) else {
-            return;
-        };
-        let (first, last) = (shown[0].0, shown[shown.len() - 1].0);
-        self.reader.look(subject, first..=last);
-        self.looks.insert(subject.clone(), first);
-    }
-
-    /// Where the window looks in `subject`.
-    fn at(&self, subject: &Subject) -> usize {
-        let rows = self.reader.rows(subject);
-        let looks = self.looks.get(subject);
-        looks.map_or(rows.len(), |first| {
-            rows.partition_point(|(row, _)| row < first)
-        })
-    }
-
-    fn load(&mut self, subject: &Subject) {
-        if self.reader.shown().contains(subject) {
-            let up = self.at(subject).saturating_sub(VIEWPORT);
-            return self.look(subject, up);
-        }
-        self.reader.show(subject);
-        self.redraw(subject);
-    }
-
-    fn down(&mut self, subject: &Subject) {
-        let rows = self.reader.rows(subject).len();
-        self.look(subject, rows.saturating_sub(VIEWPORT));
-    }
-
-    fn hide(&mut self, subject: &Subject) {
-        if *subject != Subject::Main {
-            self.missing.remove(subject);
-            self.window.remove(subject);
-            self.looks.remove(subject);
-            self.reader.hide(subject);
-        }
-    }
-
-    /// Compare it with `whole`, which lived through the same, and with
-    /// `reloaded`, a replay of the log.
-    fn compare(&mut self, whole: &Activity, reloaded: &Activity, joined: &[Subject]) -> Report {
-        let mut report = Report::default();
-        let reader = &self.reader;
-        report.states("roster", roster(whole.view()), roster(reader.view()));
-        // One line orders two histories anew, which only a page of the two
-        // tells: nobody reads the rows it puts between their last words.
-        let joined = joined.iter().map(|name| whole.view().canonical_subject(name));
-        let unread = joined.filter(|subject| !reader.shown().contains(subject));
-        report.facts(whole, reader.view(), &unread.collect());
-        for subject in subjects(whole.view()) {
-            report.subject(whole, reader, &subject);
-            report.reloads(reloaded, reader, &subject);
-            if !reader.shown().contains(&subject) {
-                continue;
-            }
-            let rows = reader.rows(&subject);
-            let drawn = self.window.get(&subject).into_iter().flatten();
-            let drawn: Vec<_> = drawn.collect();
-            let names = |rows: &[(BlockId, Option<&Block>)]| -> Vec<_> {
-                rows.iter().map(|(row, _)| *row).collect()
-            };
-            let drawn_names: Vec<_> = drawn.iter().map(|(row, _)| **row).collect();
-            if names(&rows) != drawn_names {
-                let what = "a row came or went and no update said so";
-                report.differ(what.into(), names(&rows), drawn_names);
-            }
-            for ((_, has), (_, drawn)) in rows.iter().zip(drawn) {
-                if has.is_some() && *has != drawn.as_ref() {
-                    report.differ("a row changed and no update said so".into(), has, drawn);
-                }
-            }
-            let whole = whole.view().subject(&subject).expect("listed");
-            let now = whole.transcript().blocks().len().saturating_sub(rows.len());
-            let missing = self.missing.entry(subject).or_insert(now);
-            if now > *missing {
-                report.differ("rows that showed went".into(), *missing, now);
-            }
-            *missing = now;
-        }
-        report
-    }
 }
 
 /// The first thing an opened Activity shows otherwise.
@@ -402,13 +118,14 @@ pub(super) struct Differs {
 struct Lives {
     id: ThreadId,
     store: Store,
-    writer: ThreadWriter,
+    /// `None` only while one Server hands over to the next.
+    writer: Option<ThreadWriter>,
     whole: Activity,
     paged: Vec<Paged>,
-    /// Each Subagent that was two, by the name it was given.
-    joined: Vec<Subject>,
-    /// How many questions the Thread asked.
+    /// How many questions the Thread asked, and Subagents it was started here.
     asked: usize,
+    nested: usize,
+    stuck: bool,
     clock: Rc<ThreadFixture>,
 }
 
@@ -432,16 +149,20 @@ impl Lives {
                 .chain(few)
                 .map(move |most| (Cuts { page, piece }, most))
         });
-        let open = |(cuts, link): (_, &Link)| Paged::open(&store, id, &writer, &clock, cuts, *link);
+        let open = |((cuts, most), link): ((Cuts, usize), &Link)| {
+            let history = writer.log_pages_cut(cuts).unwrap();
+            Paged::open(history, (cuts, most), *link)
+        };
         let paged: Vec<_> = ways.zip(links).map(open).collect();
         Self {
-            whole: whole(&paged[0].history),
+            whole: whole(paged[0].pages()),
             paged,
-            joined: Vec::new(),
             asked: 0,
+            nested: 0,
+            stuck: false,
             id,
             store,
-            writer,
+            writer: Some(writer),
             clock,
         }
     }
@@ -450,10 +171,18 @@ impl Lives {
     /// what that took, and the Readers hear it by its line's place.
     fn hear(&mut self, live: ActivityInput) -> Result<(), String> {
         let told = self.whole.apply(live.clone());
-        let (place, written) = self.writer.log(&live, &told);
-        written.unwrap();
-        let mut heard = self.paged.iter_mut();
-        heard.try_for_each(|paged| paged.hear(place, live.clone()))
+        let (heard, written) = self.writer().log(live, &told);
+        assert!(self.stuck || written.is_ok(), "{written:?}");
+        self.tell(heard)
+    }
+
+    fn writer(&mut self) -> &mut ThreadWriter {
+        self.writer.as_mut().expect("a Server runs")
+    }
+
+    fn tell(&mut self, heard: Heard) -> Result<(), String> {
+        let mut windows = self.paged.iter_mut();
+        windows.try_for_each(|paged| paged.hear(heard.clone()))
     }
 
     fn input(&mut self, input: Input) -> Result<(), String> {
@@ -467,7 +196,8 @@ impl Lives {
             self.paged.iter_mut().for_each(|it| it.missing.clear());
         }
         if let Input::Event(SessionEvent::Activity(ActivityEvent::Alias { to, .. })) = &input {
-            self.joined.push(Subject::Subagent(to.clone()));
+            let joined = Subject::Subagent(to.clone());
+            self.paged.iter_mut().for_each(|it| it.joined.push(joined.clone()));
         }
         self.hear(as_heard(input))
     }
@@ -488,8 +218,8 @@ impl Lives {
                 None => Ok(()),
             },
             Step::Hear(input) => self.input(input.clone()),
-            Step::Connect => self.hear(ActivityInput::Connect { generation: 1 }),
-            Step::Disconnect => self.hear(ActivityInput::Disconnect),
+            Step::Connect => self.hear(ActivityInput::connect(1)),
+            Step::Disconnect => self.hear(ActivityInput::disconnect()),
             Step::Ask(at, delivery) => {
                 let subject = Some(self.subject(*at));
                 self.asked += 1;
@@ -511,9 +241,77 @@ impl Lives {
                     None => self.event(ActivityEvent::DecisionCancelled { id }),
                 }
             }
+            Step::Refuse => {
+                let pending = self.whole.view().pending_decisions().first();
+                let Some(handle) = pending.map(|pending| pending.handle.clone()) else {
+                    return Ok(());
+                };
+                let (id, error) = (handle.request_id.clone(), Some("not now".into()));
+                self.hear(ActivityInput::AnswerSubmitted { handle })?;
+                self.event(ActivityEvent::DecisionReply { id, error })
+            }
+            // Said inside a turn, a reload draws it as a steer and no Activity
+            // that hears it does.
+            Step::Unheard(_) if self.whole.view().main().transcript().status() != Status::Idle => {
+                Ok(())
+            }
+            Step::Unheard(text) => self.hear(ActivityInput::Replay(Input::Prompt(text.clone()))),
+            Step::HandOver => {
+                let writer = self.writer.as_mut().expect("a Server runs");
+                let to = Provider::Codex;
+                let Ok((_, heard)) = self.store.commit_handover(to, None, writer, Vec::new()) else {
+                    assert!(self.stuck);
+                    return Ok(());
+                };
+                self.whole.apply(heard.input().clone());
+                self.tell(heard)
+            }
+            Step::HandOff => {
+                self.stick(false);
+                self.writer().flush().unwrap();
+                self.writer = None;
+                let writer = self.store.writer(self.id).unwrap();
+                let runtime = linked(self.whole.runtime()).unwrap();
+                self.whole = whole(&read(&self.store, self.id, Cuts { page: 1, piece: 1 }));
+                self.whole.restore_runtime(runtime);
+                let live = writer.live(&self.whole);
+                for paged in &mut self.paged {
+                    let history = writer.log_pages_cut(paged.cuts).unwrap();
+                    paged.continue_on(history, live.clone());
+                }
+                self.writer = Some(writer);
+                Ok(())
+            }
+            Step::Rewind(back) => {
+                let main = self.whole.view().main().transcript();
+                let prompts = main.blocks().iter().rev();
+                let mut prompts = prompts.filter_map(|block| block.prompt_id.clone());
+                let Some(prompt) = prompts.nth(*back) else {
+                    return Ok(());
+                };
+                let dropped = *back as u64 + 1;
+                self.input(Input::Rewind { prompt, dropped })
+            }
+            Step::Nest(at) => {
+                self.nested += 1;
+                let name = format!("nested {}", self.nested);
+                let mut info = AgentInfo::new(AgentKey::new(Provider::Claude, "root", &name));
+                info.parent = Some(self.subject(*at));
+                self.event(ActivityEvent::Discovered(info))
+            }
+            Step::Stick(stuck) => {
+                self.stick(*stuck);
+                Ok(())
+            }
+            Step::Attach(at) => {
+                let live = self.writer.as_ref().expect("a Server runs").live(&self.whole);
+                let windows = self.paged.iter_mut().skip(at % 2).step_by(2);
+                windows.for_each(|window| window.attach(live.clone()));
+                Ok(())
+            }
             Step::Running => {
                 self.clock.advance(Duration::from_secs(1));
-                let mut now = self.whole.view().now(clock::instant()).into_iter();
+                let mut now = self.whole.view().beside_the_log(clock::instant()).into_iter();
                 let running =
                     |input: &ActivityInput| matches!(input, ActivityInput::Running { .. });
                 now.try_for_each(|input| match running(&input) {
@@ -522,7 +320,8 @@ impl Lives {
                 })
             }
             Step::Flush => {
-                self.writer.flush().unwrap();
+                let written = self.writer().flush();
+                assert!(self.stuck || written.is_ok());
                 Ok(())
             }
             Step::Load(at) => {
@@ -544,6 +343,12 @@ impl Lives {
             }
             Step::Open | Step::Look => Ok(()),
         }
+    }
+
+    /// Have the disk take no more, or take all again.
+    fn stick(&mut self, stuck: bool) {
+        self.stuck = stuck;
+        self.writer().stick(stuck);
     }
 
     fn settle(&mut self, whence: &str) -> Result<(), Differs> {
@@ -568,11 +373,11 @@ impl Lives {
             };
             paged.load(subject);
             paged.settle().map_err(differs)?;
-            while !paged.reader.starts_the_log(subject) {
-                let pages = paged.reader.starts(subject).len();
+            while !paged.reader().starts_the_log(subject) {
+                let pages = paged.reader().starts(subject).len();
                 paged.look(subject, 0);
                 paged.settle().map_err(differs)?;
-                if paged.reader.starts(subject).len() == pages {
+                if paged.reader().starts(subject).len() == pages {
                     return Err(differs("no more pages come".into()));
                 }
             }
@@ -580,14 +385,14 @@ impl Lives {
         self.look(&whence)?;
         for paged in &mut self.paged {
             let way = paged.way();
-            for first in (0..paged.reader.rows(subject).len()).step_by(VIEWPORT) {
+            for first in (0..paged.reader().rows(subject).len()).step_by(VIEWPORT) {
                 let went = |what: String| Differs {
                     what,
                     detail: format!("{whence}, down to row {first}, {way}"),
                 };
                 paged.look(subject, first);
                 paged.settle().map_err(went)?;
-                let rows = paged.reader.rows(subject);
+                let rows = paged.reader().rows(subject);
                 let mut looked_at = rows[first..].iter().take(VIEWPORT);
                 if looked_at.any(|(_, block)| block.is_none()) {
                     return Err(went("a row it looks at does not come back".into()));
@@ -598,17 +403,18 @@ impl Lives {
     }
 
     fn look(&mut self, whence: &str) -> Result<(), Differs> {
+        self.stick(false);
         self.settle(whence)?;
-        self.writer.flush().unwrap();
+        self.writer().flush().unwrap();
         for paged in &mut self.paged {
-            let coloured = paged.reader.hear(None, ActivityInput::DrainHighlights);
+            let coloured = paged.reader().colour();
             paged.draw(coloured).expect("rows that are there");
         }
         self.whole.apply(ActivityInput::DrainHighlights);
         let cuts = Cuts { page: 1, piece: 1 };
         let reloaded = read(&self.store, self.id, cuts).reload().unwrap();
         for paged in &mut self.paged {
-            let report = paged.compare(&self.whole, &reloaded, &self.joined);
+            let report = paged.compare(&self.whole, &reloaded);
             if let Some(first) = report.differences.into_iter().next() {
                 return Err(Differs {
                     what: first.what,
@@ -617,6 +423,16 @@ impl Lives {
             }
         }
         Ok(())
+    }
+}
+
+impl ThreadWriter {
+    /// Have its disk take no more, or take all again.
+    pub(crate) fn stick(&self, stuck: bool) {
+        let mut state = self.lock();
+        let mut log = std::fs::OpenOptions::new();
+        let log = if stuck { log.read(true) } else { log.append(true) };
+        state.file = log.open(&state.path).unwrap();
     }
 }
 
@@ -637,8 +453,8 @@ pub(super) fn as_heard(input: Input) -> ActivityInput {
 /// applies what it hears before that has any.
 fn whole(history: &LogPages) -> Activity {
     let mut whole = Activity::new(ActivityLimits::NONE);
-    for (_, input) in history.replayed().unwrap() {
-        whole.apply(input);
+    for heard in history.replayed().unwrap() {
+        whole.apply(heard.into_input());
     }
     whole
 }

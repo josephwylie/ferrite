@@ -1693,6 +1693,16 @@ impl Link for Remote {
         })
     }
 
+    fn changes_revision(
+        &mut self,
+        request: ferrite_core::changes::Request,
+    ) -> io::Result<Receiver<io::Result<Option<String>>>> {
+        self.ask(Op::Changes { request }, |done| match done {
+            Done::Changes { reply: ferrite_core::changes::Reply::Revision { revision } } => Some(revision),
+            _ => None,
+        })
+    }
+
     fn file_operation(
         &mut self,
         request: ferrite_core::file_operations::Request,
@@ -1790,11 +1800,13 @@ impl Link for Remote {
         &mut self,
         path: &Path,
         number: u64,
+        url: Option<&str>,
     ) -> io::Result<Receiver<io::Result<Vec<FileSides>>>> {
         self.ask(
             Op::ReviewPullRequestDiff {
                 path: path.to_path_buf(),
                 number,
+                url: url.map(Into::into),
             },
             |done| match done {
                 Done::Review { files } => Some(files.into_iter().map(Into::into).collect()),

@@ -921,7 +921,7 @@ fn real_agy_subagent_fixture_populates_activity_and_invocations() {
 
     let mut act = Activity::default();
     let at = Instant::now();
-    act.apply(ActivityInput::Connect { generation: 1 });
+    act.apply(ActivityInput::connect(1));
 
     let apply = |act: &mut Activity, events: Vec<SessionEvent>| {
         for ev in events {
@@ -1053,7 +1053,7 @@ fn parallel_and_reused_agy_subagents_correlate_and_resume_cleanly() {
     router.identify_root(root);
     let mut act = Activity::default();
     let at = Instant::now();
-    act.apply(ActivityInput::Connect { generation: 1 });
+    act.apply(ActivityInput::connect(1));
     let apply = |act: &mut Activity, events: Vec<SessionEvent>| {
         for ev in events {
             match ev {

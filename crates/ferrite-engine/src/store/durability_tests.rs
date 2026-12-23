@@ -1157,7 +1157,7 @@ fn a_line_stands_where_the_writer_said_it_would() {
                 let (_, place) = store
                     .commit_handover(Provider::Claude, model, &mut writer, vec![])
                     .unwrap();
-                told.push((place, format!("({at})")));
+                told.push((place.place().unwrap(), format!("({at})")));
             }
             40 => writer.flush_fully().unwrap(),
             _ => {}

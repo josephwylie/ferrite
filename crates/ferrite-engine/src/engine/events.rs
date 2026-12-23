@@ -126,7 +126,7 @@ impl Hearing<'_> {
             observe_clock(thread);
         }
         let at = ferrite_core::clock::instant();
-        let (applied, _) = thread.take(match &event {
+        let applied = thread.take(match &event {
             SessionEvent::Activity(event) => ActivityInput::Observe {
                 generation: thread.generation,
                 event: event.clone(),
@@ -154,7 +154,7 @@ impl Hearing<'_> {
         };
         if completion_accepted {
             if let Some(completion) = completion {
-                let (observed, _) = thread.take(completion);
+                let observed = thread.take(completion);
                 update.absorb(observed, true);
             }
         }
@@ -185,7 +185,7 @@ impl Thread {
     /// Its agent read `text` with nobody here to hear it.
     fn read_unheard(&mut self, text: String) -> ActivityUpdate {
         self.prompt_history.append(text.clone());
-        self.take(ActivityInput::Replay(Input::Prompt(text))).0
+        self.take(ActivityInput::Replay(Input::Prompt(text)))
     }
 
     /// Its Session went, and what its provider had queued with it
@@ -207,7 +207,7 @@ impl Thread {
         }
         self.end_session();
         self.history.clear();
-        self.take(ActivityInput::Disconnect);
+        self.take(ActivityInput::disconnect());
         update.activity_changed = true;
     }
 }
