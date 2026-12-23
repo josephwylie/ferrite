@@ -5,12 +5,15 @@
 
 use std::time::Duration;
 
-use ferrite_ui::testing::{click, mount, record, shows};
+use ferrite_ui::testing::{click, fill, mount, record, shows};
+use gpui::prelude::*;
 use gpui::{
-    size, Bounds, DummyKeyboardMapper, KeyBinding, KeyBindingContextPredicate, Modifiers,
+    div, px, size, Bounds, DummyKeyboardMapper, KeyBinding, KeyBindingContextPredicate, Modifiers,
     TestAppContext, VisualTestContext,
 };
 
+use super::save::SaveState;
+use super::tree::Status;
 use super::*;
 use crate::changes::Diff;
 
@@ -22,16 +25,11 @@ struct Kept {
     changes: Entity<ChangesView>,
 }
 
-/// The Panel's column, which Files fills under the Panel's head. Once a
-/// frame it asks for the next while a tabs row is mid-ease or owes the
-/// frame that checks its aim, as the Cockpit's root does.
+/// The Panel's column, which Files fills under the Panel's head.
 struct Column(Entity<FilesView>);
 
 impl Render for Column {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.0.read(cx).tabs_scrolling(cx) {
-            window.request_animation_frame();
-        }
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div().size_full().flex().flex_col().child(self.0.clone())
     }
 }
@@ -92,6 +90,7 @@ fn files_window<'a>(
             thread: kept.shown?,
             stops: kept.stops.clone(),
             changes: kept.changes.clone(),
+            more: ferrite_ui::components::MenuDoor::new(false, |_, _, _| {}),
         })
     });
     let (column, cx) = mount(cx, |_, cx| Column(cx.new(|_| FilesView::new(inputs))));
@@ -337,6 +336,43 @@ fn a_revealed_tab_sits_whole_in_the_row_whatever_the_chevrons_do(cx: &mut TestAp
     }
 }
 
+/// Draws every frame the window asks for, until it asks for none.
+fn rest(cx: &mut VisualTestContext) {
+    for _ in 0..12 {
+        tick(cx);
+        if cx.update(|window, cx| window.simulate_next_frame(cx)) == 0 {
+            return;
+        }
+    }
+    panic!("the window still asks for frames");
+}
+
+/// Whatever changes the row's width, the window or the tree beside it, the
+/// row comes to rest with the shown tab whole in it and a whole tab at its
+/// start.
+#[gpui::test]
+fn the_shown_tab_stays_in_the_row_as_its_width_changes(cx: &mut TestAppContext) {
+    let (view, _kept, cx) = twenty_tabs("widths", cx);
+    let tabs: Vec<&'static str> = (0..20).map(|at| &*format!("files-tab-{at}").leak()).collect();
+    for at in [19, 12, 5] {
+        click(cx, "files-toggle-tree");
+        view.update(cx, |view, cx| view.select_tab(thread(), at, cx));
+        for width in [1200., 900., 640., 1000., 2000., 700.] {
+            cx.simulate_resize(size(px(width), px(800.)));
+            for tree in ["as it was", "turned", "turned back"] {
+                rest(cx);
+                assert_eq!(inside_the_row(tabs[at], cx), Some(true), "tab {at} at {width}, the tree {tree}");
+                let row = bounds(cx, "files-tabs").unwrap().left();
+                let starts: Vec<Pixels> = tabs.iter().map(|tab| bounds(cx, tab).unwrap().left() - row).collect();
+                assert!(starts.iter().any(|start| start.abs() < px(1.)), "a cut tab at {width}, the tree {tree}: {starts:?}");
+                if tree != "turned back" {
+                    click(cx, "files-toggle-tree");
+                }
+            }
+        }
+    }
+}
+
 /// A Thread with the same id on another machine is another Thread (ADR
 /// 0045): its Files hold tabs of their own, closing one leaves this
 /// Thread's, and the view draws the Files of the Thread it is given.
@@ -458,37 +494,138 @@ fn the_tree_asks_the_window_to_open_a_file_and_for_a_rows_menu(cx: &mut TestAppC
     );
 }
 
-/// The tree draws no filter until ⌘P, which shows it with the keyboard in
-/// it until a file opens. It lists the matches only, and its ⏎ asks to
-/// open the first. A typed filter stays drawn while it filters.
+/// The tree's filter is always over it. Go to file gives it the keyboard;
+/// it lists the matches only, its ⏎ asks to open the first, and Escape
+/// empties it.
 #[gpui::test]
-fn go_to_file_shows_the_filter_and_its_enter_opens_the_first_match(cx: &mut TestAppContext) {
+fn go_to_file_types_in_the_filter_and_its_enter_opens_the_first_match(cx: &mut TestAppContext) {
     let (view, _kept, root, cx) = files_window("filter", 1200., cx);
     let heard = record(cx, &view, |event: &FilesEvent| match event {
         FilesEvent::Open { path, keep, .. } => Some((path.clone(), *keep)),
         _ => None,
     });
-    assert!(!shows(cx, "files-filter"), "no field until Go to file");
-    view.update_in(cx, |view, window, cx| view.go_to_file(thread(), window, cx));
-    tick(cx);
+    let rows = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.row_names(thread()));
     assert!(shows(cx, "files-filter"));
-    let readme = root.join("README.md");
-    open(&view, &readme, false, cx);
-    assert!(!shows(cx, "files-filter"), "a file opened: the field goes");
-
     view.update_in(cx, |view, window, cx| view.go_to_file(thread(), window, cx));
-    view.update(cx, |view, cx| view.set_filter_for_test(thread(), "lib", cx));
     tick(cx);
-    assert_eq!(view.read_with(cx, |view, _| view.row_names(thread())), ["lib.rs"], "only lib.rs matches");
+    cx.simulate_input("lib");
+    tick(cx);
+    assert_eq!(rows(cx), ["lib.rs"], "only lib.rs matches");
     cx.simulate_keystrokes("enter");
     tick(cx);
-    let lib = root.join("src").join("lib.rs");
-    assert_eq!(heard.take(), [Some((lib.clone(), false))]);
-    open(&view, &lib, false, cx);
-    assert!(shows(cx, "files-filter"), "a typed filter stays while it filters");
-    view.update(cx, |view, cx| view.set_filter_for_test(thread(), "", cx));
+    assert_eq!(heard.take(), [Some((root.join("src").join("lib.rs"), false))]);
+    cx.simulate_keystrokes("escape");
     tick(cx);
-    assert!(!shows(cx, "files-filter"));
+    assert_eq!(rows(cx), ["src", "README.md"], "the whole tree again");
+}
+
+/// The tree is as wide as its edge is dragged, for every Thread, but never
+/// so wide or narrow that it or its file is lost. A double click puts it
+/// back.
+#[gpui::test]
+fn the_trees_edge_drags_its_width(cx: &mut TestAppContext) {
+    let (view, _kept, _root, cx) = files_window("edge", 600., cx);
+    let tree = |cx: &mut VisualTestContext| f32::from(bounds(cx, "files-tree-column").unwrap().size.width);
+    let drag = |to: f32, cx: &mut VisualTestContext| {
+        let edge = bounds(cx, "files-tree-edge").unwrap().center();
+        cx.simulate_mouse_down(edge, gpui::MouseButton::Left, Modifiers::none());
+        for x in [f32::from(edge.x) + 8., to] {
+            cx.simulate_mouse_move(gpui::point(px(x), edge.y), gpui::MouseButton::Left, Modifiers::none());
+        }
+        cx.simulate_mouse_up(gpui::point(px(to), edge.y), gpui::MouseButton::Left, Modifiers::none());
+        tick(cx);
+    };
+    assert_eq!(tree(cx), theme::FILES_TREE_W);
+    drag(260., cx);
+    assert_eq!(tree(cx), 260.);
+    drag(20., cx);
+    assert_eq!(tree(cx), TREE_LEAST_W);
+    drag(590., cx);
+    let editor = f32::from(bounds(cx, "files-editor").unwrap().size.width);
+    assert!(editor >= theme::FILES_TREE_W, "the file keeps {editor}");
+    view.update(cx, |view, cx| view.set_tree_w(200., cx));
+    tick(cx);
+    let edge = bounds(cx, "files-tree-edge").unwrap().center();
+    for click_count in [1, 2] {
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Left,
+            position: edge,
+            modifiers: Modifiers::none(),
+            click_count,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            position: edge,
+            modifiers: Modifiers::none(),
+            click_count,
+        });
+    }
+    tick(cx);
+    assert_eq!(tree(cx), theme::FILES_TREE_W);
+}
+
+/// The head says which file shows and holds what is done with it: its
+/// wrap, its text to the clipboard as the buffer has it, the tree away and
+/// back, the Files menu. With no file open it holds the tree's alone.
+#[gpui::test]
+fn the_head_names_the_file_and_holds_its_verbs(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("head", 1200., cx);
+    assert!(!shows(cx, "files-name") && !shows(cx, "files-wrap") && !shows(cx, "files-copy"));
+    open(&view, &root.join("src/lib.rs"), true, cx);
+    assert!(shows(cx, "files-name"));
+    let wraps = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.wraps(thread()));
+    assert_eq!(wraps(cx), Some(true));
+    click(cx, "files-wrap");
+    assert_eq!(wraps(cx), Some(false));
+    type_into("// new\n", cx);
+    click(cx, "files-copy");
+    assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("// new\nl\n"));
+    click(cx, "files-toggle-tree");
+    assert!(!shows(cx, "files-tree-column"));
+    click(cx, "files-toggle-tree");
+    assert!(shows(cx, "files-tree-column"));
+    let asked = record(cx, &view, |event: &FilesEvent| matches!(event, FilesEvent::MoreButton { .. }));
+    click(cx, "files-more");
+    assert_eq!(asked.take(), [true]);
+}
+
+/// Text dragged over in the open file offers Cite, which quotes it under
+/// its file and lines; the key does the same, and neither has anything to
+/// cite without a selection.
+#[gpui::test]
+fn a_selection_in_the_file_is_cited_with_its_lines(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("cite", 1200., cx);
+    let file = root.join("src").join("lib.rs");
+    std::fs::write(&file, "one\n    two\nthree\nfour\n").unwrap();
+    open(&view, &file, true, cx);
+    let heard = record(cx, &view, |event: &FilesEvent| match event {
+        FilesEvent::Cite { quote, .. } => Some(quote.clone()),
+        _ => None,
+    });
+    let key = |cx: &mut VisualTestContext| {
+        view.update_in(cx, |view, window, cx| view.cite_selection(thread(), window, cx))
+    };
+    click(cx, "editor");
+    tick(cx);
+    assert!(!shows(cx, "files-cite"), "nothing is selected");
+    assert!(!key(cx));
+
+    let line = |cx: &mut VisualTestContext, at: usize| {
+        bounds(cx, Box::leak(format!("editor-line-{at}").into_boxed_str())).expect("a line")
+    };
+    let (from, to) = (line(cx, 1), line(cx, 2));
+    let (from, to) = (gpui::point(from.left() + px(1.), from.center().y), gpui::point(to.right() - px(1.), to.center().y));
+    cx.simulate_mouse_down(from, gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::none());
+    tick(cx);
+    let quote = "src/lib.rs:2-3\n    two\nthree".to_string();
+    click(cx, "files-cite");
+    assert_eq!(heard.take(), [Some(quote.clone())]);
+    assert!(!shows(cx, "files-cite"), "the pill goes with its press");
+    assert!(key(cx), "the selection still stands for the key");
+    assert_eq!(heard.take(), [Some(quote)]);
 }
 
 /// `?` and words ask the window what is inside the files. Its answer lists
@@ -544,6 +681,26 @@ fn a_question_mark_asks_for_a_search_and_lists_its_matches(cx: &mut TestAppConte
     answer("needles", &[], cx);
     assert_eq!(rows(cx), 0);
     assert!(shows(cx, "files-tree-note"), "nothing matched, and it says so");
+
+    filter("?needle", cx);
+    answer("needle", &[4, 9], cx);
+    let picked = |cx: &mut VisualTestContext| {
+        ["files-row-0", "files-row-1"].map(|row| fill(cx, row) == Some(ferrite_ui::theme::SEL.into()))
+    };
+    let file = root.join("src/lib.rs");
+    view.update(cx, |view, cx| view.open(thread(), file.clone(), Some(9), false, cx));
+    tick(cx);
+    assert_eq!(picked(cx), [false, true], "the match opened, not every one in its file");
+    view.update(cx, |view, cx| view.open(thread(), file, Some(4), false, cx));
+    tick(cx);
+    assert_eq!(picked(cx), [true, false]);
+
+    filter("lib", cx);
+    let note = |cx: &mut VisualTestContext| cx.update(|window, _| window.debug_text("files-tree-note"));
+    assert_eq!(picked(cx)[0], true, "the open file, by its name");
+    assert_eq!(note(cx), None);
+    filter("libz", cx);
+    assert_eq!(note(cx), Some(vec!["No matches".into()]), "a name no file has");
     filter("lib", cx);
     assert_eq!(view.read_with(cx, |view, _| view.row_names(thread())), ["lib.rs"], "file names again");
 }
@@ -759,6 +916,250 @@ fn typing_edits_the_file_and_auto_save_writes_it_after_a_pause(cx: &mut TestAppC
     assert!(!editor.read_with(cx, |editor, _| editor.is_dirty()));
 }
 
+/// PageDown and PageUp pass over nothing where lines wrap, each onto more or
+/// fewer rows, and reach either end.
+#[gpui::test]
+fn a_page_passes_over_no_wrapped_line(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("page-wrapped", 1200., cx);
+    let file = root.join("src/lib.rs");
+    let text: String = (0..200).map(|line| format!("line {line} {}\n", "word ".repeat(line * 37 % 200))).collect();
+    std::fs::write(&file, text).unwrap();
+    open(&view, &file, true, cx);
+    let editor = view.read_with(cx, |view, _| view.shown_editor(thread()).expect("a code file"));
+    type_into("", cx);
+    // The lines whole in view, and the caret's.
+    let shown = |cx: &mut VisualTestContext| {
+        editor.read_with(cx, |editor, _| {
+            let whole = (1..=201).filter(|line| editor.line_in_view_for_test(*line)).collect::<Vec<_>>();
+            (whole[0], *whole.last().unwrap(), editor.caret_line_for_test())
+        })
+    };
+    for (key, end) in [("pagedown", 201), ("pageup", 1)] {
+        let mut at = shown(cx);
+        while at.2 != end {
+            cx.simulate_keystrokes(key);
+            tick(cx);
+            let next = shown(cx);
+            let follows = if end == 1 { next.1 + 1 >= at.0 && next.0 <= at.0 } else { next.0 <= at.1 + 1 && next.1 >= at.1 };
+            assert!(follows, "{key}: {at:?} then {next:?}");
+            assert!((next.0..=next.1).contains(&next.2), "{key}: the caret is in view: {next:?}");
+            assert_ne!(at, next, "{key}: it moves on");
+            at = next;
+        }
+        assert!(if end == 1 { at.0 == 1 } else { at.1 == 201 }, "{key}: {at:?}");
+    }
+}
+
+/// Nor over any part of a line taller than the view, with the caret in what
+/// shows, where typing leaves the view.
+#[gpui::test]
+fn a_page_shows_every_part_of_a_line_taller_than_the_view(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("page-tall", 1200., cx);
+    let file = root.join("src/lib.rs");
+    let text: String = (0..30).map(|line| format!("line {line} {}\n", "word ".repeat(if line % 7 == 3 { 9000 } else { line }))).collect();
+    std::fs::write(&file, text).unwrap();
+    open(&view, &file, true, cx);
+    let editor = view.read_with(cx, |view, _| view.shown_editor(thread()).expect("a code file"));
+    type_into("", cx);
+    for (key, end) in [("pagedown", 31), ("pageup", 1)] {
+        // How far into each line it has been seen, from the end it came from.
+        let mut seen = std::collections::HashMap::<usize, f32>::new();
+        for _ in 0..200 {
+            editor.read_with(cx, |editor, _| {
+                for line in 1..=31 {
+                    let Some((part, height)) = editor.part_in_view_for_test(line) else { continue };
+                    let (from, to) = if end == 1 { (height - part.end, height - part.start) } else { (part.start, part.end) };
+                    let so_far = seen.entry(line).or_default();
+                    assert!(from <= *so_far + 1., "{key}: line {line} from {so_far} to {from} never showed");
+                    *so_far = so_far.max(to);
+                }
+            });
+            if editor.read_with(cx, |editor, _| editor.caret_line_for_test()) == end {
+                break;
+            }
+            editor.read_with(cx, |editor, _| editor.caret_drawn_in_view_for_test());
+            cx.simulate_keystrokes(key);
+            tick(cx);
+            assert!(editor.read_with(cx, |editor, _| editor.caret_drawn_in_view_for_test()), "{key}: the caret is in view");
+        }
+        assert_eq!(seen.len(), 31, "{key}: every line showed");
+    }
+    // Into the first tall line, where a letter typed moves nothing.
+    for _ in 0..3 {
+        cx.simulate_keystrokes("pagedown");
+        tick(cx);
+    }
+    let shown = |cx: &mut VisualTestContext| editor.read_with(cx, |editor, _| editor.part_in_view_for_test(4).unwrap().0);
+    let before = shown(cx);
+    assert!(before.start > 0.);
+    type_into("x", cx);
+    assert_eq!(shown(cx), before);
+    assert!(editor.read_with(cx, |editor, _| editor.caret_drawn_in_view_for_test()));
+}
+
+/// The caret is in view after every key, whatever the lines it goes through
+/// wrap to, and so is the line a search opens.
+#[gpui::test]
+fn the_caret_stays_in_view_among_wrapped_lines(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("caret-wrapped", 1200., cx);
+    let file = root.join("src/lib.rs");
+    let text: String = (0..80).map(|line| format!("line {line} {}\n", "word ".repeat(if line == 40 { 9000 } else { 900 }))).collect();
+    std::fs::write(&file, text).unwrap();
+    open(&view, &file, true, cx);
+    let editor = view.read_with(cx, |view, _| view.shown_editor(thread()).expect("a code file"));
+    type_into("", cx);
+    let in_view = |what: &str, cx: &mut VisualTestContext| {
+        editor.read_with(cx, |editor, _| editor.caret_drawn_in_view_for_test());
+        cx.update(|window, _| window.refresh());
+        tick(cx);
+        assert!(editor.read_with(cx, |editor, _| editor.caret_drawn_in_view_for_test()), "{what}");
+    };
+    let press = |key: &str, cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes(key);
+        tick(cx);
+        in_view(key, cx);
+    };
+    for line in [60, 41, 5] {
+        editor.update(cx, |editor, cx| editor.go_to_line(line, cx));
+        tick(cx);
+        in_view(&format!("line {line}"), cx);
+    }
+    for key in ["down", "up"] {
+        for _ in 0..45 {
+            press(key, cx);
+        }
+    }
+    editor.update(cx, |editor, cx| editor.go_to_line(41, cx));
+    tick(cx);
+    for key in ["end", "left", "right", "up", "down", "home", "right", "end"] {
+        press(key, cx);
+    }
+    // Split in the middle of the line, the view stays about there.
+    editor.update(cx, |editor, cx| editor.go_to_line(41, cx));
+    for _ in 0..2 {
+        press("pagedown", cx);
+    }
+    let from = |cx: &mut VisualTestContext| editor.read_with(cx, |editor, _| editor.part_in_view_for_test(41).unwrap().0.start);
+    let before = from(cx);
+    assert!(before > 0.);
+    press("enter", cx);
+    assert_eq!(from(cx), before);
+    // Undo selects the line break it puts back, which draws no caret.
+    for key in ["x", "backspace", "backspace", "cmd-z right"] {
+        press(key, cx);
+    }
+}
+
+/// A double click takes the word it is on in a line cut by the view's edge,
+/// and a key that keeps the caret on a row in view scrolls nothing.
+#[gpui::test]
+fn a_press_in_a_line_partly_in_view_moves_nothing(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("press-part", 1200., cx);
+    let file = root.join("src/lib.rs");
+    std::fs::write(&file, format!("{}\n", "word ".repeat(180)).repeat(80)).unwrap();
+    open(&view, &file, true, cx);
+    let editor = view.read_with(cx, |view, _| view.shown_editor(thread()).expect("a code file"));
+    type_into("", cx);
+    let shown = |cx: &mut VisualTestContext| {
+        editor.read_with(cx, |editor, _| (1..=80).map(|line| editor.part_in_view_for_test(line)).collect::<Vec<_>>())
+    };
+    let bounds = cx.debug_bounds("editor").unwrap();
+    let mut cut = 0;
+    for from_edge in [6., 30., 60., 90.] {
+        for (y, edge) in [(bounds.top() + px(from_edge), "top"), (bounds.bottom() - px(from_edge), "bottom")] {
+            let wheel = gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-57.)));
+            cx.simulate_event(gpui::ScrollWheelEvent { position: bounds.center(), delta: wheel, ..Default::default() });
+            tick(cx);
+            let (before, at) = (shown(cx), gpui::point(bounds.left() + px(150.), y));
+            cut += before.iter().flatten().filter(|(part, height)| part.end - part.start < *height - 1.).count();
+            let mut pressed = Vec::new();
+            for click_count in [1, 2] {
+                cx.simulate_event(gpui::MouseDownEvent { position: at, click_count, button: gpui::MouseButton::Left, ..Default::default() });
+                cx.simulate_event(gpui::MouseUpEvent { position: at, click_count, button: gpui::MouseButton::Left, ..Default::default() });
+                tick(cx);
+                assert_eq!(shown(cx), before, "press {click_count}, {from_edge} from the {edge}");
+                pressed.push(editor.read_with(cx, |editor, _| editor.caret_for_test()));
+            }
+            assert!((0..=5).contains(&(pressed[1] - pressed[0])), "{from_edge} from the {edge}: another word");
+        }
+    }
+    assert!(cut >= 8, "the edges cut lines");
+    cx.simulate_click(bounds.center(), Modifiers::none());
+    let before = shown(cx);
+    for key in ["right", "left", "shift-right"] {
+        cx.simulate_keystrokes(key);
+        tick(cx);
+        assert_eq!(shown(cx), before, "{key}");
+    }
+}
+
+/// A hit stepped back to is not left under the find bar.
+#[gpui::test]
+fn a_hit_above_the_view_shows_below_the_find_bar(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("hit-above", 1200., cx);
+    let file = root.join("src/lib.rs");
+    let text: String = (1..=300).map(|line| if line % 50 == 0 { "needle\n" } else { "a line\n" }).collect();
+    std::fs::write(&file, text).unwrap();
+    open(&view, &file, true, cx);
+    let editor = view.read_with(cx, |view, _| view.shown_editor(thread()).expect("a code file"));
+    type_into("", cx);
+    cx.simulate_keystrokes("cmd-f");
+    tick(cx);
+    cx.simulate_input("needle");
+    tick(cx);
+    for line in [300, 250, 200, 150, 100, 50] {
+        // Its line just above the view, as after a scroll.
+        editor.update(cx, |editor, cx| editor.top_at_for_test(line + 1, cx));
+        tick(cx);
+        cx.simulate_keystrokes("shift-enter");
+        tick(cx);
+        let top = editor.read_with(cx, |editor, _| editor.line_top_for_test(line)).unwrap();
+        assert!(top >= ferrite_pane::find::BAR_FOOT - 1., "line {line} is {top} from the top");
+    }
+}
+
+/// Undo before anything is typed leaves the file as it was opened.
+#[gpui::test]
+fn undo_with_nothing_typed_leaves_the_file_alone(cx: &mut TestAppContext) {
+    let (_view, _kept, file, editor, cx) = open_editor("undo-nothing", cx);
+    let before = std::fs::read_to_string(&file).unwrap();
+    type_into("", cx);
+    cx.simulate_keystrokes("cmd-z");
+    pause_and_settle(cx);
+    assert_eq!(editor.read_with(cx, |editor, _| editor.text().to_string()), before);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+}
+
+/// What is typed in the middle of the view leaves the view where it is.
+#[gpui::test]
+fn typing_moves_the_view_only_when_the_caret_leaves_it(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("typing-view", 1200., cx);
+    let file = root.join("src/lib.rs");
+    std::fs::write(&file, "a line\n".repeat(300)).unwrap();
+    open(&view, &file, true, cx);
+    let editor = view.read_with(cx, |view, _| view.shown_editor(thread()).expect("a code file"));
+    type_into("", cx);
+    for _ in 0..3 {
+        cx.simulate_keystrokes("pagedown");
+        tick(cx);
+    }
+    let top = |cx: &mut VisualTestContext| editor.read_with(cx, |editor, _| editor.top_line_for_test());
+    let before = top(cx);
+    for key in ["x", "enter", "enter", "backspace", "x"] {
+        cx.simulate_keystrokes(key);
+        tick(cx);
+        assert_eq!(top(cx), before, "{key} moved the view");
+    }
+    for _ in 0..60 {
+        cx.simulate_keystrokes("enter");
+        tick(cx);
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.line_in_view_for_test(editor.caret_line_for_test()), "the caret is in view");
+        });
+    }
+    assert!(top(cx) > before);
+}
+
 #[gpui::test]
 fn typing_replaces_selected_file_text_through_platform_input(cx: &mut TestAppContext) {
     let (_view, _kept, file, _editor, cx) = open_editor("replace-selection", cx);
@@ -876,6 +1277,46 @@ fn an_external_edit_is_not_overwritten_until_the_user_chooses(cx: &mut TestAppCo
     assert_eq!(save_state(&editor, cx), SaveState::Saved);
 }
 
+/// The question a refused close asks is the source's, so a rendered tab
+/// turns to it.
+#[gpui::test]
+fn closing_a_rendered_file_that_changed_on_disk_shows_the_question(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("prose-conflict", 1200., cx);
+    let file = root.join("README.md");
+    open(&view, &file, true, cx);
+    click(cx, "files-show-source");
+    std::fs::write(&file, "agent\n").unwrap();
+    type_into("mine", cx);
+    pause_and_settle(cx);
+    click(cx, "files-show-rendered");
+    open(&view, &root.join("src/lib.rs"), true, cx);
+    close(&view, 0, cx);
+    assert_eq!(view.read_with(cx, |view, _| view.active_path(thread())), Some(file.clone()));
+    assert!(shows(cx, "editor-overwrite"), "the question shows");
+    click(cx, "editor-overwrite");
+    pause_and_settle(cx);
+    assert!(std::fs::read_to_string(&file).unwrap().contains("mine"));
+    assert_eq!(tab_names(&view, cx), [("lib.rs".to_string(), false)], "answered, it closes");
+}
+
+/// A file deleted under its tab says so once the tab is shown, until the
+/// file is back.
+#[gpui::test]
+fn a_deleted_file_says_so_and_keeps_its_text(cx: &mut TestAppContext) {
+    let (view, _kept, file, editor, cx) = open_editor("deleted", cx);
+    let text = editor.read_with(cx, |e, _| e.text().to_string());
+    open(&view, &file.with_file_name("other.rs"), true, cx);
+    std::fs::remove_file(&file).unwrap();
+    click(cx, "files-tab-0");
+    assert!(editor.read_with(cx, |e, _| e.is_gone()));
+    assert!(shows(cx, "files-save-state"), "the row says so");
+    assert_eq!(editor.read_with(cx, |e, _| e.text().to_string()), text);
+    std::fs::write(&file, &text).unwrap();
+    view.update(cx, |view, cx| view.follow_disk(thread(), cx));
+    tick(cx);
+    assert!(!shows(cx, "files-save-state"));
+}
+
 #[gpui::test]
 fn a_failed_reload_says_so_and_keeps_the_buffer(cx: &mut TestAppContext) {
     let (_view, _kept, file, editor, cx) = open_editor("reload-fails", cx);
@@ -947,5 +1388,188 @@ fn a_gone_threads_edit_is_kept_until_the_disk_has_it(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(cx, |view, cx| view.unsaved_at_leaving(elsewhere, cx)), None, "only by its own machine");
 }
 
+/// A CSV file reads as its table, follows the disk, and edits in its
+/// source, which is also what find searches.
+#[gpui::test]
+fn a_csv_reads_as_its_table(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("csv", 1200., cx);
+    let file = root.join("sizes.csv");
+    std::fs::write(&file, "name,lines\na.rs,10\n").unwrap();
+    open(&view, &file, false, cx);
+    assert!(shows(cx, "files-table-head") && shows(cx, "files-table-row-0"));
+    assert!(!shows(cx, "files-table-row-1"));
 
+    std::fs::write(&file, "name,lines\na.rs,10\nb.rs,20\n").unwrap();
+    view.update(cx, |view, cx| view.follow_disk(thread(), cx));
+    tick(cx);
+    assert!(shows(cx, "files-table-row-1"), "the row written since");
 
+    click(cx, "files-show-source");
+    assert!(!shows(cx, "files-table") && shows(cx, "editor-line-0"));
+    click(cx, "files-show-rendered");
+    assert!(shows(cx, "files-table"));
+    assert!(view.update_in(cx, |view, window, cx| view.open_find(thread(), true, window, cx)));
+    tick(cx);
+    assert!(!shows(cx, "files-table"), "find is the source's");
+}
+
+/// A PDF shows its pages in one column, those near the reader drawn, and
+/// follows the disk; one that cannot be read says so and still opens in
+/// the default app.
+#[cfg(any(windows, target_os = "macos"))]
+#[gpui::test]
+fn a_pdf_shows_its_pages(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("pdf", 1200., cx);
+    let file = root.join("plan.pdf");
+    std::fs::write(&file, pdf_pages::sample(&[(200, 100), (200, 100)])).unwrap();
+    open(&view, &file, false, cx);
+    for _ in 0..4 {
+        tick(cx);
+    }
+    let (one, two) = (bounds(cx, "files-pdf-page-0").unwrap(), bounds(cx, "files-pdf-page-1").unwrap());
+    assert!((one.size.width / one.size.height - 2.).abs() < 0.02, "its own shape: {one:?}");
+    assert!(two.top() > one.bottom());
+    assert_eq!(view.read_with(cx, |view, cx| view.pdf_images(thread(), cx).len()), 2);
+
+    std::fs::write(&file, pdf_pages::sample(&[(200, 100), (400, 100)])).unwrap();
+    view.update(cx, |view, cx| view.follow_disk(thread(), cx));
+    for _ in 0..4 {
+        tick(cx);
+    }
+    let two = bounds(cx, "files-pdf-page-1").unwrap();
+    assert!((two.size.width / two.size.height - 4.).abs() < 0.04, "page two as it is now: {two:?}");
+
+    std::fs::write(&file, "half a file").unwrap();
+    view.update(cx, |view, cx| view.follow_disk(thread(), cx));
+    tick(cx);
+    assert!(!shows(cx, "files-pdf") && shows(cx, "files-open-original"));
+}
+
+/// A column is as wide as its widest cell, wherever in the file that is. A
+/// cell longer than the widest column reads on in lines of its own.
+#[gpui::test]
+fn every_cell_of_a_table_reads_in_full(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("csv-cells", 1200., cx);
+    cx.simulate_resize(size(px(1200.), px(9000.)));
+    let file = root.join("ids.csv");
+    let long = "a sentence that goes on, ".repeat(12);
+    let rows: String = (1..=250).map(|id| format!("{id},{id}\n")).collect();
+    std::fs::write(&file, format!("id,note\n{rows}1000000,\"{long}\"\n1,東京都千代田区\n")).unwrap();
+    open(&view, &file, false, cx);
+    let row = |at: usize, cx: &mut VisualTestContext| {
+        let selector = format!("files-table-row-{at}");
+        let height = cx.update(|window, _| window.debug_bounds(&selector)).unwrap().size.height;
+        (cx.update(|window, _| window.debug_text(&selector)).unwrap().concat(), height)
+    };
+    let (short, one_line) = row(0, cx);
+    assert_eq!(short, "11");
+    let (text, lines) = row(250, cx);
+    assert_eq!(text, format!("1000000{long}"));
+    assert!(lines > one_line * 3., "{lines}");
+    assert_eq!(row(251, cx), ("1東京都千代田区".into(), one_line));
+}
+
+/// A wheel turned down a table moves its rows and not its columns, and how far
+/// across one table was read is not where the next one starts.
+#[gpui::test]
+fn a_table_scrolls_across_on_its_own(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("csv-across", 1200., cx);
+    let wide: String = (0..90).map(|_| format!("{}\n", ["a wide cell of a table"; 30].join(","))).collect();
+    let left = |cx: &mut VisualTestContext| bounds(cx, "files-table-head").unwrap().left();
+    let wheel = |x: f32, y: f32, cx: &mut VisualTestContext| {
+        let position = bounds(cx, "files-table").unwrap().center();
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(x), px(y))),
+            ..Default::default()
+        });
+        tick(cx);
+    };
+    for name in ["one.csv", "two.csv"] {
+        std::fs::write(root.join(name), &wide).unwrap();
+    }
+    open(&view, &root.join("one.csv"), true, cx);
+    let start = left(cx);
+    wheel(0., -400., cx);
+    assert_eq!(left(cx), start);
+    assert!(!shows(cx, "files-table-row-0"));
+    wheel(-300., 0., cx);
+    assert_eq!(left(cx), start - px(300.));
+    open(&view, &root.join("two.csv"), true, cx);
+    assert_eq!(left(cx), start);
+    open(&view, &root.join("one.csv"), true, cx);
+    assert_eq!(left(cx), start - px(300.));
+}
+
+/// Every page shows, whatever its shape: no image of it is larger than a
+/// graphics card takes (16,384 a side), and each is as sharp as the screen.
+#[cfg(any(windows, target_os = "macos"))]
+#[gpui::test]
+fn a_page_far_taller_than_wide_shows_sharp(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("pdf-tall", 1200., cx);
+    let file = root.join("tall.pdf");
+    std::fs::write(&file, pdf_pages::sample(&[(200, 14000)])).unwrap();
+    open(&view, &file, false, cx);
+    rest(cx);
+    let width = bounds(cx, "files-pdf-page-0").unwrap().size.width * cx.update(|window, _| window.scale_factor());
+    let images = view.read_with(cx, |view, cx| view.pdf_images(thread(), cx));
+    assert!(!images.is_empty());
+    for (across, down) in images {
+        assert!(down <= 16_384, "{across} by {down}");
+        assert_eq!(px(across as f32), width.round());
+    }
+}
+
+/// A page is not drawn at each width the Panel's edge is dragged through: its
+/// image stretches, and is drawn once when the width stands.
+#[cfg(any(windows, target_os = "macos"))]
+#[gpui::test]
+fn a_pdf_is_drawn_again_once_its_width_stands(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("pdf-drag", 1200., cx);
+    let file = root.join("page.pdf");
+    std::fs::write(&file, pdf_pages::sample(&[(300, 400)])).unwrap();
+    open(&view, &file, false, cx);
+    rest(cx);
+    let images = |cx: &mut VisualTestContext| view.read_with(cx, |view, cx| view.pdf_images(thread(), cx));
+    let before = images(cx);
+    for width in [1100., 1000., 900.] {
+        cx.simulate_resize(size(px(width), px(900.)));
+        cx.run_until_parked();
+        assert_eq!(images(cx), before, "{width}");
+    }
+    for _ in 0..4 {
+        tick(cx);
+    }
+    let page = bounds(cx, "files-pdf-page-0").unwrap().size.width * cx.update(|window, _| window.scale_factor());
+    assert_eq!(images(cx).iter().map(|(across, _)| px(*across as f32)).collect::<Vec<_>>(), [page.round()]);
+}
+
+/// A PDF turned away from lets its pages' images go.
+#[cfg(any(windows, target_os = "macos"))]
+#[gpui::test]
+fn only_the_pdf_last_drawn_holds_its_pages(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("pdf-held", 1200., cx);
+    let held = |cx: &mut VisualTestContext| view.read_with(cx, |view, cx| view.pdf_images(thread(), cx).len());
+    for (name, pages) in [("a.pdf", 3), ("b.pdf", 2), ("a.pdf", 3)] {
+        let file = root.join(name);
+        std::fs::write(&file, pdf_pages::sample(&vec![(300, 100); pages])).unwrap();
+        open(&view, &file, true, cx);
+        rest(cx);
+        assert_eq!(held(cx), pages, "{name}");
+    }
+}
+
+/// A PDF that wants a password is not called broken.
+#[cfg(any(windows, target_os = "macos"))]
+#[gpui::test]
+fn a_pdf_with_a_password_says_so(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("pdf-locked", 1200., cx);
+    let note = |name: &str, bytes: &[u8], cx: &mut VisualTestContext| {
+        let file = root.join(name);
+        std::fs::write(&file, bytes).unwrap();
+        open(&view, &file, false, cx);
+        cx.update(|window, _| window.debug_text("files-unshown")).unwrap()[0].clone()
+    };
+    assert_eq!(note("locked.pdf", include_bytes!("locked.pdf"), cx), "This PDF needs a password");
+    assert_eq!(note("broken.pdf", b"%PDF-1.4\n", cx), "This PDF could not be read");
+}

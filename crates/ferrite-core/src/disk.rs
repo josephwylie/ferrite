@@ -1,5 +1,5 @@
-//! Free space on a volume, for the bar's `N GB free` (SPEC §5.7, §8), the
-//! removal of stale files from a folder Ferrite rewrites as it goes, and
+//! Free space on a volume, for the bar's `N GB free` (SPEC §5.7, §8) and a
+//! machine's load (`machine_load`), the removal of stale files from a folder Ferrite rewrites as it goes, and
 //! the replacement of a small whole file that a crash cannot tear.
 //!
 //! The free space is a blocking operating-system query (`statvfs`,
@@ -11,10 +11,33 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-/// The bytes free to this user on the volume holding `path`; `None` when
-/// the system cannot say (the path is gone, the query failed).
+/// Free space is worth a look under this, and short under [`SHORT`].
+pub const LOW: u64 = 20 * GB;
+pub const SHORT: u64 = 5 * GB;
+/// A gigabyte as disks are sold and said.
+pub const GB: u64 = 1_000_000_000;
+
+/// What a volume holds and has left, in bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Space {
+    pub free: u64,
+    pub total: u64,
+}
+
+/// The space on the volume holding `path`, `free` to this user; `None`
+/// when the system cannot say (the path is gone, the query failed).
+pub fn space(path: &Path) -> Option<Space> {
+    imp::space(path)
+}
+
+/// Where the volume holding `path` is mounted: `C:\`, `/`, `/Volumes/Work`.
+pub fn volume(path: &Path) -> Option<PathBuf> {
+    imp::volume(path)
+}
+
+/// The bytes free to this user on the volume holding `path`.
 pub fn free_bytes(path: &Path) -> Option<u64> {
-    imp::free_bytes(path)
+    space(path).map(|space| space.free)
 }
 
 /// Removes the files in `dir` last written at least `age` ago.
@@ -171,9 +194,22 @@ pub fn sync_dir(_: &Path) -> io::Result<()> {
 mod imp {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
-    use std::path::Path;
+    use std::os::unix::fs::MetadataExt;
+    use std::path::{Path, PathBuf};
 
-    pub fn free_bytes(path: &Path) -> Option<u64> {
+    use super::Space;
+
+    /// The furthest directory up from `path` still on its device.
+    pub fn volume(path: &Path) -> Option<PathBuf> {
+        let path = path.canonicalize().ok()?;
+        let device = path.metadata().ok()?.dev();
+        path.ancestors()
+            .take_while(|up| up.metadata().is_ok_and(|up| up.dev() == device))
+            .last()
+            .map(Path::to_path_buf)
+    }
+
+    pub fn space(path: &Path) -> Option<Space> {
         let path = CString::new(path.as_os_str().as_bytes()).ok()?;
         let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
         // SAFETY: `path` is a NUL-terminated string that outlives the call,
@@ -185,37 +221,60 @@ mod imp {
         // SAFETY: `statvfs` returned 0, so it wrote the whole struct.
         let stat = unsafe { stat.assume_init() };
         #[allow(clippy::unnecessary_cast)] // the field widths differ by platform
-        Some(stat.f_bavail as u64 * stat.f_frsize as u64)
+        Some(Space {
+            free: stat.f_bavail as u64 * stat.f_frsize as u64,
+            total: stat.f_blocks as u64 * stat.f_frsize as u64,
+        })
     }
 }
 
 #[cfg(windows)]
 mod imp {
-    use std::os::windows::ffi::OsStrExt;
-    use std::path::Path;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::path::{Path, PathBuf};
 
-    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetVolumePathNameW};
 
-    pub fn free_bytes(path: &Path) -> Option<u64> {
-        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-        let mut free = 0u64;
-        // SAFETY: `wide` is NUL-terminated and outlives the call; the one
-        // out-pointer is a live u64, the others may be null.
+    use super::Space;
+
+    fn wide(path: &Path) -> Vec<u16> {
+        path.as_os_str().encode_wide().chain(Some(0)).collect()
+    }
+
+    pub fn volume(path: &Path) -> Option<PathBuf> {
+        let path = wide(path);
+        let mut mount = vec![0u16; path.len().max(4) + 1];
+        // SAFETY: `path` is NUL-terminated, and `mount` is writable for the
+        // length passed; both outlive the call.
+        let ok = unsafe { GetVolumePathNameW(path.as_ptr(), mount.as_mut_ptr(), mount.len() as u32) };
+        let end = mount.iter().position(|unit| *unit == 0)?;
+        (ok != 0).then(|| std::ffi::OsString::from_wide(&mount[..end]).into())
+    }
+
+    pub fn space(path: &Path) -> Option<Space> {
+        let wide = wide(path);
+        let (mut free, mut total) = (0u64, 0u64);
+        // SAFETY: `wide` is NUL-terminated and outlives the call; the two
+        // out-pointers are live u64s, the third may be null.
         let ok = unsafe {
             GetDiskFreeSpaceExW(
                 wide.as_ptr(),
                 &mut free,
-                std::ptr::null_mut(),
+                &mut total,
                 std::ptr::null_mut(),
             )
         };
-        (ok != 0).then_some(free)
+        (ok != 0).then_some(Space { free, total })
     }
 }
 
 #[cfg(not(any(unix, windows)))]
 mod imp {
-    pub fn free_bytes(_: &std::path::Path) -> Option<u64> {
+    pub fn space(_: &std::path::Path) -> Option<super::Space> {
+        None
+    }
+
+    pub fn volume(_: &std::path::Path) -> Option<std::path::PathBuf> {
         None
     }
 }
@@ -227,7 +286,9 @@ mod tests {
     #[test]
     fn a_real_directory_has_a_reading_and_a_missing_one_none() {
         let here = std::env::temp_dir();
-        assert!(free_bytes(&here).is_some());
+        assert!(space(&here).is_some_and(|space| 0 < space.total && space.free <= space.total));
+        let mount = volume(&here).expect("a volume holds it");
+        assert_eq!(volume(&mount), Some(mount.clone()), "{mount:?} is its own mount");
         let gone = here.join("ferrite-disk-no-such-dir-4f1c");
         assert_eq!(free_bytes(&gone), None);
         assert_eq!(least_free([gone.as_path()]), None);

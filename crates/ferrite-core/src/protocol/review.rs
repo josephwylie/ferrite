@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use ferrite_reviewr::diff::Notice;
 use ferrite_reviewr::ferrite::{BaseRow, Bases, FileSides};
-use ferrite_reviewr::forge::{self, PrView};
+use ferrite_reviewr::forge::{self, Merging, PrView};
 use ferrite_reviewr::git::{CommitRow, WorktreeEntry};
 use ferrite_reviewr::model::{ChangeKind, ChangedFile};
 use ferrite_reviewr::search::{CodeHit, FileHit, SearchResults};
@@ -496,10 +496,16 @@ pub struct WirePr {
     pub state: WirePrState,
     #[serde(default)]
     pub draft: bool,
+    /// The commit its head is at, once the forge says one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_oid: Option<String>,
     /// Its head branch and the branch it merges into.
     pub head: String,
     pub base: String,
     pub merge: WireMerge,
+    /// Unread from a Server from before it.
+    #[serde(default, skip_serializing_if = "Merging::is_unread")]
+    pub merging: Merging,
     pub sync: WireSync,
     #[serde(default)]
     pub checks: Vec<WireCheck>,
@@ -692,6 +698,7 @@ impl From<forge::PrSnapshot> for WirePr {
                 forge::PrState::Closed => WirePrState::Closed,
             },
             draft: pr.is_draft,
+            head_oid: (!pr.head_oid.is_empty()).then_some(pr.head_oid),
             head: pr.head_ref,
             base: pr.base_ref,
             merge: match pr.merge {
@@ -699,6 +706,7 @@ impl From<forge::PrSnapshot> for WirePr {
                 forge::Merge::Conflicting => WireMerge::Conflicting,
                 forge::Merge::Blocked => WireMerge::Blocked,
             },
+            merging: pr.merging,
             sync: match pr.sync {
                 forge::Sync::InSync => WireSync::InSync,
                 forge::Sync::Unpushed(commits) => WireSync::Unpushed { commits },

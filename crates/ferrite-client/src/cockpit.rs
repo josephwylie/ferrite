@@ -25,6 +25,7 @@ pub use ferrite_core::prompt_history::HistoryDirection;
 pub use ferrite_core::provider::ProviderChoice;
 use ferrite_core::checkout::WorkspaceChoice;
 use ferrite_core::header::LoadError;
+use ferrite_core::machine_load::MachineLoad;
 use ferrite_core::notifications::{DecisionNoticeId, NoticeId, Notifications};
 use ferrite_core::project::{ProjectId, Projects};
 use ferrite_core::prompt_queue::{mint_prompt_id, Admission, FollowUp};
@@ -41,7 +42,7 @@ pub use account_sync::{EndpointHome, EndpointThere, SharedEndpoint};
 pub use ask::Ask;
 use held::{Drawn, Executed, HeldMachine, Link};
 #[cfg(any(test, feature = "test-support"))]
-pub use in_process::{AgentLaunch, Engine, HeldRead, Preparation, RssSampler, SpawnRequest, Spawner};
+pub use in_process::{AgentLaunch, Engine, HeldRead, HeldWrite, Preparation, RssSampler, SpawnRequest, Spawner};
 pub use mirror::ThreadView;
 pub use remote::{Attach, Endpoint, ServerRestart, ServerState};
 #[cfg(any(test, feature = "test-support"))]
@@ -365,7 +366,7 @@ impl Cockpit {
     pub fn heard(&self, machine: MachineId) -> bool {
         self.machines
             .get(&machine)
-            .is_some_and(|machine| machine.known().next().is_some())
+            .is_some_and(|machine| machine.parked.named().is_some())
     }
 
     /// `machine`, held, or why not.
@@ -1068,6 +1069,15 @@ impl Cockpit {
         }
     }
 
+    /// What `machine`'s provider CLIs spent, as far as its Server has
+    /// counted. A Server from before the count answers with an error.
+    pub fn usage_history(&mut self, machine: MachineId) -> Ask<ferrite_core::usage_history::UsageHistory> {
+        match self.held_mut(machine) {
+            Ok(held) => held.link.usage_history(),
+            Err(error) => Ask::answered(Err(error)),
+        }
+    }
+
     /// The operator opened a Notice of `machine`'s — from a toast or the
     /// bell: it is read, and they land on its Thread's Pane in the view
     /// that shows it, reviving a parked one. The Thread landed on, with
@@ -1654,6 +1664,12 @@ impl Cockpit {
             .list_repo(project.project())
     }
 
+    /// How loaded `machine` is, read by its Server (`protocol::Op::MachineLoad`).
+    /// Answered later, as `list_dir`.
+    pub fn machine_load(&mut self, machine: MachineId) -> io::Result<Receiver<io::Result<MachineLoad>>> {
+        self.held_mut(machine)?.link.machine_load()
+    }
+
     /// Which repository each of `machine`'s Projects is, read where its
     /// Server runs, or here, off this thread, when this window runs its
     /// agents itself. Answered later, as `list_dir`.
@@ -1719,14 +1735,28 @@ impl Cockpit {
     }
 
     /// The pull request of the branch checked out at `path`, whole, read by
-    /// its forge's CLI for a review, where `review_diff` reads.
+    /// its forge's CLI for a review, where `review_diff` reads. With
+    /// `number`, that one of the repository its address `url` names.
     pub fn review_pull_request(
         &mut self,
         machine: MachineId,
         path: &Path,
         number: Option<u64>,
+        url: Option<&str>,
     ) -> io::Result<Receiver<io::Result<ferrite_core::protocol::ReviewPullRequest>>> {
-        self.held_mut(machine)?.link.review_pull_request(path, number)
+        self.held_mut(machine)?.link.review_pull_request(path, number, url)
+    }
+
+    /// Change the pull request at `url`, once, by `gh` where the Server of
+    /// the checkout at `path` runs.
+    pub fn write_pull_request(
+        &mut self,
+        machine: MachineId,
+        path: &Path,
+        url: &str,
+        write: ferrite_core::pull_request::PrWrite,
+    ) -> io::Result<Receiver<io::Result<()>>> {
+        self.held_mut(machine)?.link.write_pull_request(path, url, write)
     }
 
     /// The pull requests of the repository the checkout at `path` belongs
@@ -1825,6 +1855,16 @@ impl Cockpit {
         let asked = machine.link.cancel_delegate(Op::CancelDelegate { thread, delegate });
         self.settle(key.machine());
         asked
+    }
+
+    /// The servers `key`'s agent has listening on its machine, read there
+    /// now. A Server from before the ask refuses it.
+    pub fn local_servers(
+        &mut self,
+        key: ThreadKey,
+    ) -> io::Result<Receiver<io::Result<Vec<ferrite_core::local_server::LocalServer>>>> {
+        let (machine, thread) = self.at_mut(key).ok_or_else(|| io::Error::from(gone()))?;
+        machine.link.local_servers(thread)
     }
 
     /// What a GitHub start's picker lists, read by `gh` where the Server
@@ -2639,6 +2679,14 @@ impl Cockpit {
             .is_some_and(|held| held.link.starts_pinned())
     }
 
+    /// Whether `machine`'s Server gives back the prompts of a parked Thread
+    /// that no agent read (`Capability::GivesBack`).
+    pub fn gives_back(&self, machine: MachineId) -> bool {
+        self.machines
+            .get(&machine)
+            .is_none_or(|held| held.link.gives_back())
+    }
+
     /// Whether `draft`'s first send is under way, on whichever machine it
     /// went to.
     pub fn draft_starting(&self, draft: DraftId) -> bool {
@@ -2684,6 +2732,7 @@ pub enum Asked {
     /// Show a toast (`notification.show`), ringing its chime; an
     /// important one stays up until dismissed.
     Notification {
+        machine: MachineId,
         title: String,
         body: Option<String>,
         sound: Option<ferrite_core::sound::Sound>,
@@ -2790,6 +2839,11 @@ impl Cockpit {
             return Ask::answered(Ok(()));
         }
         self.ask_on_then(thread, |thread| Op::Revive { thread }, done, Follow::Reopened(thread))
+    }
+
+    /// Revive a parked Thread that no Pane of the board is for (`set_aside`).
+    pub fn reopen_aside(&mut self, thread: ThreadKey) -> Ask<()> {
+        self.ask_on(thread, |thread| Op::Revive { thread }, done)
     }
 
     /// `reopen`, waited for: an import's, which still waits for each of

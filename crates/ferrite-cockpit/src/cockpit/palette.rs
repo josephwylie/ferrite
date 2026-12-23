@@ -167,7 +167,7 @@ impl CockpitView {
     ) {
         let rows = self.palette_inputs(scope, window, cx);
         self.clear_for_float(cx);
-        let here = self.focused_thread(cx);
+        let here = self.board_thread(cx);
         let palette = cx.new(|cx| Palette::new(scope, rows, here, query, cx));
         cx.subscribe_in(&palette, window, Self::on_palette_event).detach();
         let focus = palette.read(cx).input.focus_handle(cx);
@@ -434,7 +434,7 @@ impl CockpitView {
     /// place: a draft with nothing typed, or a Thread that still offers
     /// import.
     pub(super) fn import_target(&self, cx: &gpui::App) -> Option<PaneIdentity> {
-        let pane = self.panes.get(self.focused(cx))?;
+        let pane = self.panes.get(self.board_pane(cx))?;
         let blank = match pane.identity {
             PaneIdentity::Draft(_) => pane.read(cx).composer.read(cx).is_empty(),
             PaneIdentity::Thread(thread) => {
@@ -465,7 +465,7 @@ impl CockpitView {
             .parked()
             .iter()
             .copied()
-            .filter(|thread| !open_threads.contains(thread))
+            .filter(|thread| !open_threads.contains(thread) && !self.panel.side_chat.read(cx).owns(*thread))
             .filter(|thread| {
                 self.facts.last_used(*thread).is_some_and(|at| {
                     recent
@@ -507,7 +507,7 @@ impl CockpitView {
                 // Another machine's Thread is named after its machine, as
                 // in the Inbox.
                 let title = self.row_title(thread, cx);
-                let name = if row.status == nav::ThreadState::Parked {
+                let name = if self.cockpit.read(cx).thread(thread).is_none() {
                     SharedString::from(format!("Parked \u{b7} {title}"))
                 } else {
                     title
@@ -631,13 +631,13 @@ impl CockpitView {
         cx: &mut Context<Self>,
     ) -> Vec<PaletteRow> {
         use ferrite_ui::components::{bound_chord, bound_chord_in};
-        let focused = self.focused_thread(cx);
+        let focused = self.board_thread(cx);
         let open = focused.and_then(|thread| self.cockpit.read(cx).thread(thread));
         let draft = self
             .panes
-            .get(self.focused(cx))
+            .get(self.board_pane(cx))
             .is_some_and(|pane| pane.read(cx).draft().is_some());
-        let parked = !self.parked_threads_all().is_empty();
+        let parked = !self.parked_threads_all(cx).is_empty();
         let supports =
             |kind: ferrite_core::ControlKind| open.is_some_and(|open| open.supports_control(kind));
         let has_prompt = open.is_some_and(|open| {
@@ -806,7 +806,7 @@ impl CockpitView {
             Command::TogglePanel,
         );
         add(
-            self.focused_thread(cx).is_some(),
+            self.board_thread(cx).is_some(),
             "Toggle thread details".into(),
             "",
             bound_chord("cockpit::ToggleDetails"),
@@ -917,7 +917,7 @@ impl CockpitView {
         add(ladder, "Effort".into(), "/effort", None, Command::Effort);
         let focused_draft = self
             .panes
-            .get(self.focused(cx))
+            .get(self.board_pane(cx))
             .and_then(|pane| pane.identity.draft());
         add(
             (supports(ferrite_core::ControlKind::SetPermissionMode)
@@ -1024,12 +1024,12 @@ impl CockpitView {
 
     /// Every parked Thread, whatever the nav's filter admits (the palette
     /// is not filtered).
-    pub(super) fn parked_threads_all(&self) -> Vec<ThreadKey> {
+    pub(super) fn parked_threads_all(&self, cx: &gpui::App) -> Vec<ThreadKey> {
         self.facts
             .parked()
             .iter()
             .copied()
-            .filter(|thread| self.pane_for(*thread).is_none())
+            .filter(|thread| self.pane_for(*thread).is_none() && !self.panel.side_chat.read(cx).owns(*thread))
             .collect()
     }
 
@@ -1040,7 +1040,7 @@ impl CockpitView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let thread = self.focused_thread(cx);
+        let thread = self.board_thread(cx);
         let generation = thread
             .and_then(|thread| self.cockpit.read(cx).thread(thread))
             .map(|open| open.generation());
@@ -1074,11 +1074,11 @@ impl CockpitView {
             Command::Shortcuts => self.toggle_shortcuts(window, cx),
             Command::NextRequest => self.next_decision(&NextDecision, window, cx),
             Command::CopyPrompt => {
-                let index = self.focused(cx);
+                let index = self.board_pane(cx);
                 self.copy_reading_prompt(index, cx);
             }
             Command::ResendPrompt => {
-                let index = self.focused(cx);
+                let index = self.board_pane(cx);
                 self.resend_reading_prompt(index, cx);
             }
             // The latest prompt's Rewind menu, over the middle of its
@@ -1090,7 +1090,7 @@ impl CockpitView {
                     let at = self
                         .pane_rects(window, cx)
                         .into_iter()
-                        .find(|(index, _)| *index == self.focused(cx))
+                        .find(|(index, _)| *index == self.board_pane(cx))
                         .map_or_else(gpui::Point::default, |(_, rect)| {
                             gpui::point(px(rect.x + rect.w / 2.), px(rect.y + rect.h / 2.))
                         });
@@ -1122,7 +1122,7 @@ impl CockpitView {
                     );
                 } else if let Some(draft) = self
                     .panes
-                    .get(self.focused(cx))
+                    .get(self.board_pane(cx))
                     .and_then(|pane| pane.identity.draft())
                 {
                     self.show_popup(Popup::Mode(super::mode_menu::ModeMenu::draft(draft)), cx);
@@ -1186,12 +1186,12 @@ impl CockpitView {
                 if let Some((thread, id)) =
                     thread.and_then(|thread| Some((thread, self.active_surface(thread)?)))
                 {
-                    self.close_surface(thread, &id, cx);
+                    self.request_close(thread, surfaces::CloseSelection::One(id), window, cx);
                 }
             }
             Command::ReopenSurface => {
                 if let Some(thread) = thread {
-                    self.apply_surface(thread, surfaces::SurfaceAction::Reopen);
+                    self.reopen_surface(thread);
                     cx.notify();
                 }
             }
@@ -1220,7 +1220,7 @@ impl CockpitView {
             }
             Command::UpdateFerrite => self.restart_to_update(cx),
             Command::DiscardDraft => {
-                if let Some(identity) = self.panes.get(self.focused(cx)).map(|pane| pane.identity) {
+                if let Some(identity) = self.panes.get(self.board_pane(cx)).map(|pane| pane.identity) {
                     if identity.thread().is_none() {
                         self.close_pane(identity, cx);
                     }
@@ -1277,8 +1277,13 @@ impl CockpitView {
     /// ⇧⇥ (FL-9): the focused Thread's next permission mode, through the
     /// Session's own control; the mode segment follows its announcement. A
     /// Session that offers no modes keeps ⇧⇥'s old step: back through the
-    /// Pane's files, tool calls and code actions.
+    /// Pane's files, tool calls and code actions. With something over the
+    /// Thread it steps back through that one's controls, as ⇥ steps on.
     pub(super) fn cycle_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.thread_covered(cx) {
+            self.walk_cover(true, window, cx);
+            return;
+        }
         if let Some((draft, next)) = self.panes.get(self.focused(cx)).and_then(|pane| {
             let id = pane.identity.draft()?;
             let draft = pane.read(cx).draft()?;

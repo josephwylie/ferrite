@@ -79,6 +79,10 @@ What each Surface puts there and shows under it:
 - **Overview** leads with what needs the operator: changes, the pull
   request, local servers, and background work with Stop. MCP servers are
   one line. What the details card shows is not repeated.
+  A local server is a listening socket of something the Thread's agent
+  started, read on the Thread's machine while the Overview shows
+  (`Op::LocalServers`). It opens in the Browser, which runs on this
+  computer, so one on another machine is named and not opened.
 - **Changes** is one diff view, shared with the Review: line numbers,
   syntax colour, three lines of context that expand, unified or split,
   and comments on lines sent to the agent. Its scopes add the last turn
@@ -86,15 +90,35 @@ What each Surface puts there and shows under it:
 - **Files** is the tree, its width draggable and its filter always shown,
   beside the open file, whose name, wrap and copy are in the row. A
   selection can go to the agent. PDF and CSV files are drawn.
-- **Browser** has Back, Forward and Reload in its address row. While the
-  page has the keyboard, a browser's keys go to the page. With no page it
-  lists recent ones and local servers. Find, zoom and DevTools are its.
+- **Browser** has Back, Forward and Reload in its address row. While it
+  has the keyboard, a browser's keys are the page's or the Browser's and
+  never Ferrite's. With no page it lists recent ones and local servers.
+  Find, zoom and DevTools are its (ADR 0036, amendment of 2026-12-22).
 - **Terminal** has find, split and new in its row, and its tab carries
-  the shell's own title. Closing a shell that runs something asks first.
+  the shell's own title. A tab splits right or down to four shells at
+  most, and the one last pressed gives the title. The wheel, in a program
+  that fills the screen, is that program's; with Shift it is the
+  scrollback's. On Windows, Ctrl with a letter is the shell's, so the
+  Terminal's own keys take Shift (`Ctrl+Shift+F` finds), but for Copy
+  with a selection, Paste and the Terminal toggle. Closing a shell that
+  runs something asks first, and leaving Ferrite asks for this machine's
+  shells. What a shell on another machine runs is not known here, so
+  closing one that has been typed in always asks.
 - **Pull request** acts through `gh` itself, not through the agent, with
   the merge method chosen and the forge's own error shown.
 - **Side chat** has the Pane's Composer, shows what the agent asks, and
-  has Stop. Closing its tab keeps the chat.
+  has Stop. Closing its tab keeps the chat: the `+` menu's Side chat and
+  Reopen bring it back, and Delete, in its row, ends it. A restart keeps
+  it too: `panel.json` names each side chat's fork and where in the fork
+  it begins, on its Thread's Panel. `Ask in side chat`, beside Cite, puts
+  the selected passage in its Composer. It starts in its Thread's
+  permission mode. Its fork has no Panel: a link or a file pressed in it
+  opens on its Thread's.
+
+Parking a Thread keeps all the window holds for it: its tabs, side
+chats, Files, diffs, browser, shells and pull request reads. Only a
+deletion takes them, as its Server says it: a Thread is gone once its
+Server names it neither open nor parked.
 
 A row names a file, never its full path, as everywhere in Ferrite
 (`docs/design/look/README.md`).
@@ -102,8 +126,8 @@ A row names a file, never its full path, as everywhere in Ferrite
 ## A Subagent opens in the Pane
 
 A Subagent has one view, its full chat in the Pane. Every way to a
-Subagent (its step row, the `Background work` dialog's `Open subagent`,
-its row on the Background Surface, the details card's Lineage rows)
+Subagent (its step row, its branch under the background-work line, its
+row on the Background Surface, the details card's Lineage rows)
 switches the Pane's Subject. There is no agent Surface: a `panel.json`
 that names a tab of a kind this build does not have drops that tab and
 keeps every other.

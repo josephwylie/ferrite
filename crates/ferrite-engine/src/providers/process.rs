@@ -213,6 +213,12 @@ impl Process {
         return self.pid;
     }
 
+    /// Another handle to the job holding its tree, the caller's own.
+    #[cfg(windows)]
+    pub(crate) fn own_job(&self) -> Option<OwnedHandle> {
+        self.job.as_ref()?.handle().try_clone_to_owned().ok()
+    }
+
     /// End the process, with all it started, and wait for it. On Windows
     /// the job takes the whole tree down first: killing only a `.cmd`
     /// shim's wrapper would orphan the CLI beneath it. Failures are

@@ -50,6 +50,7 @@ pub(super) struct Controls {
     refresh_dirty: bool,
     servers: BTreeMap<String, McpServer>,
     serial: u64,
+    sign_in_expired: bool,
 }
 
 #[derive(Default)]
@@ -138,6 +139,11 @@ impl Controls {
     pub fn read_limits(&mut self, id: Value) -> io::Result<Value> {
         self.register(&id, Purpose::Limits)?;
         Ok(json!({"jsonrpc":"2.0","id":id,"method":"account/rateLimits/read"}))
+    }
+
+    /// Whether the last `read_limits` was refused for want of a new sign-in.
+    pub fn sign_in_expired(&self) -> bool {
+        self.sign_in_expired
     }
 
     fn next_id(&mut self) -> io::Result<Value> {
@@ -288,13 +294,16 @@ impl Controls {
                     )));
                 }
             }
-            Purpose::Limits => update.events.push(
-                error
-                    .is_none()
-                    .then(|| super::wire::parse_rate_limits(&frame["result"]))
-                    .flatten()
-                    .unwrap_or(SessionEvent::RateLimits(ferrite_core::RateLimits::default())),
-            ),
+            Purpose::Limits => {
+                self.sign_in_expired = error.as_deref().is_some_and(sign_in_refused);
+                update.events.push(
+                    error
+                        .is_none()
+                        .then(|| super::wire::parse_rate_limits(&frame["result"]))
+                        .flatten()
+                        .unwrap_or(SessionEvent::RateLimits(ferrite_core::RateLimits::default())),
+                );
+            }
             Purpose::Reload | Purpose::Permission => {
                 if let Some(error) = error {
                     update.events.push(notice(error));
@@ -383,12 +392,28 @@ fn runtime_status(row: &Value) -> McpStatus {
     }
 }
 
+/// Whether a failed read says the account must sign in again: its token
+/// expired or was revoked. Codex 0.171.0 has no code of its own for it, and
+/// quotes the service's answer whole.
+fn sign_in_refused(message: &str) -> bool {
+    message
+        .split_once("body=")
+        .and_then(|(_, body)| serde_json::from_str::<Value>(body).ok())
+        .is_some_and(|body| {
+            matches!(
+                body["error"]["code"].as_str(),
+                Some("token_expired" | "token_revoked")
+            )
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// `account/rateLimits/read` answers as `account/rateLimits/updated`
-    /// tells; a refusal (0.171.0 with a revoked sign-in) is no reading.
+    /// tells; a refusal (0.171.0) is no reading, and only one that says the
+    /// token expired or was revoked says so of the sign-in.
     #[test]
     fn a_usage_read_answers_with_its_windows_or_none() {
         let mut controls = Controls::default();
@@ -404,16 +429,33 @@ mod tests {
             read.events,
             [SessionEvent::RateLimits(ferrite_core::RateLimits::from([ferrite_core::RateLimitWindow::new(ferrite_core::LimitWindow::five_hour(), 0.14, Some(11))]))]
         );
-        controls.read_limits(json!("r2")).unwrap();
-        let refused = controls
-            .observe(
-                &json!({"id":"r2","error":{"code":-32603,"message":"failed to fetch codex rate limits"}}),
-                "thread",
+        let failed = "failed to fetch codex rate limits: GET https://chatgpt.com/backend-api/wham/usage failed: ";
+        let refused = |code| {
+            format!(
+                "401 Unauthorized; content-type=text/plain; body={}",
+                json!({"error": {"code": code, "param": null}, "status": 401})
             )
-            .unwrap();
-        assert_eq!(
-            refused.events,
-            [SessionEvent::RateLimits(ferrite_core::RateLimits::default())]
-        );
+        };
+        let page = "502 Bad Gateway; content-type=text/html; body=<p>token_expired</p>";
+        for (said, expired) in [
+            (refused("token_expired"), true),
+            (refused("token_revoked"), true),
+            (refused("other"), false),
+            (page.to_owned(), false),
+            ("error sending request".to_owned(), false),
+        ] {
+            controls.read_limits(json!("r2")).unwrap();
+            let update = controls
+                .observe(
+                    &json!({"id":"r2","error":{"code":-32603,"message":format!("{failed}{said}")}}),
+                    "thread",
+                )
+                .unwrap();
+            assert_eq!(
+                update.events,
+                [SessionEvent::RateLimits(ferrite_core::RateLimits::default())]
+            );
+            assert_eq!(controls.sign_in_expired(), expired, "{said}");
+        }
     }
 }

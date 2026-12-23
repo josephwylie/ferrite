@@ -593,6 +593,7 @@ fn an_idle_window_draws_a_reading_as_it_arrives_and_nothing_else(cx: &mut TestAp
                     label: Default::default(),
                     limits: weekly.into_iter().collect(),
                     reading: used.is_none(),
+                    sign_in_expired: false,
                 }],
             }],
         };

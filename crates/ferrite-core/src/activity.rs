@@ -349,6 +349,15 @@ pub enum ActivityInput {
         subject: Subject,
         timings: HashMap<String, Duration>,
     },
+    /// How long the turn of `subject` that runs at `at` has run, and the
+    /// calls it has open, each with how long: what a replay of the log
+    /// cannot say.
+    Running {
+        subject: Subject,
+        turn: Option<Duration>,
+        calls: HashMap<String, Duration>,
+        at: Instant,
+    },
     /// Keep this projection resident before replaying its stored content.
     Retain(Subject),
     /// Forget only the rendered projection; identity/runtime/Decisions survive.
@@ -550,11 +559,21 @@ impl SubjectState {
                     }
                 }
             }
-            // A launch into the background: its clock runs on to the handback.
+            // A launch into the background: its clock counts from here to
+            // the handback, not from the call, which an approval may hold.
             Input::Event(SessionEvent::ToolCompleted {
+                id,
                 result: ToolResult::Background { .. },
                 ..
-            }) => {}
+            }) => {
+                let launches = self
+                    .transcript
+                    .tool(id)
+                    .is_some_and(|tool| tool.state == transcript::ToolState::Running && tool.background.is_none());
+                if live && launches {
+                    self.timings.insert(id.clone(), ToolTiming::Running(at));
+                }
+            }
             Input::Event(SessionEvent::ToolCompleted { id, result, .. }) => {
                 if !self.retained {
                     // Completed timings belong to cached transcript history.
@@ -631,6 +650,25 @@ impl SubjectState {
                 ToolTiming::Done(total) => *total,
             })
         })
+    }
+
+    /// The calls that run at `at`, and for how long each has.
+    fn running_calls(&self, at: Instant) -> HashMap<String, Duration> {
+        self.transcript
+            .blocks()
+            .iter()
+            .filter_map(|block| match &block.body {
+                transcript::Body::Tool(tool) if tool.state == transcript::ToolState::Running => {
+                    match self.timings.get(&tool.call)? {
+                        ToolTiming::Running(since) => {
+                            Some((tool.call.clone(), at.saturating_duration_since(*since)))
+                        }
+                        ToolTiming::Done(_) => None,
+                    }
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     /// Whether `call` launched background work that has not reported back.
@@ -1384,6 +1422,31 @@ impl Activity {
                         rejected: true,
                         ..ActivityUpdate::default()
                     }
+                }
+            }
+            ActivityInput::Running { subject, turn, calls, at } => {
+                let Some(state) = self.state_mut(&subject) else {
+                    return ActivityUpdate {
+                        rejected: true,
+                        ..ActivityUpdate::default()
+                    };
+                };
+                let since = |elapsed| at.checked_sub(elapsed).unwrap_or(at);
+                if let Some(elapsed) = turn {
+                    state.transcript.resume_turn(since(elapsed));
+                }
+                let mut blocks = transcript::Update::default();
+                for (call, elapsed) in calls {
+                    if let Some(block) = state.transcript.resume_tool(&call) {
+                        blocks.dirty.push(block);
+                        state.timings.insert(call, ToolTiming::Running(since(elapsed)));
+                    }
+                }
+                state.timings_revision = state.timings_revision.saturating_add(1);
+                ActivityUpdate {
+                    changed: vec![subject.clone()],
+                    blocks: vec![(subject, blocks)],
+                    ..ActivityUpdate::default()
                 }
             }
             ActivityInput::Retain(subject) => self.retain(subject),
@@ -2589,7 +2652,8 @@ impl<'a> ActivityView<'a> {
             || self.main().transcript().progress().working_background() > 0
     }
     /// What runs right now, as the inputs that say so: Main's turn, its
-    /// background tasks (shells, monitors) and each live Subagent's status.
+    /// background tasks (shells, monitors), each live Subagent's status,
+    /// and how long each one's turn and open calls have run.
     /// A replay never reads anything as running and a `Connect` retires
     /// what it did read, so a watcher fed the log is told these after.
     pub fn now(self, at: Instant) -> Vec<ActivityInput> {
@@ -2626,7 +2690,25 @@ impl<'a> ActivityView<'a> {
                 },
                 at,
             });
-        main.chain(agents).collect()
+        let open = std::iter::once((Subject::Main, &self.activity.main))
+            .chain(
+                self.activity
+                    .agents
+                    .iter()
+                    .filter(|(_, agent)| agent.state.fresh)
+                    .map(|(key, agent)| (Subject::Subagent(key.clone()), &agent.state)),
+            )
+            .filter_map(|(subject, state)| {
+                let turn = state
+                    .transcript
+                    .turn_started()
+                    .map(|started| at.saturating_duration_since(started));
+                let calls = state.running_calls(at);
+                (turn.is_some() || !calls.is_empty())
+                    .then_some(ActivityInput::Running { subject, turn, calls, at })
+            });
+        // These last: a status starts a turn's clock, or retires calls.
+        main.chain(agents).chain(open).collect()
     }
     /// Is an operator prompt out and unanswered — from the live prompt
     /// until the root turn end that answers it? True before the provider

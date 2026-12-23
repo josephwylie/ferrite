@@ -13,8 +13,8 @@ use crate::theme::*;
 
 pub const WIDTH: f32 = 600.;
 /// A card that reports rather than asks (the setup sheet's progress and
-/// what a copy did): as wide as the Background work sheet.
-pub const COMPACT_WIDTH: f32 = BACKGROUND_DIALOG_W;
+/// what a copy did).
+pub const COMPACT_WIDTH: f32 = COMPACT_FORM_W;
 
 /// The sheet sizes to its content up to here; past it the body scrolls. A
 /// machine's folder browser and the rows around it fit under it.

@@ -124,6 +124,7 @@ fn resendable(method: &Method) -> bool {
             | Method::ProjectList(_)
             | Method::ProjectGet(_)
             | Method::MachineList(_)
+            | Method::MachineLoad(_)
             | Method::EventsSubscribe(_)
             | Method::TaskList(_)
             | Method::TaskGet(_)

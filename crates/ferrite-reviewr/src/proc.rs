@@ -60,8 +60,12 @@ pub(crate) fn command(program: impl AsRef<OsStr>) -> Command {
     let program = program.as_ref();
     // The idle check counts these: an idle pane starts no process.
     logln!("spawn {}", program.to_string_lossy());
-    let mut cmd =
-        resolve_on(host_path(), program).map_or_else(|| Command::new(program), Command::new);
+    // A stand-in named outright: on the PATH, a `gh` in the common bins would come before it.
+    let stand_in = (program == "gh").then(|| env::var_os("FERRITE_GH")).flatten().map(PathBuf::from);
+    let mut cmd = stand_in
+        .filter(|path| path.is_absolute())
+        .or_else(|| resolve_on(host_path(), program))
+        .map_or_else(|| Command::new(program), Command::new);
     cmd.env("PATH", host_path());
     // No optional locks for any git the forge CLIs run either: a read never rewrites the index.
     cmd.env("GIT_OPTIONAL_LOCKS", "0");
