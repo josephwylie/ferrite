@@ -1,8 +1,8 @@
 //! Reopening a parked Thread (ADR 0018, 0032). The read (its log indexed and
-//! its newest page read, its own files amended and marked open) touches nothing of the Engine's, so it runs on a thread of
-//! its own and the Engine only takes the Thread in. Until then the Thread
-//! is `opening`: whoever holds the Engine keeps what is asked of it, in
-//! order, for when it is open.
+//! its newest page read, its own files amended and marked open) touches
+//! nothing of the Engine's, so it runs on a thread of its own and the Engine
+//! only takes the Thread in. Until then the Thread is `opening`: whoever holds
+//! the Engine keeps what is asked of it, in order, for when it is open.
 
 use std::sync::mpsc::{Receiver, TryRecvError};
 

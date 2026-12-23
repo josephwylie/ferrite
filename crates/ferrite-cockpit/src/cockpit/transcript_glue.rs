@@ -156,13 +156,14 @@ fn call_took(
 }
 
 /// What an agent said last: the prose that closes its transcript (its
-/// answer), after whatever it last ran.
+/// answer), after whatever it last ran. `SubjectView::last_words` of the rows
+/// held, read from the end alone.
 fn last_words(blocks: &[ferrite_core::transcript::Block]) -> Option<String> {
     use ferrite_core::transcript::Body;
     let mut words: Vec<String> = blocks
         .iter()
         .rev()
-        .filter(|block| !matches!(block.body, Body::TurnEnd(_) | Body::Meta(_)))
+        .filter(|block| !matches!(block.body, Body::TurnEnd(_) | Body::Meta(_) | Body::NextSteps(_)))
         .map_while(|block| match &block.body {
             Body::Paragraph { spans } | Body::Heading { spans, .. } | Body::Bullet { spans } => {
                 Some(spans.iter().map(|span| span.text.as_str()).collect::<String>())
