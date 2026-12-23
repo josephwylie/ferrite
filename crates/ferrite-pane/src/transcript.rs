@@ -386,6 +386,7 @@ impl TranscriptInput {
             agents: self.presentation.agents.clone(),
             workspace: self.presentation.workspace.clone(),
             held_open: Default::default(),
+            unmarked: Default::default(),
             spent: Default::default(),
         }
     }
@@ -1201,6 +1202,7 @@ impl TranscriptView {
             open.insert(DisclosureId::Turn(fold.prompt));
         }
         shape.held_open = self.held_open.clone();
+        shape.unmarked = self.unmarked();
         shape.spent = self.used_steps.clone();
         shape
     }

@@ -67,6 +67,25 @@ impl TranscriptView {
             .collect()
     }
 
+    /// The folds held open whose row would come under a prompt in view, a
+    /// steer's, and move what is read below it. It comes with the first change
+    /// after the steer has left the view.
+    pub(super) fn unmarked(&self) -> HashSet<DisclosureId> {
+        if self.held_open.is_empty() {
+            return HashSet::new();
+        }
+        let in_view = self.scroll.rows_in_view(&self.rows).map(|(_, row)| row.id());
+        in_view
+            .filter_map(|id| match id {
+                RowId::Block(prompt) if self.rows.position(&RowId::TurnFold(*prompt)).is_none() => {
+                    Some(DisclosureId::Turn(*prompt))
+                }
+                _ => None,
+            })
+            .filter(|fold| self.held_open.contains(fold))
+            .collect()
+    }
+
     /// The Blocks of the pages over the newest, which core does not hold.
     pub fn older_blocks(&self) -> impl Iterator<Item = &Block> {
         self.rows.older_blocks()
@@ -269,7 +288,7 @@ mod tests {
         let blocks = transcript.blocks();
         let edge = at(blocks, prompt) + 1;
         let pages: [Arc<[Block]>; 2] = [blocks[..edge].into(), blocks[edge..].into()];
-        let (prompt, steer) = (DisclosureId::Turn(prompt), DisclosureId::Turn(steer));
+        let (steer_id, prompt, steer) = (steer, DisclosureId::Turn(prompt), DisclosureId::Turn(steer));
         for (from, held) in [(20, vec![&prompt]), (50, vec![&prompt, &steer]), (90, vec![&steer])] {
             let case = format!("read from Block {from} of the page");
             let (view, cx) = linking_view("steered-transcript", cx);
@@ -294,17 +313,16 @@ mod tests {
             let before = ends_in_view(&view, cx);
             show_pages(&view, &pages, false, cx);
             cx.run_until_parked();
-            // The steer's own fold row comes under it, and moves what is
-            // below: so that case holds the rows, not their place.
-            if held.len() == 1 {
-                assert_ends(&view, &before, 0., &case, cx);
-            }
-            view.read_with(cx, |view, _| {
-                for (block, _) in &before {
-                    assert!(crate::transcript::reply::row_of(&view.rows, *block).is_some(), "{case}: {block:?} was hidden");
-                }
-            });
+            assert_ends(&view, &before, 0., &case, cx);
             assert_eq!(events.borrow().iter().collect::<Vec<_>>(), held, "{case}");
+
+            // Once the steer is out of view, its fold has its row.
+            view.update(cx, |view, cx| view.scroll_to(ScrollTarget::Top, cx));
+            cx.run_until_parked();
+            show_pages(&view, &pages, true, cx);
+            cx.run_until_parked();
+            let marked = view.read_with(cx, |view, _| view.rows.position(&RowId::TurnFold(steer_id)).is_some());
+            assert!(marked, "{case}");
         }
     }
 

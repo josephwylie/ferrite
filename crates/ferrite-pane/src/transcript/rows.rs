@@ -195,6 +195,9 @@ pub(crate) struct RowShape {
     /// their turn's prompt came: the work keeps the spacing it had without
     /// one.
     pub held_open: HashSet<DisclosureId>,
+    /// The folds that draw no row yet, as it would come between rows in view
+    /// (`TranscriptView::unmarked`).
+    pub unmarked: HashSet<DisclosureId>,
     /// The messages on their way to the agent, oldest first: under the
     /// running turn that is to take them, over a line that says an agent is
     /// starting.

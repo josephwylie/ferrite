@@ -425,18 +425,11 @@ impl TranscriptScroll {
     /// Where to hold the list so that what the reader sees of `before` stays
     /// where it is once the rows are `after`: an item, and how far its top
     /// is below the viewport's. It is held by the first row in view that is
-    /// still there, so what was pressed stays under the pointer; or, when
-    /// older history came above, by the one the reader reads, as that history
-    /// can put a fold under a steer in view. What heads the rows moves with
-    /// the history over it.
+    /// still there, so what was pressed stays under the pointer. What heads
+    /// the rows moves with the history over it.
     fn place_kept(&self, before: &TranscriptRows, after: &TranscriptRows) -> Option<(usize, Pixels)> {
         let top = self.list.viewport_bounds().top();
-        let read = match before.oldest() == after.oldest() {
-            true => top,
-            false => top + self.reading_line(),
-        };
-        let (above, below): (Vec<_>, Vec<_>) = self.rows_in_view(before).partition(|(bounds, _)| bounds.bottom() <= read);
-        below.into_iter().chain(above.into_iter().rev()).find_map(|(bounds, row)| {
+        self.rows_in_view(before).find_map(|(bounds, row)| {
             if matches!(row.kind(), RowKind::Boundary | RowKind::Parent | RowKind::Working) {
                 return None;
             }

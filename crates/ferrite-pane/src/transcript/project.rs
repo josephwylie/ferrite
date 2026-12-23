@@ -192,6 +192,7 @@ impl<'a> ShapeChange<'a> {
             (before, after) => (before != after, HashSet::new()),
         };
         folds.extend(before.held_open.symmetric_difference(&after.held_open));
+        folds.extend(before.unmarked.symmetric_difference(&after.unmarked));
         let pending = match before.pending_call == after.pending_call {
             true => Vec::new(),
             false => before.pending_call.iter().chain(&after.pending_call).map(String::as_str).collect(),

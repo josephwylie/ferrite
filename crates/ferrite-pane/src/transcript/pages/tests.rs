@@ -175,8 +175,10 @@ fn the_rows_do_not_depend_on_where_the_pages_are_cut() {
         let mut seed = nth.wrapping_mul(0x9e37_79b9_7f4a_7c15);
         let (blocks, agents) = history(&mut seed, 90);
         let blocks = &blocks[..];
-        let prompts = blocks.iter().filter(|block| matches!(block.body, Body::Prompt(_)));
-        let some = prompts.step_by(2).map(|block| DisclosureId::Turn(block.id)).collect();
+        let every = |nth: usize| {
+            let prompts = blocks.iter().filter(|block| matches!(block.body, Body::Prompt(_)));
+            prompts.step_by(nth).map(|block| DisclosureId::Turn(block.id)).collect()
+        };
         let gated = blocks.iter().rev().find_map(|block| match &block.body {
             Body::Tool(tool) => Some(tool.call.clone()),
             _ => None,
@@ -202,7 +204,9 @@ fn the_rows_do_not_depend_on_where_the_pages_are_cut() {
         let shapes = [
             RowShape { tail: Some(decision(1)), ..shape() },
             RowShape {
-                open: Open::These(some),
+                open: Open::These(every(2)),
+                held_open: every(4),
+                unmarked: every(8),
                 live: Some(WorkingTail::starting(2)),
                 agents: agents.clone(),
                 ..shape()

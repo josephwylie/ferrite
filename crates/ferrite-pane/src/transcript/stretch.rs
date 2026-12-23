@@ -395,7 +395,8 @@ impl Stretch {
                         RowId::Block(block.id),
                         if block.wake.is_some() { RowKind::Wake } else { RowKind::Prompt },
                     ));
-                    if let Some(fold) = self.folds.iter().find(|fold| fold.prompt == block.id) {
+                    let fold = self.folds.iter().find(|fold| fold.prompt == block.id);
+                    if let Some(fold) = fold.filter(|_| !shape.unmarked.contains(&DisclosureId::Turn(block.id))) {
                         let face = Fold {
                             prompt: fold.prompt,
                             label: fold.label.clone(),
