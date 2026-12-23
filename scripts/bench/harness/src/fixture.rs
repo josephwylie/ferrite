@@ -14,10 +14,10 @@ use ferrite_core::activity::{
 };
 use ferrite_core::progress::{Phase, ProgressEvent};
 use ferrite_core::{
-    DecisionAnswer, Hunk, QueueEvent, QueuedPrompt, SessionEvent, ThreadId, ToolResult, TurnOutcome, UsageDetails, UsageScope,
+    ControlKind, DecisionAnswer, Hunk, QueueEvent, QueuedPrompt, SessionEvent, ThreadId, ToolResult, TurnOutcome, UsageDetails, UsageScope,
 };
 use ferrite_engine::engine::{Engine, SpawnRequest, Spawner};
-use ferrite_engine::providers::Session;
+use ferrite_engine::providers::{ForkAck, ForkRequest, Forked, Session};
 use ferrite_engine::store::Store;
 
 pub fn root() -> PathBuf {
@@ -40,6 +40,15 @@ pub fn forget(pid: u32) {
         if entry.file_name().to_string_lossy().starts_with(&prefix) {
             let _ = std::fs::remove_dir_all(entry.path());
         }
+    }
+}
+
+/// Forgets this process's own folders, after a run that panicked too.
+pub struct ForgetOnDrop;
+
+impl Drop for ForgetOnDrop {
+    fn drop(&mut self) {
+        forget(std::process::id());
     }
 }
 
@@ -141,6 +150,17 @@ impl Session for Fed {
         Ok(())
     }
 
+    /// Claude's does: a Thread whose agent cannot has no side chat.
+    fn supports_control(&self, kind: ControlKind) -> bool {
+        kind == ControlKind::Rewind
+    }
+
+    fn fork(&mut self, _request: ForkRequest) -> io::Result<ForkAck> {
+        let (answer, ack) = ferrite_core::doorbell::sync_channel(1);
+        let _ = answer.send(Ok(Forked::Fresh));
+        Ok(ack)
+    }
+
     fn interrupt(&mut self) -> io::Result<()> {
         Ok(())
     }
@@ -166,6 +186,16 @@ impl Session for Fed {
         }
         Ok(())
     }
+}
+
+/// An answer that never ends, a few letters an event. Each paragraph is a
+/// message of its own, so no event costs more for the ones before it.
+pub fn endless_answer() -> impl Iterator<Item = SessionEvent> {
+    (0..).flat_map(|n| {
+        let words = deltas(&answer_paragraph(n), 8).into_iter();
+        let words = words.map(move |text| main_content(&format!("msg-endless-{n}"), ExecutionEvent::TextDelta { text }));
+        words.chain([SessionEvent::ContentBoundary])
+    })
 }
 
 pub fn checkout_files() -> Vec<String> {
@@ -465,16 +495,84 @@ fn stream(
 
 /// Main's last answer in turn `n`, and the turn's end.
 fn finish(events: &mut Vec<SessionEvent>, n: usize, size: usize) {
+    conclude(events, n, &answer(n, &marker(n)), size);
+}
+
+fn conclude(events: &mut Vec<SessionEvent>, n: usize, text: &str, size: usize) {
     events.push(SessionEvent::ContentBoundary);
     events.push(phase(None, Phase::Answering));
-    let text = answer(n, &marker(n));
-    stream(events, &format!("msg-{n}-text"), &text, size, Phase::Answering, |text| {
+    stream(events, &format!("msg-{n}-text"), text, size, Phase::Answering, |text| {
         ExecutionEvent::TextDelta { text }
     });
     events.push(SessionEvent::TurnEnded {
         outcome: TurnOutcome::Completed,
         cost_usd: Some(0.05),
     });
+}
+
+/// `SECTION_LINES` lines of ordinary Markdown. Every line names its section:
+/// lines that repeat would share one cached text layout.
+fn reply_section(n: usize) -> String {
+    let files = checkout_files();
+    let file = &files[n % files.len()];
+    let mut lines = vec![
+        format!("## Part {n}: what the window keeps"),
+        String::new(),
+        format!(
+            "Part {n} starts from what the operator sees. A row that did not change should stand as it \
+             was, and a row that did should cost what it adds. The rule lives in `{file}`, and the \
+             rest of the window reads it from there."
+        ),
+        String::new(),
+    ];
+    for (at, point) in [
+        "keep the row's height until its width changes",
+        "read the path once, when the row is made",
+        "leave the **selection** alone while words arrive",
+        "say which rows moved, and only those",
+        "measure again when the font changes",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        lines.push(format!("- Step {n}.{at}: {point}"));
+    }
+    lines.extend([
+        String::new(),
+        format!(
+            "With part {n} in place the next one is smaller. The list asks each row for its height, and \
+             a row off screen answers from memory. Nothing else in the window has to know."
+        ),
+        String::new(),
+        "```rust".into(),
+    ]);
+    lines.extend(rust_lines(0, 7).into_iter().map(|line| format!("{line} // {n}")));
+    lines.extend([
+        "```".into(),
+        String::new(),
+        format!("1. Run part {n} on its own and read what it draws."),
+        format!("2. Compare it with part {} before it goes further.", n + 1),
+        format!("3. Keep the numbers of part {n} beside the change."),
+        String::new(),
+        format!("> Part {n} is done when the count of drawn rows stops moving."),
+        String::new(),
+        format!("That leaves one question for part {n}, which the next part answers."),
+        String::new(),
+    ]);
+    assert_eq!(lines.len(), SECTION_LINES);
+    lines.join("\n") + "\n"
+}
+
+const SECTION_LINES: usize = 30;
+
+/// One finished reply of `lines` lines, `marker(0)` its last word.
+pub fn reply_turn(lines: usize) -> Vec<SessionEvent> {
+    let mut text: String = (0..lines / SECTION_LINES).map(reply_section).collect();
+    text.truncate(text.trim_end().len());
+    text.push_str(&format!(" {}\n\n", marker(0)));
+    let mut events = Vec::new();
+    conclude(&mut events, 0, &text, 400);
+    events
 }
 
 /// A turn whose tool calls are all Main's, about 77 KB of log.
@@ -684,6 +782,20 @@ pub fn build_store(dir: &Path, script: Script, plans: &[Planned]) {
 pub fn history(log_bytes: u64) -> PathBuf {
     kept(&format!("history-{log_bytes}"), |dir| {
         build_store(dir, solo_turn, &[Planned { log_bytes, parked: true }]);
+    })
+}
+
+/// One parked Thread that holds one finished reply of 3,000 lines.
+pub fn long_reply() -> PathBuf {
+    kept("forkable-reply-3000", |dir| {
+        build_store(dir, |_, _| reply_turn(3_000), &[Planned { log_bytes: 0, parked: true }]);
+    })
+}
+
+/// `long_reply`, its reply 30 lines long.
+pub fn short_reply() -> PathBuf {
+    kept("forkable-reply-30", |dir| {
+        build_store(dir, |_, _| reply_turn(30), &[Planned { log_bytes: 0, parked: true }]);
     })
 }
 
