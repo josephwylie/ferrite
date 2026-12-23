@@ -10,7 +10,8 @@ use std::{
     time::Instant,
 };
 
-use super::rows::{RowDelta, RowId, RowKind, TranscriptRow, TranscriptRows};
+use super::rows::{RowId, RowKind, TranscriptRow, TranscriptRows};
+use super::splice::RowDelta;
 
 /// GPUI measures the viewport plus this small buffer, not the full transcript.
 const OVERDRAW: Pixels = px(200.);

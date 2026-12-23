@@ -6,21 +6,20 @@
 
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
-    hash::Hash,
-    ops::Range,
     path::PathBuf,
     rc::Rc,
     sync::Arc,
 };
 
-use ferrite_core::transcript::tools::{self, ToolKind};
-use ferrite_core::transcript::{Block, BlockId, Body, ToolBlock, ToolState};
+use ferrite_core::transcript::{Block, BlockId, Body};
 use gpui::SharedString;
 
-use super::pages::{self, Page, Source};
-use super::turns::{self, Fold};
+use super::pages::{self, Page};
+use super::runs::{stand, stands_otherwise};
+use super::splice::RowDelta;
+use super::stretch::{seams, working_agent_above, Assembly, Facts, LastTurn, Live, Loose, ShapeChange, Stretch};
+use super::turns::Fold;
 use super::{ParentLink, TranscriptTail, Unread};
-use crate::file_links::{self, TargetContext};
 use crate::pane::{AgentFaces, DisclosureId, TurnHeading, WorkingTail};
 
 /// A stable semantic-row identity.
@@ -128,7 +127,7 @@ impl RowKind {
         matches!(self, Self::Working | Self::LiveTail | Self::Unread | Self::Tail)
     }
 
-    fn of(block: &Block) -> Self {
+    pub(super) fn of(block: &Block) -> Self {
         match &block.body {
             Body::Prompt(_) => Self::Prompt,
             Body::Tool(_) => Self::Activity,
@@ -233,7 +232,7 @@ impl Default for Open {
 }
 
 impl Open {
-    fn holds(&self, id: &DisclosureId) -> bool {
+    pub(super) fn holds(&self, id: &DisclosureId) -> bool {
         match self {
             Self::These(open) => open.contains(id),
             Self::All => true,
@@ -249,20 +248,20 @@ impl Open {
 /// reconcile and never per frame.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TranscriptRow {
-    id: RowId,
-    blocks: Rc<[Block]>,
-    source: Option<Rc<str>>,
+    pub(super) id: RowId,
+    pub(super) blocks: Rc<[Block]>,
+    pub(super) source: Option<Rc<str>>,
     /// An answer's `source` with its path targets made links
     /// (`file_links::link_targets`).
-    linked: Option<SharedString>,
+    pub(super) linked: Option<SharedString>,
     /// When the turn an answer ends finished, when core observed it.
-    finished: Option<String>,
-    kind: RowKind,
-    gap: f32,
+    pub(super) finished: Option<String>,
+    pub(super) kind: RowKind,
+    pub(super) gap: f32,
     /// What a row the presentation adds draws.
-    held: Option<Held>,
+    pub(super) held: Option<Held>,
     /// A fold row's label and hover time.
-    fold: Option<Rc<Fold>>,
+    pub(super) fold: Option<Rc<Fold>>,
 }
 
 /// What a row the presentation adds draws, taken from the shape it was
@@ -279,7 +278,7 @@ pub(crate) enum Held {
 }
 
 impl TranscriptRow {
-    fn new(id: RowId, blocks: Vec<Block>, kind: RowKind) -> Self {
+    pub(super) fn new(id: RowId, blocks: Vec<Block>, kind: RowKind) -> Self {
         Self {
             id,
             blocks: blocks.into(),
@@ -294,14 +293,14 @@ impl TranscriptRow {
     }
 
     /// A row the presentation adds.
-    fn added(id: RowId, kind: RowKind, held: Held) -> Self {
+    pub(super) fn added(id: RowId, kind: RowKind, held: Held) -> Self {
         Self {
             held: Some(held),
             ..Self::new(id, Vec::new(), kind)
         }
     }
 
-    fn working(heading: &TurnHeading) -> Self {
+    pub(super) fn working(heading: &TurnHeading) -> Self {
         Self::added(RowId::Working, RowKind::Working, Held::Heading(heading.clone()))
     }
 
@@ -357,224 +356,19 @@ pub(crate) struct TranscriptRows {
     rows: Rc<[Rc<TranscriptRow>]>,
     /// The indices of the visual rows, for the per-layout reach pass.
     visuals: Rc<[usize]>,
-    projected: Rc<Projected>,
+    pub(super) projected: Rc<Projected>,
 }
 
 /// What the rows were projected from, and the stretches of it they came in,
 /// top down (`pages`).
 #[derive(Debug, Default)]
-struct Projected {
+pub(super) struct Projected {
     pages: Vec<Page>,
     shape: RowShape,
     reading: f32,
-    stretches: Vec<Rc<Stretch>>,
+    pub(super) stretches: Vec<Rc<Stretch>>,
     /// The running turn's prompt, when it is held.
     running: Option<BlockId>,
-}
-
-/// The rows of one stretch of the pages, kept while nothing they read
-/// changes.
-#[derive(Clone, Debug)]
-struct Stretch {
-    source: Source,
-    seam: Seam,
-    facts: Facts,
-    rows: Vec<Rc<TranscriptRow>>,
-    visuals: Vec<usize>,
-    folds: Vec<Fold>,
-    /// The running turn's trailing work, in the last stretch.
-    live: Option<Live>,
-    /// The newest agent still working here, in the turn left open if one is.
-    agent: Option<Block>,
-    /// What its answers' links were resolved against.
-    context: Rc<TargetContext>,
-}
-
-/// What a stretch's Blocks say of the stretches beside it.
-#[derive(Clone, Debug)]
-struct Facts {
-    /// It starts at a call, so the prose over it is narration.
-    opens_on_work: bool,
-    turn: Option<LastTurn>,
-    /// It holds a prompt or a turn's end.
-    turns: bool,
-    /// It holds a prompt or a next-steps box.
-    offers: bool,
-    /// The first and last stamps of its prompts that name a day.
-    sent: Option<(String, String)>,
-}
-
-/// How the last turn a stretch touches stands at its end.
-#[derive(Clone, Copy, Debug)]
-enum LastTurn {
-    Open(BlockId),
-    Ended,
-}
-
-/// What the rows of a stretch take from the pages around it.
-#[derive(Clone, Debug, Default, PartialEq)]
-struct Seam {
-    /// The running turn's header, in the stretch that holds its prompt.
-    heading: Option<TurnHeading>,
-    /// The next stretch starts at a call.
-    work_below: bool,
-    /// No prompt or turn's end follows: the failure strip speaks for the
-    /// last turn here.
-    last_turn: bool,
-    /// No prompt or next-steps box follows: the box here may be on offer.
-    last_offer: bool,
-    /// It is the last stretch, which the running turn's trailing work is in.
-    last: bool,
-    /// The stamp of the last prompt above that names a day.
-    sent_above: Option<String>,
-    /// The agent the live row names when it has no work of its own.
-    agent_above: Option<Block>,
-}
-
-/// The running turn's trailing work, which its live row stands for.
-#[derive(Clone, Debug)]
-struct Live {
-    work: Vec<Block>,
-    anchor: Option<DisclosureId>,
-}
-
-impl Facts {
-    fn of(source: &Source) -> Self {
-        let mut facts = Self {
-            opens_on_work: source.iter().next().is_some_and(|block| !matches!(block.body, Body::Prompt(_))),
-            turn: None,
-            turns: false,
-            offers: false,
-            sent: None,
-        };
-        for block in source.iter() {
-            match &block.body {
-                Body::Prompt(_) => {
-                    (facts.turns, facts.offers) = (true, true);
-                    if !block.steer {
-                        facts.turn = Some(LastTurn::Open(block.id));
-                    }
-                    if let Some(sent) = block.sent_at.as_ref().filter(|sent| day_of(sent).is_some()) {
-                        let first = facts.sent.take().map_or_else(|| sent.clone(), |(first, _)| first);
-                        facts.sent = Some((first, sent.clone()));
-                    }
-                }
-                Body::TurnEnd(_) => {
-                    facts.turns = true;
-                    facts.turn = Some(LastTurn::Ended);
-                }
-                Body::NextSteps(_) => facts.offers = true,
-                _ => {}
-            }
-        }
-        facts
-    }
-
-    /// Whether its first prompt opens under its date, `above` the stamp of
-    /// the prompt before it.
-    fn opens_a_day(&self, above: Option<&str>) -> bool {
-        let first = self.sent.as_ref().map(|(first, _)| day_of(first));
-        above.zip(first).is_some_and(|(above, first)| day_of(above) != first)
-    }
-}
-
-/// What two shapes differ in that a stretch holds or does not.
-struct ShapeChange<'a> {
-    /// Every row reads it.
-    all: bool,
-    folds: HashSet<&'a DisclosureId>,
-    /// Calls whose agent or whose next-steps box stands otherwise.
-    calls: HashSet<&'a str>,
-    pending: Vec<&'a str>,
-}
-
-impl<'a> ShapeChange<'a> {
-    fn between(before: &'a RowShape, after: &'a RowShape) -> Self {
-        let (all_opened, folds) = match (&before.open, &after.open) {
-            (Open::These(before), Open::These(after)) => (false, before.symmetric_difference(after).collect()),
-            (before, after) => (before != after, HashSet::new()),
-        };
-        let pending = match before.pending_call == after.pending_call {
-            true => Vec::new(),
-            false => before.pending_call.iter().chain(&after.pending_call).map(String::as_str).collect(),
-        };
-        Self {
-            all: all_opened || before.workspace != after.workspace,
-            folds,
-            calls: before
-                .agents
-                .differ(&after.agents)
-                .chain(before.spent.symmetric_difference(&after.spent).map(String::as_str))
-                .collect(),
-            pending,
-        }
-    }
-
-    /// Whether the rows of `source` read any of it.
-    fn reaches(&self, source: &Source) -> bool {
-        if self.all {
-            return true;
-        }
-        if self.folds.is_empty() && self.calls.is_empty() && self.pending.is_empty() {
-            return false;
-        }
-        source.iter().any(|block| match &block.body {
-            Body::Prompt(_) => self.folds.contains(&DisclosureId::Turn(block.id)),
-            Body::Tool(tool) => {
-                self.calls.contains(tool.call.as_str())
-                    || self.pending.iter().any(|pending| gated(&tool.call, pending))
-            }
-            Body::NextSteps(steps) => self.calls.contains(steps.call.as_str()),
-            _ => false,
-        })
-    }
-}
-
-/// The rows of stretches that are not kept, by name: a row that comes out
-/// as it was keeps its identity.
-#[derive(Default)]
-struct Loose<'a>(HashMap<&'a RowId, (&'a Rc<TranscriptRow>, Option<&'a Rc<TargetContext>>)>);
-
-impl<'a> Loose<'a> {
-    fn add(
-        &mut self,
-        rows: impl IntoIterator<Item = &'a Rc<TranscriptRow>>,
-        context: Option<&'a Rc<TargetContext>>,
-    ) {
-        self.0.extend(rows.into_iter().map(|row| (&row.id, (row, context))));
-    }
-
-    fn settle(&self, row: TranscriptRow) -> Rc<TranscriptRow> {
-        match self.0.get(&row.id) {
-            Some((old, _)) if ***old == row => (*old).clone(),
-            _ => Rc::new(row),
-        }
-    }
-
-    /// `context`, as a stretch let go of had it if one did.
-    fn context(&self, context: TargetContext) -> Rc<TargetContext> {
-        let mut seen: Option<&Rc<TargetContext>> = None;
-        for (_, had) in self.0.values() {
-            let Some(had) = had.filter(|had| seen.is_none_or(|seen| !Rc::ptr_eq(seen, had))) else {
-                continue;
-            };
-            if **had == context {
-                return had.clone();
-            }
-            seen = Some(had);
-        }
-        Rc::new(context)
-    }
-
-    /// The answer `id` reading `source`, linked: again only when its source
-    /// or what it is resolved against changed.
-    fn linked(&self, id: &RowId, source: &str, context: &Rc<TargetContext>) -> SharedString {
-        self.0
-            .get(id)
-            .filter(|(old, had)| old.source() == Some(source) && had.is_some_and(|had| Rc::ptr_eq(had, context)))
-            .and_then(|(old, _)| old.linked.clone())
-            .unwrap_or_else(|| file_links::link_targets(source, context).into())
-    }
 }
 
 impl TranscriptRows {
@@ -771,749 +565,29 @@ impl Pages for &[Block] {
     }
 }
 
-/// What each stretch takes from the others, but for the agent above the
-/// last.
-fn seams(facts: &[Facts], shape: &RowShape, running: Option<BlockId>) -> Vec<Seam> {
-    let below = |at: usize| &facts[at + 1..];
-    let mut sent_above: Option<String> = None;
-    facts
-        .iter()
-        .enumerate()
-        .map(|(at, own)| {
-            let seam = Seam {
-                heading: shape
-                    .working
-                    .clone()
-                    .filter(|_| matches!(own.turn, Some(LastTurn::Open(prompt)) if Some(prompt) == running)),
-                work_below: below(at).first().is_some_and(|next| next.opens_on_work),
-                last_turn: own.turns && shape.tail.is_some() && !below(at).iter().any(|facts| facts.turns),
-                last_offer: own.offers && !below(at).iter().any(|facts| facts.offers),
-                last: below(at).is_empty(),
-                sent_above: sent_above.clone(),
-                agent_above: None,
-            };
-            if let Some((_, last)) = &own.sent {
-                sent_above = Some(last.clone());
-            }
-            seam
-        })
-        .collect()
-}
-
-impl Seam {
-    /// Whether rows of `facts` projected under this seam are those `now`
-    /// gives.
-    fn stands_for(&self, now: &Seam, facts: &Facts) -> bool {
-        let day = |seam: &Seam| facts.opens_a_day(seam.sent_above.as_deref());
-        day(self) == day(now)
-            && Self { sent_above: None, ..self.clone() } == Self { sent_above: None, ..now.clone() }
-    }
-}
-
-/// The agent the live row names when the last stretch has none: the newest
-/// one still working above, in the turn left open if one is.
-fn working_agent_above(stretches: &[Rc<Stretch>]) -> Option<Block> {
-    for stretch in stretches.iter().rev() {
-        if stretch.agent.is_some() || matches!(stretch.facts.turn, Some(LastTurn::Open(_))) {
-            return stretch.agent.clone();
-        }
-    }
-    None
-}
-
-/// The rows under construction, top down, each spaced from the one before
-/// it.
-struct Assembly<'a> {
-    rows: Vec<Rc<TranscriptRow>>,
-    shape: &'a RowShape,
-    reading: f32,
-    loose: &'a Loose<'a>,
-}
-
-impl Assembly<'_> {
-    /// The gap over a row of `kind` that comes next, no fold's.
-    fn gap(&self, kind: RowKind) -> f32 {
-        match self.rows.last() {
-            None => self.shape.top_pad,
-            Some(above) => gap_before(Some(above.kind), kind, false, self.reading),
-        }
-    }
-
-    fn push(&mut self, mut row: TranscriptRow) {
-        row.gap = self.gap(row.kind);
-        self.rows.push(self.loose.settle(row));
-    }
-
-    /// What heads the rows.
-    fn head(&mut self, running: Option<BlockId>) {
-        if self.shape.earlier.is_some() {
-            self.push(TranscriptRow::new(RowId::Boundary, Vec::new(), RowKind::Boundary));
-        }
-        if let Some(parent) = &self.shape.parent {
-            self.push(TranscriptRow::added(RowId::Parent, RowKind::Parent, Held::Parent(parent.clone())));
-        }
-        // The running turn's prompt was evicted: its header heads the window.
-        if let (Some(heading), None) = (&self.shape.working, running) {
-            self.push(TranscriptRow::working(heading));
-        }
-    }
-
-    /// The rows of `stretch`, its first spaced from what is above it here.
-    fn stretch(&mut self, stretch: &mut Rc<Stretch>) {
-        if let Some(first) = stretch.rows.first() {
-            let gap = self.gap(first.kind);
-            if first.gap != gap {
-                let row = self.loose.settle(TranscriptRow { gap, ..(**first).clone() });
-                Rc::make_mut(stretch).rows[0] = row;
-            }
-        }
-        self.rows.extend(stretch.rows.iter().cloned());
-    }
-
-    /// What follows the rows, `live` what the live row stands for.
-    fn tail(&mut self, live: &[Block]) {
-        let shape = self.shape;
-        let unread = |rows: &mut Self| {
-            for unread in &shape.unread {
-                let id = RowId::Unread(unread.id.clone());
-                rows.push(TranscriptRow::added(id, RowKind::Unread, Held::Unread(unread.clone())));
-            }
-        };
-        if shape.working.is_none() {
-            unread(self);
-        }
-        if let Some(working) = &shape.live {
-            self.push(TranscriptRow {
-                blocks: live.into(),
-                ..TranscriptRow::added(RowId::LiveTail, RowKind::LiveTail, Held::Live(working.clone()))
-            });
-        }
-        if shape.working.is_some() {
-            unread(self);
-        }
-        if let Some(tail) = &shape.tail {
-            self.push(TranscriptRow::added(RowId::Tail, RowKind::Tail, Held::Tail(tail.clone())));
-        }
-    }
-}
-
-/// One structural replacement in a [`gpui::ListState`].
-///
-/// Apply splices in their stored order. Each `old_range` is relative to the
-/// list after preceding splices have run.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct RowSplice {
-    pub(crate) old_range: Range<usize>,
-    pub(crate) new_count: usize,
-}
-
-/// A list reconciliation plan for one new [`TranscriptRows`] snapshot.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct RowDelta {
-    pub(crate) splices: Vec<RowSplice>,
-    /// Final row indices whose existing content changed and need measuring.
-    pub(crate) remeasure: Vec<usize>,
-}
-
-impl RowDelta {
-    fn between(previous: &[Rc<TranscriptRow>], next: &[Rc<TranscriptRow>]) -> Self {
-        // Whole stretches of rows are the same rows: only what lies between
-        // those at either end is compared by name.
-        let same = |(left, right): &(&Rc<TranscriptRow>, &Rc<TranscriptRow>)| Rc::ptr_eq(left, right);
-        let start = previous.iter().zip(next).take_while(same).count();
-        let (previous, next) = (&previous[start..], &next[start..]);
-        let end = previous.iter().rev().zip(next.iter().rev()).take_while(same).count();
-        let (previous, next) = (&previous[..previous.len() - end], &next[..next.len() - end]);
-
-        let ids = |rows: &[Rc<TranscriptRow>]| rows.iter().map(|row| row.id.clone()).collect::<Vec<_>>();
-        let mut splices = splices(&ids(previous), &ids(next));
-        for splice in &mut splices {
-            splice.old_range = start + splice.old_range.start..start + splice.old_range.end;
-        }
-
-        let previous_by_id: HashMap<_, _> = previous.iter().map(|row| (&row.id, row)).collect();
-        let remeasure = next
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| {
-                previous_by_id
-                    .get(&row.id)
-                    .is_some_and(|old| !Rc::ptr_eq(old, row) && old != row)
-            })
-            .map(|(index, _)| start + index)
-            .collect();
-
-        Self { splices, remeasure }
-    }
-}
-
-/// Whether `call` is the call a pending Decision gates: the same id, or the
-/// provider's item id inside an attributed key (`["turn","item"]`).
-pub fn gated(call: &str, pending: &str) -> bool {
-    call == pending || call.ends_with(&format!("\"{pending}\"]"))
-}
-
-/// The run a step folds into with the steps beside it: the prototype's
-/// work groups, one per kind of work. Steps of different runs never share
-/// a group.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Run {
-    /// Thoughts: `Thought (×3)`.
-    Thoughts,
-    /// Routine calls that look: reads, listings, searches, fetches — `Read
-    /// 3 files`.
-    Looks,
-    /// Routine calls that act: commands, edits, an MCP call — `Ran 4
-    /// commands and changed 9 files`.
-    Acts,
-    /// Agent calls: Claude's `Ran 2 agents` card.
-    Agents,
-}
-
-/// The run a call folds into, by its policy. A question, a visual or a
-/// checklist call that failed has none: it keeps a row of its own and ends
-/// the group before it. Decided by the tool's policy, never by a result
-/// still to come; a `delegate_task` call joins the agents' once its
-/// Delegate answers for it (`RowShape::agents`).
-fn run_of(tool: &ToolBlock, shape: &RowShape) -> Option<Run> {
-    if shape.agents.draws(tool) {
-        return Some(Run::Agents);
-    }
-    let policy = tools::policy(&tool.name);
-    (policy.grouping == tools::Grouping::RollsUp).then_some(match policy.kind {
-        ToolKind::Read | ToolKind::List | ToolKind::Search | ToolKind::Fetch | ToolKind::WebSearch => Run::Looks,
-        _ => Run::Acts,
-    })
-}
-
-/// A block that projects to no row: blank thinking, an answered
-/// request's record, the `opened in` note, the call a pending Decision
-/// gates, a checklist call that did not fail (`ToolBlock::draws_row`) and
-/// a completed turn's end (its fold says how long it worked). A group of
-/// calls reads across it.
-pub(super) fn draws_nothing(block: &Block, shape: &RowShape) -> bool {
-    if block.markdown.is_some() {
-        return false;
-    }
-    match &block.body {
-        Body::Thinking(text) => text.trim().is_empty(),
-        Body::Meta(text) => ferrite_core::transcript::is_decision_record(text),
-        Body::Notice(text) => ferrite_core::transcript::is_opened_notice(text),
-        Body::Tool(tool) => is_gated(tool, shape) || !tool.draws_row(),
-        Body::TurnEnd(end) => end.completed(),
-        _ => false,
-    }
-}
-
-/// What one projection reads besides the shape: the blocks it draws no
-/// row for this time — those a shut fold hides, and the running turn's
-/// trailing work its live row stands for. A group reads across them as it
-/// does across a block that draws nothing.
-struct Projection<'a> {
-    shape: &'a RowShape,
-    skipped: HashSet<BlockId>,
-}
-
-impl Projection<'_> {
-    fn skips(&self, block: &Block) -> bool {
-        self.skipped.contains(&block.id) || draws_nothing(block, self.shape)
-    }
-}
-
-/// Where the live row's work starts, while a turn runs and its live row
-/// stands (`None` else): the newest step of the turn's trailing work
-/// (`turns::trailing_work`) and the steps of its run (`run_at`) still going
-/// beside it. The runs that ended before it keep their rows over the live
-/// row, as the prototype's `Read 3 files` stands over `Editing theme.rs`,
-/// and so do the calls of its own run that settled, as its `Ran 2 commands
-/// and changed 1 file` stands over `Editing shelf.rs`.
-fn live_start(blocks: &[Block], shape: &RowShape) -> Option<usize> {
-    shape.working.as_ref()?;
-    shape.live.as_ref()?;
-    let from = turns::open_turn(blocks).map_or(0, |prompt| prompt + 1);
-    let draws = |block: &Block| !draws_nothing(block, shape);
-    let start = turns::trailing_work(blocks, from, draws);
-    let Some(last) = (start..blocks.len()).rev().find(|at| draws(&blocks[*at])) else {
-        return Some(start);
-    };
-    let settled =
-        |block: &Block| matches!(&block.body, Body::Tool(tool) if tool.state != ToolState::Running);
-    let run = run_at(&blocks[last], shape);
-    let mut first = last;
-    for at in (start..last).rev().filter(|at| draws(&blocks[*at])) {
-        if run.is_none() || run_at(&blocks[at], shape) != run || settled(&blocks[at]) {
-            break;
-        }
-        first = at;
-    }
-    Some(first)
-}
-
-/// With no work trailing the running turn, the agent call still working in
-/// it, which the live row names as the prototype's live row names its
-/// working subagent.
-fn running_agent<'a>(blocks: &'a [Block], shape: &RowShape) -> Option<&'a Block> {
-    let from = turns::open_turn(blocks).map_or(0, |prompt| prompt + 1);
-    blocks[from..].iter().rfind(|block| {
-        matches!(&block.body, Body::Tool(tool)
-            if tool.state == ToolState::Running && run_of(tool, shape) == Some(Run::Agents))
-    })
-}
-
-/// What a press on the live row opens of its `work`
-/// (`TranscriptRows::live_anchor`).
-fn anchor_of(work: &[Block]) -> Option<DisclosureId> {
-    work.iter()
-        .find_map(|block| match &block.body {
-            Body::Tool(tool) => Some(DisclosureId::Group(tool.call.clone())),
-            _ => None,
-        })
-        .or_else(|| {
-            work.iter()
-                .find(|block| matches!(block.body, Body::Thinking(_)))
-                .map(|block| DisclosureId::Live(block.id))
-        })
-}
-
-impl RowShape {
-    /// The folds these blocks draw under this shape.
-    fn folds(&self, blocks: &[Block]) -> Vec<Fold> {
-        turns::folds(
-            blocks,
-            |block| !draws_nothing(block, self),
-            |block| run_at(block, self) == Some(Run::Agents),
-        )
-    }
-}
-
-/// The call a pending Decision gates waits in the Decision itself; it
-/// shows once answered.
-fn is_gated(tool: &ToolBlock, shape: &RowShape) -> bool {
-    tool.state == ToolState::Running
-        && shape
-            .pending_call
-            .as_deref()
-            .is_some_and(|pending| gated(&tool.call, pending))
-}
-
-/// The failed turn end the failure strip speaks for: the last turn's,
-/// when it failed and the strip stands at the tail, so the failure shows
-/// once (`CockpitView::failure_tail`), and with it the notice of why its
-/// Session closed when the turn ended unfinished, which the strip carries
-/// as its words' tip. An earlier failed turn keeps its stamp.
-fn struck_failure(blocks: &[Block]) -> Option<Range<usize>> {
-    use ferrite_core::{transcript::TurnEnd, TurnOutcome};
-    let at = blocks
-        .iter()
-        .rposition(|block| matches!(block.body, Body::TurnEnd(_) | Body::Prompt(_)))?;
-    let Body::TurnEnd(end) = &blocks[at].body else {
-        return None;
-    };
-    let TurnOutcome::Error(message) = &end.outcome else {
-        return None;
-    };
-    let closing = message == TurnEnd::UNFINISHED
-        && matches!(blocks.get(at + 1).map(|block| &block.body), Some(Body::Notice(_)));
-    Some(at..at + 1 + usize::from(closing))
-}
-
-/// The day a stamp names, when it does (`clock::parse_local`).
-fn day_of(sent: &str) -> Option<impl PartialEq + Copy> {
-    ferrite_core::clock::parse_local(sent).map(|at| at.date_naive())
-}
-
-/// The calls that fold with the one at `blocks[start]`: it and every call
-/// of its run (`run_of`) after it up to the first row that is not one,
-/// reading across blocks that draw nothing. Returns the members' indices
-/// and the index after the run.
-fn group_at(blocks: &[Block], start: usize, projection: &Projection) -> (Vec<usize>, usize) {
-    let run = run_at(&blocks[start], projection.shape);
-    let mut members = vec![start];
-    let mut end = start + 1;
-    let mut index = end;
-    while let Some(block) = blocks.get(index) {
-        match run_at(block, projection.shape) {
-            _ if projection.skips(block) => index += 1,
-            joins if run.is_some() && joins == run => {
-                members.push(index);
-                index += 1;
-                end = index;
-            }
-            _ => break,
-        }
-    }
-    (members, end)
-}
-
-/// The run a block folds into with its neighbours (`Run`): a call's
-/// (`run_of`), though a routine call that failed stands on a row of its
-/// own while a failed agent stays on its card, which counts it; a
-/// thought, the thoughts'.
-pub(super) fn run_at(block: &Block, shape: &RowShape) -> Option<Run> {
-    if block.markdown.is_some() {
-        return None;
-    }
-    match &block.body {
-        Body::Tool(tool) => run_of(tool, shape)
-            .filter(|run| *run == Run::Agents || !matches!(tool.state, ToolState::Failed(_))),
-        Body::Thinking(_) => Some(Run::Thoughts),
-        _ => None,
-    }
-}
-
-/// Whether `stand` changes `block`.
-fn stands_otherwise(block: &Block, shape: &RowShape) -> bool {
-    matches!(&block.body, Body::Tool(tool) if shape.agents.get(&tool.call).is_some()
-        || shape.workspace.as_deref().is_some_and(|root| super::relative_argument(tool, root).is_some()))
-}
-
-/// `block` as its rows read it: an agent's call with its agent's standing,
-/// a path under the checkout relative to it.
-pub(super) fn stand(block: &mut Block, shape: &RowShape) {
-    let Body::Tool(tool) = &mut block.body else {
-        return;
-    };
-    shape.agents.stand(tool);
-    if let Some(root) = &shape.workspace {
-        super::relative_call(tool, root);
-    }
-}
-
-/// What prose path targets resolve against: the checkout, and every path the
-/// calls in `blocks` named (their arguments and their diffs).
-fn target_context(blocks: &[Block], shape: &RowShape) -> TargetContext {
-    let mut known: Vec<String> = Vec::new();
-    for block in blocks {
-        let Body::Tool(tool) = &block.body else {
-            continue;
-        };
-        let argument = crate::pane::tools::argument_is_path(tool).then_some(&tool.summary);
-        for path in argument.into_iter().chain(tool.diffs.iter().map(|diff| &diff.path)) {
-            if !known.contains(path) {
-                known.push(path.clone());
-            }
-        }
-    }
-    TargetContext {
-        workspace: shape.workspace.clone(),
-        known,
-    }
-}
-
-/// When each turn's answer finished, by the turn's last prose block: its
-/// turn end's `completed_at` (`7:31 pm`), when core observed one.
-fn answer_times(blocks: &[Block]) -> HashMap<BlockId, &String> {
-    let mut times = HashMap::new();
-    let mut prose = None;
-    for block in blocks {
-        match &block.body {
-            Body::Prompt(_) => prose = None,
-            Body::TurnEnd(end) => {
-                if let (Some(id), Some(at)) = (prose.take(), &end.completed_at) {
-                    times.insert(id, at);
-                }
-            }
-            Body::Paragraph { .. }
-            | Body::Heading { .. }
-            | Body::Bullet { .. }
-            | Body::Code { .. } => prose = Some(block.id),
-            _ => {}
-        }
-    }
-    times
-}
-
-impl Stretch {
-    fn project(
-        source: Source,
-        seam: Seam,
-        facts: Facts,
-        shape: &RowShape,
-        reading: f32,
-        newest: &Arc<[Block]>,
-        loose: &Loose,
-    ) -> Self {
-        let blocks = source.blocks(shape, newest);
-        let blocks = blocks.as_ref();
-        let folds = shape.folds(blocks);
-        let context = loose.context(target_context(blocks, shape));
-        let agent = running_agent(blocks, shape);
-        let live_at = live_start(blocks, shape).filter(|_| seam.last);
-        let live = live_at.map(|at| Live {
-            work: blocks[at..].to_vec(),
-            anchor: anchor_of(&blocks[at..]),
-        });
-        let stretch = Self {
-            agent: agent.cloned(),
-            folds,
-            live,
-            context,
-            rows: Vec::new(),
-            visuals: Vec::new(),
-            seam,
-            facts,
-            source: source.clone(),
-        };
-        let rows = stretch.rows_of(blocks, live_at, shape, reading, loose);
-        Self {
-            visuals: (0..rows.len()).filter(|at| rows[*at].kind == RowKind::Visual).collect(),
-            rows: rows.into_iter().map(|row| loose.settle(row)).collect(),
-            ..stretch
-        }
-    }
-
-    /// What the live row stands for: the running turn's trailing work, else
-    /// the agent still working.
-    fn live_blocks(&self) -> &[Block] {
-        match &self.live {
-            Some(live) if !live.work.is_empty() => &live.work,
-            _ => self.agent.as_ref().or(self.seam.agent_above.as_ref()).map_or(&[], std::slice::from_ref),
-        }
-    }
-
-    fn rows_of(
-        &self,
-        blocks: &[Block],
-        live: Option<usize>,
-        shape: &RowShape,
-        reading: f32,
-        loose: &Loose,
-    ) -> Vec<TranscriptRow> {
-        let is_open = |fold: &Fold| shape.open.holds(&DisclosureId::Turn(fold.prompt));
-        let hidden = |open: bool| {
-            let folds = self.folds.iter().filter(move |fold| is_open(fold) == open);
-            folds.flat_map(|fold| fold.hidden.iter().copied()).collect::<HashSet<BlockId>>()
-        };
-        let mut projection = Projection {
-            shape,
-            skipped: hidden(false),
-        };
-        if let (Some(at), Some(live)) = (live, &self.live) {
-            if !live.anchor.as_ref().is_some_and(|anchor| shape.open.holds(anchor)) {
-                projection.skipped.extend(blocks[at..].iter().map(|block| block.id));
-            }
-        }
-        // A next-steps box draws only while its steps are on offer and none of them
-        // was pressed.
-        let offered = ferrite_core::next_steps::offered(blocks)
-            .filter(|_| self.seam.last_offer)
-            .map(|steps| steps.call.as_str());
-        projection.skipped.extend(
-            blocks
-                .iter()
-                .filter(|block| {
-                    matches!(&block.body, Body::NextSteps(steps)
-                        if Some(steps.call.as_str()) != offered || shape.spent.contains(&steps.call))
-                })
-                .map(|block| block.id),
-        );
-        let projection = &projection;
-        // The running turn's prompt, its header under it.
-        let running = self.seam.heading.as_ref().zip(turns::open_turn(blocks));
-        let struck = self.seam.last_turn.then(|| struck_failure(blocks)).flatten();
-        let times = answer_times(blocks);
-        let mut rows: Vec<TranscriptRow> = Vec::new();
-        let mut day = self.seam.sent_above.as_deref().and_then(day_of);
-        let mut index = 0;
-        while index < blocks.len() {
-            let block = &blocks[index];
-            if projection.skipped.contains(&block.id) {
-                index += 1;
-                continue;
-            }
-            if block.markdown.is_some() {
-                let first = block.markdown_run.unwrap_or(block.id);
-                let start = index;
-                let mut source = String::new();
-                while let Some(markdown) = blocks
-                    .get(index)
-                    .filter(|block| !projection.skipped.contains(&block.id))
-                    .and_then(|block| block.markdown.as_ref())
-                {
-                    // A section still open when its item ended (its last, with
-                    // no newline of its own) closes its paragraph before the next
-                    // item's prose: two messages read `…hello.` and `The
-                    // workspace…`, never `hello.The workspace`.
-                    if !source.is_empty() && !source.ends_with('\n') {
-                        source.push_str("\n\n");
-                    }
-                    source.push_str(markdown);
-                    index += 1;
-                }
-                let run = &blocks[start..index];
-                let id = RowId::Markdown(first);
-                rows.push(TranscriptRow {
-                    linked: Some(loose.linked(&id, &source, &self.context)),
-                    source: Some(source.into()),
-                    finished: run.iter().find_map(|block| times.get(&block.id)).map(|at| at.to_string()),
-                    ..TranscriptRow::new(id, run.to_vec(), RowKind::Answer { narration: false })
-                });
-                continue;
-            }
-            index += 1;
-            match &block.body {
-                Body::Prompt(_) => {
-                    // A turn on another day than the one before it opens
-                    // under its date.
-                    if let Some(sent) = block.sent_at.as_deref().and_then(day_of) {
-                        if day.is_some_and(|day| day != sent) {
-                            rows.push(TranscriptRow::new(
-                                RowId::Divider(block.id),
-                                vec![block.clone()],
-                                RowKind::Divider,
-                            ));
-                        }
-                        day = Some(sent);
-                    }
-                    rows.push(TranscriptRow::new(
-                        RowId::Block(block.id),
-                        vec![block.clone()],
-                        if block.wake.is_some() { RowKind::Wake } else { RowKind::Prompt },
-                    ));
-                    if let Some(fold) = self.folds.iter().find(|fold| fold.prompt == block.id) {
-                        let face = Fold {
-                            hidden: Vec::new(),
-                            ..fold.clone()
-                        };
-                        rows.push(TranscriptRow {
-                            fold: Some(Rc::new(face)),
-                            ..TranscriptRow::new(RowId::TurnFold(block.id), Vec::new(), RowKind::TurnFold)
-                        });
-                    }
-                    if let Some((heading, _)) = running.filter(|(_, prompt)| *prompt == index - 1) {
-                        rows.push(TranscriptRow::working(heading));
-                    }
-                }
-                Body::Tool(_) | Body::Thinking(_) if !projection.skips(block) => {
-                    if let Some(joined) = run_at(block, shape) {
-                        let (members, end) = group_at(blocks, index - 1, projection);
-                        if members.len() > 1 {
-                            let run = members.iter().map(|at| blocks[*at].clone()).collect();
-                            let kind = if joined == Run::Agents {
-                                RowKind::Agents
-                            } else {
-                                RowKind::Group
-                            };
-                            rows.push(TranscriptRow::new(RowId::Group(block.id), run, kind));
-                            index = end;
-                            continue;
-                        }
-                    }
-                    rows.push(TranscriptRow::new(RowId::Block(block.id), vec![block.clone()], RowKind::of(block)));
-                }
-                // Blank thinking; an answered request's record (`allowed
-                // Bash`), whose call's own row is its account, as the approved
-                // transcript draws it; where the Thread works, which the head
-                // and the Panel say; and a completed turn's end.
-                _ if projection.skips(block) || struck.as_ref().is_some_and(|struck| struck.contains(&(index - 1))) => {}
-                _ => rows.push(TranscriptRow::new(RowId::Block(block.id), vec![block.clone()], RowKind::of(block))),
-            }
-        }
-        // Prose with more work after it in its turn is narration, the live
-        // row's running work with the rest.
-        let live_work = self.seam.last && shape.live.is_some() && !self.live_blocks().is_empty();
-        let mut work_after = self.seam.work_below || live_work;
-        for row in rows.iter_mut().rev() {
-            match row.kind {
-                RowKind::Activity | RowKind::Group | RowKind::Agents | RowKind::Visual => work_after = true,
-                RowKind::Prompt | RowKind::Wake | RowKind::TurnEnd => work_after = false,
-                RowKind::Answer { .. } => {
-                    row.kind = RowKind::Answer {
-                        narration: work_after,
-                    };
-                    row.finished = row.finished.take().filter(|_| !work_after);
-                }
-                _ => {}
-            }
-        }
-        let opened = hidden(true);
-        // The first row's gap is its neighbour's to say (`Assembly::stretch`).
-        let mut previous = None;
-        for row in rows.iter_mut() {
-            let folded = row.blocks.first().is_some_and(|block| opened.contains(&block.id));
-            row.gap = gap_before(previous, row.kind, folded, reading);
-            previous = Some(row.kind);
-        }
-        rows
-    }
-}
-
-fn common_prefix<T: Eq>(left: &[T], right: &[T]) -> usize {
-    left.iter()
-        .zip(right)
-        .take_while(|(left, right)| left == right)
-        .count()
-}
-
-fn common_suffix_after_prefix<T: Eq>(left: &[T], right: &[T], prefix: usize) -> usize {
-    left[prefix..]
-        .iter()
-        .rev()
-        .zip(right[prefix..].iter().rev())
-        .take_while(|(left, right)| left == right)
-        .count()
-}
-
-/// The splices that turn `previous` into `next`. Past their common start
-/// (any rows before the first change), they align on the first previous
-/// row `next` still holds: the head before it on either side is one splice
-/// — history evicted from the far end, rows prepended, or a group renamed
-/// for a new oldest call — and the rest a common prefix, one splice and a
-/// common suffix. So the rows between keep their place in the list,
-/// whatever changes at both ends in one update.
-fn splices<T: Eq + Hash>(previous: &[T], next: &[T]) -> Vec<RowSplice> {
-    let start = common_prefix(previous, next);
-    let (previous, next) = (&previous[start..], &next[start..]);
-    let at_in_next: HashMap<&T, usize> = next.iter().enumerate().map(|(at, id)| (id, at)).collect();
-    // With no previous row left, the whole remainder is the head.
-    let (kept, at) = previous
-        .iter()
-        .enumerate()
-        .find_map(|(index, id)| Some((index, *at_in_next.get(id)?)))
-        .unwrap_or((previous.len(), next.len()));
-    let mut splices = Vec::new();
-    if kept > 0 || at > 0 {
-        splices.push(RowSplice {
-            old_range: start..start + kept,
-            new_count: at,
-        });
-    }
-    // After the head splice, `previous[kept]` sits at `start + at`.
-    let (old, new) = (&previous[kept..], &next[at..]);
-    let prefix = common_prefix(old, new);
-    let suffix = common_suffix_after_prefix(old, new, prefix);
-    let (old_end, new_end) = (old.len() - suffix, new.len() - suffix);
-    if prefix != old_end || prefix != new_end {
-        let from = start + at;
-        splices.push(RowSplice {
-            old_range: from + prefix..from + old_end,
-            new_count: new_end - prefix,
-        });
-    }
-    splices
-}
-
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+    use crate::transcript::runs::gated;
+    use crate::transcript::splice::RowSplice;
     use ferrite_core::{
         transcript::{Input, Transcript},
         SessionEvent,
     };
 
     /// Answers at the Standard reading size.
-    const READING: f32 = ferrite_ui::theme::T_MD;
+    pub(crate) const READING: f32 = ferrite_ui::theme::T_MD;
 
-    fn shape() -> RowShape {
+    pub(crate) fn shape() -> RowShape {
         RowShape::default()
     }
 
-    fn open(id: DisclosureId) -> Open {
+    pub(crate) fn open(id: DisclosureId) -> Open {
         Open::These([id].into())
     }
 
     /// A pending Decision after the last row, `key` its draw's.
-    fn decision(key: u64) -> TranscriptTail {
+    pub(crate) fn decision(key: u64) -> TranscriptTail {
         use gpui::IntoElement as _;
         TranscriptTail {
             key,
@@ -1521,11 +595,11 @@ mod tests {
         }
     }
 
-    fn text(transcript: &mut Transcript, text: &str) {
+    pub(crate) fn text(transcript: &mut Transcript, text: &str) {
         transcript.apply(Input::Event(SessionEvent::TextDelta { text: text.into() }));
     }
 
-    fn prompt(transcript: &mut Transcript, text: &str) {
+    pub(crate) fn prompt(transcript: &mut Transcript, text: &str) {
         transcript.apply(Input::Prompt(text.into()));
     }
 
@@ -1561,7 +635,7 @@ mod tests {
         }));
     }
 
-    fn bash(transcript: &mut Transcript, id: &str) {
+    pub(crate) fn bash(transcript: &mut Transcript, id: &str) {
         transcript.apply(Input::Event(SessionEvent::ToolStarted {
             id: id.into(),
             name: "Bash".into(),
@@ -1643,7 +717,7 @@ mod tests {
 
     /// The running turn's shape: its header under its prompt, its live row
     /// at its tail.
-    fn running() -> RowShape {
+    pub(crate) fn running() -> RowShape {
         RowShape {
             working: Some(TurnHeading::reading("1s")),
             live: Some(WorkingTail::starting(2)),
@@ -1799,7 +873,7 @@ mod tests {
 
     /// The turn's end as the engine records it: its result, then the time
     /// it took, observed live and kept for replay.
-    fn complete(transcript: &mut Transcript, ms: u64) {
+    pub(crate) fn complete(transcript: &mut Transcript, ms: u64) {
         transcript.apply(Input::Event(SessionEvent::TurnEnded {
             outcome: ferrite_core::TurnOutcome::Completed,
             cost_usd: None,
@@ -2479,7 +1553,7 @@ mod tests {
         assert!(Rc::ptr_eq(&old[1], rows.get(3).unwrap()));
     }
 
-    fn settle(transcript: &mut Transcript, id: &str, is_error: bool) {
+    pub(crate) fn settle(transcript: &mut Transcript, id: &str, is_error: bool) {
         transcript.apply(Input::Event(SessionEvent::ToolCompleted {
             id: id.into(),
             output: "done".into(),
@@ -2705,7 +1779,7 @@ mod tests {
         );
     }
 
-    fn call(transcript: &mut Transcript, id: &str, name: &str) {
+    pub(crate) fn call(transcript: &mut Transcript, id: &str, name: &str) {
         transcript.apply(Input::Event(SessionEvent::ToolStarted {
             id: id.into(),
             name: name.into(),
@@ -3072,181 +2146,5 @@ mod tests {
             answers.map(|row| row.finished()).collect::<Vec<_>>(),
             [Some("2026-11-09T20:01:30+00:00"), None]
         );
-    }
-
-    /// The next of a fixed run of numbers: the same histories every time.
-    fn roll(seed: &mut u64, sides: u64) -> usize {
-        *seed ^= *seed << 13;
-        *seed ^= *seed >> 7;
-        *seed ^= *seed << 17;
-        (*seed % sides) as usize
-    }
-
-    /// One more thing said or done, of every kind that shapes rows.
-    fn happen(transcript: &mut Transcript, seed: &mut u64, at: usize) {
-        let id = format!("call-{at}");
-        let apply = |transcript: &mut Transcript, event| {
-            transcript.apply(Input::Event(event));
-        };
-        match roll(seed, 16) {
-            0 | 1 => {
-                prompt(transcript, &format!("prompt {at}"));
-                transcript.apply(Input::PromptObservation {
-                    sent_at: format!("2026-11-{:02}T10:00:00+00:00", 1 + at / 25),
-                    prompt_id: None,
-                });
-            }
-            2 | 3 => complete(transcript, 1_000),
-            4 => apply(
-                transcript,
-                SessionEvent::TurnEnded {
-                    outcome: match roll(seed, 2) {
-                        0 => ferrite_core::TurnOutcome::Interrupted,
-                        _ => ferrite_core::TurnOutcome::Error("broke".into()),
-                    },
-                    cost_usd: None,
-                },
-            ),
-            5 | 6 | 7 => text(transcript, ["Said. ", "Said.\n\n", "- a point\n"][roll(seed, 3)]),
-            8 => apply(transcript, SessionEvent::ThinkingDelta { text: ["Hm.", " "][roll(seed, 2)].into() }),
-            9 => {
-                transcript.apply(Input::Notice("noted".into()));
-            }
-            10 => apply(
-                transcript,
-                SessionEvent::ToolStarted {
-                    id,
-                    name: ferrite_core::next_steps::CLAUDE_NAME.into(),
-                    input: serde_json::json!({ "next": ["Go on"] }),
-                },
-            ),
-            _ => {
-                let names = ["Read", "Read", "Bash", "Bash", "Agent", "TodoWrite", "AskUserQuestion"];
-                call(transcript, &id, names[roll(seed, names.len() as u64)]);
-                match roll(seed, 6) {
-                    0 => {}
-                    ends => settle(transcript, &id, ends == 1),
-                }
-            }
-        }
-    }
-
-    fn cut(blocks: &[Block], seed: &mut u64) -> Vec<Arc<[Block]>> {
-        let mut pages = Vec::new();
-        let mut rest = blocks;
-        while !rest.is_empty() {
-            let (page, after) = rest.split_at((1 + roll(seed, 24)).min(rest.len()));
-            pages.push(page.into());
-            rest = after;
-        }
-        pages
-    }
-
-    /// The rows but for an answer's links, which are its own stretch's.
-    fn unlinked(rows: &TranscriptRows) -> Vec<TranscriptRow> {
-        rows.rows()
-            .iter()
-            .map(|row| TranscriptRow {
-                linked: None,
-                ..(**row).clone()
-            })
-            .collect()
-    }
-
-    /// Wherever the pages' edges fall the rows are those of the Blocks end
-    /// to end: projected at once, as each older page comes above, or again
-    /// as folds open, a Decision waits and a turn starts.
-    #[test]
-    fn the_rows_do_not_depend_on_where_the_pages_are_cut() {
-        for history in 1..400u64 {
-            let mut seed = history.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-            let mut transcript = Transcript::default();
-            for at in 0..90 {
-                happen(&mut transcript, &mut seed, at);
-            }
-            let blocks = transcript.blocks();
-            let prompts = blocks.iter().filter(|block| matches!(block.body, Body::Prompt(_)));
-            let some = prompts.step_by(2).map(|block| DisclosureId::Turn(block.id)).collect();
-            let mut kept = TranscriptRows::default();
-            let pages = cut(blocks, &mut seed);
-            let live = |shape: RowShape| RowShape { earlier: Some(crate::transcript::Earlier { copyable: true }), ..shape };
-            for shape in [
-                RowShape { tail: Some(decision(1)), ..shape() },
-                RowShape { open: Open::These(some), live: Some(WorkingTail::starting(2)), ..shape() },
-                live(running()),
-                RowShape { open: Open::All, pending_call: Some("call-88".into()), ..running() },
-            ] {
-                let whole = TranscriptRows::new(blocks, &shape, READING);
-                kept.reconcile(pages.clone(), &shape, READING);
-                assert_eq!(unlinked(&kept), unlinked(&whole), "history {history}");
-                let paged = TranscriptRows::new(pages.clone(), &shape, READING);
-                assert_eq!(unlinked(&paged), unlinked(&whole), "history {history}");
-                assert_eq!(paged.live_anchor(), whole.live_anchor());
-                assert_eq!(paged.hidden_by(), whole.hidden_by());
-                assert_eq!(paged.visual_rows(), whole.visual_rows());
-
-                let mut held = TranscriptRows::default();
-                for from in (0..pages.len()).rev() {
-                    held.reconcile(pages[from..].to_vec(), &shape, READING);
-                    let whole = TranscriptRows::new(&*pages[from..].concat(), &shape, READING);
-                    assert_eq!(unlinked(&held), unlinked(&whole), "history {history}, from page {from}");
-                }
-            }
-        }
-    }
-
-    /// Pages of settled turns, and the running turn after them.
-    fn paged_turns(pages: usize) -> (Transcript, Vec<Arc<[Block]>>) {
-        let mut transcript = Transcript::default();
-        for turn in 0..pages * 5 {
-            prompt(&mut transcript, "go");
-            bash(&mut transcript, &format!("run-{turn}"));
-            settle(&mut transcript, &format!("run-{turn}"), false);
-            text(&mut transcript, "Done.");
-            complete(&mut transcript, 1_000);
-        }
-        let blocks = transcript.blocks();
-        let pages = blocks.chunks(blocks.len() / pages).map(Arc::from).collect();
-        prompt(&mut transcript, "stream");
-        (transcript, pages)
-    }
-
-    fn stretches(rows: &TranscriptRows) -> Vec<Rc<Stretch>> {
-        rows.projected.stretches.clone()
-    }
-
-    /// The rows of an older page are projected once: not again as words
-    /// stream into the newest, nor as another page comes above it. A fold
-    /// opened in one page projects that page alone.
-    #[test]
-    fn an_unchanged_page_is_not_projected_again() {
-        let (mut transcript, pages) = paged_turns(4);
-        let settled = pages.iter().map(|page| page.len()).sum::<usize>();
-        let held = |transcript: &Transcript, from: usize| {
-            let newest = transcript.blocks()[settled..].into();
-            pages[from..].iter().cloned().chain([newest]).collect::<Vec<_>>()
-        };
-        let mut rows = TranscriptRows::new(held(&transcript, 1), &running(), READING);
-        let before = stretches(&rows);
-        text(&mut transcript, "A word");
-        rows.reconcile(held(&transcript, 1), &running(), READING);
-        let after = stretches(&rows);
-        assert_eq!(after.len(), 4);
-        for (before, after) in before[..3].iter().zip(&after) {
-            assert!(Rc::ptr_eq(before, after), "streamed");
-        }
-
-        rows.reconcile(held(&transcript, 0), &running(), READING);
-        let above = stretches(&rows);
-        // The page that was the first takes its first row's gap from the
-        // page over it now; its other rows are the same.
-        assert!(above[1].rows[1..].iter().zip(&after[0].rows[1..]).all(|(a, b)| Rc::ptr_eq(a, b)));
-        assert!(Rc::ptr_eq(&above[2], &after[1]) && Rc::ptr_eq(&above[3], &after[2]), "a page above");
-
-        let prompt = DisclosureId::Turn(pages[2][0].id);
-        rows.reconcile(held(&transcript, 0), &RowShape { open: open(prompt), ..running() }, READING);
-        let opened = stretches(&rows);
-        let same: Vec<bool> = opened.iter().zip(&above).map(|(a, b)| Rc::ptr_eq(a, b)).collect();
-        assert_eq!(same, [true, true, false, true, false]);
     }
 }

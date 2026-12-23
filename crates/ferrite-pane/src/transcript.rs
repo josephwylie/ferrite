@@ -17,8 +17,11 @@ mod row_view;
 #[cfg(any(test, feature = "test-support"))]
 pub use find::FindState;
 mod rows;
-pub use rows::gated;
+mod runs;
+pub use runs::gated;
 mod scroll;
+mod splice;
+mod stretch;
 mod texts;
 mod turns;
 

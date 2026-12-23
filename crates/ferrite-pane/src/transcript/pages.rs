@@ -11,7 +11,8 @@ use std::{borrow::Cow, ops::Range, sync::Arc};
 
 use ferrite_core::transcript::{Block, Body};
 
-use super::rows::{draws_nothing, run_at, stand, RowShape};
+use super::rows::RowShape;
+use super::runs::{draws_nothing, run_at, stand};
 
 /// What a page does to the turn around it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,3 +191,6 @@ pub(super) fn stretches(pages: &[Page], shape: &RowShape) -> Vec<Source> {
     }
     stretches
 }
+
+#[cfg(test)]
+mod tests;
