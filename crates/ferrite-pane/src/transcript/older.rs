@@ -281,6 +281,72 @@ mod tests {
         }
     }
 
+    /// Six short turns, then an answer of 60 points: the Blocks, and where
+    /// the answer starts in them.
+    fn long_answer() -> (Vec<Block>, usize) {
+        let mut transcript = Transcript::default();
+        for turn in 0..6 {
+            transcript.apply(Input::Prompt(format!("Step {turn}")));
+            say(&mut transcript, "Done.");
+            finish(&mut transcript);
+        }
+        transcript.apply(Input::Prompt("Go".into()));
+        let answer = transcript.blocks().len();
+        for point in 0..60 {
+            say(&mut transcript, &format!("## Point {point}\n\nAbout it.\n\n"));
+        }
+        (transcript.blocks().to_vec(), answer)
+    }
+
+    /// A find or a landing brought the view to a passage and holds it there.
+    /// The page above brings the start of the answer it is in, which keeps
+    /// its name and grows at its head.
+    #[gpui::test]
+    fn a_held_passage_stays_as_the_start_of_its_answer_comes_above(cx: &mut gpui::TestAppContext) {
+        let (blocks, answer) = long_answer();
+        let edge = answer + 40;
+        for (case, from) in [("with rows over it", 0), ("alone", answer)] {
+            let pages: [Arc<[Block]>; 2] = [blocks[from..edge].into(), blocks[edge..].into()];
+            let (view, cx) = linking_view("held-passage", cx);
+            show_pages(&view, &pages[1..], true, cx);
+            cx.run_until_parked();
+            view.update(cx, |view, cx| {
+                view.scroll_to(ScrollTarget::Top, cx);
+                view.scroll.list_state().scroll_by(gpui::px(90.));
+            });
+            cx.run_until_parked();
+            view.update(cx, |view, cx| {
+                let at = view.scroll.bounds().center().y;
+                view.navigate(crate::transcript::Navigate::Settle { at }, cx);
+            });
+            cx.run_until_parked();
+            let before = ends_in_view(&view, cx);
+            show_pages(&view, &pages, true, cx);
+            cx.run_until_parked();
+            assert_ends(&view, &before, 0., case, cx);
+        }
+    }
+
+    /// A search lands on words in the older part of an answer that two pages
+    /// hold.
+    #[gpui::test]
+    fn a_search_lands_in_an_answer_two_pages_hold(cx: &mut gpui::TestAppContext) {
+        let (blocks, answer) = long_answer();
+        let edge = answer + 40;
+        let pages: [Arc<[Block]>; 2] = [blocks[..edge].into(), blocks[edge..].into()];
+        let (view, cx) = linking_view("landed-pages", cx);
+        show_pages(&view, &pages, false, cx);
+        cx.run_until_parked();
+        let message = blocks[answer..].iter().map(|block| block.id).collect();
+        let words = ferrite_core::search::Query::of("Point 7").expect("words");
+        view.update(cx, |view, cx| view.land_on(message, Rc::new(words), cx));
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            let found = view.cited_painted().expect("its words are marked");
+            assert!(found.intersects(&view.scroll.bounds()), "{found:?} is in view");
+        });
+    }
+
     /// The operator sends `text`, `day` days into October.
     fn send(transcript: &mut Transcript, text: &str, day: usize) {
         transcript.apply(Input::Prompt(text.into()));

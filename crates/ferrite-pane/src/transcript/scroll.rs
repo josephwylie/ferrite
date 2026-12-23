@@ -499,9 +499,21 @@ impl TranscriptScroll {
     /// Apply the row changes that make `before` `after`, keeping what the
     /// reader sees where it is unless the list follows its tail.
     pub(crate) fn reconcile(&self, delta: &RowDelta, before: &TranscriptRows, after: &TranscriptRows) {
-        let kept = (!delta.splices.is_empty() && !self.is_following_tail())
+        // History can come above with no row of its own: all of it more of the
+        // answer at the top.
+        let moved = !delta.splices.is_empty() || before.oldest() != after.oldest();
+        let kept = (moved && !self.is_following_tail())
             .then(|| self.place_kept(before, after))
             .flatten();
+        // A passage held in a row that grew at its head is no longer as far
+        // down it: the next layout samples where the reader stands.
+        self.reading.borrow_mut().take_if(|place| {
+            let head = |rows: &TranscriptRows| {
+                let row = rows.get(rows.position(&place.row)?)?;
+                row.blocks().first().map(|block| block.id)
+            };
+            head(before) != head(after)
+        });
         for splice in &delta.splices {
             self.list.splice(splice.old_range.clone(), splice.new_count);
         }
