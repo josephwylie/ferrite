@@ -118,9 +118,11 @@ pub enum Command {
         thread: ThreadId,
         worktree: Option<PathBuf>,
     },
-    /// The Server could not.
+    /// The Server could not, or `thread`'s checkout could not be made and
+    /// it is gone again.
     WorkerFailed {
         task: TaskId,
+        thread: Option<ThreadId>,
         why: String,
     },
     /// A Worker reports, known by its own Thread.
@@ -914,10 +916,15 @@ impl State {
                 }
                 Ok(Answer::Changed(true))
             }
-            Command::WorkerFailed { task, why } => {
+            Command::WorkerFailed { task, thread, why } => {
                 let task = self.task_mut(&task)?;
-                if task.status != Status::Working || task.worker.is_some() {
+                if task.worker != thread {
                     return Ok(Answer::Changed(false));
+                }
+                task.worker = None;
+                task.workers.retain(|worker| Some(worker.thread) != thread);
+                if task.status != Status::Working {
+                    return Ok(Answer::Changed(thread.is_some()));
                 }
                 task.note(
                     now_ms,

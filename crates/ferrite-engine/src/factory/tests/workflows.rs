@@ -714,9 +714,9 @@ fn workflows_survive_a_reload() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.clone();
-    let mut factory = Factory::open(&path);
+    let mut factory = opened(&path);
     let (id, _) = saved(&mut factory, &[("Build", "Build it")]);
-    let reread = Factory::open(&path);
+    let reread = opened(&path);
     assert_eq!(reread.workflow(&id), factory.workflow(&id));
     let mut reread = reread;
     assert_ne!(
@@ -724,6 +724,7 @@ fn workflows_survive_a_reload() {
         id,
         "ids are never given twice"
     );
+    reread.settle_all(9);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

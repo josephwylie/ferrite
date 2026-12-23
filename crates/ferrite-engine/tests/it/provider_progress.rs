@@ -325,9 +325,9 @@ mod tests {
             )
             .unwrap();
         for event in &events {
-            writer.record_event(event, None).unwrap();
+            writer.record_event(event, None);
         }
-        writer.flush().unwrap();
+        writer.write_now().unwrap();
         drop(writer);
         let mut restored = Projection(ferrite_core::activity::Activity::default());
         for input in store.load(id).unwrap().activity_inputs() {

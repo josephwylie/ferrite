@@ -1,4 +1,6 @@
 //! Acknowledged native queue view and raw-input correlation; no dispatch logic.
+use crate::store::Receipt;
+use ferrite_core::disk::pump;
 use ferrite_core::prompt_queue::{Delivery, QueueItem};
 use ferrite_core::{QueueEvent, QueuedPrompt};
 use indexmap::IndexMap;
@@ -35,7 +37,7 @@ pub(super) struct Held {
     pub text: String,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 struct Metadata {
     /// Prompts handed to the provider and not seen read, by client id,
     /// oldest first.
@@ -77,6 +79,10 @@ pub(super) struct Queue {
     /// first.
     admitting: Vec<String>,
     path: PathBuf,
+    /// The making of a new Thread's directory: before it is over nothing can
+    /// be saved there, and `settle` saves what is queued by then.
+    #[serde(skip)]
+    making: Option<Receipt>,
     cancel: Option<Cancelling>,
     /// Prompts for the Composer, the first to go first, each ahead of its
     /// draft or not. Here until a window takes it (`take_recovered`).
@@ -111,10 +117,29 @@ pub(super) struct Change {
     pub notice: Option<String>,
 }
 impl Queue {
+    /// The queue of a new Thread, whose directory is there once `making` is
+    /// over.
+    pub fn new(path: PathBuf, making: Receipt) -> Self {
+        Self { path, making: Some(making), ..Self::default() }
+    }
+
+    /// Save what was queued before the Thread's directory was made, once it
+    /// is.
+    pub fn settle(&mut self) {
+        if !matches!(self.making.as_ref().and_then(Receipt::poll), Some(Ok(()))) {
+            return;
+        }
+        self.making = None;
+        if self.metadata != Metadata::default() || !self.awaiting.is_empty() || !self.recovered.is_empty() {
+            self.save_or_log();
+        }
+    }
+
     /// The queue saved beside a Thread's log. A missing one is an empty
     /// queue; one that cannot be read starts empty too, but says so
     /// (`take_unreadable`) rather than drop what it held without a word.
     pub fn open(path: PathBuf) -> Self {
+        pump::waits();
         let read: Result<Saved, String> = match std::fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| error.to_string()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Saved::default()),
@@ -134,10 +159,10 @@ impl Queue {
             }
         }
         Self {
-            path,
             metadata,
             recovered: saved.recovered,
             unreadable,
+            path,
             ..Self::default()
         }
     }
@@ -208,6 +233,7 @@ impl Queue {
         }
     }
     /// Take out every prompt that waits for the Session.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn take_awaiting(&mut self) -> VecDeque<Held> {
         let awaiting = std::mem::take(&mut self.awaiting);
         if !awaiting.is_empty() {
@@ -539,6 +565,9 @@ impl Queue {
     /// on disk before the rename can be, without waiting on the drive's
     /// cache for every prompt queued (ADR 0009).
     fn save(&self) -> io::Result<()> {
+        if self.making.as_ref().is_some_and(|making| making.poll().is_none()) {
+            return Ok(());
+        }
         let temporary = self.path.with_extension("queue.tmp");
         #[cfg(any(test, feature = "test-support"))]
         let creating = ferrite_core::disk::slow::call(ferrite_core::disk::slow::Call::Create);
@@ -550,7 +579,7 @@ impl Queue {
         })?)?;
         #[cfg(any(test, feature = "test-support"))]
         drop(creating);
-        ferrite_core::disk::sync_ordered(&file)?;
+        pump::excused(pump::Excuse::Queue, || ferrite_core::disk::sync_ordered(&file))?;
         std::fs::rename(temporary, &self.path)
     }
 }

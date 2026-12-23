@@ -636,3 +636,16 @@ fn the_agents_own_tool_watches_its_pr() {
     assert!(text.contains(r#""watching":true"#), "{text}");
     assert!(world.watching());
 }
+
+/// A watch the disk did not take is refused to whoever asked for it, and
+/// nothing is watched.
+#[test]
+fn a_watch_that_could_not_be_saved_is_refused() {
+    let world = world("pr-watch-unsaved");
+    let store = Store::open(world.harness.dir.join("threads")).unwrap();
+    store.faults().fail_commit.store(true, Ordering::SeqCst);
+    let refused = world.api("pr.watch", serde_json::json!({ "url": URL }));
+    store.faults().fail_commit.store(false, Ordering::SeqCst);
+    assert_eq!(refused["error"]["code"], "failed", "{refused}");
+    assert!(!world.watching(), "a refused watch is no watch");
+}

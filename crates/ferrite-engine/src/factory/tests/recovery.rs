@@ -150,10 +150,10 @@ fn each_lost(threads: &[ThreadId]) -> BTreeMap<ThreadId, Seen> {
 #[test]
 fn a_restart_revives_working_workers_and_leaves_waiting_tasks_waiting() {
     let path = scratch("restart");
-    let mut factory = Factory::open(&path);
+    let mut factory = opened(&path);
     let working = start(&mut factory, "Fix the flaky test");
     let asking = start(&mut factory, "Rename the flag");
-    factory.step(1, &BTreeMap::new());
+    factory.saved_step(1, &BTreeMap::new());
     worker_up(&mut factory, &working, WORKER);
     worker_up(&mut factory, &asking, OTHER);
     factory
@@ -166,7 +166,7 @@ fn a_restart_revives_working_workers_and_leaves_waiting_tasks_waiting() {
         )
         .unwrap();
     let unstarted = start(&mut factory, "Tidy the README");
-    let effects = factory.step(4, &BTreeMap::new());
+    let effects = factory.saved_step(4, &BTreeMap::new());
     assert!(
         effects
             .iter()
@@ -175,8 +175,8 @@ fn a_restart_revives_working_workers_and_leaves_waiting_tasks_waiting() {
     );
     // The Server stops before it starts that Worker.
 
-    let mut factory = Factory::open(&path);
-    let effects = factory.step(10, &each_lost(&[WORKER, OTHER]));
+    let mut factory = opened(&path);
+    let effects = factory.saved_step(10, &each_lost(&[WORKER, OTHER]));
     let told: Vec<(ThreadId, &str)> = effects
         .iter()
         .filter_map(|effect| match effect {
@@ -225,7 +225,7 @@ fn a_restart_revives_working_workers_and_leaves_waiting_tasks_waiting() {
             11,
         )
         .unwrap();
-    let effects = factory.step(12, &each_lost(&[OTHER]));
+    let effects = factory.saved_step(12, &each_lost(&[OTHER]));
     let [Effect::Prompt { thread, text }] = effects.as_slice() else {
         panic!("{effects:?}");
     };
@@ -263,7 +263,7 @@ fn an_unreadable_store_is_reported_and_never_started_afresh() {
     std::fs::create_dir_all(&parts).unwrap();
     let broken = parts.join("1.json");
     std::fs::write(&broken, b"{\"version\": 1, \"tasks\": [tru").unwrap();
-    let mut factory = Factory::open(&path);
+    let mut factory = opened(&path);
     let board = factory.board();
     let trouble = board.trouble_of(project()).expect("said on the board");
     assert!(trouble.contains("could not be read"), "{trouble}");
@@ -277,7 +277,7 @@ fn an_unreadable_store_is_reported_and_never_started_afresh() {
     let Ok(Answer::Task(other)) = start_in(&mut factory, project_id(2), "Another project") else {
         panic!("another Project's Factory runs");
     };
-    let effects = factory.step(2, &BTreeMap::new());
+    let effects = factory.saved_step(2, &BTreeMap::new());
     assert!(
         matches!(effects.as_slice(), [Effect::StartWorker { .. }]),
         "{effects:?}"
@@ -287,12 +287,12 @@ fn an_unreadable_store_is_reported_and_never_started_afresh() {
         b"{\"version\": 1, \"tasks\": [tru",
         "never written over"
     );
-    let reread = Factory::open(&path);
+    let reread = opened(&path);
     assert_eq!(status(&reread, &other), Status::Working, "and saved");
 
     // A missing store is a fresh Factory.
     let fresh = scratch("fresh");
-    assert_eq!(Factory::open(&fresh).board().trouble_of(project()), None);
+    assert_eq!(opened(&fresh).board().trouble_of(project()), None);
     std::fs::remove_dir_all(&path).unwrap();
     std::fs::remove_dir_all(&fresh).unwrap();
 }
@@ -305,7 +305,7 @@ fn an_unreadable_store_is_reported_and_never_started_afresh() {
 fn a_project_that_cannot_be_saved_holds_back_only_itself() {
     use std::os::unix::fs::PermissionsExt;
     let path = scratch("unwritable");
-    let mut factory = Factory::open(&path);
+    let mut factory = opened(&path);
     let stuck = match start_in(&mut factory, project(), "Stuck") {
         Ok(Answer::Task(task)) => task,
         other => panic!("{other:?}"),
@@ -313,22 +313,17 @@ fn a_project_that_cannot_be_saved_holds_back_only_itself() {
     let Ok(Answer::Task(fine)) = start_in(&mut factory, project_id(2), "Fine") else {
         panic!();
     };
-    factory.step(1, &BTreeMap::new());
+    factory.saved_step(1, &BTreeMap::new());
     // Project 1's file is replaced by a directory: it cannot be written.
     let one = path.join(DIR_NAME).join("1.json");
     std::fs::remove_file(&one).unwrap();
     std::fs::create_dir(&one).unwrap();
     std::fs::set_permissions(&one, std::fs::Permissions::from_mode(0o500)).unwrap();
 
-    let refused = factory
-        .command(
-            Command::Stop {
-                task: stuck.clone(),
-            },
-            2,
-        )
-        .unwrap_err();
-    assert_eq!(refused.code, RefusalCode::Failed);
+    let stop = Command::Stop { task: stuck.clone() };
+    assert_eq!(factory.command(stop, 2), Ok(Answer::Changed(true)));
+    factory.settle_all(2);
+    assert_eq!(status(&factory, &stuck), Status::Working, "refused, it is withdrawn");
     assert_eq!(
         factory.command(Command::Stop { task: fine.clone() }, 2),
         Ok(Answer::Changed(true)),
@@ -336,7 +331,7 @@ fn a_project_that_cannot_be_saved_holds_back_only_itself() {
     );
     assert!(factory.board().trouble_of(project()).is_some());
     assert_eq!(factory.board().trouble_of(project_id(2)), None);
-    let effects = factory.step(3, &BTreeMap::new());
+    let effects = factory.saved_step(3, &BTreeMap::new());
     assert!(
         effects
             .iter()
@@ -355,18 +350,18 @@ fn a_project_that_cannot_be_saved_holds_back_only_itself() {
 #[test]
 fn a_step_that_cannot_be_saved_is_kept_and_tried_again() {
     let path = scratch("retry");
-    let mut factory = Factory::open(&path);
+    let mut factory = opened(&path);
     let task = start(&mut factory, "Fix the flaky test");
-    let effects = factory.step(1, &BTreeMap::new());
+    let effects = factory.saved_step(1, &BTreeMap::new());
     assert!(matches!(effects.as_slice(), [Effect::StartWorker { .. }]));
     // The Server stops before the Worker starts; the store will not write.
     let parts = path.join(DIR_NAME);
     let one = parts.join("1.json");
     let saved = std::fs::read(&one).unwrap();
-    let mut factory = Factory::open(&path);
+    let mut factory = opened(&path);
     std::fs::remove_file(&one).unwrap();
     std::fs::create_dir(&one).unwrap();
-    let effects = factory.step(2, &BTreeMap::new());
+    let effects = factory.saved_step(2, &BTreeMap::new());
     assert!(
         effects.is_empty(),
         "nothing acts before it is written: {effects:?}"
@@ -375,11 +370,11 @@ fn a_step_that_cannot_be_saved_is_kept_and_tried_again() {
 
     std::fs::remove_dir(&one).unwrap();
     std::fs::write(&one, saved).unwrap();
-    let effects = factory.step(3, &BTreeMap::new());
+    let effects = factory.saved_step(2_000, &BTreeMap::new());
     assert_eq!(notified(&effects), [Status::Stopped], "{effects:?}");
     assert_eq!(status(&factory, &task), Status::Stopped);
     assert_eq!(factory.board().trouble_of(project()), None);
-    assert_eq!(status(&Factory::open(&path), &task), Status::Stopped);
+    assert_eq!(status(&opened(&path), &task), Status::Stopped);
     std::fs::remove_dir_all(&path).unwrap();
 }
 
@@ -398,7 +393,7 @@ fn complete(factory: &mut Factory, task: &str, at_ms: i64) {
             at_ms,
         )
         .unwrap();
-    factory.step(at_ms, &BTreeMap::new());
+    factory.saved_step(at_ms, &BTreeMap::new());
 }
 
 fn archived(factory: &Factory, query: &str) -> Vec<TaskId> {
@@ -552,14 +547,14 @@ fn workers_are_parked_on_completion_and_deleted_only_with_the_task() {
 #[test]
 fn an_idle_pass_writes_nothing_and_the_archive_is_sent_only_when_it_changes() {
     let path = scratch("idle");
-    let mut factory = Factory::open(&path);
+    let mut factory = opened(&path);
     let task = working(&mut factory);
     complete(&mut factory, &task, 100);
     factory
         .command(Command::Clear { project: project() }, 200)
         .unwrap();
     let busy = start(&mut factory, "Still going");
-    factory.step(201, &BTreeMap::new());
+    factory.saved_step(201, &BTreeMap::new());
     factory
         .command(
             Command::WorkerStarted {
@@ -570,7 +565,7 @@ fn an_idle_pass_writes_nothing_and_the_archive_is_sent_only_when_it_changes() {
             202,
         )
         .unwrap();
-    factory.step(203, &BTreeMap::new());
+    factory.saved_step(203, &BTreeMap::new());
 
     let board = factory.changes();
     assert!(
@@ -608,7 +603,7 @@ fn an_idle_pass_writes_nothing_and_the_archive_is_sent_only_when_it_changes() {
         },
     )]);
     for at in 300..310 {
-        assert!(factory.step(at, &busy_seen).is_empty());
+        assert!(factory.saved_step(at, &busy_seen).is_empty());
     }
     assert_eq!(factory.revision(), revision, "no change, no broadcast");
     assert!(!part.exists(), "no change, no write");
@@ -619,6 +614,7 @@ fn an_idle_pass_writes_nothing_and_the_archive_is_sent_only_when_it_changes() {
         .unwrap();
     assert!(factory.revision() > revision);
     assert_eq!(factory.archive_revision(), archive);
+    factory.settle_all(311);
     std::fs::remove_dir_all(&path).unwrap();
 }
 
@@ -627,7 +623,7 @@ fn an_idle_pass_writes_nothing_and_the_archive_is_sent_only_when_it_changes() {
 #[test]
 fn an_older_single_file_factory_is_moved_into_project_parts() {
     let path = scratch("migrate");
-    let mut factory = Factory::open(&path);
+    let mut factory = opened(&path);
     let kept = working(&mut factory);
     let Ok(Answer::Task(other)) = start_in(&mut factory, project_id(2), "Elsewhere") else {
         panic!();
@@ -641,10 +637,11 @@ fn an_older_single_file_factory_is_moved_into_project_parts() {
         "next_workflow": 1,
         "workflows": [],
     });
+    factory.settle_all(3);
     std::fs::remove_dir_all(path.join(DIR_NAME)).unwrap();
     std::fs::write(path.join(FILE_NAME), serde_json::to_vec(&legacy).unwrap()).unwrap();
 
-    let mut moved = Factory::open(&path);
+    let mut moved = opened(&path);
     assert_eq!(moved.board().trouble, None);
     assert!(!path.join(FILE_NAME).exists(), "set aside");
     assert!(path.join(DIR_NAME).join("2.json").exists());
@@ -654,5 +651,6 @@ fn an_older_single_file_factory_is_moved_into_project_parts() {
     assert_eq!(status(&moved, &other), Status::Queued);
     let next = start(&mut moved, "New");
     assert_eq!(next, "t-9", "ids go on from the old file's");
+    moved.settle_all(3);
     std::fs::remove_dir_all(&path).unwrap();
 }

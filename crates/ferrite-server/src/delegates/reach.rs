@@ -111,7 +111,6 @@ impl Server {
             ferrite_core::spawn::serve_the_operator();
             let _ = tell.send(work());
         });
-        self.api.owe(caller, id);
         self.delegation.asked.push(Asked {
             caller,
             id: id.to_string(),

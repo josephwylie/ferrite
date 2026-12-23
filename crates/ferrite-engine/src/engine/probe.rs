@@ -8,10 +8,6 @@ use crate::suggest::Suggestion;
 use ferrite_core::ThreadId;
 
 impl Engine {
-    pub fn store(&self) -> &Store {
-        &self.store
-    }
-
     /// Hold every history read until the returned release is called with
     /// the Store to read from.
     pub fn gate_history(&mut self) -> impl FnOnce(&Store) {

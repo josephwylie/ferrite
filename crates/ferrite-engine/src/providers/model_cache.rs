@@ -1,12 +1,10 @@
 //! Last usable provider catalogs, remembered across Sessions and launches.
 
-use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
+use crate::store::{Documents, Store};
 use ferrite_core::provider::Provider;
 use ferrite_core::ModelInfo;
 
@@ -17,6 +15,7 @@ struct Snapshot {
 }
 
 pub(crate) struct ModelCache {
+    documents: Documents,
     dir: PathBuf,
     claude: Vec<ModelInfo>,
     codex: Vec<ModelInfo>,
@@ -27,14 +26,16 @@ pub(crate) struct ModelCache {
 impl ModelCache {
     /// Missing, corrupt, or newer-schema caches leave that provider on
     /// its bundled fallback. Loading never writes or creates a Session.
-    pub(crate) fn load(store: &Path) -> Self {
-        let dir = store.join("model-catalogs");
+    pub(crate) fn load(store: &Store) -> Self {
+        let documents = store.documents().clone();
+        let dir = store.dir().join("model-catalogs");
         Self {
-            claude: read(&dir.join("claude.json")),
-            codex: read(&dir.join("codex.json")),
-            grok: read(&dir.join("grok.json")),
-            gemini: read(&dir.join("gemini.json")),
+            claude: read(&documents, &dir.join("claude.json")),
+            codex: read(&documents, &dir.join("codex.json")),
+            grok: read(&documents, &dir.join("grok.json")),
+            gemini: read(&documents, &dir.join("gemini.json")),
             dir,
+            documents,
         }
     }
 
@@ -64,9 +65,11 @@ impl ModelCache {
             return false;
         }
         *known = models;
-        if let Err(error) = save(&self.dir.join(name), known) {
-            ferrite_core::log!("could not save {provider:?} model catalog: {error}");
-        }
+        let snapshot = Snapshot {
+            schema: 1,
+            models: known.clone(),
+        };
+        self.documents.derive(self.dir.join(name), &snapshot);
         true
     }
 }
@@ -88,45 +91,25 @@ fn usable(models: &[ModelInfo]) -> Option<Vec<ModelInfo>> {
     Some(rows)
 }
 
-fn read(path: &Path) -> Vec<ModelInfo> {
-    fs::read(path)
+fn read(documents: &Documents, path: &Path) -> Vec<ModelInfo> {
+    documents
+        .read(path)
         .ok()
+        .flatten()
         .and_then(|bytes| serde_json::from_slice::<Snapshot>(&bytes).ok())
         .filter(|snapshot| snapshot.schema == 1)
         .and_then(|snapshot| usable(&snapshot.models))
         .unwrap_or_default()
 }
 
-fn save(path: &Path, models: &[ModelInfo]) -> io::Result<()> {
-    static NEXT_WRITE: AtomicU64 = AtomicU64::new(0);
-    fs::create_dir_all(path.parent().expect("a catalog has a directory"))?;
-    // One file per provider; independent app processes never share a temp
-    // filename. Renaming preserves the previous complete file on failure.
-    let tmp = path.with_extension(format!(
-        "json.{}.{}.tmp",
-        std::process::id(),
-        NEXT_WRITE.fetch_add(1, Ordering::Relaxed)
-    ));
-    let result = (|| {
-        fs::write(
-            &tmp,
-            serde_json::to_vec(&Snapshot {
-                schema: 1,
-                models: models.to_vec(),
-            })
-            .map_err(io::Error::other)?,
-        )?;
-        fs::rename(&tmp, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    result
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+
+    fn load(dir: &Path) -> ModelCache {
+        ModelCache::load(&Store::open(dir).unwrap())
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let dir =
@@ -139,15 +122,16 @@ mod tests {
     #[test]
     fn a_corrupt_provider_cache_does_not_hide_the_other_provider() {
         let dir = scratch("corrupt");
-        let mut cache = ModelCache::load(&dir);
+        let mut cache = load(&dir);
         let claude = vec![ModelInfo::bare("future-claude")];
         let codex = vec![ModelInfo::bare("future-codex")];
         cache.remember(Provider::Claude, &claude);
         cache.remember(Provider::Codex, &codex);
+        load(&dir);
         let path = dir.join("model-catalogs/claude.json");
         for bad in ["truncated", r#"{"schema":99,"models":[]}"#] {
             fs::write(&path, bad).unwrap();
-            let loaded = ModelCache::load(&dir);
+            let loaded = load(&dir);
             assert!(loaded.get(Provider::Claude).is_empty());
             assert_eq!(loaded.get(Provider::Codex), codex);
             assert_eq!(
@@ -162,7 +146,7 @@ mod tests {
     fn a_write_failure_keeps_the_announced_models_usable_in_memory() {
         let dir = scratch("write-failure");
         fs::write(dir.join("model-catalogs"), "not a directory").unwrap();
-        let mut cache = ModelCache::load(&dir);
+        let mut cache = load(&dir);
         let models = vec![ModelInfo::bare("future-claude")];
         assert!(cache.remember(Provider::Claude, &models));
         assert_eq!(cache.get(Provider::Claude), models);

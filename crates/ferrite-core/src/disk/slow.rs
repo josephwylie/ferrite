@@ -7,10 +7,14 @@
 //! does opening that file by its path, which Windows holds until the sync
 //! is over.
 //! With no delay set, every call takes what the real disk takes.
+//!
+//! It is also where a test stops the writers, as a crash would
+//! ([`crash_after`]), and asks what a power cut would leave of a file
+//! ([`synced`]).
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
@@ -55,13 +59,24 @@ struct Disk {
     syncing: Vec<Syncing>,
     /// `None` until it is first asked for.
     took: Option<Vec<Took>>,
+    /// How many more steps are taken before every writer stops.
+    steps: Option<usize>,
+    /// The writers that stopped.
+    stopped: Vec<ThreadId>,
+    /// How much of each file a sync covered.
+    synced: Vec<(FileId, u64)>,
 }
 
 static DISK: Mutex<Disk> = Mutex::new(Disk {
     delay: Duration::ZERO,
     syncing: Vec::new(),
     took: None,
+    steps: None,
+    stopped: Vec::new(),
+    synced: Vec::new(),
 });
+
+static GO_ON: Condvar = Condvar::new();
 
 fn disk() -> MutexGuard<'static, Disk> {
     DISK.lock().unwrap_or_else(PoisonError::into_inner)
@@ -78,6 +93,68 @@ pub fn take() -> Vec<Took> {
     disk().took.replace(Vec::new()).unwrap_or_default()
 }
 
+/// From now on, `steps` more steps are taken and then every writer stops
+/// where it is, as a crash there would; `None` lets them go on.
+pub fn crash_after(steps: Option<usize>) {
+    let mut disk = disk();
+    (disk.steps, disk.stopped) = (steps, Vec::new());
+    GO_ON.notify_all();
+}
+
+/// Whether a writer stopped (`crash_after`).
+pub fn crashed() -> bool {
+    !disk().stopped.is_empty()
+}
+
+/// Whether `thread` stopped.
+pub fn crashed_on(thread: ThreadId) -> bool {
+    disk().stopped.contains(&thread)
+}
+
+/// A writer is about to write, sync, rename, or say that it did.
+pub fn step() {
+    let mut disk = disk();
+    if let Some(left) = &mut disk.steps {
+        if let Some(fewer) = left.checked_sub(1) {
+            *left = fewer;
+            return;
+        }
+        disk.stopped.push(std::thread::current().id());
+    }
+    drop(
+        GO_ON
+            .wait_while(disk, |disk| !disk.stopped.is_empty())
+            .unwrap_or_else(PoisonError::into_inner),
+    );
+}
+
+/// How much of `file`, by its name now, is on the drive: what a power cut
+/// leaves. A file is known by the name it was synced under.
+pub fn synced(file: &File) -> u64 {
+    let file = id(file);
+    let disk = disk();
+    disk.synced.iter().find(|(synced, _)| *synced == file).map_or(0, |(_, len)| *len)
+}
+
+/// `from` now goes by `to`, beside it: what is on the drive of it goes along.
+#[cfg(windows)]
+pub fn renamed(from: &Path, to: &Path) {
+    let Some((name, to)) = from.file_name().zip(File::open(to).ok().and_then(|to| id(&to))) else {
+        return;
+    };
+    let from = Some(to.with_file_name(name));
+    let to = Some(to);
+    let mut disk = disk();
+    disk.synced.retain(|(file, _)| *file != to);
+    if let Some((file, _)) = disk.synced.iter_mut().find(|(file, _)| *file == from) {
+        *file = to;
+    }
+}
+
+/// Elsewhere a file is known by its number, which it keeps.
+#[cfg(not(windows))]
+pub fn renamed(_: &Path, _: &Path) {}
+
 /// Whether a sync is running.
 pub fn syncing() -> bool {
     !disk().syncing.is_empty()
@@ -90,6 +167,8 @@ pub struct Running {
     at: Instant,
     /// The file it syncs.
     syncs: Option<usize>,
+    /// The same, and how long it was then.
+    covers: Option<(FileId, u64)>,
     behind_sync: bool,
 }
 
@@ -99,6 +178,7 @@ impl Running {
             call,
             at: Instant::now(),
             syncs: None,
+            covers: None,
             behind_sync: false,
         }
     }
@@ -110,6 +190,10 @@ impl Drop for Running {
         if let Some(file) = self.syncs {
             disk.syncing
                 .retain(|sync| (sync.file, sync.began) != (file, self.at));
+        }
+        if let Some((file, len)) = self.covers.take() {
+            disk.synced.retain(|(synced, _)| *synced != file);
+            disk.synced.push((file, len));
         }
         if let Some(kept) = &mut disk.took {
             kept.push(Took {
@@ -125,6 +209,9 @@ impl Drop for Running {
 
 /// A call other than a sync or a log write begins.
 pub fn call(call: Call) -> Running {
+    if matches!(call, Call::Rename | Call::Create) {
+        step();
+    }
     let running = Running::new(call);
     if call == Call::Rename && cfg!(windows) {
         let delay = disk().delay;
@@ -135,7 +222,9 @@ pub fn call(call: Call) -> Running {
 
 /// `file` is about to be synced.
 pub fn sync(file: &File) -> Running {
+    step();
     let mut running = Running::new(Call::Sync);
+    running.covers = file.metadata().ok().map(|metadata| (id(file), metadata.len()));
     let file = handle(file);
     running.syncs = Some(file);
     let path = path(file);
@@ -156,6 +245,7 @@ pub fn sync(file: &File) -> Running {
 
 /// Records are about to be written to the log `file`.
 pub fn log(file: &File) -> Running {
+    step();
     let file = handle(file);
     behind(Call::Log, |sync| same_open_file(sync.file, file))
 }
@@ -189,6 +279,23 @@ fn behind(call: Call, waits: impl Fn(&Syncing) -> bool) -> Running {
         std::thread::sleep(until.saturating_duration_since(Instant::now()));
     }
     running
+}
+
+#[cfg(windows)]
+type FileId = Option<PathBuf>;
+
+#[cfg(windows)]
+fn id(file: &File) -> FileId {
+    path(handle(file))
+}
+
+#[cfg(not(windows))]
+type FileId = Option<(u64, u64)>;
+
+#[cfg(not(windows))]
+fn id(file: &File) -> FileId {
+    use std::os::unix::fs::MetadataExt;
+    file.metadata().ok().map(|metadata| (metadata.dev(), metadata.ino()))
 }
 
 #[cfg(windows)]

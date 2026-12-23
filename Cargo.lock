@@ -2440,6 +2440,7 @@ dependencies = [
  "ctor",
  "dunce",
  "ferrite-core",
+ "ferrite-engine",
  "ferrite-reviewr",
  "indexmap",
  "libc",

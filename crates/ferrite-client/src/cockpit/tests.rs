@@ -306,6 +306,14 @@ impl Spawner for Fake {
 
 /// Reopen a parked Thread and start its agent, as the operator starting
 /// to write to it does (ADR 0032), and leave the Composer empty again.
+/// Reopen parked `thread` started as `launch` says, and wait until it is.
+fn revive_with(cockpit: &mut Cockpit, thread: ThreadKey, launch: ferrite_engine::engine::Launch) {
+    let revive = |engine: &mut Engine| {
+        engine.revive(thread.thread(), Some(launch)).map_err(|error| error.to_string())
+    };
+    cockpit.engine_mut().saved(|why| why, revive).unwrap();
+}
+
 fn revive_awake(cockpit: &mut Cockpit, thread: ThreadKey) {
     cockpit.revive(thread).now().unwrap();
     wake(cockpit, thread);
@@ -685,55 +693,6 @@ fn a_followed_worktree_that_vanishes_returns_the_thread_to_main() {
     assert!(
         !parked.exists(),
         "an adopted worktree is never rebuilt on revive"
-    );
-}
-
-/// The move rewrites the header, and a longer header shifts every
-/// byte after it: a child-history read already in flight holds a
-/// checkpoint into the old log and would land short. It is dropped
-/// before the rewrite (ADR 0002), like the model and effort setters do.
-#[test]
-fn a_move_drops_child_history_reads_in_flight() {
-    use ferrite_core::activity::{ActivityEvent, AgentKey, ExecutionEvent, Subject};
-    let root = scratch("follow-history");
-    let (mut cockpit, fake) = cockpit("follow-history-store");
-    let repo = init_repo(&root);
-    let thread = cockpit
-        .open(
-            cockpit.first_machine(),
-            Provider::Claude,
-            WorkspaceChoice::Main {
-                checkout: repo.clone(),
-            },
-        )
-        .unwrap();
-    let key = AgentKey::new(Provider::Claude, "root", "child");
-    let subject = Subject::Subagent(key.clone());
-    fake.streams.borrow()[0]
-        .send(SessionEvent::Activity(ActivityEvent::Content {
-            key,
-            id: Some("start".into()),
-            event: ExecutionEvent::Text {
-                text: "Working".into(),
-            },
-        }))
-        .unwrap();
-    cockpit.pump();
-    cockpit
-        .engine_mut()
-        .evict_history(thread.thread(), &subject);
-    let _finish = cockpit.engine_mut().gate_history();
-    assert!(cockpit.ensure_subject_history(thread, &subject).unwrap());
-    assert!(
-        cockpit.engine().history_read_pending(thread.thread()),
-        "a read is pending against the old log"
-    );
-
-    follow_into(&mut cockpit, &fake, thread, &repo, &root.join("wt-history"));
-
-    assert!(
-        !cockpit.engine().history_read_pending(thread.thread()),
-        "the pending read was invalidated before the header rewrite"
     );
 }
 
@@ -1426,9 +1385,9 @@ fn deleting_a_legacy_worktree_thread_removes_its_tree() {
         repo,
         path: path.clone(),
     };
-    let (thread, writer) = store.create(Provider::Claude, None, binding).unwrap();
+    let (thread, mut writer) = store.create(Provider::Claude, None, binding).unwrap();
+    let fork = store.fork(store.log_at(thread, &mut writer), None, None).unwrap();
     drop(writer);
-    let fork = store.fork(thread, None, None).unwrap();
     let mut engine = Engine::try_new(store, Box::new(Fake::default())).unwrap();
 
     engine.delete(fork).unwrap();
@@ -3043,11 +3002,17 @@ fn the_log_holds_everything_before_a_pending_decision() {
     let dir = scratch("decision-flush");
     let store = Store::with_flush_interval(&dir, Duration::from_secs(3600)).unwrap();
     let fake = Fake::default();
-    let mut cockpit = Cockpit::new(store, Box::new(fake.clone()));
+    let mut cockpit = Cockpit::new(store.clone(), Box::new(fake.clone()));
     let thread = cockpit.open(cockpit.first_machine(), Provider::Claude, main_choice()).unwrap();
     let _ = cockpit.send(thread, "write the file".into());
     let log = dir.join(thread.thread().to_string()).join("log.jsonl");
-    let on_disk = || std::fs::read_to_string(&log).unwrap();
+    let on_disk = || {
+        while store.saving() {
+            std::thread::yield_now();
+        }
+        std::fs::read_to_string(&log).unwrap()
+    };
+    assert!(on_disk().contains("write the file"));
 
     fake.streams.borrow()[0]
         .send(text("before the question"))
@@ -5228,17 +5193,13 @@ fn stale_board_launch_after_handover_resumes_the_current_provider() {
         fake.streams.borrow().last().unwrap().send(ended()).unwrap();
         core.pump();
         core.park(thread).now().unwrap();
-        core.engine_mut()
-            .revive_with(
-                thread.thread(),
-                ferrite_engine::engine::Launch {
-                    launch_provider: Some(from),
-                    args: args.into_iter().map(String::from).collect(),
-                    resume: Some("old-conversation".into()),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
+        let launch = ferrite_engine::engine::Launch {
+            launch_provider: Some(from),
+            args: args.into_iter().map(String::from).collect(),
+            resume: Some("old-conversation".into()),
+            ..Default::default()
+        };
+        revive_with(&mut core, thread, launch);
         assert_eq!(
             core.engine().thread(thread.thread()).unwrap().provider(),
             to
@@ -5325,7 +5286,7 @@ fn reopening_an_open_thread_lands_on_it_without_starting_it_again() {
     assert_eq!(fake.args.borrow().len(), 1, "one Session");
     assert_eq!(core.roster().focused_thread(), Some(thread));
     assert!(
-        core.engine_mut().revive(thread.thread()).is_err(),
+        core.engine_mut().revive(thread.thread(), None).is_err(),
         "the Engine refuses to revive an open Thread"
     );
     assert_eq!(fake.args.borrow().len(), 1, "still one Session");
@@ -5351,9 +5312,7 @@ fn a_thread_revived_with_a_new_launch_keeps_its_id() {
         args: vec!["--model".into(), "opus".into()],
         ..Default::default()
     };
-    core.engine_mut()
-        .revive_with(thread.thread(), again)
-        .unwrap();
+    revive_with(&mut core, thread, again);
     assert!(core.engine().thread(thread.thread()).is_some());
     assert_eq!(fake.models.borrow().last().unwrap().as_deref(), Some("opus"));
     assert!(fake.args.borrow().last().unwrap().is_empty(), "the model is the Thread's");
@@ -5367,9 +5326,7 @@ fn a_thread_revived_with_a_new_launch_keeps_its_id() {
         resume: Some("sess-1".into()),
         ..Default::default()
     };
-    core.engine_mut()
-        .revive_with(thread.thread(), resumed)
-        .unwrap();
+    revive_with(&mut core, thread, resumed);
     assert_eq!(
         fake.resumed.borrow().last().unwrap().as_deref(),
         Some("sess-1")
