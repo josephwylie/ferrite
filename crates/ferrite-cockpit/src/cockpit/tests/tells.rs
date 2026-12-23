@@ -81,7 +81,7 @@ fn the_composers_sends_go_in_order_and_none_waits(cx: &mut gpui::TestAppContext)
     let on_the_way = |cx: &mut gpui::VisualTestContext| view.read_with(cx, |view, _| view.sends.on_the_way(thread));
     // The Server cannot save what it queues here, so it refuses the second.
     let store = std::env::temp_dir().join(format!("ferrite-view-{}-send-outbox/box", std::process::id()));
-    std::fs::create_dir_all(store.join(thread.thread().to_string()).join("queue.json")).unwrap();
+    let store = Store::open(store).unwrap();
     waits::start();
     for words in ["one", "two"] {
         cx.simulate_input(words);
@@ -92,6 +92,11 @@ fn the_composers_sends_go_in_order_and_none_waits(cx: &mut gpui::TestAppContext)
     assert_eq!((first[0].op.as_str(), first[0].waited), ("send", false), "{first:?}");
     assert_eq!(on_the_way(cx), 2);
 
+    // The window asks for the second only once it hears of the first.
+    ferrite_core::doorbell::until("the first prompt never went", || {
+        !store.load(thread.thread()).unwrap().prompt_texts().is_empty()
+    });
+    store.faults().fail_commit.store(true, std::sync::atomic::Ordering::SeqCst);
     waits::start();
     until(cx, |cx| on_the_way(cx) == 0);
     let second = asked();

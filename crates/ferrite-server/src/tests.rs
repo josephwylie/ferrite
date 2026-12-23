@@ -2090,8 +2090,16 @@ fn pump_engine_until(engine: &mut Engine, what: &str, done: impl Fn(&Engine) -> 
     let deadline = Instant::now() + PATIENCE;
     while !done(engine) {
         assert!(Instant::now() < deadline, "{what}");
+        engine.settle_saves();
         engine.pump();
     }
+}
+
+/// An agent says it read the prompt it was handed under `client_id`.
+fn reads_queued(agent: &doorbell::Sender<SessionEvent>, client_id: String) {
+    agent
+        .send(SessionEvent::Queue(ferrite_core::QueueEvent::Started { historical: false, client_id, text: None }))
+        .unwrap();
 }
 
 /// The operator's prompts in `thread`'s transcript, in order.
@@ -2177,9 +2185,10 @@ fn a_boot_reopens_every_open_thread_without_starting_its_agent() {
 fn a_boot_starts_the_agent_of_a_thread_with_queued_prompts() {
     let dir = scratch("open-queued");
     let store = dir.join("threads");
-    let (spawner, _providers) = spawn();
+    let (spawner, providers) = spawn();
     let mut first = engine(&store, spawner);
     let idle = open_in(&mut first, &dir);
+    providers.recv().unwrap();
     let queued = first
         .open(
             Provider::Codex,
@@ -2189,13 +2198,16 @@ fn a_boot_starts_the_agent_of_a_thread_with_queued_prompts() {
         )
         .unwrap();
     agent_starts(&mut first, queued);
+    let init = SessionEvent::Init { session_id: "codex-1".into(), model: "codex-model".into() };
+    providers.recv().unwrap().send(init).unwrap();
+    pump_engine_until(&mut first, "the Init never landed", |engine| {
+        engine.thread(queued).unwrap().provider_session().is_some()
+    });
     first.halt_sessions();
     drop(first);
-    std::fs::write(
-        store.join(queued.to_string()).join("queue.json"),
-        r#"{"pending":{"client-1":"after this, run the tests"},"consumed":[]}"#,
-    )
-    .unwrap();
+    let held = r#"{"type":"prompt_held","id":"client-1","text":"after this, run the tests"}"#;
+    let log = store.join(queued.to_string()).join("log.jsonl");
+    std::io::Write::write_all(&mut std::fs::OpenOptions::new().append(true).open(log).unwrap(), format!("{held}\n").as_bytes()).unwrap();
 
     let (spawner, resumed) = spawn();
     let mut next = engine(&store, spawner);
@@ -5567,7 +5579,7 @@ fn a_thread_nobody_uses_holds_only_its_digest_until_used() {
     assert!(said(&engine).is_empty());
     started.lock().unwrap().clear();
     engine
-        .execute(&Op::Send {
+        .execute_saved(&Op::Send {
             thread,
             text: "and the docs".into(),
             prompt_id: None,

@@ -323,7 +323,7 @@ fn a_failed_sync_holds_the_session_until_it_succeeds() {
         cockpit.pump();
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    live(&fake).send(text("held")).unwrap();
+    live(&fake).send(text("kept back")).unwrap();
     live(&fake).send(ended()).unwrap();
     cockpit.pump();
     let log = cockpit
@@ -332,7 +332,7 @@ fn a_failed_sync_holds_the_session_until_it_succeeds() {
         .dir()
         .join(thread.thread().to_string())
         .join("log.jsonl");
-    assert!(!std::fs::read_to_string(&log).unwrap().contains("held"));
+    assert!(!std::fs::read_to_string(&log).unwrap().contains("kept back"));
 
     cockpit
         .engine()
@@ -341,13 +341,13 @@ fn a_failed_sync_holds_the_session_until_it_succeeds() {
         .fail_sync
         .store(false, Ordering::SeqCst);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !std::fs::read_to_string(&log).unwrap().contains("held") {
+    while !std::fs::read_to_string(&log).unwrap().contains("kept back") {
         assert!(std::time::Instant::now() < deadline, "never drained");
         cockpit.pump();
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     let text = std::fs::read_to_string(&log).unwrap();
-    assert!(text.find("before").unwrap() < text.find("held").unwrap());
+    assert!(text.find("before").unwrap() < text.find("kept back").unwrap());
 }
 
 /// Quitting writes every record accepted (E1): a turn still streaming is
@@ -508,25 +508,25 @@ fn a_switch_on_a_long_thread_reads_its_carry_off_the_ui_thread() {
     let _ = std::fs::remove_dir_all(cockpit.engine().store().dir());
 }
 
-/// A saved queue that cannot be read starts empty — and says so.
+/// A queue an older Ferrite saved, which cannot be read, starts empty — and
+/// says so.
 #[test]
 fn an_unreadable_saved_queue_is_said_not_silently_dropped() {
-    let (mut cockpit, fake) = cockpit("queue-unreadable");
+    let store = scratch("queue-unreadable");
+    let fake = Fake::default();
+    let mut cockpit = Cockpit::new(Store::open(&store).unwrap(), Box::new(fake.clone()));
     let thread = cockpit.open(cockpit.first_machine(), Provider::Claude, main_choice()).unwrap();
     let _ = cockpit.send(thread, "one".into());
     live(&fake).send(ended()).unwrap();
     cockpit.pump();
     cockpit.park(thread).now().unwrap();
-    std::fs::write(
-        cockpit
-            .engine()
-            .store()
-            .dir()
-            .join(thread.thread().to_string())
-            .join("queue.json"),
-        "{ not json",
-    )
-    .unwrap();
+    drop(cockpit);
+    let dir = store.join(thread.thread().to_string());
+    std::fs::write(dir.join("queue.json"), "{ not json").unwrap();
+    let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+    std::fs::write(dir.join("log.jsonl"), log.replacen(r#""schema":21"#, r#""schema":20"#, 1)).unwrap();
+    let mut cockpit = Cockpit::new(Store::open(&store).unwrap(), Box::new(fake));
+    let thread = cockpit.key(thread.thread());
     cockpit.revive(thread).now().unwrap();
     assert!(cockpit
         .thread(thread)
@@ -536,6 +536,6 @@ fn an_unreadable_saved_queue_is_said_not_silently_dropped() {
         .iter()
         .any(|block| matches!(
             &block.body,
-            Body::Notice(line) if line.contains("queued prompts saved for this Thread could not be read")
+            Body::Notice(line) if line.contains("the prompts queued before Ferrite was updated could not be read")
         )));
 }

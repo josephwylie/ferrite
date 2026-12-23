@@ -38,6 +38,7 @@ mod log;
 use log::Log;
 pub use log::{CompletionFacts, ThreadWriter};
 mod owing;
+mod queue_file;
 mod receipt;
 pub use owing::Owing;
 pub use receipt::{poll_all, wait_all, Receipt, Saved, Settles};
@@ -1092,6 +1093,14 @@ impl Store {
         pending
     }
 
+    /// The `queue.json` of this Thread that could not be moved into its log,
+    /// open: the prompts it holds are nowhere else.
+    pub fn unread_queue(&self, id: ThreadId) -> Option<PathBuf> {
+        let log = self.log_path(id);
+        // One that reads was moved, and a crash kept it from going.
+        queue_file::read(&log).is_err().then(|| queue_file::path(&log))
+    }
+
     /// Write what the writers of this store hold, as a panic would.
     #[cfg(any(test, feature = "test-support"))]
     pub fn rescue(&self) {
@@ -2061,7 +2070,9 @@ impl Store {
     }
 
     /// Upgrade an older log to the current schema before anything is
-    /// appended (`rewrite_from`), ending it with a mark.
+    /// appended (`rewrite_from`), ending it with a mark. The prompts
+    /// `queue.json` held go into it with the same rename. A file that cannot
+    /// be read stays, and the operator is told of it (`unread_queue`).
     fn upgrade(
         &self,
         id: ThreadId,
@@ -2088,6 +2099,10 @@ impl Store {
         for (at, record) in parsed.offsets.iter().zip(&parsed.snapshot.records) {
             tracker.observe(at - old_header + new_header, record);
         }
+        let log = self.log_path(id);
+        let queued = queue_file::read(&log).inspect_err(|error| {
+            ferrite_core::log!("thread {id}: queue.json could not be read: {error}");
+        });
         let base = tracker.base();
         let mark = |summary: &Summary| Record::Mark {
             facts: facts.clone(),
@@ -2096,7 +2111,12 @@ impl Store {
             base: base.clone(),
         };
         let marked = line(&mark(&summary))?;
-        let (file, _) = self.rewrite_from(id, bytes, parsed, |_| {}, Some(mark(&summary)))?;
+        let moved = queued.is_ok();
+        let extra = queued.into_iter().flatten().chain([mark(&summary)]).collect();
+        let (file, _) = self.rewrite_from(id, bytes, parsed, |_| {}, extra)?;
+        if moved {
+            let _ = fs::remove_file(queue_file::path(&log));
+        }
         let len = file.metadata()?.len();
         Ok((
             file,
@@ -2323,7 +2343,7 @@ impl Store {
         bytes: &[u8],
         parsed: Parsed,
         amend: impl FnOnce(&mut ThreadSnapshot),
-        extra: Option<Record>,
+        extra: Vec<Record>,
     ) -> Result<(File, ThreadSnapshot), LoadError> {
         let Parsed {
             mut snapshot,
@@ -2342,7 +2362,7 @@ impl Store {
             // The last record lost only its newline to a crash.
             contents.push(b'\n');
         }
-        if let Some(record) = extra {
+        for record in extra {
             contents.extend_from_slice(line(&record)?.as_bytes());
             if !record.is_bookkeeping() {
                 snapshot.records.push(record);
@@ -2921,6 +2941,15 @@ impl ThreadSnapshot {
             held.observe(record, str::to_string);
         }
         held
+    }
+
+    /// The ids its prompts were sent under.
+    pub fn prompt_ids(&self) -> Vec<String> {
+        let sent = self.records.iter().filter_map(|record| match record {
+            Record::PromptObservation { prompt_id, .. } => prompt_id.clone(),
+            _ => None,
+        });
+        sent.collect()
     }
 
     pub fn prompt_texts(&self) -> Vec<String> {

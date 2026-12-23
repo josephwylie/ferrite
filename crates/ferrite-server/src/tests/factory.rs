@@ -427,6 +427,8 @@ fn a_task_is_stopped_resumed_and_deleted_leaving_dirty_work_alone() {
     let again = caller.answer("3", "task.stop", serde_json::json!({ "task": task }));
     assert_eq!(again["result"]["changed"], false, "{again}");
     // The interrupt lands: the turn ends.
+    let steer = harness.queued.lock().unwrap().last().unwrap().clone();
+    reads_queued(&agent, steer);
     turn_ends(&agent);
     caller.answer("w", "agent.wait", serde_json::json!({ "thread": worker }));
 

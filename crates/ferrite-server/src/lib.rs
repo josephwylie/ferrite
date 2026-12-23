@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use ferrite_engine::api::tools::Tools;
 use ferrite_engine::api::{Api, ApiError, Code};
-use ferrite_engine::engine::{Engine, Reopen};
+use ferrite_engine::engine::{Engine, Reopen, Sent};
 use ferrite_engine::connection::{self, ClientId, Connection, Heard, Ring};
 use ferrite_core::disk::pump::{self, Excuse};
 use ferrite_core::doorbell::{self, Hears};
@@ -1071,9 +1071,13 @@ impl Server {
     }
 
     fn command(&mut self, id: ClientId, Command { id: request, op }: Command) {
+        let sent = Sent::of(&op);
         let act = self.owing(|server| server.carry_out_command(id, request, op));
         if let Some(act) = act.transpose() {
-            self.answer(act, move |server, executed| server.reply(id, request, executed));
+            self.answer(act, move |server, executed| {
+                let executed = sent.answer(&server.engine, executed);
+                server.reply(id, request, executed);
+            });
         }
     }
 
@@ -1561,14 +1565,11 @@ impl Server {
                 self.next_start += 1;
                 let tag = DraftId::new(self.next_start);
                 match self.engine.bootstrap_command(tag, &op) {
-                    Ok(Some(thread)) => Ok(Some(Done::Thread { thread })),
-                    Ok(None) => {
+                    Ok(thread) => {
                         self.starting.insert(tag, (id, request));
                         // Before the Thread's first state, so the window
                         // knows whose wait that state shows.
-                        if let Some(thread) = self.engine.draft_thread(tag) {
-                            self.send(id, ServerMessage::Starting { request, thread });
-                        }
+                        self.send(id, ServerMessage::Starting { request, thread });
                         self.broadcast();
                         return None;
                     }

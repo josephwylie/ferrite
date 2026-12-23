@@ -2470,8 +2470,8 @@ fn remote_inbox_follows_its_status_and_another_clients_park(cx: &mut TestAppCont
             .cockpit
             .update(cx, |cockpit, _| cockpit.send(theirs, "go".into()));
     });
-    agents.say(0, SessionEvent::TextDelta { text: "working\n\n".into() });
     until(cx, |cx| running(&view, theirs, cx));
+    agents.say(0, SessionEvent::TextDelta { text: "working\n\n".into() });
     assert_eq!(rows(cx), 0, "at work, it needs nothing");
     agents.say(
         0,

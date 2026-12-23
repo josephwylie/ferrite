@@ -626,6 +626,7 @@ impl Engine {
         taken: Taken,
     ) -> Result<ThreadHandoff, (Taken, Unfreezable)> {
         let thread = self.threads.get_mut(&id).expect("an open Thread");
+        thread.native_queue.log(&mut thread.writer);
         // It may wait for the disk: no window is served any more.
         if let Err(error) = thread.writer.write_now() {
             thread.heed_store();
@@ -828,7 +829,7 @@ impl Engine {
         let start = Start {
             generation,
             activity,
-            native_queue: live.native_queue.with_awaiting(live.awaiting),
+            native_queue: live.native_queue.carried(live.awaiting, revival.snapshot().held_prompts()),
             announced: announced::Announced::open(&self.store, id),
         };
         let writer = revival.take_writer();
@@ -978,7 +979,7 @@ impl Engine {
             // Thawed, or never frozen: a Session that refused runs on.
             let running = self.threads.get_mut(&id).filter(|thread| thread.session.is_some());
             if let Some(thread) = running {
-                resend_held(thread, self.suggestions_enabled);
+                resend_held(thread);
             }
         }
         failures

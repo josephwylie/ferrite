@@ -94,13 +94,14 @@ fn turn_ended() -> SessionEvent {
     }
 }
 
-/// The lines of `thread`'s log, in the Store in `dir`, that hold `text`.
+/// The lines of `thread`'s log, in the Store in `dir`, that say `text` is
+/// history: one that only holds a prompt does not.
 pub(super) fn logged(dir: &Path, thread: ThreadId, text: &str) -> usize {
     let log = dir.join("threads").join(thread.to_string()).join("log.jsonl");
     std::fs::read_to_string(log)
         .unwrap()
         .lines()
-        .filter(|line| line.contains(text))
+        .filter(|line| line.contains(text) && !line.contains(r#""type":"prompt_held""#))
         .count()
 }
 
@@ -530,7 +531,7 @@ fn a_steer_not_read_when_the_server_dies_comes_back() {
 
     // The next Server dies too, with no window there to take them.
     drop(reopened(&store, thread));
-    assert_eq!(given_back(&mut reopened(&store, thread), thread), ["now this", "wait for it"]);
+    assert_eq!(given_back(&mut reopened(&store, thread), thread), ["wait for it", "now this"], "as they were sent");
     assert_eq!(given_back(&mut reopened(&store, thread), thread), [""; 0], "given back once");
 }
 
@@ -563,5 +564,7 @@ fn reopened(store: &Path, thread: ThreadId) -> Engine {
 }
 
 fn given_back(engine: &mut Engine, thread: ThreadId) -> Vec<String> {
-    std::iter::from_fn(|| engine.take_retrieved_prompt(thread)).map(|(text, _)| text).collect()
+    let texts = std::iter::from_fn(|| engine.take_retrieved_prompt(thread)).map(|(text, _)| text).collect();
+    engine.pump();
+    texts
 }

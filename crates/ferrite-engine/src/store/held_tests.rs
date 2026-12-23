@@ -2,7 +2,7 @@
 //! (schema 21): every reader finds the ones no agent has read, however
 //! little of the log it reads, and nobody hears of one before a sync has it.
 
-use super::compat_tests::scratch;
+use super::compat_tests::{plant, scratch};
 use super::*;
 use ferrite_core::activity::ActivityLimits;
 
@@ -122,4 +122,44 @@ fn a_held_prompt_is_told_of_once_a_sync_has_it() {
     store.faults().fail_commit.store(false, Ordering::SeqCst);
     writer.park();
     assert_eq!(held(&store, id), ["slow: text"]);
+}
+
+/// A log from before held prompts, with `queue.json` beside it.
+fn planted(name: &str, queue: &str) -> (Store, ThreadId) {
+    let dir = scratch(name);
+    let header = r#"{"schema":20,"provider":"claude","workspace":null,"session_project_root":null,"model":null,"project_id":null,"title":null,"effort":null}"#;
+    let prompt = r#"{"type":"prompt","text":"said"}"#;
+    plant(&dir, 4, &format!("{header}\n{prompt}\n"));
+    fs::write(dir.join("4").join("queue.json"), queue).unwrap();
+    (Store::open(&dir).unwrap(), ThreadId::new(4))
+}
+
+/// The upgrade moves what `queue.json` held into the log, in the order it
+/// was to go, and the file is gone.
+#[test]
+fn an_upgrade_moves_queue_json_into_the_log() {
+    let (store, id) = planted(
+        "held-upgrade",
+        r#"{"pending":{"b":"handed over"},"consumed":["x"],
+            "after_turn":[{"id":"d","text":"after the turn"}],
+            "awaiting":[{"id":"b","text":"handed over"},{"id":"c","text":"for the Session"}],
+            "recovered":[["came back",false]]}"#,
+    );
+    let texts = |held: Vec<String>| -> Vec<String> {
+        held.into_iter().map(|held| held.split_once(": ").unwrap().1.to_string()).collect()
+    };
+    let moved = ["came back", "handed over", "for the Session", "after the turn"];
+    assert_eq!(texts(held(&store, id)), moved);
+    assert_eq!(store.unread_queue(id), None);
+    assert!(!store.dir().join("4").join("queue.json").exists());
+    store.settle_all();
+    assert_eq!(texts(held(&store, id)), moved, "once");
+}
+
+/// A `queue.json` nobody can read is left where it is, for the operator.
+#[test]
+fn an_upgrade_leaves_a_queue_json_it_cannot_read() {
+    let (store, id) = planted("held-unreadable", "{ not json");
+    assert_eq!(held(&store, id), Vec::<String>::new());
+    assert_eq!(store.unread_queue(id), Some(store.dir().join("4").join("queue.json")));
 }

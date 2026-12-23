@@ -96,7 +96,9 @@ use activity::PersistedActivity;
 /// - **21** — the operator's prompts are in the log from the moment they are
 ///   accepted (`HeldPrompts`): a `prompt_held` record, closed by the `prompt`
 ///   that carries its id, a `prompts_let_go`, or the held prompt that takes
-///   its place. A v1–v20 log's prompts are its `prompt` records.
+///   its place. A v1–v20 log's prompts are its `prompt` records, and those
+///   no agent had read were in `queue.json` beside it, which the upgrade
+///   moves into the log.
 pub const SCHEMA_VERSION: u32 = 21;
 
 /// The first line of every log: what wrote it, for what provider, working

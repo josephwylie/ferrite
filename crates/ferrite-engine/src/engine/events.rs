@@ -44,14 +44,15 @@ impl Hearing<'_> {
         if let SessionEvent::Queue(event) = event {
             let change = thread.native_queue.observe(event);
             if let Some(text) = change.prompt {
+                let client_id = change.client_id.unwrap_or_default();
                 if change.historical {
-                    let applied = thread.read_unheard(text);
+                    let applied = thread.read_unheard(queue::Held { id: client_id, text });
                     update.absorb(applied, true);
                 } else {
-                    thread.record_prompt(&text);
+                    thread.record_prompt(&client_id, &text);
                     thread.invalidate_suggestion();
                     let sent_at = ferrite_core::clock::now_stamp();
-                    let prompt_id = change.client_id.clone();
+                    let prompt_id = Some(client_id);
                     thread.writer.record_prompt_observation(&sent_at, prompt_id.as_deref());
                     let applied = thread.apply(Input::Prompt(text));
                     update.dirty.extend(applied.dirty);
@@ -223,15 +224,15 @@ impl Hearing<'_> {
 }
 
 impl Thread {
-    /// `text` went to its agent: it is history.
-    fn record_prompt(&mut self, text: &str) {
-        self.writer.record_prompt(text);
+    /// Its agent has the prompt held under `id`: it is history.
+    pub(super) fn record_prompt(&mut self, id: &str, text: &str) {
+        self.writer.record_sent(id, text);
         self.prompt_history.append(text.to_string());
     }
 
-    /// Its agent read `text` with nobody here to hear it.
-    fn read_unheard(&mut self, text: String) -> ActivityUpdate {
-        self.record_prompt(&text);
+    /// Its agent read a prompt with nobody here to hear it.
+    fn read_unheard(&mut self, queue::Held { id, text }: queue::Held) -> ActivityUpdate {
+        self.record_prompt(&id, &text);
         self.activity.apply(ActivityInput::Replay(Input::Prompt(text)))
     }
 
@@ -242,7 +243,7 @@ impl Thread {
         let unheard = self
             .native_queue
             .disconnect(provider == Provider::Codex, |ids| crate::providers::prompts_read(provider, session, ids));
-        unheard.into_iter().map(|text| self.read_unheard(text)).collect()
+        unheard.into_iter().map(|held| self.read_unheard(held)).collect()
     }
 
     /// Its Session said it ended: the provider's queue goes with it, and

@@ -152,7 +152,7 @@ fn a_new_worktree_is_made_off_the_loop_while_other_threads_progress() {
         DraftId::new(1),
         &first_send(ferrite_core::checkout::WorkspaceChoice::NewWorktree { repo: repo.clone() }),
     );
-    assert!(matches!(started, Ok(None)), "the first send is pending: {started:?}");
+    assert!(started.is_ok(), "the first send is pending: {started:?}");
     other_provider
         .send(text("another conversation advanced"))
         .unwrap();
@@ -200,7 +200,7 @@ fn a_worktree_that_cannot_be_made_rolls_the_first_send_back() {
             base: None,
         }),
     );
-    assert!(matches!(started, Ok(None)), "the first send is pending: {started:?}");
+    assert!(started.is_ok(), "the first send is pending: {started:?}");
     gate.send(()).unwrap();
     let error = settle_first_send(&mut engine).expect_err("git refuses a taken branch");
 
@@ -243,7 +243,7 @@ fn a_squatted_worktree_path_rolls_the_first_send_back() {
             base: None,
         }),
     );
-    assert!(matches!(started, Ok(None)), "the first send is pending: {started:?}");
+    assert!(started.is_ok(), "the first send is pending: {started:?}");
     gate.send(()).unwrap();
     let error = settle_first_send(&mut engine).expect_err("git refuses a path in use");
 
@@ -268,6 +268,7 @@ fn settle_first_send(engine: &mut Engine) -> io::Result<ferrite_core::roster::Bo
     let deadline = Instant::now() + PATIENCE;
     loop {
         assert!(Instant::now() < deadline, "the first send never settled");
+        engine.settle_saves();
         engine.pump();
         if let Some(settled) = engine.take_bootstrap_results().pop() {
             return settled.result;

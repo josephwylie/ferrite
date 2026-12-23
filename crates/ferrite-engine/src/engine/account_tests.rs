@@ -316,8 +316,7 @@ fn a_draft_pinned_before_its_first_send_starts_on_its_pin() {
     let thread = world
         .engine
         .bootstrap_command(DraftId::new(1), &first)
-        .unwrap()
-        .expect("started at once");
+        .unwrap();
     assert_eq!(world.started(), vec![(held("home"), None)], "the first Session, on the pin");
     let state = world.engine.threads[&thread].wire_state(thread);
     assert_eq!((state.account, state.pin), (wire("home"), Some(wire("home"))));

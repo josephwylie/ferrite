@@ -176,7 +176,7 @@ fn at_work(peer: &mut Peer) -> (ThreadId, doorbell::Sender<SessionEvent>) {
     let (thread, provider) = peer.open();
     let engine = &mut peer.server.engine;
     engine
-        .execute(&Op::Send {
+        .execute_saved(&Op::Send {
             thread,
             text: "go".into(),
             prompt_id: None,
@@ -185,7 +185,7 @@ fn at_work(peer: &mut Peer) -> (ThreadId, doorbell::Sender<SessionEvent>) {
     provider.send(text("working")).unwrap();
     engine.pump();
     engine
-        .execute(&Op::Queue {
+        .execute_saved(&Op::Queue {
             thread,
             text: "and then this".into(),
             prompt_id: None,

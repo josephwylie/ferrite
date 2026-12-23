@@ -361,7 +361,7 @@ impl Engine {
         state.invalidate_suggestion();
         let text = pending.text.unwrap_or_default();
         if pending.edit {
-            state.native_queue.give_back(text.clone(), false);
+            state.native_queue.give_back(text.clone());
         }
         let restored = files
             .map(|files| format!(" · {} restored", files_restored(&files)))
@@ -426,7 +426,7 @@ impl Engine {
             unreachable!("a fork's answer");
         };
         if let (Some(draft), Some(state)) = (draft, self.threads.get_mut(&fork)) {
-            state.native_queue.give_back(draft, false);
+            state.native_queue.give_back(draft);
         }
         self.ask_focus(fork, Some(thread));
     }

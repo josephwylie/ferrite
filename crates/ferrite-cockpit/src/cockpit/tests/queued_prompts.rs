@@ -347,9 +347,9 @@ fn a_closed_threads_unread_messages_come_back_once_each(cx: &mut TestAppContext)
     cx.simulate_keystrokes("cmd-o");
     tick(cx);
     tick(cx);
-    assert_eq!(composed(&view, cx), "not sent\n\nsame\n\nsame\n\nlater");
+    assert_eq!(composed(&view, cx), "not sent\n\nsame\n\nlater\n\nsame");
     tick(cx);
-    assert_eq!(composed(&view, cx), "not sent\n\nsame\n\nsame\n\nlater", "and no more after");
+    assert_eq!(composed(&view, cx), "not sent\n\nsame\n\nlater\n\nsame", "and no more after");
 }
 
 /// A Thread whose Pane goes while its message is on the way back keeps it

@@ -169,7 +169,7 @@ fn a_fork_during_a_turn_ends_where_it_was_asked() {
 fn what_is_said_after_a_rewind_outlives_it() {
     const PROMPT: &str = "3f2b8c1e-5d4a-4c6b-9e7f-0a1b2c3d4e5f";
     let (mut engine, thread, said) = talking(Store::open(scratch("rewind-said")).unwrap());
-    let _ = engine.send_as(thread, "go".into(), Some(PROMPT));
+    engine.saved(|_| (), |engine| Ok(engine.send_as(thread, "go".into(), Some(PROMPT)))).unwrap();
     let done = SessionEvent::TurnEnded { outcome: ferrite_core::TurnOutcome::Completed, cost_usd: None };
     said.send(done).unwrap();
     until(

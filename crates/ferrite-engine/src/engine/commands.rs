@@ -48,6 +48,28 @@ fn is_routine(op: &Op) -> bool {
     )
 }
 
+/// The prompt an act sends, if it sends one, for the answer once the act's
+/// saves are over.
+pub struct Sent(Option<(ThreadId, Option<String>)>);
+
+impl Sent {
+    pub fn of(op: &Op) -> Self {
+        Self(match op {
+            Op::Send { thread, prompt_id, .. } => Some((*thread, prompt_id.clone())),
+            _ => None,
+        })
+    }
+
+    /// What the act gave, as it stands now: `Done::Held` is said of a prompt
+    /// that waits for its agent, not of one that waited for the disk alone.
+    pub fn answer(self, engine: &Engine, executed: Executed) -> Executed {
+        match (self.0, executed) {
+            (Some((thread, id)), Ok(Some(Done::Held))) if !engine.still_holds(thread, id.as_deref()) => Ok(None),
+            (_, executed) => executed,
+        }
+    }
+}
+
 impl Engine {
     /// What must be over before `op` is carried out: its Thread's opening,
     /// or its reading back.
@@ -57,6 +79,14 @@ impl Engine {
             true => self.waits_for(thread),
             false => self.ready(thread),
         }
+    }
+
+    /// `execute`, waiting for the disk: for a host with nothing else to
+    /// serve.
+    pub fn execute_saved(&mut self, op: &Op) -> Executed {
+        let sent = Sent::of(op);
+        let executed = self.saved(failed, |engine| engine.execute(op));
+        sent.answer(self, executed)
     }
 
     pub fn execute(&mut self, op: &Op) -> Executed {
@@ -357,14 +387,13 @@ impl Engine {
     }
 
     /// A window's first send, tagged `tag` so its settling
-    /// (`take_bootstrap_results`) names it. The Thread, or `None` while it
-    /// starts. A Group an older window names is not joined. A pin it names
+    /// (`take_bootstrap_results`) names it, and the Thread it starts. A Group an older window names is not joined. A pin it names
     /// is the Thread's before its first Session starts, which runs on it.
     pub fn bootstrap_command(
         &mut self,
         tag: DraftId,
         op: &Op,
-    ) -> Result<Option<ThreadId>, WireError> {
+    ) -> Result<ThreadId, WireError> {
         let Op::Bootstrap {
             provider,
             model,

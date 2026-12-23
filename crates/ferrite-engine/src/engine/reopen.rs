@@ -134,7 +134,7 @@ impl Reopen {
             })?;
         }
 
-        let mut start = Start::read(boot, &store, thread);
+        let mut start = Start::read(boot, &store, revival.snapshot());
         if let Some(error) = unreadable_args {
             start.say(format!(
                 "the launch arguments saved for this Thread could not be read ({error}); \
@@ -153,11 +153,13 @@ impl Reopen {
                 kept.display()
             ));
         }
-        let unheard = start.native_queue.disconnect(provider == Provider::Codex, |ids| {
+        // With no conversation to go back to, Codex keeps no queue either.
+        let provider_keeps = provider == Provider::Codex && resume.is_some();
+        let unheard = start.native_queue.disconnect(provider_keeps, |ids| {
             crate::providers::prompts_read(provider, resume.as_deref(), ids)
         });
-        for text in unheard {
-            revival.writer().record_prompt(&text);
+        for queue::Held { id, text } in unheard {
+            revival.writer().record_sent(&id, &text);
             start.activity.apply(ActivityInput::Replay(Input::Prompt(text)));
         }
         start.activity.apply(ActivityInput::Connect {
