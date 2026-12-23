@@ -24,8 +24,8 @@ use ferrite_core::local_server::LocalServer;
 use ferrite_core::machine::Bridge;
 use ferrite_core::machine_load::MachineLoad;
 use ferrite_core::protocol::{
-    CliAction, ClientMessage, Command, Done, ErrorCode, GitHubAsk, Op, ReviewPullRequest, ReviewPullRequests,
-    ServerMessage, WireError, WirePrFilter,
+    CliAction, ClientMessage, Command, Done, GitHubAsk, Op, ReviewPullRequest, ReviewPullRequests,
+    ServerMessage, WirePrFilter,
 };
 use ferrite_core::provider::Provider;
 use ferrite_core::pull_request::PrWrite;
