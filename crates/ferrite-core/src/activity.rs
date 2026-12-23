@@ -1278,7 +1278,7 @@ impl Activity {
             };
         }
         if let Some(delivery) = delivery_id(&event, id.as_deref()) {
-            if !state.seen.insert(&delivery, limits.dedup_ids_per_subject) {
+            if !state.seen.insert(delivery.as_str(), limits.dedup_ids_per_subject) {
                 return ActivityUpdate {
                     rejected: true,
                     ..ActivityUpdate::default()

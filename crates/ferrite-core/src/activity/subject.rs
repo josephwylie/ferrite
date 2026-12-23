@@ -552,7 +552,7 @@ impl SubjectState {
 
     pub(super) fn retract(&mut self, ids: &[String], limits: ActivityLimits) -> transcript::Update {
         for id in ids {
-            self.retracted.insert(id, limits.dedup_ids_per_subject);
+            self.retracted.insert(id.as_str(), limits.dedup_ids_per_subject);
         }
         self.gone.retract(ids);
         let before = self.records.len();
