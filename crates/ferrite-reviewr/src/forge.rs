@@ -714,7 +714,7 @@ pub fn fetch_numbered(
 mod code;
 pub use code::diff_numbered;
 mod write;
-pub use write::{MergeMethod, Merging, ReviewThread, write};
+pub use write::{MergeMethod, Merging, ReviewThread, failed_log, write};
 
 /// The newest of the repository's pull requests that `filter` admits, as many as one read holds.
 pub fn list(

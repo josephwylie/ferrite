@@ -38,7 +38,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use ferrite_core::protocol::{
-    WireCheckStatus, WireMerge, WirePr, WirePrComment, WirePrCommentKind, WirePrState, WirePrUnread,
+    WireCheck, WireCheckStatus, WireMerge, WirePr, WirePrComment, WirePrCommentKind, WirePrState,
+    WirePrUnread,
 };
 use ferrite_core::pull_request::{PrSource, PrState, PrTarget, PrWrite};
 use ferrite_core::ThreadKey;
@@ -60,9 +61,10 @@ use gpui::{
 use crate::PrTab;
 mod words;
 
-pub use action::PrAction;
+pub use action::{check_prompt, PrAction};
 pub use words::Spot;
 use action::{merge_blocked, merges_later, ActionState, PrActions, Retry, Stage};
+pub use read::PrAsk;
 use read::{over_last_read, stamp_age, Answer, PrFailure, PrRead, PrReads};
 
 pub mod action;
@@ -315,6 +317,8 @@ pub enum PrEvent {
     Send(PrTarget, Spot, PrWrite),
     /// `gh` answered the action, whatever it said: read the PR again.
     Written(PrTarget),
+    /// Have the agent fix a failed check.
+    Fix(PrTarget, WireCheck),
     /// Merge pressed: its methods, or to shut them.
     Merge(PrTarget),
     /// The `⋯` pressed: its menu, or to shut it.
@@ -353,10 +357,16 @@ impl PullRequestView {
         self.reads.snapshot(target)
     }
 
-    /// A read of `target` asked for, unless one is out or (without
-    /// `again`) it has been read: the request to wait on.
-    pub fn begin_read(&mut self, target: PrTarget, again: bool) -> Option<u64> {
-        self.reads.begin(target, again)
+    /// A read of `target` asked for, unless `ask` leaves it as it is: the
+    /// request to wait on.
+    pub fn begin_read(&mut self, target: PrTarget, ask: PrAsk) -> Option<u64> {
+        self.reads.begin(target, ask)
+    }
+
+    /// Whether `target`'s checks have yet to end.
+    pub fn checks_run(&self, target: PrTarget) -> bool {
+        let runs = |check: &WireCheck| matches!(check.status, WireCheckStatus::Running | WireCheckStatus::Pending);
+        self.reads.snapshot(target).is_some_and(|pr| pr.state == WirePrState::Open && pr.checks.iter().any(runs))
     }
 
     /// Whether a read of `target` is out.
@@ -650,7 +660,7 @@ impl PullRequestView {
         let snapshot = read.and_then(|read| read.snapshot.as_ref());
         let body = match (snapshot, read.and_then(PrRead::failure)) {
             (Some(pr), _) => match tab {
-                PrTab::Summary => self.pr_summary(target, pr, this, cx),
+                PrTab::Summary => self.pr_summary(shown, pr, this, cx),
                 PrTab::Guide => self.pr_guide(target, branch, pr, this),
                 PrTab::Timeline => self.pr_timeline(shown, pr, this, cx),
                 PrTab::Code => code.map_or_else(|| div().into_any_element(), AnyView::into_any_element),
@@ -870,7 +880,8 @@ impl PullRequestView {
                 )
             }
             Some(ActionState::Failed { action, error, retry }) => {
-                let again = !action.by_gh() || *retry == Retry::Read;
+                // A check's Fix is there to press again.
+                let again = !action.by_gh() && *action != PrAction::FixCheck || *retry == Retry::Read;
                 let retry = again.then_some(("pr-action-retry", "Retry", true));
                 (
                     format!("{} #{number} failed. {error}", action.working()),
@@ -1084,16 +1095,17 @@ impl PullRequestView {
     /// description's are.
     fn pr_summary(
         &self,
-        target: PrTarget,
+        shown: PrShown,
         pr: &WirePr,
         this: &WeakEntity<Self>,
         cx: &App,
     ) -> AnyElement {
         use ferrite_ui::theme::*;
+        let target = shown.target;
         let checks = (!pr.checks.is_empty()).then(|| {
             let passed = pr.checks.iter().filter(|check| check.status == WireCheckStatus::Success);
             let count = format!("{} of {}", passed.count(), pr.checks.len());
-            pr_group("pr-checks-group", "Checks", count, check_rows(pr, cx))
+            pr_group("pr-checks-group", "Checks", count, self.check_rows(shown, pr, this, cx))
         });
         let comments = (!pr.comments.is_empty()).then(|| {
             let rows = comment_rows(target, pr, this, cx);
@@ -1439,55 +1451,76 @@ fn pr_group(
         .children(rows)
 }
 
-/// The checks as the prototype's PR tab rolls them up: each that has not
-/// passed a row of its own over its state, first; then those that passed
-/// as one row naming them over "All pass", or over how many when others
-/// did not. A row opens its run on the forge, the passed row the PR's
-/// checks there.
-fn check_rows(pr: &WirePr, cx: &App) -> Vec<AnyElement> {
-    use ferrite_ui::theme::*;
-    let checks_page = format!("{}/checks", pr.url);
-    let open = |url: String| move |_: &ClickEvent, _: &mut Window, cx: &mut App| cx.open_url(&url);
-    let mut rows: Vec<AnyElement> = pr
-        .checks
-        .iter()
-        .enumerate()
-        .filter(|(_, check)| check.status != WireCheckStatus::Success)
-        .map(|(index, check)| {
-            let (mark, state) = match check.status {
-                WireCheckStatus::Failure => (Some(Mark::Dot(DANGER)), "Failed"),
-                WireCheckStatus::Running => (Some(Mark::Working), "Running"),
-                WireCheckStatus::Pending => (Some(Mark::Working), "Waiting"),
-                WireCheckStatus::Skipped => (None, "Skipped"),
-                WireCheckStatus::Success | WireCheckStatus::Unknown => (None, "Unknown"),
+impl PullRequestView {
+    /// The checks as the prototype's PR tab rolls them up: each that has not
+    /// passed a row of its own over its state, first; then those that passed
+    /// as one row naming them over "All pass", or over how many when others
+    /// did not. A row opens its run on the forge, the passed row the PR's
+    /// checks there. A failed one of an open PR has Fix, which hands it to
+    /// the agent.
+    fn check_rows(&self, shown: PrShown, pr: &WirePr, this: &WeakEntity<Self>, cx: &App) -> Vec<AnyElement> {
+        let target = shown.target;
+        let fixes = shown.branch && !PrTone::of_snapshot(pr).settled();
+        let busy = self.actions.pending(target);
+        use ferrite_ui::theme::*;
+        let checks_page = format!("{}/checks", pr.url);
+        let open = |url: String| move |_: &ClickEvent, _: &mut Window, cx: &mut App| cx.open_url(&url);
+        let mut rows: Vec<AnyElement> = pr
+            .checks
+            .iter()
+            .enumerate()
+            .filter(|(_, check)| check.status != WireCheckStatus::Success)
+            .map(|(index, check)| {
+                let (mark, state) = match check.status {
+                    WireCheckStatus::Failure => (Some(Mark::Dot(DANGER)), "Failed"),
+                    WireCheckStatus::Running => (Some(Mark::Working), "Running"),
+                    WireCheckStatus::Pending => (Some(Mark::Working), "Waiting"),
+                    WireCheckStatus::Skipped => (None, "Skipped"),
+                    WireCheckStatus::Success | WireCheckStatus::Unknown => (None, "Unknown"),
+                };
+                let url = check.url.clone().unwrap_or_else(|| checks_page.clone());
+                let row = group_row(("pr-check", index), mark, check.name.clone(), state, cx)
+                    .debug_selector(move || format!("pr-check-{index}"))
+                    .on_click(open(url));
+                if !fixes || check.status != WireCheckStatus::Failure {
+                    return row.into_any_element();
+                }
+                let failed = check.clone();
+                let fix = text_button(("pr-check-fix", index), ButtonKind::Plain, "Fix", busy, cx)
+                    .debug_selector(move || format!("pr-check-fix-{index}"))
+                    .on_click(on(this, move |_, _: &ClickEvent, _, cx| {
+                        cx.emit(PrEvent::Fix(target, failed.clone()))
+                    }));
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(S4))
+                    .child(div().flex_1().min_w_0().child(row))
+                    .child(fix)
+                    .into_any_element()
+            })
+            .collect();
+        let passed: Vec<&str> = pr
+            .checks
+            .iter()
+            .filter(|check| check.status == WireCheckStatus::Success)
+            .map(|check| check.name.as_str())
+            .collect();
+        if !passed.is_empty() {
+            let meta = if rows.is_empty() {
+                "All pass".to_string()
+            } else {
+                format!("{} pass", passed.len())
             };
-            let url = check.url.clone().unwrap_or_else(|| checks_page.clone());
-            group_row(("pr-check", index), mark, check.name.clone(), state, cx)
-                .debug_selector(move || format!("pr-check-{index}"))
-                .on_click(open(url))
-                .into_any_element()
-        })
-        .collect();
-    let passed: Vec<&str> = pr
-        .checks
-        .iter()
-        .filter(|check| check.status == WireCheckStatus::Success)
-        .map(|check| check.name.as_str())
-        .collect();
-    if !passed.is_empty() {
-        let meta = if rows.is_empty() {
-            "All pass".to_string()
-        } else {
-            format!("{} pass", passed.len())
-        };
-        rows.push(
-            group_row("pr-checks-passed", Some(Mark::Dot(OK)), passed.join(", "), meta, cx)
-                .debug_selector(|| "pr-checks-passed".into())
-                .on_click(open(checks_page))
-                .into_any_element(),
-        );
+            rows.push(
+                group_row("pr-checks-passed", Some(Mark::Dot(OK)), passed.join(", "), meta, cx)
+                    .debug_selector(|| "pr-checks-passed".into())
+                    .on_click(open(checks_page))
+                    .into_any_element(),
+            );
+        }
+        rows
     }
-    rows
 }
 
 /// The comments as the prototype's PR tab lists them: each its bubble,

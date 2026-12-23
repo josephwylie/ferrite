@@ -72,6 +72,8 @@ pub(super) struct InProcess {
     forge_held: HashSet<PathBuf>,
     held_reads: Vec<HeldRead>,
     held_writes: Vec<HeldWrite>,
+    /// The logs of its failed checks (`fixture_check_log`), by url.
+    check_logs: HashMap<String, String>,
     /// What its disk says is free (`fixture_free_disk`), in place of the
     /// volume.
     free_disk: Option<u64>,
@@ -103,6 +105,7 @@ impl InProcess {
             forge_held: HashSet::new(),
             held_reads: Vec::new(),
             held_writes: Vec::new(),
+            check_logs: HashMap::new(),
             free_disk: None,
             machine_load: None,
             session_roots: Vec::new(),
@@ -533,6 +536,15 @@ impl Link for InProcess {
         }
         let (path, url) = (path.to_path_buf(), url.to_string());
         Ok(read_here(move || write.run(&path, &url)))
+    }
+
+    fn check_log(&mut self, path: &Path, url: &str) -> io::Result<Receiver<io::Result<String>>> {
+        if self.has_forge_fixture(path) {
+            let log = self.check_logs.get(url).cloned();
+            return Ok(read_here(move || log.ok_or_else(|| "log not found".to_string())));
+        }
+        let (path, url) = (path.to_path_buf(), url.to_string());
+        Ok(read_here(move || ferrite_core::pull_request::failed_log(&path, &url)))
     }
 
     fn list_pull_requests(
@@ -1004,6 +1016,11 @@ impl Cockpit {
     /// The whole-PR reads held since the last call, oldest first.
     pub fn take_held_reads(&mut self) -> Vec<HeldRead> {
         std::mem::take(&mut self.fixture().held_reads)
+    }
+
+    /// What a failed check's log says in a fixture world.
+    pub fn fixture_check_log(&mut self, url: &str, log: &str) {
+        self.fixture().check_logs.insert(url.into(), log.into());
     }
 
     /// The changes to pull requests asked for since the last call, oldest

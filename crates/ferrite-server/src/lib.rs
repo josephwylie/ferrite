@@ -1395,6 +1395,15 @@ impl Server {
                 });
                 return;
             }
+            Op::ReadCheckLog { path, url } => {
+                let (path, url) = (path.clone(), url.clone());
+                self.read_off_pump(id, request, move || {
+                    ferrite_core::pull_request::failed_log(&path, &url)
+                        .map(|log| Some(Done::CheckLog { log }))
+                        .map_err(failed)
+                });
+                return;
+            }
             Op::ListPullRequests { path, filter } => {
                 let (path, filter, forge) = (path.clone(), *filter, self.forge.clone());
                 self.read_off_pump(id, request, move || {

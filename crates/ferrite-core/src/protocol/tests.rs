@@ -2590,6 +2590,16 @@ fn samples() -> Vec<(&'static str, Sample)> {
             ),
         ),
         (
+            "command_read_check_log",
+            command(
+                47,
+                Op::ReadCheckLog {
+                    path: "/home/me/src/ferrite".into(),
+                    url: "https://github.com/o/r/actions/runs/12/job/345".into(),
+                },
+            ),
+        ),
+        (
             "command_list_files",
             command(
                 48,
@@ -3210,6 +3220,16 @@ fn samples() -> Vec<(&'static str, Sample)> {
                     }),
                     note: None,
                     unread: None,
+                }),
+                error: None,
+            }),
+        ),
+        (
+            "reply_check_log",
+            Sample::Server(ServerMessage::Reply {
+                id: 47,
+                ok: Some(Done::CheckLog {
+                    log: "test\tRun\terror: one failed\n".into(),
                 }),
                 error: None,
             }),

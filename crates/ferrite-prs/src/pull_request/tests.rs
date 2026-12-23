@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use ferrite_core::protocol::{
-    ReviewPullRequest, WireCheck, WireMerge, WirePrComment, WireSync,
+    ReviewPullRequest, WireMerge, WirePrComment, WireSync,
 };
 use ferrite_core::pull_request::{MergeMethod, Merging};
 use ferrite_ui::testing::{click, mount, record, shows};
@@ -191,7 +191,7 @@ fn answered(
     let (send, receive) = std::sync::mpsc::channel();
     send.send(answer).unwrap();
     reader.update(cx, |reader, cx| {
-        let request = reader.begin_read(target, true).expect("a read to wait on");
+        let request = reader.begin_read(target, PrAsk::Again).expect("a read to wait on");
         reader.wait(target, request, Ok(receive), cx);
     });
     for _ in 0..3 {

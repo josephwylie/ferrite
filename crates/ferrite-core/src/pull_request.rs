@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{ProjectKey, ThreadKey};
 
+mod check_log;
 mod write;
+pub use check_log::failed_log;
 pub use write::{MergeMethod, Merging, PrWrite, ReviewThread, Verdict};
 
 /// The branch's pull request, as the forge reports it.

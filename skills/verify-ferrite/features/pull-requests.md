@@ -16,6 +16,8 @@ once, on the Thread's machine, and its own words show when it refuses.
 - `pr-review` the Timeline opens with a field and Comment, Request changes and Approve; the
   PR's own author has Comment only.
 - `pr-reply` a review thread takes a reply, and Resolve or Unresolve.
+- `pr-fix` Fix on a failed check hands the Thread's agent its name and the end of its log.
+- `pr-poll` while checks run the shown PR is read again every 30 s, and no more after.
 
 ## How to get to it (user POV)
 
@@ -59,6 +61,11 @@ Steps:
   as resolved.
 - **Review.** Type in `pr-say`, then `pr-say-changes`: one `pr review <its url>
   --request-changes` with the words. `pr-say-approve` needs no words.
+- **Fix.** `fake_gh.py set <dir>` its `checks` to one with `conclusion` `FAILURE` and a
+  `detailsUrl` `https://github.com/example/rows/actions/runs/1/job/2`, then `fv click
+  --selector pr-check-fix-0`: the prompt in the conversation holds the log's words.
+- **Poll.** Set a check's `status` to `IN_PROGRESS`: `calls` has one more read each 30 s
+  until it is `COMPLETED`.
 
 ## Gotchas
 

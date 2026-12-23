@@ -2,13 +2,14 @@
 //! Thread's machine and the hand-off to its agent are the window's, and the
 //! reader (`ferrite_prs::pull_request::action`) follows what each became.
 
+use ferrite_core::protocol::WireCheck;
 use ferrite_core::pull_request::{PrSource, PrTarget, PrWrite};
 #[cfg(feature = "visual-reference")]
 use ferrite_core::pull_request::MergeMethod;
 use ferrite_prs::pull_request::action::Stage;
 #[cfg(feature = "visual-reference")]
 use ferrite_prs::pull_request::action::{ActionState, Retry};
-use ferrite_prs::pull_request::{PrAction, Spot};
+use ferrite_prs::pull_request::{check_prompt, PrAction, PrAsk, Spot};
 use gpui::ClipboardItem;
 use std::sync::mpsc::Receiver;
 
@@ -73,34 +74,92 @@ impl CockpitView {
                         .update(cx, |reader, cx| reader.writing(target, action, answer, cx));
                     return;
                 }
-                let (Some(prompt), Some(index)) = (action.prompt(&pr), self.pane_for(thread)) else {
-                    let closed = Err("Its Thread is not open.".into());
-                    self.pull_request
-                        .update(cx, |reader, cx| reader.handed(target, action, closed, cx));
+                let Some(prompt) = action.prompt(&pr) else {
                     return;
                 };
                 self.pull_request
                     .update(cx, |reader, cx| reader.handing(target, action, prompt.clone(), cx));
-                self.send_again_then(
-                    index,
-                    thread,
-                    prompt.clone(),
-                    move |view, handoff, cx| {
-                        let handed = handoff.map(|handoff| match handoff {
-                            Handoff::Sent => Stage::Running,
-                            Handoff::Queued => {
-                                let open = view.cockpit.read(cx).thread(thread);
-                                Stage::queued_in(open.as_ref(), &prompt)
-                            }
-                        });
-                        view.pull_request
-                            .update(cx, |reader, cx| reader.handed(target, action, handed, cx));
-                    },
-                    cx,
-                );
+                self.hand_off(target, thread, action, prompt, cx);
             }
         }
         cx.notify();
+    }
+
+    /// Ask `thread`'s agent for `action`, begun already, as `prompt`.
+    fn hand_off(
+        &mut self,
+        target: PrTarget,
+        thread: ferrite_core::ThreadKey,
+        action: PrAction,
+        prompt: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.pane_for(thread) else {
+            let closed = Err("Its Thread is not open.".into());
+            self.pull_request
+                .update(cx, |reader, cx| reader.handed(target, action, closed, cx));
+            return;
+        };
+        self.send_again_then(
+            index,
+            thread,
+            prompt.clone(),
+            move |view, handoff, cx| {
+                let handed = handoff.map(|handoff| match handoff {
+                    Handoff::Sent => Stage::Running,
+                    Handoff::Queued => {
+                        let open = view.cockpit.read(cx).thread(thread);
+                        Stage::queued_in(open.as_ref(), &prompt)
+                    }
+                });
+                view.pull_request
+                    .update(cx, |reader, cx| reader.handed(target, action, handed, cx));
+            },
+            cx,
+        );
+    }
+
+    /// Fix on a failed `check`: its log read where the Thread runs, then the
+    /// agent asked with it, or with why there is none.
+    pub(super) fn fix_check(&mut self, target: PrTarget, check: WireCheck, cx: &mut Context<Self>) {
+        let PrSource::Thread(thread) = target.source else {
+            return;
+        };
+        let action = PrAction::FixCheck;
+        let Some(pr) = self.pull_request.read(cx).snapshot(target).cloned() else {
+            return;
+        };
+        let may = self
+            .pull_request
+            .update(cx, |reader, cx| reader.may_act(target, action, &pr, cx));
+        let Some(path) = self.pr_source_path(target.source, cx).filter(|_| may) else {
+            return;
+        };
+        self.pull_request
+            .update(cx, |reader, cx| reader.handing(target, action, String::new(), cx));
+        let log = self.cockpit.update(cx, |cockpit, _| {
+            // Another service names its own page: `gh` is sent nowhere but
+            // to the PR's repository.
+            let home = pr.url.split_once("/pull/").map(|(repository, _)| format!("{repository}/"));
+            let url = check.url.as_deref().filter(|url| home.is_some_and(|home| url.starts_with(&home)));
+            let url = url.unwrap_or_default();
+            cockpit.check_log(thread.machine(), &path, url)
+        });
+        cx.spawn(async move |this, cx| {
+            let log = ferrite_ui::answer::answered(log, cx).await.map_err(|error| error.to_string());
+            let log = log.as_deref().map_err(String::as_str);
+            let prompt = check_prompt(&pr, &check, log);
+            this.update(cx, |view, cx| {
+                // Given up on while the log was read.
+                if !view.pull_request.read(cx).awaits(target, action) {
+                    return;
+                }
+                view.pull_request.update(cx, |reader, _| reader.worded(target, &prompt));
+                view.hand_off(target, thread, action, prompt, cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Have `gh` do `write` to `target`'s PR, the one at `url`, on the
@@ -134,7 +193,7 @@ impl CockpitView {
             self.check_pr(thread, true, cx);
         }
         if !self.pull_request.read(cx).reading(target) {
-            self.read_pr_snapshot(target, true, cx);
+            self.read_pr_snapshot(target, PrAsk::Again, cx);
         }
     }
 
@@ -157,7 +216,7 @@ impl CockpitView {
             return;
         }
         for (target, _) in &checking {
-            self.read_pr_snapshot(*target, true, cx);
+            self.read_pr_snapshot(*target, PrAsk::Again, cx);
         }
         self.pull_request
             .update(cx, |reader, cx| reader.unread_are_done(&checking, cx));
