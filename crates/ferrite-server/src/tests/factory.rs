@@ -77,6 +77,19 @@ fn read(caller: &mut Caller, thread: ThreadId) -> String {
         .to_string()
 }
 
+/// Until `thread` was told `text`.
+fn told(caller: &mut Caller, thread: ThreadId, text: &str) -> String {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let read = read(caller, thread);
+        if read.contains(text) {
+            return read;
+        }
+        assert!(Instant::now() < deadline, "never told {text:?}: {read}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn started(said: &[serde_json::Value]) -> String {
     said[0]["result"]["task"]["id"]
         .as_str()
@@ -124,8 +137,7 @@ fn a_task_from_the_cli_runs_one_worker_in_its_own_worktree_with_no_window() {
         task_until(&mut caller, &task, |_| true)["worktree"],
         serde_json::json!(tree)
     );
-    let told = read(&mut caller, worker);
-    assert!(told.contains("It fails one run in ten."), "{told}");
+    let told = told(&mut caller, worker, "It fails one run in ten.");
     assert!(told.contains("outcome `finished`"), "{told}");
 
     let report = || {
@@ -181,6 +193,7 @@ fn a_worker_that_never_reports_is_prompted_once_then_needs_the_operator() {
         .unwrap();
     let worker = worker_of(&mut caller, &task);
 
+    told_prompts(&harness, 1);
     turn_ends(&agent);
     let deadline = Instant::now() + PATIENCE;
     while !read(&mut caller, worker).contains("without reporting") {
@@ -318,6 +331,7 @@ fn a_worker_with_background_work_or_a_subagent_running_is_not_prompted() {
             state,
         })
     };
+    told_prompts(&harness, 1);
     agent.send(background(TaskStatus::Working)).unwrap();
     agent
         .send(SessionEvent::Activity(ActivityEvent::Discovered(info)))
@@ -657,9 +671,8 @@ fn a_workflow_task_runs_each_step_with_its_own_agent_and_context() {
         .recv_timeout(PATIENCE)
         .expect("Scout's Worker");
     let scouting = worker_of(&mut caller, &task);
-    let told = read(&mut caller, scouting);
-    assert!(told.contains("Map the code"), "{told}");
-    assert!(told.contains("Release notes for 2.0"), "{told}");
+    let mapped = told(&mut caller, scouting, "Map the code");
+    assert!(mapped.contains("Release notes for 2.0"), "{mapped}");
     assert!(harness.sessions.try_recv().is_err(), "one Step at a time");
 
     author(
@@ -688,7 +701,7 @@ fn a_workflow_task_runs_each_step_with_its_own_agent_and_context() {
     assert_eq!(moved["status"], "working", "{moved}");
     assert_eq!(moved["workflow"]["version"], 1, "it keeps its version");
     let writing = ThreadId::new(moved["worker"].as_u64().unwrap());
-    let told = read(&mut caller, writing);
+    let told = told(&mut caller, writing, "Write the changelog");
     for expected in [
         "Write the changelog",
         "changelog",
@@ -820,7 +833,7 @@ fn a_step_due_while_a_restart_is_pending_starts_after_it() {
         task["worker"].is_u64() && task["worker"] != serde_json::json!(scouting)
     });
     assert_eq!(moved["status"], "working", "{moved}");
-    assert!(read(&mut caller, ThreadId::new(moved["worker"].as_u64().unwrap())).contains("Write it up"));
+    told(&mut caller, ThreadId::new(moved["worker"].as_u64().unwrap()), "Write it up");
 }
 
 mod coordinator;

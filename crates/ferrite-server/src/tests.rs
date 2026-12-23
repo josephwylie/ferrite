@@ -740,10 +740,14 @@ impl Window {
 }
 
 fn open(window: &mut Window, harness: &Harness) -> (ThreadId, doorbell::Sender<SessionEvent>) {
+    open_on(window, harness, Provider::Claude)
+}
+
+fn open_on(window: &mut Window, harness: &Harness, provider: Provider) -> (ThreadId, doorbell::Sender<SessionEvent>) {
     let reply = window.command(
         1,
         Op::Open {
-            provider: Provider::Claude,
+            provider,
             workspace: WireChoice::Main {
                 checkout: harness.dir.clone(),
             },
@@ -2229,7 +2233,7 @@ fn a_boot_starts_the_agent_of_a_thread_with_queued_prompts() {
     });
     first.halt_sessions();
     drop(first);
-    let held = r#"{"type":"prompt_held","id":"client-1","text":"after this, run the tests"}"#;
+    let held = r#"{"type":"prompt_held","id":"client-1","text":"after this, run the tests","to":{"provider":"codex","session":"codex-1"}}"#;
     let log = store.join(queued.to_string()).join("log.jsonl");
     std::io::Write::write_all(&mut std::fs::OpenOptions::new().append(true).open(log).unwrap(), format!("{held}\n").as_bytes()).unwrap();
 
@@ -2962,11 +2966,10 @@ fn prompts_queued_while_the_agent_starts_wait_for_it() {
     );
 
     gate.send(()).unwrap();
-    pump_engine_until(&mut engine, "the agent never started", |engine| {
-        !engine.thread(thread).unwrap().starting()
+    pump_engine_until(&mut engine, "second never reached its queue", |_| {
+        queued.lock().unwrap().len() == 1
     });
     assert_eq!(prompts(&engine, thread), vec!["first"]);
-    assert_eq!(queued.lock().unwrap().len(), 1, "second waits in its queue");
 }
 
 /// Claude can queue a prompt only once its first turn has started. What
@@ -2989,10 +2992,9 @@ fn prompts_wait_for_a_provider_that_cannot_queue_yet() {
     assert!(engine.queue(thread, "third".into()));
 
     gate.send(()).unwrap();
-    pump_engine_until(&mut engine, "the agent never started", |engine| {
-        !engine.thread(thread).unwrap().starting()
+    pump_engine_until(&mut engine, "first never went out", |engine| {
+        !prompts(engine, thread).is_empty()
     });
-    engine.pump();
     assert_eq!(prompts(&engine, thread), vec!["first"]);
     assert_eq!(
         engine.thread(thread).unwrap().queued_all(),
@@ -3041,12 +3043,16 @@ fn prompts_sent_right_behind_the_first_wait_for_a_new_agent_to_queue() {
         let _ = engine.send(thread, "first".into());
         assert!(engine.queue(thread, "second".into()), "{provider:?}: held, not refused");
         assert!(engine.queue(thread, "third".into()));
-        engine.pump();
+        pump_engine_until(&mut engine, "first never went out", |_| {
+            !told.lock().unwrap().heard.is_empty()
+        });
         assert_eq!(told.lock().unwrap().heard, ["first"]);
         assert_eq!(engine.thread(thread).unwrap().queued_all(), ["third", "second"]);
 
         can_queue.store(true, std::sync::atomic::Ordering::SeqCst);
-        engine.pump();
+        pump_engine_until(&mut engine, "the rest never went out", |_| {
+            told.lock().unwrap().heard.len() == 3
+        });
         assert_eq!(told.lock().unwrap().heard, ["first", "second", "third"], "{provider:?}: once, in order");
         drop(agent);
     }
@@ -3195,7 +3201,9 @@ fn a_thread_parked_again_is_read_again() {
 
     engine.saved(|why| why, |engine| engine.revive(thread, None).map_err(|error| error.to_string())).unwrap();
     let _ = engine.send(thread, "again".into());
-    agent_starts(&mut engine, thread);
+    pump_engine_until(&mut engine, "it never went out", |engine| {
+        !prompts(engine, thread).is_empty()
+    });
     engine.park(thread).unwrap();
     assert_eq!(next_parked(&mut engine)[0].turns, Some(1));
 }
@@ -4102,6 +4110,7 @@ fn a_thread_reports_what_a_coordinator_reads_of_it() {
     );
 
     // A turn that ends is counted, and named by the count it ended at.
+    told_prompts(&harness, 1);
     provider
         .send(SessionEvent::TurnEnded {
             outcome: ferrite_core::TurnOutcome::Completed,
@@ -4325,7 +4334,7 @@ fn a_revived_thread_counts_on_from_its_boot() {
         boot.as_str().is_some_and(|boot| !boot.is_empty()),
         "{started}"
     );
-    let turn = |caller: &mut Caller, id: &str| {
+    let turn = |caller: &mut Caller, id: &str, prompts: usize| {
         let provider = harness
             .sessions
             .recv_timeout(PATIENCE)
@@ -4335,6 +4344,7 @@ fn a_revived_thread_counts_on_from_its_boot() {
             "agent.prompt",
             serde_json::json!({ "thread": thread, "text": "go", "until": ["working"], "timeout_ms": 8000 }),
         );
+        told_prompts(&harness, prompts);
         provider
             .send(SessionEvent::TurnEnded {
                 outcome: ferrite_core::TurnOutcome::Completed,
@@ -4350,7 +4360,7 @@ fn a_revived_thread_counts_on_from_its_boot() {
             std::thread::sleep(Duration::from_millis(20));
         }
     };
-    let (first, _provider) = turn(&mut caller, "2");
+    let (first, _provider) = turn(&mut caller, "2", 1);
     let handled = first["result"]["thread"]["completion_seq"]
         .as_u64()
         .unwrap();
@@ -4372,7 +4382,7 @@ fn a_revived_thread_counts_on_from_its_boot() {
         revived["result"]["thread"].get("completion_seq").is_none(),
         "{revived}"
     );
-    let (second, _provider) = turn(&mut caller, "5");
+    let (second, _provider) = turn(&mut caller, "5", 2);
     let info = &second["result"]["thread"];
     assert!(
         info["completion_seq"].as_u64().unwrap() > handled,

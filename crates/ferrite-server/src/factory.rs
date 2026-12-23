@@ -523,8 +523,7 @@ impl Server {
         matches!(
             self.engine.attention(thread),
             Some(Attention::Idle | Attention::Done)
-        ) && !self.engine.holds_prompt(thread)
-            && self
+        ) && self
                 .engine
                 .thread(thread)
                 .is_some_and(|view| !view.starting())

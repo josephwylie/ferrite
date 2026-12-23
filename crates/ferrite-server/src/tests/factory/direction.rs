@@ -71,19 +71,6 @@ fn run(harness: &Harness, repo: &Path, workflow: &str, instructions: &str) -> St
     said["task"]["id"].as_str().unwrap().to_string()
 }
 
-/// Until `thread` was told `text`.
-fn told(caller: &mut Caller, thread: ThreadId, text: &str) -> String {
-    let deadline = Instant::now() + PATIENCE;
-    loop {
-        let read = read(caller, thread);
-        if read.contains(text) {
-            return read;
-        }
-        assert!(Instant::now() < deadline, "never told {text:?}: {read}");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
 /// The Task's Worker once it is another than `was`.
 fn next_worker(caller: &mut Caller, task: &str, was: ThreadId) -> ThreadId {
     let moved = task_until(caller, task, |task| {
@@ -320,6 +307,7 @@ fn an_agent_decides_approval_with_its_instructions_and_a_rejection_reworks() {
     // Its turn over as the Server sees it, so the rework back to it is a
     // turn of its own: a prompt to an agent still mid-turn waits in the
     // provider's queue, which this one never runs.
+    told_prompts(&harness, 1);
     turn_ends(&building);
     caller.answer("w", "agent.wait", serde_json::json!({ "thread": builder }));
     let reviewing = harness

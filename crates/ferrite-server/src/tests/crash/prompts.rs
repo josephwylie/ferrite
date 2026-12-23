@@ -1,7 +1,9 @@
 //! A crash at every step of a prompt's life. The agent here keeps the file
 //! Claude keeps of what it read, so what a prompt came to is counted at the
 //! agent and in the log: once in each, whatever the step, once the operator
-//! has sent again what stands in the Composer as unsent.
+//! has sent again what stands in the Composer as unsent. Where the provider
+//! cannot say what its agent read, a prompt it may have comes back too, and
+//! the operator is told so.
 
 use super::*;
 use ferrite_core::prompt_queue::FollowUp;
@@ -41,6 +43,7 @@ fn memory(home: &Path) -> PathBuf {
 /// A Server on the Store in `dir`, its agents reading on in its home.
 fn serve_agents(dir: PathBuf, gate: Option<Arc<Mutex<Receiver<()>>>>) -> Harness {
     std::env::set_var("HOME", home(&dir));
+    std::env::remove_var("CLAUDE_CONFIG_DIR");
     let file = memory(&home(&dir));
     let harness = serve_in(dir, gate);
     *harness.spawn.memory.0.lock().unwrap() = Some(file);
@@ -67,6 +70,7 @@ enum Then {
 }
 
 struct Life {
+    provider: Provider,
     agent: Agent,
     then: Then,
     scene: Scene,
@@ -76,12 +80,12 @@ struct Life {
 }
 
 impl Life {
-    fn set(agent: Agent, then: Then, name: &str) -> Self {
+    fn set(provider: Provider, agent: Agent, then: Then, name: &str) -> Self {
         let dir = scratch(name);
         let _ = std::fs::remove_dir_all(home(&dir));
         let (gate, opens) = mpsc::channel();
         gate.send(()).unwrap();
-        let mut scene = Scene::on(serve_agents(dir, Some(Arc::new(Mutex::new(opens)))));
+        let mut scene = Scene::on(serve_agents(dir, Some(Arc::new(Mutex::new(opens)))), provider);
         let thread = scene.thread;
         let init = SessionEvent::Init { session_id: SESSION.into(), model: "claude-model".into() };
         scene.provider.send(init).unwrap();
@@ -102,7 +106,7 @@ impl Life {
                 scene.say("done");
             }
         }
-        Self { agent, then, scene, gate, moved_on: false }
+        Self { provider, agent, then, scene, gate, moved_on: false }
     }
 
     fn asks(&self) -> Vec<Op> {
@@ -147,6 +151,13 @@ impl Life {
         };
     }
 
+    /// Whether the provider keeps the prompt in its own queue, unread, for
+    /// its next Session.
+    fn keeps(&self) -> bool {
+        let queued = self.scene.harness.queued.lock().unwrap().iter().any(|id| id == PROMPT);
+        self.provider == Provider::Codex && queued && reached(&self.scene.harness.dir) == 0
+    }
+
     fn over(&self) -> bool {
         let dir = &self.scene.harness.dir;
         self.scene.replied()
@@ -159,12 +170,13 @@ impl Life {
 
 /// Live through a prompt's life once for every step of its saving, crash
 /// there, and count what became of it.
-fn lives_through(agent: Agent, then: Then, crash: Crash) {
-    let name = format!("prompt-{agent:?}-{then:?}-{crash:?}");
+fn lives_through(provider: Provider, agent: Agent, then: Then, crash: Crash) {
+    let name = format!("prompt-{provider:?}-{agent:?}-{then:?}-{crash:?}");
+    let says_what_it_read = matches!(provider, Provider::Claude | Provider::Codex);
     let (mut untold, mut returned) = (0, 0);
     for steps in 0.. {
         assert!(steps < 200, "it never ends");
-        let mut life = Life::set(agent, then, &format!("{name}-{steps}"));
+        let mut life = Life::set(provider, agent, then, &format!("{name}-{steps}"));
         Store::open(life.scene.harness.dir.join("threads")).unwrap().settle_all();
         slow::crash_after(Some(steps));
         for op in life.asks() {
@@ -181,6 +193,7 @@ fn lives_through(agent: Agent, then: Then, crash: Crash) {
         }
         life.scene.hear_out();
         let (crashed, told) = (slow::crashed(), life.scene.replied());
+        let keeps = life.keeps();
         let dir = &life.scene.harness.dir;
         let after = scratch(&format!("{name}-{steps}-after"));
         let _ = std::fs::remove_dir_all(home(&after));
@@ -194,24 +207,31 @@ fn lives_through(agent: Agent, then: Then, crash: Crash) {
         let mut window = attach(&again.address);
         window.watch(FIRST, None);
         window.until(|window| window.said(FIRST).iter().any(|block| block.contains(EARLIER)));
-        let mut back = Vec::new();
-        while let ServerMessage::Reply { ok: Some(Done::Recovered { text, .. }), .. } =
-            window.command(1, Op::TakeRecovered { thread: FIRST })
-        {
-            back.push(text);
-        }
+        let codex = (provider == Provider::Codex).then(|| resumes_codex(&again, &mut window, keeps)).flatten();
+        let back = taken_back(&mut window);
         let had = reached(&after);
-        println!("PROMPT {agent:?}, {then:?}, {crash:?}, step {steps}: told {told}, reached {had}, given back {}", back.len());
+        let had_warning = window.said(FIRST).iter().any(|block| block.contains("may already have it"));
+        println!("PROMPT {provider:?}, {agent:?}, {then:?}, {crash:?}, step {steps}: told {told}, reached {had}, kept {keeps}, given back {}, warned {had_warning}", back.len());
         assert!(back.iter().all(|text| text == TEXT), "{back:?}");
-        assert!(had + back.len() <= 1, "step {steps}: the agent has it and the Composer too, or either twice");
         assert!(told || had == 0, "step {steps}: it reached the agent, and the window was not told");
-        assert!(!told || had + back.len() == 1, "step {steps}: told, and lost");
+        let places = had + back.len() + usize::from(keeps);
+        assert!(!told || places >= 1, "step {steps}: told, and lost");
+        let twice = places > 1;
+        assert!(!twice || !says_what_it_read && had_warning, "step {steps}: the agent has it and the Composer too, or either twice");
+        if twice {
+            // The operator, warned, sees that the agent has it.
+            assert_eq!((had, back.len(), logged(&after)), (1, 1, 0), "step {steps}");
+            continue;
+        }
         untold += usize::from(!told);
         returned += usize::from(told && had == 0);
 
         // The operator sends what stands unsent: what came back, or the
         // draft the window kept.
-        if had == 0 {
+        if keeps {
+            again.spawn.memory.read(PROMPT, TEXT);
+            reads_queued(&codex.expect("Codex runs to say what it keeps"), PROMPT.into());
+        } else if had == 0 {
             let send = Op::Send { thread: FIRST, text: TEXT.into(), prompt_id: Some(uuid_of(steps)) };
             let sent = window.command(2, send);
             assert!(matches!(sent, ServerMessage::Reply { error: None, .. }), "{sent:?}");
@@ -228,32 +248,157 @@ fn lives_through(agent: Agent, then: Then, crash: Crash) {
     }
 }
 
+/// What stands in the Composer as unsent.
+fn taken_back(window: &mut Window) -> Vec<String> {
+    let take = || match window.command(1, Op::TakeRecovered { thread: FIRST }) {
+        ServerMessage::Reply { ok: Some(Done::Recovered { text, .. }), .. } => Some(text),
+        _ => None,
+    };
+    std::iter::from_fn(take).collect()
+}
+
+/// Codex, once the Server started it again to ask what it still has: its
+/// history says what it read, and then its queue what it `keeps`. None
+/// where nobody had to ask.
+fn resumes_codex(harness: &Harness, window: &mut Window, keeps: bool) -> Option<doorbell::Sender<SessionEvent>> {
+    let provider = harness.sessions.recv_timeout(Duration::from_millis(100)).ok()?;
+    let say = |event| provider.send(event).unwrap();
+    say(SessionEvent::Init { session_id: SESSION.into(), model: "codex-model".into() });
+    if reached(&harness.dir) > 0 {
+        let read = QueueEvent::Started { historical: true, client_id: PROMPT.into(), text: Some(TEXT.into()) };
+        say(SessionEvent::Queue(read));
+    }
+    let kept = QueuedPrompt { id: "native".into(), client_id: PROMPT.into(), text: TEXT.into() };
+    say(SessionEvent::Queue(QueueEvent::Snapshot(keeps.then_some(kept).into_iter().collect())));
+    say(text("queue listed"));
+    window.until(|window| window.said(FIRST).iter().any(|said| said.contains("queue listed")));
+    say(SessionEvent::TurnEnded { outcome: ferrite_core::TurnOutcome::Completed, cost_usd: None });
+    Some(provider)
+}
+
 /// An id of its own for the prompt sent again.
 fn uuid_of(steps: usize) -> String {
     format!("7b2c4d6e-8f01-4123-9456-{steps:012}")
 }
 
 macro_rules! lives {
-    ($($name:ident: $agent:ident, $then:ident, $crash:ident;)*) => {
-        $(#[test] fn $name() { lives_through(Agent::$agent, Then::$then, Crash::$crash); })*
+    ($($name:ident: $provider:ident, $agent:ident, $then:ident, $crash:ident;)*) => {
+        $(#[test] fn $name() { lives_through(Provider::$provider, Agent::$agent, Then::$then, Crash::$crash); })*
     };
 }
 
 lives! {
-    a_prompt_to_an_idle_agent_outlives_ferrite: Idle, GoesOn, Killed;
-    a_prompt_to_an_idle_agent_outlives_a_power_cut: Idle, GoesOn, PowerCut;
-    a_steer_outlives_ferrite: Steered, GoesOn, Killed;
-    a_steer_outlives_a_power_cut: Steered, GoesOn, PowerCut;
-    a_steer_its_agent_has_not_read_outlives_ferrite: Steered, Never, Killed;
-    a_steer_its_agent_has_not_read_outlives_a_power_cut: Steered, Never, PowerCut;
-    a_prompt_queued_for_the_turns_end_outlives_ferrite: Queued, GoesOn, Killed;
-    a_prompt_queued_for_the_turns_end_outlives_a_power_cut: Queued, GoesOn, PowerCut;
-    a_prompt_still_queued_outlives_ferrite: Queued, Never, Killed;
-    a_prompt_still_queued_outlives_a_power_cut: Queued, Never, PowerCut;
-    a_prompt_to_a_starting_agent_outlives_ferrite: Starting, GoesOn, Killed;
-    a_prompt_to_a_starting_agent_outlives_a_power_cut: Starting, GoesOn, PowerCut;
-    a_prompt_to_an_agent_that_never_started_outlives_ferrite: Starting, Never, Killed;
-    a_prompt_to_an_agent_that_never_started_outlives_a_power_cut: Starting, Never, PowerCut;
-    a_prompt_sent_during_a_rewind_outlives_ferrite: Rewinding, GoesOn, Killed;
-    a_prompt_sent_during_a_rewind_outlives_a_power_cut: Rewinding, GoesOn, PowerCut;
+    a_prompt_to_an_idle_agent_outlives_ferrite: Claude, Idle, GoesOn, Killed;
+    a_prompt_to_an_idle_agent_outlives_a_power_cut: Claude, Idle, GoesOn, PowerCut;
+    a_steer_outlives_ferrite: Claude, Steered, GoesOn, Killed;
+    a_steer_outlives_a_power_cut: Claude, Steered, GoesOn, PowerCut;
+    a_steer_its_agent_has_not_read_outlives_ferrite: Claude, Steered, Never, Killed;
+    a_steer_its_agent_has_not_read_outlives_a_power_cut: Claude, Steered, Never, PowerCut;
+    a_prompt_queued_for_the_turns_end_outlives_ferrite: Claude, Queued, GoesOn, Killed;
+    a_prompt_queued_for_the_turns_end_outlives_a_power_cut: Claude, Queued, GoesOn, PowerCut;
+    a_prompt_still_queued_outlives_ferrite: Claude, Queued, Never, Killed;
+    a_prompt_still_queued_outlives_a_power_cut: Claude, Queued, Never, PowerCut;
+    a_prompt_to_a_starting_agent_outlives_ferrite: Claude, Starting, GoesOn, Killed;
+    a_prompt_to_a_starting_agent_outlives_a_power_cut: Claude, Starting, GoesOn, PowerCut;
+    a_prompt_to_an_agent_that_never_started_outlives_ferrite: Claude, Starting, Never, Killed;
+    a_prompt_to_an_agent_that_never_started_outlives_a_power_cut: Claude, Starting, Never, PowerCut;
+    a_prompt_sent_during_a_rewind_outlives_ferrite: Claude, Rewinding, GoesOn, Killed;
+    a_prompt_sent_during_a_rewind_outlives_a_power_cut: Claude, Rewinding, GoesOn, PowerCut;
+    codex_outlives_a_crash_as_a_turn: Codex, Idle, GoesOn, Killed;
+    codex_outlives_a_power_cut_as_a_turn: Codex, Idle, GoesOn, PowerCut;
+    codex_outlives_a_crash_once_it_read_a_steer: Codex, Steered, GoesOn, Killed;
+    codex_outlives_a_crash_with_a_prompt_in_its_queue: Codex, Steered, Never, Killed;
+    codex_outlives_a_power_cut_with_a_prompt_in_its_queue: Codex, Steered, Never, PowerCut;
+    codex_outlives_a_crash_with_a_prompt_for_the_turns_end: Codex, Queued, GoesOn, Killed;
+    codex_outlives_a_crash_while_it_starts: Codex, Starting, GoesOn, Killed;
+    grok_outlives_a_crash_as_a_turn: Grok, Idle, GoesOn, Killed;
+    grok_outlives_a_crash_once_it_read_a_steer: Grok, Steered, GoesOn, Killed;
+    grok_outlives_a_crash_with_a_prompt_in_its_queue: Grok, Steered, Never, Killed;
+    grok_outlives_a_power_cut_with_a_prompt_for_the_turns_end: Grok, Queued, GoesOn, PowerCut;
+    antigravity_outlives_a_crash_as_a_turn: Gemini, Idle, GoesOn, Killed;
+    antigravity_outlives_a_crash_with_a_prompt_in_its_queue: Gemini, Steered, Never, Killed;
+    antigravity_outlives_a_power_cut_with_a_prompt_for_the_turns_end: Gemini, Queued, GoesOn, PowerCut;
+}
+
+/// Two prompts sent one behind the other for the turn's end: whatever the
+/// step, the agent and then the Composer have those told of, each once and
+/// in the order they were sent.
+#[test]
+fn two_prompts_keep_their_order_across_a_crash() {
+    let sent = ["the first", "the second"];
+    for steps in 0.. {
+        assert!(steps < 200, "it never ends");
+        let mut life = Life::set(Provider::Claude, Agent::Queued, Then::GoesOn, &format!("prompt-two-{steps}"));
+        Store::open(life.scene.harness.dir.join("threads")).unwrap().settle_all();
+        slow::crash_after(Some(steps));
+        for (nth, (said, id)) in sent.iter().zip([PROMPT, AGAIN]).enumerate() {
+            let op = Op::Queue { thread: FIRST, text: said.to_string(), prompt_id: Some(id.into()), follow_up: FollowUp::Queue };
+            let command = Command { id: 100 + nth as u64, op };
+            life.scene.window.client.send(&ClientMessage::Command(command)).unwrap();
+        }
+        let heard = |life: &Life| -> Vec<String> {
+            let prompts = life.scene.harness.told.lock().unwrap().prompts.clone();
+            prompts.into_iter().filter(|prompt| sent.contains(&prompt.as_str())).collect()
+        };
+        let deadline = Instant::now() + PATIENCE;
+        while !slow::crashed() && heard(&life).is_empty() {
+            assert!(Instant::now() < deadline, "neither over nor stopped at step {steps}");
+            std::thread::sleep(Duration::from_millis(1));
+            life.scene.receive();
+            if !life.moved_on && [100, 101].iter().all(|id| life.scene.answered(*id)) {
+                turn_ends(&life.scene.provider);
+                life.moved_on = true;
+            }
+        }
+        life.scene.hear_out();
+        let crashed = slow::crashed();
+        let told = [100, 101].iter().filter(|id| life.scene.answered(**id)).count();
+        let heard = heard(&life);
+        let dir = &life.scene.harness.dir;
+        let after = scratch(&format!("prompt-two-{steps}-after"));
+        let _ = std::fs::remove_dir_all(home(&after));
+        copy(dir, &after, Crash::Killed);
+        std::fs::write(memory(&home(&after)), std::fs::read(memory(&home(dir))).unwrap()).unwrap();
+        slow::crash_after(None);
+
+        let again = serve_agents(after, None);
+        let mut window = attach(&again.address);
+        window.watch(FIRST, None);
+        window.until(|window| window.said(FIRST).iter().any(|block| block.contains(EARLIER)));
+        let all: Vec<String> = heard.into_iter().chain(taken_back(&mut window)).collect();
+        println!("TWO step {steps}: told {told}, {all:?}");
+        assert!(all.len() >= told, "step {steps}: told, and lost: {all:?}");
+        assert_eq!(all, sent[..all.len()], "step {steps}");
+        if !crashed {
+            return;
+        }
+    }
+}
+
+/// A restart asked for while a prompt is on its way to a slow disk: its
+/// sender hears it is taken, its agent gets it once, and the next Server
+/// neither sends it again nor gives it back.
+#[test]
+fn a_prompt_in_its_save_outlives_a_restart() {
+    let mut scene = Scene::on(serve_agents(scratch("prompt-restart"), None), Provider::Claude);
+    slow::delay(Duration::from_millis(300));
+    let send = Op::Send { thread: FIRST, text: TEXT.into(), prompt_id: Some(PROMPT.into()) };
+    for (id, op) in [(100, send.clone()), (101, Op::Restart { when: ferrite_core::protocol::When::Now })] {
+        scene.window.client.send(&ClientMessage::Command(Command { id, op })).unwrap();
+    }
+    let restart::Relaunched { taken, .. } = scene.harness.relaunched.recv_timeout(PATIENCE).unwrap();
+    restart::until_let_go(&mut scene.window);
+    slow::delay(Duration::ZERO);
+    assert!(scene.answered(100), "told before the restart");
+    let dir = scene.harness.dir.clone();
+    let next = restart::serve_successor(scene.harness, taken, &dir.join("next"));
+    let mut window = attach(&next.address);
+    window.watch(FIRST, None);
+    let again = window.command(1, send);
+    assert!(matches!(again, ServerMessage::Reply { error: None, .. }), "{again:?}");
+    window.until(|window| window.said(FIRST).iter().any(|block| block.contains(TEXT)));
+    assert_eq!(taken_back(&mut window), Vec::<String>::new());
+    window.command(3, Op::Park { thread: FIRST });
+    Store::open(dir.join("threads")).unwrap().settle_all();
+    assert_eq!((reached(&dir), logged(&dir)), (1, 1));
 }

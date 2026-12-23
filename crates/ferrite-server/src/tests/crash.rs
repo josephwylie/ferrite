@@ -50,12 +50,12 @@ const EARLIER: &str = "words from before";
 
 impl Scene {
     fn set(name: &str) -> Self {
-        Self::on(start(name))
+        Self::on(start(name), Provider::Claude)
     }
 
-    fn on(harness: Harness) -> Self {
+    fn on(harness: Harness, provider: Provider) -> Self {
         let mut window = attach(&harness.address);
-        let (thread, provider) = open(&mut window, &harness);
+        let (thread, provider) = open_on(&mut window, &harness, provider);
         window.watch(thread, None);
         let mut scene = Self { harness, window, thread, provider, started: 0, asked: 10 };
         scene.command(Op::Send { thread, text: "go".into(), prompt_id: None });

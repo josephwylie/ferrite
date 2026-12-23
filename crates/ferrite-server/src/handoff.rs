@@ -218,8 +218,9 @@ impl Server {
             || self.subagents.answering_tool_calls()
             || self.subagents.hosted_unfreezable();
         // What a window asked for and the disk has not taken: its answer
-        // goes out before the restart.
-        let saving = !self.unsaved.is_empty() || self.engine.store().saving();
+        // goes out before the restart. So is a prompt's way to its agent
+        // saved, which the successor takes to be.
+        let saving = !self.unsaved.is_empty() || self.engine.store().saving() || self.engine.saves_a_change();
         if (waiting || saving) && Instant::now() < until {
             return None;
         }
