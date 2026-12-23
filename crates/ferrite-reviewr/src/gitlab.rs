@@ -581,6 +581,7 @@ fn build_snapshot(
         base_ref: mr["target_branch"].as_str().unwrap_or_default().to_string(),
         merge: derive_merge(mr),
         merging: Default::default(),
+        viewer_is_author: false,
         sync,
         checks,
         comments: merge_comments(rows, approvals),
@@ -696,6 +697,7 @@ fn merge_comments(discussions: &[Value], approvals: &Value) -> Vec<Comment> {
             created_at: root["created_at"].as_str().unwrap_or("").to_string(),
             is_resolved,
             is_outdated: false,
+            thread: None,
             replies: replies_from_discussion(discussion),
         });
     }

@@ -38,9 +38,9 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use ferrite_core::protocol::{
-    WireCheckStatus, WireMerge, WirePr, WirePrCommentKind, WirePrState, WirePrUnread,
+    WireCheckStatus, WireMerge, WirePr, WirePrComment, WirePrCommentKind, WirePrState, WirePrUnread,
 };
-use ferrite_core::pull_request::{PrSource, PrState, PrTarget};
+use ferrite_core::pull_request::{PrSource, PrState, PrTarget, PrWrite};
 use ferrite_core::ThreadKey;
 use ferrite_ui::components::{tabular, text_button, ButtonKind, IconSize, MenuDoor};
 use ferrite_ui::icons::{self, icon};
@@ -58,9 +58,12 @@ use gpui::{
 };
 
 use crate::PrTab;
+mod words;
+
 pub use action::PrAction;
+pub use words::Spot;
 use action::{merge_blocked, merges_later, ActionState, PrActions, Retry, Stage};
-use read::{stamp_age, Answer, PrFailure, PrRead, PrReads};
+use read::{over_last_read, stamp_age, Answer, PrFailure, PrRead, PrReads};
 
 pub mod action;
 pub(crate) mod read;
@@ -238,6 +241,8 @@ pub struct PullRequestView {
     rich: ferrite_pane::rich::TextCache,
     /// What each PR's action in flight has become.
     actions: PrActions,
+    /// What is being written on each PR, and sent.
+    words: words::Words,
     /// When the operator last chose another view of a pull request
     /// (Summary, Guide, Timeline, Code): its body fades in from then.
     picked: Option<std::time::Instant>,
@@ -294,7 +299,7 @@ pub struct PrInputs {
 }
 
 /// What the reader asks of the window.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum PrEvent {
     /// Ask the forge for the PR again: a failed read's Retry, or the read
     /// a failed action's Retry waits on.
@@ -306,6 +311,8 @@ pub enum PrEvent {
     /// Ready for review, Cancel auto-merge, Write guide, or a failed
     /// hand-off's Retry: do it.
     Run(PrTarget, PrAction),
+    /// Have `gh` send words, or resolve a thread, and say so to `sending`.
+    Send(PrTarget, Spot, PrWrite),
     /// `gh` answered the action, whatever it said: read the PR again.
     Written(PrTarget),
     /// Merge pressed: its methods, or to shut them.
@@ -330,6 +337,7 @@ impl PullRequestView {
             reads: PrReads::default(),
             rich: Default::default(),
             actions: PrActions::default(),
+            words: Default::default(),
             picked: None,
         }
     }
@@ -394,6 +402,7 @@ impl PullRequestView {
         if !self.wanted.read(&target, cx).unwrap_or(false) {
             self.reads.forget(target);
             self.action_checked(target, cx);
+            self.words.landed(target);
             return;
         }
         let answer = match read {
@@ -420,6 +429,7 @@ impl PullRequestView {
             }),
         };
         if self.reads.finish(target, request, answer) {
+            self.words.landed(target);
             self.action_checked(target, cx);
             cx.notify();
         }
@@ -445,6 +455,7 @@ impl PullRequestView {
         };
         self.reads.retain(kept);
         self.actions.retain(kept);
+        self.words.retain(kept);
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -641,7 +652,7 @@ impl PullRequestView {
             (Some(pr), _) => match tab {
                 PrTab::Summary => self.pr_summary(target, pr, this, cx),
                 PrTab::Guide => self.pr_guide(target, branch, pr, this),
-                PrTab::Timeline => self.pr_timeline(target, pr),
+                PrTab::Timeline => self.pr_timeline(shown, pr, this, cx),
                 PrTab::Code => code.map_or_else(|| div().into_any_element(), AnyView::into_any_element),
             },
             (None, Some(failure)) => pr_note(failure.note.clone().into()),
@@ -1175,12 +1186,18 @@ impl PullRequestView {
     /// Timeline: the conversation as the forge's read lists it, newest
     /// first (T3's default order): each entry's code context, its
     /// resolved or outdated mark, and its replies beneath.
-    fn pr_timeline(&self, target: PrTarget, pr: &WirePr) -> AnyElement {
+    /// The PR of the Thread's branch has a card to review it over them, and
+    /// each thread its reply and resolve.
+    fn pr_timeline(&self, shown: PrShown, pr: &WirePr, this: &WeakEntity<Self>, cx: &App) -> AnyElement {
         use ferrite_ui::theme::*;
-        if pr.comments.is_empty() {
+        let target = shown.target;
+        let review = shown.branch.then(|| self.review_card(target, pr, this, cx)).flatten();
+        if pr.comments.is_empty() && review.is_none() {
             return pr_note("No comments yet".into());
         }
-        let entries = pr.comments.iter().enumerate().map(|(index, comment)| {
+        let entry = |(index, comment): (usize, &WirePrComment)| {
+            let thread = comment.thread.as_ref().filter(|_| shown.branch);
+            let thread = thread.and_then(|thread| self.thread_foot(target, index, comment.resolved, thread, this, cx));
             let kind = match comment.kind {
                 WirePrCommentKind::Review => "reviewed",
                 WirePrCommentKind::Finding => "commented on",
@@ -1317,8 +1334,11 @@ impl PullRequestView {
                             ),
                         )
                 }))
-        });
+                .children(thread)
+        };
+        let entries: Vec<_> = pr.comments.iter().enumerate().map(entry).collect();
         pr_scroll("pr-timeline")
+            .children(review)
             .children(entries)
             .when(pr.more_comments(), |timeline| {
                 timeline.child(pr_more(
@@ -1334,7 +1354,10 @@ impl PullRequestView {
 impl Render for PullRequestView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         match self.inputs.read(&(), cx) {
-            Some(inputs) => self.surface(inputs, cx),
+            Some(inputs) => {
+                self.ready_review(inputs.shown, cx);
+                self.surface(inputs, cx)
+            }
             None => div().into_any_element(),
         }
     }
@@ -1351,14 +1374,12 @@ fn pr_failed(
     cx: &gpui::App,
 ) -> AnyElement {
     use ferrite_ui::theme::*;
-    let said = if stale {
-        format!(
-            "{}. Showing the last read. {}",
-            failure.headline(),
-            failure.note
-        )
-    } else {
-        failure.note.clone()
+    let said = div().id("pr-failed-why").flex_1().min_w_0().whitespace_normal();
+    let said = match stale {
+        true => said
+            .child(over_last_read(failure.headline()))
+            .tooltip(ferrite_ui::menu::tooltip(failure.note.clone())),
+        false => said.child(SharedString::from(failure.note.clone())),
     };
     let retry = text_button("pr-retry", ButtonKind::Plain, "Retry", false, cx)
         .debug_selector(|| "pr-retry".into())
@@ -1381,13 +1402,7 @@ fn pr_failed(
         .border_b(px(HAIRLINE_W))
         .border_color(LINE)
         .text_color(rgb(DANGER))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .whitespace_normal()
-                .child(SharedString::from(said)),
-        )
+        .child(said)
         .child(retry)
         .into_any_element()
 }

@@ -8,8 +8,9 @@ use ferrite_core::pull_request::MergeMethod;
 use ferrite_prs::pull_request::action::Stage;
 #[cfg(feature = "visual-reference")]
 use ferrite_prs::pull_request::action::{ActionState, Retry};
-use ferrite_prs::pull_request::PrAction;
+use ferrite_prs::pull_request::{PrAction, Spot};
 use gpui::ClipboardItem;
+use std::sync::mpsc::Receiver;
 
 use crate::cockpit::{CockpitView, Handoff};
 use gpui::Context;
@@ -67,7 +68,10 @@ impl CockpitView {
                     return;
                 }
                 if let Some(write) = action.write(&pr) {
-                    return self.write_pr(target, action, &pr.url, write, cx);
+                    let answer = self.write_pr(target, &pr.url, write, cx);
+                    self.pull_request
+                        .update(cx, |reader, cx| reader.writing(target, action, answer, cx));
+                    return;
                 }
                 let (Some(prompt), Some(index)) = (action.prompt(&pr), self.pane_for(thread)) else {
                     let closed = Err("Its Thread is not open.".into());
@@ -104,19 +108,24 @@ impl CockpitView {
     fn write_pr(
         &mut self,
         target: PrTarget,
-        action: PrAction,
         url: &str,
         write: PrWrite,
         cx: &mut Context<Self>,
-    ) {
-        let answer = match self.pr_source_path(target.source, cx) {
-            Some(path) => self.cockpit.update(cx, |cockpit, _| {
-                cockpit.write_pull_request(target.source.machine(), &path, url, write)
-            }),
-            None => Err(std::io::Error::other("Its Thread has no checkout.")),
+    ) -> std::io::Result<Receiver<std::io::Result<()>>> {
+        let Some(path) = self.pr_source_path(target.source, cx) else {
+            return Err(std::io::Error::other("Its Thread has no checkout."));
         };
+        self.cockpit.update(cx, |cockpit, _| {
+            cockpit.write_pull_request(target.source.machine(), &path, url, write)
+        })
+    }
+
+    /// Words for `target`'s PR, or a thread of it resolved.
+    pub(super) fn send_pr_words(&mut self, target: PrTarget, spot: Spot, write: PrWrite, cx: &mut Context<Self>) {
+        let url = self.pull_request.read(cx).snapshot(target).map(|pr| pr.url.clone()).unwrap_or_default();
+        let answer = self.write_pr(target, &url, write, cx);
         self.pull_request
-            .update(cx, |reader, cx| reader.writing(target, action, answer, cx));
+            .update(cx, |reader, cx| reader.sending(target, spot, answer, cx));
     }
 
     /// `gh` answered: the PR is read again, whole and for the nav.

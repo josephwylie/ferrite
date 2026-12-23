@@ -221,6 +221,8 @@ pub(crate) fn label(action: &str, context: Option<&str>) -> Option<Entry> {
         // The floats' own keys: the arrows, ⏎ and esc.
         "reply::Send"
         | "reply::Close"
+        | "pr_words::Send"
+        | "pr_words::Cancel"
         | "palette::SelectNext"
         | "palette::SelectPrevious"
         | "palette::Confirm"

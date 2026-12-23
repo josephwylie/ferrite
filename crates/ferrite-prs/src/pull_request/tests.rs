@@ -46,6 +46,7 @@ fn snapshot(state: WirePrState) -> WirePr {
         state,
         draft: false,
         head_oid: Some("abc".into()),
+        viewer_is_author: false,
         head: "fix/nav".into(),
         base: "main".into(),
         merge: WireMerge::Clean,
@@ -72,6 +73,7 @@ fn snapshot(state: WirePrState) -> WirePr {
             created_at: "2026-11-10".into(),
             resolved: false,
             outdated: false,
+            thread: None,
             replies: Vec::new(),
         }],
         truncated: false,
@@ -286,7 +288,7 @@ fn a_view_fades_in_once_when_it_changes(cx: &mut TestAppContext) {
 fn merge_opens_its_methods(cx: &mut TestAppContext) {
     let (host, reader, cx) = open(PrTab::Summary, cx);
     read(&reader, snapshot(WirePrState::Open), cx);
-    let heard = record(cx, &reader, |event: &PrEvent| *event);
+    let heard = record(cx, &reader, |event: &PrEvent| event.clone());
     let shown = host.read_with(cx, |host, _| host.shown);
     assert!(stop_names(&reader, shown, cx).contains(&"Merge".to_string()));
     click(cx, "pr-primary");
@@ -337,7 +339,7 @@ fn a_merged_pr_shows_its_pill_and_its_menu_what_it_can_still_take(cx: &mut TestA
 fn the_views_and_the_more_button_ask_the_window(cx: &mut TestAppContext) {
     let (host, reader, cx) = open(PrTab::Summary, cx);
     read(&reader, snapshot(WirePrState::Open), cx);
-    let heard = record(cx, &reader, |event: &PrEvent| *event);
+    let heard = record(cx, &reader, |event: &PrEvent| event.clone());
     click(cx, "pr-tab-Guide");
     assert_eq!(heard.take(), [PrEvent::SelectTab(target(), PrTab::Guide)]);
     click(cx, "pr-more");
@@ -358,7 +360,7 @@ fn the_views_and_the_more_button_ask_the_window(cx: &mut TestAppContext) {
 fn code_is_asked_for_as_the_pointer_comes_near(cx: &mut TestAppContext) {
     let (_host, reader, cx) = open(PrTab::Summary, cx);
     read(&reader, snapshot(WirePrState::Open), cx);
-    let heard = record(cx, &reader, |event: &PrEvent| *event);
+    let heard = record(cx, &reader, |event: &PrEvent| event.clone());
     let guide = cx.update(|window, _| window.debug_bounds("pr-tab-Guide")).unwrap();
     cx.simulate_mouse_move(guide.center(), None, gpui::Modifiers::none());
     cx.run_until_parked();
@@ -375,7 +377,7 @@ fn code_is_asked_for_as_the_pointer_comes_near(cx: &mut TestAppContext) {
 fn write_guide_asks_the_window_for_the_agents_guide(cx: &mut TestAppContext) {
     let (_host, reader, cx) = open(PrTab::Guide, cx);
     read(&reader, snapshot(WirePrState::Open), cx);
-    let heard = record(cx, &reader, |event: &PrEvent| *event);
+    let heard = record(cx, &reader, |event: &PrEvent| event.clone());
     click(cx, "pr-write-guide");
     assert_eq!(heard.take(), [PrEvent::Run(target(), PrAction::WriteGuide)]);
 }
@@ -386,7 +388,7 @@ fn a_failed_read_offers_retry_which_asks_again(cx: &mut TestAppContext) {
     let (_host, reader, cx) = open(PrTab::Summary, cx);
     answered(&reader, target(), Err(std::io::Error::other("gh is not installed")), cx);
     assert!(shows(cx, "pr-failed"), "what went wrong");
-    let heard = record(cx, &reader, |event: &PrEvent| *event);
+    let heard = record(cx, &reader, |event: &PrEvent| event.clone());
     click(cx, "pr-retry");
     assert_eq!(heard.take(), [PrEvent::Read(target())]);
 }
