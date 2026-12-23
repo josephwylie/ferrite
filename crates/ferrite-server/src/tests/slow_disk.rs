@@ -232,6 +232,39 @@ fn a_first_send_starts_though_its_window_closes_while_the_folder_is_looked_at() 
     slow::delay(Duration::ZERO);
 }
 
+/// What the window said of itself goes with it, though it still waited its
+/// turn when the window closed. What it asked of the Thread is done.
+#[test]
+fn a_draft_told_of_as_its_window_closes_is_nobodys() {
+    let harness = start("disk-closed-draft");
+    let mut window = attach(&harness.address);
+    let (thread, _provider) = open(&mut window, &harness);
+    window.command(1, Op::Park { thread });
+    slow::delay(Duration::from_millis(500));
+    for (id, op) in [
+        (2, Op::Revive { thread }),
+        (3, Op::Composing { thread, unsent: true }),
+        (4, Op::Focused { thread: Some(thread) }),
+        (5, Op::Rename { thread, title: "Renamed".into() }),
+    ] {
+        window.client.send(&ClientMessage::Command(Command { id, op })).unwrap();
+    }
+    drop(window);
+    let deadline = Instant::now() + PATIENCE;
+    let open = loop {
+        let mut open = call(&harness).answer("a", "thread.get", serde_json::json!({ "thread": thread }));
+        let open = open["result"]["thread"].take();
+        if open["title"] == "Renamed" {
+            break open;
+        }
+        assert!(Instant::now() < deadline, "{open}");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    slow::delay(Duration::ZERO);
+    assert_eq!((&open["draft"], &open["focused"]), (&false.into(), &false.into()), "{open}");
+    assert!(harness.sessions.try_recv().is_err(), "its agent started for nobody");
+}
+
 const SLOW: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]

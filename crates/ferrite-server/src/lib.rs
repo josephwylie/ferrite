@@ -930,9 +930,8 @@ impl Server {
     fn message(&mut self, id: ClientId, message: ClientMessage) {
         let runs_endpoints = self.runs_endpoints();
         let Some(client) = self.clients.get_mut(&id) else {
-            // Its window closed while this waited its turn: what it asked
-            // for is done all the same.
-            if matches!(message, ClientMessage::Command(_)) {
+            // Its window closed while this waited its turn.
+            if matches!(&message, ClientMessage::Command(Command { op, .. }) if op.outlives_its_window()) {
                 self.message_once_looked(id, message);
             }
             return;

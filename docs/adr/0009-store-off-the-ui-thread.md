@@ -143,7 +143,8 @@ a tree still stands. It gets them in one of these ways.
   The code of the act is the same as before: a folder that was looked at is
   answered from memory, any other from the disk. One window's starts, its Project
   acts and the cancel of a start keep the order they were asked in. An act whose
-  window has closed by then is done all the same.
+  window has closed by then is done all the same, unless it is about the window
+  (`Op::outlives_its_window`).
 - **A Session start.** What it asks (the tree, its branch, the root) is asked in
   its `Preparation`, on the thread that prepares it. A worktree is forgotten after
   a failed start when that preparation never made it, not when a look says so.
