@@ -4,9 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ferrite_core::transcript::Input;
-use ferrite_core::{DecisionDelivery, SessionEvent};
+use ferrite_core::{DecisionDelivery, SessionControl, SessionEvent};
 
-use super::lived::{outcome, shrink, Answers, Step};
+use super::lived::{outcome, shrink, Answers, Lived, Step};
 use super::world::World;
 use crate::store::compat_tests::scratch;
 use crate::store::revive_tests::Rng;
@@ -76,7 +76,7 @@ impl Call {
 fn meanwhile(rng: &mut Rng) -> Vec<Step> {
     let mut somewhere = || rng.below(5) as usize;
     let at = somewhere();
-    match rng.below(50) {
+    match rng.below(60) {
         0..=4 => vec![Step::Load(at)],
         5 => vec![Step::Load(at), Step::Look],
         6 => vec![Step::Hide(at)],
@@ -100,6 +100,13 @@ fn meanwhile(rng: &mut Rng) -> Vec<Step> {
             estimated: rng.below(900),
         }))],
         21 | 22 => vec![Step::Running],
+        25 | 26 => {
+            let mode = "plan".into();
+            vec![Step::Hear(Input::Event(SessionEvent::ControlRefused {
+                control: SessionControl::SetPermissionMode { mode },
+                message: format!("refused {}", rng.below(2)),
+            }))]
+        }
         _ => vec![],
     }
 }
@@ -113,7 +120,7 @@ fn every_seed_lives(seeds: std::ops::Range<u64>) {
     std::panic::set_hook(Box::new(|_| {}));
     for seed in seeds {
         match outcome(&made_up(seed)) {
-            Ok(answers) => {
+            Ok(Lived { answers, .. }) => {
                 all.taken += answers.taken;
                 all.dropped += answers.dropped;
             }

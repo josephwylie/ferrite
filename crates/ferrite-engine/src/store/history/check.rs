@@ -288,14 +288,15 @@ impl Report {
     /// The rows `reader` has of `subject`, names and all, against those
     /// `reloaded`, a replay of the log, draws. A call still being written is
     /// of no line yet.
-    pub(super) fn reloads(&mut self, reloaded: &Reloaded, reader: &Reader, subject: &Subject) {
+    pub(super) fn reloads(&mut self, reloaded: &Activity, reader: &Reader, subject: &Subject) {
         let who = who(subject);
-        let Some(view) = reloaded.activity.view().subject(subject) else {
+        let Some(view) = reloaded.view().subject(subject) else {
             let what = format!("{who}: a reload does not know it");
             return self.differ(what, "", subject);
         };
+        let drafted = |block| reader.is_draft(subject, block);
         let shown = reader.rows(subject).into_iter();
-        let shown = shown.filter(|(row, _)| reloaded.lines.contains(&row.line()));
+        let shown = shown.filter(|(_, block)| !block.is_some_and(drafted));
         let shown: Vec<Row> = shown.collect();
         let all = rows(view.transcript().blocks());
         let Some(left) = all.len().checked_sub(shown.len()) else {
@@ -411,12 +412,6 @@ fn linked<T>(sent: T) -> io::Result<T> {
     Ok(sent)
 }
 
-/// One replay of a whole log.
-pub(super) struct Reloaded {
-    activity: Activity,
-    lines: BTreeSet<Place>,
-}
-
 impl History {
     /// Fold every page of every Subject and compare with one whole replay.
     pub fn check(&mut self) -> Result<Report, LoadError> {
@@ -470,14 +465,10 @@ impl History {
     }
 
     /// One replay of the whole log, as a reopen without limits does it.
-    pub(super) fn reload(&self) -> io::Result<Reloaded> {
-        let mut whole = Reloaded {
-            activity: Activity::placed(ActivityLimits::NONE),
-            lines: BTreeSet::new(),
-        };
+    pub(super) fn reload(&self) -> io::Result<Activity> {
+        let mut whole = Activity::placed(ActivityLimits::NONE);
         for (place, input) in self.replayed()? {
-            whole.activity.hear(place, input);
-            whole.lines.extend(place);
+            whole.hear(place, input);
         }
         Ok(whole)
     }
@@ -520,10 +511,8 @@ impl History {
     /// Open the Thread in a Reader that holds `most` Blocks of a newest page,
     /// read every page, and compare all it shows and all it goes on from
     /// with `whole`.
-    pub(super) fn compare(&mut self, whole: &Reloaded, most: usize) -> Result<Report, LoadError> {
+    pub(super) fn compare(&mut self, whole: &Activity, most: usize) -> Result<Report, LoadError> {
         let mut report = Report::default();
-        let reloaded = whole;
-        let whole = &reloaded.activity;
         let started = self.started()?;
         let began = Instant::now();
         let opening = linked(self.opening()?)?;
@@ -544,7 +533,7 @@ impl History {
             report.carries(whole, &reader, subject, &started);
             reader.hear(None, ActivityInput::DrainHighlights);
             report.subject(whole, &reader, subject);
-            report.reloads(reloaded, &reader, subject);
+            report.reloads(whole, &reader, subject);
             while !reader.starts_the_log(subject) {
                 let pages = reader.starts(subject).len();
                 self.scroll_back(&mut reader, subject)?;
@@ -552,7 +541,7 @@ impl History {
                     report.differ(format!("{}: no more pages come", who(subject)), "", pages);
                     break;
                 }
-                report.reloads(reloaded, &reader, subject);
+                report.reloads(whole, &reader, subject);
                 report.rows(
                     whole.view().subject(subject).expect("listed"),
                     &reader,

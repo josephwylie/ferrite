@@ -2719,17 +2719,7 @@ impl Transcript {
                     *refusals = (refusals.0 + 1, message);
                     Update::default()
                 }
-                crate::SessionControl::SetPermissionMode { .. } => {
-                    if matches!(self.blocks.last(), Some(Block { body: Body::Notice(last), .. }) if *last == message)
-                    {
-                        Update::default()
-                    } else {
-                        Update {
-                            dirty: vec![self.push(Body::Notice(message))],
-                            ..Update::default()
-                        }
-                    }
-                }
+                // `Activity` says it as a notice.
                 _ => Update::default(),
             },
             Input::Event(SessionEvent::Handshake { version, tools }) => {

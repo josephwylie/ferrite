@@ -6,7 +6,7 @@ use ferrite_core::progress::{Phase, ProgressEvent};
 use ferrite_core::provider::Provider;
 use ferrite_core::thread_log::LogRecord;
 use ferrite_core::transcript::Input;
-use ferrite_core::{DecisionDelivery, SessionEvent, TurnOutcome};
+use ferrite_core::{DecisionDelivery, SessionControl, SessionEvent, TurnOutcome};
 
 use super::lived::{live, Step};
 use crate::store::compat_tests::scratch;
@@ -80,10 +80,12 @@ impl Story {
     }
 
     /// It shows at each point what a Thread replayed whole and kept live does.
+    /// Answers what the rows of Main hold in the end.
     #[track_caller]
-    fn lives(self) {
-        if let Err(differs) = live(&self.0) {
-            panic!("{}: {}", differs.what, differs.detail);
+    fn lives(self) -> Vec<String> {
+        match live(&self.0) {
+            Ok(lived) => lived.rows,
+            Err(differs) => panic!("{}: {}", differs.what, differs.detail),
         }
     }
 }
@@ -97,6 +99,15 @@ fn started(call: &str) -> ExecutionEvent {
         id: call.into(),
         name: "Bash".into(),
         input: serde_json::json!({ "command": "ls" }),
+    }
+}
+
+fn phase(phase: Phase) -> ExecutionEvent {
+    ExecutionEvent::Progress {
+        event: ProgressEvent::Phase {
+            phase,
+            detail: String::new(),
+        },
     }
 }
 
@@ -270,6 +281,26 @@ fn a_prompt_after_a_question_was_withdrawn_joins_the_turn_that_runs() {
 }
 
 #[test]
+fn a_refused_permission_mode_is_said_once_and_kept() {
+    let refused = || {
+        Step::Hear(Input::Event(SessionEvent::ControlRefused {
+            control: SessionControl::SetPermissionMode {
+                mode: "plan".into(),
+            },
+            message: "Plan mode is off".into(),
+        }))
+    };
+    let rows = Story::new()
+        .prompt("ask")
+        .then([Step::Open, Step::Connect, refused(), refused()])
+        .says("done")
+        .then([refused(), Step::Look])
+        .lives();
+    let notices = rows.iter().filter(|row| row.contains("Plan mode is off"));
+    assert_eq!(notices.count(), 2, "{rows:?}");
+}
+
+#[test]
 fn a_subagent_told_twice_to_have_stopped_stops_once_though_it_asks_between() {
     let stopped = || ActivityEvent::Status {
         key: named("agent"),
@@ -302,12 +333,6 @@ fn a_call_still_being_written_stays_in_sight_as_its_page_grows_long() {
 
 #[test]
 fn a_turn_that_compacts_twice_settles_the_second_from_a_page_not_loaded() {
-    let phase = |phase| ExecutionEvent::Progress {
-        event: ProgressEvent::Phase {
-            phase,
-            detail: String::new(),
-        },
-    };
     Story::new()
         .prompt("ask")
         .main(None, phase(Phase::Compacting))

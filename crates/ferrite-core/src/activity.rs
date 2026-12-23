@@ -1890,6 +1890,13 @@ impl Activity {
         if let Input::Event(SessionEvent::Activity(event)) = input {
             return self.event(event, at, live);
         }
+        if let Input::Event(SessionEvent::ControlRefused {
+            control: crate::SessionControl::SetPermissionMode { .. },
+            message,
+        }) = input
+        {
+            return self.refused(message, at, live);
+        }
         // A wake starts a Main turn as the operator's prompt does.
         let prompt = matches!(input, Input::Prompt(_) | Input::Wake(_));
         let previous_busy = self.main.busy;
@@ -2537,6 +2544,20 @@ impl Activity {
             };
             self.say(&subject, event, at, &mut update);
             self.refresh_waiting(&subject);
+        }
+        update
+    }
+
+    /// Say why a mode was not taken, once however often it is asked for.
+    fn refused(&mut self, message: String, at: Instant, live: bool) -> ActivityUpdate {
+        let mut update = ActivityUpdate::default();
+        let last = self.main.transcript.blocks().last();
+        let said = last.is_some_and(
+            |row| matches!(&row.body, transcript::Body::Notice(last) if *last == message),
+        );
+        if live && !said {
+            let notice = ExecutionEvent::Notice { text: message };
+            self.say(&Subject::Main, notice, at, &mut update);
         }
         update
     }

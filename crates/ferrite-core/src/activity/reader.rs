@@ -21,7 +21,7 @@ use std::ops::RangeInclusive;
 
 use super::{
     Activity, ActivityInput, ActivityLimits, ActivityUpdate, ActivityView, AgentKey, Subject,
-    ToolTiming,
+    SubjectView, ToolTiming,
 };
 use crate::thread_log::page::{
     Answer, Held, Kept, Lacked, Older, Opening, Page, Place, Question, Span,
@@ -470,6 +470,16 @@ impl Reader {
         let older = shown.into_iter().flat_map(|shown| &shown.older);
         let newest = self.activity.starts_at(subject).into_iter();
         newest.chain(older.map(|page| page.span.start)).collect()
+    }
+
+    /// Whether `block`, a row of `subject`, is a call still being written, of
+    /// which no line says anything.
+    pub fn is_draft(&self, subject: &Subject, block: &Block) -> bool {
+        let drafts = |view: SubjectView| {
+            let call = block.body.call();
+            call.is_some_and(|call| view.transcript().drafts().contains(call))
+        };
+        self.view().subject(subject).is_some_and(drafts)
     }
 
     pub fn activity(&self) -> &Activity {

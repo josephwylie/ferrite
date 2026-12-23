@@ -17,7 +17,7 @@ use ferrite_core::thread_log::LogRecord;
 use ferrite_core::transcript::{Block, BlockId, Input};
 use ferrite_core::{Decision, DecisionDelivery, SessionEvent, ThreadId};
 
-use super::check::{linked, roster, subjects, Reloaded, Report};
+use super::check::{linked, roster, subjects, Report};
 use super::tests::{read, WAYS};
 use super::{Cuts, History};
 use crate::store::compat_tests::scratch;
@@ -78,6 +78,13 @@ impl fmt::Display for Step {
 pub(super) struct Answers {
     pub taken: usize,
     pub dropped: usize,
+}
+
+/// A Thread that showed the same all along.
+pub(super) struct Lived {
+    pub answers: Answers,
+    /// What the rows of Main hold in the end.
+    pub rows: Vec<String>,
 }
 
 /// What becomes of what a Reader is sent.
@@ -329,7 +336,7 @@ impl Paged {
 
     /// Compare it with `whole`, which lived through the same, and with
     /// `reloaded`, a replay of the log.
-    fn compare(&mut self, whole: &Activity, reloaded: &Reloaded) -> Report {
+    fn compare(&mut self, whole: &Activity, reloaded: &Activity) -> Report {
         let mut report = Report {
             behind: self.link != Link::InTurn(0),
             ..Report::default()
@@ -626,7 +633,7 @@ fn decision(waiting: usize, delivery: DecisionDelivery) -> Decision {
 
 /// Live through `steps` in every way, then load all there is. `steps` start
 /// with the log's header.
-pub(super) fn live(steps: &[Step]) -> Result<Answers, Differs> {
+pub(super) fn live(steps: &[Step]) -> Result<Lived, Differs> {
     let open = steps.iter().position(|step| matches!(step, Step::Open));
     let open = open.expect("a Thread that opens");
     let lines = steps[..open].iter().filter_map(|step| match step {
@@ -654,11 +661,13 @@ pub(super) fn live(steps: &[Step]) -> Result<Answers, Differs> {
         answers.taken += paged.answers.taken;
         answers.dropped += paged.answers.dropped;
     }
-    Ok(answers)
+    let rows = lives.whole.view().main().transcript().blocks().iter();
+    let rows = rows.map(|block| format!("{:?}", block.body)).collect();
+    Ok(Lived { answers, rows })
 }
 
 /// `live`, with a panic as one more way to differ.
-pub(super) fn outcome(steps: &[Step]) -> Result<Answers, Differs> {
+pub(super) fn outcome(steps: &[Step]) -> Result<Lived, Differs> {
     catch_unwind(AssertUnwindSafe(|| live(steps))).unwrap_or_else(|panic| {
         let text = panic.downcast_ref::<String>().cloned();
         let text = text.or_else(|| panic.downcast_ref::<&str>().map(|it| it.to_string()));
