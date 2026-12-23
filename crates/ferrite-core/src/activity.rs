@@ -429,8 +429,9 @@ pub struct ActivityUpdate {
     pub attention_changed: bool,
     pub order_changed: bool,
     pub rejected: bool,
-    /// A live Session is over and this ended what it still ran: the line that
-    /// says so to a replay (`Input::Retired`, `Input::Revived`).
+    /// What this ended that no other line says: what a live Session that is
+    /// over still ran (`Input::Retired`, `Input::Revived`), or Main's wait on
+    /// a question that was taken back (`SessionEvent::RunState`).
     pub over: Option<Input>,
     pub redirects: Vec<(AgentKey, AgentKey)>,
 }
@@ -1895,7 +1896,12 @@ impl Activity {
             message,
         }) = input
         {
-            return self.refused(message, at, live);
+            let mut update = ActivityUpdate::default();
+            if live {
+                let notice = ExecutionEvent::Notice { text: message };
+                self.say(&Subject::Main, notice, at, &mut update);
+            }
+            return update;
         }
         // A wake starts a Main turn as the operator's prompt does.
         let prompt = matches!(input, Input::Prompt(_) | Input::Wake(_));
@@ -2303,22 +2309,17 @@ impl Activity {
                         .pending
                         .iter()
                         .filter(|pending| &pending.decision.id == id)
-                        .filter_map(|pending| pending.subject.clone())
+                        .filter_map(|pending| {
+                            let waited = pending.decision.blocks_execution();
+                            Some((pending.subject.clone()?, waited))
+                        })
                         .collect();
                     let before = self.pending.len();
                     self.pending.retain(|pending| &pending.decision.id != id);
                     update.attention_changed = before != self.pending.len();
-                    for subject in owners {
-                        if !self.pending.iter().any(|pending| {
-                            pending.subject.as_ref() == Some(&subject)
-                                && pending.decision.blocks_execution()
-                        }) {
-                            if let Some(state) = self.state_mut(&subject) {
-                                if state.status == AgentStatus::Waiting {
-                                    state.status = AgentStatus::Unknown;
-                                }
-                                state.transcript.set_attention(false, state.busy);
-                            }
+                    for (subject, waited) in owners {
+                        if waited && !self.asks(&subject) {
+                            self.withdrawn(&subject, at, &mut update);
                         }
                         update.changed.push(subject);
                     }
@@ -2548,20 +2549,6 @@ impl Activity {
         update
     }
 
-    /// Say why a mode was not taken, once however often it is asked for.
-    fn refused(&mut self, message: String, at: Instant, live: bool) -> ActivityUpdate {
-        let mut update = ActivityUpdate::default();
-        let last = self.main.transcript.blocks().last();
-        let said = last.is_some_and(
-            |row| matches!(&row.body, transcript::Body::Notice(last) if *last == message),
-        );
-        if live && !said {
-            let notice = ExecutionEvent::Notice { text: message };
-            self.say(&Subject::Main, notice, at, &mut update);
-        }
-        update
-    }
-
     /// Say `event`, which is Ferrite's own word and not a provider's, in the
     /// conversation of `subject`.
     fn say(
@@ -2589,10 +2576,50 @@ impl Activity {
         });
     }
 
-    fn refresh_waiting(&mut self, subject: &Subject) {
-        if self.pending.iter().any(|pending| {
+    /// The last question that `subject` waited on is taken back, so it goes
+    /// on. A provider that said it waits does not say so: Ferrite does.
+    fn withdrawn(&mut self, subject: &Subject, at: Instant, update: &mut ActivityUpdate) {
+        let Some(state) = self.state_mut(subject) else {
+            return;
+        };
+        let told = state.told.unwrap_or(match state.busy {
+            true => AgentStatus::Working,
+            false => AgentStatus::Unknown,
+        });
+        if state.status == AgentStatus::Waiting {
+            state.status = told;
+        }
+        state.transcript.set_attention(false, state.busy);
+        if told != AgentStatus::Waiting {
+            return;
+        }
+        let (sequence, limits) = (self.sequence, self.limits);
+        match subject {
+            Subject::Main => {
+                let runs = Input::Event(SessionEvent::RunState {
+                    state: crate::RunState::Running,
+                });
+                update.over = Some(runs.clone());
+                self.main
+                    .append(runs, None, None, sequence, at, true, limits);
+            }
+            Subject::Subagent(key) => {
+                let (key, state) = (key.clone(), AgentStatus::Working);
+                let runs = self.event(ActivityEvent::Status { key, state }, at, true);
+                update.accepted.extend(runs.accepted);
+            }
+        }
+    }
+
+    /// Whether a question of `subject` waits that it cannot go on without.
+    fn asks(&self, subject: &Subject) -> bool {
+        self.pending.iter().any(|pending| {
             pending.subject.as_ref() == Some(subject) && pending.decision.blocks_execution()
-        }) {
+        })
+    }
+
+    fn refresh_waiting(&mut self, subject: &Subject) {
+        if self.asks(subject) {
             if let Some(state) = self.state_mut(subject) {
                 state.status = AgentStatus::Waiting;
                 state.transcript.set_attention(true, state.busy);

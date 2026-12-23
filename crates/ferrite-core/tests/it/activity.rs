@@ -649,6 +649,31 @@ fn cancelling_one_request_keeps_other_attention_without_inventing_completion() {
     assert!(view.last_outcome().is_none());
 }
 
+/// Its provider said it waits and says nothing as the question goes. The log
+/// must hear from Ferrite that it goes on.
+#[test]
+fn a_subagent_whose_question_is_withdrawn_is_told_to_work_on() {
+    let mut activity = connected();
+    let key = discover(&mut activity, "a");
+    let subject = Subject::Subagent(key.clone());
+    let stands = |state| ActivityEvent::Status {
+        key: key.clone(),
+        state,
+    };
+    observe(&mut activity, stands(AgentStatus::Waiting));
+    let asked = ActivityEvent::Decision {
+        subject: Some(subject.clone()),
+        decision: decision("first"),
+    };
+    observe(&mut activity, asked);
+    let gone = ActivityEvent::DecisionCancelled { id: "first".into() };
+    let update = observe(&mut activity, gone.clone());
+    let status = activity.view().subject(&subject).unwrap().status();
+    assert_eq!(status, AgentStatus::Working);
+    let logged = [stands(AgentStatus::Working), gone];
+    assert_eq!(update.accepted, logged);
+}
+
 #[test]
 fn background_completion_settles_autonomous_work_but_preserves_operator_turn() {
     let mut activity = connected();

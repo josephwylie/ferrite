@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use ferrite_core::activity::{
-    Activity, ActivityInput, ActivityLimits, ActivityView, Reader, Subject, SubjectView, ToolTiming,
+    Activity, ActivityInput, ActivityLimits, AgentStatus, ActivityView, Reader, Subject, SubjectView, ToolTiming,
 };
 use ferrite_core::header::LoadError;
 use ferrite_core::thread_log::page::Place;
@@ -303,6 +303,7 @@ impl Report {
             let what = format!("{who}: more Blocks than a reload");
             return self.differ(what, all.len(), shown.len());
         };
+        self.stands_reloaded(view, reader, subject);
         let names = |rows: &[Row]| -> Vec<_> { rows.iter().map(|(row, _)| *row).collect() };
         let [names, shown_names] = [names(&all[left..]), names(&shown)];
         if !names.is_sorted_by(|name, next| name < next) {
@@ -320,6 +321,35 @@ impl Report {
                 );
             }
         }
+    }
+
+    /// How `reader` says `subject` stands against what `reloaded` says, in all
+    /// that a log can tell: not whether a Session is there, nor since when it
+    /// runs, nor that a question waits. A replay reads nothing as working, so
+    /// what works is held to its Transcript's status alone.
+    fn stands_reloaded(&mut self, reloaded: SubjectView, reader: &Reader, subject: &Subject) {
+        let pending = reader.view().pending_decisions().iter();
+        let asks = pending
+            .filter(|pending| pending.decision.blocks_execution())
+            .any(|pending| pending.subject.as_ref() == Some(subject));
+        let now = reader.view().subject(subject).expect("it shows");
+        let runs = matches!(
+            now.status(),
+            AgentStatus::Working | AgentStatus::Waiting | AgentStatus::Pending
+        );
+        let untold = runs || reloaded.status() == AgentStatus::Unknown;
+        let live = |name: &str| match name {
+            "fresh" | "busy" | "turn_started" => true,
+            "status" => untold,
+            "transcript_status" | "turn_outcome" => asks,
+            _ => false,
+        };
+        let [told, now] = [reloaded, now].map(|view| {
+            let mut told = standing(view);
+            told.retain(|(name, _)| !live(name));
+            told
+        });
+        self.states(&format!("{} reloaded", who(subject)), told, now);
     }
 
     /// What `reader` goes on from in `subject`, against what `whole` does.

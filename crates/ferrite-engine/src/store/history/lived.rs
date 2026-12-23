@@ -14,7 +14,7 @@ use ferrite_core::activity::{
 use ferrite_core::clock::{self, ThreadFixture};
 use ferrite_core::thread_log::page::{Answer, Place, Question};
 use ferrite_core::thread_log::LogRecord;
-use ferrite_core::transcript::{Block, BlockId, Input};
+use ferrite_core::transcript::{Block, BlockId, Input, Status};
 use ferrite_core::{Decision, DecisionDelivery, SessionEvent, ThreadId};
 
 use super::check::{linked, roster, subjects, Report};
@@ -85,6 +85,7 @@ pub(super) struct Lived {
     pub answers: Answers,
     /// What the rows of Main hold in the end.
     pub rows: Vec<String>,
+    pub status: Status,
 }
 
 /// What becomes of what a Reader is sent.
@@ -661,9 +662,13 @@ pub(super) fn live(steps: &[Step]) -> Result<Lived, Differs> {
         answers.taken += paged.answers.taken;
         answers.dropped += paged.answers.dropped;
     }
-    let rows = lives.whole.view().main().transcript().blocks().iter();
-    let rows = rows.map(|block| format!("{:?}", block.body)).collect();
-    Ok(Lived { answers, rows })
+    let main = lives.whole.view().main().transcript();
+    let rows = main.blocks().iter();
+    Ok(Lived {
+        answers,
+        rows: rows.map(|block| format!("{:?}", block.body)).collect(),
+        status: main.status(),
+    })
 }
 
 /// `live`, with a panic as one more way to differ.

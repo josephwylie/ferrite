@@ -5,10 +5,10 @@ use ferrite_core::activity::{ActivityEvent, AgentKey, AgentStatus, ExecutionEven
 use ferrite_core::progress::{Phase, ProgressEvent};
 use ferrite_core::provider::Provider;
 use ferrite_core::thread_log::LogRecord;
-use ferrite_core::transcript::Input;
-use ferrite_core::{DecisionDelivery, SessionControl, SessionEvent, TurnOutcome};
+use ferrite_core::transcript::{Input, Status};
+use ferrite_core::{DecisionDelivery, RunState, SessionControl, SessionEvent, TurnOutcome};
 
-use super::lived::{live, Step};
+use super::lived::{live, Lived, Step};
 use crate::store::compat_tests::scratch;
 use crate::store::Store;
 
@@ -80,11 +80,15 @@ impl Story {
     }
 
     /// It shows at each point what a Thread replayed whole and kept live does.
-    /// Answers what the rows of Main hold in the end.
     #[track_caller]
-    fn lives(self) -> Vec<String> {
+    fn lives(self) {
+        self.lived();
+    }
+
+    #[track_caller]
+    fn lived(self) -> Lived {
         match live(&self.0) {
-            Ok(lived) => lived.rows,
+            Ok(lived) => lived,
             Err(differs) => panic!("{}: {}", differs.what, differs.detail),
         }
     }
@@ -306,14 +310,33 @@ fn a_refused_permission_mode_is_said_once_and_kept() {
             message: "Plan mode is off".into(),
         }))
     };
-    let rows = Story::new()
+    let lived = Story::new()
         .prompt("ask")
         .then([Step::Open, Step::Connect, refused(), refused()])
         .says("done")
         .then([refused(), Step::Look])
-        .lives();
-    let notices = rows.iter().filter(|row| row.contains("Plan mode is off"));
-    assert_eq!(notices.count(), 2, "{rows:?}");
+        .lived();
+    let notices = lived.rows.iter().filter(|row| row.contains("Plan mode is off"));
+    assert_eq!(notices.count(), 2, "{:?}", lived.rows);
+}
+
+#[test]
+fn a_turn_whose_question_is_withdrawn_runs_on() {
+    let waits = || {
+        Step::Hear(Input::Event(SessionEvent::RunState {
+            state: RunState::RequiresAction,
+        }))
+    };
+    let ask = || Step::Ask(0, DecisionDelivery::Blocking);
+    for asked in [[ask(), waits()], [waits(), ask()]] {
+        let lived = Story::new()
+            .prompt("ask")
+            .then([Step::Open, Step::Connect])
+            .then(asked)
+            .then([Step::Look, Step::Answer(None), Step::Look])
+            .lived();
+        assert_eq!(lived.status, Status::Streaming);
+    }
 }
 
 #[test]

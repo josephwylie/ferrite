@@ -5453,28 +5453,6 @@ mod tests {
         assert_eq!(notices(&transcript).len(), 3, "one after something else is its own line");
     }
 
-    #[test]
-    fn a_refused_permission_mode_change_becomes_a_notice() {
-        let mut transcript = Transcript::default();
-        let refusal = || {
-            Input::Event(SessionEvent::ControlRefused {
-                control: crate::SessionControl::SetPermissionMode {
-                    mode: "plan".into(),
-                },
-                message: "Plan mode is off in this folder.".into(),
-            })
-        };
-
-        let first = transcript.apply(refusal());
-        assert_eq!(first.dirty.len(), 1);
-        let last = transcript.blocks().last().unwrap();
-        assert!(matches!(last.body, Body::Notice(_)));
-        assert_eq!(body_text(last), "Plan mode is off in this folder.");
-
-        let repeat = transcript.apply(refusal());
-        assert!(repeat.dirty.is_empty(), "back-to-back identical refusals dedupe");
-    }
-
     fn reasoning(text: &str, summary_index: u64) -> Input {
         Input::Event(SessionEvent::ReasoningSummaryDelta {
             text: text.into(),

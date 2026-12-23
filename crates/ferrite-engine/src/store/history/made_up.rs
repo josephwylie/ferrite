@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ferrite_core::transcript::Input;
-use ferrite_core::{DecisionDelivery, SessionControl, SessionEvent};
+use ferrite_core::{DecisionDelivery, RunState, SessionControl, SessionEvent};
 
 use super::lived::{outcome, shrink, Answers, Lived, Step};
 use super::world::World;
@@ -104,6 +104,10 @@ fn meanwhile(rng: &mut Rng) -> Vec<Step> {
             estimated: rng.below(900),
         }))],
         21 | 22 => vec![Step::Running],
+        27..=30 => vec![Step::Hear(Input::Event(SessionEvent::RunState {
+            state: [RunState::Running, RunState::RequiresAction, RunState::Idle]
+                [rng.below(3) as usize],
+        }))],
         25 | 26 => {
             let mode = "plan".into();
             vec![Step::Hear(Input::Event(SessionEvent::ControlRefused {
