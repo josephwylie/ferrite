@@ -453,6 +453,8 @@ struct Record {
     sequence: u64,
     /// This prompt joined a turn that had one.
     steer: bool,
+    /// Its Session ended inside a turn here (`SubjectState::cuts_turn`).
+    cut_turn: bool,
     /// Said of what is over (`SubjectState::past`).
     past: bool,
     /// The last of the deltas that joined it.
@@ -854,6 +856,7 @@ impl SubjectState {
             }
             return transcript::Update::default();
         }
+        let cut_turn = self.cuts_turn(&input);
         let undrafted = self.settle_drafts(&input);
         let newest = self.transcript.blocks().last().map(|block| block.id);
         let grown = self.grow_last(&input, &stream, &content_id, sequence);
@@ -888,6 +891,7 @@ impl SubjectState {
             self.records.push_back(Record {
                 sequence,
                 steer,
+                cut_turn,
                 past: self.past,
                 last: sequence,
                 stream,
@@ -1150,6 +1154,7 @@ impl SubjectState {
     /// (`Input::Joined`).
     fn retire(&mut self, over: Input, sequence: u64) -> Retired {
         let ran = self.transcript.ran();
+        let cut_turn = self.cuts_turn(&over);
         let undrafted = self.settle_drafts(&over);
         let newest = self.transcript.blocks().last().map(|block| block.id);
         self.begin(sequence);
@@ -1166,6 +1171,7 @@ impl SubjectState {
                 newest,
             );
             self.record(over, sequence, reach);
+            self.records.back_mut().expect("just recorded").cut_turn = cut_turn;
         }
         Retired { update, ended }
     }
@@ -1200,12 +1206,21 @@ impl SubjectState {
         rows
     }
 
+    /// Whether `over` ends a Session inside a turn, which leaves a row. A
+    /// rebuild cannot tell: words told whole since stand where their item
+    /// began, and so may no longer show that the turn ran.
+    fn cuts_turn(&self, over: &Input) -> bool {
+        let ends = matches!(over, Input::Revived | Input::Event(SessionEvent::Closed { .. }));
+        ends && self.transcript.stood().runs()
+    }
+
     /// Keep an input the Transcript has taken, for a rebuild to take again.
     fn record(&mut self, input: Input, sequence: u64, reach: Option<BlockId>) {
         let bytes = input_bytes(&input);
         self.records.push_back(Record {
             sequence,
             steer: false,
+            cut_turn: false,
             past: false,
             last: sequence,
             stream: None,
@@ -1246,6 +1261,9 @@ impl SubjectState {
             let stood = record.past.then(|| self.transcript.runtime());
             if record.past {
                 self.transcript.swap_past();
+            }
+            if record.cut_turn {
+                self.transcript.run();
             }
             let newest = self.transcript.blocks().last().map(|block| block.id);
             let update = match &record.spares {
@@ -1349,6 +1367,7 @@ impl SubjectState {
                         kept.push_back(Record {
                             sequence: old_sequence,
                             steer: false,
+                            cut_turn: false,
                             past: self.past,
                             last: sequence,
                             stream: stream.clone(),

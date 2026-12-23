@@ -2142,6 +2142,11 @@ impl Transcript {
         }
     }
 
+    /// A turn runs here, whatever says so.
+    pub(crate) fn run(&mut self) {
+        *self.stands() = Status::Streaming;
+    }
+
     /// Drop every Block up to `through`, oldest first: the history its
     /// owner trimmed by its own limit. Ids, Markdown runs and the
     /// presentation of what remains are untouched, exactly as for the

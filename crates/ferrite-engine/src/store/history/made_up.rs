@@ -90,6 +90,13 @@ fn meanwhile(rng: &mut Rng) -> Vec<Step> {
         9 | 10 => vec![Step::Look],
         11 => vec![Step::Connect, Step::Look],
         12 => vec![Step::Disconnect, Step::Look, Step::Connect],
+        // Its Session ends inside its turn, as a restart ends it.
+        31 | 32 => vec![
+            Step::Hear(Input::Revived),
+            Step::Look,
+            Step::Disconnect,
+            Step::Connect,
+        ],
         13 => vec![Step::Hear(Input::Notice("Ferrite says".into()))],
         14 => vec![Step::Ask(at, DecisionDelivery::Blocking)],
         15 => vec![Step::Ask(at, DecisionDelivery::Async)],

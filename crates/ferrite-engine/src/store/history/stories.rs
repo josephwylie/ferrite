@@ -415,6 +415,25 @@ fn a_compaction_that_ended_with_its_session_is_drawn_settled_as_work_goes_on() {
 }
 
 #[test]
+fn a_turn_that_a_restart_cut_short_says_so_once_later_words_settle() {
+    let thinks = |text: &str| ExecutionEvent::ThinkingDelta { text: text.into() };
+    let thought = |text: &str| ExecutionEvent::ThinkingSnapshot { text: text.into() };
+    let lived = Story::new()
+        .then([Step::Open, Step::Connect])
+        .main(Some("first"), thinks("some"))
+        .then([Step::Connect])
+        .main(Some("first"), thinks("more"))
+        .main(Some("first"), thought("whole"))
+        .then([Step::Hear(Input::Revived)])
+        .main(Some("second"), thinks("some"))
+        .main(Some("second"), thought("whole"))
+        .lived();
+    let cut_short = |row: &&String| row.starts_with("TurnEnd(");
+    let rows = &lived.rows;
+    assert_eq!(rows.iter().filter(cut_short).count(), 1, "{rows:#?}");
+}
+
+#[test]
 fn a_refused_permission_mode_is_said_once_and_kept() {
     let refused = || {
         Step::Hear(Input::Event(SessionEvent::ControlRefused {
