@@ -25,6 +25,30 @@ impl Highlighter for Plain {
     fn request(&self, _: HighlightRequest) {}
 }
 
+/// The view, and what its Pane holds for it from one delta to the next.
+#[derive(Clone)]
+struct Shown {
+    view: Entity<TranscriptView>,
+    presentation: TranscriptPresentation<'static>,
+    preview: Preview,
+}
+
+impl Shown {
+    fn new(cx: &mut gpui::App) -> Self {
+        let (thread, preview) = (ThreadId::new(1), Preview::new(cx));
+        Self {
+            presentation: TranscriptPresentation {
+                solo: true,
+                ..TranscriptPresentation::plain(thread, "bench".into(), cx)
+            },
+            view: cx.new(|cx| {
+                TranscriptView::empty(thread, "bench".into(), preview.clone(), Default::default(), cx)
+            }),
+            preview,
+        }
+    }
+}
+
 /// One Thread's history: its older Blocks in pages, and the newest page,
 /// which its running turn grows.
 struct History {
@@ -99,25 +123,23 @@ impl History {
         self.transcript.apply(Input::Event(event));
     }
 
-    /// Hand `view` the newest `older` pages and the newest Blocks, as a Pane
+    /// Hand the view the newest `older` pages and the newest Blocks, as a Pane
     /// does. The time is the view's own, before the frame.
-    fn show(&self, older: usize, view: &Entity<TranscriptView>, cx: &mut gpui::App) -> Duration {
-        let thread = ThreadId(1);
-        view.update(cx, |view, cx| {
+    fn show(&self, older: usize, shown: &Shown, cx: &mut gpui::App) -> Duration {
+        shown.view.update(cx, |view, cx| {
             let started = Instant::now();
             view.reconcile(
                 TranscriptPresentation {
                     content_revision: (self.transcript.revision(), older as u64),
-                    solo: true,
                     working: working_tail(WorkingFacts {
                         transcript: &self.transcript,
-                        thread,
+                        thread: shown.presentation.thread,
                         starting: None,
                         solo: true,
                         focused: true,
                         reduce_motion: false,
                     }),
-                    ..TranscriptPresentation::plain(thread, "bench".into(), cx)
+                    ..shown.presentation.clone()
                 },
                 || {
                     let newest = &self.transcript.blocks()[self.older.len() * PAGE_BLOCKS..];
@@ -125,7 +147,7 @@ impl History {
                     pages.push(newest.into());
                     TranscriptBody {
                         pages,
-                        preview: Preview::default(),
+                        preview: shown.preview.clone(),
                         expanded: Default::default(),
                         target: None,
                     }
@@ -142,27 +164,30 @@ impl History {
 /// come one at a time first, each above what is held.
 pub fn stream(older: usize) -> Sample {
     let mut history = History::new(older);
-    let mut view = None;
-    let mut window = Window::holding(|_, cx| {
-        let made = cx.new(|cx| {
-            TranscriptView::empty(ThreadId(1), "bench".into(), Preview::default(), Default::default(), cx)
-        });
-        view = Some(made.clone());
-        made.into()
-    });
-    let view = view.expect("the window built its content");
+    let mut shown = None;
+    let mut window = Window::holding(|_, cx| shown.insert(Shown::new(cx)).view.clone().into());
+    let shown = shown.expect("the window built its content");
     let mut sample = Sample::default();
-    window.update(|cx| history.show(0, &view, cx));
+    window.update(|cx| history.show(0, &shown, cx));
     let mut added = Vec::new();
     for held in 1..=older {
         window.step();
         let started = Instant::now();
-        window.update(|cx| history.show(held, &view, cx));
+        window.update(|cx| history.show(held, &shown, cx));
         added.push(ms(started.elapsed()));
     }
     window.run_for(Duration::from_secs(1));
     if !window.answer_shows("SEEDEND") {
         eprintln!("bench: the seeded transcript was never drawn");
+        sample.errors += 1;
+    }
+    let oldest = history.transcript.blocks()[0].id;
+    let (rows, holds) = window.update(|cx| {
+        let view = shown.view.read(cx);
+        (view.scroll().list_state().item_count(), view.holds_block(oldest))
+    });
+    if !holds {
+        eprintln!("bench: the oldest page has no rows");
         sample.errors += 1;
     }
     window.shot("pages-seeded");
@@ -172,7 +197,7 @@ pub fn stream(older: usize) -> Sample {
         let word = format!("w{delta:04}");
         history.say(&format!(" {word}"));
         let started = Instant::now();
-        taken.push(ms(window.update(|cx| history.show(older, &view, cx))));
+        taken.push(ms(window.update(|cx| history.show(older, &shown, cx))));
         whole.push(ms(started.elapsed()));
         if !window.answer_shows(&word) {
             sample.errors += 1;
@@ -185,7 +210,7 @@ pub fn stream(older: usize) -> Sample {
     sample.set("delta_reconcile_ms", median(&taken));
     sample.set("page_added_ms", median(&added));
     sample.work = format!(
-        "{} deltas into {} Blocks, {older} older pages of {PAGE_BLOCKS}",
+        "{} deltas into {} Blocks, {older} older pages of {PAGE_BLOCKS}, {rows} rows",
         whole.len(),
         history.transcript.blocks().len() - older * PAGE_BLOCKS,
     );

@@ -1096,7 +1096,6 @@ fn is_gated(tool: &ToolBlock, shape: &RowShape) -> bool {
             .is_some_and(|pending| gated(&tool.call, pending))
 }
 
-
 /// The failed turn end the failure strip speaks for: the last turn's,
 /// when it failed and the strip stands at the tail, so the failure shows
 /// once (`CockpitView::failure_tail`), and with it the notice of why its

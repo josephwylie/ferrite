@@ -53,6 +53,7 @@ together with its `ferrited`.
 
 How each metric checks that the work really ran:
 - `stream-delta`, `nav-parked` and `pages`: every delta must be drawn (read from the frame's text).
+- `pages`: the oldest Block must have a row.
 - `switch`: the last answer must be absent before the click and drawn after it. In a cold case the Server must open the Thread after the click, not before.
 - `server-start`: the API must list N Threads.
 - `idle`: the card must show its Changes row, and the edit must change it.
