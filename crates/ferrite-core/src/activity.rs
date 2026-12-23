@@ -1246,7 +1246,8 @@ impl SubjectState {
             .collect();
         let (lexer, highlights) = Lexer::new();
         let mut start = self.start.clone();
-        self.transcript = Transcript::with_capacity(Arc::new(lexer), limits.blocks_per_subject);
+        let drawn = Transcript::with_capacity(Arc::new(lexer), limits.blocks_per_subject);
+        let was = std::mem::replace(&mut self.transcript, drawn);
         self.highlights = highlights; // drops answers for the old content revision
         self.authors.clear();
         for at in 0..self.records.len() {
@@ -1304,8 +1305,7 @@ impl SubjectState {
         self.transcript
             .set_earlier_dropped(self.truncated || self.start.is_some());
         self.transcript.restore_runtime(runtime);
-        // Nothing lands on an unseen row by being drawn again.
-        self.transcript.landed();
+        self.transcript.drawn_again(&was);
         self.revision = self.revision.wrapping_add(1);
         transcript::Update {
             dirty: self

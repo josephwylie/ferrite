@@ -226,6 +226,17 @@ impl Transcript {
         std::mem::take(&mut self.landed)
     }
 
+    /// Nothing landed on an unseen row by its being drawn again, but on a
+    /// compaction: words told whole since may make a report that changed no
+    /// phase in `was` one that does, which settles it.
+    pub(crate) fn drawn_again(&mut self, was: &Transcript) {
+        let runs = |block: &&Block| matches!(&block.body, Body::Compaction(it) if it.running);
+        let ran: BTreeSet<_> = was.unseen().iter().filter(runs).map(|row| row.id).collect();
+        let unseen = self.unseen().iter();
+        let settled = unseen.filter(|row| ran.contains(&row.id) && !runs(row));
+        self.landed = settled.map(|row| row.id).collect();
+    }
+
     /// How long `call` ran is known now, which its row shows.
     pub(crate) fn timed(&mut self, call: &str) {
         let of = |block: &&Block| block.body.call().is_some_and(|of| of == call);

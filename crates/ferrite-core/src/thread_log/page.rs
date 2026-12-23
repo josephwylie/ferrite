@@ -275,6 +275,10 @@ impl Reports {
             }
             _ => {}
         }
+        // The end of a turn leaves it running.
+        if self == Self::Compacting {
+            return self;
+        }
         match record {
             Record::TurnEnded { .. }
             | Record::Closed { .. }
@@ -387,6 +391,27 @@ mod tests {
             compacted(&[THINKING, &a, THINKING, &b, THINKING, &c]),
             [THINKING, &delta("ab"), THINKING, &c]
         );
+    }
+
+    #[test]
+    fn the_report_that_settles_a_compaction_no_turn_runs_stays() {
+        let delta = |kind| {
+            format!(
+                r#"{{"type":"activity","observation":{{"kind":"main_content","id":"{kind}","event":{{"kind":"{kind}","text":"a"}}}}}}"#
+            )
+        };
+        let (thought, text) = (delta("thinking_delta"), delta("text_delta"));
+        let lines = [
+            r#"{"type":"progress","event":{"kind":"phase","phase":"compacting","detail":""}}"#,
+            r#"{"type":"closed","reason":"exited"}"#,
+            &thought,
+            THINKING,
+            &text,
+            THINKING,
+            &text,
+            THINKING,
+        ];
+        assert_eq!(compacted(&lines).len(), lines.len());
     }
 
     #[test]
