@@ -805,7 +805,7 @@ impl<'a> ThreadView<'a> {
     pub fn prompt_title(&self) -> Option<String> {
         match self.stand_in {
             Some(held) => held.digest.prompt_title.clone(),
-            None => ferrite_core::digest::prompt_title(self.transcript()),
+            None => self.activity.main().prompt_title(),
         }
     }
 

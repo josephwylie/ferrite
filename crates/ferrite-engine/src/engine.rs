@@ -41,7 +41,7 @@ use crate::session::SessionLifecycle;
 use crate::store::{Store, ThreadWriter};
 use crate::suggest::Suggestion;
 use ferrite_core::thread_log::page::Place;
-use ferrite_core::transcript::{Body, Input, Transcript, Update};
+use ferrite_core::transcript::{Input, Transcript, Update};
 use crate::workspace;
 use crate::workspace::follow::{Follow, Move};
 use crate::workspace::registry::{self, Registry};
@@ -890,9 +890,8 @@ impl Start {
     /// Say `notice`, unless its Thread was told it already: what is still so
     /// at each reopening is said at the first.
     fn say(&mut self, notice: String) {
-        let view = self.activity.view();
-        let mut said = view.main().transcript().blocks().iter();
-        if !said.any(|block| matches!(&block.body, Body::Notice(text) if *text == notice)) {
+        let rows = self.activity.view().main().rows();
+        if !rows.iter().any(|row| row.notice() == Some(&notice)) {
             self.take(ActivityInput::Main {
                 input: Input::Notice(notice),
                 at: ferrite_core::clock::instant(),
@@ -1300,15 +1299,10 @@ impl Thread {
     /// Main asks alone beside a turn of Main's; with no turn, Main reads as
     /// busy only because its Session waits on it.
     fn main_stopped(&self) -> bool {
-        use ferrite_core::transcript::{tools::awaits_subagent, Body, ToolState};
+        use ferrite_core::transcript::tools::awaits_subagent;
         let view = self.activity.view();
         let transcript = view.main().transcript();
-        let calls = || {
-            transcript.blocks().iter().filter_map(|block| match &block.body {
-                Body::Tool(tool) if tool.state == ToolState::Running && !tool.in_background() => Some(tool),
-                _ => None,
-            })
-        };
+        let calls = || transcript.running_tools().filter(|tool| !tool.in_background());
         let awaits_subagent_now = || calls().any(|tool| awaits_subagent(&tool.name));
         // Claude keeps a call back behind one that asks, and it reads as
         // running all the same: only its progress says it runs. An MCP

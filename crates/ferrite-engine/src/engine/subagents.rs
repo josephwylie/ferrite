@@ -22,7 +22,6 @@ use ferrite_core::pane_update::PaneUpdate;
 use ferrite_core::provider::Provider;
 use ferrite_core::runtime_mode::RuntimeMode;
 use ferrite_core::transcript::tools::starts_subagent;
-use ferrite_core::transcript::Body;
 use ferrite_core::{DecisionAnswer, SessionEvent, ThreadId, TurnOutcome};
 use serde::{Deserialize, Serialize};
 
@@ -1255,21 +1254,9 @@ fn find_open_spawn_call(thread: &Thread) -> Option<String> {
     let view = thread.activity.view();
     let aliased: std::collections::HashSet<String> =
         view.invocations().map(|(native, _)| native).collect();
-    view.main()
-        .transcript()
-        .blocks()
-        .iter()
-        .rev()
-        .find_map(|block| match &block.body {
-            Body::Tool(tool)
-                if starts_subagent(&tool.name)
-                    && tool.state == ferrite_core::transcript::ToolState::Running
-                    && !aliased.contains(&tool.call) =>
-            {
-                Some(tool.call.clone())
-            }
-            _ => None,
-        })
+    let mut running = view.main().transcript().running_tools().rev();
+    let open = running.find(|tool| starts_subagent(&tool.name) && !aliased.contains(&tool.call));
+    open.map(|tool| tool.call.clone())
 }
 
 fn short_description(task: &str) -> String {

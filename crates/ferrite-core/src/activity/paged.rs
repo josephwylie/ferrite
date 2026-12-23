@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
+use super::gone::Gone;
 use super::ids::Ids;
 use super::{
     Activity, ActivityInput, ActivityLimits, ActivityUpdate, AgentInfo, AgentKey, AgentRan,
@@ -27,8 +28,8 @@ struct Known {
     discovered: u64,
     last_heard: u64,
     ran: Option<AgentRan>,
-    /// A page of no lines, where the log ends: what it goes on from while
-    /// nobody reads it.
+    /// What it goes on from while nobody reads it: a page of no lines, where
+    /// the log ends, or the last piece while its last row is unfinished.
     rest: Page,
 }
 
@@ -41,10 +42,13 @@ pub struct ToldIds {
     runtime: RuntimeState,
     seen: Ids,
     retracted: Ids,
+    /// What its rows before the page say.
+    gone: Gone,
 }
 
 impl ToldIds {
-    pub(super) fn of(state: &SubjectState) -> Self {
+    /// `start`: where the page does.
+    pub(super) fn of(state: &SubjectState, start: Place) -> Self {
         let mut runtime = RuntimeState::capture(state);
         // They show on rows, and come with the page that draws those.
         runtime.timings.clear();
@@ -53,6 +57,7 @@ impl ToldIds {
             runtime,
             seen: state.seen.clone(),
             retracted: state.retracted.clone(),
+            gone: state.gone_before(start),
         }
     }
 }
@@ -211,13 +216,16 @@ impl Activity {
     }
 
     /// Nobody reads `subject`, a Subagent, any more: hold none of its rows but
-    /// those that are still open, and go on from there.
+    /// those that are still open, and go on from there. A last row
+    /// that is unfinished goes with the next cut.
     pub(super) fn hide(&mut self, subject: &Subject) {
         let at = Place::at(self.unsaid());
         let limits = self.limits;
         if let Some(state) = self.state_mut(subject) {
             state.hidden = true;
-            state.cut(at, state.unread(), limits);
+            if !state.transcript.unfinished() {
+                state.cut(at, state.unread(), limits);
+            }
         }
     }
 
@@ -356,6 +364,7 @@ impl SubjectState {
         self.coverage = told.coverage;
         self.seen = told.seen;
         self.retracted = told.retracted;
+        self.gone = told.gone;
         self.revision = was.revision.wrapping_add(1);
         let evicted: Vec<_> = was
             .transcript
@@ -364,6 +373,7 @@ impl SubjectState {
             .map(|block| block.id)
             .collect();
         self.redraw(was.records, was.transcript.drafts(), limits);
+        self.gone.has_back(self.transcript.unseen());
         self.transcript
             .set_earlier_dropped(self.truncated || self.start.is_some());
         crate::transcript::Update {

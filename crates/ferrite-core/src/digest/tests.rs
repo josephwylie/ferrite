@@ -9,6 +9,12 @@ use crate::provider::Provider;
 use crate::transcript::Input;
 use crate::{SessionEvent, ThreadId, ToolResult};
 
+/// The Wall card of a Thread that holds all of its history.
+fn wall_card(transcript: &Transcript, decision: Option<&Decision>) -> WallCard {
+    let rows: Vec<Row> = transcript.rows().collect();
+    WallCard::of(transcript, &rows, decision)
+}
+
 /// A Thread's Activity with a live Session, the operator's prompt out.
 fn asked(prompt: &str) -> Activity {
     let mut activity = Activity::default();
@@ -317,7 +323,7 @@ fn the_wall_card_folds_progress_result_and_context_lines() {
             .count(),
         3
     );
-    let card = WallCard::of(&transcript, None);
+    let card = wall_card(&transcript, None);
     assert_eq!(card.working.as_str(), "Working");
 
     // A red suite flips the folded flag and folds the failing line —
@@ -333,7 +339,7 @@ fn the_wall_card_folds_progress_result_and_context_lines() {
         is_error: true,
         result: ToolResult::Opaque,
     }));
-    let red = WallCard::of(&transcript, None);
+    let red = wall_card(&transcript, None);
     assert!(red.tests_failing);
     assert_eq!(red.failing_count, Some(2));
 
@@ -351,7 +357,7 @@ fn the_wall_card_folds_progress_result_and_context_lines() {
         suggestions: vec![],
     };
     assert_eq!(
-        WallCard::of(&transcript, Some(&decision))
+        wall_card(&transcript, Some(&decision))
             .context
             .as_str(),
         "Bash \u{b7} gh issue close 212"
@@ -364,7 +370,7 @@ fn the_wall_card_folds_progress_result_and_context_lines() {
         reason: "claude CLI exited with code 1".into(),
     }));
     assert_eq!(
-        WallCard::of(&closed, None).context.as_str(),
+        wall_card(&closed, None).context.as_str(),
         "claude CLI exited with code 1"
     );
 }
@@ -403,7 +409,7 @@ fn every_decision_surface_shares_one_subject_derivation() {
     // The wall's alert context runs through the same derivation.
     let transcript = Transcript::default();
     assert_eq!(
-        WallCard::of(&transcript, Some(&unreadable))
+        wall_card(&transcript, Some(&unreadable))
             .context
             .as_str(),
         "unreadable permission request"

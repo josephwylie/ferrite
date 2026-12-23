@@ -11,10 +11,12 @@ use crate::progress::{Phase, Progress, ProgressEvent};
 use crate::thread_log::page::Place;
 use crate::{Hunk, RateLimits, SessionEvent, ToolResult, TurnOutcome};
 
+mod gist;
 mod highlight;
 mod markdown;
 mod standing;
 pub mod tools;
+pub use gist::{Gist, Row, Tally};
 pub use highlight::{language_for_path, tokens as highlight_tokens, Lexer};
 use markdown::OpenSection;
 pub(crate) use standing::{Open, Standing};
@@ -675,6 +677,13 @@ pub fn line_diff(old: &str, new: &str) -> Vec<String> {
         }
     }
     lines
+}
+
+impl Block {
+    /// A turn's end that has yet to be told how long the turn took.
+    fn is_untimed(&self) -> bool {
+        matches!(&self.body, Body::TurnEnd(end) if !end.completed() && end.elapsed_ms.is_none())
+    }
 }
 
 impl Diff {
@@ -1483,6 +1492,7 @@ impl Runtime {
         self.prompted = self.prompted.max(other.prompted);
         self.running_calls.extend(other.running_calls);
         self.output_tails.extend(other.output_tails);
+        self.test_counts.extend(other.test_counts);
     }
 }
 
@@ -1764,6 +1774,7 @@ impl Transcript {
     pub(crate) fn restore_runtime(&mut self, runtime: Runtime) {
         self.progress = runtime.progress;
         self.output_tails = runtime.output_tails;
+        self.test_counts = runtime.test_counts;
         for block in &mut self.blocks {
             if let Body::Tool(tool) = &mut block.body {
                 match tool.state {
@@ -1798,9 +1809,6 @@ impl Transcript {
         // replay: keep what was seen.
         for (call, at) in runtime.settled_at {
             self.settled_at.entry(call).or_insert(at);
-        }
-        for (call, count) in runtime.test_counts {
-            self.test_counts.entry(call).or_insert(count);
         }
         self.turn_diff = runtime.turn_diff;
         self.usage_details = runtime.usage_details;
@@ -1958,20 +1966,6 @@ impl Transcript {
             .iter()
             .find(|block| matches!(block.body, Body::Prompt(_)))
             .and_then(|block| block.sent_at.as_deref())
-    }
-
-    /// When the newest prompt went out or turn ended, in milliseconds since
-    /// the epoch on the clock that stamped it: what `Store::last_activity`
-    /// reads off a log's tail, for a Thread whose log is on another machine.
-    pub fn last_activity_ms(&self) -> Option<i64> {
-        self.blocks().iter().rev().find_map(|block| {
-            let stamp = match &block.body {
-                Body::Prompt(_) => block.sent_at.as_deref(),
-                Body::TurnEnd(end) => end.completed_at.as_deref(),
-                _ => None,
-            }?;
-            crate::clock::parse_local(stamp).map(|at| at.timestamp_millis())
-        })
     }
 
     /// How many turns have ended in this window.
@@ -2262,6 +2256,11 @@ impl Transcript {
         shown
     }
 
+    /// Every row it has, those that do not show first.
+    pub(crate) fn held(&self) -> &[Block] {
+        &self.blocks
+    }
+
     /// The rows that do not show.
     pub(crate) fn unseen(&self) -> &[Block] {
         &self.blocks[..self.unseen]
@@ -2340,17 +2339,16 @@ impl Transcript {
                 // observation times it. A completed turn ends without a row,
                 // so the observation is its stamp.
                 if let Some(block) = self.blocks.last_mut() {
-                    if let Body::TurnEnd(end) = &mut block.body {
-                        if !end.completed() && end.elapsed_ms.is_none() {
-                            end.elapsed_ms = Some(elapsed_ms);
-                            end.completed_at = Some(completed_at);
-                            end.input_tokens = input_tokens;
-                            end.output_tokens = output_tokens;
-                            return Update {
-                                dirty: vec![block.id],
-                                ..Update::default()
-                            };
-                        }
+                    let untimed = block.is_untimed();
+                    if let (Body::TurnEnd(end), true) = (&mut block.body, untimed) {
+                        end.elapsed_ms = Some(elapsed_ms);
+                        end.completed_at = Some(completed_at);
+                        end.input_tokens = input_tokens;
+                        end.output_tokens = output_tokens;
+                        return Update {
+                            dirty: vec![block.id],
+                            ..Update::default()
+                        };
                     }
                 }
                 Update {

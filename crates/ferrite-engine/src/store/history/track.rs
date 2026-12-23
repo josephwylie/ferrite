@@ -58,14 +58,6 @@ struct Call {
     tool: bool,
 }
 
-/// A turn of Main's.
-#[derive(Debug)]
-struct Turn {
-    at: u64,
-    /// The id its prompt was sent under, which a rewind names it by.
-    prompt_id: Option<String>,
-}
-
 /// One Subject's history.
 #[derive(Debug)]
 pub(super) struct Track {
@@ -82,7 +74,6 @@ pub(super) struct Track {
     status_set: Option<Run>,
     /// The prompt of the turn that runs.
     prompt: Option<Run>,
-    turns: Vec<Turn>,
     /// The line that last made two names of it one.
     pub joined: u64,
 }
@@ -97,7 +88,6 @@ impl Track {
             items: HashMap::new(),
             status_set: None,
             prompt: None,
-            turns: Vec::new(),
             joined: 0,
         }
     }
@@ -112,6 +102,13 @@ impl Track {
     pub fn piece_of(&self, at: u64) -> usize {
         let after = self.pieces.partition_point(|piece| piece.start <= at);
         after.saturating_sub(1)
+    }
+
+    /// Its line at `at`.
+    pub fn line_at(&self, at: Place) -> Option<Run> {
+        let lines = &self.pieces[self.piece_of(at.offset())].lines;
+        let found = lines.binary_search_by_key(&at.offset(), |line| line.at);
+        found.ok().map(|found| lines[found])
     }
 
     pub fn take(&mut self, line: Run) {
@@ -212,7 +209,6 @@ impl Track {
         let changed = effect.changes.iter().filter_map(|item| self.items.get(item));
         let input = effect.input.as_ref();
         let first = match input {
-            Some(Input::Rewind { prompt, .. }) => Some(self.prompted_at(prompt)),
             // These find no row to change either way.
             Some(Input::Event(
                 SessionEvent::ToolOutputDelta { .. }
@@ -225,22 +221,15 @@ impl Track {
                 gone.map(|(_, call)| call.start.at)
             }
         };
-        let first = changed.copied().chain(first).min()?;
+        let cut = effect.rewinds.map(Place::offset);
+        let first = changed.copied().chain(first).chain(cut).min()?;
         // What a piece begins with parts it from the one before. That may go.
         Some(self.piece_of(first.saturating_sub(1)))
-    }
-
-    /// Where prompt `id` is. One not here came before everything that is.
-    fn prompted_at(&self, id: &str) -> u64 {
-        let mut turns = self.turns.iter();
-        let named = turns.find(|turn| turn.prompt_id.as_deref() == Some(id));
-        named.map_or(0, |turn| turn.at)
     }
 
     /// Forget what a rewind to before `at` drops.
     fn rewind(&mut self, at: u64, by: u64) {
         self.prompt = None;
-        self.turns.retain(|turn| turn.at < at);
         self.items.retain(|_, item| *item < at);
         self.calls.retain(|_, call| call.start.at < at);
         for piece in &mut self.pieces {
@@ -258,9 +247,8 @@ impl Track {
     /// at `landed`.
     pub fn hear(&mut self, line: Run, effect: Effect, landed: Vec<Place>) {
         self.take(line);
-        if let Some(Input::Rewind { prompt, .. }) = &effect.input {
-            self.rewind(self.prompted_at(prompt), line.at);
-            return;
+        if let Some(cut) = effect.rewinds {
+            return self.rewind(cut.offset(), line.at);
         }
         let call = effect.input.as_ref().and_then(|input| self.call_of(input));
         let call = call.map(|(_, call)| call);
@@ -303,21 +291,9 @@ impl Track {
         for item in effect.adds {
             self.items.entry(item).or_insert(line.at);
         }
-        match effect.input {
-            Some(Input::Prompt(_) | Input::Wake(_)) => self.turns.push(Turn {
-                at: line.at,
-                prompt_id: None,
-            }),
-            Some(Input::PromptObservation { prompt_id, .. }) => {
-                if let Some(turn) = self.turns.last_mut() {
-                    turn.prompt_id = prompt_id;
-                }
-            }
-            Some(Input::Event(SessionEvent::ToolStarted { id, name, .. })) => {
-                let tool = !visual::is_tool(&name) && !next_steps::is_tool(&name);
-                self.calls.entry(id).or_insert(Call { start: line, tool });
-            }
-            _ => {}
+        if let Some(Input::Event(SessionEvent::ToolStarted { id, name, .. })) = effect.input {
+            let tool = !visual::is_tool(&name) && !next_steps::is_tool(&name);
+            self.calls.entry(id).or_insert(Call { start: line, tool });
         }
     }
 
@@ -333,7 +309,5 @@ impl Track {
             let first = self.items.entry(item).or_insert(at);
             *first = at.min(*first);
         }
-        self.turns.extend(other.turns);
-        self.turns.sort_by_key(|turn| turn.at);
     }
 }

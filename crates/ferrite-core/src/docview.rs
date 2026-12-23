@@ -4,7 +4,9 @@
 //! A cell's size is the whole input, so resizing the grid re-renders every
 //! Pane at the altitude its cell can carry.
 
-use crate::transcript::{Body, ToolBlock, ToolState, Transcript};
+use serde::{Deserialize, Serialize};
+
+use crate::transcript::{Row, ToolBlock, ToolState, Transcript};
 
 /// What L2 shows: the Thread's work, without reading the Thread.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -40,10 +42,18 @@ pub struct FileChange {
 /// result line reported one, so a chip can say `✓ 41` rather than only
 /// pass/fail. `None` is the honest fallback: a line with no number keeps
 /// the countless chip.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Tests {
     Passed { count: Option<usize> },
     Failed { count: Option<usize> },
+}
+
+/// How a call that ran a test suite left it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TestRun {
+    /// It was stopped, or its stream ended: it passed nothing.
+    Unfinished,
+    Ended(Tests),
 }
 
 impl Instruments {
@@ -56,79 +66,82 @@ impl Instruments {
     /// Panes ever dips, the deepening is instruments folded incrementally
     /// on `apply` — its own ticket, not a render-side cache.
     pub fn of(transcript: &Transcript) -> Self {
-        let mut instruments = Instruments::default();
-        for block in transcript.blocks() {
-            let Body::Tool(tool) = &block.body else {
-                continue;
-            };
-            for diff in &tool.diffs {
-                instruments.added += diff.added;
-                instruments.removed += diff.removed;
-                match instruments
-                    .changed
-                    .iter_mut()
-                    .find(|file| file.path == diff.path)
-                {
-                    Some(file) => {
-                        file.added += diff.added;
-                        file.removed += diff.removed;
-                    }
-                    None => instruments.changed.push(FileChange {
-                        path: diff.path.clone(),
-                        added: diff.added,
-                        removed: diff.removed,
-                    }),
-                }
-            }
-            match &tool.state {
-                ToolState::Running => {
-                    instruments.running += 1;
-                    // The newest still-running call wins the activity line —
-                    // and names its call id, so the activity row can look up
-                    // the call's clock.
-                    instruments.activity = Some(activity_line(tool));
-                    instruments.running_call = Some(tool.call.clone());
-                }
-                // The newest run wins: a Pane flying a stale red flag is
-                // worse than one flying none, and a run that never finished
-                // (stopped, or its stream ended) passed nothing.
-                ToolState::Unavailable | ToolState::Stopped if is_test_run(tool) => {
-                    instruments.tests = None
-                }
-                state if is_test_run(tool) => {
-                    instruments.tests =
-                        Some(match state {
-                            // The runner's own tally, wherever its output put
-                            // it (cargo: the closing `test result:` line).
-                            ToolState::Failed(message) => Tests::Failed {
-                                count: tool
-                                    .output
-                                    .as_ref()
-                                    .and_then(|output| {
-                                        output.text.lines().rev().find_map(|line| {
-                                            test_count(line, &["failed", "failing"])
-                                        })
-                                    })
-                                    .or_else(|| test_count(message, &["failed", "failing"])),
-                            },
-                            _ => Tests::Passed {
-                                count: tool.result_line.as_deref().and_then(passed_count),
-                            },
-                        })
-                }
-                _ => {}
-            }
+        let rows: Vec<Row> = transcript.rows().collect();
+        let changed = changed_files(&rows);
+        let mut running = transcript.running_tools();
+        // The newest still-running call wins the activity line.
+        let newest = running.next_back();
+        let count = running.count() + usize::from(newest.is_some());
+        Self {
+            added: changed.iter().map(|file| file.added).sum(),
+            removed: changed.iter().map(|file| file.removed).sum(),
+            changed,
+            tests: latest_tests(&rows),
+            running: count,
+            activity: newest
+                .map(activity_line)
+                .or_else(|| transcript.progress().caption()),
+            // For the activity row to look up the call's clock.
+            running_call: newest.map(|tool| tool.call.clone()),
         }
-        if instruments.activity.is_none() {
-            instruments.activity = transcript.progress().caption();
-        }
-        instruments
     }
 
     /// How many distinct files this Thread has touched.
     pub fn files(&self) -> usize {
         self.changed.len()
     }
+}
+
+/// Every file `rows` changed, in first-touch order.
+pub fn changed_files(rows: &[Row]) -> Vec<FileChange> {
+    let mut changed: Vec<FileChange> = Vec::new();
+    for (path, added, removed) in rows.iter().flat_map(|row| row.changed()) {
+        match changed.iter_mut().find(|file| file.path == path) {
+            Some(file) => {
+                file.added += added;
+                file.removed += removed;
+            }
+            None => changed.push(FileChange {
+                path: path.to_owned(),
+                added,
+                removed,
+            }),
+        }
+    }
+    changed
+}
+
+/// How the newest test run of `rows` ended. A Pane flying a stale red flag is
+/// worse than one flying none, so one that never finished clears it.
+pub fn latest_tests(rows: &[Row]) -> Option<Tests> {
+    match rows.iter().rev().find_map(|row| row.test_run())? {
+        TestRun::Ended(tests) => Some(tests),
+        TestRun::Unfinished => None,
+    }
+}
+
+/// How `tool` left the test suite it ran. `None` for one that runs on, and for
+/// a call that ran none.
+pub(crate) fn test_run(tool: &ToolBlock) -> Option<TestRun> {
+    if tool.state == ToolState::Running || !is_test_run(tool) {
+        return None;
+    }
+    let failed = |line: &str| test_count(line, &["failed", "failing"]);
+    Some(match &tool.state {
+        ToolState::Unavailable | ToolState::Stopped => TestRun::Unfinished,
+        // The runner's own tally, wherever its output put it (cargo: the
+        // closing `test result:` line).
+        ToolState::Failed(message) => TestRun::Ended(Tests::Failed {
+            count: tool
+                .output
+                .as_ref()
+                .and_then(|output| output.text.lines().rev().find_map(failed))
+                .or_else(|| failed(message)),
+        }),
+        _ => TestRun::Ended(Tests::Passed {
+            count: tool.result_line.as_deref().and_then(passed_count),
+        }),
+    })
 }
 
 /// `41 passed (41)` → 41 — the pass count a runner's own result line

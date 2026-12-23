@@ -1,0 +1,222 @@
+//! What is asked of a Subject's whole history, however few of its rows are
+//! here: of a row that was let go of its `Gist` stays.
+
+use serde::{Deserialize, Serialize};
+
+use super::{SubjectState, SubjectView};
+use crate::thread_log::page::Place;
+use crate::transcript::{Block, BlockId, Body, Gist, Row, Transcript};
+
+/// What the rows a Subject let go of still say.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(super) struct Gone {
+    /// In row order, and none of a row that is here.
+    gists: Vec<Gist>,
+    closing: Closing,
+}
+
+/// The prose that closes a run of rows. They may be told in any order, and a
+/// row more than once.
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Closing {
+    /// The last row that ended whatever was said before it.
+    after: Option<BlockId>,
+    /// What was said since, in row order.
+    said: Vec<Said>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Said {
+    row: BlockId,
+    /// The item it is of, which may yet be taken back.
+    item: Option<String>,
+    text: String,
+}
+
+impl Closing {
+    /// `row`, of `item`, is one of them.
+    fn hear(&mut self, row: &Block, item: Option<String>) {
+        match &row.body {
+            Body::TurnEnd(_) | Body::Meta(_) => {}
+            Body::Paragraph { spans } | Body::Heading { spans, .. } | Body::Bullet { spans } => {
+                let text = spans.iter().map(|span| span.text.as_str()).collect();
+                let row = row.id;
+                self.say(Said { row, item, text });
+            }
+            _ => self.end(row.id),
+        }
+    }
+
+    fn say(&mut self, said: Said) {
+        if self.after >= Some(said.row) {
+            return;
+        }
+        match self.said.binary_search_by_key(&said.row, |it| it.row) {
+            Ok(at) => self.said[at] = said,
+            Err(at) => self.said.insert(at, said),
+        }
+    }
+
+    fn end(&mut self, row: BlockId) {
+        self.after = self.after.max(Some(row));
+        self.said.retain(|said| said.row > row);
+    }
+
+    fn join(&mut self, other: Self) {
+        for said in other.said {
+            self.say(said);
+        }
+        if let Some(row) = other.after {
+            self.end(row);
+        }
+    }
+
+    fn last(&self) -> Option<BlockId> {
+        self.said.last().map(|said| said.row).or(self.after)
+    }
+
+    fn words(&self) -> Option<String> {
+        let said: Vec<_> = self.said.iter().map(|said| said.text.as_str()).collect();
+        let words = said.join("\n");
+        (!words.trim().is_empty()).then_some(words)
+    }
+}
+
+impl Gone {
+    fn find(&self, row: BlockId) -> Result<usize, usize> {
+        self.gists.binary_search_by_key(&row, Gist::row)
+    }
+
+    fn take(&mut self, rows: &[Block]) {
+        for gist in rows.iter().filter_map(Gist::of) {
+            match self.find(gist.row()) {
+                Ok(at) => self.gists[at] = gist,
+                Err(at) => self.gists.insert(at, gist),
+            }
+        }
+    }
+
+    /// `rows` are here.
+    pub(super) fn has_back(&mut self, rows: &[Block]) {
+        for row in rows {
+            if let Ok(at) = self.find(row.id) {
+                self.gists.remove(at);
+            }
+        }
+    }
+
+    /// A rewind to before `prompt` is about to cut `held`. One that is not
+    /// there takes all of it, so what it has from before `prompt` stays here.
+    pub(super) fn rewind(&mut self, prompt: &str, held: &Transcript) {
+        let named = |row: &Row| row.prompt_id() == Some(prompt);
+        let cut = self.gists.iter().map(Row::Gone).find(named);
+        if let Some(cut) = cut.map(|row| row.id()) {
+            self.take(held.unseen());
+            let stays = self.gists.partition_point(|gist| gist.row() < cut);
+            self.gists.truncate(stays);
+            self.closing = Closing::default();
+        } else if !held.rows().any(|row| named(&row)) {
+            *self = Self::default();
+        }
+    }
+
+    /// `items` were taken back.
+    pub(super) fn retract(&mut self, items: &[String]) {
+        let of = |said: &Said| said.item.as_ref().is_some_and(|item| items.contains(item));
+        self.closing.said.retain(|said| !of(said));
+    }
+
+    /// Two names are one Subject, and `other` is what the rows of one said.
+    pub(super) fn join(&mut self, other: Self) {
+        self.gists.extend(other.gists);
+        self.gists.sort_by_key(Gist::row);
+        self.closing.join(other.closing);
+    }
+}
+
+impl SubjectState {
+    /// All its rows are about to be let go of.
+    pub(super) fn let_go(&mut self) {
+        self.gone.closing = self.closing();
+        self.gone.take(self.transcript.held());
+    }
+
+    /// What its rows before `start` say, for a page that starts there.
+    pub(super) fn gone_before(&self, start: Place) -> Gone {
+        let mut gone = self.gone.clone();
+        gone.take(self.transcript.held());
+        let before = gone.gists.partition_point(|gist| gist.row().line() < start);
+        gone.gists.truncate(before);
+        // What a page begins with ends whatever was said before it.
+        let closing = self.closing();
+        let begun = closing.last().is_some_and(|row| row.line() >= start);
+        gone.closing = if begun { Closing::default() } else { closing };
+        gone
+    }
+
+    fn rows(&self) -> Vec<Row<'_>> {
+        let gone = self.gone.gists.iter().map(Row::Gone);
+        let mut rows: Vec<_> = gone.chain(self.transcript.rows()).collect();
+        // One from before the rest may be here still.
+        if !self.gone.gists.is_empty() {
+            rows.sort_by_key(Row::id);
+        }
+        rows
+    }
+
+    fn closing(&self) -> Closing {
+        let mut closing = self.gone.closing.clone();
+        for row in self.transcript.held() {
+            let line = row.id.line().offset();
+            let begun = self.records.binary_search_by_key(&line, |it| it.sequence);
+            let item = begun.ok().and_then(|at| self.records[at].content_id.clone());
+            closing.hear(row, item);
+        }
+        closing
+    }
+}
+
+/// Where a rewind to before a prompt cuts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RewindTarget {
+    pub prompt: BlockId,
+    /// How many prompts the cut takes, that one among them.
+    pub dropped: u64,
+    /// The id of the last prompt there is.
+    pub latest: Option<String>,
+}
+
+impl<'a> SubjectView<'a> {
+    /// Every row of its history that says something once it is let go of, and
+    /// all that are here, oldest first.
+    pub fn rows(self) -> Vec<Row<'a>> {
+        self.state.rows()
+    }
+
+    /// What a Thread with no title is called: its first prompt, shortened.
+    pub fn prompt_title(self) -> Option<String> {
+        // No prompt that is here comes before one let go of.
+        let gone = self.state.gone.gists.iter().map(Row::Gone);
+        let mut rows = gone.chain(self.state.transcript.rows());
+        rows.find_map(Row::title)
+    }
+
+    /// The prose that closes its history: its answer, after whatever it ran.
+    pub fn last_words(self) -> Option<String> {
+        self.state.closing().words()
+    }
+
+    /// The first prompt sent under `id`: an older log's echo of it shares the
+    /// id (`Transcript::truncate_from`).
+    pub fn rewind_target(self, id: &str) -> Option<RewindTarget> {
+        let rows = self.rows();
+        let prompts: Vec<_> = rows.iter().filter(|row| row.is_prompt()).collect();
+        let named = |row: &&Row| row.prompt_id() == Some(id);
+        let at = prompts.iter().position(named)?;
+        Some(RewindTarget {
+            prompt: prompts[at].id(),
+            dropped: (prompts.len() - at) as u64,
+            latest: prompts.last()?.prompt_id().map(str::to_owned),
+        })
+    }
+}

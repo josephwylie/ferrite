@@ -203,6 +203,9 @@ impl Transcript {
             Input::Event(SessionEvent::ToolStarted { id, name, .. }) => {
                 !crate::next_steps::is_tool(name)
                     && !self.draws(id)
+                    // An answer reads on across one that draws no row, and
+                    // is one page's.
+                    && super::tools::policy(name).grouping != super::tools::Grouping::StateOnly
                     // What says when a prompt was sent comes after it.
                     && !matches!(self.blocks.last(), Some(Block { body: Body::Prompt(_), .. }))
             }

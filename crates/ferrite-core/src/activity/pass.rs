@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use super::paged::{Roster, ToldIds};
 use super::{
-    Activity, ActivityEvent, ActivityLimits, AgentKey, AgentStatus, ExecutionEvent, Record, Start,
-    Subject, SubjectState,
+    Activity, ActivityEvent, ActivityLimits, ActivityView, AgentKey, AgentStatus, ExecutionEvent,
+    Record, Start, Subject, SubjectState,
 };
 use crate::thread_log::page::{Line, Page, Place};
 use crate::transcript::{self, Input, Open};
@@ -30,6 +30,9 @@ pub struct Effect {
     pub sets_status: bool,
     /// Whether a turn that has its prompt runs after it, if it says.
     pub prompts: Option<bool>,
+    /// Where the prompt it goes back to before stands, for a rewind. One not
+    /// known came before all that is.
+    pub rewinds: Option<Place>,
     /// What its Transcript takes, unless it is of the Subject alone.
     pub input: Option<Input>,
 }
@@ -42,6 +45,7 @@ impl Effect {
             changes: Vec::new(),
             sets_status,
             prompts: None,
+            rewinds: None,
             input: None,
         }
     }
@@ -70,6 +74,7 @@ impl Effect {
                     )
             ),
             prompts: transcript::prompts(&input, None),
+            rewinds: None,
             input: Some(input),
         }
     }
@@ -117,7 +122,14 @@ impl Pass {
     /// who a Subagent is.
     pub fn effect(&self, input: Input) -> Option<Effect> {
         let Input::Event(SessionEvent::Activity(event)) = input else {
-            return Some(Effect::of(Subject::Main, input));
+            let rewinds = match &input {
+                Input::Rewind { prompt, .. } => Some(self.prompted_at(prompt)),
+                _ => None,
+            };
+            return Some(Effect {
+                rewinds,
+                ..Effect::of(Subject::Main, input)
+            });
         };
         let (subject, id, event) = match event {
             ActivityEvent::MainContent { id, event } => (Subject::Main, id, event),
@@ -168,6 +180,11 @@ impl Pass {
         effect.adds.extend(adds);
         effect.changes.extend(changes);
         Some(effect)
+    }
+
+    fn prompted_at(&self, prompt: &str) -> Place {
+        let target = self.0.view().main().rewind_target(prompt);
+        target.map_or(Place::at(0), |target| target.prompt.line())
     }
 
     pub fn resolve(&self, key: &AgentKey) -> AgentKey {
@@ -238,9 +255,24 @@ impl Pass {
         Some(state.carried(&state.unread()))
     }
 
-    /// What `subject` was told by id so far.
-    pub fn told_ids(&self, subject: &Subject) -> Option<ToldIds> {
-        self.state(subject).map(ToldIds::of)
+    /// What `subject` was told by id so far, for its page that starts at
+    /// `start`.
+    pub fn told_ids(&self, subject: &Subject, start: Place) -> Option<ToldIds> {
+        let state = self.state(subject)?;
+        Some(ToldIds::of(state, start))
+    }
+
+    /// Whether the next line may finish the last row of `subject`, which only
+    /// its page goes on with.
+    pub fn unfinished(&self, subject: &Subject) -> bool {
+        let state = self.state(subject);
+        state.is_some_and(|state| state.transcript.unfinished())
+    }
+
+    /// Who the Thread's Subjects are and how they stand. Of their rows it has
+    /// what `SubjectView::rows` says.
+    pub fn view(&self) -> ActivityView<'_> {
+        self.0.view()
     }
 
     /// Which rows before the last cut of each Subject the line just heard
@@ -371,6 +403,7 @@ impl SubjectState {
     pub(super) fn cut(&mut self, at: Place, open: Open, limits: ActivityLimits) -> Carried {
         let carried = self.carried(&open);
         let kept = self.kept(&open);
+        self.let_go();
         let records = std::mem::take(&mut self.records).into_iter().enumerate();
         let records = records.filter(|(at, _)| kept.contains(at));
         self.records = records.map(|(_, record)| record).collect();
@@ -382,6 +415,7 @@ impl SubjectState {
         let runtime = self.transcript.runtime();
         self.transcript.shed();
         self.rebuild(limits);
+        self.gone.has_back(self.transcript.unseen());
         self.transcript.restore_runtime(runtime);
         carried
     }

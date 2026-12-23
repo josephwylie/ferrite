@@ -9,6 +9,7 @@ use crate::providers::{
     Cut, FilesRestored, ForkAck, ForkRequest, Forked, RewindAck, RewindRequest, Rewound,
 };
 use crate::store::ResumePoint;
+use ferrite_core::activity::{RewindTarget, SubjectView};
 
 /// How long an agent has to answer a rewind or a fork.
 const REWIND_TIMEOUT: Duration = Duration::from_secs(30);
@@ -61,10 +62,10 @@ impl Engine {
         edit: bool,
     ) -> Result<(), String> {
         let state = self.cuttable(thread)?;
-        let (text, dropped, latest) = target(state.transcript(), prompt)?;
+        let (text, target) = target(state.activity.view().main(), prompt)?;
         let request = RewindRequest {
             prompt: prompt.into(),
-            latest,
+            latest: target.latest,
             files,
             session: state.resume.clone(),
         };
@@ -73,7 +74,7 @@ impl Engine {
             Rewinding {
                 ask: Ask::Rewind(request),
                 text: Some(text),
-                dropped,
+                dropped: target.dropped,
                 edit,
                 asked: None,
             },
@@ -99,8 +100,8 @@ impl Engine {
         };
         let (text, dropped) = match prompt {
             Some(prompt) => {
-                let (text, dropped, _) = target(state.transcript(), prompt)?;
-                (Some(text), dropped)
+                let (text, target) = target(state.activity.view().main(), prompt)?;
+                (Some(text), target.dropped)
             }
             None => (None, 0),
         };
@@ -393,30 +394,15 @@ fn refusal(state: &Thread) -> Option<&'static str> {
     None
 }
 
-/// The prompt `prompt` names in `transcript`: its words as sent, how many
-/// prompts a cut there takes, and the id of the latest prompt the operator
-/// saw. The first prompt under that id (`Transcript::truncate_from`): an
-/// older log's echo of it shares the id and has lost its skill's `/name`.
-fn target(
-    transcript: &ferrite_core::transcript::Transcript,
-    prompt: &str,
-) -> Result<(String, u64, Option<String>), String> {
-    let blocks = transcript.blocks();
-    let at = blocks
-        .iter()
-        .position(|block| block.prompt_id.as_deref() == Some(prompt))
-        .ok_or_else(|| "that prompt can no longer be rewound to".to_string())?;
-    let ferrite_core::transcript::Body::Prompt(text) = &blocks[at].body else {
-        return Err("that is not a prompt".into());
-    };
-    let prompts = || {
-        blocks
-            .iter()
-            .filter(|block| matches!(block.body, ferrite_core::transcript::Body::Prompt(_)))
-    };
-    let dropped = prompts().filter(|block| block.id >= blocks[at].id).count() as u64;
-    let latest = prompts().last().and_then(|block| block.prompt_id.clone());
-    Ok((text.clone(), dropped, latest))
+/// The prompt `prompt` names in `main`: its words as sent, and where a cut
+/// before it goes.
+fn target(main: SubjectView, prompt: &str) -> Result<(String, RewindTarget), String> {
+    let target = main.rewind_target(prompt);
+    let sent = target.and_then(|target| {
+        let text = main.transcript().prompt(target.prompt)?;
+        Some((text.to_owned(), target))
+    });
+    sent.ok_or_else(|| "that prompt can no longer be rewound to".into())
 }
 
 /// A restore as a Notice says it: `2 files, +3 −7`.
@@ -446,21 +432,21 @@ mod tests {
     /// `/name`: the rewind names the prompt as sent, and takes both.
     #[test]
     fn a_rewind_names_the_prompt_as_sent_over_its_old_echo() {
-        let mut transcript = ferrite_core::transcript::Transcript::default();
+        let mut activity = Activity::default();
         for (text, id) in [
             ("earlier", "p0"),
             ("/skill-x just a test", "p1"),
             ("just a test", "p1"),
         ] {
-            transcript.apply(Input::Prompt(text.into()));
-            transcript.apply(Input::PromptObservation {
+            activity.apply(ActivityInput::Replay(Input::Prompt(text.into())));
+            activity.apply(ActivityInput::Replay(Input::PromptObservation {
                 sent_at: "12:48 pm".into(),
                 prompt_id: Some(id.into()),
-            });
+            }));
         }
-        let (text, dropped, latest) = target(&transcript, "p1").unwrap();
+        let (text, target) = target(activity.view().main(), "p1").unwrap();
         assert_eq!(text, "/skill-x just a test");
-        assert_eq!(dropped, 2);
-        assert_eq!(latest.as_deref(), Some("p1"));
+        assert_eq!(target.dropped, 2);
+        assert_eq!(target.latest.as_deref(), Some("p1"));
     }
 }

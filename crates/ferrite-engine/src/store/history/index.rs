@@ -14,6 +14,7 @@ use ferrite_core::SessionEvent;
 
 use super::track::{Piece, Track};
 use super::{read, Run};
+use crate::store::resumption::Resumption;
 
 /// Every Subject's history, by the name it goes by where the log ends.
 #[derive(Debug)]
@@ -63,6 +64,7 @@ pub(super) struct Index {
     piece: u64,
     pub pass: Pass,
     pub tracks: Tracks,
+    pub resumption: Resumption,
     /// The last line that says anything.
     pub last: Place,
 }
@@ -74,15 +76,17 @@ impl Index {
             piece,
             pass: Pass::default(),
             tracks: Tracks::new(),
+            resumption: Resumption::default(),
             last: Place::at(0),
         }
     }
 
     pub fn take(&mut self, line: Run, record: LogRecord) -> io::Result<()> {
+        let place = Place::at(line.at);
+        self.resumption.observe(place, record.as_ref());
         let Some(input) = record.input() else {
             return Ok(());
         };
-        let place = Place::at(line.at);
         self.last = place;
         let record = Line { place, record };
         match &input {
@@ -160,11 +164,16 @@ impl Index {
         self.page_of(subject, track, &track.pieces[pieces], next)
     }
 
-    /// A page of `subject` with no line in it, where the log ends at `end`:
-    /// what it goes on from while nobody reads it.
+    /// What `subject` goes on from while nobody reads it: a page with no line
+    /// in it, where the log ends at `end`. While its last row is unfinished it
+    /// is the last piece, which has what the next line joins.
     pub fn rest(&self, subject: &Subject, end: u64) -> io::Result<Page> {
         let met = Track::new(subject.clone());
         let track = self.tracks.of(subject).unwrap_or(&met);
+        if self.pass.unfinished(subject) {
+            let last = track.pieces.len() - 1;
+            return self.page(subject, track, last..last + 1);
+        }
         let carried = self.pass.carried(subject);
         let rest = track.piece_from(end, carried.expect("a Subject the fold knows"));
         self.page_of(subject, track, &[rest], None)
@@ -214,9 +223,10 @@ impl Index {
             lines: read(lines)?,
             owed: read(owed)?,
         };
-        let told = next.is_none().then(|| self.pass.told_ids(subject));
+        let start = Place::at(first.start);
+        let told = next.is_none().then(|| self.pass.told_ids(subject, start));
         let span = Span {
-            start: Place::at(first.start),
+            start,
             end: next.map(Place::at),
             read: self.last,
         };

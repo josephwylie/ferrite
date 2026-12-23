@@ -30,7 +30,10 @@ use super::{ThreadWriter, WriterState};
 #[cfg(any(test, feature = "test-support"))]
 pub mod check;
 mod index;
+mod reopening;
 mod track;
+
+pub use reopening::Reopening;
 
 /// How much of a Subject's log one page aims to hold.
 const PAGE_BYTES: u64 = 512 * 1024;

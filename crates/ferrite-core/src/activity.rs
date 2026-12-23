@@ -11,11 +11,13 @@ use crate::provider::Provider;
 use crate::transcript::{self, BlockId, Input, Lexer, Transcript, TurnState};
 use crate::{Decision, SessionEvent, ToolResult, TurnOutcome};
 
+mod gone;
 mod ids;
 mod paged;
 mod pass;
 mod reader;
 
+pub use gone::RewindTarget;
 use ids::Ids;
 pub use paged::{Roster, ToldIds};
 pub use pass::{Carried, Effect, Heard, Pass, Standing};
@@ -570,6 +572,7 @@ struct SubjectState {
     /// Where the content held begins, when the history before it is not
     /// here: records before it draw unseen rows, there for what lands on them.
     start: Option<Start>,
+    gone: gone::Gone,
     /// Nobody reads it: it goes on from the end of its history, and what it
     /// draws is cut away again (`Activity::hide`).
     hidden: bool,
@@ -608,6 +611,7 @@ impl SubjectState {
             rehydrated: false,
             truncated: false,
             start: None,
+            gone: gone::Gone::default(),
             hidden: false,
             heard: 0,
             placed,
@@ -996,6 +1000,7 @@ impl SubjectState {
         for id in ids {
             self.retracted.insert(id, limits.dedup_ids_per_subject);
         }
+        self.gone.retract(ids);
         let before = self.records.len();
         self.records.retain(|record| {
             !record
@@ -1100,6 +1105,7 @@ impl SubjectState {
                     .rposition(|record| matches!(record.input, Input::Prompt(_) | Input::Wake(_)))
             })
             .unwrap_or(0);
+        self.gone.rewind(&prompt, &self.transcript);
         let input = Input::Rewind { prompt, dropped };
         self.begin(sequence);
         let update = self.transcript.apply(input.clone());
@@ -2834,6 +2840,7 @@ impl Activity {
                 target.state.rehydrated |= source.state.rehydrated;
                 target.state.truncated |= source.state.truncated;
                 target.state.start = target.state.start.take().or(source.state.start.take());
+                target.state.gone.join(source.state.gone);
                 target.state.hidden &= source.state.hidden;
                 target.state.heard = target.state.heard.max(source.state.heard);
                 if target.state.coverage == TranscriptCoverage::Unavailable {
