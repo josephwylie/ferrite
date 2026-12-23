@@ -20,8 +20,8 @@ const PAGE_BLOCKS: usize = 200;
 
 const DELTAS: usize = 120;
 
-/// The Subagents still running, each on a row of its own in view. The last
-/// is the one that reports.
+/// The running turn's Subagents still at work, each on a row of its own in
+/// view. The last is the one that reports.
 const RUNNING: usize = 4;
 
 struct Plain;
@@ -122,16 +122,16 @@ impl History {
         this
     }
 
-    /// One turn over every page, settled, that left `RUNNING` Subagents behind.
+    /// One turn over every page, settled, that left a Subagent at work.
     fn one_turn(older: usize) -> Self {
         let mut this = Self::empty();
         this.transcript.apply(Input::Prompt("Walk every step.".into()));
-        while this.transcript.blocks().len() < (older + 1) * PAGE_BLOCKS - 14 {
+        while this.transcript.blocks().len() < (older + 1) * PAGE_BLOCKS - 5 {
             this.say(&format!("{}\n\n", fixture::answer_paragraph(this.calls)));
             this.read();
         }
         this.page(older);
-        this.running_agents();
+        this.agent(AgentRun::Running);
         this.say("SEEDEND settled");
         this.end();
         this

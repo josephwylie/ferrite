@@ -19,6 +19,7 @@ target/release/ferrite-bench.exe idle           # suspect 5
 target/release/ferrite-bench.exe pump-disk      # the Server pump and the disk
 target/release/ferrite-bench.exe provider-lines
 target/release/ferrite-bench.exe pages
+target/release/ferrite-bench.exe agents
 ```
 
 Run it with no arguments for the metrics and their cases (`METRICS` in
@@ -50,10 +51,12 @@ together with its `ferrited`.
 | `pump-disk` | `stream`: `stream-delta heavy`. `turns`: 50 prompts, each its own turn of 40 words, 25 ms apart. `steers`: the same prompts sent into one running turn | Each call the Server's pump makes into the disk (`sync`, `rename`, `create`, `log_write`, and `look`, a file asked its time or length): count, median, p95, worst, and how many passed 100 ms (`_stalls`). Also the disk's share of the pump's busy time and of the wall clock, and the longest pump pass. Each call also goes to stderr as `DISKCALL <pump or worker> <call> <ms> <whether a sync of the same log was running>`, and each pass over 100 ms as `SLOWPASS` with how much of it was disk. |
 | `provider-lines` | `claude-stream`, `codex-stream`: 4,000 text deltas of a word each. `claude-tool`, `codex-tool`: 60 tool results of 16 KB to 1.5 MB of text, the median 64 KB | One line as the CLI prints it, taken in by the Session's reader up to the events it sends (`us_per_line_*`), with the allocations that took. The lines are the providers' own captures (`crates/ferrite-engine/tests/fixtures`) with other words, ids and outputs. |
 | `pages` | `older20` and `older1` older pages of 200 Blocks (settled turns of a prompt, two Reads and a long answer), over a newest page of `stream-delta heavy`'s 200 Blocks | A transcript view alone in the window, with no Cockpit and no Server. First the older pages come in one at a time, each above those held (`page_added_ms`, with the frame it drew). Then 120 words stream into the newest page: handing the view its pages and drawing the frame (`delta_ms`), and the view's own part before that frame (`delta_reconcile_ms`). The words are applied to the core transcript outside the timing. |
+| `agents` | `agents20` and `agents1`: the older pages of `pages`, each of whose turns started a Subagent, over a running turn with four Subagents still at work. `turn20` and `turn1`: one settled turn over every page, its fold shut, that left one behind | The same view. The last Subagent reports what it does 120 times (`progress_ms`, and the view's own part, `progress_reconcile_ms`). In `agents20` and `agents1` a call in the newest page then opens and shuts 120 times (`open_ms`, `open_reconcile_ms`). |
 
 How each metric checks that the work really ran:
 - `stream-delta`, `nav-parked` and `pages`: every delta must be drawn (read from the frame's text).
-- `pages`: the oldest Block must have a row.
+- `agents`: every progress line must be drawn on its Subagent's row.
+- `pages` and `agents`: the oldest Block must have a row.
 - `switch`: the last answer must be absent before the click and drawn after it. In a cold case the Server must open the Thread after the click, not before.
 - `server-start`: the API must list N Threads.
 - `idle`: the card must show its Changes row, and the edit must change it.

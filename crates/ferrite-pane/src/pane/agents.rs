@@ -14,6 +14,7 @@ use super::*;
 use super::block::RowCx;
 use super::work_row::StepControl;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 /// How a subagent stands, for its call's row (T3's subagent statuses).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,13 +126,14 @@ impl AgentClock {
 }
 
 /// The subagents a transcript's calls started, by call id. Only a call
-/// with a face opens its agent.
+/// with a face opens its agent. A clone shares them: every projection of the
+/// rows keeps one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct AgentFaces(BTreeMap<String, AgentFace>);
+pub struct AgentFaces(Rc<BTreeMap<String, AgentFace>>);
 
 impl AgentFaces {
     pub fn insert(&mut self, call: String, face: AgentFace) {
-        self.0.insert(call, face);
+        Rc::make_mut(&mut self.0).insert(call, face);
     }
 
     pub fn get(&self, call: &str) -> Option<&AgentFace> {
