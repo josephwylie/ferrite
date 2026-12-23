@@ -141,7 +141,7 @@ impl Paged {
         for (subject, blocks) in &update.blocks {
             let rows = self.reader.rows(subject);
             let gone = |row: &BlockId| blocks.evicted.contains(row);
-            let shows = |row: &BlockId| rows.iter().any(|(_, block)| block.id == *row);
+            let shows = |row: &BlockId| rows.iter().any(|block| block.id == *row);
             if !blocks.dirty.iter().all(|row| shows(row) || gone(row)) {
                 return Err("an update names a row that is not shown".into());
             }
@@ -194,7 +194,7 @@ impl Paged {
             if held.all(|held| held.older.is_empty()) {
                 continue;
             }
-            let now = whole.keys(&subject).len() - reader.rows(&subject).len();
+            let now = whole.view().subject(&subject).unwrap().transcript().blocks().len() - reader.rows(&subject).len();
             let missing = self.missing.entry(subject).or_insert(now);
             if now > *missing {
                 let what = "rows loaded by scrolling back went";

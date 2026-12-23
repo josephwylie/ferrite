@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::ids::Ids;
 use super::{
     Activity, ActivityInput, ActivityLimits, ActivityUpdate, AgentInfo, AgentKey, AgentRan,
-    AgentState, Record, RowKey, RuntimeState, Start, Subject, SubjectState, ToolTiming,
+    AgentState, Record, RuntimeState, Start, Subject, SubjectState, ToolTiming,
     TranscriptCoverage,
 };
 use crate::thread_log::page::{Line, Opening, Page, Place, Span, Stretch};
@@ -49,15 +49,7 @@ pub struct ToldIds {
 pub struct Rows {
     pub span: Span,
     pub blocks: Vec<Block>,
-    /// The name of each of `blocks`.
-    pub keys: Vec<RowKey>,
     pub timings: HashMap<String, ToolTiming>,
-}
-
-impl Rows {
-    pub(super) fn keyed(&self) -> impl Iterator<Item = (RowKey, &Block)> {
-        self.keys.iter().copied().zip(&self.blocks)
-    }
 }
 
 impl Roster {
@@ -113,7 +105,7 @@ impl Roster {
 impl Page {
     /// Its Subject as its log leaves it, with no rows.
     fn leaves(&self, limits: ActivityLimits) -> SubjectState {
-        let mut state = SubjectState::new(limits);
+        let mut state = SubjectState::new(limits, true);
         if let Some(told) = &self.told {
             told.runtime.clone().restore(&mut state);
         }
@@ -127,12 +119,10 @@ impl Page {
         while let Ok(answer) = state.highlights.try_recv() {
             state.transcript.apply(answer);
         }
-        let rows = state.keyed().take(shown);
-        let (keys, blocks) = rows.map(|(key, row)| (key, row.clone())).unzip();
+        let blocks = state.transcript.blocks().iter().take(shown);
         Some(Rows {
             span,
-            blocks,
-            keys,
+            blocks: blocks.cloned().collect(),
             timings: std::mem::take(&mut state.timings),
         })
     }
@@ -149,7 +139,7 @@ impl Activity {
     /// (`hear`).
     pub fn open(opening: Opening) -> Self {
         let Opening { outline, newest } = opening;
-        let mut activity = Self::new(ActivityLimits::NONE);
+        let mut activity = Self::placed(ActivityLimits::NONE);
         activity.paged = true;
         activity.main = newest.leaves(activity.limits);
         outline.roster.seat(&mut activity);
@@ -158,9 +148,16 @@ impl Activity {
         activity
     }
 
+    /// One that hears each line by its place, which names the rows it begins.
+    pub fn placed(limits: ActivityLimits) -> Self {
+        let mut activity = Self::new(limits);
+        activity.main.placed = true;
+        activity
+    }
+
     /// Hear `input`: the line at `place`, or what no line of the log says.
     /// Places are how `show` knows a page to be older than what was heard,
-    /// and what names a row (`RowKey`).
+    /// and what names a row (`BlockId`).
     pub fn hear(&mut self, place: Option<Place>, input: ActivityInput) -> ActivityUpdate {
         self.said = place.map_or(self.said, Place::offset);
         self.sequence = place.map_or(self.unsaid(), Place::offset);
@@ -247,28 +244,21 @@ impl Activity {
     }
 
     /// The rows of the page `subject` lives on from.
-    pub(super) fn keyed(&self, subject: &Subject) -> impl Iterator<Item = (RowKey, &Block)> {
+    pub(super) fn here(&self, subject: &Subject) -> &[Block] {
         let state = self.state(subject).filter(|state| !state.hidden);
-        state.into_iter().flat_map(SubjectState::keyed)
+        state.map_or(&[], |state| state.transcript.blocks())
     }
 
     /// The rows of older pages that lines may still land on, as they are now.
-    pub(super) fn unseen(&self, subject: &Subject) -> impl Iterator<Item = (RowKey, &Block)> {
+    pub(super) fn unseen(&self, subject: &Subject) -> &[Block] {
         let state = self.state(subject);
-        state.into_iter().flat_map(|state| {
-            let rows = state.transcript.unseen().iter();
-            rows.filter_map(|row| Some((state.authors.get(&row.id)?.key, row)))
-        })
+        state.map_or(&[], |state| state.transcript.unseen())
     }
 
     /// Those of them that changed since last asked.
-    pub(super) fn landed(&mut self, subject: &Subject) -> Vec<(RowKey, BlockId)> {
-        let Some(state) = self.state_mut(subject) else {
-            return Vec::new();
-        };
-        let rows = state.transcript.landed().into_iter();
-        rows.filter_map(|row| Some((state.authors.get(&row)?.key, row)))
-            .collect()
+    pub(super) fn landed(&mut self, subject: &Subject) -> BTreeSet<BlockId> {
+        let state = self.state_mut(subject);
+        state.map_or(BTreeSet::new(), |state| state.transcript.landed())
     }
 
     fn state(&self, subject: &Subject) -> Option<&SubjectState> {
@@ -282,7 +272,7 @@ impl Activity {
     /// It is only as long as its reader made it, so nothing limits it here.
     pub(super) fn alone(page: Page) -> Option<(SubjectState, usize)> {
         let goes_on = page.goes_on();
-        let mut alone = Self::new(ActivityLimits::NONE);
+        let mut alone = Self::placed(ActivityLimits::NONE);
         let Stretch {
             standing,
             before,
@@ -351,11 +341,6 @@ impl SubjectState {
         }
     }
 
-    fn keyed(&self) -> impl Iterator<Item = (RowKey, &Block)> {
-        let rows = self.transcript.blocks().iter();
-        rows.map(|row| (self.authors[&row.id].key, row))
-    }
-
     /// Hold `page`, this Subject's newest, and nothing else. `told` says how
     /// the log leaves it, and what is held, what only a live Subject knows.
     pub(super) fn adopt(
@@ -422,20 +407,7 @@ impl SubjectState {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-impl RowKey {
-    /// The line that began the row.
-    pub fn line(self) -> Place {
-        self.line
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
 impl Activity {
-    /// The name of each row of `subject`.
-    pub fn keys(&self, subject: &Subject) -> Vec<RowKey> {
-        self.keyed(subject).map(|(key, _)| key).collect()
-    }
-
     /// Everything of `subject` that a later event reads and no row shows,
     /// for a check that two Activities go on alike.
     /// `than`: the one of the two that holds fewer calls.

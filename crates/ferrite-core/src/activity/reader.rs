@@ -12,11 +12,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    Activity, ActivityInput, ActivityLimits, ActivityUpdate, ActivityView, RowKey, Rows, Subject,
+    Activity, ActivityInput, ActivityLimits, ActivityUpdate, ActivityView, Rows, Subject,
     ToolTiming,
 };
 use crate::thread_log::page::{Answer, Held, Older, Opening, Place, Span};
-use crate::transcript::{Block, Input};
+use crate::transcript::{Block, BlockId, Input};
 use crate::SessionEvent;
 
 pub struct Reader {
@@ -96,8 +96,7 @@ impl Reader {
             let Some(shown) = self.shown.get(subject).filter(|_| !landed.is_empty()) else {
                 continue;
             };
-            let drawn = landed.into_iter().filter(|(key, _)| shown.draws(*key));
-            let dirty: Vec<_> = drawn.map(|(_, row)| row).collect();
+            let dirty: Vec<_> = landed.into_iter().filter(|row| shown.draws(*row)).collect();
             if !dirty.is_empty() {
                 let blocks = crate::transcript::Update {
                     dirty,
@@ -244,19 +243,16 @@ impl Reader {
 
     /// Every row it shows of `subject`, oldest first. One that a line may
     /// still land on is the Activity's own, wherever it stands, so that it is
-    /// drawn once and as it is now. A `RowKey` names its row for good. A
-    /// Block's `id` and `markdown_run` name nothing outside its own page:
-    /// other pages number theirs from the same start, and no run of words
-    /// crosses from one page into the next.
-    pub fn rows(&self, subject: &Subject) -> Vec<(RowKey, &Block)> {
+    /// drawn once and as it is now.
+    pub fn rows(&self, subject: &Subject) -> Vec<&Block> {
         let subject = self.now(subject);
         let Some(shown) = self.shown.get(&subject) else {
             return Vec::new();
         };
-        let live: BTreeMap<_, _> = self.activity.unseen(&subject).collect();
-        let older = shown.older.iter().rev().flat_map(Rows::keyed);
-        let older = older.map(|(key, row)| (key, live.get(&key).copied().unwrap_or(row)));
-        older.chain(self.activity.keyed(&subject)).collect()
+        let live: BTreeMap<_, _> = self.activity.unseen(&subject).iter().map(|row| (row.id, row)).collect();
+        let older = shown.older.iter().rev().flat_map(|rows| &rows.blocks);
+        let older = older.map(|row| live.get(&row.id).copied().unwrap_or(row));
+        older.chain(self.activity.here(&subject)).collect()
     }
 
     /// How long `call` of `subject` took, or since when it runs.
@@ -285,8 +281,9 @@ impl Reader {
 }
 
 impl Shown {
-    fn draws(&self, key: RowKey) -> bool {
-        self.older.iter().any(|rows| rows.keys.contains(&key))
+    fn draws(&self, row: BlockId) -> bool {
+        let mut older = self.older.iter().flat_map(|rows| &rows.blocks);
+        older.any(|it| it.id == row)
     }
 }
 

@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use ferrite_core::activity::{
-    Activity, ActivityInput, ActivityLimits, ActivityView, Reader, RowKey, Subject, SubjectView,
+    Activity, ActivityInput, ActivityLimits, ActivityView, Reader, Subject, SubjectView,
     ToolTiming,
 };
 use ferrite_core::header::LoadError;
@@ -155,11 +155,8 @@ fn shape(blocks: &[Block], at: usize) -> Block {
     block
 }
 
-type Row = (RowKey, Block);
-
-/// The rows `reader` shows of `subject`, page by page, newest first. A Block's
-/// ids mean something in its own page alone.
-fn pages(reader: &Reader, subject: &Subject) -> Vec<Vec<Row>> {
+/// The rows `reader` shows of `subject`, page by page, newest first.
+fn pages(reader: &Reader, subject: &Subject) -> Vec<Vec<Block>> {
     let held = reader.held().into_iter();
     let Some(held) = held.into_iter().find(|held| held.subject == *subject) else {
         return Vec::new();
@@ -167,11 +164,10 @@ fn pages(reader: &Reader, subject: &Subject) -> Vec<Vec<Row>> {
     let mut rows = reader.rows(subject);
     let starts = held.newest.iter().chain(&held.older).map(|span| span.start);
     let pages = starts.map(|start| {
-        let at = rows.partition_point(|(key, _)| key.line() < start);
-        let page = rows.split_off(at).into_iter();
-        page.map(|(key, block)| (key, block.clone())).collect()
+        let at = rows.partition_point(|row| row.id.line() < start);
+        rows.split_off(at).into_iter().cloned().collect()
     });
-    let pages: Vec<Vec<Row>> = pages.collect();
+    let pages: Vec<Vec<Block>> = pages.collect();
     assert!(rows.is_empty(), "{} rows of no page", rows.len());
     pages
 }
@@ -298,7 +294,7 @@ impl Report {
         let who = who(subject);
         let [Some(whole), Some(live)] = [whole.view(), reader.view()].map(|it| it.subject(subject))
         else {
-            return self.differ(format!("{who}: who knows it"), whole.keys(subject), "");
+            return self.differ(format!("{who}: who knows it"), subject, "");
         };
         self.states(who, standing(whole), standing(live));
         let coverage = [whole, live].map(|view| view.coverage());
@@ -316,14 +312,14 @@ impl Report {
         let on_whole = on_rows(all[left..].iter(), |call| {
             whole.tool_timings().get(call).copied()
         });
-        let shown = pages.iter().rev().flatten().map(|(_, block)| block);
+        let shown = pages.iter().rev().flatten();
         let on_paged = on_rows(shown, |call| reader.timing(subject, call));
         self.states(who, on_whole.to_vec(), on_paged.to_vec());
     }
 
     /// `pages` of `who` against the last of `all`. Answers how many of those
     /// come before.
-    fn rows(&mut self, who: &str, all: &[Block], pages: &[Vec<Row>]) -> Option<usize> {
+    fn rows(&mut self, who: &str, all: &[Block], pages: &[Vec<Block>]) -> Option<usize> {
         let mut left = all.len();
         for (at, rows) in pages.iter().enumerate() {
             let Some(before) = left.checked_sub(rows.len()) else {
@@ -334,8 +330,7 @@ impl Report {
             left = before;
             self.blocks += rows.len();
             let part = if at == 0 { "live" } else { "page" };
-            let rows: Vec<_> = rows.iter().map(|(_, block)| block.clone()).collect();
-            for (what, whole, paged) in differences(all, left, &rows) {
+            for (what, whole, paged) in differences(all, left, rows) {
                 self.differ(format!("{who} {part} {what}"), whole, paged);
             }
         }
@@ -353,17 +348,21 @@ impl Report {
         };
         let mut pages = pages(reader, subject);
         for page in &mut pages {
-            page.retain(|(key, _)| reloaded.lines.contains(&key.line()));
+            page.retain(|row| reloaded.lines.contains(&row.id.line()));
         }
         let reloaded_as = format!("{who} reloaded");
         let Some(left) = self.rows(&reloaded_as, view.transcript().blocks(), &pages) else {
             return;
         };
-        let names = &reloaded.activity.keys(subject)[left..];
-        if !names.is_sorted_by(|name, next| name < next) {
-            self.differ(format!("{who}: names out of row order"), names, "");
+        let names = |rows: &mut dyn Iterator<Item = &Block>| -> Vec<_> {
+            let names = rows.map(|row| (row.id, row.markdown_run));
+            names.collect()
+        };
+        let shown = names(&mut pages.iter().rev().flatten());
+        let names = names(&mut view.transcript().blocks()[left..].iter());
+        if !names.is_sorted_by(|(name, _), (next, _)| name < next) {
+            self.differ(format!("{who}: names out of row order"), &names, "");
         }
-        let shown: Vec<_> = pages.iter().rev().flatten().map(|(key, _)| *key).collect();
         if names != shown {
             self.differ(format!("{who}: row names"), names, shown);
         }
@@ -509,7 +508,7 @@ impl History {
     /// One replay of the whole log, as a reopen without limits does it.
     pub(super) fn reload(&self) -> io::Result<Reloaded> {
         let mut whole = Reloaded {
-            activity: Activity::new(ActivityLimits::NONE),
+            activity: Activity::placed(ActivityLimits::NONE),
             lines: BTreeSet::new(),
         };
         for (place, input) in self.replayed()? {

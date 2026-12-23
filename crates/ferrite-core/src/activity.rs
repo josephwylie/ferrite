@@ -8,7 +8,6 @@ use std::sync::{mpsc::Receiver, Arc};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::provider::Provider;
-use crate::thread_log::page::Place;
 use crate::transcript::{self, BlockId, Input, Lexer, Stood, Transcript};
 use crate::{Decision, SessionEvent, ToolResult, TurnOutcome};
 
@@ -505,28 +504,6 @@ struct Start {
     standing: Standing,
 }
 
-/// Names a row of a Thread for good, whether its line was heard live, read
-/// with a page or replayed: a `BlockId` names it in one fold only. A row no
-/// line began (`Input::Event(SessionEvent::ToolDraft)`) is named by where the
-/// log stood.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
-)]
-pub struct RowKey {
-    /// The line that began it.
-    line: Place,
-    /// How many rows that line began before it.
-    nth: u32,
-}
-
-/// Which records made a row what it says.
-#[derive(Clone, Copy)]
-struct Author {
-    /// The serial of the last that gave it content.
-    last: u64,
-    key: RowKey,
-}
-
 struct SubjectState {
     transcript: Transcript,
     highlights: Receiver<Input>,
@@ -534,12 +511,12 @@ struct SubjectState {
     bytes: usize,
     /// The serial the next record takes.
     serials: u64,
-    /// For each Block, the record that created it and the last that gave it
-    /// content: created it, or streamed into it. A Block another record only settled (a tool's
+    /// For each Block, the serial of the last record that gave it content:
+    /// created it, or streamed into it. A Block another record only settled (a tool's
     /// result, a prompt's time) is not that record's. Kept past the
     /// Transcript's own eviction until the record that began the Block is
     /// trimmed: a later record's part of it outlives the Block itself.
-    authors: BTreeMap<BlockId, Author>,
+    authors: BTreeMap<BlockId, u64>,
     /// What was delivered (`delivery_id`), so that it is taken once.
     seen: Ids,
     /// The items taken back.
@@ -577,10 +554,12 @@ struct SubjectState {
     hidden: bool,
     /// The last line of the log it heard, or read with its page.
     heard: u64,
+    /// Whether its sequences are places in a log, which name its rows.
+    placed: bool,
 }
 
 impl SubjectState {
-    fn new(limits: ActivityLimits) -> Self {
+    fn new(limits: ActivityLimits, placed: bool) -> Self {
         let (lexer, highlights) = Lexer::new();
         Self {
             transcript: Transcript::with_capacity(Arc::new(lexer), limits.blocks_per_subject),
@@ -608,6 +587,7 @@ impl SubjectState {
             start: None,
             hidden: false,
             heard: 0,
+            placed,
         }
     }
 
@@ -628,6 +608,13 @@ impl SubjectState {
         let start = self.start.as_ref().filter(|start| start.at <= at);
         let start = start.map(|start| start.standing.transcript.stood());
         before.or(start).unwrap_or_default()
+    }
+
+    /// What the Transcript takes next is the line at `sequence`.
+    fn begin(&mut self, sequence: u64) {
+        if self.placed {
+            self.transcript.begin(sequence);
+        }
     }
 
     fn tell(&mut self, status: AgentStatus) {
@@ -851,6 +838,8 @@ impl SubjectState {
         }
         let undrafted = self.settle_drafts(&input);
         let newest = self.transcript.blocks().last().map(|block| block.id);
+        let grown = self.grow_last(&input, &stream, &content_id, sequence);
+        self.begin(grown.map_or(sequence, |at| self.records[at].sequence));
         if self.past {
             self.transcript.swap_past();
         }
@@ -875,38 +864,9 @@ impl SubjectState {
             return update;
         }
         let steer = self.transcript.steered(&input);
-        let bytes = input_bytes(&input);
-        // A streamed item is retained as one growing record, not one allocation per token,
-        // even with reports between its deltas: they write no Block, so the item's
-        // words replay the same ahead of them, and trim as the one stream they are.
-        let reports = self
-            .records
-            .iter()
-            .rev()
-            .take(REPORTS_BETWEEN_DELTAS)
-            .take_while(|record| record.reach.is_none() && reports(&record.input))
-            .count();
-        let at = self.records.len().checked_sub(reports + 1);
-        let merged = at
-            .and_then(|at| self.records.get_mut(at))
-            .filter(|last| last.stream == stream && last.content_id == content_id)
-            .filter(|last| last.past == self.past)
-            .is_some_and(|last| {
-                if redraft(&mut last.input, &input) {
-                    self.bytes -= last.bytes;
-                    last.bytes = bytes;
-                    true
-                } else if append_delta(&mut last.input, &input) {
-                    last.bytes += bytes;
-                    last.last = sequence;
-                    true
-                } else {
-                    false
-                }
-            });
-        let at = if merged {
-            at.expect("merged into a record")
-        } else {
+        let at = grown.unwrap_or_else(|| {
+            let bytes = input_bytes(&input);
+            self.bytes += bytes;
             self.records.push_back(Record {
                 sequence,
                 steer,
@@ -923,24 +883,63 @@ impl SubjectState {
             });
             self.serials += 1;
             self.records.len() - 1
-        };
+        });
         let stood = self.stood_after(at);
         let record = &mut self.records[at];
         record.stood = stood;
         let reach = attribute(
             &mut self.authors,
             &self.transcript,
-            [record.serial, record.sequence],
+            record.serial,
             &record.input,
             &update,
             newest,
         );
         record.reach = record.reach.max(reach);
         adopt_orphans(&mut self.records, at);
-        self.bytes += bytes;
         let update = self.keep_to(limits, update);
         self.prune_timings(limits);
         update
+    }
+
+    /// Have the last record say `input` too, where that goes on from it, and
+    /// answer where that record is. A streamed item is retained as one
+    /// growing record, not one allocation per token, even with reports
+    /// between its deltas: they write no Block, so the item's words replay
+    /// the same ahead of them, and trim as the one stream they are. A page
+    /// joins them alike, so what a later delta begins has the same name there
+    /// (`BlockId`).
+    fn grow_last(
+        &mut self,
+        input: &Input,
+        stream: &Option<(String, bool)>,
+        content_id: &Option<String>,
+        sequence: u64,
+    ) -> Option<usize> {
+        let between = self
+            .records
+            .iter()
+            .rev()
+            .take(REPORTS_BETWEEN_DELTAS)
+            .take_while(|record| record.reach.is_none() && reports(&record.input))
+            .count();
+        let at = self.records.len().checked_sub(between + 1)?;
+        let last = &mut self.records[at];
+        if last.stream != *stream || last.content_id != *content_id || last.past != self.past {
+            return None;
+        }
+        let bytes = input_bytes(input);
+        if redraft(&mut last.input, input) {
+            self.bytes -= last.bytes;
+            last.bytes = bytes;
+        } else if append_delta(&mut last.input, input) {
+            last.bytes += bytes;
+            last.last = sequence;
+        } else {
+            return None;
+        }
+        self.bytes += bytes;
+        Some(at)
     }
 
     /// Let the oldest records over `limits` go. `update` is what the newest
@@ -1017,9 +1016,10 @@ impl SubjectState {
                 trimmed = Trimmed::Oversized;
             }
         }
-        // Records that drew no row, or one that is only held, take nothing
+        // Records that drew no row, or one of before the page, take nothing
         // away from what shows.
-        let shown = |row: BlockId| self.start.is_none() || !row.held();
+        let start = self.start.as_ref().map(|start| start.at);
+        let shown = |row: BlockId| start.is_none_or(|start| row.line().offset() >= start);
         let dropped = match trimmed {
             Trimmed::Nothing => false,
             Trimmed::Front { reach, .. } => reach.is_some_and(shown),
@@ -1049,7 +1049,7 @@ impl SubjectState {
         if self
             .authors
             .range(..=reach)
-            .any(|(_, author)| author.last > through)
+            .any(|(_, last)| *last > through)
         {
             return self.rebuild(limits);
         }
@@ -1077,6 +1077,7 @@ impl SubjectState {
             })
             .unwrap_or(0);
         let input = Input::Rewind { prompt, dropped };
+        self.begin(sequence);
         let update = self.transcript.apply(input.clone());
         self.forget_authors(&update);
         let transcript = &self.transcript;
@@ -1131,6 +1132,7 @@ impl SubjectState {
         let ran = self.transcript.ran();
         let undrafted = self.settle_drafts(&over);
         let newest = self.transcript.blocks().last().map(|block| block.id);
+        self.begin(sequence);
         let mut update = self.transcript.apply(over.clone());
         update.evicted.extend(undrafted);
         let ended = !update.dirty.is_empty() || update.held.is_some() || self.transcript.ran() != ran;
@@ -1138,7 +1140,7 @@ impl SubjectState {
             let reach = attribute(
                 &mut self.authors,
                 &self.transcript,
-                [self.serials, sequence],
+                self.serials,
                 &over,
                 &update,
                 newest,
@@ -1218,6 +1220,7 @@ impl SubjectState {
                 self.transcript.hide();
                 self.transcript.stand(start.standing.transcript);
             }
+            self.begin(sequence);
             let serial = at as u64;
             let record = &mut self.records[at];
             let stood = record.past.then(|| self.transcript.runtime());
@@ -1240,7 +1243,7 @@ impl SubjectState {
             record.reach = attribute(
                 &mut self.authors,
                 &self.transcript,
-                [serial, sequence],
+                serial,
                 &record.input,
                 &update,
                 newest,
@@ -1505,7 +1508,7 @@ impl Default for Activity {
 impl Activity {
     pub fn new(limits: ActivityLimits) -> Self {
         Self {
-            main: SubjectState::new(limits),
+            main: SubjectState::new(limits, false),
             agents: BTreeMap::new(),
             aliases: BTreeMap::new(),
             aliased_by: BTreeMap::new(),
@@ -1945,7 +1948,7 @@ impl Activity {
             changed.push(Subject::Subagent(key.clone()));
         }
         let model = self.main.transcript.model().unwrap_or_default().to_owned();
-        self.main = SubjectState::new(self.limits);
+        self.main = SubjectState::new(self.limits, self.main.placed);
         let blocks = self.main.append(
             Input::Event(SessionEvent::Init { session_id, model }),
             None,
@@ -2467,7 +2470,7 @@ impl Activity {
             .filter(|agent| agent.state.retained)
             .count()
             < self.limits.max_children;
-        let mut state = SubjectState::new(self.limits);
+        let mut state = SubjectState::new(self.limits, self.main.placed);
         state.retained = retained;
         state.hidden = self.paged;
         if !retained {
@@ -3313,30 +3316,19 @@ fn delivery_id(event: &ExecutionEvent, id: Option<&str>) -> Option<String> {
 /// author of every Block it gave content, and answer the newest Block it
 /// wrote at all. `newest` is the newest Block before the input applied.
 ///
-/// The record is its `serial`, begun by the line at `line`.
+/// The record is its `serial`.
 fn attribute(
-    authors: &mut BTreeMap<BlockId, Author>,
+    authors: &mut BTreeMap<BlockId, u64>,
     transcript: &Transcript,
-    [serial, line]: [u64; 2],
+    serial: u64,
     input: &Input,
     update: &transcript::Update,
     newest: Option<BlockId>,
 ) -> Option<BlockId> {
-    let mut write = |row: BlockId| {
-        if let Some(author) = authors.get_mut(&row) {
-            author.last = serial;
-            return;
-        }
-        let line = Place::at(line);
-        let before = authors.values().rev();
-        let nth = before.take_while(|author| author.key.line == line).count() as u32;
-        let key = RowKey { line, nth };
-        authors.insert(row, Author { last: serial, key });
-    };
     let extends = extends(input);
     for id in &update.dirty {
         if extends || newest.is_none_or(|newest| *id > newest) {
-            write(*id);
+            authors.insert(*id, serial);
         }
     }
     // A repeated start, or a summary part's unchanged snapshot, changes
@@ -3357,7 +3349,7 @@ fn attribute(
         _ => None,
     };
     if let Some(id) = consulted {
-        write(id);
+        authors.insert(id, serial);
     }
     let drawn = update.dirty.iter().copied().max().max(consulted);
     drawn.or(update.held)

@@ -105,7 +105,7 @@ pub struct Carried {
 impl Default for Pass {
     fn default() -> Self {
         // What a replay forgets it was told, this forgets too.
-        Self(Activity::new(ActivityLimits {
+        Self(Activity::placed(ActivityLimits {
             dedup_ids_per_subject: ActivityLimits::default().dedup_ids_per_subject,
             ..ActivityLimits::NONE
         }))
@@ -278,9 +278,7 @@ impl Pass {
 impl SubjectState {
     fn landed(&mut self) -> Vec<Place> {
         let rows = self.transcript.landed();
-        rows.iter()
-            .filter_map(|row| Some(self.authors.get(row)?.key.line))
-            .collect()
+        rows.iter().map(|row| row.line()).collect()
     }
 
     /// What later lines still land on.
@@ -338,7 +336,10 @@ impl SubjectState {
 
     /// Whether `record` made any of what is `open`.
     fn made(&self, record: &Record, open: &Open) -> bool {
-        let authors = || open.rows.iter().filter_map(|row| self.authors.get(row));
+        let authors = || {
+            let author = |row| Some((row, *self.authors.get(row)?));
+            open.rows.iter().filter_map(author)
+        };
         match &record.input {
             Input::Event(
                 SessionEvent::ToolStarted { id, .. }
@@ -354,15 +355,15 @@ impl SubjectState {
             }
             // A compaction's row.
             Input::Event(SessionEvent::Progress { .. }) => {
-                authors().any(|author| author.last == record.serial)
+                authors().any(|(_, last)| last == record.serial)
             }
             // A thought, which more than one may have written.
             Input::Event(
                 SessionEvent::ThinkingDelta { .. }
                 | SessionEvent::ReasoningSummaryDelta { .. }
                 | SessionEvent::ReasoningSummaryPart { .. },
-            ) => authors().any(|author| {
-                author.key.line.offset() <= record.sequence && record.serial <= author.last
+            ) => authors().any(|(row, last)| {
+                row.line().offset() <= record.sequence && record.serial <= last
             }),
             _ => false,
         }

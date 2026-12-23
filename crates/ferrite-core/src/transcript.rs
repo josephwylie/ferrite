@@ -8,6 +8,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::progress::{Phase, Progress, ProgressEvent};
+use crate::thread_log::page::Place;
 use crate::{Hunk, RateLimits, SessionEvent, ToolResult, TurnOutcome};
 
 mod highlight;
@@ -20,12 +21,58 @@ pub(crate) use standing::{Open, Standing};
 pub use tools::display_tool_name;
 use tools::{result_summary, tool_summary};
 
-/// A Block's identity, stable for as long as the Block lives.
+/// Names a row for good, whether its line was heard live, read with a page or
+/// replayed, and orders it among its Subject's: a row further down is a
+/// greater one.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]
-#[serde(transparent)]
-pub struct BlockId(u64);
+#[serde(from = "StoredBlockId", into = "StoredBlockId")]
+pub struct BlockId {
+    /// Where the line that began it stands in the log. A row no line began (a
+    /// call still being written) takes a place within the last line heard,
+    /// where none starts. 0, the header's, in an Activity that hears no
+    /// places (`Activity::apply`), which counts its rows.
+    line: u64,
+    /// How many rows that line began before it.
+    nth: u32,
+}
+
+impl BlockId {
+    /// The line that began it.
+    pub fn line(self) -> Place {
+        Place::at(self.line)
+    }
+}
+
+/// A counted row is the number it always was in a file, so that one saved
+/// before rows were named by their line is a counted row still, and names
+/// none of a log's.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum StoredBlockId {
+    Counted(u32),
+    Begun(u64, u32),
+}
+
+impl From<StoredBlockId> for BlockId {
+    fn from(stored: StoredBlockId) -> Self {
+        let (line, nth) = match stored {
+            StoredBlockId::Counted(nth) => (0, nth),
+            StoredBlockId::Begun(line, nth) => (line, nth),
+        };
+        Self { line, nth }
+    }
+}
+
+impl From<BlockId> for StoredBlockId {
+    fn from(BlockId { line, nth }: BlockId) -> Self {
+        match line {
+            0 => Self::Counted(nth),
+            line => Self::Begun(line, nth),
+        }
+    }
+}
 
 /// One rendered unit of the transcript.
 #[derive(Debug, Clone, PartialEq)]
@@ -1044,7 +1091,10 @@ pub struct Transcript {
     hidden: usize,
     /// The held rows that changed (`landed`).
     landed: std::collections::BTreeSet<BlockId>,
-    last_id: u64,
+    /// The line that is heard, which names what it draws (`BlockId`).
+    line: u64,
+    /// The name given last.
+    last_id: BlockId,
     /// The calls still being written: no line has their rows yet, nor says
     /// that a turn runs.
     drafts: std::collections::BTreeSet<String>,
@@ -1505,7 +1555,8 @@ impl Transcript {
             blocks: Vec::new(),
             hidden: 0,
             landed: Default::default(),
-            last_id: 0,
+            line: 0,
+            last_id: BlockId { line: 0, nth: 0 },
             drafts: Default::default(),
             revision: 0,
             section: OpenSection::default(),
@@ -2015,10 +2066,10 @@ impl Transcript {
     /// `update` of the rows that show. What it did to held ones is `landed`.
     fn finish(&mut self, mut update: Update) -> Update {
         if self.hidden > 0 {
-            let held = update.dirty.iter().filter(|id| id.held());
-            update.held = held.clone().max().copied();
+            let held = update.dirty.extract_if(.., |id| self.hides(*id));
+            let held: Vec<_> = held.collect();
+            update.held = held.iter().max().copied();
             self.landed.extend(held);
-            update.dirty.retain(|id| !id.held());
         }
         self.advance_revision();
         update
@@ -2211,10 +2262,19 @@ impl Transcript {
         &self.blocks[..self.hidden]
     }
 
+    /// Whether `id` is one of them.
+    fn hides(&self, id: BlockId) -> bool {
+        self.unseen().last().is_some_and(|last| id <= last.id)
+    }
+
+    /// The line at `line` is heard now, and begins what is drawn next.
+    pub(crate) fn begin(&mut self, line: u64) {
+        self.line = line;
+    }
+
     /// Everything folded so far belongs to an older page: hold it unseen.
     pub(crate) fn hide(&mut self) {
         self.hidden = self.blocks.len();
-        self.last_id = HIDDEN_THROUGH.0;
         // Nothing shown goes on from words unseen.
         if let Some(last) = self.blocks.last_mut() {
             last.markdown_run = None;
@@ -3263,10 +3323,10 @@ impl Transcript {
 
     /// Text streams into the Block it belongs to, not a Block per delta.
     fn grow(&mut self, text: &str) -> Vec<BlockId> {
-        let last_id = &mut self.last_id;
+        let (line, last_id) = (self.line, &mut self.last_id);
         let grown = self
             .section
-            .grow(text, &mut self.blocks, || next_id(last_id));
+            .grow(text, &mut self.blocks, || next_id(line, last_id));
         // A closed section is worth highlighting even if it closed unchanged.
         for id in grown.closed {
             self.ask_to_highlight(id);
@@ -3685,7 +3745,7 @@ impl Transcript {
     fn push(&mut self, body: Body) -> BlockId {
         if matches!(body, Body::TurnEnd(_)) {
             let settled = self.settle_compaction();
-            let held = settled.filter(|id| self.hidden > 0 && id.held());
+            let held = settled.filter(|id| self.hides(*id));
             self.landed.extend(held);
         }
         self.thinking_open = false;
@@ -3709,7 +3769,7 @@ impl Transcript {
     }
 
     fn mint(&mut self) -> BlockId {
-        next_id(&mut self.last_id)
+        next_id(self.line, &mut self.last_id)
     }
 
     fn advance_revision(&mut self) {
@@ -3717,20 +3777,11 @@ impl Transcript {
     }
 }
 
-fn next_id(last_id: &mut u64) -> BlockId {
-    *last_id += 1;
-    BlockId(*last_id)
-}
-
-/// The ids of rows held unseen (`Transcript::hide`) come before those of
-/// everything that shows.
-const HIDDEN_THROUGH: BlockId = BlockId(1 << 32);
-
-impl BlockId {
-    /// Whether it names a row that does not show, where some are hidden.
-    pub(crate) fn held(self) -> bool {
-        self <= HIDDEN_THROUGH
-    }
+/// The name of the next row that `line` begins, after `last_id`'s.
+fn next_id(line: u64, last_id: &mut BlockId) -> BlockId {
+    let nth = if last_id.line == line { last_id.nth + 1 } else { 0 };
+    *last_id = BlockId { line, nth };
+    *last_id
 }
 
 /// How many early results wait for their rows; the oldest gives way.
@@ -4621,6 +4672,19 @@ mod tests {
         assert_eq!(first.dirty.len(), 1);
         assert_eq!(first.dirty, second.dirty); // the same block grew
         assert_eq!(body_text(&transcript.blocks()[0]), "Reading the composer.");
+    }
+
+    #[test]
+    fn a_name_saved_before_rows_were_named_by_their_line_names_none_of_a_logs() {
+        let saved: BlockId = serde_json::from_str("912").unwrap();
+        assert_eq!(serde_json::to_string(&saved).unwrap(), "912");
+        let mut transcript = Transcript::default();
+        transcript.begin(912);
+        let prompt = Input::Prompt("the line at 912 begins it".into());
+        let drawn = transcript.apply(prompt).dirty;
+        assert_ne!(drawn, [saved]);
+        let again = serde_json::to_string(&drawn).unwrap();
+        assert_eq!(serde_json::from_str::<Vec<BlockId>>(&again).unwrap(), drawn);
     }
 
     #[test]
