@@ -206,7 +206,10 @@ Remove each knob when upstream offers an equivalent.
 Native selection registration updates one participant at a time, then sweeps
 and publishes once after the frame. `TextSelectionDocument` separates retained
 logical text membership from viewport geometry; its owner wrapper replays the
-visible registrations when a cached view reuses its scene. Viewport unmounting
+visible registrations when a cached view reuses its scene. Each registration
+names the view that painted it, and the wrapper drops one whose view is not in
+the frame (`Window::is_view_drawn`), so any mix of redrawn and reused rows
+keeps exactly the text on screen. Viewport unmounting
 preserves selection, while logical eviction, source replacement, scope changes
 and owner unmounting clear it. Only active endpoints pin native text states
 beyond the host cache. Logical inline/UTF-8 positions preserve partial ranges
@@ -367,10 +370,18 @@ browser does, so the same CSS geometry lands on the same device pixels:
   rendered was notified since (`Window::notified_entities`; the reads are
   recorded exactly, so an entity something earlier in the frame had read —
   the kit Root — still counts), and when it is redrawn the cached views
-  inside it keep their caches instead of being redrawn with it. The
+  inside it keep their caches instead of being redrawn with it. A notify
+  sent while the frame renders, before the view is reached, counts in that
+  frame (`Window::view_changed`): it asks for no frame of its own. The
   Cockpit is cached this way under the loops overlay
   (`crates/ferrite/src/loops_overlay.rs`), and so are its nav and Panes
   inside it (`crates/ferrite/src/cockpit/parts.rs`).
+- **A cached view at its content's size** (`view.rs`).
+  `ViewElement::cached_at_content_size` caches a view whose composer does not
+  know its size, `tracking_reads`: the frame that changes the view draws it
+  in place and records its size, the next draws it into the cache at that
+  size. Upstream's cached view is laid out from a style alone. A transcript's
+  rows are cached this way.
 - **A cached view follows focus moved while drawing** (`view.rs`,
   `window.rs`). `Window::focus` redraws every cached view, except when it is
   called during a draw. A view the focus left, or came to, is then redrawn in

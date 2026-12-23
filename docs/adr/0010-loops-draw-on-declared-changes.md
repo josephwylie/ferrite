@@ -37,9 +37,9 @@ adapter is `motion`'s pulse clock):
 - An `on_hover` listener learns the view that painted it (a vendored gpui
   patch, `Window::hover_listener_view`) and notifies that view instead of
   refreshing the window; a blend mid-flight in a cached view is drawn again
-  with the root's next frame. A blend is forgotten once unread for 2s, not
-  after two frames, so a cached transcript's hovered link keeps its
-  underline.
+  with the root's next frame. A blend ends with its element's listener,
+  which gpui carries along with a reused view, so a cached view's hovered
+  control keeps its face however long nothing redraws it.
 
 Reduced motion and held captures keep their semantics: a loop holds its
 start and declares nothing.

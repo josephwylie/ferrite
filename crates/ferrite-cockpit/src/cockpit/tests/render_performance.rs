@@ -13,7 +13,7 @@ fn native_text_renders(prefix: &str, cx: &mut gpui::VisualTestContext) -> usize 
 }
 
 fn mounted_native_texts(prefix: &str, cx: &mut gpui::VisualTestContext) -> usize {
-    cx.update(|_, cx| ferrite_pane::rich::testing::rendered_identities_with_prefix(prefix, cx))
+    cx.update(|_, cx| ferrite_pane::rich::testing::rendered_identities_with_prefix(prefix, cx).len())
 }
 
 fn long_transcripts(fake: &Fake) {
