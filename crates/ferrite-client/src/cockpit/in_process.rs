@@ -30,6 +30,7 @@ use ferrite_core::protocol::{
 use ferrite_core::provider::Provider;
 use ferrite_core::pull_request::PrWrite;
 use ferrite_core::roster::DraftId;
+use ferrite_core::search;
 use ferrite_engine::store::Store;
 use ferrite_core::transcript::Input;
 use ferrite_core::{MachineId, MachineKey, ThreadId, ThreadKey};
@@ -90,6 +91,7 @@ pub(super) struct InProcess {
     /// Its Factory, answering Factory asks as a Server's would.
     factory: factory::FactoryFixture,
     changes_watched: std::sync::Arc<ferrite_core::changes::Watches>,
+    said: std::sync::Arc<ferrite_engine::store::Said>,
     /// What its Server said besides its Engine, for the next `poll`.
     heard: Vec<ServerMessage>,
 }
@@ -116,6 +118,7 @@ impl InProcess {
             browser_accepts: false,
             factory: Default::default(),
             changes_watched: Default::default(),
+            said: Default::default(),
             heard: Vec::new(),
         }
     }
@@ -433,6 +436,11 @@ impl Link for InProcess {
             ferrite_core::changes::Reply::Revision { revision } => Ok(revision),
             _ => Err("Missing Changes revision".into()),
         }))
+    }
+
+    fn search(&mut self, request: search::Request) -> io::Result<Receiver<io::Result<search::Reply>>> {
+        let (said, store) = (self.said.clone(), self.engine.browser_store().clone());
+        Ok(read_here(move || said.answer(&store, &request).map_err(|error| error.to_string())))
     }
 
     fn file_operation(

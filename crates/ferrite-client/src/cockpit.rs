@@ -2025,6 +2025,19 @@ impl Cockpit {
         }
     }
 
+    /// Search `machine`'s past Threads (ADR 0060). A Server from before it
+    /// refuses as unsupported.
+    pub fn search(
+        &mut self,
+        machine: MachineId,
+        request: ferrite_core::search::Request,
+    ) -> Ask<ferrite_core::search::Reply> {
+        match self.held_mut(machine).and_then(|held| held.link.search(request)) {
+            Ok(answer) => Ask::of(answer),
+            Err(error) => Ask::answered(Err(error)),
+        }
+    }
+
     /// The subagents a Thread knows, live or parked: a parked Thread's as
     /// its Server counted them.
     pub fn subagent_count(&self, thread: ThreadKey) -> Option<usize> {

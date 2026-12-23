@@ -565,6 +565,8 @@ struct Server {
     usage_history: usage_history::History,
     trees: HashMap<ClientId, tree::Lane>,
     changes_watched: Arc<ferrite_core::changes::Watches>,
+    /// What its past Threads say, while a window searches them (ADR 0060).
+    said: Arc<ferrite_engine::store::Said>,
     api_reads: Vec<ApiRead>,
     /// First sends still starting, by the tag the Engine knows them by:
     /// who asked, in which command.
@@ -719,6 +721,7 @@ impl Server {
             usage_history,
             trees: HashMap::new(),
             changes_watched: Default::default(),
+            said: Default::default(),
             api_reads: Vec::new(),
             starting: HashMap::new(),
             next_start: 0,
@@ -837,6 +840,7 @@ impl Server {
                     if let Ok(mut uploads) = uploads.try_lock() { uploads.expire(); }
                 }
                 self.changes_watched.expire();
+                self.said.expire();
             }
             self.answer_bootstraps();
             self.answer_searches();
@@ -1265,6 +1269,13 @@ impl Server {
                 self.read_off_pump(id, request, move || {
                     ferrite_core::changes::execute(operation, &watched)
                         .map(|reply| Some(Done::Changes { reply })).map_err(failed)
+                });
+                return;
+            }
+            Op::Search { request: asked } => {
+                let (asked, said, store) = (asked.clone(), self.said.clone(), self.engine.browser_store().clone());
+                self.read_off_pump(id, request, move || {
+                    said.answer(&store, &asked).map(|reply| Some(Done::Search { reply })).map_err(failed)
                 });
                 return;
             }
