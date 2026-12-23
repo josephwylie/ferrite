@@ -54,9 +54,32 @@ pub(super) fn earlier_boundary(earlier: Option<Earlier>, view: Option<Entity<Tra
         .line_height(px(theme::LH_SM))
         .text_color(gpui::rgb(theme::TEXT_2))
         .text_center()
-        .child("Earlier messages aren\u{2019}t shown here. This view keeps the latest.")
+        .child(match earlier {
+            Some(Earlier { latest: false, .. }) => "Earlier messages aren\u{2019}t shown here.",
+            _ => "Earlier messages aren\u{2019}t shown here. This view keeps the latest.",
+        })
         .children(copy)
         .child(div().w_full().h(px(theme::HAIRLINE_W)).bg(divider_line()))
+        .into_any_element()
+}
+
+/// What stands under a passage's last row when the Thread goes on after it:
+/// `earlier_boundary` from the other side.
+pub(crate) fn later_boundary() -> AnyElement {
+    div()
+        .debug_selector(|| "later-boundary".into())
+        .flex()
+        .flex_col()
+        .gap(px(theme::S2))
+        .w_full()
+        .pt(px(theme::S2))
+        .font_family(theme::FONT_UI)
+        .text_size(px(theme::T_SM))
+        .line_height(px(theme::LH_SM))
+        .text_color(gpui::rgb(theme::TEXT_2))
+        .text_center()
+        .child(div().w_full().h(px(theme::HAIRLINE_W)).bg(divider_line()))
+        .child("Later messages aren\u{2019}t shown here.")
         .into_any_element()
 }
 

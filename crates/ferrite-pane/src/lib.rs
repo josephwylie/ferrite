@@ -23,6 +23,7 @@ mod link_chip;
 mod markdown_image;
 pub mod page;
 pub mod pane;
+pub mod passage;
 pub mod preview;
 pub mod prompt_drop;
 pub mod quote;

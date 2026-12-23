@@ -9,6 +9,7 @@ pub(crate) mod divider;
 mod fold_away;
 mod message_menu;
 mod find;
+mod landing;
 mod pill;
 mod render_row;
 mod reply;
@@ -227,6 +228,10 @@ pub struct TranscriptPresentation<'a> {
     /// How many prompts wait behind the running turn: Scroll to end names
     /// them (`Scroll to end · 2 queued`).
     pub queued: usize,
+    /// These rows are a passage of the Thread's log (`crate::passage`): its
+    /// live end is not among them, and is a step to ask for
+    /// (`TranscriptEvent::LeavePassage`).
+    pub passage: bool,
 }
 
 impl TranscriptPresentation<'_> {
@@ -271,6 +276,8 @@ pub struct Earlier {
     /// Whether the whole history can be copied out
     /// (`TranscriptEvent::CopyFullHistory`): the row offers it only then.
     pub copyable: bool,
+    /// Whether the rows run on to the conversation's end.
+    pub latest: bool,
 }
 
 /// A message in the chat that its agent has not read yet
@@ -375,6 +382,8 @@ pub enum TranscriptEvent {
     CopyFullHistory,
     /// A Delegate's divider pressed: the Thread that delegated it.
     OpenParent,
+    /// The reader goes from a passage to the Thread's live end.
+    LeavePassage,
     /// The find bar pressed, which hides the press from the Pane: the
     /// operator is in it.
     FindPressed,
@@ -422,6 +431,8 @@ pub struct TranscriptView {
     /// The passage a Go to source landed on, marked the way Find marks a
     /// hit until the reader scrolls.
     cited: Option<reply::CitedPassage>,
+    /// The message a search found, until its row is brought into view.
+    landing: Option<landing::Landing>,
     #[cfg(any(test, feature = "test-support"))]
     disclosure_bounds: Rc<std::cell::RefCell<HashMap<DisclosureId, gpui::Bounds<gpui::Pixels>>>>,
     /// The answers with their path targets linked, against the checkout
@@ -516,6 +527,7 @@ impl TranscriptView {
                 earlier: None,
                 parent: None,
                 queued: 0,
+                passage: false,
             },
             TranscriptBody {
                 blocks: Vec::new(),
@@ -580,6 +592,7 @@ impl TranscriptView {
             used_steps: Default::default(),
             missing_sources: HashSet::new(),
             cited: None,
+            landing: None,
             #[cfg(any(test, feature = "test-support"))]
             disclosure_bounds: Default::default(),
             linked,
@@ -783,6 +796,7 @@ impl TranscriptView {
                 self.missing_sources
                     .retain(|block| reply::row_of(rows, *block).is_none());
             }
+            self.land(cx);
             cx.notify();
         }
         true
@@ -942,6 +956,7 @@ impl TranscriptView {
     /// already under the rows stays, used up as they arrive.
     fn revoke_automatic_movement(&mut self) {
         self.cited = None;
+        self.landing = None;
         self.scroll.cancel_ease();
         self.scroll.release_reading_place();
         self.drop_pending_reveal();
@@ -1073,6 +1088,10 @@ impl TranscriptView {
     /// PageUp and PageDown (a page, a line of the last kept in view), Home
     /// and End (the top, the live tail).
     pub fn page(&mut self, page: Page, cx: &mut Context<Self>) {
+        if page == Page::Bottom && self.input.presentation.passage {
+            cx.emit(TranscriptEvent::LeavePassage);
+            return;
+        }
         self.navigate(
             match page {
                 Page::Up => Navigate::Page { down: false },

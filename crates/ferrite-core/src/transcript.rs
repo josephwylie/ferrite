@@ -63,6 +63,19 @@ pub struct Block {
     pub wake: Option<crate::wake::WakeNote>,
 }
 
+impl Block {
+    /// The same Block under an id no live transcript gives one: of a passage
+    /// read back from a log, drawn where the Thread's own Blocks are.
+    pub fn apart(mut self) -> Self {
+        const APART: u64 = 1 << 63;
+        self.id.0 |= APART;
+        if let Some(run) = &mut self.markdown_run {
+            run.0 |= APART;
+        }
+        self
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Body {
     Paragraph {

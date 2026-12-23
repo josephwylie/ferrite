@@ -95,6 +95,8 @@ pub struct Query {
     phrase: Regex,
 }
 
+impl Eq for Query {}
+
 impl PartialEq for Query {
     fn eq(&self, other: &Self) -> bool {
         self.phrase.as_str() == other.phrase.as_str()
@@ -128,12 +130,23 @@ impl Query {
     }
 
     /// What to mark in `text`: the words together wherever they are, or
-    /// else each word. In order, none touching another.
+    /// else each word.
     pub fn marks(&self, text: &str) -> Vec<Range<usize>> {
-        let together: Vec<_> = self.phrase.find_iter(text).map(|found| found.range()).collect();
-        if !together.is_empty() {
-            return together;
+        let together = self.phrases(text);
+        if together.is_empty() {
+            return self.words(text);
         }
+        together
+    }
+
+    /// Everywhere `text` holds the words together.
+    pub fn phrases(&self, text: &str) -> Vec<Range<usize>> {
+        self.phrase.find_iter(text).map(|found| found.range()).collect()
+    }
+
+    /// Everywhere `text` holds any of the words, in order, none touching
+    /// another.
+    pub fn words(&self, text: &str) -> Vec<Range<usize>> {
         let mut marks: Vec<_> =
             self.words.iter().flat_map(|word| word.find_iter(text)).map(|found| found.range()).collect();
         marks.sort_by_key(|mark| (mark.start, mark.end));

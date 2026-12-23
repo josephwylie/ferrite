@@ -293,22 +293,27 @@ impl TranscriptView {
             })
             .map(|(_, text)| text.key.clone());
         match holder {
-            Some(key) => {
-                let report = Rc::new(gpui::base::text::FindReport::default());
-                self.navigate(Navigate::Reveal { row }, cx);
-                self.cited = Some(CitedPassage {
-                    marks: FindMarks {
-                        query,
-                        active: Some((key, 0)),
-                        report,
-                    },
-                    reveal: crate::find::REVEAL_FRAMES,
-                });
-            }
+            Some(key) => self.mark_passage(row, key, query, cx),
             None => self.navigate(Navigate::Cite { row }, cx),
         }
         cx.notify();
         true
+    }
+
+    /// Bring `row` into view, `query`'s first occurrence in its text `key`
+    /// marked until the reader scrolls.
+    pub(super) fn mark_passage(
+        &mut self,
+        row: usize,
+        key: SharedString,
+        query: crate::find::Query,
+        cx: &mut Context<Self>,
+    ) {
+        self.navigate(Navigate::Reveal { row }, cx);
+        self.cited = Some(CitedPassage {
+            marks: FindMarks { query, active: Some((key, 0)), report: Rc::default() },
+            reveal: crate::find::REVEAL_FRAMES,
+        });
     }
 
     /// Each render while a landing is due: scroll the passage into the
@@ -342,7 +347,7 @@ impl TranscriptView {
         self.row_holding(block).is_some()
     }
 
-    fn row_holding(&self, block: BlockId) -> Option<usize> {
+    pub(super) fn row_holding(&self, block: BlockId) -> Option<usize> {
         row_of(&self.rows, block)
     }
 
