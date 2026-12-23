@@ -119,6 +119,9 @@ impl Spawner for Scripted {
     }
 }
 
+/// When each prompt was handed to its agent.
+pub static HANDED: Mutex<Vec<Instant>> = Mutex::new(Vec::new());
+
 struct Fed {
     rx: Receiver<SessionEvent>,
     tx: Sender<SessionEvent>,
@@ -132,6 +135,7 @@ impl Session for Fed {
     }
 
     fn send(&mut self, _text: &str) -> io::Result<()> {
+        HANDED.lock().unwrap().push(Instant::now());
         if let Some((script, checkout)) = &self.replying {
             for event in script(self.turns, checkout) {
                 let _ = self.tx.send(event);
@@ -151,6 +155,7 @@ impl Session for Fed {
 
     /// Takes it into the running turn at once.
     fn enqueue(&mut self, client_id: &str, text: &str) -> io::Result<()> {
+        HANDED.lock().unwrap().push(Instant::now());
         let taken = QueueEvent::Accepted(QueuedPrompt {
             id: format!("native-{client_id}"),
             client_id: client_id.into(),

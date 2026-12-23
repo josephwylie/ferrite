@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ferrite_core::activity::ExecutionEvent;
 use ferrite_core::checkout::WorkspaceChoice;
@@ -49,8 +49,10 @@ pub fn during_prompts(steered: bool) -> Sample {
             SessionEvent::TurnEnded { outcome: TurnOutcome::Completed, cost_usd: None },
         );
     };
-    let run = |served: &mut Served, prompt: usize| {
+    let mut sent = Vec::new();
+    let mut run = |served: &mut Served, prompt: usize| {
         let said = format!("Prompt {prompt}: carry on with the reconcile work.");
+        sent.push(Instant::now());
         if steered && prompt > 0 {
             let _ = served.core.queue(key, said);
         } else {
@@ -80,9 +82,21 @@ pub fn during_prompts(steered: bool) -> Sample {
     std::thread::sleep(Duration::from_millis(500));
     let log = std::fs::read_to_string(dir.join("threads").join(thread.to_string()).join("log.jsonl"))
         .expect("read the log");
-    let kept = (1..=PROMPTS).filter(|prompt| log.contains(&format!("Prompt {prompt}: "))).count();
-    sample.errors = (PROMPTS - kept) as u64;
-    sample.work = format!("{kept} of {PROMPTS} prompts in the log; {}", sample.work);
+    let recorded: Vec<&str> = log.lines().filter(|line| !line.contains("\"prompt_held\"")).collect();
+    let kept = (1..=PROMPTS)
+        .filter(|prompt| recorded.iter().any(|line| line.contains(&format!("Prompt {prompt}: "))))
+        .count();
+    let handed = fixture::HANDED.lock().unwrap();
+    let to_agent: Vec<f64> = sent.iter().zip(handed.iter()).skip(1).map(|(sent, handed)| ms(*handed - *sent)).collect();
+    sample.set("to_agent_p50_ms", percentile(&to_agent, 0.5));
+    sample.set("to_agent_p95_ms", percentile(&to_agent, 0.95));
+    sample.set("to_agent_max_ms", percentile(&to_agent, 1.0));
+    sample.errors = (PROMPTS - kept + handed.len().abs_diff(sent.len())) as u64;
+    sample.work = format!(
+        "{kept} of {PROMPTS} prompts in the log, {} handed to the agent; {}",
+        handed.len() - 1,
+        sample.work
+    );
     sample
 }
 
