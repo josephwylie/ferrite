@@ -13,14 +13,14 @@ use ferrite_core::activity::{
 };
 use ferrite_core::clock::{self, ThreadFixture};
 use ferrite_core::provider::Provider;
-use ferrite_core::thread_log::page::Place;
-use ferrite_core::thread_log::{handover_notice, LogRecord};
+use ferrite_core::thread_log::heard::Heard;
+use ferrite_core::thread_log::LogRecord;
 use ferrite_core::transcript::{Input, Status};
 use ferrite_core::{Decision, DecisionDelivery, SessionEvent, ThreadId};
 
 use super::check::{linked, subjects};
 use super::tests::{read, WAYS};
-use super::window::{live as live_facts, Answers, Link, Paged, VIEWPORT};
+use super::window::{Answers, Link, Paged, VIEWPORT};
 use super::{Cuts, LogPages};
 use crate::store::compat_tests::scratch;
 use crate::store::{Store, ThreadWriter};
@@ -44,7 +44,7 @@ pub(super) enum Step {
     /// The operator answers the one that waits longest, and the provider
     /// refuses to take the answer.
     Refuse,
-    /// The agent took a prompt while nobody listened to it.
+    /// The agent took a prompt while nobody listened to it, and no turn ran.
     Unheard(String),
     /// The Thread goes on with another provider.
     HandOver,
@@ -150,8 +150,8 @@ impl Lives {
                 .map(move |most| (Cuts { page, piece }, most))
         });
         let open = |((cuts, most), link): ((Cuts, usize), &Link)| {
-            let history = store.log_pages_cut(id, &writer, cuts).unwrap();
-            Paged::open(history, &clock, (cuts, most), *link)
+            let history = writer.log_pages_cut(cuts).unwrap();
+            Paged::open(history, (cuts, most), *link)
         };
         let paged: Vec<_> = ways.zip(links).map(open).collect();
         Self {
@@ -171,18 +171,18 @@ impl Lives {
     /// what that took, and the Readers hear it by its line's place.
     fn hear(&mut self, live: ActivityInput) -> Result<(), String> {
         let told = self.whole.apply(live.clone());
-        let (place, written) = self.writer().log(&live, &told);
+        let (heard, written) = self.writer().log(live, &told);
         assert!(self.stuck || written.is_ok(), "{written:?}");
-        self.tell(place, live)
+        self.tell(heard)
     }
 
     fn writer(&mut self) -> &mut ThreadWriter {
         self.writer.as_mut().expect("a Server runs")
     }
 
-    fn tell(&mut self, place: Option<Place>, live: ActivityInput) -> Result<(), String> {
-        let mut heard = self.paged.iter_mut();
-        heard.try_for_each(|paged| paged.hear(place, live.clone()))
+    fn tell(&mut self, heard: Heard) -> Result<(), String> {
+        let mut windows = self.paged.iter_mut();
+        windows.try_for_each(|paged| paged.hear(heard.clone()))
     }
 
     fn input(&mut self, input: Input) -> Result<(), String> {
@@ -214,8 +214,8 @@ impl Lives {
                 None => Ok(()),
             },
             Step::Hear(input) => self.input(input.clone()),
-            Step::Connect => self.hear(ActivityInput::Connect { generation: 1 }),
-            Step::Disconnect => self.hear(ActivityInput::Disconnect),
+            Step::Connect => self.hear(ActivityInput::connect(1)),
+            Step::Disconnect => self.hear(ActivityInput::disconnect()),
             Step::Ask(at, delivery) => {
                 let subject = Some(self.subject(*at));
                 self.asked += 1;
@@ -246,17 +246,21 @@ impl Lives {
                 self.hear(ActivityInput::AnswerSubmitted { handle })?;
                 self.event(ActivityEvent::DecisionReply { id, error })
             }
+            // Said inside a turn, a reload draws it as a steer and no Activity
+            // that hears it does.
+            Step::Unheard(_) if self.whole.view().main().transcript().status() != Status::Idle => {
+                Ok(())
+            }
             Step::Unheard(text) => self.hear(ActivityInput::Replay(Input::Prompt(text.clone()))),
             Step::HandOver => {
                 let writer = self.writer.as_mut().expect("a Server runs");
                 let to = Provider::Codex;
-                if self.store.commit_handover(to, None, writer, Vec::new()).is_err() {
+                let Ok((_, heard)) = self.store.commit_handover(to, None, writer, Vec::new()) else {
                     assert!(self.stuck);
                     return Ok(());
-                }
-                let live = as_heard(Input::Notice(handover_notice(to, None)));
-                self.whole.apply(live.clone());
-                self.tell(None, live)
+                };
+                self.whole.apply(heard.input().clone());
+                self.tell(heard)
             }
             Step::HandOff => {
                 self.stick(false);
@@ -266,10 +270,10 @@ impl Lives {
                 let runtime = linked(self.whole.runtime()).unwrap();
                 self.whole = whole(&read(&self.store, self.id, Cuts { page: 1, piece: 1 }));
                 self.whole.restore_runtime(runtime);
-                let live = live_facts(&self.whole);
+                let live = writer.live(&self.whole);
                 for paged in &mut self.paged {
-                    let history = self.store.log_pages_cut(self.id, &writer, paged.cuts);
-                    paged.continue_on(history.unwrap(), live.clone());
+                    let history = writer.log_pages_cut(paged.cuts).unwrap();
+                    paged.continue_on(history, live.clone());
                 }
                 self.writer = Some(writer);
                 Ok(())
@@ -296,14 +300,14 @@ impl Lives {
                 Ok(())
             }
             Step::Attach(at) => {
-                let live = live_facts(&self.whole);
+                let live = self.writer.as_ref().expect("a Server runs").live(&self.whole);
                 let windows = self.paged.iter_mut().skip(at % 2).step_by(2);
                 windows.for_each(|window| window.attach(live.clone()));
                 Ok(())
             }
             Step::Running => {
                 self.clock.advance(Duration::from_secs(1));
-                let mut now = self.whole.view().now(clock::instant()).into_iter();
+                let mut now = self.whole.view().beside_the_log(clock::instant()).into_iter();
                 let running =
                     |input: &ActivityInput| matches!(input, ActivityInput::Running { .. });
                 now.try_for_each(|input| match running(&input) {
@@ -340,10 +344,7 @@ impl Lives {
     /// Have the disk take no more, or take all again.
     fn stick(&mut self, stuck: bool) {
         self.stuck = stuck;
-        let mut state = self.writer().lock();
-        let mut log = std::fs::OpenOptions::new();
-        let log = if stuck { log.read(true) } else { log.append(true) };
-        state.file = log.open(&state.path).unwrap();
+        self.writer().stick(stuck);
     }
 
     fn settle(&mut self, whence: &str) -> Result<(), Differs> {
@@ -402,7 +403,7 @@ impl Lives {
         self.settle(whence)?;
         self.writer().flush().unwrap();
         for paged in &mut self.paged {
-            let coloured = paged.reader().hear(None, ActivityInput::DrainHighlights);
+            let coloured = paged.reader().colour();
             paged.draw(coloured).expect("rows that are there");
         }
         self.whole.apply(ActivityInput::DrainHighlights);
@@ -418,6 +419,16 @@ impl Lives {
             }
         }
         Ok(())
+    }
+}
+
+impl ThreadWriter {
+    /// Have its disk take no more, or take all again.
+    pub(crate) fn stick(&self, stuck: bool) {
+        let mut state = self.lock();
+        let mut log = std::fs::OpenOptions::new();
+        let log = if stuck { log.read(true) } else { log.append(true) };
+        state.file = log.open(&state.path).unwrap();
     }
 }
 
@@ -438,8 +449,8 @@ pub(super) fn as_heard(input: Input) -> ActivityInput {
 /// applies what it hears before that has any.
 fn whole(history: &LogPages) -> Activity {
     let mut whole = Activity::new(ActivityLimits::NONE);
-    for (_, input) in history.replayed().unwrap() {
-        whole.apply(input);
+    for heard in history.replayed().unwrap() {
+        whole.apply(heard.into_input());
     }
     whole
 }

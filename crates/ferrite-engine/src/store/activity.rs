@@ -6,7 +6,6 @@ use ferrite_core::activity::{
 };
 use ferrite_core::thread_log::activity::{Execution, PersistedActivity, PersistedSubject};
 use ferrite_core::thread_log::Outcome;
-use std::time::Duration;
 
 #[derive(Default)]
 pub(super) struct Aliases(std::collections::HashMap<String, String>);

@@ -125,6 +125,11 @@ pub(super) fn reports(input: &Input) -> bool {
     )
 }
 
+/// Whether `record` parts what was said before it from what is said after.
+pub(super) fn says(record: &Record) -> bool {
+    record.reach.is_some() || !reports(&record.input)
+}
+
 /// Whether `input` can grow a Block an earlier record began (streamed
 /// prose, a thought, a summary, a turn's completion stamp) rather than
 /// only settle it. Replayed without that Block, it would begin its own.

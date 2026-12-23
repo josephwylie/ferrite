@@ -127,8 +127,6 @@ pub(super) struct SubjectState {
     /// Nobody reads it: it goes on from the end of its history, and what it
     /// draws is cut away again (`Activity::hide`).
     pub(super) hidden: bool,
-    /// The last line of the log it heard, or read with its page.
-    pub(super) heard: u64,
     /// Whether its sequences are places in a log, which name its rows.
     pub(super) placed: bool,
 }
@@ -163,7 +161,6 @@ impl SubjectState {
             truncated: false,
             start: None,
             hidden: false,
-            heard: 0,
             placed,
         }
     }
@@ -373,6 +370,17 @@ impl SubjectState {
         }
     }
 
+    /// Have the Transcript take `input`, heard at `at`: a turn that begins
+    /// with it began then.
+    pub(super) fn apply_at(&mut self, input: Input, at: Instant) -> transcript::Update {
+        let began = self.transcript.turn_started();
+        let update = self.transcript.apply(input);
+        if self.transcript.turn_started() != began {
+            self.transcript.resume_turn(at);
+        }
+        update
+    }
+
     pub(super) fn append(
         &mut self,
         input: Input,
@@ -385,7 +393,7 @@ impl SubjectState {
     ) -> transcript::Update {
         let separates_item = stream.as_ref().is_some_and(|stream| {
             let mut said = self.records.iter().rev();
-            said.find(|record| record.reach.is_some() || !reports(&record.input))
+            said.find(|record| says(record))
                 .and_then(|record| record.stream.as_ref())
                 .is_some_and(|previous| previous != stream)
         });
@@ -418,7 +426,7 @@ impl SubjectState {
         if self.past {
             self.transcript.swap_past();
         }
-        let mut update = self.transcript.apply(input.clone());
+        let mut update = self.apply_at(input.clone(), at);
         if self.past {
             self.transcript.swap_past();
         }
@@ -544,6 +552,18 @@ impl SubjectState {
             Trimmed::Oversized => update = merge_updates(update, self.rebuild(limits)),
         }
         update
+    }
+
+    /// Its calls still being written.
+    pub(super) fn drafts(&self) -> impl Iterator<Item = Draft> + '_ {
+        let drafts = self.transcript.drafts();
+        self.records.iter().filter_map(|record| match &record.input {
+            Input::Event(SessionEvent::ToolDraft { id, name, input }) if drafts.contains(id) => {
+                let (id, name, input) = (id.clone(), name.clone(), input.clone());
+                Some(Draft { id, name, input })
+            }
+            _ => None,
+        })
     }
 
     pub(super) fn retract(&mut self, ids: &[String], limits: ActivityLimits) -> transcript::Update {

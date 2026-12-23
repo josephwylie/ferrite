@@ -24,8 +24,8 @@ mod view;
 
 pub use execution::ExecutionEvent;
 use ids::Ids;
-pub use paged::{Roster, ToldIds};
-pub use pass::{Carried, Effect, Heard, Pass, Standing};
+pub use paged::{Live, Roster};
+pub use pass::{Carried, Effect, Pass, Standing, Took};
 pub use reader::Reader;
 pub use records::input_bytes;
 use records::*;
@@ -275,8 +275,17 @@ pub enum ActivityInput {
     ReplayEvent(ActivityEvent),
     Connect {
         generation: u64,
+        at: Instant,
     },
-    Disconnect,
+    Disconnect {
+        at: Instant,
+    },
+    /// A question that waited already as this Activity was opened, which its
+    /// history says all there is to say of.
+    Pending {
+        subject: Option<Subject>,
+        decision: Decision,
+    },
     /// The turn that runs in this Subject has its prompt: what a window that
     /// attaches is told, once a `Connect` has ended what its log ran.
     Prompted(Subject),
@@ -306,6 +315,20 @@ pub enum ActivityInput {
     /// Forget only the rendered projection; identity/runtime/Decisions survive.
     Evict(Subject),
     DrainHighlights,
+}
+
+impl ActivityInput {
+    /// A Session starts now.
+    pub fn connect(generation: u64) -> Self {
+        let at = crate::clock::instant();
+        Self::Connect { generation, at }
+    }
+
+    /// No Session is there any more.
+    pub fn disconnect() -> Self {
+        let at = crate::clock::instant();
+        Self::Disconnect { at }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -379,6 +402,17 @@ pub struct ActivityRuntime {
     main: RuntimeState,
     agents: Vec<(AgentKey, RuntimeState)>,
     pending: Vec<PendingDecision>,
+    /// The calls still being written, which the log has nothing of.
+    #[serde(default)]
+    drafts: Vec<Draft>,
+}
+
+/// A call of Main's still being written (`SessionEvent::ToolDraft`).
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct Draft {
+    id: String,
+    name: String,
+    input: serde_json::Value,
 }
 
 struct AgentState {
@@ -493,6 +527,7 @@ impl Activity {
                 .map(|(key, agent)| (key.clone(), RuntimeState::capture(&agent.state)))
                 .collect(),
             pending: self.pending.clone(),
+            drafts: self.main.drafts().collect(),
         }
     }
 
@@ -502,6 +537,13 @@ impl Activity {
         self.generation = runtime.generation;
         self.connected = runtime.connected;
         self.next_decision = runtime.next_decision;
+        for draft in runtime.drafts {
+            let Draft { id, name, input } = draft;
+            let draft = Input::Event(SessionEvent::ToolDraft { id, name, input });
+            let (at, limits) = (crate::clock::instant(), self.limits);
+            self.main
+                .append(draft, None, None, self.sequence, at, true, limits);
+        }
         runtime.main.restore(&mut self.main);
         for (key, state) in runtime.agents {
             if let Some(agent) = self.agents.get_mut(&key) {
@@ -571,15 +613,16 @@ impl Activity {
             }
             ActivityInput::Replay(input) => self.replay(input),
             ActivityInput::ReplayEvent(event) => self.replay_event(event),
-            ActivityInput::Connect { generation } => {
+            ActivityInput::Connect { generation, at } => {
                 self.generation = generation;
                 self.connected = true;
-                self.session_over(Input::Retired, crate::clock::instant(), true)
+                self.session_over(Input::Retired, at, true)
             }
-            ActivityInput::Disconnect => {
+            ActivityInput::Disconnect { at } => {
                 self.connected = false;
-                self.session_over(Input::Retired, crate::clock::instant(), true)
+                self.session_over(Input::Retired, at, true)
             }
+            ActivityInput::Pending { subject, decision } => self.pending(subject, decision),
             ActivityInput::Prompted(subject) => {
                 if let Some(state) = self.state_mut(&subject) {
                     state.transcript.mark_prompted();
@@ -991,7 +1034,7 @@ impl Activity {
                             detail: String::new(),
                         },
                     });
-                    let blocks = agent.state.transcript.apply(works);
+                    let blocks = agent.state.apply_at(works, at);
                     update.blocks.push((subject.clone(), blocks));
                 }
                 if !settled {
@@ -1190,44 +1233,13 @@ impl Activity {
                     }
                     return update;
                 }
-                self.next_decision = self.next_decision.wrapping_add(1);
-                self.pending.push(PendingDecision {
-                    handle: DecisionHandle {
-                        generation: self.generation,
-                        serial: self.next_decision,
-                        request_id: decision.id.clone(),
-                    },
-                    subject: subject.clone(),
-                    decision: decision.clone(),
-                    submitting: false,
-                    reply_error: None,
-                });
+                self.wait_on(subject.clone(), decision.clone());
                 if let Some(subject) = subject {
-                    if let Subject::Subagent(key) = &subject {
-                        self.ensure_agent(key.clone());
-                    }
-                    let sequence = self.sequence;
-                    let limits = self.limits;
                     if !decision.blocks_execution() {
                         let text = decision.description.clone();
                         self.say(&subject, ExecutionEvent::Notice { text }, at, &mut update);
                     }
-                    if let Some(state) = self.state_mut(&subject) {
-                        let blocks = state.append(
-                            Input::Event(SessionEvent::DecisionRequested {
-                                decision: decision.clone(),
-                            }),
-                            None,
-                            None,
-                            sequence,
-                            at,
-                            true,
-                            limits,
-                        );
-                        update.blocks.push((subject.clone(), blocks));
-                    }
-                    self.refresh_waiting(&subject);
-                    update.changed.push(subject);
+                    self.ask(subject, decision.clone(), at, &mut update);
                 }
                 update.attention_changed = true;
             }

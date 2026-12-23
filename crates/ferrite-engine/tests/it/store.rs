@@ -168,7 +168,7 @@ fn a_restart_restores_the_thread_and_the_next_prompt_continues_the_session() {
     // `operator_saw` is what the Pane showed — the restored Pane must show
     // the same thing.
     let mut operator_saw = Activity::default();
-    operator_saw.apply(ActivityInput::Connect { generation: 1 });
+    operator_saw.apply(ActivityInput::connect(1));
     let thread_id = {
         let store = Store::open(&dir).unwrap();
         let (id, mut writer) = store
@@ -305,7 +305,7 @@ fn a_long_threads_log_gives_back_the_history_its_view_dropped() {
         )
         .unwrap();
     let mut seen = Activity::default();
-    seen.apply(ActivityInput::Connect { generation: 1 });
+    seen.apply(ActivityInput::connect(1));
     let prompts = ferrite_core::activity::ActivityLimits::default().blocks_per_subject + 50;
     for n in 0..prompts {
         let prompt = format!("question {n}");

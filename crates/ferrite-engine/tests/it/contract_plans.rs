@@ -93,7 +93,7 @@ fn fixture(name: &str) -> Vec<serde_json::Value> {
 fn plans(events: Vec<ferrite_core::SessionEvent>) -> Vec<Vec<(String, StepStatus)>> {
     use ferrite_core::activity::{Activity, ActivityInput};
     let mut activity = Activity::default();
-    activity.apply(ActivityInput::Connect { generation: 1 });
+    activity.apply(ActivityInput::connect(1));
     let mut plans: Vec<Vec<(String, StepStatus)>> = Vec::new();
     for event in events {
         let at = std::time::Instant::now();

@@ -127,7 +127,7 @@ pub(crate) fn observed(store: &Store, id: ThreadId) -> String {
     writeln!(out, "recall {:?}", snapshot.prompt_texts()).unwrap();
     writeln!(out, "inputs {:?}", snapshot.inputs()).unwrap();
     let mut activity = Activity::default();
-    activity.apply(ActivityInput::Disconnect);
+    activity.apply(ActivityInput::disconnect());
     for input in snapshot.activity_inputs() {
         activity.apply(input);
     }
@@ -421,7 +421,7 @@ fn a_log_of_ferrites_plan_tool_loads_whole_with_no_raw_rows() {
     let snapshot = store.load(ThreadId::new(5)).unwrap();
     assert_eq!(snapshot.records.len(), V19_PLAN_TOOL.lines().count() - 1);
     let mut activity = Activity::default();
-    activity.apply(ActivityInput::Disconnect);
+    activity.apply(ActivityInput::disconnect());
     for input in snapshot.activity_inputs() {
         activity.apply(input);
     }

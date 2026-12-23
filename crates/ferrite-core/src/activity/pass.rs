@@ -7,9 +7,9 @@ use std::ops::RangeInclusive;
 
 use serde::{Deserialize, Serialize};
 
-use super::paged::{Roster, ToldIds};
+use super::paged::Roster;
 use super::{
-    Activity, ActivityEvent, ActivityLimits, AgentKey, AgentStatus, ExecutionEvent, Record, Start,
+    says, Activity, ActivityEvent, ActivityLimits, AgentKey, AgentStatus, ExecutionEvent, Record, Start,
     Subject, SubjectState,
 };
 use crate::thread_log::page::{Line, Page, Place};
@@ -77,7 +77,7 @@ impl Effect {
 
 /// What a line did.
 #[derive(Debug, Default)]
-pub struct Heard {
+pub struct Took {
     /// The conversation took it: it was not a repeat, nor of something
     /// retracted.
     pub taken: bool,
@@ -116,58 +116,7 @@ impl Pass {
     /// What `input` says of a Subject's content. `None` for what says only
     /// who a Subagent is.
     pub fn effect(&self, input: Input) -> Option<Effect> {
-        let Input::Event(SessionEvent::Activity(event)) = input else {
-            return Some(Effect::of(Subject::Main, input));
-        };
-        let (subject, id, event) = match event {
-            ActivityEvent::MainContent { id, event } => (Subject::Main, id, event),
-            ActivityEvent::Content { key, id, event }
-            | ActivityEvent::HistoryContent { key, id, event } => {
-                (Subject::Subagent(self.0.resolve(&key)), id, event)
-            }
-            ActivityEvent::BackgroundTurnEnded { .. } => {
-                return Some(Effect::alone(Subject::Main, true));
-            }
-            ActivityEvent::CompletionObservation { subject, .. } => {
-                return Some(Effect::alone(self.0.resolve_subject(&subject), false));
-            }
-            ActivityEvent::Status { key, .. } => {
-                let key = self.0.resolve(&key);
-                return Some(Effect::alone(Subject::Subagent(key), true));
-            }
-            ActivityEvent::Detached { key } => {
-                let key = self.0.resolve(&key);
-                return Some(Effect::alone(Subject::Subagent(key), false));
-            }
-            ActivityEvent::Discovered(_)
-            | ActivityEvent::Coverage { .. }
-            | ActivityEvent::Decision { .. }
-            | ActivityEvent::DecisionReply { .. }
-            | ActivityEvent::DecisionCancelled { .. }
-            | ActivityEvent::Alias { .. } => return None,
-        };
-        let item = |kind: &str| id.iter().map(|id| format!("{kind}:{id}")).collect();
-        let (adds, changes): (Vec<String>, Vec<String>) = match &event {
-            ExecutionEvent::Retract { ids } => {
-                let kinds = ["text", "thinking", "other"];
-                let of = |id: &String| kinds.map(|kind| format!("{kind}:{id}"));
-                return Some(Effect {
-                    changes: ids.iter().flat_map(of).collect(),
-                    ..Effect::alone(subject, false)
-                });
-            }
-            ExecutionEvent::TextDelta { .. } => (item("text"), vec![]),
-            ExecutionEvent::TextSnapshot { .. } => (item("text"), item("text")),
-            ExecutionEvent::ThinkingDelta { .. } | ExecutionEvent::ReasoningSummaryDelta { .. } => {
-                (item("thinking"), vec![])
-            }
-            ExecutionEvent::ThinkingSnapshot { .. } => (item("thinking"), item("thinking")),
-            _ => (item("other"), vec![]),
-        };
-        let mut effect = Effect::of(subject, event.into_input());
-        effect.adds.extend(adds);
-        effect.changes.extend(changes);
-        Some(effect)
+        self.0.effect(input)
     }
 
     pub fn resolve(&self, key: &AgentKey) -> AgentKey {
@@ -213,10 +162,10 @@ impl Pass {
     }
 
     /// Fold `line`, of `subject`'s content when it is of any.
-    pub fn hear(&mut self, line: Line, subject: Option<&Subject>) -> Heard {
+    pub fn hear(&mut self, line: Line, subject: Option<&Subject>) -> Took {
         let taken = !self.0.line(line).rejected;
         let state = subject.and_then(|subject| self.0.state_mut(subject));
-        Heard {
+        Took {
             taken,
             landed: state.map(SubjectState::landed).unwrap_or_default(),
         }
@@ -238,11 +187,6 @@ impl Pass {
         Some(state.carried(&state.unread()))
     }
 
-    /// What `subject` was told by id so far.
-    pub fn told_ids(&self, subject: &Subject) -> Option<ToldIds> {
-        self.state(subject).map(ToldIds::of)
-    }
-
     /// Which rows before the last cut of each Subject the line just heard
     /// changed, for a line that is of none in particular.
     pub fn landed(&mut self) -> Vec<(Subject, Vec<Place>)> {
@@ -255,13 +199,12 @@ impl Pass {
     }
 
     /// Hold `page`, its Subject's newest, in place of what was here of it.
-    pub fn resume(&mut self, mut page: Page) {
+    pub fn resume(&mut self, page: Page) {
         let limits = self.0.limits;
         let subject = self.0.resolve_subject(&page.subject);
-        let told = page.told.take();
         let (page, _) = Activity::alone(page);
-        if let (Some(told), Some(state)) = (told, self.0.state_mut(&subject)) {
-            state.adopt(page, told, limits);
+        if let Some(state) = self.0.state_mut(&subject) {
+            state.adopt(page, limits);
             // The lines of the page landed when they were first heard.
             state.transcript.landed();
         }
@@ -271,6 +214,65 @@ impl Pass {
     /// nothing and goes on where the log ends.
     pub fn roster<E>(&self, rest: impl Fn(Subject) -> Result<Page, E>) -> Result<Roster, E> {
         Roster::of(&self.0, rest)
+    }
+}
+
+impl Activity {
+    /// What `input` says of a Subject's content. `None` for what says only
+    /// who a Subagent is.
+    pub(super) fn effect(&self, input: Input) -> Option<Effect> {
+        let Input::Event(SessionEvent::Activity(event)) = input else {
+            return Some(Effect::of(Subject::Main, input));
+        };
+        let (subject, id, event) = match event {
+            ActivityEvent::MainContent { id, event } => (Subject::Main, id, event),
+            ActivityEvent::Content { key, id, event }
+            | ActivityEvent::HistoryContent { key, id, event } => {
+                (Subject::Subagent(self.resolve(&key)), id, event)
+            }
+            ActivityEvent::BackgroundTurnEnded { .. } => {
+                return Some(Effect::alone(Subject::Main, true));
+            }
+            ActivityEvent::CompletionObservation { subject, .. } => {
+                return Some(Effect::alone(self.resolve_subject(&subject), false));
+            }
+            ActivityEvent::Status { key, .. } => {
+                let key = self.resolve(&key);
+                return Some(Effect::alone(Subject::Subagent(key), true));
+            }
+            ActivityEvent::Detached { key } => {
+                let key = self.resolve(&key);
+                return Some(Effect::alone(Subject::Subagent(key), false));
+            }
+            ActivityEvent::Discovered(_)
+            | ActivityEvent::Coverage { .. }
+            | ActivityEvent::Decision { .. }
+            | ActivityEvent::DecisionReply { .. }
+            | ActivityEvent::DecisionCancelled { .. }
+            | ActivityEvent::Alias { .. } => return None,
+        };
+        let item = |kind: &str| id.iter().map(|id| format!("{kind}:{id}")).collect();
+        let (adds, changes): (Vec<String>, Vec<String>) = match &event {
+            ExecutionEvent::Retract { ids } => {
+                let kinds = ["text", "thinking", "other"];
+                let of = |id: &String| kinds.map(|kind| format!("{kind}:{id}"));
+                return Some(Effect {
+                    changes: ids.iter().flat_map(of).collect(),
+                    ..Effect::alone(subject, false)
+                });
+            }
+            ExecutionEvent::TextDelta { .. } => (item("text"), vec![]),
+            ExecutionEvent::TextSnapshot { .. } => (item("text"), item("text")),
+            ExecutionEvent::ThinkingDelta { .. } | ExecutionEvent::ReasoningSummaryDelta { .. } => {
+                (item("thinking"), vec![])
+            }
+            ExecutionEvent::ThinkingSnapshot { .. } => (item("thinking"), item("thinking")),
+            _ => (item("other"), vec![]),
+        };
+        let mut effect = Effect::of(subject, event.into_input());
+        effect.adds.extend(adds);
+        effect.changes.extend(changes);
+        Some(effect)
     }
 }
 
@@ -330,6 +332,13 @@ impl SubjectState {
             }
         }
         kept.extend(clock);
+        // A Session that ended parts a thought it left open from the next.
+        let over = |record: &Record| {
+            record.reach.is_none() && matches!(record.input, Input::Retired | Input::Revived)
+        };
+        let thinks = self.transcript.thinks().is_some_and(|row| open.rows.contains(&row));
+        let last = self.records.iter().rposition(says).filter(|_| thinks);
+        kept.extend(last.filter(|at| over(&self.records[*at])));
         kept
     }
 

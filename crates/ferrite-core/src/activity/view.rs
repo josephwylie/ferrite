@@ -116,13 +116,51 @@ impl<'a> ActivityView<'a> {
         self.working_descendants() > 0
             || self.main().transcript().progress().working_background() > 0
     }
+
+    /// What a client that is told the log is told after it: the Session's
+    /// connection, the questions that wait, what its provider announced, and
+    /// what runs (`now`).
+    pub fn beside_the_log(self, at: Instant) -> Vec<ActivityInput> {
+        let transcript = self.main().transcript();
+        let generation = self.generation();
+        let pending = self.pending_decisions().iter();
+        let pending = pending.map(|pending| ActivityInput::Pending {
+            subject: pending.subject.clone(),
+            decision: pending.decision.clone(),
+        });
+        let plan = transcript.plan().map(|plan| {
+            SessionEvent::AccountLabel(crate::account::AccountLabel {
+                name: None,
+                plan: Some(plan.into()),
+            })
+        });
+        let announced = [
+            SessionEvent::McpServers {
+                servers: transcript.mcp_servers().to_vec(),
+            },
+            SessionEvent::RateLimits(transcript.rate_limits().clone()),
+        ];
+        let announced = announced.into_iter().chain(plan);
+        let announced = announced.map(|event| ActivityInput::Main {
+            input: Input::Event(event),
+            at,
+        });
+        let connect = std::iter::once(ActivityInput::Connect { generation, at });
+        // The `Connect` retires what the log ran, so what runs comes last.
+        connect
+            .chain(pending)
+            .chain(announced)
+            .chain(self.now(at))
+            .collect()
+    }
+
     /// What runs right now, as the inputs that say so: Main's turn, its
     /// background tasks (shells, monitors), each live Subagent's status,
     /// whose turn has its prompt, and how long each one's turn and open
     /// calls have run.
     /// A replay never reads anything as running and a `Connect` retires
     /// what it did read, so a watcher fed the log is told these after.
-    pub fn now(self, at: Instant) -> Vec<ActivityInput> {
+    pub(crate) fn now(self, at: Instant) -> Vec<ActivityInput> {
         use transcript::Status;
         let transcript = self.main().transcript();
         let run = match transcript.status() {

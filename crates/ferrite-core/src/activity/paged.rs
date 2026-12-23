@@ -7,15 +7,47 @@ use serde::{Deserialize, Serialize};
 
 use super::ids::Ids;
 use super::{
-    Activity, ActivityInput, ActivityLimits, ActivityUpdate, AgentInfo, AgentKey, AgentRan,
-    AgentState, Record, RuntimeState, Start, Subject, SubjectState, ToolTiming, TranscriptCoverage,
+    Activity, ActivityLimits, ActivityRuntime, ActivityUpdate, AgentInfo, AgentKey, AgentRan,
+    AgentState, Effect, Record, RuntimeState, Start, Subject, SubjectState, ToolTiming,
+    TranscriptCoverage,
 };
+use crate::thread_log::heard::Heard;
 use crate::thread_log::page::{Line, Opening, Page, Place, Stretch};
-use crate::transcript::{Block, BlockId};
+use crate::transcript::{Block, BlockId, Input};
+use crate::SessionEvent;
 
-/// Who a Thread's Subagents are, and how each stands where its log ends.
+/// What a Thread is beside its log at one moment: what runs, since when,
+/// and what it waits on. The log up to then and this are the whole of it.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Live {
+    runtime: ActivityRuntime,
+    end: Place,
+}
+
+impl Live {
+    /// `activity`, which heard every line before `end` and none after.
+    pub fn of(activity: &Activity, end: Place) -> Self {
+        let mut runtime = activity.runtime();
+        // How long the others took is on their lines.
+        let agents = runtime.agents.iter_mut().map(|(_, agent)| agent);
+        for state in agents.chain([&mut runtime.main]) {
+            let runs = |timing: &ToolTiming| matches!(timing, ToolTiming::Running(_));
+            state.timings.retain(|_, timing| runs(timing));
+        }
+        Self { runtime, end }
+    }
+
+    /// Where the log ended then: the place its next line takes.
+    pub fn end(&self) -> Place {
+        self.end
+    }
+}
+
+/// Who a Thread's Subagents are, and how each Subject stands where its log
+/// ends.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Roster {
+    main: ToldIds,
     agents: Vec<Known>,
     /// The names each Subagent gave up, by the one it goes by now.
     names: BTreeMap<AgentKey, Vec<AgentKey>>,
@@ -27,16 +59,16 @@ struct Known {
     discovered: u64,
     last_heard: u64,
     ran: Option<AgentRan>,
+    told: ToldIds,
     /// A page of no lines, where the log ends: what it goes on from while
     /// nobody reads it.
     rest: Page,
 }
 
 /// How a Subject stands where its log ends, and what it was told by id and
-/// what was taken back, oldest first: what its newest page goes on from
-/// beside its rows.
+/// what was taken back, oldest first: all of it but its rows.
 #[derive(Clone, Serialize, Deserialize)]
-pub struct ToldIds {
+struct ToldIds {
     coverage: TranscriptCoverage,
     runtime: RuntimeState,
     seen: Ids,
@@ -44,7 +76,7 @@ pub struct ToldIds {
 }
 
 impl ToldIds {
-    pub(super) fn of(state: &SubjectState) -> Self {
+    fn of(state: &SubjectState) -> Self {
         let mut runtime = RuntimeState::capture(state);
         // They show on rows, and come with the page that draws those.
         runtime.timings.clear();
@@ -54,6 +86,16 @@ impl ToldIds {
             seen: state.seen.clone(),
             retracted: state.retracted.clone(),
         }
+    }
+
+    /// Its Subject with no rows.
+    fn leaves(self, limits: ActivityLimits) -> SubjectState {
+        let mut state = SubjectState::new(limits, true);
+        self.runtime.restore(&mut state);
+        state.coverage = self.coverage;
+        state.seen = self.seen;
+        state.retracted = self.retracted;
+        state
     }
 }
 
@@ -68,10 +110,12 @@ impl Roster {
                 discovered: agent.discovered,
                 last_heard: agent.last_heard,
                 ran: agent.ran,
+                told: ToldIds::of(&agent.state),
                 rest: rest(Subject::Subagent(key.clone()))?,
             })
         };
         Ok(Self {
+            main: ToldIds::of(&activity.main),
             agents: activity
                 .agents
                 .iter()
@@ -87,20 +131,21 @@ impl Roster {
             let aliases = given_up.iter().map(|name| (name.clone(), now.clone()));
             activity.aliases.extend(aliases);
         }
+        activity.main = self.main.leaves(activity.limits);
         activity.aliased_by = self.names;
         activity.tree_changed = true;
         for known in self.agents {
             let key = known.info.key.clone();
             let agent = AgentState {
                 info: known.info,
-                state: known.rest.leaves(activity.limits),
+                state: known.told.leaves(activity.limits),
                 discovered: known.discovered,
                 last_heard: known.last_heard,
                 sorted_working: false,
                 ran: known.ran,
             };
             activity.agents.insert(key.clone(), agent);
-            activity.show(known.rest);
+            activity.show(known.rest, []);
             let agent = activity.agents.get_mut(&key).expect("just met");
             agent.state.hidden = true;
         }
@@ -108,18 +153,9 @@ impl Roster {
 }
 
 impl Page {
-    /// Its Subject as its log leaves it, with no rows.
-    fn leaves(&self, limits: ActivityLimits) -> SubjectState {
-        let mut state = SubjectState::new(limits, true);
-        if let Some(told) = &self.told {
-            told.runtime.clone().restore(&mut state);
-        }
-        state
-    }
-
     /// The rows this page draws and how long their calls took: a function of
     /// the lines in it alone.
-    pub(super) fn rows(self) -> (Vec<Block>, HashMap<String, ToolTiming>) {
+    pub(crate) fn rows(self) -> (Vec<Block>, HashMap<String, ToolTiming>) {
         let (mut state, shown) = Activity::alone(self);
         while let Ok(answer) = state.highlights.try_recv() {
             state.transcript.apply(answer);
@@ -137,18 +173,27 @@ impl Page {
 const UNREAD_ROWS: usize = 64;
 
 impl Activity {
-    /// The Thread as its log leaves it, living on from Main's newest page.
+    /// The Thread as it is, or as its log leaves it when nothing says more
+    /// (`Opening::live`), living on from Main's newest page.
     /// Every Subagent is known, and goes on hidden until `show`. It lets
     /// nothing fall away: what goes would take with it what later lines need,
     /// and a page begins where nothing does. Each line is heard by its place
     /// (`hear`).
     pub(super) fn open(opening: Opening) -> Self {
-        let Opening { roster, newest } = opening;
+        let Opening {
+            roster,
+            newest,
+            live,
+        } = opening;
         let mut activity = Self::placed(ActivityLimits::NONE);
         activity.paged = true;
-        activity.main = newest.leaves(activity.limits);
+        activity.said = newest.span.read.offset();
         roster.seat(&mut activity);
-        activity.show(newest);
+        activity.show(newest, []);
+        activity.sequence = activity.unsaid();
+        if let Some(live) = live {
+            activity.take_up(live);
+        }
         activity.settle_order();
         activity
     }
@@ -160,20 +205,28 @@ impl Activity {
         activity
     }
 
-    /// Hear `input`: the line at `place`, or what no line of the log says.
-    /// Places are how `show` knows a page to be older than what was heard,
-    /// and what names a row (`BlockId`).
-    pub fn hear(&mut self, place: Option<Place>, input: ActivityInput) -> ActivityUpdate {
-        self.said = place.map_or(self.said, Place::offset);
-        self.sequence = place.map_or(self.unsaid(), Place::offset);
-        let mut update = self.take(input);
-        if let Some(place) = place.filter(|_| !update.rejected) {
-            for subject in &update.changed {
-                if let Some(state) = self.state_mut(subject) {
-                    state.heard = place.offset();
+    /// Be what `live` says, over what the log says of how long calls took.
+    fn take_up(&mut self, live: Live) {
+        let mut runtime = live.runtime;
+        let agents = runtime.agents.iter_mut();
+        let agents = agents.map(|(key, state)| (Subject::Subagent(key.clone()), state));
+        for (subject, state) in agents.chain([(Subject::Main, &mut runtime.main)]) {
+            if let Some(logged) = self.state(&subject) {
+                for (call, took) in &logged.timings {
+                    state.timings.entry(call.clone()).or_insert(*took);
                 }
             }
         }
+        self.restore_runtime(runtime);
+    }
+
+    /// Hear what the Thread did, by its place, which names the rows it begins
+    /// (`BlockId`).
+    pub fn hear(&mut self, heard: Heard) -> ActivityUpdate {
+        let place = heard.place();
+        self.said = place.map_or(self.said, Place::offset);
+        self.sequence = place.map_or(self.unsaid(), Place::offset);
+        let mut update = self.take(heard.into_input());
         if self.paged {
             update = self.cut_hidden(update);
         }
@@ -185,28 +238,61 @@ impl Activity {
         self.said + 1
     }
 
-    /// Live on from `page`, the newest of its Subject. Whatever rows it had
-    /// go. Refused when the Subject has heard a line after the last that
-    /// `page` was read from, which it would lose.
-    pub(super) fn show(&mut self, mut page: Page) -> ActivityUpdate {
+    /// Live on from `page`, the newest of its Subject, and from `since`, the
+    /// lines of it that this heard after that page was read. Whatever rows it
+    /// had go. How it stands it knows: it heard all of them.
+    pub(super) fn show(
+        &mut self,
+        mut page: Page,
+        since: impl IntoIterator<Item = Line>,
+    ) -> Option<crate::transcript::Update> {
         let subject = self.resolve_subject(&page.subject);
-        let (limits, read) = (self.limits, page.span.read.offset());
-        let told = page.told.take();
-        let late = |state: &&mut SubjectState| state.heard <= read;
+        let limits = self.limits;
+        page.stretch.lines.extend(since);
         let (page, _) = Self::alone(page);
-        let (Some(told), Some(state)) = (told, self.state_mut(&subject).filter(late)) else {
-            return ActivityUpdate {
-                rejected: true,
-                ..ActivityUpdate::default()
-            };
+        Some(self.state_mut(&subject)?.adopt(page, limits))
+    }
+
+    /// Whether the rows here of `effect`'s Subject may not be what it leaves:
+    /// it rewrites or takes back words, or says more of a call, that is not
+    /// on the page held, or it goes back to before that page. What lands on a
+    /// call that ran as the page began is none of these: its row is here,
+    /// unseen (`unseen`).
+    pub(super) fn reaches_back(&self, effect: &Effect) -> bool {
+        let state = self.state(&effect.subject).filter(|state| !state.hidden);
+        let Some((state, start)) = state.and_then(|state| Some((state, state.start.as_ref()?.at)))
+        else {
+            return false;
         };
-        let blocks = state.adopt(page, told, limits);
-        state.heard = read;
-        self.said = self.said.max(read);
-        ActivityUpdate {
-            changed: vec![subject.clone()],
-            blocks: vec![(subject, blocks)],
-            ..ActivityUpdate::default()
+        // What the page begins with parts it from the one before.
+        let within = |record: Option<&Record>| record.is_some_and(|it| it.sequence > start);
+        let item = |change: &String| {
+            let (_, id) = change.split_once(':').unwrap_or_default();
+            if let Some(Input::Event(SessionEvent::ReasoningSummaryPart {
+                summary_index, ..
+            })) = &effect.input
+            {
+                let row = state.transcript.reasoning_part(id, *summary_index);
+                return row.is_some_and(|row| row.line().offset() > start);
+            }
+            let mut records = state.records.iter();
+            within(records.find(|record| record.content_id.as_deref() == Some(id)))
+        };
+        if !effect.changes.iter().all(item) {
+            return true;
+        }
+        let call = |id: &String| state.transcript.has_call(id);
+        match &effect.input {
+            Some(Input::Rewind { prompt, .. }) => {
+                let mut rows = state.transcript.blocks().iter();
+                let named = rows.find(|row| row.prompt_id.as_ref() == Some(prompt));
+                named.is_none_or(|row| row.id.line().offset() <= start)
+            }
+            Some(Input::Event(
+                SessionEvent::FileChanges { id, .. } | SessionEvent::ToolCompleted { id, .. },
+            )) => !call(id),
+            Some(Input::Event(SessionEvent::ToolSummary { ids, .. })) => !ids.iter().all(call),
+            _ => false,
         }
     }
 
@@ -244,11 +330,6 @@ impl Activity {
         let state = self.state(subject)?;
         let start = state.start.as_ref().map_or(0, |start| start.at);
         (!state.hidden).then_some(Place::at(start))
-    }
-
-    /// The last line `subject` heard, or was read with its page.
-    pub(super) fn heard(&self, subject: &Subject) -> Option<Place> {
-        Some(Place::at(self.state(subject)?.heard))
     }
 
     /// The rows of the page `subject` lives on from.
@@ -339,23 +420,20 @@ impl Activity {
 }
 
 impl SubjectState {
-    /// Hold `page`, this Subject's newest, and nothing else. `told` says how
-    /// the log leaves it, and what it was, what only a live Subject knows.
+    /// Have the rows of `page`, this Subject's newest, and no others.
     pub(super) fn adopt(
         &mut self,
         page: SubjectState,
-        told: ToldIds,
         limits: ActivityLimits,
     ) -> crate::transcript::Update {
         let was = std::mem::replace(self, page);
         let mut runtime = RuntimeState::capture(&was);
-        runtime.transcript = told.runtime.transcript.live_as(runtime.transcript);
         runtime.transcript.run_calls_of(&self.transcript);
         runtime.timings.extend(std::mem::take(&mut self.timings));
         runtime.restore(self);
-        self.coverage = told.coverage;
-        self.seen = told.seen;
-        self.retracted = told.retracted;
+        self.coverage = was.coverage;
+        self.seen = was.seen;
+        self.retracted = was.retracted;
         self.revision = was.revision.wrapping_add(1);
         let evicted: Vec<_> = was
             .transcript

@@ -90,7 +90,7 @@ fn drain(events: &Receiver<SessionEvent>) -> Vec<SessionEvent> {
 /// used by the cockpit. Counting either independently duplicates final text.
 fn fold(events: &[SessionEvent]) -> Activity {
     let mut activity = Activity::default();
-    activity.apply(ActivityInput::Connect { generation: 1 });
+    activity.apply(ActivityInput::connect(1));
     for event in events.iter().cloned() {
         let at = Instant::now();
         activity.apply(match event {

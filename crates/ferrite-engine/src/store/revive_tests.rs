@@ -314,7 +314,7 @@ pub(super) fn write_thread(store: &Store, seed: u64, turns: usize) -> ThreadId {
 
 fn replayed(inputs: Vec<ActivityInput>) -> Activity {
     let mut activity = Activity::new(limits());
-    activity.apply(ActivityInput::Disconnect);
+    activity.apply(ActivityInput::disconnect());
     for input in inputs {
         activity.apply(input);
     }
@@ -628,7 +628,7 @@ fn a_real_log_revives_bounded_and_identical() {
     let started = Instant::now();
     let bounded = {
         let mut activity = Activity::default();
-        activity.apply(ActivityInput::Disconnect);
+        activity.apply(ActivityInput::disconnect());
         for input in revival.activity_inputs() {
             activity.apply(input);
         }
@@ -638,7 +638,7 @@ fn a_real_log_revives_bounded_and_identical() {
     let started = Instant::now();
     let full = {
         let mut activity = Activity::default();
-        activity.apply(ActivityInput::Disconnect);
+        activity.apply(ActivityInput::disconnect());
         for input in store.load(id).unwrap().activity_inputs() {
             activity.apply(input);
         }

@@ -4,21 +4,14 @@
 //! again while an answer to the one before is still on its way.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::rc::Rc;
-use std::time::Duration;
 
-use ferrite_core::activity::{
-    Activity, ActivityInput, ActivityUpdate, ActivityView, Reader, Subject,
-};
-use ferrite_core::clock::{self, ThreadFixture};
+use ferrite_core::activity::{Activity, ActivityUpdate, ActivityView, Live, Reader, Subject};
+use ferrite_core::thread_log::heard::Heard;
 use ferrite_core::thread_log::page::{Answer, Opening, Place, Question};
-use ferrite_core::thread_log::LogRecord;
-use ferrite_core::transcript::{Block, BlockId, Input};
-use ferrite_core::SessionEvent;
+use ferrite_core::transcript::{Block, BlockId};
 
 use super::check::{linked, roster, subjects, Report};
-use super::lived::as_heard;
-use super::{Cuts, LogPages};
+use super::{Cuts, LogPages, END};
 
 /// How far apart a Thread, what reads its log, and a window are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,8 +21,6 @@ pub(super) struct Link {
     /// How many more things the Thread hears before the worker comes to a
     /// question.
     pub worker: usize,
-    /// It makes one message of deltas that wait next to each other.
-    pub joins: bool,
     /// Answers overtake what was sent before them, wait for what is sent
     /// after, come twice, or are lost.
     pub astray: bool,
@@ -39,7 +30,6 @@ const fn link(behind: usize, worker: usize) -> Link {
     Link {
         behind,
         worker,
-        joins: false,
         astray: false,
     }
 }
@@ -47,11 +37,6 @@ const fn link(behind: usize, worker: usize) -> Link {
 /// Those that lose no answer: each has to be taken.
 pub(super) const IN_TURN: [Link; 5] =
     [link(0, 0), link(3, 0), link(2, 4), link(17, 9), link(0, 1)];
-
-pub(super) const JOINED: [Link; 1] = [Link {
-    joins: true,
-    ..link(8, 0)
-}];
 
 pub(super) const LINKS: [Link; 7] = [
     link(0, 0),
@@ -76,23 +61,17 @@ pub(super) struct Answers {
     pub dropped: usize,
 }
 
-/// What the Thread heard, and when.
-struct Heard {
-    said: Duration,
-    place: Option<Place>,
-    input: ActivityInput,
-}
-
 enum Sent {
     Heard(Heard),
-    Opened(Opening, Vec<ActivityInput>),
+    Opened(Opening),
     Answered(Answer),
 }
 
 enum Job {
     /// Open the Thread, which stood so as it was asked.
-    Open(Vec<ActivityInput>),
-    Answer(Question),
+    Open(Live),
+    /// Answer what was asked where the log ended there.
+    Answer(Question, Place),
 }
 
 /// How many rows a window shows at once.
@@ -107,7 +86,6 @@ pub(super) struct Paged {
     pub cuts: Cuts,
     most: usize,
     link: Link,
-    clock: Rc<ThreadFixture>,
     history: LogPages,
     /// `None` until what opens it comes.
     reader: Option<Reader>,
@@ -135,16 +113,14 @@ pub(super) struct Paged {
 impl Paged {
     pub fn open(
         mut history: LogPages,
-        clock: &Rc<ThreadFixture>,
         (cuts, most): (Cuts, usize),
         link: Link,
     ) -> Self {
-        let opening = linked(history.opening().unwrap()).unwrap();
+        let opening = linked(history.opening(None).unwrap()).unwrap();
         let mut paged = Self {
             cuts,
             most,
             link,
-            clock: clock.clone(),
             history,
             reader: None,
             waits: Vec::new(),
@@ -158,7 +134,7 @@ impl Paged {
             answers: Answers::default(),
             missing: BTreeMap::new(),
         };
-        paged.opened(opening, Vec::new()).unwrap();
+        paged.opened(opening).unwrap();
         paged
     }
 
@@ -177,10 +153,10 @@ impl Paged {
 
     /// Another window opens on the same link, on a Thread that is `live` now.
     /// What was sent to the one before still comes.
-    pub fn attach(&mut self, live: Vec<ActivityInput>) {
+    pub fn attach(&mut self, live: Live) {
         self.sent.retain(|sent| !matches!(sent, Sent::Heard(_)));
         self.jobs.retain(|(_, job)| !matches!(job, Job::Open(_)));
-        self.sent.retain(|sent| !matches!(sent, Sent::Opened(..)));
+        self.sent.retain(|sent| !matches!(sent, Sent::Opened(_)));
         self.reader = None;
         self.waits.clear();
         self.window.clear();
@@ -193,13 +169,13 @@ impl Paged {
 
     /// Its Server is another process now, which reads the log by `history`.
     /// What the old one was asked is lost with it.
-    pub fn continue_on(&mut self, history: LogPages, live: Vec<ActivityInput>) {
+    pub fn continue_on(&mut self, history: LogPages, live: Live) {
         self.history = history;
         self.jobs.clear();
         self.sent.retain(|sent| !matches!(sent, Sent::Answered(_)));
         self.late = None;
         self.stale = 0;
-        let opens = self.sent.iter().any(|sent| matches!(sent, Sent::Opened(..)));
+        let opens = self.sent.iter().any(|sent| matches!(sent, Sent::Opened(_)));
         match &mut self.reader {
             Some(reader) => reader.unanswered(),
             None if opens => {}
@@ -207,36 +183,27 @@ impl Paged {
         }
     }
 
-    fn opened(&mut self, opening: Opening, live: Vec<ActivityInput>) -> Result<(), String> {
+    fn opened(&mut self, opening: Opening) -> Result<(), String> {
         let mut reader = Reader::open(opening);
         reader.grow_to(self.most);
-        for input in live {
-            reader.hear(None, input);
-        }
         self.reader = Some(reader);
-        self.redraw(&Subject::Main);
+        let rows = self.reader().rows(&Subject::Main).into_iter();
+        let rows = rows.map(|(row, block)| (row, block.cloned())).collect();
+        self.window.insert(Subject::Main, rows);
         for heard in std::mem::take(&mut self.waits) {
             self.heard(heard)?;
         }
         Ok(())
     }
 
-    /// Draw `subject` for the first time.
-    fn redraw(&mut self, subject: &Subject) {
-        let rows = self.reader().rows(subject).into_iter();
-        let rows = rows.map(|(row, block)| (row, block.cloned())).collect();
-        self.window.insert(subject.clone(), rows);
-    }
-
-    /// Its Thread heard `input`, whose line stands at `place`.
-    pub fn hear(&mut self, place: Option<Place>, input: ActivityInput) -> Result<(), String> {
-        let said = self.clock.elapsed();
+    /// Its Thread heard this.
+    pub fn hear(&mut self, heard: Heard) -> Result<(), String> {
         // The worker may read a line before that is sent.
         let first = self.asked % 2 == 0;
         if first {
             self.work();
         }
-        self.send(Heard { said, place, input });
+        self.sent.push_back(Sent::Heard(heard));
         if !first {
             self.work();
         }
@@ -245,15 +212,6 @@ impl Paged {
             self.receive()?;
         }
         Ok(())
-    }
-
-    fn send(&mut self, heard: Heard) {
-        if let Some(Sent::Heard(last)) = self.sent.back_mut().filter(|_| self.link.joins) {
-            if join(last, &heard) {
-                return;
-            }
-        }
-        self.sent.push_back(Sent::Heard(heard));
     }
 
     /// The worker does what it has come to.
@@ -270,23 +228,14 @@ impl Paged {
 
     fn do_job(&mut self, job: Job) {
         match job {
-            Job::Open(live) => match self.history.opening() {
-                Ok(opening) => {
-                    let opening = linked(opening).unwrap();
-                    self.sent.push_back(Sent::Opened(opening, live));
-                }
-                // The disk is full, say. It is asked for again.
-                Err(_) => self.jobs.push_back((self.link.worker + 1, Job::Open(live))),
-            },
-            Job::Answer(question) => match self.history.answer(&question) {
-                Ok(answer) => self.answered(linked(answer).unwrap()),
-                Err(_) => {
-                    if self.stale == 0 {
-                        self.reader().unanswered();
-                    }
-                    self.stale = self.stale.saturating_sub(1);
-                }
-            },
+            Job::Open(live) => {
+                let opening = self.history.opening(Some(live)).unwrap();
+                self.sent.push_back(Sent::Opened(linked(opening).unwrap()));
+            }
+            Job::Answer(question, end) => {
+                let answer = self.history.answer(&question, end).unwrap();
+                self.answered(linked(answer).unwrap());
+            }
         }
     }
 
@@ -311,7 +260,7 @@ impl Paged {
     /// How many answers are still to come.
     fn under_way(&self) -> usize {
         let asked = self.jobs.iter();
-        let asked = asked.filter(|(_, job)| matches!(job, Job::Answer(_)));
+        let asked = asked.filter(|(_, job)| matches!(job, Job::Answer(..)));
         let sent = self.sent.iter();
         let sent = sent.filter(|sent| matches!(sent, Sent::Answered(_)));
         asked.count() + sent.count()
@@ -325,8 +274,10 @@ impl Paged {
         let question: Question = linked(question).unwrap();
         self.stale = self.under_way();
         self.asked += 1;
+        let writer = self.history.writer.upgrade();
+        let end = writer.map_or(END, |writer| writer.lock().unwrap().end());
         self.jobs
-            .push_back((self.link.worker, Job::Answer(question)));
+            .push_back((self.link.worker, Job::Answer(question, end)));
         if self.link.worker == 0 {
             self.work();
         }
@@ -337,7 +288,7 @@ impl Paged {
     fn receive(&mut self) -> Result<(), String> {
         match self.sent.pop_front() {
             None => return Ok(()),
-            Some(Sent::Opened(opening, live)) => self.opened(opening, live)?,
+            Some(Sent::Opened(opening)) => self.opened(opening)?,
             Some(Sent::Heard(heard)) if self.reader.is_none() => self.waits.push(heard),
             Some(Sent::Heard(heard)) => {
                 self.heard(heard)?;
@@ -370,10 +321,7 @@ impl Paged {
     }
 
     fn heard(&mut self, heard: Heard) -> Result<(), String> {
-        let now = self.clock.elapsed();
-        self.clock.turn_to(heard.said);
-        let update = self.reader().hear(heard.place, heard.input);
-        self.clock.turn_to(now);
+        let update = self.reader().hear(heard);
         self.draw(update)
     }
 
@@ -449,7 +397,6 @@ impl Paged {
             return self.look(subject, up);
         }
         reader.show(subject);
-        self.redraw(subject);
     }
 
     pub fn down(&mut self, subject: &Subject) {
@@ -521,55 +468,4 @@ fn beside(view: ActivityView) -> Vec<(&'static str, String)> {
         ("plan", format!("{:?}", main.plan())),
         ("prompted", format!("{:?}", view.main_operator_turn())),
     ]
-}
-
-/// What a window that opens now is told after the log, in the order
-/// `Engine::history` tells it.
-pub(super) fn live(whole: &Activity) -> Vec<ActivityInput> {
-    let view = whole.view();
-    let at = clock::instant();
-    let main = |event| ActivityInput::Main {
-        input: Input::Event(event),
-        at,
-    };
-    let transcript = view.main().transcript();
-    let mut live = vec![ActivityInput::Connect {
-        generation: view.generation(),
-    }];
-    live.extend(view.pending_decisions().iter().map(|pending| {
-        as_heard(Input::Event(SessionEvent::Activity(
-            ferrite_core::activity::ActivityEvent::Decision {
-                subject: pending.subject.clone(),
-                decision: pending.decision.clone(),
-            },
-        )))
-    }));
-    live.push(main(SessionEvent::McpServers {
-        servers: transcript.mcp_servers().to_vec(),
-    }));
-    live.push(main(SessionEvent::RateLimits(
-        transcript.rate_limits().clone(),
-    )));
-    live.extend(view.now(at));
-    live
-}
-
-/// Have `last` say `next` too, as a link does with deltas that wait
-/// (`connection::merge`).
-fn join(last: &mut Heard, next: &Heard) -> bool {
-    let line = |heard: &Heard| match &heard.input {
-        ActivityInput::Main { input, .. } => LogRecord::of(input, None),
-        ActivityInput::Observe { event, .. } => {
-            LogRecord::of(&Input::Event(SessionEvent::Activity(event.clone())), None)
-        }
-        _ => None,
-    };
-    let (Some(mut one), Some(other)) = (line(last), line(next)) else {
-        return false;
-    };
-    if !one.coalesce(&other) {
-        return false;
-    }
-    last.input = as_heard(one.input().expect("a delta"));
-    true
 }

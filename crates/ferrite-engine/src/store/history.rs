@@ -7,22 +7,22 @@
 //! What a page draws is what a replay of the whole log draws there, however
 //! the log is cut.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader};
 use std::ops::Range;
-use std::sync::{Mutex, Weak};
+use std::path::Path;
+use std::sync::{Arc, Mutex, Weak};
 
-use ferrite_core::activity::Subject;
+use ferrite_core::activity::{Activity, Live, Subject};
 use ferrite_core::header::LoadError;
 use ferrite_core::thread_log::page::{
-    Answer, Held, Lacked, Line, Older, Opening, Page, Place, Question, Span,
+    Answer, Held, Lacked, Older, Opening, Page, Place, Question, Rows, Span,
 };
-use ferrite_core::thread_log::{Header, LogRecord, SCHEMA_VERSION};
-use ferrite_core::ThreadId;
-use serde::de::DeserializeOwned;
+use ferrite_core::thread_log::{Header, SCHEMA_VERSION};
 
 use index::Index;
+use log::{next, Log};
 use track::Track;
 
 use super::{ThreadWriter, WriterState};
@@ -30,12 +30,18 @@ use super::{ThreadWriter, WriterState};
 #[cfg(any(test, feature = "test-support"))]
 pub mod check;
 mod index;
+mod log;
 mod track;
 
 /// How much of a Subject's log one page aims to hold.
 const PAGE_BYTES: u64 = 512 * 1024;
 /// How long a piece of a page grows before the next begins.
 const PIECE_BYTES: u64 = 32 * 1024;
+
+/// How much of a log is parsed before the index takes it.
+const BATCH: u64 = 1024 * 1024;
+/// After every line there is.
+const END: Place = Place::LAST;
 
 /// How finely a log is cut.
 #[derive(Debug, Clone, Copy)]
@@ -62,44 +68,49 @@ impl Run {
     }
 }
 
-/// One log, indexed as far as it was read, ready to read a page of. Reading
-/// moves its place in the file, so one reads at a time.
+/// One log, indexed as far as it was read, ready to read a page of. It may
+/// be read on any thread, one at a time.
+///
+/// Each reading names the place it goes to (`ThreadWriter::end`), and has
+/// every line before that, written yet or not. Nobody waits for a disk that
+/// a line has still to reach, nor is one asked to write.
 pub struct LogPages {
     index: Index,
     page_bytes: u64,
-    /// Where the lines read so far end.
+    /// Where the first line after the header stands, and the first not read.
+    start: u64,
     end: u64,
-    /// What writes the log, whose lines may not all be in it yet; `None` for
-    /// one that nothing writes.
-    writer: Option<Weak<Mutex<WriterState>>>,
+    /// What writes the log. Nothing does once its Thread is parked, and all
+    /// of it is on the disk then.
+    writer: Weak<Mutex<WriterState>>,
 }
 
-impl super::Store {
-    /// Index `id`'s log, which `writer` writes, holding of it only what later
-    /// lines still touch. All it answers has every line `writer` took by
-    /// then, so that a Subject busy as it is asked for shows at once.
-    pub fn log_pages(&self, id: ThreadId, writer: &ThreadWriter) -> Result<LogPages, LoadError> {
-        self.log_pages_cut(id, writer, CUTS)
+impl ThreadWriter {
+    /// Index the log this writes, holding of it only what later lines still
+    /// touch.
+    pub fn log_pages(&self) -> Result<LogPages, LoadError> {
+        self.log_pages_cut(CUTS)
     }
 
-    fn log_pages_cut(
-        &self,
-        id: ThreadId,
-        writer: &ThreadWriter,
-        cuts: Cuts,
-    ) -> Result<LogPages, LoadError> {
-        let mut history = LogPages::read(id, File::open(self.log_path(id))?, cuts)?;
-        history.writer = Some(std::sync::Arc::downgrade(&writer.state));
-        Ok(history)
+    fn log_pages_cut(&self, cuts: Cuts) -> Result<LogPages, LoadError> {
+        let path = self.lock().path.clone();
+        LogPages::read(&path, Arc::downgrade(&self.state), cuts)
+    }
+
+    /// What `activity`, its Thread's, is beside the log as that ends now: for
+    /// `LogPages::opening`.
+    pub fn live(&self, activity: &Activity) -> Live {
+        Live::of(activity, self.end())
     }
 }
 
 impl LogPages {
-    fn read(id: ThreadId, file: File, cuts: Cuts) -> Result<Self, LoadError> {
+    fn read(path: &Path, writer: Weak<Mutex<WriterState>>, cuts: Cuts) -> Result<Self, LoadError> {
+        let file = File::open(path)?;
         let mut line = Vec::new();
         BufReader::new(&file).read_until(b'\n', &mut line)?;
         let header: Header = serde_json::from_slice(&line).map_err(|_| LoadError::Corrupt {
-            detail: format!("thread {id} has no readable header"),
+            detail: format!("{} has no readable header", path.display()),
         })?;
         if header.schema > SCHEMA_VERSION {
             return Err(LoadError::FutureSchema {
@@ -107,52 +118,84 @@ impl LogPages {
                 supported: SCHEMA_VERSION,
             });
         }
+        let start = line.len() as u64;
         let mut history = Self {
-            index: Index::new(file, cuts.piece),
+            index: Index::new(Log::new(file), cuts.piece),
             page_bytes: cuts.page,
-            end: line.len() as u64,
-            writer: None,
+            start,
+            end: start,
+            writer,
         };
-        history.catch_up()?;
+        history.read_on(END)?;
         Ok(history)
     }
 
-    /// Read what was taken for the log since. The first line that does not
-    /// parse is where it ends.
-    fn catch_up(&mut self) -> io::Result<()> {
-        if let Some(writer) = &self.writer {
-            let writer = writer
-                .upgrade()
-                .ok_or_else(|| io::Error::other("the Thread was parked"))?;
-            super::worker::lock(&writer).flush()?;
+    /// Read the lines before `end`, which its writer took by now. The first
+    /// that does not parse is where the log ends.
+    fn read_on(&mut self, end: Place) -> io::Result<()> {
+        let read = self.read_lines(end);
+        if read.is_err() {
+            // The index may have half of what a line did.
+            self.index.clear();
+            self.end = self.start;
         }
-        let mut file = self.index.file.try_clone()?;
-        let more = file.metadata()?.len().saturating_sub(self.end);
-        file.seek(SeekFrom::Start(self.end))?;
-        let mut lines = BufReader::with_capacity(more.clamp(1, 256 * 1024) as usize, file);
-        let mut bytes = Vec::new();
-        while let Some((line, record)) = next(&mut lines, &mut bytes, self.end)? {
-            self.index.take(line, record)?;
-            self.end = line.end();
-        }
-        Ok(())
+        read
     }
 
-    /// What opens the Thread (`Reader::open`), as it stands now.
-    pub fn opening(&mut self) -> io::Result<Opening> {
-        self.catch_up()?;
+    fn read_lines(&mut self, end: Place) -> io::Result<()> {
+        let (held, at) = match self.writer.upgrade() {
+            Some(writer) => super::worker::lock(&writer).unwritten(),
+            None => (Vec::new(), u64::MAX),
+        };
+        self.index.log.hold(held, at);
+        let mut bytes = Vec::new();
+        let mut taken = Vec::new();
+        loop {
+            // Read some, then take them: one that reaches back reads too.
+            let mut lines = self.index.log.lines_from(self.end)?;
+            let mut at = self.end;
+            while at < end.offset() && at - self.end < BATCH {
+                let Some((line, record)) = next(&mut lines, &mut bytes, at)? else {
+                    break;
+                };
+                at = line.end();
+                taken.push((line, record));
+            }
+            drop(lines);
+            if taken.is_empty() {
+                return Ok(());
+            }
+            for (line, record) in taken.drain(..) {
+                self.index.take(line, record)?;
+                self.end = line.end();
+            }
+        }
+    }
+
+    /// What opens the Thread (`Reader::open`): as it was at `live`, or, where
+    /// nothing says more, as its log leaves it.
+    ///
+    /// The lines `live` was made after have to be asked for in the order the
+    /// Thread took them: one from before a line read already is refused, and
+    /// its caller asks with one of now.
+    pub fn opening(&mut self, live: Option<Live>) -> io::Result<Opening> {
+        let end = live.as_ref().map_or(END, Live::end);
+        self.read_on(end)?;
+        if live.is_some() && self.end != end.offset() {
+            return Err(io::Error::other("the log was read to another line"));
+        }
         let main = &self.index.tracks.main;
         let rest = |subject| self.index.rest(&subject, self.end);
         let roster = self.index.pass.roster(rest)?;
         let newest = self.page(&Subject::Main, main, self.newest_of(main))?;
-        Ok(Opening::new(roster, newest))
+        Ok(Opening::new(roster, newest, live))
     }
 
-    /// What `question` lacks, as the log stands now. The answer is for its
-    /// `Reader` to take after the lines the Thread logged so far, and before
-    /// any it logs next.
-    pub fn answer(&mut self, question: &Question) -> io::Result<Answer> {
-        self.catch_up()?;
+    /// What `question` lacks of the log before `end`, or before a later line
+    /// if one was read already. Its `Reader` takes the answer whenever it
+    /// comes.
+    pub fn answer(&mut self, question: &Question, end: Place) -> io::Result<Answer> {
+        self.read_on(end)?;
         let lacked = question.held.iter().map(|held| self.lacked(held));
         let lacked: Vec<_> = lacked.collect::<io::Result<_>>()?;
         let lacked = lacked.into_iter().flatten().collect();
@@ -187,11 +230,18 @@ impl LogPages {
         let covered = held.from.map_or(first, |from| {
             track.pieces[track.piece_of(from.offset())].start
         });
-        let kept = held.older.iter().filter(|page| !page.again);
-        let mut kept: BTreeMap<u64, Span> = kept
-            .filter_map(|page| Some((page.span.end?.offset(), page.span)))
-            .filter(|(_, span)| self.is_current(track, span))
-            .collect();
+        let mut away = BTreeSet::new();
+        let mut kept: BTreeMap<u64, Span> = BTreeMap::new();
+        for page in &held.older {
+            let Some(end) = page.span.end.map(Place::offset) else {
+                continue;
+            };
+            if page.rows != Rows::Wanted && self.is_current(track, &page.span) {
+                kept.insert(end, page.span);
+            } else if page.rows == Rows::Named {
+                away.insert(end);
+            }
+        }
         let mut older = Vec::new();
         let (mut end, mut more) = (first, held.more);
         while end > covered || end > 0 && std::mem::take(&mut more) {
@@ -205,7 +255,11 @@ impl LogPages {
                     if let Some(next) = next.and_then(|(at, _)| starts(track, Place::at(*at))) {
                         start = start.max(next);
                     }
-                    Older::Read(page(start..before)?)
+                    let read = page(start..before)?;
+                    match away.contains(&end) {
+                        true => Older::Named(read.span(), read.names()),
+                        false => Older::Read(read),
+                    }
                 }
             };
             end = read.span().start.offset();
@@ -269,43 +323,6 @@ fn starts(track: &Track, place: Place) -> Option<usize> {
     pieces
         .binary_search_by_key(&place.offset(), |piece| piece.start)
         .ok()
-}
-
-/// The line at `at`, read into `bytes`, once its writer wrote it to the end.
-fn next<T: DeserializeOwned>(
-    lines: &mut impl BufRead,
-    bytes: &mut Vec<u8>,
-    at: u64,
-) -> io::Result<Option<(Run, T)>> {
-    bytes.clear();
-    let len = lines.read_until(b'\n', bytes)?;
-    let len = u32::try_from(len).map_err(io::Error::other)?;
-    if !bytes.ends_with(b"\n") {
-        return Ok(None);
-    }
-    let record = serde_json::from_slice(bytes).ok();
-    Ok(record.map(|record| (Run { at, len }, record)))
-}
-
-/// Read `lines`, which stand in order, those with nothing between at once.
-fn read(mut file: &File, lines: &[Run]) -> io::Result<Vec<Line>> {
-    let mut read = Vec::with_capacity(lines.len());
-    let mut bytes = Vec::new();
-    for run in lines.chunk_by(|line, next| line.end() == next.at) {
-        let (first, last) = (run[0], run[run.len() - 1]);
-        bytes.resize((last.end() - first.at) as usize, 0);
-        file.seek(SeekFrom::Start(first.at))?;
-        file.read_exact(&mut bytes)?;
-        for line in run {
-            let at = (line.at - first.at) as usize;
-            let record: LogRecord = serde_json::from_slice(&bytes[at..at + line.len as usize])?;
-            read.push(Line {
-                place: Place::at(line.at),
-                record,
-            });
-        }
-    }
-    Ok(read)
 }
 
 #[cfg(test)]

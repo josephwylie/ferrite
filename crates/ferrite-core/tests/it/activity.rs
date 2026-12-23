@@ -13,7 +13,7 @@ fn key(native: &str) -> AgentKey {
 }
 fn connected() -> Activity {
     let mut activity = Activity::default();
-    activity.apply(ActivityInput::Connect { generation: 7 });
+    activity.apply(ActivityInput::connect(7));
     activity
 }
 fn observe(
@@ -291,7 +291,7 @@ fn decisions_keep_request_identity_through_owner_enrichment_and_session_replacem
         activity.view().decisions()[0].subject,
         Some(Subject::Subagent(a))
     );
-    activity.apply(ActivityInput::Connect { generation: 8 });
+    activity.apply(ActivityInput::connect(8));
     activity.apply(ActivityInput::Observe {
         generation: 8,
         event: ActivityEvent::Decision {
@@ -411,7 +411,7 @@ fn transcript_cache_limit_retains_metadata_decisions_and_durable_facts() {
         max_children: 1,
         ..ActivityLimits::default()
     });
-    activity.apply(ActivityInput::Connect { generation: 7 });
+    activity.apply(ActivityInput::connect(7));
     let a = discover(&mut activity, "a");
     let b = discover(&mut activity, "b");
     content(
@@ -467,7 +467,7 @@ fn oversized_render_content_is_bounded_and_marks_partial_coverage() {
         content_bytes_per_subject: 32,
         ..ActivityLimits::default()
     });
-    activity.apply(ActivityInput::Connect { generation: 7 });
+    activity.apply(ActivityInput::connect(7));
     let a = discover(&mut activity, "a");
     let update = content(
         &mut activity,
@@ -795,7 +795,7 @@ fn cold_aliases_are_preserved_independently_of_transcript_cache_limit() {
         max_children: 1,
         ..ActivityLimits::default()
     });
-    activity.apply(ActivityInput::Connect { generation: 7 });
+    activity.apply(ActivityInput::connect(7));
     let canonical = discover(&mut activity, "canonical");
     for index in 0..32 {
         let provisional = key(&format!("task-{index}"));
@@ -1079,7 +1079,7 @@ fn a_stale_working_agent_sorts_with_the_rest_after_disconnect() {
     discover(&mut activity, "a");
     let b = discover(&mut activity, "b");
     status(&mut activity, &b, AgentStatus::Working);
-    let update = activity.apply(ActivityInput::Disconnect);
+    let update = activity.apply(ActivityInput::disconnect());
     assert!(update.order_changed);
     assert_eq!(order(&activity), keys(&["a", "b"]));
 }

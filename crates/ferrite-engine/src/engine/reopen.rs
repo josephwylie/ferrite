@@ -143,9 +143,7 @@ impl Reopen {
         for text in unheard {
             start.take(ActivityInput::Replay(Input::Prompt(text)));
         }
-        start.take(ActivityInput::Connect {
-            generation: start.generation,
-        });
+        start.take(ActivityInput::connect(start.generation));
         start.settle(revival.writer())?;
         store.mark_open(thread)?;
         Ok(Reopened {

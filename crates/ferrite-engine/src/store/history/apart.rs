@@ -58,7 +58,7 @@ fn a_window_opens_on_all_that_runs() {
         .then(attach())
         .main(None, settled("call", false))
         .agent(None, settled("its call", false))
-        .main(Some("words"), says(" and more"))
+        .agent(Some("after"), says("and more"))
         .lives();
 }
 
@@ -124,5 +124,39 @@ fn lines_the_disk_did_not_take_show_and_are_paged_once_it_does() {
         .turns(1)
         .then([Step::Stick(false)])
         .turns(1)
+        .lives();
+}
+
+#[test]
+fn a_thought_that_a_crash_left_open_is_not_gone_on_with_by_the_next() {
+    let summary = ExecutionEvent::ReasoningSummaryDelta {
+        text: "**One** thought".into(),
+        summary_index: 0,
+    };
+    let next = ExecutionEvent::ThinkingDelta {
+        text: "another".into(),
+    };
+    opened()
+        .agent(Some("summary"), summary)
+        .then([Step::Connect])
+        .then(attach())
+        .agent(Some("item"), next)
+        .lives();
+}
+
+#[test]
+fn a_prompt_rewound_to_twice_takes_all_there_is() {
+    let rewind = |to: &str| Input::Rewind {
+        prompt: to.into(),
+        dropped: 1,
+    };
+    Story::new()
+        .says("text")
+        .main(None, started("call"))
+        .then([Step::Open])
+        .prompt("one")
+        .prompt("two")
+        .input(rewind("one"))
+        .input(rewind("two"))
         .lives();
 }

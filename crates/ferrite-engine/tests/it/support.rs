@@ -211,7 +211,7 @@ impl Drop for Replay {
 }
 pub fn fold(events: Vec<SessionEvent>) -> Activity {
     let mut a = Activity::default();
-    a.apply(ActivityInput::Connect { generation: 1 });
+    a.apply(ActivityInput::connect(1));
     for event in events {
         let at = Instant::now();
         a.apply(match event {

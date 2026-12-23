@@ -143,7 +143,6 @@ impl Activity {
                 target.state.truncated |= source.state.truncated;
                 target.state.start = target.state.start.take().or(source.state.start.take());
                 target.state.hidden &= source.state.hidden;
-                target.state.heard = target.state.heard.max(source.state.heard);
                 if target.state.coverage == TranscriptCoverage::Unavailable {
                     target.state.coverage = source.state.coverage;
                 }

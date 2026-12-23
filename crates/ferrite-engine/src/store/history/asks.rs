@@ -1,17 +1,22 @@
 //! What a `Reader` asks, what `LogPages` answers, and what becomes of an
 //! answer that comes at another time than it was asked for.
 
+use std::sync::mpsc;
 use std::time::Duration;
 
 use ferrite_core::activity::{
     Activity, ActivityEvent, ActivityInput, ActivityLimits, AgentKey, ExecutionEvent, Reader,
     Subject,
 };
+use ferrite_core::clock::ThreadFixture;
 use ferrite_core::provider::Provider;
+use ferrite_core::thread_log::page::{Answer, Older, Question};
 use ferrite_core::transcript::{BlockId, Body, Input};
 use ferrite_core::{SessionEvent, ThreadId};
 
+use super::check::Report;
 use super::lived::as_heard;
+use super::tests::read;
 use super::{Cuts, LogPages};
 use crate::store::compat_tests::scratch;
 use crate::store::{Store, ThreadWriter};
@@ -43,8 +48,8 @@ impl Thread {
             }
         }
         let cuts = Cuts { page, piece: 1 };
-        let mut history = store.log_pages_cut(id, &writer, cuts).unwrap();
-        let reader = Reader::open(history.opening().unwrap());
+        let mut history = writer.log_pages_cut(cuts).unwrap();
+        let reader = Reader::open(history.opening(None).unwrap());
         let mut thread = Self {
             store,
             id,
@@ -53,23 +58,42 @@ impl Thread {
             history,
             reader,
         };
-        thread.take(ActivityInput::Connect { generation: 1 });
+        thread.take(ActivityInput::connect(1));
         thread
     }
 
     fn take(&mut self, input: ActivityInput) {
         let applied = self.whole.apply(input.clone());
-        let (place, written) = self.writer.log(&input, &applied);
+        let (heard, written) = self.writer.log(input, &applied);
         written.unwrap();
-        self.reader.hear(place, input);
+        self.reader.hear(heard);
     }
 
     fn hear(&mut self, input: Input) {
         self.take(as_heard(input));
     }
 
+    fn answer(&mut self, question: &Question) -> Answer {
+        self.history.answer(question, self.writer.end()).unwrap()
+    }
+
     fn serve(&mut self) {
         self.history.serve(&mut self.reader).unwrap();
+    }
+
+    /// Hold what the Reader shows of all it shows to a reload of the log.
+    fn reloads(&mut self) {
+        self.writer.flush().unwrap();
+        self.reader.colour();
+        self.whole.apply(ActivityInput::DrainHighlights);
+        let cuts = Cuts { page: 1, piece: 1 };
+        let reloaded = read(&self.store, self.id, cuts).reload().unwrap();
+        let mut report = Report::default();
+        for subject in self.reader.shown() {
+            report.reloads(&reloaded, &self.reader, subject);
+        }
+        let first = report.differences.first();
+        assert!(first.is_none(), "{first:#?}");
     }
 
     /// Look at the row at `at` of Main, and at no other.
@@ -108,6 +132,41 @@ fn says(item: &str, nth: usize) -> Input {
     }))
 }
 
+fn started(call: &str) -> Input {
+    Input::Event(SessionEvent::ToolStarted {
+        id: call.into(),
+        name: "Bash".into(),
+        input: serde_json::json!({ "command": "true" }),
+    })
+}
+
+fn settled(call: &str) -> Input {
+    Input::Event(SessionEvent::ToolCompleted {
+        id: call.into(),
+        output: "out".into(),
+        is_error: false,
+        result: Default::default(),
+    })
+}
+
+/// Its item `item` says something else than it did.
+fn told_anew(item: &str) -> Input {
+    Input::Event(SessionEvent::Activity(ActivityEvent::MainContent {
+        id: Some(item.into()),
+        event: ExecutionEvent::TextSnapshot {
+            text: "otherwise".into(),
+        },
+    }))
+}
+
+/// Its turn, if any, is over, as a reload has it.
+fn at_rest() -> Input {
+    Input::Event(SessionEvent::TurnEnded {
+        outcome: ferrite_core::TurnOutcome::Completed,
+        cost_usd: None,
+    })
+}
+
 fn agent() -> Subject {
     Subject::Subagent(AgentKey::new(Provider::Claude, "root", "agent"))
 }
@@ -126,9 +185,9 @@ fn agent_says(text: &str) -> Input {
 #[test]
 fn a_scroll_back_while_an_answer_is_on_its_way_is_answered_after_it() {
     let mut thread = Thread::of(20, 1);
-    thread.hear(says("live", 0));
-    let question = thread.reader.ask().expect("it heard a line");
-    let answer = thread.history.answer(&question).unwrap();
+    thread.look(0);
+    let question = thread.reader.ask().expect("it lacks the page above");
+    let answer = thread.answer(&question);
     let had = thread.names(&Subject::Main).len();
     thread.look(0);
     assert!(thread.reader.ask().is_none(), "one question at a time");
@@ -143,11 +202,11 @@ fn an_answer_to_an_older_question_is_dropped() {
     thread.hear(agent_says("part"));
     thread.reader.show(&agent());
     let question = thread.reader.ask().unwrap();
-    let old = thread.history.answer(&question).unwrap();
+    let old = thread.answer(&question);
     thread.reader.hide(&agent());
     thread.reader.show(&agent());
     let question = thread.reader.ask().expect("a question of its own");
-    let new = thread.history.answer(&question).unwrap();
+    let new = thread.answer(&question);
     assert!(thread.reader.take(old).is_none());
     assert_eq!(thread.says(&agent()), [""; 0]);
     assert!(thread.reader.take(new.clone()).is_some());
@@ -167,7 +226,7 @@ fn a_busy_subagent_shows_on_the_first_answer() {
     assert!(!on_disk.contains("three"), "still with the writer");
     thread.reader.show(&agent());
     let question = thread.reader.ask().unwrap();
-    let answer = thread.history.answer(&question).unwrap();
+    let answer = thread.answer(&question);
     assert!(thread.reader.take(answer).is_some());
     assert_eq!(thread.says(&agent()), ["one two three"]);
     thread.hear(agent_says(", four"));
@@ -216,4 +275,173 @@ fn pages_far_from_the_window_are_let_go_and_come_back() {
         assert_eq!(row.body, whole.blocks()[at].body);
         assert!(here(&thread) < 10);
     }
+}
+
+#[test]
+fn a_page_that_changes_far_from_the_window_sends_the_names_of_its_rows() {
+    let main = &Subject::Main;
+    let _still = ThreadFixture::install(chrono::Local::now());
+    let mut thread = Thread::of(1, 1);
+    thread.hear(started("long ago"));
+    for turn in 1..20 {
+        thread.hear(Input::Prompt(format!("ask {turn}")));
+        thread.hear(says("answer", turn));
+    }
+    let live = thread.writer.live(&thread.whole);
+    thread.reader = Reader::open(thread.history.opening(Some(live)).unwrap());
+    while !thread.reader.starts_the_log(main) {
+        thread.look(0);
+        thread.serve();
+    }
+    let last = thread.names(main).len() - 1;
+    thread.look(last);
+    thread.serve();
+    thread.hear(settled("long ago"));
+    assert!(thread.reader.ask().is_none(), "it holds that call itself");
+    thread.reader.unanswered();
+    let question = thread.reader.ask().unwrap();
+    let answer = thread.answer(&question);
+    let older = answer.lacked.iter().flat_map(|lacked| &lacked.older);
+    let sent: Vec<_> = older
+        .filter(|older| !matches!(older, Older::Held(_)))
+        .map(|older| matches!(older, Older::Named(..)))
+        .collect();
+    assert_eq!(sent, [true], "whether each it sent was names alone");
+    thread.reader.take(answer).unwrap();
+    thread.look(2);
+    thread.serve();
+    thread.hear(at_rest());
+    thread.reloads();
+}
+
+/// As the app has it: the log is read on another thread, and nobody waits.
+#[test]
+fn a_worker_answers_while_its_thread_goes_on() {
+    let mut thread = Thread::of(40, 1);
+    thread.hear(agent_says("words"));
+    let mut pages = thread.writer.log_pages_cut(Cuts { page: 1, piece: 1 }).unwrap();
+    let (asks, asked) = mpsc::channel::<(Question, _)>();
+    let (answers, answered) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        for (question, end) in asked {
+            answers.send(pages.answer(&question, end).unwrap()).unwrap();
+        }
+    });
+    let (mut waits, mut taken) = (0, 0);
+    for nth in 0..2000 {
+        match nth % 50 {
+            0 => drop(thread.look(0)),
+            10 => thread.reader.show(&agent()),
+            40 => thread.reader.hide(&agent()),
+            _ => {}
+        }
+        match nth % 3 {
+            0 => thread.hear(says("live", nth)),
+            1 => thread.hear(says("live", nth - 1)),
+            _ => thread.hear(agent_says(" and more")),
+        }
+        for answer in answered.try_iter() {
+            waits -= 1;
+            taken += usize::from(thread.reader.take(answer).is_some());
+        }
+        if let Some(question) = thread.reader.ask() {
+            waits += 1;
+            asks.send((question, thread.writer.end())).unwrap();
+        }
+    }
+    thread.reader.show(&agent());
+    loop {
+        if let Some(question) = thread.reader.ask() {
+            waits += 1;
+            asks.send((question, thread.writer.end())).unwrap();
+        }
+        if waits == 0 {
+            break;
+        }
+        waits -= 1;
+        thread.reader.take(answered.recv().unwrap());
+    }
+    drop(asks);
+    worker.join().unwrap();
+    assert!(taken > 0, "no answer came while it went on");
+    thread.reloads();
+}
+
+/// What a turn of an agent that works says, in lines of its log.
+fn works(nth: usize) -> Vec<Input> {
+    let call = format!("call {nth}");
+    let mut turn = vec![Input::Prompt(format!("do {nth}"))];
+    turn.extend((0..20).map(|_| says("words", nth)));
+    turn.push(started(&call));
+    turn.extend((0..6).map(|_| {
+        Input::Event(SessionEvent::ToolOutputDelta {
+            id: call.clone(),
+            text: "out".into(),
+        })
+    }));
+    turn.push(settled(&call));
+    turn.push(at_rest());
+    turn
+}
+
+#[test]
+fn a_window_that_watches_asks_nothing_and_its_scrolling_writes_nothing() {
+    let _still = ThreadFixture::install(chrono::Local::now());
+    let mut thread = Thread::of(200, 4_000);
+    let mut asked = 0;
+    let mut watch = |thread: &mut Thread, lines: &mut dyn Iterator<Item = Input>| {
+        for line in lines {
+            thread.hear(line);
+            while let Some(question) = thread.reader.ask() {
+                asked += 1;
+                let answer = thread.answer(&question);
+                thread.reader.take(answer);
+            }
+        }
+    };
+    watch(&mut thread, &mut (0..1000).map(|_| says("one long answer", 0)));
+    watch(&mut thread, &mut (0..34).flat_map(works));
+    assert_eq!(asked, 0);
+
+    let on_disk = |thread: &Thread| {
+        let log = std::fs::metadata(thread.store.log_path(thread.id)).unwrap();
+        (log.len(), thread.store.syncs(), thread.store.journal())
+    };
+    thread.store.settle_all();
+    thread.hear(says("held", 0));
+    let before = on_disk(&thread);
+    let mut pages = 0;
+    while !thread.reader.starts_the_log(&Subject::Main) {
+        thread.look(0);
+        thread.serve();
+        pages += 1;
+    }
+    assert!(pages > 3, "{pages} pages");
+    assert_eq!(on_disk(&thread), before);
+    thread.reloads();
+}
+
+/// An index that a failed read left with half a line would answer wrongly
+/// ever after.
+#[test]
+fn a_log_that_could_not_be_read_is_read_anew() {
+    let mut thread = Thread::of(20, 1);
+    thread.writer.flush().unwrap();
+    // It changes a row of long ago, whose lines are read again for it.
+    thread.hear(told_anew("answer 3"));
+    let question = thread.reader.ask().expect("the row is on no page here");
+    let path = thread.store.log_path(thread.id);
+    let unreadable = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+    let log = std::mem::replace(&mut thread.history.index.log.file, unreadable);
+    let end = thread.writer.end();
+    assert!(thread.history.answer(&question, end).is_err());
+    thread.history.index.log.file = log;
+    thread.reader.unanswered();
+    while !thread.reader.starts_the_log(&Subject::Main) {
+        thread.serve();
+        thread.look(0);
+    }
+    thread.hear(at_rest());
+    thread.serve();
+    thread.reloads();
 }

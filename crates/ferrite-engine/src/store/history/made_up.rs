@@ -7,7 +7,7 @@ use ferrite_core::transcript::Input;
 use ferrite_core::{DecisionDelivery, RunState, SessionControl, SessionEvent};
 
 use super::lived::{outcome, shrink, Lived, Step};
-use super::window::{Answers, Link, IN_TURN, JOINED, LINKS};
+use super::window::{Answers, Link, IN_TURN, LINKS};
 use super::world::World;
 use crate::store::compat_tests::scratch;
 use crate::store::revive_tests::Rng;
@@ -23,7 +23,8 @@ fn made_up(seed: u64) -> Vec<Step> {
     let open = 1 + rng.below(lines.len() as u64 - 1) as usize;
     let mut steps = Vec::new();
     let mut started = BTreeSet::new();
-    for (at, line) in lines.into_iter().enumerate() {
+    let mut lines = lines.into_iter().enumerate().peekable();
+    while let Some((at, line)) = lines.next() {
         if at == open {
             // A crash can lose the last newline, once the header is there.
             let torn = at > 1 && rng.below(4) == 0;
@@ -39,7 +40,10 @@ fn made_up(seed: u64) -> Vec<Step> {
             steps.extend((0..drafts).map(|_| call.draft()));
         }
         steps.push(Step::Line(line.to_owned()));
-        if at >= open {
+        // A prompt and what is known of it are heard at once.
+        let observed = |line: &str| line.starts_with(r#"{"type":"prompt_observation""#);
+        let parts = lines.peek().is_none_or(|(_, next)| !observed(next));
+        if at >= open && parts {
             steps.extend(meanwhile(&mut rng));
         }
     }
@@ -128,7 +132,7 @@ fn meanwhile(rng: &mut Rng) -> Vec<Step> {
         // One window opens and another at once: an answer to the first may
         // still be on its way.
         37 | 38 => vec![Step::Load(at), Step::Attach(at), Step::Load(at)],
-        39 => vec![Step::Unheard("taken unheard".into())],
+        39 => vec![Step::Unheard("taken unheard".into()), Step::Look, Step::Connect],
         40 => vec![Step::HandOver],
         41 | 42 => vec![Step::HandOff],
         43 => vec![Step::Rewind(rng.below(3) as usize)],
@@ -199,11 +203,4 @@ fn a_thread_opened_from_pages_lives_as_one_replayed_whole_across_many_seeds() {
 #[ignore = "soak: the full seed sweep"]
 fn a_thread_whose_answers_come_in_turn_takes_each_across_many_seeds() {
     every_seed_lives(0..500, &IN_TURN);
-}
-
-/// The same over a link that joins the deltas that wait on it.
-#[test]
-#[ignore = "soak: the full seed sweep"]
-fn a_thread_whose_deltas_are_joined_lives_as_one_replayed_whole_across_many_seeds() {
-    every_seed_lives(0..500, &JOINED);
 }

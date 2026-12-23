@@ -18,10 +18,11 @@ use ferrite_core::disk::{rename_over, replace_file, sync_dir};
 use ferrite_core::header::{LoadError, ThreadMeta, ThreadSummary};
 use ferrite_core::project::ProjectId;
 use ferrite_core::provider::Provider;
+use ferrite_core::thread_log::heard::{self, Heard};
 use ferrite_core::thread_log::page::Place;
 use ferrite_core::thread_log::activity::{Execution as PersistedExecution, PersistedActivity};
 use ferrite_core::thread_log::{
-    Base, Facts, Header, LogRecord, PersistedBinding, Record, Summary, SCHEMA_VERSION,
+    handover_notice, Base, Facts, Header, LogRecord, PersistedBinding, Record, Summary, SCHEMA_VERSION,
 };
 use ferrite_core::activity::{ActivityInput, ActivityUpdate};
 use ferrite_core::SessionEvent;
@@ -1793,14 +1794,14 @@ impl Store {
     /// Commit a provider switch: one line, carrying the facts it switches
     /// to, so the switch and its facts land together or not at all. Answers
     /// the Handover the next prompt owes, with `exchanges` read before it,
-    /// and where that line stands.
+    /// and what the Thread hears of it: its line says it already.
     pub(crate) fn commit_handover(
         &self,
         provider: Provider,
         model: Option<String>,
         writer: &mut ThreadWriter,
         exchanges: Vec<(String, String)>,
-    ) -> Result<(Handover, Place), LoadError> {
+    ) -> Result<(Handover, Heard), LoadError> {
         self.writable()?;
         let mut writer = writer.lock();
         let from = writer.facts.provider;
@@ -1809,18 +1810,21 @@ impl Store {
         facts.model = model.clone();
         facts.effort = None;
         facts.pin = None;
+        let notice = Input::Notice(handover_notice(provider, model.as_deref()));
         let place = writer.commit(Record::Handover {
             from,
             to: provider,
             model,
             facts: Some(facts),
         })?;
+        let at = ferrite_core::clock::instant();
+        let input = ActivityInput::Main { input: notice, at };
         let handover = Handover {
             from,
             exchanges,
             delivered: false,
         };
-        Ok((handover, place))
+        Ok((handover, Heard::new(Some(place), input)))
     }
 
     /// Record the model and effort this Thread runs with, leaving its
@@ -2980,37 +2984,18 @@ impl ThreadWriter {
     }
 
     /// Log what a Thread heard: `input`, and what its Activity made of it
-    /// (`applied`), which is all a reload needs to come to the same. Answers
-    /// the place a `Reader` hears `input` by, `None` where the log keeps
-    /// nothing of it, and whether all that is due was written. What was not
-    /// stays the log's next lines, at the places told.
+    /// (`applied`). Answers what a `Reader` hears, and whether all that is due
+    /// was written. What was not stays the log's next lines, at the places
+    /// told.
     pub fn log(
         &mut self,
-        input: &ActivityInput,
+        input: ActivityInput,
         applied: &ActivityUpdate,
-    ) -> (Option<Place>, io::Result<()>) {
-        let heard = match input {
-            ActivityInput::Main { input, .. } | ActivityInput::Replay(input) => Some(input),
-            _ => None,
-        };
-        // These are logged as what they came to.
-        let heard = heard.filter(|input| {
-            !matches!(
-                input,
-                Input::Retired | Input::Revived | Input::Event(SessionEvent::Activity(_))
-            )
-        });
-        let accepted = applied.accepted.iter().cloned();
-        let accepted = accepted.map(|event| Input::Event(SessionEvent::Activity(event)));
-        let inputs = applied.over.iter().chain(heard).cloned().chain(accepted);
-        let mut lines: Vec<Record> = inputs
-            .filter_map(|input| LogRecord::of(&input, applied.completed_tool_duration))
+    ) -> (Heard, io::Result<()>) {
+        let lines: Vec<Record> = heard::lines(&input, applied)
+            .into_iter()
             .map(Record::from)
             .collect();
-        if !applied.stopped.is_empty() {
-            let said = lines.iter_mut().any(|line| line.stop(&applied.stopped));
-            debug_assert!(said, "the line that ended them: {input:?}");
-        }
         let mut log = self.lock();
         let taken = lines
             .iter()
@@ -3020,7 +3005,12 @@ impl ThreadWriter {
             Err(error) => (None, Err(error)),
         };
         let written = lines.iter().try_for_each(|line| log.write_due(line));
-        (place, taken.and(written))
+        (Heard::new(place, input), taken.and(written))
+    }
+
+    /// Where the next line will stand, and so where the log ends now.
+    pub fn end(&self) -> Place {
+        self.lock().end()
     }
 
     /// Buffer one Session event, converted to the persisted schema, and
@@ -3488,6 +3478,15 @@ impl WriterState {
         Ok(place)
     }
 
+    /// What it took and has not written, and where that stands.
+    fn unwritten(&self) -> (Vec<u8>, u64) {
+        (self.unwritten.bytes.clone(), self.len)
+    }
+
+    fn end(&self) -> Place {
+        Place::at(self.len + self.unwritten.bytes.len() as u64)
+    }
+
     /// Take `record` as the log's next line. Where it stands is certain from
     /// here on: a write that fails is tried again until it lands.
     fn take(&mut self, record: &Record) -> io::Result<Place> {
@@ -3500,7 +3499,7 @@ impl WriterState {
         if let Some(summary) = self.summary.as_mut() {
             summary.observe(record);
         }
-        let at = self.len + self.unwritten.bytes.len() as u64;
+        let at = self.end().offset();
         if let Some(tracker) = self.tracker.as_mut() {
             tracker.observe(at, record);
         }

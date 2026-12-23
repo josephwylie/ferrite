@@ -5,6 +5,7 @@
 use std::collections::BTreeSet;
 
 use ferrite_core::clock::ThreadFixture;
+use ferrite_core::ThreadId;
 
 use super::world::World;
 use super::*;
@@ -131,7 +132,7 @@ fn kinds_in(store: &Store, id: ThreadId) -> Vec<String> {
 }
 
 pub(super) fn read(store: &Store, id: ThreadId, cuts: Cuts) -> LogPages {
-    LogPages::read(id, File::open(store.log_path(id)).unwrap(), cuts).unwrap()
+    LogPages::read(&store.log_path(id), Weak::new(), cuts).unwrap()
 }
 
 /// However much of its last lines a read finds, the next goes on from there.
@@ -146,7 +147,7 @@ fn a_log_is_read_on_from_wherever_its_writer_had_come_to() {
         std::fs::write(&path, &log[..written]).unwrap();
         let mut history = read(&store, id, cuts);
         std::fs::write(&path, &log).unwrap();
-        history.catch_up().unwrap();
+        history.read_on(END).unwrap();
         let read = (history.end, history.index.last);
         assert_eq!(read, (log.len() as u64, last), "{written} bytes were there");
     }

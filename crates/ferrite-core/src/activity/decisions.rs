@@ -3,6 +3,59 @@
 use super::*;
 
 impl Activity {
+    /// Hold `decision` until it is answered or taken back.
+    pub(super) fn wait_on(&mut self, subject: Option<Subject>, decision: Decision) {
+        if let Some(Subject::Subagent(key)) = &subject {
+            self.ensure_agent(key.clone());
+        }
+        self.next_decision = self.next_decision.wrapping_add(1);
+        self.pending.push(PendingDecision {
+            handle: DecisionHandle {
+                generation: self.generation,
+                serial: self.next_decision,
+                request_id: decision.id.clone(),
+            },
+            subject,
+            decision,
+            submitting: false,
+            reply_error: None,
+        });
+    }
+
+    /// Show `subject` to wait on `decision`, if it cannot go on without.
+    pub(super) fn ask(
+        &mut self,
+        subject: Subject,
+        decision: Decision,
+        at: Instant,
+        update: &mut ActivityUpdate,
+    ) {
+        let (sequence, limits) = (self.sequence, self.limits);
+        if let Some(state) = self.state_mut(&subject) {
+            let asked = Input::Event(SessionEvent::DecisionRequested { decision });
+            let blocks = state.append(asked, None, None, sequence, at, true, limits);
+            update.blocks.push((subject.clone(), blocks));
+        }
+        self.refresh_waiting(&subject);
+        update.changed.push(subject);
+    }
+
+    /// `decision` waited already, and what there is to say of it was said.
+    pub(super) fn pending(&mut self, subject: Option<Subject>, decision: Decision) -> ActivityUpdate {
+        let mut update = ActivityUpdate::default();
+        let mut waiting = self.pending.iter();
+        if waiting.any(|pending| pending.decision.id == decision.id) {
+            return update;
+        }
+        let subject = subject.map(|subject| self.resolve_subject(&subject));
+        self.wait_on(subject.clone(), decision.clone());
+        if let Some(subject) = subject {
+            self.ask(subject, decision, crate::clock::instant(), &mut update);
+        }
+        update.attention_changed = true;
+        update
+    }
+
     pub(super) fn remove_subject_decisions(&mut self, subject: &Subject, update: &mut ActivityUpdate) {
         let before = self.pending.len();
         self.pending.retain(|pending| {
