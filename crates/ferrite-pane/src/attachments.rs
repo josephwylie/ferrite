@@ -24,9 +24,11 @@ use crate::preview::Preview;
 use ferrite_core::attachment::{Failure, Readiness};
 use ferrite_core::browser_annotations::Annotation;
 use ferrite_core::replies::Reply;
+use ferrite_ui::components::Tip as _;
 
 type Remove = Rc<dyn Fn(&PathBuf, &mut Window, &mut App)>;
 type Retry = Rc<dyn Fn(&PathBuf, &mut Window, &mut App)>;
+type Draw = Rc<dyn Fn(&PathBuf, &mut Window, &mut App)>;
 type DropReview = Rc<dyn Fn(&mut Window, &mut App)>;
 type RemoveAnnotation = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 
@@ -46,6 +48,7 @@ pub struct Attachments {
     closing: HashMap<PathBuf, Instant>,
     readiness: HashMap<PathBuf, Readiness>,
     on_retry: Option<Retry>,
+    on_draw: Option<Draw>,
     local: HashSet<PathBuf>,
     uploaded: HashMap<PathBuf, PathBuf>,
 }
@@ -67,6 +70,7 @@ impl Attachments {
             closing: HashMap::new(),
             readiness: HashMap::new(),
             on_retry: None,
+            on_draw: None,
             local: HashSet::new(),
             uploaded: HashMap::new(),
         }
@@ -90,6 +94,12 @@ impl Attachments {
         callback: impl Fn(&PathBuf, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_retry = Some(Rc::new(callback));
+        self
+    }
+
+    /// Draw on one of the draft's images.
+    pub fn on_draw(mut self, callback: impl Fn(&PathBuf, &mut Window, &mut App) + 'static) -> Self {
+        self.on_draw = Some(Rc::new(callback));
         self
     }
 
@@ -198,6 +208,7 @@ fn chips(attachments: Attachments) -> gpui::AnyElement {
         closing,
         readiness,
         on_retry,
+        on_draw,
         local,
         uploaded,
     } = attachments;
@@ -242,7 +253,7 @@ fn chips(attachments: Attachments) -> gpui::AnyElement {
                 uploaded: uploaded.get(path),
                 live: left.is_none(),
             };
-            let chip = file_chip(file, &preview, on_remove.clone(), on_retry.clone());
+            let chip = file_chip(file, &preview, on_remove.clone(), on_retry.clone(), on_draw.clone());
             match left {
                 Some(left) => slipping(path, left, theme::S2, chip),
                 None => grown(&added, path, chip),
@@ -320,6 +331,7 @@ fn file_chip(
     preview: &Preview,
     on_remove: Option<Remove>,
     on_retry: Option<Retry>,
+    on_draw: Option<Draw>,
 ) -> gpui::Stateful<gpui::Div> {
     use ferrite_ui::theme;
     use gpui::{div, rgb};
@@ -355,6 +367,12 @@ fn file_chip(
             readiness,
             Some(Readiness::Failed(Failure::Missing | Failure::Gone | Failure::Unreadable(_)))
         );
+    let draw = on_draw.filter(|_| {
+        live && !repair
+            && gallery.is_some()
+            && crate::drawing_board::flatten::drawable(path)
+            && (local || !preview.remote_files() || preview.attachment_local(path).is_some())
+    });
     let mark = match gallery {
         Some(_) => image_mini(path, preview, local).into_any_element(),
         None => {
@@ -420,6 +438,20 @@ fn file_chip(
             } else {
                 button
             })
+        })
+        .when_some(draw, |chip, draw| {
+            let drawn = path.to_path_buf();
+            chip.child(
+                ferrite_ui::components::chip_button(("draw-on-attachment", index), ferrite_ui::icons::PENCIL)
+                    .key_context("PromptAttachment")
+                    .debug_selector(move || format!("{kind}-{index}-draw"))
+                    .accessibility_label(format!("Draw on {name}"))
+                    .tip("Draw on image")
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        draw(&drawn, window, cx);
+                    }),
+            )
         })
         .when_some(on_remove, |chip, remove| {
             let removed = path.to_path_buf();
@@ -1019,6 +1051,7 @@ pub fn inline_file(
         .debug_selector(move || selector.clone())
         .relative()
         .w(link_w)
+        .max_w_full()
         .h(size.height)
         .child(link)
         .child(button);

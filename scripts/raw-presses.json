@@ -1,6 +1,5 @@
 {
   "crates/ferrite-cockpit/src/cockpit.rs": 2,
-  "crates/ferrite-cockpit/src/cockpit/background_dialog_view.rs": 2,
   "crates/ferrite-cockpit/src/cockpit/background_work.rs": 2,
   "crates/ferrite-cockpit/src/cockpit/beside.rs": 2,
   "crates/ferrite-cockpit/src/cockpit/browser/chrome.rs": 1,
@@ -8,6 +7,7 @@
   "crates/ferrite-cockpit/src/cockpit/columns.rs": 2,
   "crates/ferrite-cockpit/src/cockpit/context_menu.rs": 2,
   "crates/ferrite-cockpit/src/cockpit/head_cards.rs": 1,
+  "crates/ferrite-cockpit/src/cockpit/image_drawing.rs": 1,
   "crates/ferrite-cockpit/src/cockpit/lightbox.rs": 2,
   "crates/ferrite-cockpit/src/cockpit/menu_rows.rs": 2,
   "crates/ferrite-cockpit/src/cockpit/mode_menu.rs": 1,
@@ -35,7 +35,6 @@
   "crates/ferrite-nav/src/view/chrome.rs": 2,
   "crates/ferrite-nav/src/view/keys.rs": 1,
   "crates/ferrite-nav/src/view/list.rs": 10,
-  "crates/ferrite-pane/src/annotation_editor.rs": 2,
   "crates/ferrite-pane/src/attachments.rs": 1,
   "crates/ferrite-pane/src/cell.rs": 3,
   "crates/ferrite-pane/src/cell/footer.rs": 3,
@@ -43,6 +42,7 @@
   "crates/ferrite-pane/src/details.rs": 2,
   "crates/ferrite-pane/src/diff.rs": 1,
   "crates/ferrite-pane/src/diff/rows.rs": 1,
+  "crates/ferrite-pane/src/drawing_board.rs": 2,
   "crates/ferrite-pane/src/file_links.rs": 1,
   "crates/ferrite-pane/src/find.rs": 1,
   "crates/ferrite-pane/src/image_viewer.rs": 2,
@@ -60,6 +60,6 @@
   "crates/ferrite-settings/src/project_editor.rs": 1,
   "crates/ferrite-terminal/src/view.rs": 1,
   "crates/ferrite-tools/src/changes.rs": 2,
-  "crates/ferrite-tools/src/files.rs": 5,
+  "crates/ferrite-tools/src/files/draw.rs": 2,
   "crates/ferrite-tools/src/files/editor.rs": 3
 }

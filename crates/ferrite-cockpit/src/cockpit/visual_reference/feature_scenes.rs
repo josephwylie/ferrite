@@ -11,7 +11,7 @@ use ferrite_core::protocol::{
     WirePrCommentKind, WirePrState, WireReply, WireReviewState, WireSync,
 };
 use ferrite_core::provider::Provider;
-use ferrite_core::pull_request::{CheckState, PrState, PullRequest};
+use ferrite_core::pull_request::{CheckState, MergeMethod, Merging, PrState, PullRequest};
 use ferrite_core::{SessionEvent, TurnOutcome};
 use ferrite_reviewr::diff::Notice;
 use ferrite_reviewr::ferrite::FileSides;
@@ -350,6 +350,14 @@ fn commits() -> Vec<CommitRow> {
     .collect()
 }
 
+fn merging() -> Merging {
+    Merging {
+        methods: vec![MergeMethod::Squash, MergeMethod::Merge, MergeMethod::Rebase],
+        auto_allowed: true,
+        ..Default::default()
+    }
+}
+
 fn pull_request() -> ReviewPullRequest {
     let check = |name: &str, status| WireCheck {
         name: name.into(),
@@ -373,10 +381,12 @@ fn pull_request() -> ReviewPullRequest {
             deletions: Some(12),
             state: WirePrState::Open,
             draft: false,
-            head_oid: None,
+            head_oid: Some("9f3c1e07".into()),
+            viewer_is_author: false,
             head: "fix/nav-jitter".into(),
             base: "main".into(),
             merge: WireMerge::Clean,
+            merging: merging(),
             sync: WireSync::Unpushed { commits: 1 },
             checks: vec![
                 check("test (macos-latest)", WireCheckStatus::Success),
@@ -398,6 +408,7 @@ fn pull_request() -> ReviewPullRequest {
                     created_at: "2026-10-15T09:12:00Z".into(),
                     resolved: false,
                     outdated: false,
+                    thread: None,
                     replies: Vec::new(),
                 },
                 WirePrComment {
@@ -413,6 +424,7 @@ fn pull_request() -> ReviewPullRequest {
                     created_at: "2026-10-15T09:14:00Z".into(),
                     resolved: false,
                     outdated: false,
+                    thread: None,
                     replies: vec![WireReply {
                         id: None,
                         author_is_bot: false,
@@ -709,10 +721,9 @@ fn panel_pr(label: &'static str, staged: PrStaged) -> (Scene, Setup) {
         let number = pr.number;
         view.fixture_pr_snapshot(thread, pr, cx);
         match staged {
-            PrStaged::Ready => {}
+            PrStaged::Ready | PrStaged::Merged => {}
             PrStaged::Merging => view.fixture_pr_merge_running(thread, number, cx),
             PrStaged::MergeFailed => view.fixture_pr_merge_failed(thread, number, cx),
-            PrStaged::Merged => view.fixture_pr_merge_done(thread, number, cx),
         }
         view.open_pr_surface(thread, cx);
     });

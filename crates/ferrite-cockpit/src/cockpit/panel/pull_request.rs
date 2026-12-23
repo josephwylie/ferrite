@@ -12,7 +12,7 @@
 
 use ferrite_core::protocol::WirePr;
 use ferrite_core::pull_request::{PrSource, PrTarget};
-use ferrite_prs::pull_request::{PrEvent, PrInputs, PrShown, PrStop, PrTone, PullRequestView};
+use ferrite_prs::pull_request::{PrAsk, PrEvent, PrInputs, PrShown, PrStop, PrTone, PullRequestView};
 use ferrite_prs::PrTab;
 use ferrite_ui::source::Source;
 
@@ -81,8 +81,9 @@ impl CockpitView {
         else {
             return;
         };
+        let url = self.pr_url(target, cx);
         let answer = self.cockpit.update(cx, |cockpit, _| {
-            cockpit.review_pull_request(target.source.machine(), &path, Some(target.number))
+            cockpit.review_pull_request(target.source.machine(), &path, Some(target.number), url.as_deref())
         });
         self.pull_request
             .update(cx, |reader, cx| reader.wait(target, request, answer, cx));
@@ -117,8 +118,10 @@ impl CockpitView {
     #[cfg(any(test, feature = "visual-reference"))]
     pub(crate) fn fixture_pr_snapshot(&mut self, thread: ThreadKey, pr: WirePr, cx: &mut Context<Self>) {
         let target = PrTarget::thread(thread, pr.number);
-        self.pull_request
-            .update(cx, |reader, _| reader.install(target, pr));
+        self.pull_request.update(cx, |reader, cx| {
+            reader.install(target, pr);
+            cx.notify();
+        });
     }
 
     /// Ask the forge again for `thread`'s open PR tab: its checks and
@@ -151,7 +154,7 @@ impl CockpitView {
     }
 
     /// The PR the Panel shows this frame, if it shows one.
-    pub(super) fn shown_pr(&self, cx: &gpui::App) -> Option<PrTarget> {
+    pub(in crate::cockpit) fn shown_pr(&self, cx: &gpui::App) -> Option<PrTarget> {
         let index = self.panel_pane(cx)?;
         match (self.panes[index].thread()?, self.shown_surface(index, cx)?) {
             (thread, SurfaceId::PullRequest(number)) => Some(PrTarget::thread(thread, number)),
@@ -249,12 +252,16 @@ impl CockpitView {
         Some(PrInputs {
             shown,
             reading,
+            merge: self.doors().door(MenuTarget::PrMerge(shown.target)),
             more: self.doors().door(MenuTarget::PrMore(shown.target)),
             stops: self.panel.focus.handles(|control| match control {
                 PanelControl::PrNumber => Some(PrStop::Number),
                 PanelControl::PrPrimary => Some(PrStop::Primary),
                 PanelControl::PrMore => Some(PrStop::More),
+                PanelControl::PrRetry => Some(PrStop::Retry),
+                PanelControl::PrDismiss => Some(PrStop::Dismiss),
                 PanelControl::PrView(tab) => Some(PrStop::View(*tab)),
+                PanelControl::PrReadAgain => Some(PrStop::ReadAgain),
                 _ => None,
             }),
         })
@@ -275,7 +282,10 @@ impl CockpitView {
                 PrStop::Number => PanelControl::PrNumber,
                 PrStop::Primary => PanelControl::PrPrimary,
                 PrStop::More => PanelControl::PrMore,
+                PrStop::Retry => PanelControl::PrRetry,
+                PrStop::Dismiss => PanelControl::PrDismiss,
                 PrStop::View(tab) => PanelControl::PrView(tab),
+                PrStop::ReadAgain => PanelControl::PrReadAgain,
             };
             self.panel.focus.register(control, semantics, cx);
         }
@@ -287,8 +297,15 @@ impl CockpitView {
         event: &PrEvent,
         cx: &mut Context<Self>,
     ) {
-        match *event {
-            PrEvent::Read(target) => self.read_pr_snapshot(target, PrAsk::Again, cx),
+        match event.clone() {
+            PrEvent::Read(target) => {
+                self.read_pr_snapshot(target, PrAsk::Again, cx);
+                // What failed the tab's read failed the branch's too, which
+                // says whether the PR can be merged from here.
+                if let PrSource::Thread(thread) = target.source {
+                    self.ask_branch_pr(thread, true, cx);
+                }
+            }
             PrEvent::SelectTab(target, tab) => {
                 if tab == PrTab::Code {
                     self.ensure_diff(ferrite_tools::changes::Diff::PullRequest(target), cx);
@@ -304,9 +321,18 @@ impl CockpitView {
             }
             PrEvent::EnsureCode(target) => self.ensure_diff(ferrite_tools::changes::Diff::PullRequest(target), cx),
             PrEvent::Run(target, action) => self.run_pr_action(target, action, cx),
+            PrEvent::Send(target, spot, write) => self.send_pr_words(target, spot, write, cx),
+            PrEvent::Written(target) => self.pr_written(target, cx),
+            PrEvent::Merge(target) => self.toggle_door(pr_merge_door(target), cx),
+            PrEvent::Fix(target, check) => self.fix_check(target, check, cx),
             PrEvent::More(target) => self.toggle_door(pr_more_door(target), cx),
         }
     }
+}
+
+/// The PR header's Merge menu, hung from its right edge.
+pub(super) fn pr_merge_door(target: PrTarget) -> Door {
+    Door::new(MenuTarget::PrMerge(target), Edge::Right)
 }
 
 /// The PR header's `⋯` menu, hung from its right edge.

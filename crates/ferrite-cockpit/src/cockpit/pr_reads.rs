@@ -1,7 +1,8 @@
 //! When the window asks `gh` for a Thread's PR on its own: as the Thread
 //! is focused, each time its work may have moved its git or forge state
-//! (`Transcript::published`, HD27), and while a PR's Code is in view, whose
-//! head a push from anywhere moves.
+//! (`Transcript::published`, HD27), and while the PR in view moves with
+//! nothing done here: its checks run, or its Code shows, whose head a push
+//! from anywhere moves.
 //!
 //! Only the root's pump writes what it remembers, and only the root asks,
 //! so it is a plain struct on the root (ADR 0041). The reading itself is
@@ -9,7 +10,7 @@
 
 use std::time::Instant;
 
-use ferrite_core::pull_request::PrTarget;
+use ferrite_core::pull_request::{PrSource, PrTarget};
 use ferrite_prs::pull_request::PrAsk;
 use ferrite_tools::changes::Diff;
 
@@ -24,9 +25,11 @@ pub(super) struct PrReads {
     /// Each Thread's `Transcript::published` as last seen: when it moves,
     /// its PR is read again at once.
     published: std::collections::HashMap<ThreadKey, u64>,
-    /// The PR whose Code is in view, and when it came there or was last read
-    /// for it.
-    code: Option<(PrTarget, Instant)>,
+    /// The PR in view that is read again now and then, and when it came to
+    /// be or was last read for it.
+    polled: Option<(PrTarget, Instant)>,
+    /// The shown PR, when last seen with its checks running.
+    running: Option<PrTarget>,
     /// The PR reads `check_pr` would have sent `gh`: (Thread, manual).
     #[cfg(test)]
     pub(crate) asked: Vec<(ThreadKey, bool)>,
@@ -51,13 +54,13 @@ impl PrReads {
             .is_some_and(|seen| seen != count)
     }
 
-    /// `shown` is the PR whose Code is in view at `now`: whether it is due
-    /// to be read again, `AUTO_EVERY` since it came there or was last due.
-    fn code_due(&mut self, shown: Option<PrTarget>, now: Instant) -> bool {
-        let since = self.code.filter(|(target, _)| Some(*target) == shown).map(|(_, at)| at);
+    /// `polled` is the PR in view to be read now and then, at `now`: whether
+    /// it is due, `AUTO_EVERY` since it came to be or was last due.
+    fn poll_due(&mut self, polled: Option<PrTarget>, now: Instant) -> bool {
+        let since = self.polled.filter(|(target, _)| Some(*target) == polled).map(|(_, at)| at);
         let due = since.is_some_and(|at| now.saturating_duration_since(at) >= AUTO_EVERY);
         if due || since.is_none() {
-            self.code = shown.map(|target| (target, now));
+            self.polled = polled.map(|target| (target, now));
         }
         due
     }
@@ -76,27 +79,39 @@ impl PrReads {
 
 impl CockpitView {
     /// The pump's pacing: the Thread focused since the last frame, and each
-    /// whose work published since, have their PR read, and the one whose
-    /// Code is in view now and then.
+    /// whose work published since, have their PR read, and the PR in view
+    /// now and then.
     pub(super) fn pace_pr_reads(&mut self, cx: &mut Context<Self>) {
         self.refresh_published(cx);
-        if let Some(thread) = self.pr_reads.focus_moved(self.focused_thread(cx)) {
+        if let Some(thread) = self.pr_reads.focus_moved(self.board_thread(cx)) {
             self.check_pr(thread, false, cx);
         }
-        self.poll_pr_code(cx.background_executor().now(), cx);
+        self.poll_shown_pr(cx);
     }
 
-    /// The PR whose Code is in view is read again now and then, so its diff
-    /// follows its head (`ensure_diff`); a diff that could not be read is
-    /// tried again with it.
-    fn poll_pr_code(&mut self, now: Instant, cx: &mut Context<Self>) {
-        let shown = self.shown_code(cx);
-        if let Some(target) = shown.filter(|_| self.pr_reads.code_due(shown, now)) {
-            self.read_pr_snapshot(target, PrAsk::Quietly, cx);
-            let diff = Diff::PullRequest(target);
-            if self.tools.changes.read(cx).failed(diff) {
-                self.read_diff(diff, true, cx);
+    /// The PR in view is read again now and then while its Code shows, so
+    /// that its diff follows its head (`ensure_diff`), and while its checks
+    /// run. A diff that could not be read is tried again with it. As the
+    /// checks end, the nav's reading of the PR is asked for too.
+    fn poll_shown_pr(&mut self, cx: &mut Context<Self>) {
+        let shown = self.shown_pr(cx);
+        let running = shown.filter(|target| self.pull_request.read(cx).checks_run(*target));
+        let ran = std::mem::replace(&mut self.pr_reads.running, running);
+        if let Some(target) = ran.filter(|_| running.is_none() && ran == shown) {
+            if let PrSource::Thread(thread) = target.source {
+                self.check_pr(thread, false, cx);
             }
+        }
+        let code = self.shown_code(cx);
+        let polled = code.or(running);
+        let now = cx.background_executor().now();
+        let Some(target) = polled.filter(|_| self.pr_reads.poll_due(polled, now)) else {
+            return;
+        };
+        self.read_pr_snapshot(target, PrAsk::Quietly, cx);
+        let diff = Diff::PullRequest(target);
+        if code.is_some() && self.tools.changes.read(cx).failed(diff) {
+            self.read_diff(diff, true, cx);
         }
     }
 
@@ -109,6 +124,11 @@ impl CockpitView {
         if manual {
             self.refresh_pr_tab(thread, cx);
         }
+        self.ask_branch_pr(thread, manual, cx);
+    }
+
+    /// `check_pr` without the tab.
+    pub(super) fn ask_branch_pr(&mut self, thread: ThreadKey, manual: bool, cx: &mut Context<Self>) {
         let Some(path) = self.thread_path(thread, cx) else {
             return;
         };
@@ -131,10 +151,15 @@ impl CockpitView {
             .cockpit
             .update(cx, |cockpit, _| cockpit.pull_request(thread.machine(), &path));
         cx.spawn(async move |this, cx| {
-            // A read that failed is `gh` with nothing to say: no label.
-            let reading = ferrite_ui::answer::answered(answer, cx).await.ok().flatten();
-            this.update(cx, |view, cx| view.pr_landed(thread, reading, cx))
-                .ok();
+            let read = ferrite_ui::answer::answered(answer, cx).await;
+            this.update(cx, |view, cx| match read {
+                Ok(reading) => view.pr_landed(thread, reading, cx),
+                Err(_) => {
+                    view.facts.pr_unanswered(thread);
+                    view.notify_part(parts::Part::Nav, cx);
+                }
+            })
+            .ok();
         })
         .detach();
     }

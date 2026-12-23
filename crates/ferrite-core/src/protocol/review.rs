@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use ferrite_reviewr::diff::Notice;
 use ferrite_reviewr::ferrite::{BaseRow, Bases, FileSides};
-use ferrite_reviewr::forge::{self, PrView};
+use ferrite_reviewr::forge::{self, Merging, PrView, ReviewThread};
 use ferrite_reviewr::git::{CommitRow, WorktreeEntry};
 use ferrite_reviewr::model::{ChangeKind, ChangedFile};
 use ferrite_reviewr::search::{CodeHit, FileHit, SearchResults};
@@ -503,6 +503,12 @@ pub struct WirePr {
     pub head: String,
     pub base: String,
     pub merge: WireMerge,
+    /// Unread from a Server from before it.
+    #[serde(default, skip_serializing_if = "Merging::is_unread")]
+    pub merging: Merging,
+    /// Whether the machine's `gh` account opened it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub viewer_is_author: bool,
     pub sync: WireSync,
     #[serde(default)]
     pub checks: Vec<WireCheck>,
@@ -627,6 +633,9 @@ pub struct WirePrComment {
     pub resolved: bool,
     #[serde(default)]
     pub outdated: bool,
+    /// A finding's thread, for a reply or to resolve it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<ReviewThread>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replies: Vec<WireReply>,
 }
@@ -703,6 +712,8 @@ impl From<forge::PrSnapshot> for WirePr {
                 forge::Merge::Conflicting => WireMerge::Conflicting,
                 forge::Merge::Blocked => WireMerge::Blocked,
             },
+            merging: pr.merging,
+            viewer_is_author: pr.viewer_is_author,
             sync: match pr.sync {
                 forge::Sync::InSync => WireSync::InSync,
                 forge::Sync::Unpushed(commits) => WireSync::Unpushed { commits },
@@ -756,6 +767,7 @@ impl From<forge::Comment> for WirePrComment {
             created_at: comment.created_at,
             resolved: comment.is_resolved,
             outdated: comment.is_outdated,
+            thread: comment.thread,
             replies: comment
                 .replies
                 .into_iter()
@@ -1113,6 +1125,7 @@ mod tests {
             created_at: String::new(),
             is_resolved: false,
             is_outdated: false,
+            thread: None,
             replies: vec![forge::Reply {
                 id: Some("reply-1".into()),
                 author: "ada".into(),

@@ -17,7 +17,7 @@
 //! vocabulary. Fixtures for every message are in `protocol/fixtures/gen1`
 //! and are append-only.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -26,6 +26,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::activity::{ActivityEvent, ActivityInput, AgentKey, DecisionHandle, Subject};
 use crate::checkout::{WorkspaceBinding, WorkspaceChoice};
 use crate::project::ProjectId;
+use crate::prompt_queue::FollowUp;
 use crate::provider::Provider;
 use crate::thread_log::LogRecord;
 use crate::transcript::Input;
@@ -137,6 +138,10 @@ pub enum Capability {
     /// A Server without it would keep an Endpoint as a Claude subscription,
     /// so no window puts one there.
     Endpoints,
+    /// This Server gives back each prompt it took that no agent read, a
+    /// parked Thread's too (`ThreadState::recovered`). A Server without it
+    /// loses a parked Thread's, so the window gives back its own copy.
+    GivesBack,
     #[serde(other)]
     Unknown,
 }
@@ -287,12 +292,15 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prompt_id: Option<String>,
     },
-    /// `prompt_id`: as `send`'s.
+    /// `prompt_id`: as `send`'s. A Server older than `follow_up` steers
+    /// either way.
     Queue {
         thread: ThreadId,
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prompt_id: Option<String>,
+        #[serde(default, skip_serializing_if = "FollowUp::is_steer")]
+        follow_up: FollowUp,
     },
     Unqueue {
         thread: ThreadId,
@@ -547,6 +555,9 @@ pub enum Op {
     ListRepo {
         project: ProjectId,
     },
+    /// How loaded the Server's computer is, read there. Replied
+    /// `machine_load`.
+    MachineLoad,
     /// Which repository each of the Server's Projects is, read where it
     /// runs: how a window finds a Project's counterpart on a machine
     /// (ADR 0048). Replied `repositories`.
@@ -563,6 +574,11 @@ pub enum Op {
     ListSessions {
         cap: usize,
     },
+    /// What the provider CLIs on the Server's computer spent, from their
+    /// history files there, as far as it has counted. Asking starts a read
+    /// of what is new, so a count with files `unread` is asked for again.
+    /// Replied `usage_history`.
+    UsageHistory,
     /// A review's git scope of the checkout at `path`, read by git on the
     /// Server's computer (ADR 0021). Replied `diff`: what a window from
     /// before `review_read` reviews with.
@@ -620,6 +636,23 @@ pub enum Op {
         /// the branch's own.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         number: Option<u64>,
+        /// That pull request's address, which names its repository: a
+        /// fork's clone has two.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+    },
+    /// `write` done once by `gh`, from the checkout at `path`, to the pull
+    /// request at `url`. Replied `changed`, or refused in `gh`'s words.
+    WritePullRequest {
+        path: PathBuf,
+        url: String,
+        write: crate::pull_request::PrWrite,
+    },
+    /// The end of the log of the failed check whose run `url` opens, read
+    /// from the checkout at `path`. Replied `check_log`.
+    ReadCheckLog {
+        path: PathBuf,
+        url: String,
     },
     /// The pull requests of the repository the checkout at `path` belongs
     /// to, the newest first, as `filter` admits them. Replied
@@ -668,6 +701,11 @@ pub enum Op {
     CancelDelegate {
         thread: ThreadId,
         delegate: crate::delegate::DelegateId,
+    },
+    /// The servers `thread`'s agent has listening on the Server's
+    /// computer, read now. Replied `local_servers`.
+    LocalServers {
+        thread: ThreadId,
     },
     Restart {
         when: When,
@@ -727,6 +765,7 @@ impl Op {
             | Op::SearchFiles { thread, .. }
             | Op::WatchPr { thread, .. }
             | Op::CancelDelegate { thread, .. }
+            | Op::LocalServers { thread }
             | Op::Composing { thread, .. } => Some(*thread),
             Op::Open { .. }
             | Op::Bootstrap { .. }
@@ -754,9 +793,11 @@ impl Op {
             | Op::Tree { .. }
             | Op::Changes { .. }
             | Op::ListRepo { .. }
+            | Op::MachineLoad
             | Op::Repositories
             | Op::ListCommands { .. }
             | Op::ListSessions { .. }
+            | Op::UsageHistory
             | Op::ReviewDiff { .. }
             | Op::ReviewRead { .. }
             | Op::ReviewPullRequestDiff { .. }
@@ -764,6 +805,8 @@ impl Op {
             | Op::SearchRepo { .. }
             | Op::ReadFile { .. }
             | Op::ReviewPullRequest { .. }
+            | Op::WritePullRequest { .. }
+            | Op::ReadCheckLog { .. }
             | Op::ListPullRequests { .. }
             | Op::ListFiles { .. }
             | Op::ListBases { .. }
@@ -1275,8 +1318,8 @@ pub enum AccountsStep {
     Renew {
         id: crate::account::AccountId,
     },
-    /// Read the usage of each account that can run there and has no
-    /// reading, once in the Server's life: Settings › Accounts is open.
+    /// Read the usage of each account that can run there and whose last
+    /// try is five minutes old: Settings › Accounts or Usage opened.
     /// Replied `changed`: whether a read started. A Server before it
     /// answers `unsupported`.
     ReadUsage,
@@ -1834,6 +1877,9 @@ pub enum ServerMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
         window: WireLimitWindow,
+        /// Which window, where `window` has no word for it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        other: Option<crate::LimitWindow>,
         /// The highest threshold crossed, in percent.
         threshold: u8,
         used_fraction: f32,
@@ -2199,6 +2245,9 @@ pub enum Done {
         worktrees: Vec<WireWorktree>,
         branches: Vec<String>,
     },
+    MachineLoad {
+        load: crate::machine_load::MachineLoad,
+    },
     /// A `repositories`' Projects that are git checkouts with a remote,
     /// each with `repository::repository_key` of its root.
     Repositories {
@@ -2213,6 +2262,10 @@ pub enum Done {
     Sessions {
         sessions: Vec<WireSession>,
         roots: Vec<PathBuf>,
+    },
+    /// A `usage_history`'s count so far.
+    UsageHistory {
+        history: crate::usage_history::UsageHistory,
     },
     /// A `review_diff`'s changes as a git-style unified diff.
     Diff {
@@ -2246,6 +2299,9 @@ pub enum Done {
         /// Why there is no pull request, past the branch having none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unread: Option<review::WirePrUnread>,
+    },
+    CheckLog {
+        log: String,
     },
     /// A `list_pull_requests`' rows, or the note in their place.
     ReviewPullRequests {
@@ -2349,8 +2405,8 @@ pub enum Done {
         token: Withheld,
     },
     /// A `pull_request`'s reading: `gh pr view`'s JSON as `gh` printed it
-    /// (`workspace::pr_view`), or none when `gh` had nothing to say — no
-    /// `gh`, not logged in, no PR for the branch.
+    /// (`workspace::pr_view`), or none for a branch without a PR. A read
+    /// that failed is an error; a Server from before says none for it.
     PullRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         json: Option<String>,
@@ -2358,6 +2414,11 @@ pub enum Done {
     /// A `watch_pr`'s outcome: whether the PR is watched now.
     PrWatch {
         watching: bool,
+    },
+    /// A `local_servers`' reading, by port.
+    LocalServers {
+        #[serde(default)]
+        servers: Vec<crate::local_server::LocalServer>,
     },
     #[serde(other)]
     Unknown,
@@ -2449,6 +2510,8 @@ pub struct WireDissolved {
     pub survivor: ThreadId,
 }
 
+/// Which window a warning is of, as every Server says it. A window before
+/// named ones shows no warning of an `Unknown`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WireLimitWindow {
@@ -2456,6 +2519,27 @@ pub enum WireLimitWindow {
     Weekly,
     #[serde(other)]
     Unknown,
+}
+
+impl WireLimitWindow {
+    pub fn of(window: &crate::LimitWindow) -> (Self, Option<crate::LimitWindow>) {
+        if *window == crate::LimitWindow::five_hour() {
+            (Self::FiveHour, None)
+        } else if *window == crate::LimitWindow::weekly() {
+            (Self::Weekly, None)
+        } else {
+            (Self::Unknown, Some(window.clone()))
+        }
+    }
+
+    /// The window meant, `None` for one a newer Server says another way.
+    pub fn named(self, other: Option<&crate::LimitWindow>) -> Option<crate::LimitWindow> {
+        match self {
+            Self::FiveHour => Some(crate::LimitWindow::five_hour()),
+            Self::Weekly => Some(crate::LimitWindow::weekly()),
+            Self::Unknown => other.cloned(),
+        }
+    }
 }
 
 /// Whose credential a Session runs on (`crate::account::Account`), as the
@@ -2485,11 +2569,15 @@ pub struct WireAccountState {
     pub account: WireAccount,
     #[serde(default)]
     pub label: crate::account::AccountLabel,
-    pub limits: WireRateLimits,
+    pub limits: crate::RateLimits,
     /// Its usage is being read now, with no Thread (`read_usage`). A
     /// Server before it sends none.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reading: bool,
+    /// Its last read was refused: its sign-in expired or was revoked. A
+    /// Server before it sends none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sign_in_expired: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2550,6 +2638,10 @@ pub struct ThreadState {
     pub tuning: bool,
     /// The provider holds prompts of its own queue.
     pub native_queue_pending: bool,
+    /// Whether what is sent while a turn runs can join it. A Server older
+    /// than this does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steers: Option<bool>,
     /// Prompts held back, newest first.
     #[serde(default)]
     pub queued: Vec<String>,
@@ -2798,7 +2890,7 @@ pub struct ProviderState {
     /// The CLI sign-in's limits, for a window before accounts. A Server
     /// before accounts sends only these.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub limits: Option<WireRateLimits>,
+    pub limits: Option<crate::RateLimits>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accounts: Vec<WireAccountState>,
 }
@@ -2806,14 +2898,14 @@ pub struct ProviderState {
 impl ProviderState {
     /// The limits a window shows for `account`: its own, or for the CLI
     /// sign-in from a Server before accounts, the provider's.
-    pub fn limits_of(&self, account: &crate::account::Account) -> Option<WireRateLimits> {
+    pub fn limits_of(&self, account: &crate::account::Account) -> Option<&crate::RateLimits> {
         if self.accounts.is_empty() {
-            return self.limits.filter(|_| *account == crate::account::Account::Cli);
+            return self.limits.as_ref().filter(|_| *account == crate::account::Account::Cli);
         }
         self.accounts
             .iter()
             .find(|state| crate::account::Account::try_from(&state.account).as_ref() == Ok(account))
-            .map(|state| state.limits)
+            .map(|state| &state.limits)
     }
 }
 
@@ -2907,7 +2999,7 @@ pub enum Live {
         models: Vec<crate::ModelInfo>,
     },
     RateLimits {
-        limits: WireRateLimits,
+        limits: crate::RateLimits,
     },
     McpServers {
         servers: Vec<WireMcpServer>,
@@ -2940,6 +3032,14 @@ pub enum Live {
     RestoreTimings {
         subject: WireSubject,
         timings: BTreeMap<String, u64>,
+    },
+    /// For how long the turn that runs now has run, and its open calls by
+    /// call id, in milliseconds: what the log a watch replayed leaves open.
+    Running {
+        subject: WireSubject,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<u64>,
+        calls: BTreeMap<String, u64>,
     },
     Retain {
         subject: WireSubject,
@@ -3143,25 +3243,6 @@ pub struct WireQuestionAnswer {
     pub other: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct WireRateLimits {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub five_hour: Option<WireRateWindow>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub weekly: Option<WireRateWindow>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct WireRateWindow {
-    pub used_fraction: f32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resets_at: Option<u64>,
-    /// When the Server took the reading, in unix seconds. Absent from a
-    /// Session's own report and from a Server before accounts.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub saved_at: Option<u64>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WireMcpServer {
     pub name: String,
@@ -3233,6 +3314,7 @@ pub fn welcome(
             Capability::PromptIds,
             Capability::BootstrapAccount,
             Capability::Endpoints,
+            Capability::GivesBack,
         ],
         error: (generation != GENERATION).then(|| WireError {
             code: ErrorCode::UnsupportedGeneration,
@@ -3348,10 +3430,12 @@ pub fn outgoing(input: &ActivityInput, duration: Option<Duration>) -> Outgoing {
         }),
         ActivityInput::RestoreTimings { subject, timings } => live(Live::RestoreTimings {
             subject: subject.into(),
-            timings: timings
-                .iter()
-                .map(|(id, total)| (id.clone(), total.as_millis() as u64))
-                .collect(),
+            timings: millis(timings),
+        }),
+        ActivityInput::Running { subject, turn, calls, .. } => live(Live::Running {
+            subject: subject.into(),
+            turn: turn.map(|turn| turn.as_millis() as u64),
+            calls: millis(calls),
         }),
         ActivityInput::Retain(subject) => live(Live::Retain {
             subject: subject.into(),
@@ -3361,6 +3445,14 @@ pub fn outgoing(input: &ActivityInput, duration: Option<Duration>) -> Outgoing {
         }),
         ActivityInput::DrainHighlights => Outgoing::Local,
     }
+}
+
+fn millis(calls: &HashMap<String, Duration>) -> BTreeMap<String, u64> {
+    calls.iter().map(|(id, time)| (id.clone(), time.as_millis() as u64)).collect()
+}
+
+fn durations(calls: &BTreeMap<String, u64>) -> HashMap<String, Duration> {
+    calls.iter().map(|(id, ms)| (id.clone(), Duration::from_millis(*ms))).collect()
 }
 
 fn main_outgoing(input: &Input, duration: Option<Duration>) -> Outgoing {
@@ -3392,11 +3484,8 @@ fn main_outgoing(input: &Input, duration: Option<Duration>) -> Outgoing {
         Input::Event(SessionEvent::Models { models }) => Live::Models {
             models: models.clone(),
         },
-        Input::Event(SessionEvent::RateLimits { five_hour, weekly }) => Live::RateLimits {
-            limits: WireRateLimits::from(crate::transcript::RateLimits {
-                five_hour: *five_hour,
-                weekly: *weekly,
-            }),
+        Input::Event(SessionEvent::RateLimits(limits)) => Live::RateLimits {
+            limits: limits.clone(),
         },
         Input::Event(SessionEvent::McpServers { servers }) => Live::McpServers {
             servers: servers.iter().map(Into::into).collect(),
@@ -3571,10 +3660,7 @@ pub fn incoming(
                 Live::Models { models } => main(SessionEvent::Models {
                     models: models.clone(),
                 }),
-                Live::RateLimits { limits } => main(SessionEvent::RateLimits {
-                    five_hour: limits.five_hour.map(Into::into),
-                    weekly: limits.weekly.map(Into::into),
-                }),
+                Live::RateLimits { limits } => main(SessionEvent::RateLimits(limits.clone())),
                 Live::McpServers { servers } => main(SessionEvent::McpServers {
                     servers: servers.iter().map(Into::into).collect(),
                 }),
@@ -3606,10 +3692,13 @@ pub fn incoming(
                 }),
                 Live::RestoreTimings { subject, timings } => ActivityInput::RestoreTimings {
                     subject: subject.try_into().ok()?,
-                    timings: timings
-                        .iter()
-                        .map(|(id, ms)| (id.clone(), Duration::from_millis(*ms)))
-                        .collect(),
+                    timings: durations(timings),
+                },
+                Live::Running { subject, turn, calls } => ActivityInput::Running {
+                    subject: subject.try_into().ok()?,
+                    turn: turn.map(Duration::from_millis),
+                    calls: durations(calls),
+                    at,
                 },
                 Live::Retain { subject } => ActivityInput::Retain(subject.try_into().ok()?),
                 Live::Evict { subject } => ActivityInput::Evict(subject.try_into().ok()?),
@@ -4053,43 +4142,6 @@ impl From<WireSession> for crate::session_file::Candidate {
     }
 }
 
-impl From<crate::transcript::RateLimits> for WireRateLimits {
-    fn from(limits: crate::transcript::RateLimits) -> Self {
-        Self {
-            five_hour: limits.five_hour.map(Into::into),
-            weekly: limits.weekly.map(Into::into),
-        }
-    }
-}
-
-impl From<WireRateLimits> for crate::transcript::RateLimits {
-    fn from(limits: WireRateLimits) -> Self {
-        Self {
-            five_hour: limits.five_hour.map(Into::into),
-            weekly: limits.weekly.map(Into::into),
-        }
-    }
-}
-
-impl From<crate::RateLimitWindow> for WireRateWindow {
-    fn from(window: crate::RateLimitWindow) -> Self {
-        Self {
-            used_fraction: window.used_fraction,
-            resets_at: window.resets_at,
-            saved_at: None,
-        }
-    }
-}
-
-impl From<WireRateWindow> for crate::RateLimitWindow {
-    fn from(window: WireRateWindow) -> Self {
-        Self {
-            used_fraction: window.used_fraction,
-            resets_at: window.resets_at,
-        }
-    }
-}
-
 impl From<&crate::McpServer> for WireMcpServer {
     fn from(server: &crate::McpServer) -> Self {
         use crate::McpStatus as Status;
@@ -4291,27 +4343,6 @@ impl TryFrom<&WireBinding> for WorkspaceBinding {
                 path: path.clone(),
             },
             WireBinding::Unknown => return Err(Unknown),
-        })
-    }
-}
-
-impl From<crate::allowance::LimitWindow> for WireLimitWindow {
-    fn from(window: crate::allowance::LimitWindow) -> Self {
-        use crate::allowance::LimitWindow;
-        match window {
-            LimitWindow::FiveHour => Self::FiveHour,
-            LimitWindow::Weekly => Self::Weekly,
-        }
-    }
-}
-
-impl TryFrom<WireLimitWindow> for crate::allowance::LimitWindow {
-    type Error = Unknown;
-    fn try_from(window: WireLimitWindow) -> Result<Self, Unknown> {
-        Ok(match window {
-            WireLimitWindow::FiveHour => Self::FiveHour,
-            WireLimitWindow::Weekly => Self::Weekly,
-            WireLimitWindow::Unknown => return Err(Unknown),
         })
     }
 }

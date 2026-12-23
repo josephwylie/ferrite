@@ -85,16 +85,17 @@ impl Chip<'_> {
             .clamp(px(theme::INLINE_FILE_MIN_W), px(theme::INLINE_FILE_MAX_W))
     }
 
-    /// The chip drawn `width` wide at the top of a line `line` tall. It is
-    /// not interactive: its owner wraps it in the press.
+    /// The chip drawn `width` wide at the top of a line `line` tall, or as
+    /// wide as its owner where that is less, its name ellipsized. It is not
+    /// interactive: its owner wraps it in the press.
     pub(crate) fn face(&self, size: Pixels, width: Pixels, line: Pixels) -> Div {
         let metrics = Metrics::at(size);
-        div().w(width).h(line).child(
+        div().w(width).max_w_full().h(line).child(
             div()
                 .flex()
                 .items_center()
                 .gap(metrics.gap)
-                .w(width)
+                .w_full()
                 .h(metrics.height)
                 // The prototype's ring is inside its edge; this hairline
                 // takes room, so the pad gives it back.
@@ -162,6 +163,7 @@ pub(crate) fn thread_chip(
         .debug_selector(move || selector.clone())
         .relative()
         .w(width)
+        .max_w_full()
         .h(line)
         .cursor_pointer()
         .tooltip(ferrite_ui::menu::tooltip("Open thread"))

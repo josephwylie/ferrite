@@ -63,9 +63,12 @@ fn the_title_bar_holds_only_the_panel_toggle(cx: &mut TestAppContext) {
     assert_eq!(panel_tabs(&view, thread, cx).1, Some(SurfaceId::Changes));
 }
 
-/// A tab keeps its width under the pointer and closes on a middle click.
+/// A tab keeps its width under the pointer, and closes on its × or a middle
+/// click. Another tab's × leaves the shown one shown. A double click only
+/// shows a tab, wherever on it the × then comes up, and on a × closes that
+/// tab alone, whichever slides under the pointer.
 #[gpui::test]
-fn a_middle_click_closes_a_tab(cx: &mut TestAppContext) {
+fn a_tab_closes_on_its_x_or_a_middle_click(cx: &mut TestAppContext) {
     let (view, thread, cx) = solo("surfaces-tab-close", cx);
     upsert(&view, thread, SurfaceId::Changes, cx);
     let tab = cx.debug_bounds("panel-tab-Changes").unwrap();
@@ -74,6 +77,64 @@ fn a_middle_click_closes_a_tab(cx: &mut TestAppContext) {
     assert_eq!(cx.debug_bounds("panel-tab-Changes").unwrap().size, tab.size, "no width jump");
     super::close_tab("panel-tab-Changes", cx);
     assert_eq!(panel_tabs(&view, thread, cx).0, [SurfaceId::Overview], "middle click closed it");
+
+    upsert(&view, thread, SurfaceId::Files, cx);
+    upsert(&view, thread, SurfaceId::Changes, cx);
+    let press = |at: gpui::Point<Pixels>, click_count: usize, cx: &mut gpui::VisualTestContext| {
+        let (button, modifiers) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_event(gpui::MouseDownEvent { position: at, button, modifiers, click_count, first_mouse: false });
+        cx.simulate_event(gpui::MouseUpEvent { position: at, button, modifiers, click_count });
+        tick(cx);
+    };
+    let files = cx.debug_bounds("panel-tab-Files").unwrap();
+    let mut under_x = 0;
+    // From past the icon, whose place this tab's own × takes under the pointer.
+    let past_icon = (S2 + ferrite_ui::theme::CTL_XS) as usize + 1;
+    for step in past_icon..files.size.width.as_f32() as usize {
+        view.update(cx, |view, cx| view.activate_surface(thread, &SurfaceId::Changes, cx));
+        tick(cx);
+        let at = gpui::point(files.left() + px(step as f32), files.center().y);
+        press(at, 1, cx);
+        let x = super::bounds(cx, "panel-tab-close-1".to_owned());
+        under_x += usize::from(x.contains(&at));
+        press(at, 2, cx);
+        if panel_tabs(&view, thread, cx).0.len() < 3 {
+            panic!("a double click {step} steps in closed the tab");
+        }
+    }
+    assert!(under_x > 0, "the × does come up under the pointer");
+    let close = |tab: &str, x: &'static str, cx: &mut gpui::VisualTestContext| {
+        let tab = super::bounds(cx, tab.to_owned()).center();
+        cx.simulate_mouse_move(tab, None, gpui::Modifiers::none());
+        tick(cx);
+        let x = cx.debug_bounds(x).expect("its ×").center();
+        cx.simulate_click(x, gpui::Modifiers::none());
+        tick(cx);
+        panel_tabs(&view, thread, cx)
+    };
+    let title = files.left() + px(S2 + ferrite_ui::theme::CTL_XS);
+    view.update(cx, |view, cx| view.activate_surface(thread, &SurfaceId::Changes, cx));
+    tick(cx);
+    cx.simulate_mouse_move(files.center(), None, gpui::Modifiers::none());
+    tick(cx);
+    let x = cx.debug_bounds("panel-tab-close-1").expect("its ×");
+    assert_eq!(title - x.right(), px(S1), "the × stands clear of the title");
+    let (tabs, shown) = close("panel-tab-Files", "panel-tab-close-1", cx);
+    assert_eq!(tabs, [SurfaceId::Overview, SurfaceId::Changes]);
+    assert_eq!(shown, Some(SurfaceId::Changes));
+    let (tabs, shown) = close("panel-tab-Changes", "panel-tab-close-1", cx);
+    assert_eq!((tabs, shown), (vec![SurfaceId::Overview], Some(SurfaceId::Overview)));
+    upsert(&view, thread, SurfaceId::Changes, cx);
+    upsert(&view, thread, SurfaceId::Files, cx);
+    view.update(cx, |view, cx| view.activate_surface(thread, &SurfaceId::Overview, cx));
+    tick(cx);
+    let changes = cx.debug_bounds("panel-tab-Changes").unwrap();
+    cx.simulate_mouse_move(changes.center(), None, gpui::Modifiers::none());
+    tick(cx);
+    let x = cx.debug_bounds("panel-tab-close-1").unwrap().center();
+    press(x, 1, cx);
+    press(x, 2, cx);
+    assert_eq!(panel_tabs(&view, thread, cx).0, [SurfaceId::Overview, SurfaceId::Files], "one gesture, one tab");
 }
 
 #[gpui::test]
@@ -81,13 +142,6 @@ fn a_tab_dragged_past_six_pixels_moves_and_five_is_a_click(cx: &mut TestAppConte
     let (view, thread, cx) = solo("surfaces-tab-drag", cx);
     upsert(&view, thread, SurfaceId::Changes, cx);
     upsert(&view, thread, SurfaceId::Background, cx);
-    // Wide enough to show all three tabs, as the operator would make it.
-    let edge = cx.debug_bounds("panel-edge").unwrap().center();
-    let to = gpui::point(px(1900. - 480.), edge.y);
-    cx.simulate_mouse_down(edge, gpui::MouseButton::Left, gpui::Modifiers::none());
-    cx.simulate_mouse_move(to, gpui::MouseButton::Left, gpui::Modifiers::none());
-    cx.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::none());
-    tick(cx);
     let changes = cx.debug_bounds("panel-tab-Changes").unwrap().center();
     cx.simulate_mouse_move(changes, None, gpui::Modifiers::none());
     // 5px and back onto itself: a click, which shows it.
@@ -205,7 +259,7 @@ fn an_empty_panel_says_open_a_surface_and_takes_its_keys(cx: &mut TestAppContext
 fn maximize_covers_all_but_the_boards_least_and_restores(cx: &mut TestAppContext) {
     let (view, thread, cx) = solo("surfaces-maximize", cx);
     let rest = cx.debug_bounds("panel").unwrap().size.width;
-    assert_eq!(rest, px(least_w()));
+    assert_eq!(rest, px(SIDE_PANEL_DEFAULT_W));
     let door = cx.debug_bounds("panel-maximize").expect("in the head row");
     cx.simulate_click(door.center(), gpui::Modifiers::none());
     tick(cx);
@@ -260,10 +314,10 @@ fn the_left_edge_resizes_the_panel_never_under_its_floor(cx: &mut TestAppContext
     cx.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::none());
     tick(cx);
     assert_eq!(cx.debug_bounds("panel").unwrap().size.width, px(least_w()));
-    // A Terminal widens it to its own floor.
+    // Another tab draws at the same width.
     cx.simulate_keystrokes("cmd-j");
     tick(cx);
-    assert_eq!(cx.debug_bounds("panel").unwrap().size.width, px(SIDE_PANEL_W + CAPTION_ALLOWANCE));
+    assert_eq!(cx.debug_bounds("panel").unwrap().size.width, px(least_w()));
     assert_eq!(panel_tabs(&view, thread, cx).1, Some(SurfaceId::Terminal(1)));
 }
 
@@ -306,12 +360,13 @@ fn the_tabs_survive_a_restart(cx: &mut TestAppContext) {
 }
 
 /// On overflow a chevron stands at the end with more to show, and scrolls
-/// by three quarters of the strip, at least 120.
+/// by three quarters of the strip, at least 120, less what brings it to rest
+/// on a whole tab.
 #[gpui::test]
 fn overflowing_tabs_show_chevrons_that_scroll_the_strip(cx: &mut TestAppContext) {
     let (view, thread, cx) = solo("surfaces-overflow", cx);
     assert!(cx.debug_bounds("panel-tabs-right").is_none(), "no overflow, no chevron");
-    for at in 0..12 {
+    for at in 0..24 {
         upsert(&view, thread, SurfaceId::File(format!("/tmp/overflowing-tab-{at}.rs").into()), cx);
     }
     // Every preview opened, so none comes in after the pick to take its
@@ -326,7 +381,8 @@ fn overflowing_tabs_show_chevrons_that_scroll_the_strip(cx: &mut TestAppContext)
     tick(cx);
     let scrolled = view.read_with(cx, |view, _| -f32::from(view.panel.tabs_scroll.offset().x));
     let step = crate::cockpit::panel::tab_scroll_step(visible);
-    assert!((scrolled - step).abs() < 1., "{scrolled} by {step}");
+    assert!(scrolled > step / 2. && scrolled < step + 1., "{scrolled} by {step}");
+    rests_on_a_tab(&view, thread, cx);
     assert!(cx.debug_bounds("panel-tabs-left").is_some(), "now more to the left");
     assert_eq!(crate::cockpit::panel::tab_scroll_step(100.), SURFACE_TAB_SCROLL_MIN);
     assert_eq!(crate::cockpit::panel::tab_scroll_step(400.), 300.);
@@ -381,10 +437,27 @@ fn the_plus_stays_in_view_past_overflowing_tabs(cx: &mut TestAppContext) {
     );
 }
 
-/// The shown tab is never left out of view in a strip that overflows:
-/// each Surface opened shows whole between the chevrons, the one whose
-/// opening brings the chevrons in too, and so does the first tab picked
-/// again once the Panel has ridden back to its width.
+/// The strip's first tab in view stands whole at its start.
+fn rests_on_a_tab(view: &Entity<CockpitView>, thread: ThreadKey, cx: &mut gpui::VisualTestContext) {
+    let strip = view.read_with(cx, |view, _| view.panel.tabs_scroll.bounds());
+    let tabs = panel_tabs(view, thread, cx).0.len();
+    let lefts: Vec<Pixels> = view.read_with(cx, |view, _| {
+        let scroll = &view.panel.tabs_scroll;
+        (0..tabs).map(|at| scroll.bounds_for_item(at).unwrap().left() + scroll.offset().x).collect()
+    });
+    assert!(
+        lefts.iter().any(|left| (*left - strip.left()).abs() < px(1.)),
+        "no tab of {lefts:?} starts at {:?}",
+        strip.left()
+    );
+}
+
+/// Six tabs all stand in the strip at the Panel's default width, those not
+/// shown as their icons alone once their titles would say nothing. The shown
+/// tab is never left out of view in a strip that overflows: each Surface
+/// opened shows whole between the chevrons, the one whose opening brings the
+/// chevrons in too, and so does the first tab picked again once the Panel
+/// has ridden back to its width. The strip rests on a whole tab.
 #[gpui::test]
 fn the_shown_tab_scrolls_into_view(cx: &mut TestAppContext) {
     ferrite_ui::motion::testing::drive();
@@ -401,14 +474,23 @@ fn the_shown_tab_scrolls_into_view(cx: &mut TestAppContext) {
         (SurfaceId::Background, "panel-tab-Background".to_string()),
         (SurfaceId::Changes, "panel-tab-Changes".to_string()),
     ];
-    opened.extend((0..6).map(|at| {
+    opened.extend((0..12).map(|at| {
         let id = SurfaceId::File(format!("/tmp/shown-tab-{at}.rs").into());
         (id, format!("panel-tab-File-shown-tab-{at}.rs"))
     }));
-    for (id, selector) in opened {
+    for (at, (id, selector)) in opened.into_iter().enumerate() {
         upsert(&view, thread, id, cx);
         settles(cx);
         shows(&view, &selector, cx);
+        rests_on_a_tab(&view, thread, cx);
+        if at == 4 {
+            assert_eq!(cx.debug_bounds("panel").unwrap().size.width, px(SIDE_PANEL_DEFAULT_W));
+            for one in ["Overview", "Background", "Changes", "File-shown-tab-0.rs", "File-shown-tab-1.rs"] {
+                shows(&view, &format!("panel-tab-{one}"), cx);
+            }
+            let icon = cx.debug_bounds("panel-tab-Overview").unwrap().size.width;
+            assert_eq!(icon, px(ferrite_ui::theme::CTL), "its icon alone");
+        }
     }
     assert!(cx.debug_bounds("panel-tabs-right-spent").is_some(), "the strip overflows");
     view.update(cx, |view, cx| view.activate_surface(thread, &SurfaceId::Overview, cx));
@@ -482,7 +564,8 @@ fn a_chevron_eases_the_strip(cx: &mut TestAppContext) {
     let midway = scrolled(cx);
     assert!(midway > 0. && midway < step - 1., "on its way: {midway} of {step}");
     frames(cx, MOTION_TAB_SCROLL.ms);
-    assert!((scrolled(cx) - step).abs() < 1., "landed");
+    assert!(scrolled(cx) > midway && scrolled(cx) < step + 1., "landed");
+    rests_on_a_tab(&view, thread, cx);
 }
 
 /// #236: "Open a surface" is the Panel's focus target: a press in it takes
@@ -524,7 +607,7 @@ fn an_agents_reveal_does_not_undo_a_hide_or_a_maximize(cx: &mut TestAppContext) 
     view.update(cx, |view, cx| view.toggle_panel_now(cx));
     tick(cx);
     assert!(cx.debug_bounds("panel").is_none(), "the operator hid the Panel");
-    let revealed = view.update(cx, |view, _| view.reveal_surface(thread, SurfaceId::Browser, seen));
+    let revealed = view.update(cx, |view, cx| view.reveal_surface(thread, SurfaceId::Browser, seen, cx));
     tick(cx);
     assert!(!revealed, "the reveal is refused");
     assert!(cx.debug_bounds("panel").is_none(), "the Panel stays hidden");
@@ -533,7 +616,7 @@ fn an_agents_reveal_does_not_undo_a_hide_or_a_maximize(cx: &mut TestAppContext) 
     tick(cx);
     let seen = view.read_with(cx, |view, _| view.surface_revision(thread));
     view.update(cx, |view, cx| view.toggle_panel_maximized(thread, cx));
-    let revealed = view.update(cx, |view, _| view.reveal_surface(thread, SurfaceId::Browser, seen));
+    let revealed = view.update(cx, |view, cx| view.reveal_surface(thread, SurfaceId::Browser, seen, cx));
     assert!(!revealed, "a maximize is acting too");
 }
 

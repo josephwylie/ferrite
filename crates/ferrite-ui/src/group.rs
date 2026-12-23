@@ -47,6 +47,46 @@ pub fn group(id: &'static str, name: impl Into<SharedString>, count: Option<Stri
 /// A row's height: two lines, `S1` apart, `S3` above and below.
 pub const ROW_H: f32 = S3 + LH_MD + S1 + LH_SM + S3;
 
+/// A row of one line, `ROW` high, `title` in 13 `TEXT` cut before `end`,
+/// which is in 12 at the row's end; otherwise as `group_row`.
+pub fn line_row(
+    id: impl Into<ElementId>,
+    mark: Option<Mark>,
+    title: impl IntoElement,
+    end: impl IntoElement,
+    cx: &App,
+) -> Button {
+    pressed_row(id.into(), cx).h(px(ROW)).child(
+        div()
+            .flex()
+            .items_center()
+            .size_full()
+            .min_w_0()
+            .gap(px(S4))
+            .child(status_mark(mark))
+            .child(div().flex_1().min_w_0().truncate().text_size(px(T_MD)).text_color(rgb(TEXT)).child(title))
+            .child(div().flex_shrink_0().text_size(px(T_SM)).child(end)),
+    )
+}
+
+/// What a row is before its lines: a tab stop, `S4` either side at
+/// `R_CARD`, `HOVER` under the pointer.
+fn pressed_row(id: ElementId, cx: &App) -> Button {
+    let key = pointer::hover_key(&id);
+    let ground = motion::hover_blend(&key, TRANSPARENT.into(), HOVER.into());
+    let selector = id.to_string();
+    components::button(id)
+        .debug_selector(move || selector)
+        .custom(pointer::button_variant(ground, rgb(TEXT).into(), ground, cx))
+        .when(ground.a > 0.0, |row| row.bg(ground))
+        .on_hover(motion::hover_row(key))
+        .tab_stop(true)
+        .w_full()
+        .px(px(S4))
+        .rounded(px(R_CARD))
+        .font_weight(W_BODY)
+}
+
 /// A group's row: `mark` in its slot by the first line, `title` in 13
 /// `TEXT` over `sub` in 12 `TEXT_3`, both cut at the row's end, `S4`
 /// either side at `R_CARD`; `HOVER` under the pointer over
@@ -59,22 +99,9 @@ pub fn group_row(
     sub: impl IntoElement,
     cx: &App,
 ) -> Button {
-    let id = id.into();
-    let key = pointer::hover_key(&id);
-    let ground = motion::hover_blend(&key, TRANSPARENT.into(), HOVER.into());
-    let selector = id.to_string();
-    components::button(id)
-        .debug_selector(move || selector)
-        .custom(pointer::button_variant(ground, rgb(TEXT).into(), ground, cx))
-        .when(ground.a > 0.0, |row| row.bg(ground))
-        .on_hover(motion::hover_row(key))
-        .tab_stop(true)
-        .w_full()
+    pressed_row(id.into(), cx)
         .h(px(ROW_H))
-        .px(px(S4))
         .py(px(S3))
-        .rounded(px(R_CARD))
-        .font_weight(W_BODY)
         .child(
             div()
                 .flex()

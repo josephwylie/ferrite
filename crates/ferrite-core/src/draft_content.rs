@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use ferrite_reviewr::model::{Author, Comment, CommitPick, Reply as ReviewReply, Rev, Side, Stands};
 use serde::{Deserialize, Serialize};
 
-use crate::browser_annotations::{self, Annotation};
+use crate::browser_annotations::{self, Annotation, Drawing};
 use crate::replies::{self, Reply};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -28,6 +28,9 @@ pub struct DraftContent {
     /// sends the copy, and on any other side the file here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uploaded: Vec<(PathBuf, PathBuf)>,
+    /// The `files` that are images drawn on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marked: Vec<MarkedImage>,
     pub replies: Vec<Reply>,
     pub review: Vec<ReviewNote>,
     pub annotations: Vec<Annotation>,
@@ -35,9 +38,47 @@ pub struct DraftContent {
     pub chips: Vec<String>,
 }
 
+/// An image of a draft that was drawn on. The draft sends `file`, which has
+/// the marks in its pixels; the image it was stays beside it until the send,
+/// to draw on again or put back.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MarkedImage {
+    pub file: PathBuf,
+    /// The file the draft held before, and whether it was of this computer.
+    pub original: PathBuf,
+    pub local: bool,
+    /// `original` as this computer reads it.
+    pub under: PathBuf,
+    pub drawings: Vec<Drawing>,
+}
+
 impl DraftContent {
     pub fn is_empty(&self) -> bool {
         self == &Self::default()
+    }
+
+    /// Both drafts as one, `self`'s parts first and none twice.
+    pub fn ahead_of(mut self, newer: Self) -> Self {
+        fn join<T: PartialEq>(first: &mut Vec<T>, then: Vec<T>) {
+            for part in then {
+                if !first.contains(&part) {
+                    first.push(part);
+                }
+            }
+        }
+        if !self.text.is_empty() && !newer.text.is_empty() {
+            self.text.push_str("\n\n");
+        }
+        self.text.push_str(&newer.text);
+        join(&mut self.files, newer.files);
+        join(&mut self.local, newer.local);
+        join(&mut self.uploaded, newer.uploaded);
+        join(&mut self.marked, newer.marked);
+        join(&mut self.replies, newer.replies);
+        join(&mut self.review, newer.review);
+        join(&mut self.annotations, newer.annotations);
+        join(&mut self.chips, newer.chips);
+        self
     }
 
     /// The parts of a prompt that only exists as text. Review comments sent

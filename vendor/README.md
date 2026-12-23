@@ -355,6 +355,12 @@ browser does, so the same CSS geometry lands on the same device pixels:
   Cockpit is cached this way under the loops overlay
   (`crates/ferrite/src/loops_overlay.rs`), and so are its nav and Panes
   inside it (`crates/ferrite/src/cockpit/parts.rs`).
+- **A cached view follows focus moved while drawing** (`view.rs`,
+  `window.rs`). `Window::focus` redraws every cached view, except when it is
+  called during a draw. A view the focus left, or came to, is then redrawn in
+  that same frame (`Window::focus_moved_through`): replayed, its field kept
+  the input handler, and the next letter was typed into it. Ferrite's
+  `cockpit/tests/find.rs` covers it. Remove when upstream redraws them.
 - **Nested caches moved with a reused parent** (`window.rs`, `view.rs`,
   `text_system/line_layout.rs`). When a cached view's prepaint or paint is
   reused at a new place in the frame, the cached views inside it have the
@@ -469,6 +475,9 @@ places them in draw order among the rest.
   subpixel-rendered; `paint_glyph` is it with no blur.
   `gpui-pre-windows`'s one test that spells out `RenderGlyphParams` gains
   the field.
+- **A held key, to its actions** (`window.rs`). `Window::key_is_held` says
+  while a key event is dispatched whether it is the key repeating. Bindings run
+  before key listeners and are given no event, so an action could not tell.
 
 Cargo applies them through the root `[patch.crates-io]`. Remove a patch when
 an upstream release offers equivalent behaviour.
@@ -507,6 +516,11 @@ Remove these when upstream gpui offers a headless renderer on Windows.
   the family's 400 of the same style now comes before DirectWrite's nearest,
   so one `Font` draws the same face on both. Remove it when gpui resolves a
   weight the same way on every platform.
+- **Released textures given back** (`gpui-pre-windows`, `directx_atlas.rs`).
+  A driver keeps the memory of released textures and of their uploads. After
+  each 64 MB of textures the atlas lets go, it calls `IDXGIDevice3::Trim`.
+  Without it, five rounds of dragging the Panel's edge over a five-page PDF
+  and closing it left the window at 1.4 GB. Remove it when upstream trims.
 
 ## Taffy
 

@@ -286,11 +286,11 @@ fn the_row_holds_the_scope_picker_and_the_total(cx: &mut TestAppContext) {
     let bar = bounds("changes-toolbar", cx).expect("its row");
     let scope = bounds("changes-scope", cx).unwrap();
     assert_eq!(scope.size.height, px(theme::CTL_SM));
-    assert_eq!(scope.left() - bar.left(), px(theme::S2), "the picker at the left");
+    assert_eq!(scope.left() - bar.left(), px(theme::S4), "the picker at the left");
     let total = bounds("changes-total", cx).expect("the total");
     assert!(total.right() < bounds("changes-split", cx).unwrap().left(), "the total before the buttons");
     let refresh = bounds("changes-refresh", cx).unwrap();
-    assert_eq!(bar.right() - refresh.right(), px(theme::S5), "the buttons at the right");
+    assert_eq!(bar.right() - refresh.right(), px(theme::S4), "the buttons at the right");
     assert_eq!(text("changes-total", cx), ["+4 \u{2212}2"]);
     assert!(!shows(cx, "changes-comparing"), "uncommitted compares nothing");
     let menu = changes.read_with(cx, |changes, cx| labels(changes.menu_rows(diff(), cx)));

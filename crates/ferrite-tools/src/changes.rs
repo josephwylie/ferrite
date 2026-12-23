@@ -45,6 +45,7 @@ use ferrite_reviewr::model::{CommitPick, Rev};
 use ferrite_ui::answer::answered;
 use ferrite_ui::components::{self, IconSize, IconState, MenuDoor, Tip as _};
 use ferrite_ui::source::Source;
+use ferrite_ui::surface_head::{surface_head, SurfaceHead};
 use ferrite_ui::theme;
 use ferrite_ui::{icons, menu};
 use gpui::prelude::*;
@@ -893,6 +894,7 @@ impl ChangesView {
         let total = total.map(|(added, removed)| {
             ferrite_ui::components::tabular(div())
                 .debug_selector(|| "changes-total".into())
+                .mr(px(S4))
                 .flex_shrink_0()
                 .text_size(px(T_SM))
                 .child(ferrite_pane::pane::trail_diff_stat(added as usize, removed as usize))
@@ -947,25 +949,11 @@ impl ChangesView {
                         })),
                 )
         });
-        div()
-            .debug_selector(|| "changes-toolbar".into())
-            .flex()
-            .flex_col()
-            .flex_shrink_0()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(S4))
-                    .pt(px(S2))
-                    .pb(px(S4))
-                    .pl(px(S2))
-                    .pr(px(S5))
-                    .child(div().flex().flex_1().min_w_0().children(picker))
-                    .children(total)
-                    .child(div().flex().flex_shrink_0().gap(px(S1)).children(verbs)),
-            )
-            .children(comparing)
+        let row = surface_head("changes-toolbar");
+        let row = picker.into_iter().fold(row, SurfaceHead::lead);
+        let row = total.into_iter().fold(row, SurfaceHead::action);
+        let row = verbs.into_iter().fold(row, SurfaceHead::action);
+        div().flex().flex_col().flex_shrink_0().child(row).children(comparing)
     }
 
     /// The row's buttons: the lines split, wrapped, every file folded or

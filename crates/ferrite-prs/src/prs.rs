@@ -20,8 +20,8 @@
 //! - **List:** each PR a two-line row (`list_row`): its mark, the checks
 //!   of its head rolled up while open, merged in `MERGED`, closed in
 //!   `DANGER`; its title; its number, author, branches and age.
-//! - **Selection:** the PR whose row is marked, and whether its detail
-//!   shows. Leaving the detail (esc, or the head's `Pull requests` crumb)
+//! - **Selection:** the PR whose row is marked, which is the row the
+//!   keyboard is on, by ⇥ or by an arrow, and whether its detail shows. Leaving the detail (esc, or the head's `Pull requests` crumb)
 //!   returns to the list as it was left: its scroll, its mark, its filter
 //!   and its scope.
 //! - **Detail:** the PR as a Thread's PR tab shows it (`pr_content`), read
@@ -32,8 +32,9 @@
 //! - **Freshness:** the view, a scope or filter chosen, and a detail opened
 //!   each read again, over the content the last read left.
 //! - **Keys:** the view owns its keys under the `PullRequests` context:
-//!   ↑ ↓ move the marked row, ⏎ opens it, esc goes back to the list, then
-//!   closes the view. The open PR's views are stops it declares
+//!   ↑ ↓ move the keyboard along the rows, ⏎ is the control's it is on,
+//!   and the marked row's while it rests on the list; esc goes back to the
+//!   list, then closes the view. ⇥ goes round the view and its head tools. The open PR's views are stops it declares
 //!   (`tab_stops`) and the root enters in the window's row, so ← → ⇱ ⇲
 //!   walk them as they walk a Thread's PR tab's.
 
@@ -52,11 +53,11 @@ use ferrite_ui::status_mark::{status_mark, Mark};
 use ferrite_ui::stop::Semantics;
 use gpui::prelude::*;
 use gpui::{
-    actions, div, px, rgb, AnyElement, AnyView, ClickEvent, Context, Div, Entity, EventEmitter,
+    actions, div, px, rgb, AnyElement, AnyView, App, ClickEvent, Context, Div, Entity, EventEmitter,
     FocusHandle, ScrollHandle, SharedString, Window,
 };
 
-use crate::pull_request::read::PrFailure;
+use crate::pull_request::read::{over_last_read, PrFailure};
 use crate::pull_request::{PrShown, PrStop, PrTone, PullRequestView};
 use crate::PrTab;
 
@@ -87,11 +88,15 @@ pub struct PrsView {
     filter: WirePrFilter,
     lists: HashMap<(ProjectKey, WirePrFilter), ListRead>,
     selected: Option<u64>,
+    /// Each listed row's place for the keyboard, by PR.
+    row_focus: HashMap<u64, FocusHandle>,
     detail: bool,
     tab: PrTab,
     scroll: ScrollHandle,
     issued: u64,
     focus: FocusHandle,
+    /// The head tools', which the view head draws apart from the rest.
+    head_focus: FocusHandle,
 }
 
 /// What the PRs draw from, as the Cockpit has it this frame.
@@ -142,11 +147,13 @@ impl PrsView {
             filter: WirePrFilter::Open,
             lists: HashMap::new(),
             selected: None,
+            row_focus: HashMap::new(),
             detail: false,
             tab: PrTab::Summary,
             scroll: ScrollHandle::new(),
             issued: 0,
             focus: cx.focus_handle(),
+            head_focus: cx.focus_handle(),
         }
     }
 
@@ -155,9 +162,18 @@ impl PrsView {
         self.project
     }
 
-    /// What holds the keyboard while the destination shows.
-    pub fn focus(&self) -> &FocusHandle {
-        &self.focus
+    /// What holds the keyboard while the destination shows: the part it is
+    /// in, else the marked row, else the view.
+    pub fn focus_target(&self, window: &Window, cx: &App) -> FocusHandle {
+        if self.head_focus.contains_focused(window, cx) {
+            return self.head_focus.clone();
+        }
+        let on_row = !self.focus.is_focused(window) && self.focus.contains_focused(window, cx);
+        self.selected
+            .filter(|number| !self.detail && !on_row && self.rows().iter().any(|row| row.number == *number))
+            .and_then(|number| self.row_focus.get(&number))
+            .unwrap_or(&self.focus)
+            .clone()
     }
 
     /// The state the list is filtered to.
@@ -196,6 +212,7 @@ impl PrsView {
         if self.project != project {
             self.project = project;
             self.selected = None;
+            self.row_focus.clear();
             self.detail = false;
         }
         if let Some(project) = project {
@@ -279,10 +296,12 @@ impl PrsView {
 
     /// A row pressed: its PR's detail shows, read again over what the last
     /// read left.
-    fn open_detail(&mut self, number: u64, cx: &mut Context<Self>) {
+    fn open_detail(&mut self, number: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(project) = self.project else {
             return;
         };
+        // The row is drawn no more.
+        window.focus(&self.focus, cx);
         self.selected = Some(number);
         self.detail = true;
         cx.emit(PrsEvent::Opened(PrTarget::project(project, number)));
@@ -295,9 +314,9 @@ impl PrsView {
         cx.notify();
     }
 
-    /// The marked row moves `delta` rows, holding at either end, and
-    /// scrolls into view. With none marked it starts at the first.
-    fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
+    /// The keyboard moves `delta` rows from the marked one, holding at
+    /// either end. With none marked it starts at the first.
+    fn step(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
         if self.detail {
             return;
         }
@@ -310,9 +329,30 @@ impl PrsView {
             Some(at) => at.saturating_add_signed(delta).min(last),
             None => 0,
         };
-        self.selected = Some(rows[next].number);
-        self.scroll.scroll_to_item(next);
-        cx.notify();
+        if let Some(focus) = self.row_focus.get(&rows[next].number) {
+            window.focus(focus, cx);
+        }
+        self.mark_focused_row(window, cx);
+    }
+
+    /// The row the keyboard is on is the marked one, and in view.
+    fn mark_focused_row(&mut self, window: &Window, cx: &mut Context<Self>) {
+        for number in self.rows().iter().map(|row| row.number).collect::<Vec<_>>() {
+            self.row_focus.entry(number).or_insert_with(|| cx.focus_handle().tab_stop(true));
+        }
+        if self.detail {
+            return;
+        }
+        let on = self
+            .rows()
+            .iter()
+            .position(|row| self.row_focus[&row.number].is_focused(window))
+            .map(|at| (at, self.rows()[at].number));
+        if let Some((at, number)) = on.filter(|(_, number)| self.selected != Some(*number)) {
+            self.selected = Some(number);
+            self.scroll.scroll_to_item(at);
+            cx.notify();
+        }
     }
 
     /// The PR whose detail shows, for the view head's last crumb.
@@ -327,7 +367,7 @@ impl PrsView {
     pub fn head_tools(&self, cx: &mut Context<Self>) -> Option<Div> {
         self.project?;
         if let Some((target, _)) = self.open() {
-            return Some(self.detail_tools(target, cx));
+            return Some(self.keyed(self.detail_tools(target, cx), &self.head_focus, cx));
         }
         let tabs = FILTERS.map(|(filter, label)| {
             let id = format!("prs-filter-{label}");
@@ -339,15 +379,41 @@ impl PrsView {
                     view.choose_filter(filter, cx);
                 }))
         });
-        Some(
-            div()
-                .debug_selector(|| "prs-filters".into())
-                .flex()
-                .items_center()
-                .gap(px(ferrite_ui::theme::S2))
-                .children(tabs),
-        )
+        let filters = div()
+            .debug_selector(|| "prs-filters".into())
+            .flex()
+            .items_center()
+            .gap(px(ferrite_ui::theme::S2))
+            .children(tabs);
+        Some(self.keyed(filters, &self.head_focus, cx))
     }
+
+    /// A part of the view that holds the keyboard under `focus`, with the
+    /// view's own keys.
+    fn keyed(&self, part: Div, focus: &FocusHandle, cx: &mut Context<Self>) -> Div {
+        part.track_focus(focus)
+            .key_context(KEY_CONTEXT)
+            .on_action(cx.listener(|view, _: &Next, window, cx| view.step(1, window, cx)))
+            .on_action(cx.listener(|view, _: &Previous, window, cx| view.step(-1, window, cx)))
+            .on_action(cx.listener(|view, _: &Open, window, cx| {
+                let on_marked = |number: &u64| {
+                    let row = view.row_focus.get(number).is_some_and(|row| row.is_focused(window));
+                    !view.detail && (row || view.focus.is_focused(window))
+                };
+                match view.selected.filter(on_marked) {
+                    Some(number) => view.open_detail(number, window, cx),
+                    None => cx.propagate(),
+                }
+            }))
+            .on_action(cx.listener(|view, _: &Back, _, cx| {
+                if view.detail {
+                    view.close_detail(cx);
+                } else {
+                    cx.emit(PrsEvent::Leave);
+                }
+            }))
+    }
+
 
     /// The open PR's tools in the view head: `Open on the forge` once it
     /// has been read, then its state as last read, else as its row said.
@@ -385,24 +451,8 @@ impl PrsView {
             (Some(_), Some(open)) => self.detail(open, &inputs.stops, cx).into_any_element(),
             (Some(project), None) => self.list(project, cx),
         };
-        div()
+        self.keyed(div(), &self.focus, cx)
             .debug_selector(|| "prs-board".into())
-            .track_focus(&self.focus)
-            .key_context(KEY_CONTEXT)
-            .on_action(cx.listener(|view, _: &Next, _, cx| view.step(1, cx)))
-            .on_action(cx.listener(|view, _: &Previous, _, cx| view.step(-1, cx)))
-            .on_action(cx.listener(|view, _: &Open, _, cx| {
-                if let Some(number) = view.selected.filter(|_| !view.detail) {
-                    view.open_detail(number, cx);
-                }
-            }))
-            .on_action(cx.listener(|view, _: &Back, _, cx| {
-                if view.detail {
-                    view.close_detail(cx);
-                } else {
-                    cx.emit(PrsEvent::Leave);
-                }
-            }))
             .flex_1()
             .flex()
             .flex_col()
@@ -482,11 +532,15 @@ impl PrsView {
                 .text_size(px(T_SM))
                 .text_color(rgb(TEXT_2))
                 .child(status_mark(Some(Mark::Dot(DANGER))))
-                .child(div().flex_1().min_w_0().truncate().child(SharedString::from(format!(
-                    "{}. Showing the last read. {}",
-                    failure.list_headline(),
-                    failure.note
-                ))))
+                .child(
+                    div()
+                        .id("prs-stale-why")
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(over_last_read(failure.list_headline()))
+                        .tooltip(ferrite_ui::menu::tooltip(failure.note.clone())),
+                )
                 .child(self.retry(project, cx))
         });
         let rows: Vec<AnyElement> = list.rows.iter().map(|row| self.row(row, cx)).collect();
@@ -553,10 +607,11 @@ impl PrsView {
             self.selected == Some(number),
             cx,
         )
+        .when_some(self.row_focus.get(&number), |row, focus| row.track_focus(focus))
         .debug_selector(move || selector.clone())
-        .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+        .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
             cx.stop_propagation();
-            view.open_detail(number, cx);
+            view.open_detail(number, window, cx);
         }))
         .into_any_element()
     }
@@ -609,7 +664,8 @@ impl PrsView {
 }
 
 impl Render for PrsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.mark_focused_row(window, cx);
         match self.inputs.read(&(), cx) {
             Some(inputs) => self.board(inputs, cx),
             None => div(),

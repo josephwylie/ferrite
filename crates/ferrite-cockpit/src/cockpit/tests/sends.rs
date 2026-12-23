@@ -383,7 +383,7 @@ fn composer_of(
 }
 
 /// Let the held start fail with `words`, and the Cockpit hear of it.
-fn fail_start(gate: &ferrite_core::doorbell::Sender<String>, words: &str, cx: &mut gpui::VisualTestContext) {
+pub(super) fn fail_start(gate: &ferrite_core::doorbell::Sender<String>, words: &str, cx: &mut gpui::VisualTestContext) {
     gate.send(words.into()).unwrap();
     for _ in 0..40 {
         std::thread::sleep(Duration::from_millis(5));

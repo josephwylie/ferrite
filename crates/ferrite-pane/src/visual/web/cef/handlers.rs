@@ -164,6 +164,7 @@ pub(super) fn client(
         ViewRender::new(state.clone(), generation),
         ViewDisplay::new(state.clone(), generation),
         ViewLoad::new(state.clone(), generation),
+        ViewFind::new(state.clone(), generation),
         ViewLifeSpan::new(global, state.clone(), generation),
         ViewRequests::new(page, state.clone(), generation),
         PageContextMenu::new(state.clone(), generation),
@@ -176,6 +177,7 @@ wrap_client! {
         render: RenderHandler,
         display: DisplayHandler,
         load: LoadHandler,
+        find: FindHandler,
         life_span: LifeSpanHandler,
         requests: RequestHandler,
         context_menu: ContextMenuHandler,
@@ -190,6 +192,7 @@ wrap_client! {
             Some(self.display.clone())
         }
         fn load_handler(&self) -> Option<LoadHandler> { Some(self.load.clone()) }
+        fn find_handler(&self) -> Option<FindHandler> { Some(self.find.clone()) }
         fn life_span_handler(&self) -> Option<LifeSpanHandler> {
             Some(self.life_span.clone())
         }
@@ -413,6 +416,35 @@ wrap_life_span_handler! {
             1
         }
 
+        fn on_after_created(&self, _browser: Option<&mut Browser>) {
+            self.global.live_browsers.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn on_before_close(&self, _browser: Option<&mut Browser>) {
+            self.global.live_browsers.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+/// The developer tools' own browser: only counted, so quitting waits for it.
+pub(super) fn dev_tools(global: Arc<Global>) -> Client {
+    DevToolsClient::new(DevToolsLifeSpan::new(global))
+}
+
+wrap_client! {
+    struct DevToolsClient { life_span: LifeSpanHandler }
+
+    impl Client {
+        fn life_span_handler(&self) -> Option<LifeSpanHandler> {
+            Some(self.life_span.clone())
+        }
+    }
+}
+
+wrap_life_span_handler! {
+    struct DevToolsLifeSpan { global: Arc<Global> }
+
+    impl LifeSpanHandler {
         fn on_after_created(&self, _browser: Option<&mut Browser>) {
             self.global.live_browsers.fetch_add(1, Ordering::SeqCst);
         }
@@ -649,6 +681,7 @@ wrap_load_handler! {
                     state.document_generation = state.document_generation.saturating_add(1);
                     state.loading = true;
                     state.error = None;
+                    state.found = None;
                     state.dirty = super::super::BrowserDirty::Unknown;
                 });
             }
@@ -663,6 +696,25 @@ wrap_load_handler! {
             self.state.navigation(self.generation, |state| {
                 state.loading = false;
                 state.error = Some(format!("Could not load {}: {}. Check the address and connection, then reload.", failed_url.map(|url| url.to_string()).unwrap_or_else(|| state.url.clone()), error_text.map(|error| error.to_string()).unwrap_or_else(|| "navigation failed".into())));
+            });
+        }
+    }
+}
+
+wrap_find_handler! {
+    struct ViewFind { state: Arc<ViewState>, generation: u64 }
+    impl FindHandler {
+        fn on_find_result(&self, _browser: Option<&mut Browser>, identifier: ::std::os::raw::c_int, count: ::std::os::raw::c_int, _selection_rect: Option<&Rect>, active_match_ordinal: ::std::os::raw::c_int, final_update: ::std::os::raw::c_int) {
+            #[cfg(feature = "browser-smoke")]
+            crate::visual::smoke_trace::find(serde_json::json!({
+                "answer": identifier, "count": count, "active": active_match_ordinal, "final": final_update != 0,
+            }));
+            #[cfg(not(feature = "browser-smoke"))]
+            let _ = (identifier, final_update);
+            // Chromium counts as it goes: -1 is a number it does not have yet.
+            let (Ok(count), Ok(active)) = (count.try_into(), active_match_ordinal.try_into()) else { return };
+            self.state.navigation(self.generation, |state| {
+                state.found = Some(crate::visual::web::Found { count, active });
             });
         }
     }

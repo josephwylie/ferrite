@@ -488,11 +488,12 @@ pub struct AccountDetail {
 pub enum DetailBody {
     /// An account: its plan and its Make active (`None` while it is the
     /// active one) in the head, then its usage: `Read 2m ago`, or `Not
-    /// reported` with no reading, and its 5-hour and Weekly windows.
+    /// reported` with no reading, and its 5-hour and Weekly windows; none
+    /// of it where its Machine's line says why there is none.
     Account {
         plan: Option<SharedString>,
         make_active: Option<WindowAct>,
-        read: SharedString,
+        read: Option<SharedString>,
         windows: Vec<UsageWindow>,
     },
     /// A self-hosted server: its facts, each with a value, top to bottom,
@@ -540,12 +541,13 @@ pub enum AccountMenu {
     Confirm { cancel: WindowAct, confirm: WindowAct },
 }
 
-/// One usage window: its name, the share used, its meter and when it
-/// resets.
+/// One usage window: its name, the share used, its meter, where even
+/// spending would stand on it and when it resets.
 #[derive(Clone)]
 pub struct UsageWindow {
-    pub name: &'static str,
+    pub name: SharedString,
     pub used: f32,
+    pub pace: Option<f32>,
     /// `93%`.
     pub percent: SharedString,
     pub tight: bool,

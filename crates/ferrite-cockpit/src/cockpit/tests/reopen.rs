@@ -36,7 +36,7 @@ fn click(name: impl Into<String>, cx: &mut gpui::VisualTestContext) {
 }
 
 #[gpui::test]
-fn a_closed_side_chat_is_ended_not_reopened_and_no_fork_is_substituted(cx: &mut TestAppContext) {
+fn a_closed_side_chat_reopens_on_its_own_fork(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("reopen-side-chat", 1);
     *fake.native_controls.borrow_mut() = true;
     bind_production_keys(cx);
@@ -55,7 +55,9 @@ fn a_closed_side_chat_is_ended_not_reopened_and_no_fork_is_substituted(cx: &mut 
         .unwrap();
     tick(cx);
     let thread = view.read_with(cx, |view, cx| view.focused_thread(cx).unwrap());
-    view.update(cx, |view, cx| view.open_side_chat(thread, cx));
+    view.update(cx, |view, cx| {
+        view.open_side_chat(thread, cx);
+    });
     tick(cx);
     tick(cx);
     let side = |cx: &mut gpui::VisualTestContext| {
@@ -77,25 +79,25 @@ fn a_closed_side_chat_is_ended_not_reopened_and_no_fork_is_substituted(cx: &mut 
     assert!(
         rows.iter()
             .flatten()
-            .any(|(item, _)| item.label.as_ref() == "End side chat"),
-        "the tab's menu names what closing it does"
+            .all(|(item, _)| item.label.as_ref() != "End side chat"),
+        "closing it ends nothing"
     );
 
     let id = side_tabs(&view, thread, cx)[0];
     super::close_tab(&format!("panel-tab-SideChat-{id}"), cx);
     assert_eq!(side(cx), 0);
     assert!(
-        !palette_names(&view, cx)
+        palette_names(&view, cx)
             .iter()
             .any(|name| name == "Reopen closed surface"),
-        "an ended side chat is not offered back"
+        "it is offered back"
     );
     reopen_closed(&view, cx);
-    assert_eq!(side(cx), 0, "nothing comes back");
+    assert_eq!(side_tabs(&view, thread, cx), [id], "the same chat comes back");
     assert_eq!(
         fake.forks.borrow().len(),
         1,
-        "no new fork was made in its place"
+        "on the fork it had"
     );
 }
 

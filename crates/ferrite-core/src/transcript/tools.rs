@@ -109,6 +109,12 @@ pub fn starts_subagent(name: &str) -> bool {
     )
 }
 
+/// Whether a call keeps its caller standing still for a subagent while it
+/// runs in the foreground: the one that started it, or Codex's `wait`.
+pub fn awaits_subagent(name: &str) -> bool {
+    starts_subagent(name) || name == "wait"
+}
+
 /// Whether a call is Ferrite's `delegate_task` (ADR 0047): Claude's MCP
 /// name for it, or Codex's dynamic tool.
 pub fn starts_delegate(name: &str) -> bool {
@@ -200,12 +206,10 @@ pub fn is_command_run(name: &str) -> bool {
 pub fn short_subject<'a>(kind: ToolKind, subject: &'a str) -> &'a str {
     match kind {
         ToolKind::Command => super::command_head(subject),
-        ToolKind::Read | ToolKind::Edit | ToolKind::Write | ToolKind::List => subject
-            .trim_end_matches('/')
-            .rsplit('/')
-            .next()
-            .filter(|name| !name.is_empty())
-            .unwrap_or(subject),
+        ToolKind::Read | ToolKind::Edit | ToolKind::Write | ToolKind::List => {
+            crate::attachment_transfer::file_name_any(std::path::Path::new(subject))
+                .unwrap_or(subject)
+        }
         _ => subject,
     }
 }
@@ -436,6 +440,7 @@ mod tests {
             short_subject(Read, "/repo/crates/ui/src/main.rs"),
             "main.rs"
         );
+        assert_eq!(short_subject(Read, r"C:\repo\src\main.rs"), "main.rs");
         assert_eq!(short_subject(List, "crates/ui/"), "ui");
         assert_eq!(
             short_subject(Command, "cargo build --release"),

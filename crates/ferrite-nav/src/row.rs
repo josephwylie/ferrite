@@ -96,7 +96,7 @@ pub fn row_key(tag: RowTag) -> SharedString {
 }
 
 /// Where a row stands: in the list, its mark's slot leading; on a shelf,
-/// without one.
+/// without one unless it waits on the operator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowKind {
     Listed,
@@ -255,7 +255,7 @@ fn draw(
         .font_weight(weight)
         .when_some(fill, |frame, fill| frame.bg(fill))
         .when(opacity < 1.0, |frame| frame.opacity(opacity))
-        .when(kind == RowKind::Listed, |frame| {
+        .when(kind == RowKind::Listed || row.waits(), |frame| {
             frame.child(status_mark(row.status.mark()))
         })
         .child(title)

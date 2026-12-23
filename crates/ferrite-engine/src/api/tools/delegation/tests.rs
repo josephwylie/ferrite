@@ -420,12 +420,12 @@ fn task_status_and_task_cancel_answer_t3s_shapes() {
 }
 
 /// `machine_list` reaches every machine and lists each as T3's link, with
-/// this machine's id, each link's access and end, and what to do for one
+/// its load, this machine's id and load, each link's access and end, and what to do for one
 /// not listed.
 #[test]
 fn machine_list_is_t3s_links() {
-    let server = Server::answering(vec![Ok(json!({ "server_id": "srv-here", "machines": [
-        { "id": "pc", "label": "pc", "target": "wss://pc:7878", "expires_at": "2027-02-20T10:00:00Z", "status": "reachable" },
+    let server = Server::answering(vec![Ok(json!({ "server_id": "srv-here", "load": { "pressure": "severe" }, "machines": [
+        { "id": "pc", "label": "pc", "target": "wss://pc:7878", "expires_at": "2027-02-20T10:00:00Z", "status": "reachable", "load": { "pressure": "none" } },
         { "id": "old", "label": "old", "target": "wss://old:7878", "expires_at": "2026-01-01T00:00:00Z", "status": "expired", "problem": "The link to old expired." },
     ] }))]);
     let (listed, _) = server.call("machine_list", json!({}));
@@ -433,9 +433,10 @@ fn machine_list_is_t3s_links() {
         listed,
         json!({
             "machineId": "srv-here",
+            "load": { "pressure": "severe" },
             "links": [
-                { "machineId": "pc", "label": "pc", "status": "reachable", "access": "full-access", "expiresAt": "2027-02-20T10:00:00Z", "lastError": null },
-                { "machineId": "old", "label": "old", "status": "expired", "access": "full-access", "expiresAt": "2026-01-01T00:00:00Z", "lastError": "The link to old expired." },
+                { "machineId": "pc", "label": "pc", "status": "reachable", "access": "full-access", "expiresAt": "2027-02-20T10:00:00Z", "lastError": null, "load": { "pressure": "none" } },
+                { "machineId": "old", "label": "old", "status": "expired", "access": "full-access", "expiresAt": "2026-01-01T00:00:00Z", "lastError": "The link to old expired.", "load": null },
             ],
             "notListed": NOT_LISTED,
         })

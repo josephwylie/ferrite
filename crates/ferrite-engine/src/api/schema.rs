@@ -257,6 +257,8 @@ operations! {
         "Resize the headless window, in logical pixels, never under the app window's least size.";
     WindowDrag(drive::Drag) => "window.drag", [], Operator,
         "Drag in the headless window with the left button: from a selector or a point, to a selector or a point.";
+    WindowScroll(drive::Scroll) => "window.scroll", ["lines"], Operator,
+        "Turn the wheel in the headless window by a number of lines, down or up, over a selector or a point.";
     WindowText(drive::Find) => "window.text", ["selector"], Operator,
         "The text the headless window last showed inside an element, by its debug selector, line by line.";
     WindowFocus(Empty) => "window.focus", [], Operator,
@@ -313,6 +315,8 @@ operations! {
         "List the Ferrite tools offered to a Thread.";
     ToolsCall(ToolsCallParams) => "tools.call", ["tool"], Operator,
         "Invoke one of a Thread's Ferrite tools over the API socket.";
+    MachineLoad(MachineParams) => "machine.load", [], Anyone,
+        "How loaded this machine, or a saved one, is: its CPU, memory and disks, how pressed each is, and then the heaviest agents.";
 }
 
 /// Who may call an operation (#224). A call that names no Thread is the

@@ -15,7 +15,7 @@ use ferrite_core::activity::{
 use ferrite_core::checkout::WorkspaceBinding;
 use ferrite_core::digest::{Digest, Turn};
 use ferrite_core::pane_update::{event_changes_content, PaneUpdate};
-use ferrite_core::prompt_queue::{Delivery, QueueItem};
+use ferrite_core::prompt_queue::{Delivery, FollowUp, QueueItem};
 use ferrite_core::protocol::{self, ServerMessage, ThreadState, WireInput};
 use ferrite_core::provider::Provider;
 use ferrite_core::transcript::{Input, Transcript};
@@ -68,6 +68,7 @@ struct Facts {
     waiting: Option<protocol::WireWait>,
     tuning: bool,
     native_queue_pending: bool,
+    steers: bool,
     queue: Vec<QueueItem>,
     suggestion: Option<String>,
     commands: Vec<SessionCommand>,
@@ -125,6 +126,7 @@ impl From<ThreadState> for Facts {
             waiting: state.waiting,
             tuning: state.tuning,
             native_queue_pending: state.native_queue_pending,
+            steers: state.steers.unwrap_or(state.provider != ferrite_core::provider::Provider::Grok),
             queue: queue_of(state.queue, &state.queued),
             suggestion: state.suggestion,
             commands: state.commands.iter().map(Into::into).collect(),
@@ -250,7 +252,8 @@ impl Mirror {
             }
             ActivityInput::Main { .. }
             | ActivityInput::Replay(_)
-            | ActivityInput::ReplayEvent(_) => true,
+            | ActivityInput::ReplayEvent(_)
+            | ActivityInput::Running { .. } => true,
             _ => false,
         };
         if let ActivityInput::Connect { generation } = input {
@@ -840,6 +843,34 @@ impl<'a> ThreadView<'a> {
     /// `edit_queued_item` take.
     pub fn queue(&self) -> &'a [QueueItem] {
         &self.facts.queue
+    }
+
+    /// Whether a message sent while its turn runs can join that turn.
+    pub fn steers(&self) -> bool {
+        self.facts.steers
+    }
+
+    /// What a message sent while its turn runs does, `wanted` one of the
+    /// two: queue, where the turn takes none.
+    pub fn follow_up(&self, wanted: FollowUp) -> FollowUp {
+        match self.steers() {
+            true => wanted,
+            false => FollowUp::Queue,
+        }
+    }
+
+    /// The messages on their way to the agent, which the chat shows as not
+    /// read yet, oldest first (`Delivery::in_chat`).
+    pub fn unread(&self) -> impl Iterator<Item = &'a QueueItem> {
+        let steers = self.steers();
+        self.queue().iter().rev().filter(move |item| item.delivery.in_chat(steers))
+    }
+
+    /// The messages that wait behind the running turn, newest first: the
+    /// queue strip's.
+    pub fn waiting_turns(&self) -> impl Iterator<Item = &'a QueueItem> {
+        let steers = self.steers();
+        self.queue().iter().filter(move |item| !item.delivery.in_chat(steers))
     }
 
     /// Startup/replacement is pending; its choices and first prompt have

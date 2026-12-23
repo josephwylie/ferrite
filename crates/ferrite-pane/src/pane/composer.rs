@@ -2,7 +2,7 @@
 //! footer's chips and the send button.
 
 use super::*;
-use ferrite_core::prompt_queue::{Delivery, QueueItem};
+use ferrite_core::prompt_queue::{Delivery, FollowUp, QueueItem};
 use ferrite_ui::glass::{self, Glass};
 
 /// The name a model shows under, from any spelling the wire uses:
@@ -97,19 +97,21 @@ pub fn attach_button(open: bool, cx: &gpui::App) -> gpui::component::button::But
 /// The Composer's one primary button, the prototype's `.send` (Send,
 /// steer, Stop: one button): Send at rest, as the prototype's card always
 /// shows it; Stop while a turn runs, Esc's act; Steer while it runs with
-/// text on the line, Enter's act, Esc still stopping it.
+/// text on the line, or Queue where Enter queues, Esc still stopping it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Primary {
     Send,
     Steer,
+    Queue,
     Stop,
 }
 
 impl Primary {
-    pub fn of(running: bool, empty: bool) -> Self {
+    pub fn of(running: bool, empty: bool, follow_up: FollowUp) -> Self {
         match (running, empty) {
             (false, _) => Self::Send,
-            (true, false) => Self::Steer,
+            (true, false) if follow_up.is_steer() => Self::Steer,
+            (true, false) => Self::Queue,
             (true, true) => Self::Stop,
         }
     }
@@ -144,7 +146,14 @@ pub fn primary_button(
         cx,
     )
     .debug_selector(|| "composer-send".into())
-    .tip_with_key(if steer { "Steer" } else { "Send" }, Some(components::spell_chord("enter")))
+    .tip_with_key(
+        match primary {
+            Primary::Steer => "Steer",
+            Primary::Queue => "Queue",
+            Primary::Send | Primary::Stop => "Send",
+        },
+        Some(components::spell_chord("enter")),
+    )
 }
 
 /// The send circle's glyph, morphing between `arrow-up` and the steer
@@ -200,7 +209,9 @@ pub struct ComposerControls {
     pub ring: Option<AnyElement>,
     /// The model picker: in a narrow card its words cut first.
     pub model: Option<AnyElement>,
-    /// Send, Steer or Stop (`Primary`).
+    /// What Enter does with a message while a turn runs.
+    pub follow_up: FollowUp,
+    /// Send, Steer, Queue or Stop (`Primary`).
     pub primary: Option<AnyElement>,
     /// Where the work runs: a draft's pickers, an empty Thread's words.
     pub head: Vec<AnyElement>,
@@ -296,9 +307,9 @@ pub fn head_machine(mark: &'static str, name: SharedString) -> Stateful<Div> {
 /// readable as the states grow.
 pub(super) struct ComposerStack<'a> {
     pub(super) decision: Option<&'a Decision>,
-    /// Prompts not yet picked up, newest first (`ThreadView::queue`): the
-    /// strip shows the latest and counts the rest.
-    pub(super) queued: &'a [QueueItem],
+    /// The messages that wait behind the running turn, newest first
+    /// (`ThreadView::waiting_turns`).
+    pub(super) queued: Vec<&'a QueueItem>,
     pub(super) attachments: Option<AnyElement>,
     pub(super) menu: Option<AnyElement>,
     /// A draft's Composer: nothing exists to steer yet.
@@ -443,7 +454,7 @@ pub(super) fn composer_card(view: &PaneView, transcript: Option<&Transcript>, st
                 .child(div().flex_1().min_w_0().child(attachments)),
         );
     }
-    field = field.children(queue_rows(queued, &namespace, controls.queue));
+    field = field.children(queue_rows(&queued, &namespace, controls.queue));
     // The one line that grows: `COMPOSER_ROW_H` per visual row. The
     // placeholder overlays its first row while the line is empty.
     let line = div()
@@ -467,7 +478,7 @@ pub(super) fn composer_card(view: &PaneView, transcript: Option<&Transcript>, st
         .child(view.composer.clone())
         .child(LineGhost {
             composer: view.composer.clone(),
-            ghost: placeholder(decision.is_some(), draft, transcript, suggestion),
+            ghost: placeholder(decision.is_some(), draft, transcript, suggestion, controls.follow_up),
         });
     field = field.child(
         div()
@@ -595,13 +606,12 @@ pub fn in_column(row: impl IntoElement) -> Div {
 /// top: `N messages queued`, then a row per message in the order they go —
 /// `queued` lists the latest first, so they read upwards — each `ROW` high
 /// over a `LINE`, `S5` in, `T_SM`: its message in `TEXT` on one cut line,
-/// `Steering` in `TEXT_2` once Codex is folding it into the running turn,
 /// then its own `actions` (send now, edit, remove), the cockpit's, aimed at
 /// it by its id: `actions[i]` are `queued[i]`'s. Past `QUEUE_ROWS_SHOWN`
 /// rows they scroll. None with nothing queued. They snap in and out
 /// (motion-measured: Claude's strip leaves in one frame).
 pub(super) fn queue_rows(
-    queued: &[QueueItem],
+    queued: &[&QueueItem],
     namespace: &str,
     actions: Vec<Vec<AnyElement>>,
 ) -> Option<Div> {
@@ -628,12 +638,6 @@ pub(super) fn queue_rows(
         .map(|(index, item)| (index, item, actions.next().unwrap_or_default()))
         .collect();
     let rows = rows.into_iter().rev().map(|(index, item, acts)| {
-        let steering = matches!(item.delivery, Delivery::Steering | Delivery::Folding).then(|| {
-            div()
-                .debug_selector(move || format!("queued-steering-{index}"))
-                .flex_shrink_0()
-                .child("Steering")
-        });
         row()
             .child(
                 div()
@@ -644,7 +648,6 @@ pub(super) fn queue_rows(
                     .text_color(rgb(TEXT))
                     .child(SharedString::from(queued_preview(&item.text))),
             )
-            .children(steering)
             .children(acts)
     });
     let selector = format!("composer-queue-{namespace}");
@@ -791,12 +794,10 @@ const ACCEPT_HINT: &str = "\u{21e5} Tab";
 /// The line's words in every ordinary state (T3's one placeholder): it
 /// names the three triggers.
 const IDLE_PLACEHOLDER: &str = "Ask anything. @ files, $ skills, / commands";
-/// Both Enter and ⌘Enter bind `Submit`, which while a turn runs joins that
-/// turn (Claude folds it in at the next tool round, Codex steers it), so
-/// the hint names the one thing a key does.
-const RUNNING_PLACEHOLDER: &str = "\u{21b5} to steer this turn";
+const STEER_PLACEHOLDER: &str = "\u{21b5} to steer this turn";
+const QUEUE_PLACEHOLDER: &str = "\u{21b5} to queue";
 
-/// The placeholder for this line: while a turn runs, that ↵ steers it,
+/// The placeholder for this line: while a turn runs, what ↵ does with it,
 /// a Decision it stopped on included (what is sent waits in the queue
 /// for it); else the triggers, a draft's and an empty Thread's alike.
 /// A landed prediction shows verbatim instead. A dead Session changes
@@ -806,6 +807,7 @@ pub(super) fn placeholder(
     draft: bool,
     transcript: Option<&Transcript>,
     suggestion: Option<&str>,
+    follow_up: FollowUp,
 ) -> Ghost {
     if draft || transcript.is_some_and(|transcript| transcript.blocks().is_empty()) {
         return Ghost::says(IDLE_PLACEHOLDER);
@@ -816,7 +818,10 @@ pub(super) fn placeholder(
             head: SharedString::from(text),
             accept: true,
         },
-        Followup::Steer | Followup::Decision if busy => Ghost::says(RUNNING_PLACEHOLDER),
+        Followup::Steer | Followup::Decision if busy => Ghost::says(match follow_up {
+            FollowUp::Steer => STEER_PLACEHOLDER,
+            FollowUp::Queue => QUEUE_PLACEHOLDER,
+        }),
         Followup::Steer | Followup::Decision | Followup::Revive => Ghost::says(IDLE_PLACEHOLDER),
     }
 }
@@ -935,7 +940,22 @@ pub fn composer_row_limit(height: f32, queued: usize) -> usize {
 
 /// A held prompt as one line: the queue strip is a single line and
 /// gpui's truncation still breaks at `\n`, so a multi-line prompt would
-/// stack its lines into the row and clip them both.
+/// stack its lines into the row and clip them both. The files it carries
+/// follow by name.
 pub(super) fn queued_preview(held: &str) -> String {
-    held.split_whitespace().collect::<Vec<_>>().join(" ")
+    let (words, files, _) = ferrite_core::browser_annotations::split(held.to_owned());
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    let files = files
+        .iter()
+        .map(|file| {
+            ferrite_core::attachment_transfer::file_name_any(file)
+                .map_or_else(|| file.display().to_string(), str::to_owned)
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    [words, files]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ")
 }

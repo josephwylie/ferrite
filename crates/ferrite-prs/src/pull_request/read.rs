@@ -31,6 +31,12 @@ pub(crate) fn stamp_age(stamp: &str) -> SharedString {
     })
 }
 
+/// What a failed read says over the last good one. Its note says it again in
+/// the CLI's words, so that is for a tooltip.
+pub(crate) fn over_last_read(headline: &str) -> SharedString {
+    format!("{headline}. Showing the last read.").into()
+}
+
 impl PrFailure {
     /// The headline for a failed read of the PR list, not of one PR.
     pub(crate) fn list_headline(&self) -> &'static str {
@@ -59,7 +65,8 @@ pub enum PrAsk {
     /// The operator asked, or it is known to have moved.
     Again,
     /// It may have moved, or a failed read may now be answered: an open or
-    /// unread PR is read with nothing said of it until it fails.
+    /// unread PR is read with nothing said of it, and a failure leaves what
+    /// is shown standing.
     Quietly,
 }
 
@@ -165,17 +172,19 @@ impl PrReads {
         let Some(read) = self.reads.get_mut(&target) else {
             return false;
         };
-        match &read.status {
-            Status::Looking { request: out, .. } | Status::Reading { request: out } if *out == request => {}
+        let shown = match &read.status {
+            Status::Looking { request: out, failed } if *out == request => Some(failed.clone()),
+            Status::Reading { request: out } if *out == request => None,
             _ => return false,
-        }
-        match answer {
-            Answer::Read(pr) => {
+        };
+        match (answer, shown) {
+            (Answer::Failed(_), Some(failed)) => read.status = failed.map_or(Status::Settled, Status::Failed),
+            (Answer::Read(pr), _) => {
                 read.snapshot = Some(*pr);
                 read.status = Status::Settled;
             }
-            Answer::Failed(failure) => read.status = Status::Failed(failure),
-            Answer::Gone(failure) => {
+            (Answer::Failed(failure), None) => read.status = Status::Failed(failure),
+            (Answer::Gone(failure), _) => {
                 read.snapshot = None;
                 read.status = Status::Failed(failure);
             }
@@ -246,10 +255,10 @@ mod tests {
         ));
     }
 
-    /// A quiet read that fails says so, as any does; the next leaves that on
-    /// screen until the forge answers.
+    /// A quiet read gets past a failure once the forge answers, and until
+    /// then leaves it on screen.
     #[test]
-    fn a_quiet_read_says_its_failure_until_one_is_answered() {
+    fn a_quiet_read_recovers_from_a_failure() {
         let mut reads = PrReads::default();
         let first = reads.begin(target(1), PrAsk::Once).unwrap();
         reads.finish(target(1), first, Answer::Failed(failure(WirePrUnread::Offline)));
@@ -257,7 +266,7 @@ mod tests {
         let quiet = reads.begin(target(1), PrAsk::Quietly).expect("a failed read is tried again");
         assert_eq!(shown(&reads), Some(failure(WirePrUnread::Offline)));
         reads.finish(target(1), quiet, Answer::Failed(failure(WirePrUnread::TimedOut)));
-        assert_eq!(shown(&reads), Some(failure(WirePrUnread::TimedOut)));
+        assert_eq!(shown(&reads), Some(failure(WirePrUnread::Offline)));
         assert!(reads.begin(target(1), PrAsk::Quietly).is_some());
     }
 

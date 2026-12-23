@@ -5,7 +5,7 @@
 //!
 //! The palette's field (the `search` icon, the filter, `esc`), the menus'
 //! headings by where a key acts — `Threads`, `Board`, `Composer`,
-//! `Decision`, `Transcript` — and their rows, the label at the left and
+//! `Decision`, `Transcript`, `Browser` — and their rows, the label at the left and
 //! the chord at the right as a `.kbd`. Typing keeps the rows whose label,
 //! section or chord match, as the palette filters. The floats' own keys
 //! (the palette's, the list's, this sheet's: arrows, ⏎ and esc) and the
@@ -37,6 +37,7 @@ pub(crate) enum Place {
     Composer,
     Decision,
     Transcript,
+    Browser,
     Review,
 }
 
@@ -48,6 +49,7 @@ impl Place {
             Place::Composer => "Composer",
             Place::Decision => "Decision",
             Place::Transcript => "Transcript",
+            Place::Browser => "Browser",
             Place::Review => "Review",
         }
     }
@@ -70,9 +72,13 @@ pub(crate) fn label(action: &str, context: Option<&str>) -> Option<Entry> {
     // rows, not new ones.
     if context == Some(ferrite_ui::keymap::FILE_EDITOR)
         || context == Some(ferrite_ui::keymap::TERMINAL)
-        || action == "files::OpenFirst"
+        || context == Some(ferrite_ui::keymap::TERMINAL_FIND)
+        || matches!(action, "files::OpenFirst" | "files::ClearFilter")
     {
         return Some(Hidden);
+    }
+    if context == Some(ferrite_ui::keymap::BROWSER_SURFACE) {
+        return browser_label(action);
     }
     Some(match action {
         // Threads.
@@ -98,6 +104,7 @@ pub(crate) fn label(action: &str, context: Option<&str>) -> Option<Entry> {
         "cockpit::ToggleNotifications" => Row(Threads, "Inbox"),
         "nav::Focus" => Row(Threads, "Focus sidebar"),
         "cockpit::OpenSettings" => Row(Threads, "Settings"),
+        "cockpit::OpenUsage" => Row(Threads, "Usage"),
         "cockpit::RefreshPrStatus" => Row(Threads, "Refresh PR status"),
         "cockpit::OpenPrInBrowser" => Row(Threads, "Open PR in browser"),
         "ferrite::Quit" => Row(Threads, "Quit"),
@@ -123,6 +130,10 @@ pub(crate) fn label(action: &str, context: Option<&str>) -> Option<Entry> {
         "pull_requests::Next" => Row(Board, "Pull requests: next"),
         "pull_requests::Open" => Row(Board, "Pull requests: open"),
         "pull_requests::Back" => Row(Board, "Pull requests: back"),
+        "usage::ShowCost" => Row(Board, "Usage: cost"),
+        "usage::ShowTokens" => Row(Board, "Usage: tokens"),
+        "usage::ShowLimits" => Row(Board, "Usage: limits"),
+        "usage::Back" => Row(Board, "Usage: back"),
         // A Decision row.
         "cockpit::Allow" => Row(Decision, "Allow, on a subagent's request"),
         "cockpit::Deny" => Row(Decision, "Deny, on a subagent's request"),
@@ -142,11 +153,14 @@ pub(crate) fn label(action: &str, context: Option<&str>) -> Option<Entry> {
         "decision::Amend" => Row(Decision, "Amend (a note with the answer)"),
         // The Composer.
         "cockpit::Submit" => Row(Composer, "Send"),
+        "cockpit::CommandEnter" => Row(Composer, "Queue instead of steer; at rest, send and open the next thread"),
         "cockpit::SendNextStep" => Row(Composer, "Send the first next step, from an empty line"),
         "cockpit::AttachFiles" => Row(Composer, "Attach files or photos"),
         "composer::Newline" => Row(Composer, "New line"),
         "cockpit::Interrupt" => Row(Composer, "Interrupt"),
         "status::CycleMode" => Row(Composer, "Cycle permission mode"),
+        "status::LowerEffort" => Row(Composer, "Lower effort"),
+        "status::RaiseEffort" => Row(Composer, "Raise effort"),
         "shortcuts::Toggle" => Row(Composer, "Shortcuts"),
         "cockpit::BandCycle" => Row(Composer, "Accept suggestion / next chip"),
         "cockpit::FocusNextArea" => Row(Board, "Next area (conversation, panel)"),
@@ -208,7 +222,10 @@ pub(crate) fn label(action: &str, context: Option<&str>) -> Option<Entry> {
         // The floats' own keys: the arrows, ⏎ and esc.
         "reply::Send"
         | "reply::Close"
-        | "side_chat::Ask"
+        | "pr_words::Send"
+        | "pr_words::Cancel"
+        | "pr_words::Next"
+        | "pr_words::Previous"
         | "palette::SelectNext"
         | "palette::SelectPrevious"
         | "palette::Confirm"
@@ -235,6 +252,8 @@ pub(crate) fn label(action: &str, context: Option<&str>) -> Option<Entry> {
         | "form_sheet::Submit"
         | "form_sheet::Next"
         | "form_sheet::Previous"
+        | "browser::NextControl"
+        | "browser::PreviousControl"
         | "nav::CloseView"
         | "nav::SelectNext"
         | "nav::SelectPrevious"
@@ -288,6 +307,25 @@ pub(crate) fn label(action: &str, context: Option<&str>) -> Option<Entry> {
         | "image_viewer::Previous" => Hidden,
         _ => return None,
     })
+}
+
+/// The Browser's keys: the find ones are the transcript's, on its page.
+fn browser_label(action: &str) -> Option<Entry> {
+    let label = match action {
+        "browser::Back" => "Back",
+        "browser::Forward" => "Forward",
+        "browser::Reload" => "Reload",
+        "browser::FocusAddress" => "Address",
+        "browser::NewTab" => "New tab",
+        "browser::CloseTab" => "Close tab",
+        "browser::ZoomIn" => "Zoom in",
+        "browser::ZoomOut" => "Zoom out",
+        "browser::ZoomReset" => "Reset zoom",
+        "browser::DevTools" => "Developer tools",
+        "find::Open" | "find::Next" | "find::Previous" | "zed::NoAction" => return Some(Entry::Hidden),
+        _ => return None,
+    };
+    Some(Entry::Row(Place::Browser, label))
 }
 
 /// One drawn row: where it acts, its label, its chord as `key_combo` draws
@@ -485,7 +523,7 @@ mod tests {
                 .all(|row| !(row.place == Place::Decision && row.label == "Allow")),
             "no bare letter answers an approval"
         );
-        assert!(find(Place::Decision, "Allow once, from any line").contains("cmd"));
+        assert!(find(Place::Composer, "Queue instead of steer; at rest, send and open the next thread").contains("cmd"));
         assert_eq!(find(Place::Decision, "Pick 1\u{2013}3"), "1\u{2026}3");
         assert_eq!(
             find(Place::Decision, "Amend (a note with the answer)"),

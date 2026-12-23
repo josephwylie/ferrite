@@ -98,8 +98,9 @@ enum Shown {
     Leaving(Popup, Instant),
 }
 
-/// Where the keyboard goes back to as a popup closes.
-enum Back {
+/// Where the keyboard goes back to as what took it closes.
+#[derive(Clone, PartialEq)]
+pub(super) enum Back {
     /// The nav list held the keys, its cursor here.
     Nav(Option<ferrite_nav::NavCursor>),
     Focus(FocusHandle),
@@ -318,14 +319,7 @@ impl CockpitView {
         if let Some(wants) = wants.flatten() {
             let back = match self.popups.back.take() {
                 Some((back, _)) => back,
-                None => {
-                    let nav = self.nav_view.read(cx);
-                    if nav.holds_keys(window) {
-                        Back::Nav(nav.cursor.clone())
-                    } else {
-                        Back::Focus(window.focused(cx).unwrap_or_else(|| self.focus.clone()))
-                    }
-                }
+                None => self.keyboard(window, cx),
             };
             // A press that opened another popup over this one may have
             // focused a field under it.
@@ -335,11 +329,27 @@ impl CockpitView {
             self.popups.back = Some((back, wants));
         } else if let Some((back, given)) = self.popups.back.take() {
             if given.is_focused(window) || self.focus.is_focused(window) {
-                match back {
-                    Back::Nav(cursor) => self.focus_nav_on(cursor, window, cx),
-                    Back::Focus(handle) => window.focus(&handle, cx),
-                }
+                self.give_back(back, window, cx);
             }
+        }
+    }
+
+    /// Where the keyboard is, to give it back there.
+    pub(super) fn keyboard(&self, window: &Window, cx: &gpui::App) -> Back {
+        let nav = self.nav_view.read(cx);
+        if nav.holds_keys(window) {
+            Back::Nav(nav.cursor.clone())
+        } else {
+            Back::Focus(window.focused(cx).unwrap_or_else(|| self.focus.clone()))
+        }
+    }
+
+    pub(super) fn give_back(&mut self, back: Back, window: &mut Window, cx: &mut Context<Self>) {
+        match back {
+            // Folded since, by a command: the focus rule has it.
+            Back::Nav(_) if self.columns.nav_folded() => {}
+            Back::Nav(cursor) => self.focus_nav_on(cursor, window, cx),
+            Back::Focus(handle) => window.focus(&handle, cx),
         }
     }
 
@@ -663,7 +673,7 @@ impl CockpitView {
     /// focused Thread's PR, hung from its Pane's top edge. Nothing when the
     /// PR reports no checks.
     pub(crate) fn open_checks(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let Some(thread) = self.focused_thread(cx) else {
+        let Some(thread) = self.board_thread(cx) else {
             return;
         };
         let has_checks = self.facts.pr(thread).is_some_and(|pr| pr.checks.is_some());
@@ -794,7 +804,7 @@ impl CockpitView {
             })
         });
         let now = ferrite_core::clock::system_time();
-        let surface = pane::plan_usage_card(usage.limits, usage.plan, now, section);
+        let surface = pane::plan_usage_card(&usage.limits, usage.plan, now, section);
         Some(
             anchored()
                 .anchor(gpui::Anchor::BottomLeft)

@@ -13,7 +13,9 @@ use serde_json::json;
 use super::*;
 use crate::activity::{ActivityInput, AgentKey, ExecutionEvent};
 use crate::prompt_queue::{Delivery, QueueItem};
+use crate::pull_request::{MergeMethod, Merging, PrWrite, ReviewThread, Verdict};
 use crate::server::ServerId;
+use crate::usage_history::{Kind, Speed, Spent, Tokens, UsageHistory};
 
 fn fixtures(kind: &str) -> PathBuf {
     // Cargo runs a crate's tests in the crate's own directory.
@@ -158,6 +160,21 @@ fn model(value: &str) -> crate::ModelInfo {
     }
 }
 
+fn machine_load() -> crate::machine_load::MachineLoad {
+    use crate::machine_load::{Agent, Cpu, Disk, Gauge, MachineLoad, Pressure};
+    let gauge = |used, total, pressure| Gauge { used, total, pressure };
+    MachineLoad {
+        cpu: Some(Cpu { percent: 97, tasks_per_core: Some(1.75), pressure: Some(Pressure::Elevated) }),
+        memory: Some(gauge(58_000_000_000, 64_000_000_000, Pressure::Elevated)),
+        virtual_memory: Some(gauge(92_000_000_000, 96_000_000_000, Pressure::Severe)),
+        disks: vec![Disk { name: Some("C:".into()), space: gauge(200, 1000, Pressure::None) }],
+        heaviest: vec![Agent { thread: ThreadId::new(12), title: Some("Probe".into()), memory: 4_000_000_000, cores: 2.5 }],
+        agents_memory: Some(9_000_000_000),
+        ..Default::default()
+    }
+    .judged()
+}
+
 /// Minted only by the registry; a fixture names one by its number.
 fn project_id() -> ProjectId {
     serde_json::from_value(json!(2)).unwrap()
@@ -273,6 +290,7 @@ fn state() -> ThreadState {
         working: true,
         tuning: false,
         native_queue_pending: false,
+        steers: None,
         queued: vec!["and then the tests".into()],
         queue: vec![],
         suggestion: None,
@@ -375,6 +393,7 @@ fn server_defaults() -> crate::settings::ServerDefaults {
         codex_sandbox: Some("workspace-write".into()),
         placeholder_suggestions: true,
         auto_title: true,
+        keep_awake: true,
         factory_tasks_at_once: 3,
         linked_machines: false,
     }
@@ -622,6 +641,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                     thread,
                     text: "and then the tests".into(),
                     prompt_id: None,
+                    follow_up: Default::default(),
                 },
             ),
         ),
@@ -633,6 +653,19 @@ fn samples() -> Vec<(&'static str, Sample)> {
                     thread,
                     text: "and then the tests".into(),
                     prompt_id: Some("6a1b3c5d-7e9f-4012-8345-6789abcdef01".into()),
+                    follow_up: Default::default(),
+                },
+            ),
+        ),
+        (
+            "command_queue_follow_up",
+            command(
+                4,
+                Op::Queue {
+                    thread,
+                    text: "and then the tests".into(),
+                    prompt_id: Some("6a1b3c5d-7e9f-4012-8345-6789abcdef01".into()),
+                    follow_up: crate::prompt_queue::FollowUp::Queue,
                 },
             ),
         ),
@@ -1491,6 +1524,19 @@ fn samples() -> Vec<(&'static str, Sample)> {
             }),
         ),
         (
+            "reply_server_defaults_keep_awake_off",
+            Sample::Server(ServerMessage::Reply {
+                id: 238,
+                ok: Some(Done::ServerDefaults {
+                    defaults: crate::settings::ServerDefaults {
+                        keep_awake: false,
+                        ..server_defaults()
+                    },
+                }),
+                error: None,
+            }),
+        ),
+        (
             "command_list_commands",
             command(
                 236,
@@ -1516,6 +1562,43 @@ fn samples() -> Vec<(&'static str, Sample)> {
             }),
         ),
         ("command_list_sessions", command(237, Op::ListSessions { cap: 200 })),
+        ("command_usage_history", command(239, Op::UsageHistory)),
+        (
+            "reply_usage_history",
+            Sample::Server(ServerMessage::Reply {
+                id: 239,
+                ok: Some(Done::UsageHistory {
+                    history: UsageHistory {
+                        spent: vec![
+                            Spent {
+                                at: 1_764_000_000,
+                                kind: Kind {
+                                    provider: Provider::Claude,
+                                    model: "claude-opus-5-6".into(),
+                                    speed: Speed::Standard,
+                                    long: false,
+                                },
+                                tokens: Tokens { input: 12, cached: 90_000, written: 400, written_long: 1_800, output: 640 },
+                            },
+                            Spent {
+                                at: 1_764_001_800,
+                                kind: Kind {
+                                    provider: Provider::Codex,
+                                    model: "gpt-6.3-astra".into(),
+                                    speed: Speed::Fast,
+                                    long: true,
+                                },
+                                tokens: Tokens { input: 300_000, output: 90, ..Default::default() },
+                            },
+                        ],
+                        unread: 3,
+                        reading: true,
+                        origin: 7,
+                    },
+                }),
+                error: None,
+            }),
+        ),
         (
             "command_read_transcript",
             command(238, Op::ReadTranscript { thread: ThreadId::new(4) }),
@@ -2170,6 +2253,24 @@ fn samples() -> Vec<(&'static str, Sample)> {
             }),
         ),
         (
+            "welcome_gives_back",
+            Sample::Server(ServerMessage::Welcome {
+                generation: 1,
+                server: ServerInfo {
+                    version: "0.9.0".into(),
+                    executable: "/Applications/Ferrite.app/Contents/MacOS/ferrite".into(),
+                },
+                boot_id: "b-1".into(),
+                capabilities: vec![Capability::Endpoints, Capability::GivesBack],
+                error: None,
+                uptime_ms: Some(61_000),
+                server_id: Some(ServerId::new("0123456789abcdef0123456789abcdef")),
+                now_ms: Some(1_790_000_000_000),
+                instance: Some("4f2c-18b0a6e1d2c3f400".into()),
+                instance_uptime_ms: Some(4_000),
+            }),
+        ),
+        (
             "command_accounts_put_changed",
             command(
                 260,
@@ -2350,6 +2451,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
         ),
         ("command_list_repo", command(39, Op::ListRepo { project })),
         ("command_repositories", command(41, Op::Repositories)),
+        ("command_machine_load", command(42, Op::MachineLoad)),
         (
             "command_review_diff",
             command(
@@ -2432,6 +2534,71 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 Op::ReviewPullRequest {
                     path: "/home/me/src/ferrite".into(),
                     number: None,
+                    url: None,
+                },
+            ),
+        ),
+        (
+            "command_write_pull_request_merge",
+            command(
+                47,
+                Op::WritePullRequest {
+                    path: "/home/me/src/ferrite".into(),
+                    url: "https://github.com/o/r/pull/118".into(),
+                    write: PrWrite::Merge {
+                        method: MergeMethod::Squash,
+                        auto: true,
+                        head: "9f3c1e07".into(),
+                    },
+                },
+            ),
+        ),
+        (
+            "command_write_pull_request_close",
+            command(
+                47,
+                Op::WritePullRequest {
+                    path: "/home/me/src/ferrite".into(),
+                    url: "https://github.com/o/r/pull/118".into(),
+                    write: PrWrite::Close,
+                },
+            ),
+        ),
+        (
+            "command_write_pull_request_review",
+            command(
+                47,
+                Op::WritePullRequest {
+                    path: "/home/me/src/ferrite".into(),
+                    url: "https://github.com/o/r/pull/118".into(),
+                    write: PrWrite::Review {
+                        verdict: Verdict::RequestChanges,
+                        body: "One question.".into(),
+                    },
+                },
+            ),
+        ),
+        (
+            "command_write_pull_request_reply",
+            command(
+                47,
+                Op::WritePullRequest {
+                    path: "/home/me/src/ferrite".into(),
+                    url: "https://github.com/o/r/pull/118".into(),
+                    write: PrWrite::Reply {
+                        thread: "PRRT_1".into(),
+                        body: "Fixed.".into(),
+                    },
+                },
+            ),
+        ),
+        (
+            "command_read_check_log",
+            command(
+                47,
+                Op::ReadCheckLog {
+                    path: "/home/me/src/ferrite".into(),
+                    url: "https://github.com/o/r/actions/runs/12/job/345".into(),
                 },
             ),
         ),
@@ -2555,14 +2722,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                     provider: Provider::Claude,
                     live_sessions: 1,
                     models: vec![],
-                    limits: Some(WireRateLimits {
-                        five_hour: Some(WireRateWindow {
-                            used_fraction: 0.5,
-                            resets_at: Some(1_760_003_600),
-                            saved_at: None,
-                        }),
-                        weekly: None,
-                    }),
+                    limits: Some(crate::RateLimits::from([crate::RateLimitWindow::new(crate::LimitWindow::five_hour(), 0.5, Some(1_760_003_600))])),
                     accounts: vec![],
                 }]),
                 parked: None,
@@ -2756,6 +2916,14 @@ fn samples() -> Vec<(&'static str, Sample)> {
             }),
         ),
         (
+            "reply_machine_load",
+            Sample::Server(ServerMessage::Reply {
+                id: 42,
+                ok: Some(Done::MachineLoad { load: machine_load() }),
+                error: None,
+            }),
+        ),
+        (
             "reply_diff",
             Sample::Server(ServerMessage::Reply {
                 id: 40,
@@ -2915,9 +3083,11 @@ fn samples() -> Vec<(&'static str, Sample)> {
                         state: WirePrState::Open,
                         draft: false,
                         head_oid: None,
+                        viewer_is_author: false,
                         head: "vendor/reviewr".into(),
                         base: "main".into(),
                         merge: WireMerge::Clean,
+                        merging: Default::default(),
                         sync: WireSync::Unpushed { commits: 2 },
                         checks: vec![WireCheck {
                             name: "macOS (Metal)".into(),
@@ -2937,6 +3107,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                             created_at: "2026-10-15T09:00:00Z".into(),
                             resolved: false,
                             outdated: false,
+                            thread: None,
                             replies: vec![WireReply {
                                 id: None,
                                 author_is_bot: false,
@@ -2951,6 +3122,117 @@ fn samples() -> Vec<(&'static str, Sample)> {
                     }),
                     note: None,
                     unread: None,
+                }),
+                error: None,
+            }),
+        ),
+        (
+            "reply_review_pull_request_merging",
+            Sample::Server(ServerMessage::Reply {
+                id: 46,
+                ok: Some(Done::ReviewPullRequest {
+                    noun: "PR".into(),
+                    pr: Some(WirePr {
+                        number: 118,
+                        title: "Merge from the Panel".into(),
+                        url: "https://github.com/o/r/pull/118".into(),
+                        body: String::new(),
+                        author: None,
+                        author_avatar_url: None,
+                        updated_at: None,
+                        changed_files: None,
+                        additions: None,
+                        deletions: None,
+                        state: WirePrState::Open,
+                        draft: false,
+                        head_oid: Some("9f3c1e07".into()),
+                        viewer_is_author: false,
+                        head: "feat/merge".into(),
+                        base: "main".into(),
+                        merge: WireMerge::Blocked,
+                        merging: Merging {
+                            methods: vec![MergeMethod::Squash, MergeMethod::Rebase],
+                            auto_allowed: true,
+                            auto: Some(MergeMethod::Squash),
+                            queued: false,
+                        },
+                        sync: WireSync::InSync,
+                        checks: Vec::new(),
+                        comments: Vec::new(),
+                        truncated: false,
+                        checks_truncated: false,
+                        comments_truncated: false,
+                    }),
+                    note: None,
+                    unread: None,
+                }),
+                error: None,
+            }),
+        ),
+        (
+            "reply_review_pull_request_thread",
+            Sample::Server(ServerMessage::Reply {
+                id: 46,
+                ok: Some(Done::ReviewPullRequest {
+                    noun: "PR".into(),
+                    pr: Some(WirePr {
+                        number: 118,
+                        title: "Reply from the Panel".into(),
+                        url: "https://github.com/o/r/pull/118".into(),
+                        body: String::new(),
+                        author: None,
+                        author_avatar_url: None,
+                        updated_at: None,
+                        changed_files: None,
+                        additions: None,
+                        deletions: None,
+                        state: WirePrState::Open,
+                        draft: false,
+                        head_oid: None,
+                        head: "feat/reply".into(),
+                        base: "main".into(),
+                        merge: WireMerge::Clean,
+                        merging: Default::default(),
+                        viewer_is_author: true,
+                        sync: WireSync::InSync,
+                        checks: Vec::new(),
+                        comments: vec![WirePrComment {
+                            id: None,
+                            author_is_bot: false,
+                            place: None,
+                            kind: WirePrCommentKind::Finding,
+                            author: "reviewer".into(),
+                            anchor: "src/a.rs:3".into(),
+                            verdict: None,
+                            body: "Off by one?".into(),
+                            snippet: None,
+                            created_at: "2026-10-15T09:00:00Z".into(),
+                            resolved: false,
+                            outdated: false,
+                            thread: Some(ReviewThread {
+                                id: "PRRT_1".into(),
+                                can_reply: true,
+                                can_resolve: true,
+                                can_unresolve: false,
+                            }),
+                            replies: Vec::new(),
+                        }],
+                        truncated: false,
+                        checks_truncated: false,
+                        comments_truncated: false,
+                    }),
+                    note: None,
+                    unread: None,
+                }),
+                error: None,
+            }),
+        ),
+        (
+            "reply_check_log",
+            Sample::Server(ServerMessage::Reply {
+                id: 47,
+                ok: Some(Done::CheckLog {
+                    log: "test\tRun\terror: one failed\n".into(),
                 }),
                 error: None,
             }),
@@ -3113,6 +3395,17 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 },
             ),
         ),
+        ("command_local_servers", command(46, Op::LocalServers { thread })),
+        (
+            "reply_local_servers",
+            Sample::Server(ServerMessage::Reply {
+                id: 46,
+                ok: Some(Done::LocalServers {
+                    servers: vec![crate::local_server::LocalServer { port: 5173, process: "node".into() }],
+                }),
+                error: None,
+            }),
+        ),
         (
             "reply_pr_watch",
             Sample::Server(ServerMessage::Reply {
@@ -3136,6 +3429,16 @@ fn samples() -> Vec<(&'static str, Sample)> {
                         agent: "claude:root:agent-1".into(),
                         error: "the log is gone".into(),
                     }],
+                    ..state()
+                },
+            }),
+        ),
+        (
+            "thread_steers",
+            Sample::Server(ServerMessage::Thread {
+                revision: 15,
+                state: ThreadState {
+                    steers: Some(true),
                     ..state()
                 },
             }),
@@ -3226,6 +3529,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 account: WireAccount::Cli,
                 name: None,
                 window: WireLimitWindow::FiveHour,
+                other: None,
                 threshold: 80,
                 used_fraction: 0.5,
             }),
@@ -3237,6 +3541,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 account: held_account(),
                 name: Some("work@example.com".into()),
                 window: WireLimitWindow::Weekly,
+                other: None,
                 threshold: 95,
                 used_fraction: 0.96,
             }),
@@ -3377,27 +3682,14 @@ fn samples() -> Vec<(&'static str, Sample)> {
                     provider: Provider::Claude,
                     live_sessions: 2,
                     models: vec![],
-                    limits: Some(WireRateLimits {
-                        five_hour: Some(WireRateWindow {
-                            used_fraction: 0.5,
-                            resets_at: Some(1_760_003_600),
-                            saved_at: Some(1_760_000_000),
-                        }),
-                        weekly: None,
-                    }),
+                    limits: Some(crate::RateLimits::from([crate::RateLimitWindow { saved_at: Some(1_760_000_000), ..crate::RateLimitWindow::new(crate::LimitWindow::five_hour(), 0.5, Some(1_760_003_600)) }])),
                     accounts: vec![
                         WireAccountState {
                             account: WireAccount::Cli,
                             label: crate::account::AccountLabel::default(),
-                            limits: WireRateLimits {
-                                five_hour: Some(WireRateWindow {
-                                    used_fraction: 0.5,
-                                    resets_at: Some(1_760_003_600),
-                                    saved_at: Some(1_760_000_000),
-                                }),
-                                weekly: None,
-                            },
+                            limits: crate::RateLimits::from([crate::RateLimitWindow { saved_at: Some(1_760_000_000), ..crate::RateLimitWindow::new(crate::LimitWindow::five_hour(), 0.5, Some(1_760_003_600)) }]),
                             reading: false,
+                            sign_in_expired: false,
                         },
                         WireAccountState {
                             account: held_account(),
@@ -3405,15 +3697,9 @@ fn samples() -> Vec<(&'static str, Sample)> {
                                 name: Some("work@example.com".into()),
                                 plan: Some("Max".into()),
                             },
-                            limits: WireRateLimits {
-                                five_hour: None,
-                                weekly: Some(WireRateWindow {
-                                    used_fraction: 0.9,
-                                    resets_at: None,
-                                    saved_at: Some(1_760_000_100),
-                                }),
-                            },
+                            limits: crate::RateLimits::from([crate::RateLimitWindow { saved_at: Some(1_760_000_100), ..crate::RateLimitWindow::new(crate::LimitWindow::weekly(), 0.9, None) }]),
                             reading: false,
+                            sign_in_expired: false,
                         },
                     ],
                 }],
@@ -3427,18 +3713,32 @@ fn samples() -> Vec<(&'static str, Sample)> {
                     provider: Provider::Codex,
                     live_sessions: 0,
                     models: vec![],
-                    limits: Some(WireRateLimits {
-                        five_hour: None,
-                        weekly: None,
-                    }),
+                    limits: Some(crate::RateLimits::default()),
                     accounts: vec![WireAccountState {
                         account: WireAccount::Cli,
                         label: crate::account::AccountLabel::default(),
-                        limits: WireRateLimits {
-                            five_hour: None,
-                            weekly: None,
-                        },
+                        limits: crate::RateLimits::default(),
                         reading: true,
+                        sign_in_expired: false,
+                    }],
+                }],
+            }),
+        ),
+        (
+            "providers_account_expired",
+            Sample::Server(ServerMessage::Providers {
+                revision: 21,
+                providers: vec![ProviderState {
+                    provider: Provider::Codex,
+                    live_sessions: 0,
+                    models: vec![],
+                    limits: Some(crate::RateLimits::default()),
+                    accounts: vec![WireAccountState {
+                        account: WireAccount::Cli,
+                        label: crate::account::AccountLabel::default(),
+                        limits: crate::RateLimits::default(),
+                        reading: false,
+                        sign_in_expired: true,
                     }],
                 }],
             }),
@@ -3535,6 +3835,25 @@ fn samples() -> Vec<(&'static str, Sample)> {
                     to_x: 900.0,
                     to_y: 400.0,
                 }),
+                error: None,
+            }),
+        ),
+        (
+            "drive_scroll",
+            Sample::Server(ServerMessage::Drive {
+                request: 9,
+                action: crate::drive::Action::Scroll(crate::drive::Scroll {
+                    at: crate::drive::Target::Selector("terminal".into()),
+                    lines: 6,
+                    up: true,
+                }),
+            }),
+        ),
+        (
+            "driven_scrolled",
+            Sample::Client(ClientMessage::Driven {
+                request: 9,
+                ok: Some(crate::drive::Answer::Scrolled { x: 1100.0, y: 400.0 }),
                 error: None,
             }),
         ),
@@ -3924,14 +4243,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
             live(
                 18,
                 Live::RateLimits {
-                    limits: WireRateLimits {
-                        five_hour: None,
-                        weekly: Some(WireRateWindow {
-                            used_fraction: 0.25,
-                            resets_at: None,
-                            saved_at: None,
-                        }),
-                    },
+                    limits: crate::RateLimits::from([crate::RateLimitWindow::new(crate::LimitWindow::weekly(), 0.25, None)]),
                 },
             ),
         ),
@@ -4204,8 +4516,7 @@ fn a_server_before_accounts_has_its_limits_read_as_the_cli_accounts() {
     };
     let cli = crate::account::Account::Cli;
     let held = crate::account::Account::Held(crate::account::AccountId::new("work"));
-    let five_hour = |limits: Option<WireRateLimits>| limits.and_then(|limits| limits.five_hour);
-    let window = five_hour(providers[0].limits_of(&cli)).unwrap();
+    let window = providers[0].limits_of(&cli).and_then(|limits| limits.get(&crate::LimitWindow::five_hour())).unwrap();
     assert_eq!((window.used_fraction, window.saved_at), (0.4, None));
     assert_eq!(providers[0].limits_of(&held), None);
 }
@@ -4224,12 +4535,13 @@ fn each_account_reads_its_own_limits() {
     };
     let held = crate::account::Account::Held(crate::account::AccountId::new("work"));
     let state = &providers[0];
+    let weekly = crate::LimitWindow::weekly();
     assert_eq!(
-        state.limits_of(&held).and_then(|limits| limits.weekly).map(|window| window.used_fraction),
+        state.limits_of(&held).and_then(|limits| limits.get(&weekly)).map(|window| window.used_fraction),
         Some(0.9)
     );
     assert_eq!(
-        state.limits_of(&crate::account::Account::Cli).and_then(|limits| limits.weekly),
+        state.limits_of(&crate::account::Account::Cli).and_then(|limits| limits.get(&weekly)),
         None
     );
     let other = crate::account::Account::Held(crate::account::AccountId::new("home"));
@@ -4587,13 +4899,7 @@ fn applied_inputs_survive_the_wire() {
         main(SessionEvent::Models {
             models: vec![model("opus")],
         }),
-        main(SessionEvent::RateLimits {
-            five_hour: Some(crate::RateLimitWindow {
-                used_fraction: 0.5,
-                resets_at: Some(9),
-            }),
-            weekly: None,
-        }),
+        main(SessionEvent::RateLimits(crate::RateLimits::from([crate::RateLimitWindow::new(crate::LimitWindow::five_hour(), 0.5, Some(9))]))),
         main(SessionEvent::McpServers {
             servers: vec![crate::McpServer {
                 name: "github".into(),
@@ -4642,6 +4948,14 @@ fn applied_inputs_survive_the_wire() {
             timings: [("t".to_string(), Duration::from_millis(1500))]
                 .into_iter()
                 .collect(),
+        },
+        ActivityInput::Running {
+            subject: subject.clone(),
+            turn: Some(Duration::from_millis(2500)),
+            calls: [("t".to_string(), Duration::from_millis(1500))]
+                .into_iter()
+                .collect(),
+            at,
         },
         ActivityInput::Retain(subject.clone()),
         ActivityInput::Evict(subject),

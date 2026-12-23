@@ -5,6 +5,7 @@
 mod test_temp;
 
 pub mod annotation_editor;
+pub mod drawing_board;
 pub mod band;
 pub mod cell;
 mod attachments;
