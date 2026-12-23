@@ -1617,6 +1617,58 @@ fn a_timed_interruption_is_never_read_as_a_completion() {
     );
 }
 
+/// What Ferrite itself says in a Thread, and how a turn it lost ended, is
+/// history like the rest: a reopened Thread shows it where it was, once.
+#[test]
+fn a_reopened_thread_shows_what_ferrite_said_and_ended() {
+    let (mut cockpit, fake) = cockpit("ferrites-own-words");
+    let thread = cockpit.open(cockpit.first_machine(), Provider::Claude, main_choice()).unwrap();
+    let _ = cockpit.send(thread, "work".into());
+    let say = |event| fake.streams.borrow()[0].send(event).unwrap();
+    say(SessionEvent::ToolStarted {
+        id: "call".into(),
+        name: "Bash".into(),
+        input: serde_json::json!({ "command": "ls" }),
+    });
+    say(SessionEvent::DecisionRequested {
+        decision: Decision {
+            delivery: Default::default(),
+            kind: Default::default(),
+            policy: Default::default(),
+            id: "ask".into(),
+            tool_use_id: "call".into(),
+            tool_name: "Bash".into(),
+            description: "Run ls".into(),
+            input: serde_json::Value::Null,
+            suggestions: vec![],
+        },
+    });
+    cockpit.pump();
+    let ask = cockpit.thread(thread).unwrap().activity().decisions()[0].decision.clone();
+    cockpit.respond(thread, &ask, DecisionAnswer::Deny { message: "no".into() });
+    cockpit.apply_input(thread, Input::Notice("the disk is slow".into()));
+    say(text("I will not."));
+    cockpit.pump();
+
+    let rows = |cockpit: &Cockpit| -> Vec<String> {
+        let view = cockpit.thread(thread).unwrap();
+        let blocks = view.transcript().blocks();
+        blocks.iter().map(|block| format!("{:?}", block.body)).collect()
+    };
+    let live = rows(&cockpit);
+    assert!(live.iter().any(|row| row.contains("denied Bash")), "{live:?}");
+    cockpit.park(thread).now().unwrap();
+    for reopened in 1..=2 {
+        cockpit.revive(thread).now().unwrap();
+        cockpit.pump();
+        let mut again = rows(&cockpit);
+        let end = again.pop().unwrap();
+        assert!(end.contains("Interrupted"), "reopening {reopened}: {end}");
+        assert_eq!(again, live, "reopening {reopened}");
+        cockpit.park(thread).now().unwrap();
+    }
+}
+
 /// Seen means on screen while the window has focus: the Thread on screen
 /// that finishes is read, a finish while the window is away stays unread
 /// until it comes back, and a Thread off screen stays unread whatever the

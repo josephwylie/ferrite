@@ -1732,6 +1732,47 @@ mod tests {
         assert_eq!(handover_notice(Provider::Codex, None), format!("continued on Codex · default{tail}"));
     }
 
+    /// A log's first line that does not parse is where it ends, so what a
+    /// Ferrite from before these lines knows must read each of them.
+    #[test]
+    fn an_older_ferrite_reads_what_ferrite_says_and_ends() {
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "type", rename_all = "snake_case")]
+        enum Older {
+            ContentBoundary,
+            Activity { observation: Observation },
+        }
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Observation {
+            MainContent { id: Option<String>, event: Event },
+        }
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Event {
+            Notice { text: String },
+        }
+        let notice = |text: &str| Older::Activity {
+            observation: Observation::MainContent {
+                id: None,
+                event: Event::Notice { text: text.into() },
+            },
+        };
+        let answered = Input::Answered { allowed: false, tool_name: "Bash".into() };
+        for (input, older) in [
+            (Input::Retired, Older::ContentBoundary),
+            (Input::Revived, Older::ContentBoundary),
+            (Input::Notice("slow".into()), notice("slow")),
+            (answered, notice("denied Bash")),
+        ] {
+            let line = serde_json::to_string(&LogRecord::of(&input, None).unwrap()).unwrap();
+            assert_eq!(serde_json::from_str::<Older>(&line).unwrap(), older, "{line}");
+            let read: LogRecord = serde_json::from_str(&line).unwrap();
+            let again = LogRecord::of(&read.input().unwrap(), None);
+            assert_eq!(again, Some(read), "{line}");
+        }
+    }
+
     #[test]
     fn a_turns_record_names_its_account() {
         let held = Account::Held(AccountId::new("work"));
