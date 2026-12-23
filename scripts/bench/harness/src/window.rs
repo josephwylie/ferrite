@@ -7,8 +7,8 @@ use ferrite_core::protocol::Peer;
 use ferrite_core::provider::Provider;
 use ferrite_core::{MachineKey, SessionEvent, ThreadId};
 use gpui::{
-    AnyWindowHandle, AppContext as _, HeadlessAppContext, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PlatformInput, Styled as _,
+    AnyWindowHandle, AppContext as _, Bounds, HeadlessAppContext, KeyUpEvent, Keystroke, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Styled as _,
 };
 
 use crate::fixture::{Feeds, Scripted};
@@ -223,13 +223,44 @@ impl Window {
             .any(|line| line.contains(words))
     }
 
-    pub fn click(&mut self, selector: &str) -> bool {
-        let Some(bounds) = self
-            .cx
+    /// A key going down, and the text it types when nothing binds it, as the
+    /// platform delivers both. The draw it causes is inside the time returned.
+    pub fn key_down(&mut self, key: &Keystroke) -> Duration {
+        let pressed = Instant::now();
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                window.dispatch_keystroke(key.clone(), cx);
+            })
+            .expect("the off-screen window stands");
+        pressed.elapsed()
+    }
+
+    pub fn key_up(&mut self, key: &Keystroke) -> Duration {
+        let released = Instant::now();
+        let keystroke = key.clone();
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+            })
+            .expect("the off-screen window stands");
+        released.elapsed()
+    }
+
+    pub fn press(&mut self, key: &str) {
+        let key = Keystroke::parse(key).expect("a key");
+        self.key_down(&key);
+        self.key_up(&key);
+    }
+
+    /// Where the last frame drew `selector`.
+    pub fn bounds(&mut self, selector: &str) -> Option<Bounds<Pixels>> {
+        self.cx
             .update_window(self.window, |_, window, _| window.debug_bounds(selector))
-            .ok()
-            .flatten()
-        else {
+            .expect("the off-screen window stands")
+    }
+
+    pub fn click(&mut self, selector: &str) -> bool {
+        let Some(bounds) = self.bounds(selector) else {
             return false;
         };
         let at = bounds.center();
