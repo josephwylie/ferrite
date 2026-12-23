@@ -1449,12 +1449,6 @@ impl Activity {
     }
 
     fn replay_event(&mut self, event: ActivityEvent) -> ActivityUpdate {
-        if self.only_a_call(&event) {
-            return ActivityUpdate {
-                rejected: true,
-                ..ActivityUpdate::default()
-            };
-        }
         let subject = match &event {
             ActivityEvent::Content { key, .. }
             | ActivityEvent::HistoryContent { key, .. }
@@ -1701,6 +1695,10 @@ impl Activity {
 
     fn event(&mut self, event: ActivityEvent, at: Instant, live: bool) -> ActivityUpdate {
         let mut update = ActivityUpdate::default();
+        if self.only_a_call(&event) {
+            update.rejected = true;
+            return update;
+        }
         match &event {
             ActivityEvent::Discovered(info) => {
                 let key = self.resolve(&info.key);
@@ -2158,7 +2156,7 @@ impl Activity {
         update
     }
 
-    /// Whether a saved `event` names an agent nothing has shown to be one.
+    /// Whether `event` names an agent nothing has shown to be one.
     /// Ferrite once took a Claude call's heartbeat for an agent's word, and
     /// logs keep what it wrote then: a key with nothing said of it, the
     /// heartbeat, and the end of the call's own task. An agent's first word,

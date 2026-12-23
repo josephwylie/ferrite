@@ -230,3 +230,19 @@ fn a_background_turn_that_ends_leaves_the_operators_turn_running() {
     thread.event(says("retract", ExecutionEvent::Retract { ids }));
     assert_eq!(thread.rows(&Subject::Main), shown);
 }
+
+/// Word that something ended, of a Subagent nothing introduced, shows no
+/// Subagent. One that is introduced later starts with nothing said of it.
+#[test]
+fn a_status_alone_introduces_no_subagent() {
+    let (mut thread, a) = (Lived::new(), agent("a"));
+    let known = |thread: &Lived| {
+        [&thread.live, &thread.reloaded()].map(|activity| activity.view().invocations().count())
+    };
+    thread.stands(&a, AgentStatus::Failed);
+    assert_eq!(known(&thread), [0, 0]);
+
+    thread.activity(introduced(&a));
+    assert_eq!(known(&thread), [1, 1]);
+    assert_eq!(thread.rows(&Subject::Subagent(a)), []);
+}
