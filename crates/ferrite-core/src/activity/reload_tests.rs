@@ -12,7 +12,11 @@ struct Lived {
 
 impl Lived {
     fn new() -> Self {
-        let mut live = Activity::default();
+        Self::keeping(ActivityLimits::default())
+    }
+
+    fn keeping(limits: ActivityLimits) -> Self {
+        let mut live = Activity::new(limits);
         live.apply(ActivityInput::Connect { generation: 1 });
         Self {
             live,
@@ -69,7 +73,7 @@ impl Lived {
     }
 
     fn reloaded(&self) -> Activity {
-        let mut reloaded = Activity::default();
+        let mut reloaded = Activity::new(self.live.limits);
         for line in &self.log {
             reloaded.apply(ActivityInput::Replay(line.input().unwrap()));
         }
@@ -142,6 +146,29 @@ fn prints(text: &str) -> ExecutionEvent {
     }
 }
 
+/// What Main says under the item `id`.
+fn says(id: &str, event: ExecutionEvent) -> SessionEvent {
+    let id = Some(id.into());
+    SessionEvent::Activity(ActivityEvent::MainContent { id, event })
+}
+
+fn background_end() -> ActivityEvent {
+    ActivityEvent::BackgroundTurnEnded {
+        outcome: TurnOutcome::Completed,
+        cost_usd: None,
+    }
+}
+
+fn stamp() -> Input {
+    Input::CompletionObservation {
+        elapsed_ms: 5_000,
+        completed_at: "2026-12-23T09:05:00+00:00".into(),
+        input_tokens: None,
+        output_tokens: None,
+        account: None,
+    }
+}
+
 fn asked(prompts: &[(&str, bool)]) -> Vec<(String, bool)> {
     let prompts = prompts.iter();
     prompts.map(|(text, steer)| (text.to_string(), *steer)).collect()
@@ -182,25 +209,11 @@ fn a_prompt_after_a_crash_begins_a_turn() {
 #[test]
 fn a_background_turn_that_ends_leaves_the_operators_turn_running() {
     let mut thread = Lived::new();
-    let stamp = || Input::CompletionObservation {
-        elapsed_ms: 5_000,
-        completed_at: "2026-12-23T09:05:00+00:00".into(),
-        input_tokens: None,
-        output_tokens: None,
-        account: None,
-    };
-    let says = |id: &str, event| {
-        let id = Some(id.into());
-        SessionEvent::Activity(ActivityEvent::MainContent { id, event })
-    };
     let words = |text: &str| ExecutionEvent::Text { text: text.into() };
     thread.event(says("woken", words("the build is done")));
     thread.hear(Input::Prompt("run the tests".into()));
     thread.event(says("call", call()));
-    thread.activity(ActivityEvent::BackgroundTurnEnded {
-        outcome: TurnOutcome::Completed,
-        cost_usd: None,
-    });
+    thread.activity(background_end());
     thread.hear(stamp());
 
     let mut reopened = thread.reloaded();
@@ -301,4 +314,27 @@ fn a_prompt_after_a_join_steers_the_turn_that_runs() {
             "{from:?} is {to:?}"
         );
     }
+}
+
+/// A background turn's end stands between the operator's prompt and what its
+/// turn says. The prompt falls away and the rest is drawn again: a second
+/// prompt still steers the turn.
+#[test]
+fn a_prompt_steers_a_turn_whose_own_prompt_fell_away() {
+    let mut thread = Lived::keeping(ActivityLimits {
+        content_bytes_per_subject: 300,
+        ..ActivityLimits::default()
+    });
+    thread.hear(Input::Prompt("a".repeat(200)));
+    thread.activity(background_end());
+    thread.hear(stamp());
+    let text = "b".repeat(150);
+    thread.event(says("words", ExecutionEvent::TextDelta { text }));
+    let text = "c".repeat(150);
+    thread.event(says("words", ExecutionEvent::TextSnapshot { text }));
+    let rows = thread.rows(&Subject::Main);
+    assert!(matches!(rows[0].0, Body::TurnEnd(_)), "{rows:?}");
+
+    thread.hear(Input::Prompt("and".into()));
+    assert_eq!(thread.prompts(&Subject::Main), asked(&[("and", true)]));
 }

@@ -1935,13 +1935,11 @@ impl Transcript {
         self.prompted
     }
 
-    /// Keep what `prompted` said before these Blocks were drawn again, when
-    /// none of them tells.
+    /// Keep what `prompted` said before these Blocks were drawn again: the
+    /// prompt may have fallen away, and a `Body::TurnEnd` may be a background
+    /// turn's.
     pub(crate) fn keep_prompted(&mut self, prompted: bool) {
-        let tells = |block: &Block| matches!(block.body, Body::Prompt(_) | Body::TurnEnd(_));
-        if !self.blocks.iter().any(tells) {
-            self.prompted = prompted;
-        }
+        self.prompted = prompted;
     }
 
     /// What was just applied is over, and took no prompt from the turn that
