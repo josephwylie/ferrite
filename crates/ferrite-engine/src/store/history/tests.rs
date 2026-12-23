@@ -134,6 +134,24 @@ pub(super) fn read(store: &Store, id: ThreadId, cuts: Cuts) -> History {
     History::read(id, File::open(store.log_path(id)).unwrap(), cuts).unwrap()
 }
 
+/// However much of its last lines a read finds, the next goes on from there.
+#[test]
+fn a_log_is_read_on_from_wherever_its_writer_had_come_to() {
+    let store = Store::open(scratch("history-written")).unwrap();
+    let id = World::write(&store, 3, 4);
+    let (path, cuts) = (store.log_path(id), Cuts { page: 1, piece: 1 });
+    let log = std::fs::read(&path).unwrap();
+    let last = read(&store, id, cuts).index.last;
+    for written in log.len() - 300..log.len() {
+        std::fs::write(&path, &log[..written]).unwrap();
+        let mut history = read(&store, id, cuts);
+        std::fs::write(&path, &log).unwrap();
+        history.catch_up().unwrap();
+        let read = (history.end, history.index.last);
+        assert_eq!(read, (log.len() as u64, last), "{written} bytes were there");
+    }
+}
+
 fn pages_show_the_whole_log(seeds: std::ops::Range<u64>) {
     let mut pages = 0;
     let mut kinds = BTreeSet::new();

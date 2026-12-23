@@ -273,7 +273,7 @@ fn starts(track: &Track, place: Place) -> Option<usize> {
         .ok()
 }
 
-/// The line at `at`, read into `bytes`.
+/// The line at `at`, read into `bytes`, once its writer wrote it to the end.
 fn next<T: DeserializeOwned>(
     lines: &mut impl BufRead,
     bytes: &mut Vec<u8>,
@@ -282,6 +282,9 @@ fn next<T: DeserializeOwned>(
     bytes.clear();
     let len = lines.read_until(b'\n', bytes)?;
     let len = u32::try_from(len).map_err(io::Error::other)?;
+    if !bytes.ends_with(b"\n") {
+        return Ok(None);
+    }
     let record = serde_json::from_slice(bytes).ok();
     Ok(record.map(|record| (Run { at, len }, record)))
 }
