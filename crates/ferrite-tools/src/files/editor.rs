@@ -55,6 +55,16 @@ const REVEAL_CONTEXT: usize = 3;
 /// Frames a reveal takes at most: one draws the line, the next its row.
 const REVEAL_FRAMES: u8 = 4;
 
+/// Text on its way into view.
+#[derive(Clone, Copy)]
+struct Reveal {
+    at: usize,
+    /// Kept clear at the view's top, where the find bar stands over a hit.
+    clear: Pixels,
+    /// Frames it may still take.
+    left: u8,
+}
+
 pub(crate) enum Event {
     /// The text changed.
     Edited,
@@ -116,7 +126,7 @@ pub struct Editor {
     caret_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     /// Text being brought into view, and the frames it may still take: which
     /// row of a wrapped line it is on shows once the line is drawn.
-    revealing: Cell<Option<(usize, u8)>>,
+    revealing: Cell<Option<Reveal>>,
     pause: Option<gpui::Task<()>>,
     writing: Option<gpui::Task<()>>,
     find: Option<ferrite_pane::find::Find>,
@@ -519,7 +529,7 @@ impl Editor {
     }
 
     fn reveal_caret(&self) {
-        self.reveal(self.text.cursor());
+        self.reveal(self.text.cursor(), px(0.));
     }
 
     fn reveal_hit(&self, hit: ferrite_pane::find::Hit) {
@@ -527,22 +537,19 @@ impl Editor {
         let found = self.find.as_ref().and_then(|find| {
             find.query().matches(&self.text.text()[line.clone()]).into_iter().nth(hit.ordinal)
         });
-        self.reveal(line.start + found.map_or(0, |found| found.start));
+        self.reveal(line.start + found.map_or(0, |found| found.start), px(ferrite_pane::find::BAR_FOOT));
     }
 
-    /// Bring the text at `at` into view: its line now, and its row once the
-    /// line is drawn (`settle_reveal`).
-    fn reveal(&self, at: usize) {
-        self.revealing.set(Some((at, REVEAL_FRAMES)));
+    /// Bring the text at `at` into view: its line now, if none of it shows,
+    /// and its row once the line is drawn (`settle_reveal`).
+    fn reveal(&self, at: usize, clear: Pixels) {
+        self.revealing.set(Some(Reveal { at, clear, left: REVEAL_FRAMES }));
         let (line, view) = (self.line_of(at), self.list.viewport_bounds());
-        let shown = self.list.bounds_for_item(line).is_some_and(|row| {
-            if row.size.height > view.size.height {
-                row.top() < view.bottom() && row.bottom() > view.top()
-            } else {
-                row.top() >= view.top() && row.bottom() <= view.bottom()
-            }
-        });
-        if !shown {
+        let shows = self
+            .list
+            .bounds_for_item(line)
+            .is_some_and(|line| line.top() < view.bottom() && line.bottom() > view.top());
+        if !shows {
             self.bring_line(line, REVEAL_CONTEXT);
         }
     }
@@ -566,22 +573,28 @@ impl Editor {
     /// With the lines drawn, scroll the row being revealed into view.
     /// Whether that needs another frame.
     fn settle_reveal(&self) -> bool {
-        let Some((at, left)) = self.revealing.take().filter(|(at, left)| *left > 0 && *at <= self.text.text().len()) else {
+        let Some(reveal) = self.revealing.take().filter(|to| to.left > 0 && to.at <= self.text.text().len()) else {
             return false;
         };
+        let Reveal { at, clear, left } = reveal;
         let (line, view) = (self.line_of(at), self.list.viewport_bounds());
         let row = self.layouts.borrow().get(&line).and_then(|layout| {
             let top = layout.position_for_index(at - self.starts[line])?.y;
             Some((top, top + layout.line_height()))
         });
         match row {
-            Some((top, _)) if top < view.top() => self.list.scroll_by(top - view.top()),
+            Some((top, _)) if top < view.top() + clear && !self.at_top() => self.list.scroll_by(top - view.top() - clear),
             Some((_, bottom)) if bottom > view.bottom() => self.list.scroll_by(bottom - view.bottom()),
             Some(_) => return false,
             None => self.bring_line(line, 0),
         }
-        self.revealing.set(Some((at, left - 1)));
+        self.revealing.set(Some(Reveal { left: left - 1, ..reveal }));
         true
+    }
+
+    fn at_top(&self) -> bool {
+        let top = self.list.logical_scroll_top();
+        top.item_ix == 0 && top.offset_in_item == px(0.)
     }
 
     // ------------------------------------------------------------- acts
@@ -597,6 +610,20 @@ impl Editor {
         cx.notify();
     }
 
+    /// A selection made with the pointer at `y`. What is under it is in view
+    /// already: scrolled, the next press of a double click would be on
+    /// another word. A drag out of the view takes the view along.
+    fn pointed(&mut self, y: Pixels, cx: &mut Context<Self>, act: impl FnOnce(&mut Self)) {
+        self.goal_column = None;
+        self.revealing.take();
+        act(self);
+        let view = self.list.viewport_bounds();
+        if y < view.top() || y >= view.bottom() {
+            self.reveal_caret();
+        }
+        cx.notify();
+    }
+
     /// An edit: the text changes, and is saved after a pause.
     fn edit(&mut self, cx: &mut Context<Self>, act: impl FnOnce(&mut Line)) {
         let (was, from) = (self.starts.len(), self.line_of(self.text.selection().start));
@@ -604,7 +631,7 @@ impl Editor {
         self.goal_column = None;
         self.reindex();
         self.relist(was, from);
-        self.revealing.set(Some((self.text.cursor(), REVEAL_FRAMES)));
+        self.revealing.set(Some(Reveal { at: self.text.cursor(), clear: px(0.), left: REVEAL_FRAMES }));
         self.revision += 1;
         self.closing = false;
         if self.save == SaveState::Saved {
@@ -676,7 +703,7 @@ impl Editor {
         if down && end {
             return self.step_lines(last.max(caret + 1) as isize - caret as isize, false, cx);
         }
-        if !down && top.item_ix == 0 && top.offset_in_item == px(0.) {
+        if !down && self.at_top() {
             return self.step_lines(-(caret.max(1) as isize), false, cx);
         }
         let within = caret.clamp(top.item_ix, bottom) - top.item_ix;
@@ -821,7 +848,7 @@ impl Editor {
             .unwrap_or(0);
         let at = range.start + column.min(range.len());
         self.dragging = true;
-        self.moved(cx, false, |editor| match event.click_count {
+        self.pointed(event.position.y, cx, |editor| match event.click_count {
             1 if event.modifiers.shift => editor.text.select_to(at),
             1 => editor.text.place_caret(at),
             2 => editor.text.select_word_at(at),
@@ -850,7 +877,7 @@ impl Editor {
         if let Some((line, column)) = hit {
             let range = self.line_range(line);
             let at = range.start + column.min(range.len());
-            self.moved(cx, false, |editor| editor.text.select_to(at));
+            self.pointed(event.position.y, cx, |editor| editor.text.select_to(at));
         }
     }
 
@@ -1458,6 +1485,18 @@ impl Editor {
         let (view, row) = (self.list.viewport_bounds(), self.list.bounds_for_item(line - 1)?);
         let (from, to) = (row.top().max(view.top()) - row.top(), row.bottom().min(view.bottom()) - row.top());
         (from < to).then(|| (f32::from(from)..f32::from(to), f32::from(row.size.height)))
+    }
+
+    /// Scroll line `line` (1-based) to the viewport's top.
+    pub fn top_at_for_test(&mut self, line: usize, cx: &mut Context<Self>) {
+        self.list.scroll_to(ListOffset { item_ix: line - 1, offset_in_item: px(0.) });
+        cx.notify();
+    }
+
+    /// How far below the viewport's top line `line` (1-based) begins.
+    pub fn line_top_for_test(&self, line: usize) -> Option<f32> {
+        let row = self.list.bounds_for_item(line - 1)?;
+        Some(f32::from(row.top() - self.list.viewport_bounds().top()))
     }
 
     /// Whether the caret has been drawn in the viewport since last asked.

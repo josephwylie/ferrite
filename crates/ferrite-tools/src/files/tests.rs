@@ -1050,6 +1050,74 @@ fn the_caret_stays_in_view_among_wrapped_lines(cx: &mut TestAppContext) {
     }
 }
 
+/// A double click takes the word it is on in a line cut by the view's edge,
+/// and a key that keeps the caret on a row in view scrolls nothing.
+#[gpui::test]
+fn a_press_in_a_line_partly_in_view_moves_nothing(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("press-part", 1200., cx);
+    let file = root.join("src/lib.rs");
+    std::fs::write(&file, format!("{}\n", "word ".repeat(180)).repeat(80)).unwrap();
+    open(&view, &file, true, cx);
+    let editor = view.read_with(cx, |view, _| view.shown_editor(thread()).expect("a code file"));
+    type_into("", cx);
+    let shown = |cx: &mut VisualTestContext| {
+        editor.read_with(cx, |editor, _| (1..=80).map(|line| editor.part_in_view_for_test(line)).collect::<Vec<_>>())
+    };
+    let bounds = cx.debug_bounds("editor").unwrap();
+    let mut cut = 0;
+    for from_edge in [6., 30., 60., 90.] {
+        for (y, edge) in [(bounds.top() + px(from_edge), "top"), (bounds.bottom() - px(from_edge), "bottom")] {
+            let wheel = gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-57.)));
+            cx.simulate_event(gpui::ScrollWheelEvent { position: bounds.center(), delta: wheel, ..Default::default() });
+            tick(cx);
+            let (before, at) = (shown(cx), gpui::point(bounds.left() + px(150.), y));
+            cut += before.iter().flatten().filter(|(part, height)| part.end - part.start < *height - 1.).count();
+            let mut pressed = Vec::new();
+            for click_count in [1, 2] {
+                cx.simulate_event(gpui::MouseDownEvent { position: at, click_count, button: gpui::MouseButton::Left, ..Default::default() });
+                cx.simulate_event(gpui::MouseUpEvent { position: at, click_count, button: gpui::MouseButton::Left, ..Default::default() });
+                tick(cx);
+                assert_eq!(shown(cx), before, "press {click_count}, {from_edge} from the {edge}");
+                pressed.push(editor.read_with(cx, |editor, _| editor.caret_for_test()));
+            }
+            assert!((0..=5).contains(&(pressed[1] - pressed[0])), "{from_edge} from the {edge}: another word");
+        }
+    }
+    assert!(cut >= 8, "the edges cut lines");
+    cx.simulate_click(bounds.center(), Modifiers::none());
+    let before = shown(cx);
+    for key in ["right", "left", "shift-right"] {
+        cx.simulate_keystrokes(key);
+        tick(cx);
+        assert_eq!(shown(cx), before, "{key}");
+    }
+}
+
+/// A hit stepped back to is not left under the find bar.
+#[gpui::test]
+fn a_hit_above_the_view_shows_below_the_find_bar(cx: &mut TestAppContext) {
+    let (view, _kept, root, cx) = files_window("hit-above", 1200., cx);
+    let file = root.join("src/lib.rs");
+    let text: String = (1..=300).map(|line| if line % 50 == 0 { "needle\n" } else { "a line\n" }).collect();
+    std::fs::write(&file, text).unwrap();
+    open(&view, &file, true, cx);
+    let editor = view.read_with(cx, |view, _| view.shown_editor(thread()).expect("a code file"));
+    type_into("", cx);
+    cx.simulate_keystrokes("cmd-f");
+    tick(cx);
+    cx.simulate_input("needle");
+    tick(cx);
+    for line in [300, 250, 200, 150, 100, 50] {
+        // Its line just above the view, as after a scroll.
+        editor.update(cx, |editor, cx| editor.top_at_for_test(line + 1, cx));
+        tick(cx);
+        cx.simulate_keystrokes("shift-enter");
+        tick(cx);
+        let top = editor.read_with(cx, |editor, _| editor.line_top_for_test(line)).unwrap();
+        assert!(top >= ferrite_pane::find::BAR_FOOT - 1., "line {line} is {top} from the top");
+    }
+}
+
 /// Undo before anything is typed leaves the file as it was opened.
 #[gpui::test]
 fn undo_with_nothing_typed_leaves_the_file_alone(cx: &mut TestAppContext) {
