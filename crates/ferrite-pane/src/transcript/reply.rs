@@ -649,6 +649,57 @@ mod tests {
         assert_eq!((at.x, at.y), (px(240.), px(144.)));
     }
 
+    /// A source the transcript does not hold is "unavailable" only until it
+    /// does: when an older page brings it, the quote offers Go to source again.
+    #[gpui::test]
+    fn a_source_that_arrives_later_is_no_longer_unavailable(cx: &mut gpui::TestAppContext) {
+        use ferrite_core::transcript::{Input, Transcript};
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            gpui::component::init(cx);
+            TranscriptView::empty(
+                ferrite_core::ThreadId::new(1),
+                "late-source-transcript".into(),
+                crate::preview::Preview::new(cx),
+                crate::rich::TextCache::default(),
+                cx,
+            )
+        });
+        cx.simulate_resize(gpui::size(px(900.), px(600.)));
+        let mut transcript = Transcript::default();
+        let words = "a passage said long ago".to_string();
+        transcript.apply(Input::Event(ferrite_core::SessionEvent::TextDelta { text: format!("{words}\n\n") }));
+        let source = transcript.blocks()[0].id;
+        let quote = ferrite_core::replies::Reply::new(words.clone(), "");
+        transcript.apply(Input::Prompt(ferrite_core::replies::compose(&[quote], "go on")));
+        let cited: std::collections::BTreeMap<_, _> =
+            [(ferrite_core::cited_sources::key(&words), source)].into();
+        let show = |revision, blocks: &[ferrite_core::transcript::Block], cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |view, cx| {
+                let presentation = super::super::TranscriptPresentation {
+                    content_revision: (revision, 0, 0),
+                    cited: std::borrow::Cow::Borrowed(&cited),
+                    ..view.input.presentation.clone()
+                };
+                let body = super::super::TranscriptBody {
+                    blocks: blocks.to_vec(),
+                    preview: view.input.body.preview.clone(),
+                    expanded: Default::default(),
+                    target: None,
+                };
+                let text = crate::select::TranscriptText::default();
+                assert!(view.reconcile(presentation, || body, text, cx));
+            });
+            cx.run_until_parked();
+        };
+        show(1, &transcript.blocks()[1..], cx);
+        let go = cx.debug_bounds("quote-row-0-go").expect("the source is offered");
+        cx.simulate_click(go.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("quote-row-0-go").is_none(), "it is unavailable");
+        show(2, transcript.blocks(), cx);
+        assert!(cx.debug_bounds("quote-row-0-go").is_some(), "it is offered again");
+    }
+
     #[test]
     fn it_is_held_in_the_column_and_inside_the_window() {
         let rects = [bounds(200., 100., 60., 20.)];

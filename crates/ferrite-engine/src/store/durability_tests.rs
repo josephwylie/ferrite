@@ -1203,10 +1203,9 @@ fn a_thinking_estimate_is_never_logged() {
 #[test]
 fn a_line_stands_where_the_writer_said_it_would() {
     let dir = scratch("place");
-    let limits = ferrite_core::activity::ActivityLimits::default();
     let store = Store::with_flush_interval(&dir, std::time::Duration::from_secs(3600))
         .unwrap()
-        .scaled(512, limits);
+        .scaled(512);
     let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
     let mut told = Vec::new();
     for at in 0..400u64 {

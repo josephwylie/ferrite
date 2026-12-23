@@ -73,9 +73,8 @@ fn browser_annotation_history_keeps_a_distinct_reviewable_capture(cx: &mut TestA
 }
 
 /// The review of a sent annotation open in the Panel, then the app
-/// restarted on the same store and settings. `quit` parks the Thread as
-/// quitting does; without it the prompt is gone from history, which then no
-/// longer holds the annotation.
+/// restarted on the same store and settings. Unless `claimed`, the prompt is
+/// gone from history by then, which no longer holds the annotation.
 struct Restarted<'a> {
     view: Entity<CockpitView>,
     window: &'a mut gpui::VisualTestContext,
@@ -88,7 +87,7 @@ struct Restarted<'a> {
 fn restarted<'a>(
     cx: &'a mut TestAppContext,
     name: &str,
-    quit: bool,
+    claimed: bool,
     launch: impl FnOnce(&mut Cockpit),
 ) -> Restarted<'a> {
     use ferrite_core::browser::{Document, TabId};
@@ -146,13 +145,11 @@ fn restarted<'a>(
     let thread = view.update(window, |view, cx| {
         view.flush_panel_persistence(cx);
         let thread = view.panes[0].thread().unwrap();
-        if quit {
-            view.cockpit.update(cx, |cockpit, _| cockpit.park(thread).now().unwrap());
-        }
+        view.cockpit.update(cx, |cockpit, _| cockpit.park(thread).now().unwrap());
         thread
     });
     drop(view);
-    if !quit {
+    if !claimed {
         let log = store.join(thread.thread().to_string()).join("log.jsonl");
         let kept: String = std::fs::read_to_string(&log)
             .unwrap()

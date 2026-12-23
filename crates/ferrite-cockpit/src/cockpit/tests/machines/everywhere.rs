@@ -605,7 +605,7 @@ fn open_in_connections_names_the_machine_settings_edit(cx: &mut TestAppContext) 
     assert_eq!(scope(cx).as_deref(), Some("Applying settings on box"));
 }
 
-/// Copy conversation on box's Thread, once its view dropped its earliest
+/// Copy conversation on box's Thread, once this window let go of its earliest
 /// Blocks, copies the whole conversation, first prompt included: box's
 /// Server replays the log, as this computer's does (ADR 0049).
 #[gpui::test]
@@ -620,18 +620,24 @@ fn copy_conversation_on_a_machine_copies_all_of_it(cx: &mut TestAppContext) {
     view.update(cx, |view, cx| view.focus_thread(theirs, cx));
     prompt(&view, theirs, "the very first question", cx);
     until_said(cx, "box never took the prompt", |_| agents.sent("the very first question"));
-    // Past the Blocks a transcript keeps.
-    let turns = ferrite_core::activity::ActivityLimits::default().blocks_per_subject + 10;
-    for turn in 0..turns {
-        agents.say(0, SessionEvent::TextDelta { text: format!("turn {turn}\n\n") });
-        agents.say(0, SessionEvent::TurnEnded { outcome: ferrite_core::TurnOutcome::Completed, cost_usd: None });
+    // Past the rows a newest page grows to, and the 512 KB one has at least.
+    let calls = ferrite_core::activity::ActivityLimits::default().blocks_per_subject + 10;
+    for call in 0..calls {
+        let id = format!("call-{call}");
+        let (name, input) = ("Bash".into(), serde_json::json!({ "command": "ls" }));
+        agents.say(0, SessionEvent::ToolStarted { id: id.clone(), name, input });
+        let (output, result) = ("w".repeat(500), ferrite_core::ToolResult::Opaque);
+        agents.say(0, SessionEvent::ToolCompleted { id, output, is_error: false, result });
     }
-    let last = format!("turn {}", turns - 1);
-    until_said(cx, "box's turns never arrived", |cx| shows(&view, theirs, &last, cx));
-    let dropped = view.read_with(cx, |view, cx| {
-        view.cockpit.read(cx).thread(theirs).unwrap().transcript().earlier_dropped()
+    let last = "the last words";
+    agents.say(0, SessionEvent::TextDelta { text: format!("{last}\n\n") });
+    agents.say(0, SessionEvent::TurnEnded { outcome: ferrite_core::TurnOutcome::Completed, cost_usd: None });
+    until_said(cx, "box's turn never arrived", |cx| shows(&view, theirs, last, cx));
+    until_said(cx, "the window keeps more than the latest", |cx| {
+        view.read_with(cx, |view, cx| {
+            view.cockpit.read(cx).thread(theirs).unwrap().transcript().earlier_dropped()
+        })
     });
-    assert!(dropped, "the window keeps only the latest");
 
     view.update_in(cx, |view, window, cx| {
         view.run_menu_verb(MenuTarget::Pane(theirs), MenuVerb::CopyTranscript, window, cx)
@@ -641,5 +647,5 @@ fn copy_conversation_on_a_machine_copies_all_of_it(cx: &mut TestAppContext) {
     until_said(cx, "nothing was copied", |cx| clipboard(cx).is_some());
     let copied = clipboard(cx).unwrap();
     assert!(copied.contains("> the very first question"), "{}", &copied[..copied.len().min(300)]);
-    assert!(copied.contains(&last), "and the newest turn too");
+    assert!(copied.contains(last), "and the newest words too");
 }

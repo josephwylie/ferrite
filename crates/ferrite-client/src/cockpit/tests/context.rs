@@ -93,22 +93,17 @@ fn parking_syncs_the_log_through_the_drive_cache() {
 }
 
 /// Invariant 3: a hand-over after a revive carries what the whole log
-/// holds, even when the history is longer than what Activity retains.
+/// holds, even when the history is longer than what was read back of it.
 #[test]
 fn invariant_a_hand_over_after_revive_carries_the_whole_history() {
-    // A small world: Activity retains 64 KiB of a Thread, not 4 MiB.
-    let limits = ferrite_core::activity::ActivityLimits {
-        content_bytes_per_subject: 64 * 1024,
-        ..Default::default()
-    };
     let fake = Fake::default();
     let store = Store::open(scratch("invariant-carry"))
         .unwrap()
-        .scaled(16 * 1024, limits);
+        .scaled(16 * 1024);
     let mut cockpit = Cockpit::new(store, Box::new(fake.clone()));
     let thread = cockpit.open(cockpit.first_machine(), Provider::Claude, main_choice()).unwrap();
-    let answer = |n: usize| format!("answer {n} {}", "z".repeat(20_000));
-    assert!(8 * answer(0).len() > limits.content_bytes_per_subject);
+    // A newest page starts within the last 512 KB.
+    let answer = |n: usize| format!("answer {n} {}", "z".repeat(100_000));
     let mut exchanges = Vec::new();
     for n in 0..8 {
         let _ = cockpit.send(thread, format!("question {n}"));

@@ -39,6 +39,7 @@ mod remote_handover;
 mod remote_operations;
 mod owned;
 mod restart;
+mod pages;
 mod peers;
 mod pr_watch;
 mod progress;
@@ -592,6 +593,12 @@ struct Window {
     /// How many Threads' histories it was sent: a resume the ring met needs
     /// none.
     openings: usize,
+    /// How many pages it asked for came, and how many messages said more than
+    /// one line.
+    answers: usize,
+    joined: usize,
+    /// The next line does not reach it.
+    loses: bool,
 }
 
 fn attach(address: &Path) -> Window {
@@ -626,6 +633,9 @@ fn attach(address: &Path) -> Window {
         decisions: Vec::new(),
         watched: Vec::new(),
         openings: 0,
+        answers: 0,
+        joined: 0,
+        loses: false,
     };
     window.mirrors.attached_to(&window.boot_id);
     for state in snapshot.threads {
@@ -645,7 +655,12 @@ impl Window {
                 self.decisions.push(message)
             }
             ServerMessage::Notification { title, .. } => self.notices.push(title),
+            ServerMessage::Input { .. } if std::mem::take(&mut self.loses) => {}
             message => {
+                self.answers += usize::from(matches!(message, ServerMessage::Answer { .. }));
+                self.joined += usize::from(
+                    matches!(&message, ServerMessage::Input { heard, .. } if heard.last() > heard.seq),
+                );
                 self.openings += usize::from(matches!(message, ServerMessage::Opening { .. }));
                 self.mirrors.receive(message, Instant::now());
             }
@@ -5753,7 +5768,7 @@ fn a_revived_thread_is_still_held_when_its_window_watches_it() {
     engine.pump();
     engine.take_messages();
     assert!(!said_in(&engine, thread).is_empty(), "held until its window watches it");
-    let mut sends = Connection::unserved();
+    let sends = Connection::unserved();
     let owed = sends.owe(thread, None).unwrap();
     engine.open_for_window(thread, owed).expect("it is open");
     assert_eq!(

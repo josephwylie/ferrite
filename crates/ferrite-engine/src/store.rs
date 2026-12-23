@@ -143,10 +143,6 @@ pub struct Store {
     full_sync_interval: std::time::Duration,
     /// How far apart marks sit, at least.
     mark_spacing: u64,
-    /// What the Activity of a Thread read from this store retains: the
-    /// default, or a test's small world. A replay base sits twice what it
-    /// retains of Main before the end, so its window lies wholly after it.
-    activity_limits: ferrite_core::activity::ActivityLimits,
     shared: std::sync::Arc<Shared>,
     documents: Documents,
     #[cfg(any(test, feature = "test-support"))]
@@ -759,7 +755,6 @@ impl Store {
             unwritten_limit: UNWRITTEN_LIMIT,
             full_sync_interval: FULL_SYNC_INTERVAL,
             mark_spacing: MARK_SPACING,
-            activity_limits: ferrite_core::activity::ActivityLimits::default(),
             documents: Documents::new(shared.clone()),
             shared,
             #[cfg(any(test, feature = "test-support"))]
@@ -829,29 +824,11 @@ impl Store {
         (count(SyncLevel::Barrier), count(SyncLevel::Full))
     }
 
-    /// Marks this far apart at least, and replay bases sized for an
-    /// Activity with these limits: a small world for a test.
+    /// Marks this far apart at least: a small world for a test.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn scaled(
-        mut self,
-        mark_spacing: u64,
-        limits: ferrite_core::activity::ActivityLimits,
-    ) -> Self {
+    pub fn scaled(mut self, mark_spacing: u64) -> Self {
         self.mark_spacing = mark_spacing;
-        self.activity_limits = limits;
         self
-    }
-
-    /// Threads read from this store retain this much: small limits let a
-    /// test reach the retention caps cheaply.
-    pub fn with_activity_limits(mut self, limits: ferrite_core::activity::ActivityLimits) -> Self {
-        self.activity_limits = limits;
-        self
-    }
-
-    /// What the Activity of a Thread read from this store retains.
-    pub fn activity_limits(&self) -> ferrite_core::activity::ActivityLimits {
-        self.activity_limits
     }
 
     /// A switch's exchanges read on a thread of their own wait for `hold`
@@ -2115,7 +2092,7 @@ impl Store {
         let limits = ferrite_core::activity::ActivityLimits {
             blocks_per_subject: usize::MAX,
             content_bytes_per_subject: usize::MAX,
-            ..self.activity_limits
+            ..Default::default()
         };
         let mut activity = ferrite_core::activity::Activity::new(limits);
         for input in self.load(id)?.activity_inputs() {

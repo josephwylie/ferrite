@@ -227,7 +227,8 @@ Client → Server:
 | Message | Meaning |
 |---|---|
 | `hello {generation, client:{name, version}, capabilities[]}` | Gen-1 capabilities: `render_visual` (this client can draw Visuals); `parked_threads` (it lists the Server's parked Threads off `parked`, ADR 0026; every window says it, and a Server now publishes rows to every window). |
-| `watch {thread, resume?:{boot_id, after}}` / `unwatch {thread}` | Stream a Thread's inputs. Without `resume`, or when it cannot be met, the stream starts with its history. Only watched Threads stream; every Thread's `ThreadState` and `digest` are always sent. A window watches the Threads it draws at Transcript level, and unwatches one 30 seconds after it stops drawing it (ADR 0032). |
+| `watch {thread, resume?:{boot_id, after}}` / `unwatch {thread}` | Stream a Thread's inputs. Without `resume`, or when it cannot be met, the stream starts with an `opening`. Only watched Threads stream; every Thread's `ThreadState` and `digest` are always sent. A window watches the Threads it draws at Transcript level, and unwatches one 30 seconds after it stops drawing it (ADR 0032). |
+| `read_history {thread, question}` | The pages a window lacks of a Thread it watches (ADR 0060). Answered by `answer` or `unread`. |
 | `command {id, op, …}` | One per act that changes shared or durable state: `open`, `bootstrap` (a Draft's first prompt; replied once the Thread starts), `cancel_bootstrap {request}`, `send`, `queue`, `unqueue`, `cancel_queued {edit?}`, `take_recovered`, `recall`, `interrupt`, `start_fresh {thread}` (a Thread whose provider lost its conversation starts a new one, the transcript's latest turns carried as context), `stop_subagent {thread, key}`, `answer {thread, handle, answer}`, `control`, `set_model`, `set_effort`, `set_provider`, `rename`, `park`, `revive`, `revive_group`, `delete`, `import`, `group` (replied with what dissolved), `layout`, `project`, `notice` (open, dismiss, read, seen), `show_subject`, `load_subject`, `say`, `worktrees_listed`, `cli_replaced`, `settings_changed`, `server_defaults {set?}` (replied with the Server's own file, reread; ADR 0026), `cli {action}` (`versions`, `check` or `update {provider}`: the Server's machine's CLIs, replied `clis` or `cli_updated`), `sign_in {provider, step}` (`status`, `start`, `finish {code?}` or `cancel`: the Server's machine's CLI signs in with its own sign-in, replied `sign_in_status`, `sign_in_page`, `signed_in` or `changed`; ADR 0051), `accounts {step}` (`list`, `start`, `finish {code}`, `cancel`, `take {id}`, `put {…}` or `remove {id}`: the accounts the Server's machine holds, replied `held_accounts`, `sign_in_page`, `account_added`, `code_refused`, `account_token` or `changed`; ADR 0055), `search_files`, `list_dir {path}`, `list_repo {project}` (ADR 0026), `list_commands {provider, cwd}` (a Draft's commands, replied `commands`) and `list_sessions {cap}` (the sessions to import, replied `sessions`; ADR 0049), `usage_history` (what the Server's machine's CLIs spent, replied `usage_history`; ADR 0059), `tree {request}` (a directory tree's op, on a connection of its own; ADR 0048), `review_diff {path, scope, commit?}` (replied `diff`), `review_read {path, scope, commit?, since?}` (replied `review`; a window falls back to `review_diff` on `unsupported`), `list_commits {path}`, `search_repo {path, query}`, `read_file {path, file}`, `review_pull_request {path}`, `list_files {path}`, `list_bases {path}`, `pick_base {path, base}` (ADR 0021), `pull_request {path}` (ADR 0026), `restart {when}`, `stop {when}`. Each gets exactly one `reply`. |
 | `rendered {request, png?, error?}` | The answer to a `render`. |
 
@@ -237,8 +238,9 @@ Server → Client:
 |---|---|---|
 | `welcome {generation, server:{version, executable}, boot_id, capabilities[], error?, uptime_ms?, server_id?, now_ms?}` | — | `error.code = unsupported_generation` when the generations do not meet; the Server then closes. `uptime_ms` is the `at_ms` clock now. `server_id` and `now_ms` are gen-1 additions (2026-11-22): the Server's own id and its wall clock now (below). |
 | `snapshot {boot_id, revision, threads[], roster, decisions[], groups?, registry?, notices?, providers?, parked?, digests?}` | — | Everything a window draws before any transcript. `roster` is the shared half: open Threads in order and the park order. A Server without `digests` predates ADR 0032: its windows watch every open Thread. |
-| `history {thread, after, inputs[]}` … `history_end {thread, seq, live[]}` | reliable | A watched Thread's log from its bounded base, as a revive reads it (ADR 0009, 0032), read off the pump thread up to a writer `checkpoint` taken on the pump thread at `seq`, in pieces of about 1 MiB (`after` counts the inputs before each; `0` starts the Thread over, and a window drops a piece that does not follow the ones it holds); a window draws the history whole once `history_end` arrives, never its oldest pieces first; then `live`, the live-only inputs that rebuild what the log never holds and is still in effect (the Session's `Connect`, pending Decisions, MCP state, rate limits). Live inputs continue after `seq`. |
-| `input {thread, seq, at_ms, input}` | reliable | One `ActivityInput` the Engine applied, in order. |
+| `opening {thread, seq, opening}` | reliable | What a watched Thread was at `seq`: Main's newest page of rows, who its Subagents are, and what runs or waits (ADR 0060). Made off the pump thread, and sent before any later input of that Thread. |
+| `answer {thread, answer}` / `unread {thread, number?, error?}` | reliable | What a window asked with `read_history`, or why it or an opening could not be read. |
+| `input {thread, seq, at_ms, place?, input, then[]?}` | reliable | One `ActivityInput` the Engine applied, in order, with where its line stands in the log. `then` says the deltas that go on from it, each with its own place. |
 | `decision {thread, subject?, handle, decision}` / `decision_closed {thread, handle, by}` | reliable | To every client, watching or not. `by`: `answered {client}`, `cancelled` (the provider withdrew it), `session_ended`, `server_restart` (the Server restarts or stops). A watcher also reads each Decision from its Thread's inputs. |
 | `reply {id, ok?, error?:{code, message}}` | reliable | Codes: `already_answered`, `invalid_answer`, `unknown_thread`, `unsupported`, `restarting`, `failed`. |
 | `thread {revision, state}` | latest-wins per Thread | `ThreadState`: everything `ThreadView` reads that is not Activity — Header facts, Attention, starting/busy/working/background, queued prompts, suggestion, command and model menus (only to a window watching the Thread: they are nearly all its bytes), permission modes, supported controls, store error, generation, whether its title is being written (`titling`). |
@@ -278,8 +280,8 @@ boot, whether or not one still is: a reconnecting client has, by then,
 stopped watching. A Thread nobody has watched keeps none, since no client
 holds a `seq` of it to resume from (amended 2026-10-20). A `watch` whose
 `resume` names this boot and a `seq` still held replays from there; any
-other starts again from `history` and the client rebuilds that Thread's
-mirror. `revision` counts the Server's committed changes; latest-wins
+other is sent an `opening`, and the client starts that Thread's mirror
+from it. A client that is sent a `seq` it did not expect watches anew. `revision` counts the Server's committed changes; latest-wins
 messages carry it so a client drops one older than its snapshot.
 `at_ms` is the Server's monotonic clock since boot; the client offsets it
 by the difference measured at `welcome`, so working timers agree across
@@ -314,10 +316,9 @@ rather than a second one, as first written here, because order carries
 meaning between them: a `roster` that closes a Thread must not overtake
 that Thread's last inputs, nor a tool draft the start that settles it. A
 connection whose queue passes 32 MiB is closed with a `reply {id: 0,
-error.code = lagged}`; the client reconnects and resumes, usually from
-`history`, since 32 MiB outruns the ring. A history is not queued as
-messages: it waits in the queue as one entry that the connection's writer
-thread reads from the log and sends as it goes, so a log of any size (the
+error.code = lagged}`; the client reconnects and resumes, usually from an
+`opening`, since 32 MiB outruns the ring. An opening and an answer hold their
+turn in the queue while they are read from the log, so a log of any size (the
 Store holds logs past 100 MB) neither trips the limit nor stalls the pump.
 A connection the Server lets go sends what it already queued, then closes
 and ends both its threads.
@@ -465,7 +466,7 @@ boot to its successor, ADR 0054.)
 | Event | Before | With the Server |
 |---|---|---|
 | App quit or crash | All agents stop | Agents keep running; Notices wait for the next window |
-| Client stalls | n/a | Closed as `lagged`, rebuilt from `history` (or `seq` if the ring still covers it) |
+| Client stalls | n/a | Closed as `lagged`, sent an `opening` (or resumed from `seq` if the ring still covers it) |
 | Server crash | n/a | launchd (or the next app launch on Windows) restarts it; open Threads resume; the cut-off turn reads interrupted; launchd kills the old process group, a detached Server's CLIs exit on stdin EOF, and the Windows Job Object kills its tree |
 | Logout, reboot | All agents stop | Flushed at loginwindow's point of no return; the LaunchAgent resumes them at login |
 | Answer races | n/a | First valid wins; others `already_answered`; never retried |
@@ -524,7 +525,7 @@ Never the `live_*` tests. Scripted Sessions throughout.
   link encodes and decodes each message, so nothing escapes the contract.
 - **Replay**: disconnect mid-turn and resume after `seq` — the transcript
   equals an uninterrupted watcher's; a different `boot_id`, or a `seq`
-  past the ring, rebuilds from `history` to what a reopened Thread shows
+  past the ring, is sent an `opening` and shows what a reopened Thread shows
   plus the `live` state (connection, pending Decisions); a stalled
   reader is closed `lagged` and recovers; deltas coalesce without loss.
 - **Decisions**: two clients answer one Decision — one `ok`, one

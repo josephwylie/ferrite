@@ -20,9 +20,8 @@ open at any moment (`store/history/window.rs`).
 
 - **A row is named by its line** (`BlockId`: where the line stands in the
   log, and which of its rows it is). So the log never joins two lines, a
-  line's place is certain as it is taken, and what is told by place
-  (`Heard`) is never joined on a link either. Joining is the exception a
-  wire message opts into (`connection::merge`), and these do not.
+  line's place is certain as it is taken. A link may send several deltas
+  as one message, which keeps each one's place (`WireHeard::then`).
 - **An opening is of one moment.** The log says nothing of what runs, since
   when, or what waits. `Reader::live` takes that with the place the log
   ended at, and the opening is read to exactly there.
@@ -58,6 +57,25 @@ open at any moment (`store/history/window.rs`).
   does not do it, because a first pass of a long log would hold back its
   writes. The desk gives up the open file before a park or a delete, and lets
   go of the index once nobody has watched the Thread for a minute.
+
+- **The link carries it as it is.** A window sends `watch` and is sent one
+  `opening`, then every input after it with a `seq` one above the last
+  (`protocol/pages.rs`). It asks with `read_history` and is sent an `answer`,
+  or `unread` with why not. Its end of this is a `Follower`, the same for an
+  Engine in its own process.
+- **A window with a hole opens again.** A `seq` it did not expect, or a
+  `reset`, has it watch anew. It draws what it had until the opening comes. On
+  a link that was lost it goes on from its last `seq`, if the Server still has
+  what followed (`Ring`).
+- **Two versions do not meet.** An opening and an answer carry the log's own
+  lines, so both ends name the shape they write (`HistoryShape`) in their first
+  message. Any other pair is refused there, before the window is shown a
+  Thread, and says which Ferrite to update.
+- **Every time is the Server's.** What began when crosses as milliseconds
+  since the Server's boot, and a window sets it on its own clock.
+- **A Pane draws the last 200 rows** (`DRAWN_ROWS`), or the whole of a shorter
+  Thread. A window asks for older pages while it holds fewer. The first row
+  says that there is more above it, or that what is above could not be read.
 
 ## Tradeoffs
 
