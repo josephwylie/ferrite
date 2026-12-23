@@ -183,9 +183,9 @@ Windows cannot `exec`, so the successor is a second process (`Spawned`).
    it. No handle is made inheritable, because an inheritable handle
    leaks into any child that starts at the same moment. Then it writes
    the document.
-2. The successor waits up to `WRITE_WAIT` (30 s) for the file, adopts
-   every handle and deletes the file. The deletion is its
-   acknowledgement. The Server waits up to `TAKE_WAIT` (10 s) for it.
+2. The successor waits up to `WRITE_WAIT` (30 s) for the file and reads
+   all of it. Then it adopts every handle and deletes the file. The
+   deletion is its acknowledgement. The Server waits up to `TAKE_WAIT` (10 s) for it.
 
 After the acknowledgement the Server finishes step 7 and exits. The
 successor waits for that exit before it claims the Store and the pipe's
@@ -248,10 +248,15 @@ are listed last.
   attach to the same Server again.
 - **A Session that does not thaw.** It ends as a Session whose provider
   died. Its Thread stays open and starts another Session when next used.
-- **A hand-off the successor cannot take.** A document of another
-  `version`, or one whose `Envelope` reads and whose rest does not, is
-  taken as none. The successor ends every process in the `Envelope` and
-  reopens the Threads. Adoption is whole or nothing. If one Session's
+- **A hand-off the successor cannot read.** The document comes from
+  another build. The successor reads every part before it owns a handle:
+  the `version`, each Thread's own state, each adapter's
+  (`EngineHandoff::check`), and the Server's. On Windows one it cannot
+  read is refused there. It exits, and the old Server thaws the Engine as
+  in the first case, so no agent ends. On Unix `exec` left no old Server.
+  The successor ends every process in the `Envelope` and reopens the
+  Threads.
+- **Handles that do not adopt.** Adoption is whole or nothing. If one Session's
   handles fail, the successor ends every process the hand-off holds.
 - **A Thread whose log does not read back.** The successor ends its
   processes, stops its remote Subagents on their hosts, and reopens it.
@@ -554,9 +559,16 @@ order.
 - Every provider adapter freezes and thaws its own state. The default
   `Session::freeze` answers `Unsupported`, so the Threads of an adapter
   without one end and are reopened on a restart.
-- The document has a `VERSION` (1). A build that changes the document
-  raises it, and a restart across that change is the restart of
-  ADR 0025.
+- The document has a `VERSION` (2), and a build names those it reads
+  (`READS`, 1 and 2). A field that an earlier build does not say is
+  derived from the rest, or has a default that is safe to assume. A build
+  that writes what the last one would not read, or would read wrong,
+  raises `VERSION`. It keeps a document of the last one, made by that
+  build, as a test's fixture
+  (`crates/ferrite-server/src/tests/older_build.rs`).
+- A build from before version 2 ends the agents of a document it cannot
+  read, on every platform. So a restart back into one is the restart of
+  ADR 0025, and it opens no log of a newer schema (ADR 0009).
 - `welcome`'s `instance` is an optional generation-1 field with its own
   fixture, `welcome_instance.json`. `instance_uptime_ms` is another, with
   `welcome_instance_uptime.json`. `send`'s and `queue`'s `prompt_id` are

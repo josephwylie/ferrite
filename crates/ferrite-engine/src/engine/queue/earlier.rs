@@ -23,6 +23,19 @@ pub(in super::super) struct Earlier {
     /// What a provider that keeps its queue held when its Session went.
     #[serde(default)]
     unsettled: Vec<String>,
+    cancel: Option<Asked>,
+    /// Taken back to go out again at once, the first to go first.
+    resend: Vec<String>,
+    /// The native ids it had asked its provider to drop.
+    dropped: Vec<String>,
+}
+
+/// The prompt it had asked its provider for back.
+#[derive(Deserialize)]
+struct Asked {
+    /// The provider's.
+    id: String,
+    then: Then,
 }
 
 #[derive(Deserialize)]
@@ -51,7 +64,7 @@ impl Carried {
 
 impl Earlier {
     fn open(self, awaiting: Vec<Held>, to: Handed) -> Queue {
-        let Self { items, metadata, admitting, recovered, unsettled } = self;
+        let Self { items, metadata, admitting, recovered, unsettled, cancel, resend, dropped } = self;
         let mut queue = Queue::default();
         metadata.consumed.into_iter().for_each(|id| queue.over(id));
         let mut pending = metadata.pending;
@@ -86,6 +99,13 @@ impl Earlier {
         for (text, prepend) in recovered {
             queue.give_back_held(Held { id: mint_prompt_id(), text }, prepend);
         }
+        resend.into_iter().rev().for_each(|text| queue.goes_next(text));
+        queue.cancel = cancel.and_then(|Asked { id: native, then }| {
+            let id = queue.ids(|stage| stage.native() == Some(native.as_str())).pop()?;
+            Some(Cancelling { native, id, then })
+        });
+        // Which prompt each was it does not say, and nothing of it is left.
+        queue.dropping = dropped.into_iter().map(|native| (native.clone(), Dropping { id: native, asked: true })).collect();
         queue
     }
 }

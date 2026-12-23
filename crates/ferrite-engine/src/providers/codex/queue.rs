@@ -138,8 +138,10 @@ impl Queue {
         )
     }
     /// The turns that `ended` names run no more: no steer of theirs still
-    /// unanswered is read.
+    /// unanswered is read. An earlier Server did not write down which turn a
+    /// steer went into: it is the one that ran then.
     fn turns_over(&mut self, ended: impl Fn(&str) -> bool) {
+        let ended = |turn: &str| turn.is_empty() || ended(turn);
         for request in self.requests.values_mut() {
             if let Request::Steer { turn, over, .. } = request {
                 *over |= ended(turn);

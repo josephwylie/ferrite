@@ -1163,6 +1163,18 @@ impl EngineHandoff {
 }
 
 impl EngineHandoff<Transferred> {
+    /// Whether this build can read all that keeps a Session running, down to
+    /// what each part carries for its own reader alone: asked before a handle
+    /// is owned, so a build that cannot leaves every process as it found it.
+    pub fn check(&self) -> io::Result<()> {
+        let invalid = |error| io::Error::new(io::ErrorKind::InvalidData, error);
+        for thread in &self.threads {
+            let Carried { live, .. } = Carried::deserialize(&thread.carried).map_err(invalid)?;
+            BTreeMap::<String, subagents::ManagedSubagent>::deserialize(live.managed_subagents).map_err(invalid)?;
+        }
+        self.sessions().try_for_each(SessionHandoff::check)
+    }
+
     /// Own every handle a predecessor transferred into this process
     /// (`SessionHandoff::adopt`), all or none: should one Session's fail,
     /// every process it hands over is ended, so none runs on with nothing

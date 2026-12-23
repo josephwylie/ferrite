@@ -332,7 +332,7 @@ impl Shared {
 /// once a field is added.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
-struct Carried {
+pub(super) struct Carried {
     capabilities: CodexCapabilities,
     thread_id: String,
     model: String,
@@ -358,6 +358,11 @@ struct Carried {
     turns: MainTurnTracker,
     catalogs: live_catalogs::Catalogs,
     background: background::BackgroundTerminals,
+}
+
+/// What `freeze` wrote down of a Session, read back.
+pub(super) fn carried(adapter: &serde_json::Value) -> io::Result<Carried> {
+    Carried::deserialize(adapter).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
 impl CodexSession {
@@ -503,8 +508,7 @@ impl CodexSession {
                 format!("a {} hand-off is not Codex's", handoff.provider),
             ));
         }
-        let carried: Carried = serde_json::from_value(handoff.adapter)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let carried = carried(&handoff.adapter)?;
         let pipes = (stdin.into(), stdout.into(), stderr.into());
         Self::run(process, pipes, handoff.unread, carried, &config, None, None)
     }

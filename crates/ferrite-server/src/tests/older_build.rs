@@ -192,7 +192,7 @@ fn an_update_from_the_build_before_keeps_the_agents_and_their_prompts() {
         spawn.parked.started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         provider
     });
-    let taken = handoff::take(&file, None);
+    let taken = handoff::take(&file, Some(std::process::id())).unwrap();
     let next = dir.join("next");
     std::fs::create_dir_all(&next).unwrap();
     let peers = Arc::new(crate::peers::Peers::new(dir.clone()));

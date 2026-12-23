@@ -45,7 +45,7 @@ impl handoff::Successor for InProcess {
     }
 
     fn taken(&mut self, file: &Path) -> io::Result<()> {
-        let taken = handoff::take(file, None);
+        let taken = handoff::take(file, Some(std::process::id()))?;
         self.relaunched
             .send(Relaunched {
                 executable: self.executable.clone(),
