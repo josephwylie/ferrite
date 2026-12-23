@@ -46,18 +46,24 @@ pub(super) struct Announced {
 }
 
 impl Announced {
+    /// Of a `thread` whose agent has said nothing yet.
+    pub fn new(store: &Store, thread: ThreadId) -> Self {
+        Self {
+            said: Said::default(),
+            path: store.dir().join(thread.to_string()).join("announced.json"),
+            documents: store.documents().clone(),
+        }
+    }
+
     /// What was saved of `thread`. A missing or unreadable file is nothing
     /// said yet: the next Session says it again.
     pub fn open(store: &Store, thread: ThreadId) -> Self {
-        let documents = store.documents().clone();
-        let path = store.dir().join(thread.to_string()).join("announced.json");
-        let said = documents
-            .read(&path)
-            .ok()
-            .flatten()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
-        Self { said, path, documents }
+        let mut announced = Self::new(store, thread);
+        let kept = announced.documents.read(&announced.path).ok().flatten();
+        if let Some(said) = kept.and_then(|bytes| serde_json::from_slice(&bytes).ok()) {
+            announced.said = said;
+        }
+        announced
     }
 
     pub fn commands(&self) -> &[SessionCommand] {

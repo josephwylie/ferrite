@@ -1,4 +1,5 @@
 //! Acknowledged native queue view and raw-input correlation; no dispatch logic.
+use ferrite_core::disk::pump;
 use ferrite_core::prompt_queue::{Delivery, QueueItem};
 use ferrite_core::{QueueEvent, QueuedPrompt};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -73,10 +74,16 @@ pub(super) struct Change {
     pub notice: Option<String>,
 }
 impl Queue {
+    /// An empty queue, saved at `path` once it holds something.
+    pub fn new(path: PathBuf) -> Self {
+        Self { path, ..Self::default() }
+    }
+
     /// The queue saved beside a Thread's log. A missing one is an empty
     /// queue; one that cannot be read starts empty too, but says so
     /// (`take_unreadable`) rather than drop what it held without a word.
     pub fn open(path: PathBuf) -> Self {
+        pump::waits();
         let read = match std::fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| error.to_string()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Metadata::default()),
@@ -87,10 +94,9 @@ impl Queue {
             Err(error) => (Metadata::default(), Some(error)),
         };
         Self {
-            path,
             metadata,
             unreadable,
-            ..Self::default()
+            ..Self::new(path)
         }
     }
 
@@ -408,7 +414,7 @@ impl Queue {
         file.write_all(&serde_json::to_vec(&self.metadata)?)?;
         #[cfg(any(test, feature = "test-support"))]
         drop(creating);
-        ferrite_core::disk::sync_ordered(&file)?;
+        pump::excused(pump::Excuse::Queue, || ferrite_core::disk::sync_ordered(&file))?;
         std::fs::rename(temporary, &self.path)
     }
 }

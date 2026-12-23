@@ -262,7 +262,6 @@ impl Stage {
         let store = Store::open(self.harness.dir.join("threads")).unwrap();
         store.settle_all();
         self.rest();
-        self.harness.spawn.apart.store(true, std::sync::atomic::Ordering::SeqCst);
         let pump = self.harness.server.thread().id();
         self.ready.send((self.harness.address.clone(), pump, self.beside)).unwrap();
         self.probed.recv_timeout(PATIENCE).unwrap();

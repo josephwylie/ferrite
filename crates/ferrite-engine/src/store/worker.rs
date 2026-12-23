@@ -57,6 +57,7 @@ impl Queue {
 impl Worker {
     /// Wait for the worker's next pass, or `timeout`. Holds no log.
     pub(super) fn wait_pass(&self, timeout: Duration) {
+        ferrite_core::disk::pump::waits();
         let queue = self.queue();
         let _ = self
             .passed

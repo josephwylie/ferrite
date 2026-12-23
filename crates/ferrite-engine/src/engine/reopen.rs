@@ -136,7 +136,7 @@ impl Reopen {
             })?;
         }
 
-        let mut start = Start::new(boot, store.activity_limits(), &store, thread);
+        let mut start = Start::read(boot, &store, thread);
         if let Some(error) = unreadable_args {
             start.say(format!(
                 "the launch arguments saved for this Thread could not be read ({error}); \

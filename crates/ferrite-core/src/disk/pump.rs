@@ -1,0 +1,75 @@
+//! The Server's pump, the one thread that serves every window, does not
+//! wait for the disk (ADR 0009). It says that it is the pump ([`serving`]),
+//! whatever waits for the disk says so ([`waits`]), and where the two meet a
+//! debug build panics, so every test that runs a Server checks the rule.
+
+use std::cell::Cell;
+
+/// Everything the pump may still wait for ([`excused`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Excuse {
+    /// It stops, or hands its Threads to the Server that replaces it: no
+    /// window is served any more.
+    Leaving,
+    /// `settings.json`, read when a call asks about linked machines.
+    Settings,
+    /// A parked Thread's facts, read from the end of its log.
+    Parked,
+    /// `queue.json`, saved before a prompt is handed to the agent.
+    Queue,
+}
+
+thread_local! {
+    static SERVING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// While it lives, this thread serves the windows, or does not.
+#[must_use]
+pub struct Serving {
+    before: bool,
+}
+
+impl Serving {
+    fn set(serving: bool) -> Self {
+        Self { before: SERVING.replace(serving) }
+    }
+}
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        SERVING.set(self.before);
+    }
+}
+
+/// This thread is the pump until what this gives drops.
+pub fn serving() -> Serving {
+    Serving::set(true)
+}
+
+/// `work`, which may wait for the disk even on the pump.
+pub fn excused<T>(_: Excuse, work: impl FnOnce() -> T) -> T {
+    let _excused = Serving::set(false);
+    work()
+}
+
+/// The caller is about to wait for the disk.
+#[track_caller]
+pub fn waits() {
+    debug_assert!(!SERVING.get(), "the pump waits for the disk here, and every window with it");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pump_may_wait_only_where_it_is_excused() {
+        waits();
+        let pump = serving();
+        assert!(std::panic::catch_unwind(waits).is_err());
+        excused(Excuse::Leaving, waits);
+        assert!(std::panic::catch_unwind(waits).is_err());
+        drop(pump);
+        waits();
+    }
+}

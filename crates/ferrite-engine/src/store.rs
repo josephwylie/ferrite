@@ -14,6 +14,7 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 
 use ferrite_core::checkout::WorkspaceBinding;
+use ferrite_core::disk::pump::{self, Excuse};
 use ferrite_core::disk::{rename_over, replace_file, sync_dir};
 use ferrite_core::header::{LoadError, ThreadMeta, ThreadSummary};
 use ferrite_core::project::ProjectId;
@@ -145,6 +146,7 @@ enum SyncLevel {
 /// not order writes, so a power cut could persist a later block without an
 /// earlier one.
 fn sync_file(file: &File, level: SyncLevel) -> io::Result<()> {
+    pump::waits();
     match level {
         SyncLevel::Full => {
             #[cfg(any(test, feature = "test-support"))]
@@ -643,6 +645,7 @@ fn read_whole(thread: ThreadId, log: LogRead, len: u64) -> Result<ThreadSnapshot
 
 /// Wait until a log is written as far as `through` was asked for.
 fn written(through: &std::sync::mpsc::Receiver<io::Result<log::Through>>) -> io::Result<log::Through> {
+    pump::waits();
     through
         .recv()
         .unwrap_or_else(|_| Err(io::Error::other("its log was let go")))
@@ -871,10 +874,8 @@ impl Store {
 
     /// Browser metadata belongs to this store and shares its writer claim.
     pub fn load_browser(&self) -> io::Result<Option<ferrite_core::browser::Saved>> {
-        let bytes = match std::fs::read(self.dir.join("browser-tabs.json")) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
+        let Some(bytes) = lanes::read_file(&self.dir.join("browser-tabs.json"))? else {
+            return Ok(None);
         };
         let saved: ferrite_core::browser::Saved = serde_json::from_slice(&bytes)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
@@ -1132,6 +1133,7 @@ impl Store {
 
     /// Open one Thread's log for reading.
     fn read_log(&self, id: ThreadId) -> io::Result<LogRead> {
+        pump::waits();
         Ok(LogRead {
             file: File::open(self.log_path(id))?,
             #[cfg(any(test, feature = "test-support"))]
@@ -1534,6 +1536,7 @@ impl Store {
     /// replay. A log that cannot be stat'd has no time; a row with no time
     /// simply says nothing, and sorts last.
     pub fn last_used(&self, id: ThreadId) -> Option<SystemTime> {
+        pump::waits();
         let log = self.log_path(id);
         #[cfg(any(test, feature = "test-support"))]
         let _disk = ferrite_core::disk::slow::open(&log);
@@ -1695,12 +1698,12 @@ impl Store {
     pub fn facts(&self, id: ThreadId) -> Result<ThreadMeta, LoadError> {
         let path = self.log_path(id);
         let Some(log) = self.shared.worker.get().and_then(|worker| worker.log(&path)) else {
-            return self.peek_written(id);
+            return pump::excused(Excuse::Parked, || self.peek_written(id));
         };
         if let Some(facts) = log.facts() {
             return Ok(facts.meta());
         }
-        let (read, _) = self.read_facts(id)?;
+        let (read, _) = pump::excused(Excuse::Parked, || self.read_facts(id))?;
         log.know(read.clone());
         Ok(log.facts().unwrap_or(read).meta())
     }
@@ -1714,6 +1717,10 @@ impl Store {
         if followed.is_some_and(|log| log.prompted()) {
             return Ok(true);
         }
+        pump::excused(Excuse::Parked, || self.prompted_on_disk(id))
+    }
+
+    fn prompted_on_disk(&self, id: ThreadId) -> Result<bool, LoadError> {
         if let (_, Some(summary)) = self.read_facts(id)? {
             return Ok(summary.prompted);
         }
@@ -1723,7 +1730,7 @@ impl Store {
         if self.peek_first_prompt(id)?.is_some() {
             return Ok(true);
         }
-        if fs::metadata(path)?.len() <= FIRST_PROMPT_SCAN as u64 {
+        if fs::metadata(self.log_path(id))?.len() <= FIRST_PROMPT_SCAN as u64 {
             return Ok(false);
         }
         Ok(parse(id, &self.read_whole_log(id)?)?

@@ -32,7 +32,6 @@ use ferrite_engine::api::schema::{
     DelegateStartParams, ThreadParams, ThreadStartParams,
 };
 use ferrite_core::doorbell::Sender;
-use ferrite_core::settings::Settings;
 use ferrite_engine::api::{ApiError, CallerId, Code, Method, Outcome};
 use ferrite_core::delegate::{self, Cancel, Delegate, DelegateId, Delegates, Started};
 use ferrite_core::runtime_mode::RuntimeMode;
@@ -43,7 +42,7 @@ use self::follow::{Ask, Follow, Heard, Then};
 use self::start::Place;
 pub(super) use self::start::Runs;
 use super::peers::{self, Peer, PeerFailure, Peers, WAIT_PIECE};
-use super::Server;
+use super::{Refusal, Server};
 
 /// A Delegate, by its parent here and its id there.
 type Key = (ThreadId, DelegateId);
@@ -160,8 +159,7 @@ impl Server {
     /// named, is a machine saved here and turned on: in T3 Code's words
     /// when not.
     pub(super) fn linked(&self, machine: Option<&str>) -> Result<(), ApiError> {
-        let settings = Settings::load(&self.settings_dir)
-            .map_err(|error| ApiError::new(Code::Failed, error.to_string()))?;
+        let settings = self.settings().map_err(ApiError::of_disk)?;
         if !settings.labs.linked_machines {
             return Err(ApiError::new(Code::LinkedMachinesOff, OFF_HERE));
         }

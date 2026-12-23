@@ -143,12 +143,9 @@ fn a_new_worktree_is_made_off_the_loop_while_other_threads_progress() {
     let repo = repo_in(&dir);
     let (spawner, providers, gate) = off_loop();
     let mut engine = engine(&dir.join("threads"), spawner);
+    gate.send(()).unwrap();
     let other = open_in(&mut engine, &dir);
     let other_provider = providers.recv().unwrap();
-    gate.send(()).unwrap();
-    pump_engine_until(&mut engine, "the other Thread never started", |engine| {
-        !engine.thread(other).unwrap().starting()
-    });
 
     let asked = ferrite_core::git_read::git_spawns_on_this_thread();
     let started = engine.bootstrap_command(

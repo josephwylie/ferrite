@@ -11,6 +11,7 @@ use super::lanes::{caught, BEHIND};
 use super::receipt::{wait_all, Receipt, Settles};
 use super::worker::lock;
 use super::{line, Shared, Store, SyncLevel, Tail, OPEN_MARKER, OPEN_STATE_MARKER};
+use ferrite_core::disk::pump;
 use ferrite_core::thread_log::activity::PersistedActivity;
 use ferrite_core::thread_log::{Base, Facts, Record, Summary};
 use ferrite_core::SessionEvent;
@@ -19,7 +20,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 /// How long a panicking thread waits for another that is writing a log.
@@ -487,7 +488,7 @@ impl Log {
         store: &Store,
         open: impl FnOnce() -> Result<(File, Tail), E>,
     ) -> Result<(), E> {
-        let mut disk = lock(&self.disk);
+        let mut disk = self.disk();
         if let Some(why) = self.closed() {
             return Err(io::Error::other(why).into());
         }
@@ -508,7 +509,7 @@ impl Log {
 
     /// Append to `file` from here on, which ends as `tail` says.
     pub(super) fn open(&self, store: &Store, file: File, tail: Tail) -> io::Result<()> {
-        self.place(&mut lock(&self.disk), store, file, tail)
+        self.place(&mut self.disk(), store, file, tail)
     }
 
     fn place(&self, disk: &mut Option<Disk>, store: &Store, file: File, tail: Tail) -> io::Result<()> {
@@ -613,7 +614,7 @@ impl Log {
     /// Its Thread is parked and its log on disk: nothing more of the park is
     /// left to do, and it is appended to again.
     pub(super) fn take_back(&self) {
-        if let Some(disk) = lock(&self.disk).as_mut() {
+        if let Some(disk) = self.disk().as_mut() {
             disk.released = false;
         }
     }
@@ -631,10 +632,17 @@ impl Log {
         &self.path
     }
 
+    /// The file, held by whoever writes or syncs it for as long as that
+    /// takes.
+    fn disk(&self) -> MutexGuard<'_, Option<Disk>> {
+        pump::waits();
+        lock(&self.disk)
+    }
+
     /// Read or change the file's side of an open log: refused once its
     /// Thread is deleted.
     pub(super) fn with_disk<R>(&self, with: impl FnOnce(&mut Disk) -> R) -> io::Result<R> {
-        let mut disk = lock(&self.disk);
+        let mut disk = self.disk();
         let disk = disk.as_mut().ok_or_else(|| {
             io::Error::other(self.closed().unwrap_or_else(|| "its log is not open".into()))
         })?;
@@ -650,7 +658,7 @@ impl Log {
     /// waits for it hears `why`. The file is closed: Windows removes no
     /// directory a handle is open in.
     pub(super) fn close(&self, why: &str) {
-        let mut disk = lock(&self.disk);
+        let mut disk = self.disk();
         let mut pending = lock(&self.pending);
         pending.closed = Some(why.into());
         pending.unwritten = 0;
@@ -755,7 +763,7 @@ impl Log {
     /// it. A write the disk refuses keeps the records for the next try and
     /// refuses every commit behind them.
     pub(super) fn write(&self) -> io::Result<()> {
-        self.write_to(lock(&self.disk).as_mut())
+        self.write_to(self.disk().as_mut())
     }
 
     fn write_to(&self, disk: Option<&mut Disk>) -> io::Result<()> {
@@ -859,7 +867,7 @@ impl Log {
     /// Whether there is a log yet.
     pub(super) fn quit(&self) -> bool {
         let written = self.write();
-        let mut slot = lock(&self.disk);
+        let mut slot = self.disk();
         let Some(disk) = slot.as_mut() else {
             return false;
         };
@@ -921,7 +929,7 @@ impl Log {
     fn step(&self) -> io::Result<bool> {
         self.unmark()?;
         let (file, len, level) = {
-            let mut slot = lock(&self.disk);
+            let mut slot = self.disk();
             let Some(disk) = slot.as_mut() else {
                 return Ok(false);
             };
@@ -932,7 +940,7 @@ impl Log {
         };
         self.shared.sync_in_worker(&file, level)?;
         let ended = {
-            let mut slot = lock(&self.disk);
+            let mut slot = self.disk();
             let Some(disk) = slot.as_mut() else {
                 return Ok(false);
             };
@@ -952,13 +960,13 @@ impl Log {
     /// Parked: the operator's choice is durable first, and the next launch
     /// reopens nothing it should not.
     fn unmark(&self) -> io::Result<()> {
-        let unmark = lock(&self.disk).as_ref().and_then(|disk| disk.unmark.clone());
+        let unmark = self.disk().as_ref().and_then(|disk| disk.unmark.clone());
         let Some((marker, state_marker)) = unmark else {
             return Ok(());
         };
         self.shared.place_marker(&state_marker)?;
         let _ = std::fs::remove_file(&marker);
-        if let Some(disk) = lock(&self.disk).as_mut() {
+        if let Some(disk) = self.disk().as_mut() {
             disk.unmark = None;
         }
         Ok(())
@@ -989,7 +997,7 @@ impl Log {
     /// Whether all it was handed is written, synced and marked.
     #[cfg(any(test, feature = "test-support"))]
     pub(super) fn settled(&self) -> bool {
-        lock(&self.disk)
+        self.disk()
             .as_ref()
             .is_none_or(|disk| disk.synced >= disk.len && !disk.mark_due())
     }
@@ -997,7 +1005,7 @@ impl Log {
     /// Whether a park's marker is still there, or its mark is not: with why,
     /// if the disk refuses it.
     pub(super) fn parking(&self) -> Option<Option<String>> {
-        let unparked = lock(&self.disk)
+        let unparked = self.disk()
             .as_ref()
             .is_some_and(|disk| disk.released && (disk.unmark.is_some() || !disk.marked()));
         let pending = lock(&self.pending);
@@ -1007,7 +1015,7 @@ impl Log {
 
     /// Whether the open marker of a parked Thread is still to be removed.
     pub(super) fn marked_open(&self) -> bool {
-        let removing = lock(&self.disk)
+        let removing = self.disk()
             .as_ref()
             .is_some_and(|disk| disk.unmark.is_some());
         removing

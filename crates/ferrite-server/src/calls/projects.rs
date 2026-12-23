@@ -14,7 +14,6 @@ use ferrite_engine::api::{self, ApiError, Code};
 use ferrite_engine::store::{Owing, Receipt};
 use ferrite_core::project::ProjectId;
 use ferrite_core::protocol::{Done, Op, ProjectAction};
-use ferrite_core::settings::Settings;
 use ferrite_engine::workspace;
 use ferrite_core::ThreadId;
 
@@ -253,7 +252,7 @@ impl Server {
     /// off is left out, since it is never asked. `server_id` is this
     /// machine's own.
     pub(crate) fn machines(&self) -> Result<Value, ApiError> {
-        let settings = Settings::load(&self.settings_dir).map_err(failed)?;
+        let settings = self.settings().map_err(failed)?;
         let machines: Vec<Value> = settings
             .machines
             .iter()

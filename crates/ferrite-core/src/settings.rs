@@ -472,6 +472,7 @@ impl Settings {
     /// without saving over the file (the window says so), so a damaged file
     /// is around to be looked at or repaired by hand.
     pub fn load(dir: &Path) -> io::Result<Settings> {
+        crate::disk::pump::waits();
         match fs::read(dir.join(Self::FILE)) {
             Ok(bytes) => Self::parse(&bytes),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Settings::default()),

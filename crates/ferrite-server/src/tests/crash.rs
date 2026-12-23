@@ -103,7 +103,6 @@ fn crash_at_every_step(name: &str, act: Act) {
         let mut scene = Scene::set(&format!("crash-{name}-{steps}"));
         let ops = (act.ask)(&mut scene);
         Store::open(scene.harness.dir.join("threads")).unwrap().settle_all();
-        scene.harness.spawn.apart.store(true, std::sync::atomic::Ordering::SeqCst);
         slow::crash_after(Some(steps));
         for op in ops {
             scene.asked += 1;
@@ -274,7 +273,6 @@ fn a_thread_the_disk_refuses_is_reported_and_leaves_nothing() {
     let store = scene.harness.dir.join("threads");
     let taken = store.join("2");
     std::fs::write(&taken, "in the way").unwrap();
-    scene.harness.spawn.apart.store(true, std::sync::atomic::Ordering::SeqCst);
     let checkout = scene.harness.dir.clone();
     let open = Op::Open { provider: Provider::Claude, workspace: WireChoice::Main { checkout } };
     let reply = scene.window.command(1, open);

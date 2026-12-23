@@ -31,6 +31,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
+use ferrite_core::disk::pump::{self, Excuse};
 use ferrite_core::protocol::{ServerMessage, When, WireHandle, WireSound};
 use ferrite_core::server::restart::Process;
 use ferrite_core::ThreadId;
@@ -227,7 +228,7 @@ impl Server {
             self.not_restarted(&io::Error::other("the disk is not keeping up"));
             return None;
         }
-        self.restart(when)
+        pump::excused(Excuse::Leaving, || self.restart(when))
     }
 
     /// Hand every Thread that can be frozen to the successor, and go. The

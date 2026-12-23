@@ -545,6 +545,7 @@ pub fn write_private_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn persist_private(path: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
+    crate::disk::pump::waits();
     let directory = path
         .parent()
         .ok_or_else(|| io::Error::other("Missing private directory."))?;

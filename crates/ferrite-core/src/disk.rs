@@ -11,6 +11,7 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+pub mod pump;
 #[cfg(any(test, feature = "test-support"))]
 pub mod slow;
 
@@ -112,6 +113,7 @@ pub fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// Sync a file behind a barrier: its writes reach the drive before any
 /// that follow (ADR 0009). For files beside the logs, like the queue.
 pub fn sync_ordered(file: &File) -> io::Result<()> {
+    pump::waits();
     #[cfg(any(test, feature = "test-support"))]
     let _disk = slow::sync(file);
     barrier(file)
@@ -150,6 +152,7 @@ pub fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
 /// Windows has no directory sync; the move itself is written through.
 #[cfg(windows)]
 pub fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
+    pump::waits();
     #[cfg(any(test, feature = "test-support"))]
     let _disk = slow::call(slow::Call::Rename);
     use std::os::windows::ffi::OsStrExt;
@@ -183,6 +186,7 @@ pub fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
 /// Make a rename inside `dir` durable: sync the directory itself.
 #[cfg(unix)]
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
+    pump::waits();
     use std::os::fd::AsRawFd;
     extern "C" {
         fn fsync(fd: std::ffi::c_int) -> std::ffi::c_int;

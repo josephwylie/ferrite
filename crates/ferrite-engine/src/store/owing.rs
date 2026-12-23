@@ -68,8 +68,7 @@ impl<T, E> Owing<Result<T, E>> {
         (saves, move |saved| given.and_then(|given| saved.map(|()| given).map_err(refusal)))
     }
 
-    /// The answer, once this thread has waited for the disk. Never on the
-    /// pump.
+    /// The answer, once this thread has waited for the disk.
     pub fn wait(self, refusal: impl FnOnce(String) -> E) -> Result<T, E> {
         let (saves, answer) = self.split(refusal);
         answer(wait_all(&saves))

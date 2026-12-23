@@ -6,6 +6,7 @@ use super::log::Log;
 use super::receipt::{wait_all, Receipt, Saved, Settles};
 use super::worker::lock;
 use super::Shared;
+use ferrite_core::disk::pump;
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -161,6 +162,7 @@ impl Lanes {
     /// Wait until every lane `of` picks is over, or `until`: whether they
     /// are.
     pub(super) fn wait(&self, of: impl Fn(&Path) -> bool, until: Option<Instant>) -> bool {
+        pump::waits();
         let mut lanes = lock(&self.lanes);
         while lanes.keys().any(|path| of(path)) {
             let Some(until) = until else {
@@ -239,6 +241,7 @@ impl Change {
 }
 
 pub(super) fn read_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    pump::waits();
     match std::fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),

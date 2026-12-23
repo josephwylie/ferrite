@@ -905,19 +905,32 @@ struct Start {
 }
 
 impl Start {
-    fn new(boot: Instant, limits: ActivityLimits, store: &Store, thread: ThreadId) -> Self {
-        let dir = store.dir().join(thread.to_string());
-        let generation = next_generation();
-        let mut start = Self {
-            generation,
-            activity: Journaled::new(boot, limits),
-            native_queue: queue::Queue::open(dir.join("queue.json")),
-            announced: announced::Announced::open(store, thread),
-        };
-        start.activity.apply(ActivityInput::Connect { generation });
+    /// A new Thread's, whose directory keeps nothing yet.
+    fn new(boot: Instant, store: &Store, thread: ThreadId) -> Self {
+        Self::with(
+            Journaled::new(boot, store.activity_limits()),
+            queue::Queue::new(queue_path(store, thread)),
+            announced::Announced::new(store, thread),
+        )
+    }
+
+    /// What the directory of `thread` keeps, read from the disk.
+    fn read(boot: Instant, store: &Store, thread: ThreadId) -> Self {
+        let mut start = Self::with(
+            Journaled::new(boot, store.activity_limits()),
+            queue::Queue::open(queue_path(store, thread)),
+            announced::Announced::open(store, thread),
+        );
         if let Some(notice) = start.native_queue.take_unreadable() {
             start.say(notice);
         }
+        start
+    }
+
+    fn with(activity: Journaled, native_queue: queue::Queue, announced: announced::Announced) -> Self {
+        let generation = next_generation();
+        let mut start = Self { generation, activity, native_queue, announced };
+        start.activity.apply(ActivityInput::Connect { generation });
         start
     }
 
@@ -928,6 +941,10 @@ impl Start {
             at: ferrite_core::clock::instant(),
         });
     }
+}
+
+fn queue_path(store: &Store, thread: ThreadId) -> PathBuf {
+    store.dir().join(thread.to_string()).join("queue.json")
 }
 
 // A park/revive creates a new Activity; generation must still distinguish old UI handles.
@@ -2361,7 +2378,7 @@ impl Engine {
         self.threads.insert(
             id,
             Thread::fresh(
-                Start::new(self.boot, self.store.activity_limits(), &self.store, id),
+                Start::new(self.boot, &self.store, id),
                 Some(session),
                 writer,
                 resume,

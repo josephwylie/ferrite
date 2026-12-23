@@ -27,8 +27,10 @@ impl Receipt {
         self.over().clone()
     }
 
-    /// Wait for the disk. Never on the pump.
+    /// Wait for the disk.
+    #[track_caller]
     pub fn wait(&self) -> Saved {
+        ferrite_core::disk::pump::waits();
         self.0
             .settled
             .wait_while(self.over(), |over| over.is_none())
@@ -85,7 +87,6 @@ pub fn apart(work: impl FnOnce() -> Saved + Send + 'static) -> Receipt {
 }
 
 /// Wait until each of `receipts` in turn is over, or one was refused.
-/// Never on the pump.
 pub fn wait_all(receipts: &[Receipt]) -> Saved {
     receipts.iter().try_for_each(Receipt::wait)
 }

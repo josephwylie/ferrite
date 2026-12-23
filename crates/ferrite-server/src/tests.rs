@@ -278,9 +278,6 @@ struct Spawn {
     placed: Placed,
     installed: Installed,
     parked: Parked,
-    /// Each start is prepared and made on a thread of its own, as the app's
-    /// are, not on the pump.
-    apart: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Spawn {
@@ -303,7 +300,6 @@ impl Spawn {
             placed: Placed::default(),
             installed: Installed::default(),
             parked: Parked::default(),
-            apart: Arc::default(),
         };
         (spawn, started)
     }
@@ -386,11 +382,15 @@ impl Spawner for Spawn {
         prepare: ferrite_engine::engine::Preparation,
         request: SpawnRequest,
     ) -> io::Result<ferrite_engine::session::SessionLifecycle> {
-        if !self.apart.load(std::sync::atomic::Ordering::SeqCst) {
-            prepare()?;
-            return self.start(request);
-        }
         self.launched(&request);
+        if let Some(gate) = self.gate.clone() {
+            let session = self.scripted();
+            return ferrite_engine::session::SessionLifecycle::background(move |_| {
+                prepare()?;
+                let _ = gate.lock().unwrap().recv();
+                Ok(Box::new(session) as Box<dyn ferrite_engine::providers::Session + Send>)
+            });
+        }
         let spawn = self.clone();
         ferrite_engine::session::SessionLifecycle::background(move |_| {
             prepare()?;
@@ -2116,15 +2116,24 @@ fn prompts(engine: &Engine, thread: ThreadId) -> Vec<String> {
         .collect()
 }
 
+/// A new Thread, its agent started.
 pub(super) fn open_in(engine: &mut Engine, dir: &Path) -> ThreadId {
-    engine
+    let thread = engine
         .open(
             Provider::Claude,
             ferrite_core::checkout::WorkspaceChoice::Main {
                 checkout: dir.to_path_buf(),
             },
         )
-        .unwrap()
+        .unwrap();
+    agent_starts(engine, thread);
+    thread
+}
+
+fn agent_starts(engine: &mut Engine, thread: ThreadId) {
+    pump_engine_until(engine, "the agent never started", |engine| {
+        !engine.thread(thread).unwrap().starting()
+    });
 }
 
 #[test]
@@ -3119,6 +3128,7 @@ fn a_thread_parked_again_is_read_again() {
 
     engine.saved(|why| why, |engine| engine.revive(thread, None).map_err(|error| error.to_string())).unwrap();
     let _ = engine.send(thread, "again".into());
+    agent_starts(&mut engine, thread);
     engine.park(thread).unwrap();
     assert_eq!(next_parked(&mut engine)[0].turns, Some(1));
 }

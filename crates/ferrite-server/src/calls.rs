@@ -3,12 +3,13 @@
 //! so an agent and the operator act through the same door; `thread.stop`,
 //! which no window asks, is the Engine's `stop`.
 
+use std::io;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use super::Server;
+use super::{Refusal, Server};
 use ferrite_engine::api::schema::Callers;
 use ferrite_engine::api::schema::{
     AgentPromptParams, AgentReadParams, AgentWaitParams, DecisionAnswerParams, MachineParams,
@@ -19,6 +20,7 @@ use ferrite_engine::api::{
     Method, Request, ThreadInfo, Until, Wait,
 };
 use ferrite_core::checkout::WorkspaceChoice;
+use ferrite_core::disk::pump::{self, Excuse};
 use ferrite_core::drive::Action;
 use ferrite_engine::engine::{Launch, ReadBack};
 use ferrite_engine::store::Owing;
@@ -793,12 +795,18 @@ impl Server {
             .map_err(|error| ApiError::new(Code::Failed, error.to_string()))
     }
 
+    /// This machine's `settings.json` as it is now: a window may have
+    /// written it since.
+    pub(super) fn settings(&self) -> io::Result<Settings> {
+        pump::excused(Excuse::Settings, || Settings::load(&self.settings_dir))
+    }
+
     /// Whether this machine takes a Thread from another machine's: its
-    /// Settings › Labs › Linked machines, as its `settings.json` says now.
+    /// Settings › Labs › Linked machines.
     pub(super) fn takes_delegates(&self) -> Result<bool, ApiError> {
-        Settings::load(&self.settings_dir)
+        self.settings()
             .map(|settings| settings.labs.linked_machines)
-            .map_err(|error| ApiError::new(Code::Failed, error.to_string()))
+            .map_err(ApiError::of_disk)
     }
 
     /// What this machine runs Threads on, as `provider.list` answers

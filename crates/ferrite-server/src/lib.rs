@@ -26,6 +26,7 @@ use ferrite_engine::api::tools::Tools;
 use ferrite_engine::api::{Api, ApiError, Code};
 use ferrite_engine::engine::{Engine, Reopen};
 use ferrite_engine::connection::{self, ClientId, Connection, Heard, Ring};
+use ferrite_core::disk::pump::{self, Excuse};
 use ferrite_core::doorbell::{self, Hears};
 use ferrite_core::link;
 use ferrite_core::protocol::{
@@ -790,6 +791,7 @@ impl Server {
     fn serve(mut self, hear: Receiver<Heard>) -> i32 {
         ferrite_core::spawn::serve_the_operator();
         self.accounts_to_engine();
+        let _pump = pump::serving();
         let mut bell = Bell::new(self.heard.clone());
         let mut wait = self.pace.busy;
         loop {
@@ -2089,7 +2091,7 @@ impl Server {
     fn stop(&mut self) {
         self.close_decisions(|_| true);
         self.say(ServerMessage::Stopping);
-        self.halt();
+        pump::excused(Excuse::Leaving, || self.halt());
     }
 
     /// Tell every client that said hello.
