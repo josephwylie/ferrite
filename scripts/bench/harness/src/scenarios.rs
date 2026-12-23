@@ -414,7 +414,12 @@ pub fn search(kept: PathBuf) -> Sample {
     sample.set("server_after_ws_mb", server.working_set_mb("WorkingSet64"));
 
     window.press("enter");
-    let landed = until(&mut window, |window| window.answer_shows(&fixture::marker(100)));
+    // The marked answer has another under it, so the whole Pane is read, once
+    // the palette, which says the words too, is off it.
+    let (pane, marker) = (format!("pane-body-{long}"), fixture::marker(100));
+    let landed = until(&mut window, |window| {
+        window.text("palette").is_empty() && window.text(&pane).iter().any(|line| line.contains(&marker))
+    });
     match landed {
         Some((landed, longest)) => {
             sample.set("jump_ms", ms(landed));
