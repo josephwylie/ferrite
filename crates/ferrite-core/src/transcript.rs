@@ -1060,6 +1060,9 @@ pub struct Transcript {
     /// The same of the turn last heard of among what is over (`swap_past`).
     past_prompted: bool,
     status: Status,
+    /// While a Decision blocks: how it stands but for that, which is what its
+    /// log says.
+    covered: Option<Status>,
     model: Option<String>,
     session_id: Option<String>,
     last_cost: Option<f64>,
@@ -1389,6 +1392,8 @@ pub(crate) struct Runtime {
     output_tails: std::collections::BTreeMap<String, OutputTail>,
     running_calls: std::collections::BTreeSet<String>,
     status: Status,
+    #[serde(default)]
+    covered: Option<Status>,
     /// `None` from a Server that did not say: the log's replay does.
     #[serde(default)]
     prompted: Option<bool>,
@@ -1417,7 +1422,7 @@ impl Runtime {
     /// Its status, and whether the turn that runs has its prompt.
     pub(crate) fn stood(&self) -> Stood {
         Stood {
-            status: self.status,
+            status: self.covered.unwrap_or(self.status),
             prompted: self.prompted == Some(true),
         }
     }
@@ -1509,6 +1514,7 @@ impl Transcript {
             prompted: false,
             past_prompted: false,
             status: Status::default(),
+            covered: None,
             model: None,
             session_id: None,
             last_cost: None,
@@ -1589,20 +1595,30 @@ impl Transcript {
 
     pub(crate) fn set_attention(&mut self, pending: bool, busy: bool) {
         if pending {
-            self.status = Status::Blocked;
+            self.block();
         } else if self.status == Status::Blocked {
-            self.status = if busy {
-                Status::Streaming
-            } else {
-                Status::Idle
-            };
+            let rests = if busy { Status::Streaming } else { Status::Idle };
+            self.status = self.covered.take().unwrap_or(rests);
         }
         self.advance_revision();
     }
 
+    /// A Decision waits here.
+    fn block(&mut self) {
+        if self.status != Status::Blocked {
+            self.covered = Some(self.status);
+            self.status = Status::Blocked;
+        }
+    }
+
+    /// How it stands but for a Decision that waits.
+    fn stands(&mut self) -> &mut Status {
+        self.covered.as_mut().unwrap_or(&mut self.status)
+    }
+
     pub(crate) fn stood(&self) -> Stood {
         Stood {
-            status: self.status,
+            status: self.covered.unwrap_or(self.status),
             prompted: self.prompted,
         }
     }
@@ -1620,6 +1636,7 @@ impl Transcript {
                 })
                 .collect(),
             status: self.status,
+            covered: self.covered,
             prompted: Some(self.prompted),
             model: self.model.clone(),
             session_id: self.session_id.clone(),
@@ -1713,6 +1730,7 @@ impl Transcript {
             }
         }
         self.status = runtime.status;
+        self.covered = runtime.covered;
         self.prompted = runtime.prompted.unwrap_or(self.prompted);
         self.model = runtime.model;
         self.session_id = runtime.session_id;
@@ -1755,7 +1773,8 @@ impl Transcript {
     /// The current turn's result; None before a turn ends or after new
     /// activity. Session closure and revival preserve the recorded result.
     pub fn turn_outcome(&self) -> Option<&TurnOutcome> {
-        self.turn_outcome.as_ref()
+        let waits = self.status == Status::Blocked;
+        self.turn_outcome.as_ref().filter(|_| !waits)
     }
 
     /// How the latest turn ended and the answer it ended on
@@ -1972,9 +1991,12 @@ impl Transcript {
         let prompted = prompts(&input, self.spared.as_ref());
         let update = self.apply_inner(input);
         self.prompted = prompted.unwrap_or(self.prompted);
+        if self.status != Status::Blocked {
+            self.covered = None;
+        }
         // Activity can resume without a prompt in this window (replay or a
         // revived Session). The previous turn's result must not follow it.
-        if matches!(self.status, Status::Streaming | Status::Blocked) {
+        if self.stood().runs() {
             self.turn_outcome = None;
         }
         // The turn's clock starts with the prompt — or, for a Thread revived
@@ -2011,6 +2033,16 @@ impl Transcript {
     }
 
     fn apply_inner(&mut self, input: Input) -> Update {
+        // No Decision waits on in what these end.
+        if matches!(
+            &input,
+            Input::Rewind { .. }
+                | Input::Retired
+                | Input::Revived
+                | Input::Event(SessionEvent::Closed { .. })
+        ) {
+            self.status = self.covered.take().unwrap_or(self.status);
+        }
         let started = match &input {
             Input::Event(SessionEvent::ToolStarted { id, .. }) => Some(id.clone()),
             _ => None,
@@ -2371,10 +2403,11 @@ impl Transcript {
                 if matches!(
                     &event,
                     ProgressEvent::Phase { .. } | ProgressEvent::Tool { .. }
-                ) && self.status != Status::Blocked
-                    && self.status != Status::Closed
-                {
-                    self.status = Status::Streaming;
+                ) {
+                    let stands = self.stands();
+                    if !matches!(stands, Status::Blocked | Status::Closed) {
+                        *stands = Status::Streaming;
+                    }
                 }
                 if let ProgressEvent::Compacted(report) = &event {
                     return Update {
@@ -2775,8 +2808,8 @@ impl Transcript {
                 self.latest_reasoning_part = None;
                 self.progress.phase(Phase::Working);
                 // A Closed session stays closed: nothing streams in it.
-                if self.status == Status::Idle {
-                    self.status = Status::Streaming;
+                if self.stood().status == Status::Idle {
+                    *self.stands() = Status::Streaming;
                     self.turn_started = Some(crate::clock::instant());
                     self.turn_output_tokens = 0;
                     self.last_report = 0;
@@ -3114,6 +3147,7 @@ impl Transcript {
                     crate::RunState::RequiresAction => Status::Blocked,
                     crate::RunState::Idle => Status::Idle,
                 };
+                self.covered = self.covered.map(|_| self.status);
                 Update::default()
             }
             Input::Event(SessionEvent::DecisionRequested { decision }) => {
@@ -3121,7 +3155,7 @@ impl Transcript {
                     // The Decision itself says what waits — it is the
                     // transcript's last row while it pends (the app's tail
                     // row) — so no notice repeats `Bash needs approval`.
-                    self.status = Status::Blocked;
+                    self.block();
                     return Update::default();
                 }
                 // What it tells the operator is a notice (`Activity::event`).

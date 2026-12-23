@@ -70,7 +70,7 @@ impl Transcript {
             _ => None,
         });
         Standing {
-            status: self.status,
+            status: self.stood().status,
             turn_outcome: self.turn_outcome.clone(),
             phase: self.progress.phase,
             detail: self.progress.detail.clone(),
@@ -278,9 +278,9 @@ impl Transcript {
 impl Runtime {
     /// This, which a log says, with what no log says from `live`.
     pub(crate) fn live_as(self, live: Runtime) -> Self {
-        let blocked = live.status == Status::Blocked;
         Self {
-            status: if blocked { live.status } else { self.status },
+            status: live.covered.map_or(self.status, |_| live.status),
+            covered: live.covered.map(|_| self.status),
             turn_started: live.turn_started,
             settled_at: live.settled_at,
             live: live.live,

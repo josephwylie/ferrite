@@ -14,7 +14,7 @@ use ferrite_core::activity::{
 use ferrite_core::clock::{self, ThreadFixture};
 use ferrite_core::thread_log::page::{Answer, Place};
 use ferrite_core::thread_log::LogRecord;
-use ferrite_core::transcript::{BlockId, Input, Status};
+use ferrite_core::transcript::{BlockId, Input};
 use ferrite_core::{Decision, DecisionDelivery, SessionEvent, ThreadId};
 
 use super::check::{roster, subjects, Reloaded, Report};
@@ -320,14 +320,6 @@ impl Lives {
             Step::Disconnect => self.hear(ActivityInput::Disconnect),
             Step::Ask(at, delivery) => {
                 let subject = Some(self.subject(*at));
-                // It holds a call that runs.
-                let view = subject
-                    .as_ref()
-                    .and_then(|it| self.whole.view().subject(it));
-                let runs = view.is_some_and(|view| view.transcript().status() == Status::Streaming);
-                if *delivery == DecisionDelivery::Blocking && !runs {
-                    return Ok(());
-                }
                 let waiting = self.whole.view().pending_decisions().len();
                 let decision = decision(waiting, *delivery);
                 self.event(ActivityEvent::Decision { subject, decision })
