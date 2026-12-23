@@ -57,7 +57,6 @@ impl Job {
     /// Called with the handle fresh from spawn: CreateProcess returns before
     /// the child has run, so membership lands before a `.cmd` shim can start
     /// the real CLI, and every process the tree ever forks inherits it.
-    /// Put `process`, and all it starts from here on, in a job of its own.
     pub fn assign(process: &impl AsRawHandle) -> io::Result<Self> {
         Self::limited(process, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
     }
