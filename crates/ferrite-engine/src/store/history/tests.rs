@@ -320,6 +320,28 @@ impl Store {
     pub(super) fn log_pages_cut(&self, id: ThreadId, writer: &ThreadWriter, cuts: Cuts) -> LogPages {
         LogPages::of(self.log_file(id), writer.follow(), self.base_cost(), cuts)
     }
+
+    /// Have each log cut into pieces of `piece` bytes, and pages of `page`.
+    pub(crate) fn cut_into(mut self, piece: u64, page: u64) -> Self {
+        self.cuts = Cuts { page, piece };
+        self
+    }
+
+    /// What one replay of the whole log of `id` makes of it.
+    pub(crate) fn reloaded(&self, id: ThreadId) -> Activity {
+        read(self, id, Cuts { page: 1, piece: 1 }).reload().unwrap()
+    }
+
+    /// End the log of `id` after its first lines, and answer the others. Its
+    /// header stays, and one line of its at least goes.
+    pub(crate) fn split_log(&self, id: ThreadId, at: impl FnOnce(usize) -> usize) -> Vec<String> {
+        let path = self.log_path(id);
+        let log = std::fs::read_to_string(&path).unwrap();
+        let mut lines: Vec<String> = log.split_inclusive('\n').map(str::to_owned).collect();
+        let rest = lines.split_off(1 + at(lines.len() - 1));
+        std::fs::write(&path, lines.concat()).unwrap();
+        rest
+    }
 }
 
 /// To have a log's pages costs nothing until one is asked for.

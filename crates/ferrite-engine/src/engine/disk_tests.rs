@@ -38,7 +38,7 @@ impl Session for Talker {
 }
 
 /// Starts Talkers, handing the test what each one says through.
-struct Talkers(mpsc::Sender<mpsc::Sender<SessionEvent>>);
+pub(super) struct Talkers(pub(super) mpsc::Sender<mpsc::Sender<SessionEvent>>);
 
 impl Spawner for Talkers {
     fn spawn(&mut self, _: SpawnRequest) -> io::Result<Box<dyn Session>> {
@@ -49,7 +49,7 @@ impl Spawner for Talkers {
 }
 
 /// How long a test waits for what must come.
-const PATIENCE: Duration = Duration::from_secs(30);
+pub(super) const PATIENCE: Duration = Duration::from_secs(30);
 
 pub(super) fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("ferrite-engine-disk-{name}"));

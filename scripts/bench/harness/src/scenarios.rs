@@ -10,7 +10,7 @@ use ferrite_core::{SessionEvent, ThreadId, ToolResult};
 
 use crate::fixture::{self, Built, Feeds};
 use crate::window::{self, Served, ServerProcess, Window};
-use crate::{median, Sample};
+use crate::{median, threads, Sample};
 
 pub fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1_000.0
@@ -516,7 +516,10 @@ pub fn switch(kept: PathBuf, before: Before) -> Sample {
     }
     window.shot("switch-before");
     let selector = format!("nav-thread-{long}");
-    let opened = (before == Before::Parked).then(|| std::thread::spawn(move || first_open(witness, long)));
+    let opened = (before == Before::Parked).then(|| {
+        let load = threads::Load::of(server.id());
+        std::thread::spawn(move || (first_open(witness, long), load.busiest_ms()))
+    });
     sample.set("server_before_ws_mb", server.working_set_mb("WorkingSet64"));
     let started = Instant::now();
     if !window.click(&selector) {
@@ -548,8 +551,12 @@ pub fn switch(kept: PathBuf, before: Before) -> Sample {
         sample.set("longest_step_ms", ms(longest));
         sample.set("server_peak_ws_mb", server.working_set_mb("PeakWorkingSet64"));
         if let Some(opened) = opened {
-            match opened.join().expect("the witness").and_then(|at| at.checked_duration_since(started)) {
-                Some(load) => sample.set("server_load_ms", ms(load)),
+            let (at, busiest) = opened.join().expect("the witness");
+            match at.and_then(|at| at.checked_duration_since(started)) {
+                Some(load) => {
+                    sample.set("server_load_ms", ms(load));
+                    sample.set("server_load_thread_cpu_ms", busiest);
+                }
                 None => {
                     eprintln!("bench: the Server did not open the long Thread after the click");
                     sample.errors += 1;
@@ -661,7 +668,7 @@ pub fn server_start(kept: PathBuf) -> Sample {
     )
     .expect("an Engine");
     sample.set("inproc_engine_new_ms", ms(made.elapsed()));
-    let revived = Instant::now();
+    let (revived, busy) = (Instant::now(), threads::own_ms());
     engine.set_watched(Default::default());
     let mut each = Vec::new();
     for thread in &reopen {
@@ -674,6 +681,7 @@ pub fn server_start(kept: PathBuf) -> Sample {
         each.push(ms(one.elapsed()));
     }
     sample.set("inproc_revive_all_ms", ms(revived.elapsed()));
+    sample.set("inproc_revive_cpu_ms", threads::own_ms() - busy);
     if !each.is_empty() {
         sample.set("inproc_revive_each_ms", median(&each));
     }

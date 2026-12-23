@@ -158,7 +158,7 @@ fn who(subject: &Subject) -> &'static str {
 }
 
 /// Every Subject `view` lists, Main first.
-pub(super) fn subjects(view: ActivityView) -> Vec<Subject> {
+pub(crate) fn subjects(view: ActivityView) -> Vec<Subject> {
     let agents = view.invocations().map(|(_, agent)| agent.subject());
     let agents: BTreeSet<_> = agents.collect();
     [Subject::Main].into_iter().chain(agents).collect()
@@ -295,7 +295,7 @@ impl Report {
     /// The rows `reader` has of `subject`, names and all, against those
     /// `reloaded`, a replay of the log, draws. A call still being written is
     /// of no line yet.
-    pub(super) fn reloads(&mut self, reloaded: &Activity, reader: &Reader, subject: &Subject) {
+    pub(crate) fn reloads(&mut self, reloaded: &Activity, reader: &Reader, subject: &Subject) {
         let who = who(subject);
         let Some(view) = reloaded.view().subject(subject) else {
             let what = format!("{who}: a reload does not know it");

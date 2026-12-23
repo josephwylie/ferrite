@@ -58,7 +58,7 @@ pub(crate) mod compat_tests;
 #[cfg(test)]
 mod durability_tests;
 #[cfg(test)]
-mod revive_tests;
+pub(crate) mod revive_tests;
 #[cfg(test)]
 mod rewind_tests;
 
@@ -147,6 +147,8 @@ pub struct Store {
     /// default, or a test's small world. A replay base sits twice what it
     /// retains of Main before the end, so its window lies wholly after it.
     activity_limits: ferrite_core::activity::ActivityLimits,
+    /// How finely a log is cut into pages.
+    cuts: history::Cuts,
     shared: std::sync::Arc<Shared>,
     documents: Documents,
     #[cfg(any(test, feature = "test-support"))]
@@ -760,6 +762,7 @@ impl Store {
             full_sync_interval: FULL_SYNC_INTERVAL,
             mark_spacing: MARK_SPACING,
             activity_limits: ferrite_core::activity::ActivityLimits::default(),
+            cuts: history::CUTS,
             documents: Documents::new(shared.clone()),
             shared,
             #[cfg(any(test, feature = "test-support"))]
@@ -2139,7 +2142,7 @@ impl Store {
     }
 
     fn pages(&self, id: ThreadId, writer: std::sync::Weak<Log>) -> LogPages {
-        LogPages::of(self.log_file(id), writer, self.base_cost(), history::CUTS)
+        LogPages::of(self.log_file(id), writer, self.base_cost(), self.cuts)
     }
 
     /// Thread `id`'s log, to be opened for reading when it is read.

@@ -21,3 +21,10 @@ ferrite-ui = { path = "../../../crates/ferrite-ui" }
 ferrite-frame = { path = "../../../crates/ferrite-frame" }
 gpui = { package = "gpui-kit", version = "=0.6.0", features = ["test-support"] }
 serde_json = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Threading",
+] }

@@ -125,6 +125,11 @@ impl Journaled {
         (enough(rows) || self.reader.starts_the_log(&Subject::Main)).then_some(rows)
     }
 
+    #[cfg(test)]
+    pub(super) fn reader(&self) -> &Reader {
+        &self.reader
+    }
+
     pub(super) fn view(&self) -> ActivityView<'_> {
         self.reader.view()
     }

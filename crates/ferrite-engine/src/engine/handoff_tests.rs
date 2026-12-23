@@ -1157,7 +1157,7 @@ fn through_json(handoff: EngineHandoff) -> EngineHandoff<Held, CarriedThread> {
 }
 
 /// `handoff` as this process, its successor, reads it.
-fn written(handoff: &EngineHandoff) -> String {
+pub(super) fn written(handoff: &EngineHandoff) -> String {
     #[cfg(windows)]
     let transferred = {
         use std::os::windows::io::BorrowedHandle;
@@ -1172,7 +1172,7 @@ fn written(handoff: &EngineHandoff) -> String {
     serde_json::to_string(&transferred).unwrap()
 }
 
-fn adopted(written: &str) -> EngineHandoff<Held, CarriedThread> {
+pub(super) fn adopted(written: &str) -> EngineHandoff<Held, CarriedThread> {
     let read: EngineHandoff<Transferred, CarriedThread> = serde_json::from_str(written).unwrap();
     // SAFETY: every handle it names was transferred into this process for
     // it, and nothing else here owns one.
@@ -1354,7 +1354,7 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-fn copy_dir(from: &Path, to: &Path) {
+pub(super) fn copy_dir(from: &Path, to: &Path) {
     fs::create_dir_all(to).unwrap();
     for entry in fs::read_dir(from).unwrap() {
         let entry = entry.unwrap();
