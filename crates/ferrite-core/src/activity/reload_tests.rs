@@ -72,6 +72,31 @@ impl Lived {
         });
     }
 
+    /// Its rows were let go, and it is opened: they come back off the log, as
+    /// `store::activity::project_agent` reads them.
+    fn opens(&mut self, key: &AgentKey) {
+        let subject = Subject::Subagent(key.clone());
+        self.live.apply(ActivityInput::Retain(subject));
+        for line in &self.log {
+            let Some(Input::Event(SessionEvent::Activity(event))) = line.input() else {
+                continue;
+            };
+            let event = match event {
+                ActivityEvent::Content { event, .. } => event,
+                ActivityEvent::Status { state, .. } => match state.turn_outcome() {
+                    Some(outcome) => ExecutionEvent::TurnEnded { outcome, cost_usd: None },
+                    None => continue,
+                },
+                _ => continue,
+            };
+            self.live.apply(ActivityInput::ReplayEvent(ActivityEvent::HistoryContent {
+                key: key.clone(),
+                id: None,
+                event,
+            }));
+        }
+    }
+
     fn reloaded(&self) -> Activity {
         let mut reloaded = Activity::new(self.live.limits);
         for line in &self.log {
@@ -337,4 +362,50 @@ fn a_prompt_steers_a_turn_whose_own_prompt_fell_away() {
 
     thread.hear(Input::Prompt("and".into()));
     assert_eq!(thread.prompts(&Subject::Main), asked(&[("and", true)]));
+}
+
+/// A Subagent whose rows were let go is opened. Resumed after it finished,
+/// its next prompt begins a turn. While it still runs, that prompt steers it.
+#[test]
+fn a_prompt_to_an_opened_subagent_begins_a_turn_only_once_it_finished() {
+    let a = agent("a");
+    let subject = Subject::Subagent(a.clone());
+    let begun = || {
+        let mut thread = Lived::new();
+        thread.activity(introduced(&a));
+        thread.says(&a, prompt("compile"));
+        thread.says(&a, ExecutionEvent::Text { text: "on it".into() });
+        thread
+    };
+    let let_go = |thread: &mut Lived| {
+        thread.live.apply(ActivityInput::Evict(subject.clone()));
+    };
+
+    for finished_first in [true, false] {
+        let mut resumed = begun();
+        if finished_first {
+            resumed.stands(&a, AgentStatus::Idle);
+            let_go(&mut resumed);
+        } else {
+            let_go(&mut resumed);
+            resumed.stands(&a, AgentStatus::Idle);
+        }
+        resumed.opens(&a);
+        resumed.stands(&a, AgentStatus::Working);
+        resumed.says(&a, prompt("again"));
+        assert_eq!(
+            resumed.prompts(&subject),
+            asked(&[("compile", false), ("again", false)]),
+            "finished first: {finished_first}"
+        );
+    }
+
+    let mut running = begun();
+    let_go(&mut running);
+    running.opens(&a);
+    running.says(&a, prompt("quickly"));
+    assert_eq!(
+        running.prompts(&subject),
+        asked(&[("compile", false), ("quickly", true)])
+    );
 }

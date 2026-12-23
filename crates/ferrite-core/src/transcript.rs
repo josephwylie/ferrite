@@ -1036,6 +1036,8 @@ pub struct Transcript {
     capacity: usize,
     /// The turn that runs has its prompt, here or fallen away.
     prompted: bool,
+    /// The same of the turn last heard of among what is over (`swap_past`).
+    past_prompted: bool,
     status: Status,
     model: Option<String>,
     session_id: Option<String>,
@@ -1351,6 +1353,9 @@ pub(crate) struct Runtime {
     output_tails: std::collections::BTreeMap<String, OutputTail>,
     running_calls: std::collections::BTreeSet<String>,
     status: Status,
+    /// `None` from a Server that did not say: the log's replay does.
+    #[serde(default)]
+    prompted: Option<bool>,
     model: Option<String>,
     session_id: Option<String>,
     last_cost: Option<f64>,
@@ -1375,8 +1380,15 @@ pub(crate) struct Runtime {
 }
 
 impl Runtime {
-    /// Another name of the same Subject joins: what it runs runs on here.
+    /// Its status, and whether the turn that runs has its prompt.
+    pub(crate) fn stands(&self) -> (Status, bool) {
+        (self.status, self.prompted == Some(true))
+    }
+
+    /// Another name of the same Subject joins: what it runs runs on here, and
+    /// its turn is this one's.
     pub(crate) fn join(&mut self, other: Runtime) {
+        self.prompted = self.prompted.max(other.prompted);
         self.running_calls.extend(other.running_calls);
         self.output_tails.extend(other.output_tails);
     }
@@ -1410,6 +1422,7 @@ impl Transcript {
             highlighter,
             capacity,
             prompted: false,
+            past_prompted: false,
             status: Status::default(),
             model: None,
             session_id: None,
@@ -1522,6 +1535,7 @@ impl Transcript {
                 })
                 .collect(),
             status: self.status,
+            prompted: Some(self.prompted),
             model: self.model.clone(),
             session_id: self.session_id.clone(),
             last_cost: self.last_cost,
@@ -1621,6 +1635,7 @@ impl Transcript {
             }
         }
         self.status = runtime.status;
+        self.prompted = runtime.prompted.unwrap_or(self.prompted);
         self.model = runtime.model;
         self.session_id = runtime.session_id;
         self.last_cost = runtime.last_cost;
@@ -1877,7 +1892,9 @@ impl Transcript {
     }
 
     pub fn apply(&mut self, input: Input) -> Update {
+        let prompted = self.prompts(&input);
         let update = self.apply_inner(input);
+        self.prompted = prompted.unwrap_or(self.prompted);
         // Activity can resume without a prompt in this window (replay or a
         // revived Session). The previous turn's result must not follow it.
         if matches!(self.status, Status::Streaming | Status::Blocked) {
@@ -1930,27 +1947,27 @@ impl Transcript {
         update
     }
 
-    /// Whether the turn that runs has its prompt, here or fallen away.
-    pub(crate) fn prompted(&self) -> bool {
-        self.prompted
+    /// Whether a turn that has its prompt runs after `input`. `None`: it says
+    /// nothing of that.
+    fn prompts(&self, input: &Input) -> Option<bool> {
+        match input {
+            Input::Prompt(_) | Input::Wake(_) => Some(true),
+            Input::Revived
+            | Input::Event(SessionEvent::TurnEnded { .. } | SessionEvent::Closed { .. }) => Some(false),
+            Input::Joined { stood, .. } => stood.map(|(_, prompted)| prompted),
+            _ => None,
+        }
     }
 
-    /// Keep what `prompted` said before these Blocks were drawn again: the
-    /// prompt may have fallen away, and a `Body::TurnEnd` may be a background
-    /// turn's.
-    pub(crate) fn keep_prompted(&mut self, prompted: bool) {
-        self.prompted = prompted;
+    /// Hear `input` of a Subject whose rows are not kept.
+    pub(crate) fn hear_unshown(&mut self, input: &Input) {
+        self.prompted = self.prompts(input).unwrap_or(self.prompted);
     }
 
-    /// What was just applied is over, and took no prompt from the turn that
-    /// runs, which had one if `prompted`.
-    pub(crate) fn still_prompted(&mut self, prompted: bool) {
-        self.prompted |= prompted;
-    }
-
-    /// `other` was this Subject all along, and its turn is this one's.
-    pub(crate) fn share_turn(&mut self, other: &Transcript) {
-        self.prompted |= other.prompted;
+    /// Turn to the turn that what is over tells of, and back: its prompts and
+    /// ends are not those of the turn that runs.
+    pub(crate) fn swap_past(&mut self) {
+        std::mem::swap(&mut self.prompted, &mut self.past_prompted);
     }
 
     /// Whether `input`, just applied, is a prompt that joined a turn.
@@ -2547,9 +2564,8 @@ impl Transcript {
                 }
             }
             Input::Joined { stood, join } => {
-                if let Some((status, prompted)) = stood {
+                if let Some((status, _)) = stood {
                     self.status = status;
-                    self.prompted = prompted;
                 }
                 Update {
                     dirty: self.end_cut(join),
@@ -2572,7 +2588,6 @@ impl Transcript {
                     self.progress.end_turn();
                     self.latest_reasoning_part = None;
                     self.turn_outcome = Some(TurnOutcome::Interrupted);
-                    self.prompted = false;
                     dirty.extend(self.place_next_steps());
                     dirty.push(self.push(Body::TurnEnd(TurnEnd {
                         outcome: TurnOutcome::Interrupted,
@@ -2958,7 +2973,6 @@ impl Transcript {
                     })));
                 }
                 self.turn_outcome = Some(outcome);
-                self.prompted = false;
                 Update {
                     dirty,
                     boundary: Some(Boundary::TurnEnded),
@@ -3063,7 +3077,6 @@ impl Transcript {
                 if matches!(self.status, Status::Streaming | Status::Blocked) {
                     let outcome = TurnOutcome::Error(TurnEnd::UNFINISHED.into());
                     self.turn_outcome = Some(outcome.clone());
-                    self.prompted = false;
                     dirty.extend(self.place_next_steps());
                     dirty.push(self.push(Body::TurnEnd(TurnEnd {
                         outcome,
@@ -3484,9 +3497,6 @@ impl Transcript {
     fn push(&mut self, body: Body) -> BlockId {
         if matches!(body, Body::TurnEnd(_)) {
             self.settle_compaction();
-        }
-        if matches!(body, Body::Prompt(_)) {
-            self.prompted = true;
         }
         self.thinking_open = false;
         let id = self.mint();
