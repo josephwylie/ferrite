@@ -5,17 +5,23 @@ mod chrome;
 pub(super) use chrome::BrowserChromeView;
 mod controls;
 mod dialog;
+mod keyboard;
+use keyboard::{Keyboard, Rest};
 mod live_annotation;
 use live_annotation::LiveAnnotation;
 pub(super) use dialog::BrowserDialogView;
 use controls::ControlRequest;
 pub(super) use controls::Controls;
 mod manual;
-mod page_menu;
+mod recent;
 mod review;
+use review::Review;
 pub(super) use review::BrowserReviewView;
-
-pub(super) use page_menu::PageVerb;
+mod start;
+use start::OpenRecent;
+pub(super) use start::BrowserStartView;
+mod verbs;
+pub(super) use verbs::PageVerb;
 
 use super::*;
 use ferrite_core::ThreadKey;
@@ -64,12 +70,15 @@ pub(super) struct Browsers {
     pub(super) chrome: Entity<BrowserChromeView>,
     pub(super) dialog: Entity<BrowserDialogView>,
     pub(super) review: Entity<BrowserReviewView>,
+    /// The recent pages, shown where no page is.
+    pub(super) start: Entity<BrowserStartView>,
 }
 
 /// Every Thread's Browser, by Thread.
 pub(super) type Threads = BTreeMap<ThreadKey, Browser>;
 
 pub(super) struct Browser {
+    keyboard: Keyboard,
     state: State,
     owner: Option<Owner>,
     pages: BTreeMap<TabId, Page>,
@@ -171,9 +180,11 @@ struct Page {
     manual: Rc<RefCell<manual::Manual>>,
 }
 impl Browsers {
-    /// No Browser yet, with its views made.
-    pub(super) fn new(cx: &mut gpui::App) -> Self {
-        Self {
+    /// No Browser yet, with its views made and the recent pages as `dir`
+    /// has them. The root draws every view into the Browser's body, so a
+    /// change in one redraws the window.
+    pub(super) fn new(dir: &std::path::Path, cx: &mut Context<CockpitView>) -> Self {
+        let made = Self {
             threads: BTreeMap::new(),
             events: Default::default(),
             reveal: BTreeMap::new(),
@@ -182,7 +193,13 @@ impl Browsers {
             chrome: cx.new(|_| BrowserChromeView::default()),
             dialog: cx.new(|_| BrowserDialogView::default()),
             review: cx.new(|_| BrowserReviewView::default()),
-        }
+            start: cx.new(|_| BrowserStartView::new(dir)),
+        };
+        cx.observe(&made.chrome, |_, _, cx| cx.notify()).detach();
+        cx.observe(&made.dialog, |_, _, cx| cx.notify()).detach();
+        cx.observe(&made.review, |_, _, cx| cx.notify()).detach();
+        cx.observe(&made.start, |_, _, cx| cx.notify()).detach();
+        made
     }
 
     /// Whether any Browser has a live tab or a page open: the pump keeps
@@ -316,6 +333,7 @@ impl CockpitView {
             .threads
             .entry(thread)
             .or_insert_with(|| Browser {
+                keyboard: Keyboard::new(cx),
                 state: State::default(),
                 owner: None,
                 pages: BTreeMap::new(),
@@ -350,10 +368,23 @@ impl CockpitView {
     pub(super) fn open_browser(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
         self.ensure_browser(thread, cx);
         self.attach_browser(thread, Then::SelectActive, cx);
+        self.show_browser(thread, cx);
+    }
+
+    fn show_browser(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
         if let Some(index) = self.pane_for(thread) {
             self.panes[index].read(cx).preview.show_browser();
         }
         self.upsert_surface(thread, super::surfaces::SurfaceId::Browser, cx);
+    }
+
+    /// `open_browser` by the operator's own press, which the keyboard
+    /// follows.
+    pub(super) fn enter_browser(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
+        self.open_browser(thread, cx);
+        if let Some(browser) = self.browsers.threads.get_mut(&thread) {
+            browser.keyboard.opened = true;
+        }
     }
 
     pub(super) fn browser_action(
@@ -731,6 +762,7 @@ impl CockpitView {
     }
 
     pub(super) fn pump_browsers(&mut self, cx: &mut Context<Self>) {
+        self.hand_side_chat_opens(cx);
         self.pump_browser_annotations(cx);
         // A Browser of a machine whose Server went: its answers went with
         // the link. One gone for a restart shows its pages as they were
@@ -779,7 +811,7 @@ impl CockpitView {
         for (thread, seen) in std::mem::take(&mut self.browsers.reveal) {
             match self.pane_for(thread) {
                 Some(index) => {
-                    if self.reveal_surface(thread, super::surfaces::SurfaceId::Browser, seen) {
+                    if self.reveal_surface(thread, super::surfaces::SurfaceId::Browser, seen, cx) {
                         self.panes[index].read(cx).preview.show_browser();
                     }
                 }
@@ -1339,6 +1371,21 @@ impl CockpitView {
         for (thread, owner, tab, reason) in settled {
             self.finish_browser_interaction(thread, owner, tab, reason, cx);
         }
+        let mut visits = Vec::new();
+        for browser in self.browsers.threads.values() {
+            for page in browser.pages.values() {
+                let state = page.native.state();
+                let settled = !state.loading && state.error.is_none() && state.document_generation > 0;
+                if settled && page.web.read(cx).browser_visible() {
+                    visits.push((state.url, state.title));
+                }
+            }
+        }
+        self.browsers.start.update(cx, |start, cx| {
+            for (url, title) in visits {
+                start.visit(&url, &title, cx);
+            }
+        });
         // Visibility comes from the actual host, including selected tabs in
         // Threads that are no longer on screen. Selection is not visibility.
         let mut visibility = Vec::new();
@@ -1378,7 +1425,7 @@ impl CockpitView {
                 generation: None,
             });
         }
-        let focused = self.focused_thread(cx);
+        let focused = self.board_thread(cx);
         let mut candidates = Vec::new();
         for (thread, browser) in &self.browsers.threads {
             let Some(owner) = browser.owner else { continue };
@@ -1421,6 +1468,43 @@ impl CockpitView {
                 generation,
             });
         }
+    }
+
+    /// Whether `thread`'s Browser shows no page of its own.
+    pub(super) fn browser_start_shown(
+        &self,
+        thread: ThreadKey,
+        cx: &gpui::App,
+    ) -> bool {
+        let new_tab = self.browsers.chrome.read(cx).new_tab(thread);
+        self.browsers
+            .threads
+            .get(&thread)
+            .is_some_and(|browser| browser.shown_tab(new_tab).is_none())
+    }
+
+    fn browser_start(&self, thread: ThreadKey, cx: &mut Context<Self>) -> AnyElement {
+        let elsewhere = self
+            .cockpit
+            .read(cx)
+            .bridge(thread.machine())
+            .map(|bridge| bridge.name().to_owned());
+        let servers = self.panel.overview.update(cx, |overview, cx| {
+            overview.servers_section(thread, elsewhere.as_deref(), cx)
+        });
+        self.browsers
+            .start
+            .update(cx, |start, cx| start.body(thread, servers, cx))
+    }
+
+    pub(super) fn on_open_recent(
+        &mut self,
+        _: &Entity<BrowserStartView>,
+        OpenRecent(thread, url): &OpenRecent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_listed_page(*thread, url, window, cx);
     }
 
     pub(super) fn browser_body(
@@ -1471,15 +1555,17 @@ impl CockpitView {
             _ if browser.annotation.is_some() || self.browsers.review.read(cx).open(thread) => None,
             Some(error) if retry.is_some() => Some(format!("{error}\nEdit the address or retry.")),
             Some(error) => Some(format!("{error}\nEdit the address.")),
-            None if body.is_none() => Some("Enter a website address above to browse.".to_owned()),
             None => None,
         };
+        let start = (active.is_none() && notice.is_none()).then(|| self.browser_start(thread, cx));
+        let find = self.browsers.chrome.read(cx).find_bar(thread, cx);
         let dialog = self
             .browsers.dialog
             .update(cx, |dialog, cx| dialog.card(thread, active.is_some(), cx));
         browser.dialog_drawn.set(dialog.is_some());
         let pointer = browser.pointer.clone();
-        div()
+        self.browser_keys(div(), thread, cx)
+            .track_focus(&browser.keyboard.body)
             .debug_selector(|| "browser-preview".into())
             .flex()
             .flex_col()
@@ -1508,6 +1594,8 @@ impl CockpitView {
                         }
                     })
                     .child(self.annotation_browser_body(thread, body, cx))
+                    .children(start.map(|start| div().absolute().top_0().left_0().size_full().child(start)))
+                    .children(find.map(|bar| div().absolute().top(px(S2)).left_0().right_0().child(bar)))
                     .children(notice.map(|notice| {
                         div()
                             .debug_selector(|| "browser-notice".into())
@@ -1535,7 +1623,15 @@ impl CockpitView {
                                     }))
                             }))
                     }))
-                    .children(dialog),
+                    .children(dialog.map(|dialog| {
+                        div()
+                            .track_focus(&browser.keyboard.over)
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .child(dialog)
+                    })),
             )
             .into_any_element()
     }
@@ -1552,6 +1648,7 @@ impl Browser {
     /// A new tab is being entered: what the window asked before still goes,
     /// but its answer, however late it lands, leaves the new tab be.
     fn begin_new_tab(&mut self) {
+        self.error = None;
         let asked = self.waiting.iter_mut().filter_map(|waiting| match waiting {
             Waiting::Action { lands, .. } => Some(lands),
             _ => None,
@@ -1577,6 +1674,11 @@ impl Browser {
             .iter()
             .find(|tab| Some(tab.id) == self.state.active)
             .filter(|_| !new_tab)
+    }
+
+    /// `shown_tab`'s page, once it is realized.
+    fn shown_page(&self, new_tab: bool) -> Option<&Page> {
+        self.pages.get(&self.shown_tab(new_tab)?.id)
     }
 
     fn sync_documents(&self, cx: &mut Context<CockpitView>, resample: bool) {
@@ -1606,5 +1708,23 @@ fn failed_page(tab: &ferrite_core::browser::Tab, error: String) -> PageState {
         can_forward: tab.can_forward,
         error: Some(error),
         dirty: ferrite_core::browser::Dirty::Unknown,
+    }
+}
+
+/// What the packaged window's key scenario reads of the active page.
+#[cfg(feature = "browser-smoke")]
+#[derive(Debug)]
+pub(super) struct SmokePage {
+    pub(super) title: String,
+    pub(super) zoom: u16,
+    pub(super) found: Option<ferrite_pane::visual::web::Found>,
+    pub(super) dev_tools: bool,
+    web: Entity<WebView>,
+}
+
+#[cfg(feature = "browser-smoke")]
+impl SmokePage {
+    pub(super) fn holds_keyboard(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.web.focus_handle(cx).is_focused(window)
     }
 }

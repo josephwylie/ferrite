@@ -4,7 +4,7 @@
 //! Then a Thread's plan-usage card with its Account section: a Claude
 //! Thread pinned to its second of three accounts, the same Thread
 //! following the active one, a Codex Thread, which has no choice, and a
-//! new chat's draft pinned before its first send.
+//! new chat's draft pinned before its first send; and the Usage page.
 //! Then the self-hosted servers: the page with two, `gpu` shown, added on
 //! this computer; `gpu` added on mac-studio, which hosts it with two slots,
 //! a start and a stop command; the sheet its + puts up refusing a context
@@ -20,9 +20,9 @@
 use ferrite_client::cockpit::{EndpointHome, EndpointThere, SharedEndpoint};
 use ferrite_core::account::{Account, AccountId, AccountLabel, AccountSet, Held, Record, Token};
 use ferrite_core::endpoint::{Address, Endpoint, EndpointName};
-use ferrite_core::protocol::{WireHeldAccount, WireHeldStatus, WireRateLimits, WireRateWindow};
+use ferrite_core::protocol::{WireHeldAccount, WireHeldStatus};
 use ferrite_core::provider::Provider;
-use ferrite_core::MachineId;
+use ferrite_core::{LimitWindow, MachineId, RateLimitWindow, RateLimits};
 use ferrite_settings::accounts::{AccountsInputs, MachineFacts, SignIn};
 use ferrite_ui::frame::settings::PageKey;
 use ferrite_ui::source::Source;
@@ -38,6 +38,7 @@ pub(super) const STATES: &[&str] = &[
     "usage-following",
     "usage-codex",
     "usage-draft",
+    "usage-page",
     "settings-accounts-servers",
     "accounts-server-refused",
     "picker-self-hosted",
@@ -60,6 +61,9 @@ const SHOWN_SERVER: &str = "gpu";
 pub(super) fn build(state: &str) -> (Scene, Setup) {
     if state == "usage-draft" {
         return draft_usage();
+    }
+    if state == "usage-page" {
+        return usage_page();
     }
     if state == "picker-self-hosted" {
         return served_picker();
@@ -168,14 +172,13 @@ fn holding(id: &str, expires_in: i64, status: WireHeldStatus) -> WireHeldAccount
     }
 }
 
-/// A reading of `used`, resetting `resets_in` seconds from now, read
+/// A reading of `window`, `used` of it, resetting `resets_in` seconds from now, read
 /// `read_ago` seconds ago.
-fn window(used: f32, resets_in: u64, read_ago: u64) -> Option<WireRateWindow> {
-    Some(WireRateWindow {
-        used_fraction: used,
-        resets_at: Some(now_s() + resets_in),
+fn window(window: LimitWindow, used: f32, resets_in: u64, read_ago: u64) -> RateLimitWindow {
+    RateLimitWindow {
         saved_at: Some(now_s() - read_ago),
-    })
+        ..RateLimitWindow::new(window, used, Some(now_s() + resets_in))
+    }
 }
 
 fn named(name: &str, plan: &str) -> AccountLabel {
@@ -225,37 +228,36 @@ fn many() -> AccountsInputs {
             Provider::Claude,
             work,
             named("alex@work.example", "Max 20x"),
-            WireRateLimits {
-                five_hour: window(0.22, 2 * 3_600, 120),
-                weekly: window(0.41, 4 * 86_400, 120),
-            },
+            RateLimits::from([
+                window(LimitWindow::five_hour(), 0.22, 2 * 3_600, 120),
+                window(LimitWindow::weekly(), 0.41, 4 * 86_400, 120),
+            ]),
         ),
         (
             Provider::Claude,
             studio,
             named(SHOWN, "Max 5x"),
-            WireRateLimits {
-                five_hour: window(0.08, 3 * 3_600, 3_700),
-                weekly: window(0.93, 2 * 86_400, 3_700),
-            },
+            RateLimits::from([
+                window(LimitWindow::five_hour(), 0.08, 3 * 3_600, 3_700),
+                window(LimitWindow::weekly(), 0.93, 2 * 86_400, 3_700),
+            ]),
         ),
         (
             Provider::Codex,
             Account::Cli,
             AccountLabel::default(),
-            WireRateLimits {
-                five_hour: window(0.35, 3_600, 600),
-                weekly: window(0.62, 5 * 86_400, 600),
-            },
+            RateLimits::from([
+                window(LimitWindow::five_hour(), 0.35, 3_600, 600),
+                window(LimitWindow::weekly(), 0.62, 5 * 86_400, 600),
+            ]),
         ),
         (
             Provider::Gemini,
             Account::Cli,
             AccountLabel::default(),
-            WireRateLimits {
-                five_hour: None,
-                weekly: window(0.12, 6 * 86_400, 900),
-            },
+            RateLimits::from([
+                window(LimitWindow::weekly(), 0.12, 6 * 86_400, 900),
+            ]),
         ),
     ];
     let mut studio_mac = machine("mac-studio", false);
@@ -289,10 +291,10 @@ fn one() -> AccountsInputs {
         Provider::Claude,
         work,
         named("alex@work.example", "Max 20x"),
-        WireRateLimits {
-            five_hour: window(0.18, 4 * 3_600, 300),
-            weekly: window(0.36, 3 * 86_400, 300),
-        },
+        RateLimits::from([
+            window(LimitWindow::five_hour(), 0.18, 4 * 3_600, 300),
+            window(LimitWindow::weekly(), 0.36, 3 * 86_400, 300),
+        ]),
     )];
     AccountsInputs {
         set,
@@ -359,6 +361,20 @@ fn draft_usage() -> (Scene, Setup) {
     (scene, setup)
 }
 
+/// The Usage page with `many()`'s accounts, `alex@work.example` metered
+/// for Opus alone besides, and past 80% of it.
+fn usage_page() -> (Scene, Setup) {
+    let setup: Setup = Box::new(|view, _, cx| {
+        let mut inputs = many();
+        inputs.machines[0].accounts[0]
+            .3
+            .put(window(LimitWindow::weekly().of("Opus"), 0.86, 4 * 86_400, 120));
+        view.accounts_shown = Some(inputs);
+        view.toggle_usage(cx);
+    });
+    (Scene::new("usage-page"), setup)
+}
+
 /// Three Claude accounts on this computer: two held, `alex@work.example`
 /// active and `studio@work.example` past 80% of its week, and the CLI
 /// signed in as `personal@home.example`, with no reading; Codex's CLI.
@@ -373,38 +389,35 @@ fn three() -> AccountsInputs {
         holding("a1-work", 165, WireHeldStatus::Active),
         holding("b2-studio", 245, WireHeldStatus::Active),
     ];
-    let none = WireRateLimits {
-        five_hour: None,
-        weekly: None,
-    };
+    let none = RateLimits::default();
     here.accounts = vec![
         (
             Provider::Claude,
             work,
             named("alex@work.example", "Max 20x"),
-            WireRateLimits {
-                five_hour: window(0.22, 2 * 3_600, 120),
-                weekly: window(0.71, 4 * 86_400, 120),
-            },
+            RateLimits::from([
+                window(LimitWindow::five_hour(), 0.22, 2 * 3_600, 120),
+                window(LimitWindow::weekly(), 0.71, 4 * 86_400, 120),
+            ]),
         ),
         (
             Provider::Claude,
             Account::Held(AccountId::new("b2-studio")),
             named(SHOWN, "Max 5x"),
-            WireRateLimits {
-                five_hour: window(0.08, 3 * 3_600, 600),
-                weekly: window(0.93, 2 * 86_400, 600),
-            },
+            RateLimits::from([
+                window(LimitWindow::five_hour(), 0.08, 3 * 3_600, 600),
+                window(LimitWindow::weekly(), 0.93, 2 * 86_400, 600),
+            ]),
         ),
         (Provider::Claude, Account::Cli, named("personal@home.example", "Pro"), none),
         (
             Provider::Codex,
             Account::Cli,
             AccountLabel::default(),
-            WireRateLimits {
-                five_hour: window(0.35, 3_600, 600),
-                weekly: window(0.62, 5 * 86_400, 600),
-            },
+            RateLimits::from([
+                window(LimitWindow::five_hour(), 0.35, 3_600, 600),
+                window(LimitWindow::weekly(), 0.62, 5 * 86_400, 600),
+            ]),
         ),
     ];
     AccountsInputs {
@@ -574,7 +587,7 @@ fn draft_waiting_for_a_place() -> (Scene, Setup) {
         composer.update(cx, |composer, cx| {
             composer.set("A declined card empties the cart. Keep the cart.".into(), cx)
         });
-        view.bootstrap_draft(cx);
+        view.bootstrap_draft(view.focused(cx), cx);
     });
     (scene, setup)
 }

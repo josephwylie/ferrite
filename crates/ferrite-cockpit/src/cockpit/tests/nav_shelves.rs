@@ -278,7 +278,8 @@ fn the_search_highlight_follows_its_thread_through_live_updates(cx: &mut TestApp
 
 /// The foot: Settings, Pull requests and Usage, `CTL` squares; a Park stands
 /// the undo notice in the free middle, and ⌘Z (the list holding the
-/// keys) revives what it parked.
+/// keys) revives what it parked. Usage stands in the board's place from its
+/// button or its key; the same again, or esc, gives the board back.
 #[gpui::test]
 fn the_foot_offers_undo_for_a_park(cx: &mut TestAppContext) {
     bind_production_keys(cx);
@@ -291,6 +292,19 @@ fn the_foot_offers_undo_for_a_park(cx: &mut TestAppContext) {
         let bounds = cx.debug_bounds(button).expect(button);
         assert_eq!(bounds.size.height, px(ferrite_ui::theme::CTL));
     }
+    let usage = cx.debug_bounds("nav-usage").unwrap().center();
+    let shown = |cx: &mut gpui::VisualTestContext| {
+        tick(cx);
+        cx.debug_bounds("usage-page").is_some()
+    };
+    cx.simulate_click(usage, gpui::Modifiers::none());
+    assert!(shown(cx) && cx.debug_bounds("view-head-usage").is_some());
+    cx.simulate_click(usage, gpui::Modifiers::none());
+    assert!(!shown(cx));
+    cx.simulate_keystrokes("cmd-shift-u");
+    assert!(shown(cx));
+    cx.simulate_keystrokes("escape");
+    assert!(!shown(cx));
     assert!(cx.debug_bounds("nav-undo-notice").is_none());
     view.update(cx, |view, cx| view.park_listed(&[threads[1]], cx));
     tick(cx);

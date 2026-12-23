@@ -22,7 +22,11 @@ mod elicitation;
 pub mod endpoint;
 pub mod handoff;
 pub mod limits;
+#[cfg(any(test, feature = "test-support"))]
+pub mod line_probe;
 mod lines;
+pub(crate) mod listeners;
+pub mod local_servers;
 pub(crate) mod model_cache;
 pub(crate) mod oneshot;
 mod plugins;
@@ -32,10 +36,6 @@ mod readers;
 mod resume;
 pub mod sign_in;
 pub mod update;
-// The Win32 calls are cfg(windows); the pid-selection logic inside is pure
-// and part of the host suite, like `spawn::cmd_shim`.
-#[cfg(any(windows, test))]
-mod job;
 
 /// The most a provider's line buffer keeps between lines (`lines`), and
 /// the size it returns to once a rare huge line (a large tool result) has
@@ -90,6 +90,11 @@ pub trait Session {
             io::ErrorKind::Unsupported,
             "this Session cannot read its account's usage",
         ))
+    }
+    /// Whether the last `read_limits` found nothing because the account's
+    /// sign-in expired or was revoked, where the provider says so.
+    fn sign_in_expired(&self) -> bool {
+        false
     }
     /// The bounded event stream. The pump drains this per frame.
     fn events(&self) -> &Receiver<SessionEvent>;
@@ -197,6 +202,13 @@ pub trait Session {
     /// shim that is the CLI beneath the cmd.exe wrapper, not the ~5MB
     /// wrapper itself.
     fn pid(&self) -> Option<u32> {
+        None
+    }
+
+    /// The job everything it started is in, a handle of the caller's own
+    /// (`local_servers`). `None` where there is none.
+    #[cfg(windows)]
+    fn job(&self) -> Option<std::os::windows::io::OwnedHandle> {
         None
     }
 
@@ -407,6 +419,11 @@ impl Session for ClaudeSession {
         ClaudeSession::pid(self)
     }
 
+    #[cfg(windows)]
+    fn job(&self) -> Option<std::os::windows::io::OwnedHandle> {
+        ClaudeSession::job(self)
+    }
+
     fn freeze(&mut self) -> io::Result<handoff::SessionHandoff> {
         ClaudeSession::freeze(self).map(handoff::SessionHandoff::Cli)
     }
@@ -449,6 +466,9 @@ impl Session for CodexSession {
     }
     fn read_limits(&mut self) -> io::Result<()> {
         CodexSession::read_limits(self)
+    }
+    fn sign_in_expired(&self) -> bool {
+        CodexSession::sign_in_expired(self)
     }
     fn enqueue(&mut self, client_id: &str, text: &str) -> io::Result<()> {
         CodexSession::enqueue(self, client_id, text)
@@ -501,6 +521,11 @@ impl Session for CodexSession {
 
     fn pid(&self) -> Option<u32> {
         CodexSession::pid(self)
+    }
+
+    #[cfg(windows)]
+    fn job(&self) -> Option<std::os::windows::io::OwnedHandle> {
+        CodexSession::job(self)
     }
 
     fn freeze(&mut self) -> io::Result<handoff::SessionHandoff> {
@@ -556,6 +581,11 @@ impl Session for AcpSession {
         AcpSession::pid(self)
     }
 
+    #[cfg(windows)]
+    fn job(&self) -> Option<std::os::windows::io::OwnedHandle> {
+        AcpSession::job(self)
+    }
+
     fn freeze(&mut self) -> io::Result<handoff::SessionHandoff> {
         AcpSession::freeze(self).map(handoff::SessionHandoff::Cli)
     }
@@ -578,6 +608,15 @@ pub struct UsageRead {
     pub turn: Option<&'static str>,
 }
 
+/// Whether `provider`'s Sessions steer (`Session::steers`), before one runs.
+pub(crate) fn steers(provider: ferrite_core::provider::Provider) -> bool {
+    use ferrite_core::provider::Provider;
+    match provider {
+        Provider::Claude | Provider::Codex => true,
+        Provider::Grok | Provider::Gemini => acp::dialect(provider).steers,
+    }
+}
+
 /// How `provider`'s usage is read, or `None` if it cannot be: Grok's CLI
 /// has no read and its turns report none.
 pub fn usage_read(provider: ferrite_core::provider::Provider) -> Option<UsageRead> {
@@ -593,6 +632,20 @@ pub fn usage_read(provider: ferrite_core::provider::Provider) -> Option<UsageRea
         Provider::Codex => Some(read),
         Provider::Grok => grok::DIALECT.fetch_limits.map(|_| read),
         Provider::Gemini => antigravity::DIALECT.fetch_limits.map(|_| read),
+    }
+}
+
+/// Which of the prompts handed over under `ids` conversation `session` shows
+/// its agent read, once its Session is gone. Only Claude keeps a file that
+/// says so and no queue of its own.
+pub(crate) fn prompts_read(
+    provider: ferrite_core::provider::Provider,
+    session: Option<&str>,
+    ids: &[String],
+) -> std::collections::HashSet<String> {
+    match (provider, session) {
+        (ferrite_core::provider::Provider::Claude, Some(session)) => claude::prompts_read(session, ids),
+        _ => Default::default(),
     }
 }
 

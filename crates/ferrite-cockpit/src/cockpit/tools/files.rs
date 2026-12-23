@@ -24,6 +24,7 @@ use ferrite_ui::source::Source;
 use gpui::{AppContext as _, Context, Entity, Window};
 
 use crate::cockpit::context_menu::MenuTarget;
+use crate::cockpit::menu_button::{Door, Edge};
 use crate::cockpit::panel::PanelControl;
 use crate::cockpit::surfaces::SurfaceId;
 use crate::cockpit::CockpitView;
@@ -32,9 +33,15 @@ impl CockpitView {
     /// The window's Files, reading it through a `Source` over the root.
     /// Their events are heard from the first frame (`hear_window`), since
     /// answering ⌘P needs the window.
-    pub(in crate::cockpit) fn new_files(cx: &mut Context<Self>) -> Entity<FilesView> {
+    pub(in crate::cockpit) fn new_files(tree_w: Option<f32>, cx: &mut Context<Self>) -> Entity<FilesView> {
         let inputs = Source::of(&cx.entity(), |root: &Self, _: &(), cx| root.files_inputs(cx));
-        cx.new(|_| FilesView::new(inputs))
+        cx.new(|cx| {
+            let mut files = FilesView::new(inputs);
+            if let Some(tree_w) = tree_w {
+                files.set_tree_w(tree_w, cx);
+            }
+            files
+        })
     }
 
     /// Open `path` in the Files editor for `thread` (at `line`, 1-based),
@@ -103,6 +110,17 @@ impl CockpitView {
             .update(cx, |files, cx| files.open_find(thread, held, window, cx))
     }
 
+    /// Cite what is selected in the shown file, with the keyboard in the
+    /// Panel. Whether there was a selection there.
+    pub(in crate::cockpit) fn cite_open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(thread) = self.panel_thread(cx) else {
+            return false;
+        };
+        self.active_surface(thread) == Some(SurfaceId::Files)
+            && self.panel_keys_held(window, cx)
+            && self.tools.files.update(cx, |files, cx| files.cite_selection(thread, window, cx))
+    }
+
     pub(in crate::cockpit) fn uses_remote_files(&self, thread: ThreadKey, cx: &gpui::App) -> bool {
         self.elsewhere(thread.machine(), cx) || self.tools.files.read(cx).is_remote(thread)
     }
@@ -126,12 +144,11 @@ impl CockpitView {
     /// once its Server has said which Threads it has (F-A5).
     pub(in crate::cockpit) fn sync_working_sets(&mut self, cx: &gpui::App) {
         let cockpit = self.cockpit.read(cx);
-        let live = self
-            .tools.files
-            .read(cx)
+        let files = self.tools.files.read(cx);
+        let live = files
             .working_sets()
             .filter_map(|(thread, set)| Some((cockpit.saved(thread)?, set)));
-        if !self.panel.working_sets.sync(live) {
+        if !self.panel.working_sets.sync(live, files.tree_w()) {
             return;
         }
         let known = cockpit.known_threads();
@@ -153,6 +170,7 @@ impl CockpitView {
     /// conversation, `Open in Files`, a review's line). Pages, a command's
     /// output and what is no text stay with the preview.
     pub(in crate::cockpit) fn redirect_previews_to_files(&mut self, cx: &mut Context<Self>) {
+        self.hand_side_chat_opens(cx);
         let opened: Vec<(ThreadKey, PathBuf, Option<u32>)> = self
             .panes
             .iter()
@@ -181,7 +199,7 @@ impl CockpitView {
         cx: &mut Context<Self>,
     ) {
         match event {
-            FilesEvent::Open { thread, path, keep } => {
+            FilesEvent::Open { thread, path, line, keep } => {
                 // The tree's rows are buttons, which take no focus: the
                 // press still leaves the keyboard with Files.
                 if !self.panel.keys.contains_focused(window, cx) {
@@ -195,9 +213,10 @@ impl CockpitView {
                         self.panes[index].preview(cx).open(path.clone(), None, &[], None, window, cx);
                         cx.notify();
                     }
-                    _ => self.open_in_files(*thread, path.clone(), None, *keep, cx),
+                    _ => self.open_in_files(*thread, path.clone(), *line, *keep, cx),
                 }
             }
+            FilesEvent::Search { thread, query } => self.search_files(*thread, query.clone(), cx),
             FilesEvent::ShowChanges { thread, path } => self.show_changes_of(*thread, path, cx),
             FilesEvent::Attach { thread, path, remote } => {
                 if let Some(index) = self.pane_for(*thread) {
@@ -214,14 +233,43 @@ impl CockpitView {
                 }
                 cx.notify();
             }
+            FilesEvent::Cite { thread, quote } => {
+                if let Some(index) = self.pane_for(*thread) {
+                    self.focus_pane(index, cx);
+                    let reply = ferrite_core::replies::Reply::new(quote.clone(), "");
+                    self.panes[index]
+                        .composer(cx)
+                        .update(cx, |composer, cx| composer.cite_with_comment(reply, None, cx));
+                }
+                cx.notify();
+            }
             FilesEvent::Menu { thread, at } => {
                 self.open_context_menu(MenuTarget::File(*thread), *at, cx)
+            }
+            FilesEvent::MoreButton { thread } => {
+                self.toggle_door(Door::new(MenuTarget::FilesMore(*thread), Edge::Right), cx)
             }
             FilesEvent::More { thread, at } => {
                 self.open_context_menu(MenuTarget::FilesMore(*thread), *at, cx)
             }
             FilesEvent::Closed { thread, path, at } => self.file_tab_closed(*thread, path, *at, window, cx),
         }
+    }
+
+    /// Search `thread`'s checkout for `query`, where the checkout is.
+    fn search_files(&mut self, thread: ThreadKey, query: String, cx: &mut Context<Self>) {
+        let Some(root) = self.thread_path(thread, cx) else {
+            return;
+        };
+        let asked = self
+            .cockpit
+            .update(cx, |cockpit, _| cockpit.search_repo(thread.machine(), &root, &query));
+        let files = self.tools.files.clone();
+        cx.spawn(async move |_, cx| {
+            let answer = ferrite_ui::answer::answered(asked, cx).await.map_err(|error| error.to_string());
+            files.update(cx, |files, cx| files.land_search(thread, &query, answer, cx));
+        })
+        .detach();
     }
 
     /// Everything Files draws from: the Thread whose Panel shows it.
@@ -234,6 +282,7 @@ impl CockpitView {
                 _ => None,
             }),
             changes: self.tools.changes.clone(),
+            more: self.doors().door(MenuTarget::FilesMore(thread)),
         })
     }
 

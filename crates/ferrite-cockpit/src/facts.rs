@@ -260,12 +260,25 @@ impl Facts {
 
     /// Adopt what `gh` said about the Thread's PR. Whether its label moved.
     pub fn pr_answered(&mut self, thread: ThreadKey, reading: Option<PullRequest>) -> bool {
-        self.threads.entry(thread).or_default().pr.answered(reading)
+        let facts = self.threads.entry(thread).or_default();
+        facts.pr.answered(reading, facts.branch.clone())
+    }
+
+    /// `gh` could not read the Thread's PR (`PrReading::unanswered`).
+    pub fn pr_unanswered(&mut self, thread: ThreadKey) {
+        let facts = self.threads.entry(thread).or_default();
+        facts.pr.unanswered(facts.branch.as_ref());
     }
 
     /// The Thread's last PR reading.
     pub fn pr(&self, thread: ThreadKey) -> Option<&PullRequest> {
         self.get(thread)?.pr.reading.as_ref()
+    }
+
+    /// Whether an answer about the Thread's PR is on its way.
+    #[cfg(test)]
+    pub fn asking_pr(&self, thread: ThreadKey) -> bool {
+        self.get(thread).is_some_and(|facts| facts.pr.checking)
     }
 
     /// The watch on the Thread's PR (`pr`), while the Server watches it.

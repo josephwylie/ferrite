@@ -25,8 +25,8 @@ mod work_row;
 pub(crate) use agents::{is_agent, render_agent, render_agent_steps, AgentStepsCx, AgentRowCx};
 pub use agents::{AgentClock, AgentFace, AgentFaces, AgentRun, Elsewhere};
 pub use background_work::{
-    background_work_line, inline_action, inline_button, now_line, present as present_background_work,
-    BackgroundTask, NowLine, WorkKind,
+    background_tree, background_work_line, inline_action, inline_button, now_line,
+    present as present_background_work, BackgroundTask, Branch, BranchPress, NowLine, WorkKind,
 };
 pub use block::{code, Grid};
 #[cfg(any(test, feature = "test-support"))]
@@ -41,13 +41,15 @@ use composer::{composer_card, head_face, ComposerStack};
 pub use composer::in_column;
 pub use menus::{menu_popover, menu_row, picker_row, MenuRow};
 use output::{call_body, render_diff, running_tests, step_diff, step_diff_lines};
-pub use output::{diff_number_cells, test_elbow, trail_diff_stat, DiffKind, DiffPaint, TestElbow};
+pub use output::{diff_number_cells, shell, test_elbow, trail_diff_stat, DiffKind, DiffPaint, Shell, TestElbow};
 pub use prompt::{prompt_text, PromptText};
-pub(crate) use text::{collect_block_text, collect_group_text, group_live, group_tools, is_agent_steps};
+pub(crate) use text::{
+    collect_block_text, collect_group_text, group_live, group_tools, is_agent_steps, FileNames, LONE_FILE,
+};
 pub use turn_end::{failure_strip, strip_button};
 pub use usage::{
-    account_section, compact_count, context_ink, context_reading, plan_usage_card, plan_usage_fraction,
-    plan_usage_popover, plan_usage_ring, reset_label, usage_ink, AccountChoice, AccountChoices, PlanUsage,
+    account_section, compact_count, context_window, plan_usage_card, plan_usage_fraction,
+    plan_usage_ring, reset_label, usage_ink, AccountChoice, AccountChoices, PlanUsage,
 };
 pub(crate) use work_row::{StepControl, StepPress};
 pub(crate) use working::{starting_line, turn_fold, FoldFace, TurnHeading};
@@ -78,7 +80,7 @@ use gpui::{
     HighlightStyle, SharedString, Stateful, Styled, StyledText,
 };
 use std::collections::{HashMap, HashSet};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use crate::composer::Composer;
 use crate::decision;
@@ -196,6 +198,8 @@ pub enum DisclosureId {
     /// A long prompt's clamp, opened (`pane::prompt_clamps`), or a wake's
     /// row, opened to its whole text.
     Prompt(BlockId),
+    /// The clamp of a long message not read yet, by its id in the queue.
+    Unread(std::rc::Rc<str>),
 }
 impl From<&str> for DisclosureId {
     fn from(call: &str) -> Self {
@@ -234,6 +238,8 @@ pub struct DraftBinding {
     /// A failed bootstrap's words, shown where the band is. The Pane stays
     /// draft and the prompt stays in the Composer.
     pub error: Option<SharedString>,
+    /// The words of a first send that waits for its files to upload.
+    pub landing: Option<String>,
 }
 
 /// The band's chips, in tab order: the model (its effort a submenu
@@ -566,9 +572,16 @@ impl PaneView {
         self.disclosure.target.as_ref()
     }
 
-    pub fn prune_tools(&mut self, calls: &HashSet<DisclosureId>) {
+    /// Forget every disclosure but `calls`. A message opened while it was
+    /// unread stays open as the prompt it became, which `read` names.
+    pub fn prune_tools(&mut self, calls: &HashSet<DisclosureId>, read: Vec<(std::rc::Rc<str>, BlockId)>) {
         let expanded = self.disclosure.expanded.clone();
         let target = self.disclosure.target.clone();
+        for (unread, prompt) in read {
+            if self.disclosure.expanded.remove(&DisclosureId::Unread(unread)) {
+                self.disclosure.expanded.insert(DisclosureId::Prompt(prompt));
+            }
+        }
         self.disclosure.expanded.retain(|call| calls.contains(call));
         if self
             .disclosure
@@ -672,7 +685,7 @@ pub(crate) struct PaneCtx<'a> {
     pub focused: bool,
     /// The Main Subject's pending Decision.
     pub decision: Option<&'a Decision>,
-    pub queued: &'a [ferrite_core::prompt_queue::QueueItem],
+    pub queued: Vec<&'a ferrite_core::prompt_queue::QueueItem>,
     pub suggestion: Option<&'a str>,
     /// Native files hover this Pane (`PaneFacts::drop_target`).
     pub drop_target: bool,
@@ -721,7 +734,7 @@ pub fn render_pane(
         transcript,
         focused,
         decision,
-        queued: thread.queue(),
+        queued: thread.waiting_turns().collect(),
         suggestion: thread.suggestion(),
         drop_target,
         attachments,
@@ -796,7 +809,7 @@ fn composer_slot(cx: &mut PaneCtx) -> Option<AnyElement> {
             Some(cx.transcript),
             ComposerStack {
                 decision: cx.decision,
-                queued: cx.queued,
+                queued: std::mem::take(&mut cx.queued),
                 attachments: cx.attachments.take(),
                 menu: cx.menu.take(),
                 draft: false,
@@ -915,7 +928,7 @@ pub fn render_draft(view: &PaneView, state: DraftState<'_>) -> impl IntoElement 
         None,
         ComposerStack {
             decision: None,
-            queued: &[],
+            queued: Vec::new(),
             attachments,
             menu,
             draft: true,
@@ -939,10 +952,12 @@ pub fn render_draft(view: &PaneView, state: DraftState<'_>) -> impl IntoElement 
 }
 
 /// What an empty Thread's or a draft's hero asks: what should be built in
-/// its Project, or what to work on in a scratch Thread, which has none.
+/// its Project, or what to work on in a scratch Thread, which has none. A
+/// side chat's says what it is for.
 pub enum Hero {
     Project(SharedString),
     Scratch,
+    SideChat,
 }
 
 /// A draft's, an empty Thread's or the empty board's centre, the
@@ -1003,6 +1018,7 @@ fn start_hero(hero: Hero, height: f32) -> Div {
         Hero::Project(project) if height < theme::HERO_SHORT_WINDOW => project,
         Hero::Project(project) => format!("What should we build in {project}?").into(),
         Hero::Scratch => components::GREETING.into(),
+        Hero::SideChat => "Ask a quick question".into(),
     };
     components::ask_heading()
         .debug_selector(|| "start-hero".into())
@@ -1492,15 +1508,21 @@ pub fn init_components(cx: &mut gpui::App) {
 mod tests {
     use super::*;
     use super::output::{diff_rows, hunk_rows, DiffRow};
+    use std::time::UNIX_EPOCH;
     use ferrite_core::docview::Instruments;
+    use ferrite_core::prompt_queue::FollowUp;
     use ferrite_core::provider::Provider;
-    /// A multi-line queued prompt reads as one line in its one-line row.
+    /// A multi-line queued prompt reads as one line in its one-line row,
+    /// its files by name.
     #[test]
     fn a_queued_prompt_previews_on_one_line() {
+        use ferrite_core::prompt_files::compose;
+        let files = ["shot.png", "note.txt"].map(|name| std::env::temp_dir().join(name));
         assert_eq!(
-            queued_preview("try again...\n@\"/tmp/shot.png\"\r\n\n  thanks "),
-            "try again... @\"/tmp/shot.png\" thanks"
+            queued_preview(&compose("try again...\r\n\n  thanks", &files)),
+            "try again... thanks \u{b7} shot.png, note.txt"
         );
+        assert_eq!(queued_preview(&compose("", &files[..1])), "shot.png");
     }
     /// The placeholder carries one key hint at most (ADR 0014): a
     /// prediction's accept key, the one thing about it the line cannot
@@ -1508,7 +1530,7 @@ mod tests {
     #[test]
     fn the_placeholder_carries_the_one_key_hint() {
         let live = Transcript::default();
-        assert!(!placeholder(false, false, Some(&live), None).accept);
+        assert!(!placeholder(false, false, Some(&live), None, FollowUp::Steer).accept);
         let mut answered = Transcript::default();
         answered.apply(Input::Prompt("fix the decoder".into()));
         answered.apply(Input::Event(SessionEvent::TextDelta {
@@ -1519,11 +1541,11 @@ mod tests {
             cost_usd: None,
         }));
         assert_eq!(
-            placeholder(false, false, Some(&answered), Some("Run the tests")).text(),
+            placeholder(false, false, Some(&answered), Some("Run the tests"), FollowUp::Steer).text(),
             "Run the tests \u{21e5} Tab"
         );
         assert_eq!(
-            placeholder(false, true, None, Some("Run the tests")).text(),
+            placeholder(false, true, None, Some("Run the tests"), FollowUp::Steer).text(),
             "Ask anything. @ files, $ skills, / commands",
             "a draft has no conversation to predict from"
         );
@@ -1845,6 +1867,7 @@ mod tests {
                     note: None,
                     earlier: None,
                     parent: None,
+                    unread: Vec::new(),
                     queued: 0,
                 },
                 crate::transcript::TranscriptBody {
@@ -3071,9 +3094,10 @@ mod tests {
     fn rate_limit_resets_read_as_wall_times_inside_their_window() {
         let now = UNIX_EPOCH + Duration::from_secs(1_000_000);
         let after = |seconds: u64| Some(1_000_000 + seconds);
-        let week = Duration::from_secs(7 * 86_400);
-
-        let label = |at| reset_label(at, week, now).map(|label| label.to_string());
+        let label = |at| {
+            let week = ferrite_core::RateLimitWindow::new(ferrite_core::LimitWindow::weekly(), 0.5, at);
+            reset_label(&week, now).map(|label| label.to_string())
+        };
         assert_eq!(label(None), None, "an unreported reset reads nothing");
         assert_eq!(label(after(0)), None, "a reset due now is already past");
         let at = UNIX_EPOCH + Duration::from_secs(1_000_000 + 4 * 86_400);
@@ -3102,6 +3126,7 @@ mod tests {
     fn card_counts_read_compactly() {
         assert_eq!(compact_count(640), "640");
         assert_eq!(compact_count(1_500), "1.5k");
+        assert_eq!(compact_count(3_400_000_000), "3.4B");
         assert_eq!(compact_count(2_000), "2k");
         assert_eq!(compact_count(64_000), "64k");
         assert_eq!(compact_count(109_900), "109.9k");
@@ -3191,28 +3216,12 @@ mod tests {
     /// the provider reports none.
     #[test]
     fn the_usage_ring_reads_the_fullest_plan_window() {
-        use ferrite_core::transcript::RateLimits;
-        use ferrite_core::RateLimitWindow;
-        let window = |used_fraction| RateLimitWindow {
-            used_fraction,
-            resets_at: None,
-        };
-        assert_eq!(plan_usage_fraction(RateLimits::default()), None);
-        assert_eq!(
-            plan_usage_fraction(RateLimits {
-                five_hour: Some(window(0.2)),
-                weekly: Some(window(0.6)),
-            }),
-            Some(0.6)
-        );
-        assert_eq!(
-            plan_usage_fraction(RateLimits {
-                five_hour: Some(window(1.4)),
-                weekly: None,
-            }),
-            Some(1.0),
-            "clamped"
-        );
+        use ferrite_core::{LimitWindow, RateLimitWindow, RateLimits};
+        let five_hour = |used| RateLimitWindow::new(LimitWindow::five_hour(), used, None);
+        let opus = |used| RateLimitWindow::new(LimitWindow::weekly().of("Opus"), used, None);
+        assert_eq!(plan_usage_fraction(&RateLimits::default()), None);
+        assert_eq!(plan_usage_fraction(&RateLimits::from([five_hour(0.2), opus(0.6)])), Some(0.6));
+        assert_eq!(plan_usage_fraction(&RateLimits::from([five_hour(1.4)])), Some(1.0), "clamped");
     }
 
     /// Claude's three placeholders: the first prompt (a draft's, an empty
@@ -3225,7 +3234,7 @@ mod tests {
     fn the_placeholder_says_what_the_pane_is_waiting_on() {
         let empty = Transcript::default();
         assert_eq!(
-            placeholder(false, false, Some(&empty), None).text(),
+            placeholder(false, false, Some(&empty), None, FollowUp::Steer).text(),
             "Ask anything. @ files, $ skills, / commands",
             "an empty Thread asks for its first prompt, as a draft does"
         );
@@ -3236,11 +3245,11 @@ mod tests {
             cost_usd: None,
         }));
         assert_eq!(
-            placeholder(false, false, Some(&live), None).text(),
+            placeholder(false, false, Some(&live), None, FollowUp::Steer).text(),
             "Ask anything. @ files, $ skills, / commands"
         );
         assert_eq!(
-            placeholder(true, false, Some(&live), None).text(),
+            placeholder(true, false, Some(&live), None, FollowUp::Steer).text(),
             "Ask anything. @ files, $ skills, / commands"
         );
         let mut running = Transcript::default();
@@ -3249,13 +3258,17 @@ mod tests {
             text: "Looking".into(),
         }));
         assert_eq!(
-            placeholder(false, false, Some(&running), None).text(),
+            placeholder(false, false, Some(&running), None, FollowUp::Steer).text(),
             "\u{21b5} to steer this turn"
         );
         assert_eq!(
-            placeholder(true, false, Some(&running), None).text(),
+            placeholder(true, false, Some(&running), None, FollowUp::Steer).text(),
             "\u{21b5} to steer this turn",
             "a Decision mid-turn leaves the turn to steer"
+        );
+        assert_eq!(
+            placeholder(false, false, Some(&running), None, FollowUp::Queue).text(),
+            "\u{21b5} to queue"
         );
 
         let mut closed = Transcript::default();
@@ -3264,11 +3277,11 @@ mod tests {
             reason: "the CLI exited".into(),
         }));
         assert_eq!(
-            placeholder(false, false, Some(&closed), None).text(),
+            placeholder(false, false, Some(&closed), None, FollowUp::Steer).text(),
             "Ask anything. @ files, $ skills, / commands"
         );
         assert_eq!(
-            placeholder(false, true, None, None).text(),
+            placeholder(false, true, None, None, FollowUp::Steer).text(),
             "Ask anything. @ files, $ skills, / commands"
         );
 
@@ -3284,26 +3297,26 @@ mod tests {
             cost_usd: None,
         }));
         assert_eq!(
-            placeholder(false, false, Some(&answered), Some("Run the tests")).head,
+            placeholder(false, false, Some(&answered), Some("Run the tests"), FollowUp::Steer).head,
             "Run the tests"
         );
         // A Decision and a dead Session both outrank it.
         assert_eq!(
-            placeholder(true, false, Some(&answered), Some("Run the tests")).text(),
+            placeholder(true, false, Some(&answered), Some("Run the tests"), FollowUp::Steer).text(),
             "Ask anything. @ files, $ skills, / commands"
         );
         assert_eq!(
-            placeholder(false, false, Some(&closed), Some("Run the tests")).text(),
+            placeholder(false, false, Some(&closed), Some("Run the tests"), FollowUp::Steer).text(),
             "Ask anything. @ files, $ skills, / commands"
         );
 
         // No line names a message or ends in an ellipsis.
         for ghost in [
-            placeholder(false, false, Some(&live), None),
-            placeholder(true, false, Some(&live), None),
-            placeholder(false, false, Some(&running), None),
-            placeholder(false, false, Some(&closed), None),
-            placeholder(false, true, None, None),
+            placeholder(false, false, Some(&live), None, FollowUp::Steer),
+            placeholder(true, false, Some(&live), None, FollowUp::Steer),
+            placeholder(false, false, Some(&running), None, FollowUp::Steer),
+            placeholder(false, false, Some(&closed), None, FollowUp::Steer),
+            placeholder(false, true, None, None, FollowUp::Steer),
         ] {
             let text = ghost.text();
             assert!(!text.contains("message"), "{text}");
@@ -3342,14 +3355,6 @@ mod tests {
             composer_queue_height(9),
             (1 + theme::QUEUE_ROWS_SHOWN) as f32 * theme::ROW
         );
-    }
-
-    /// The context meter fills in `TEXT_2`, then yellow, then red.
-    #[test]
-    fn the_context_meter_fills_by_state() {
-        assert_eq!(context_ink(0.27), TEXT_2);
-        assert_eq!(context_ink(0.61), WARN);
-        assert_eq!(context_ink(0.90), DANGER);
     }
 
     /// Usage is neutral until it runs tight: colour is state.

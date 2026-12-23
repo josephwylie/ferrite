@@ -46,6 +46,8 @@ mod demo {
 mod entry;
 mod github_images;
 mod menus;
+#[cfg(any(feature = "headless", test))]
+mod run_credentials;
 #[cfg(all(windows, feature = "cef"))]
 mod windows_bootstrap;
 
@@ -313,6 +315,7 @@ pub fn launch() {
                             version: env!("CARGO_PKG_VERSION").into(),
                         },
                         renderer: Some(renderer),
+                        browser: cfg!(feature = "cef"),
                         driven: false,
                         bridge: ferrite_core::machine::Bridge::for_machine,
                     },

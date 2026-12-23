@@ -165,7 +165,8 @@ impl CockpitView {
     }
 
     /// The Pane that now shows `subject`, its saved history asked for
-    /// without resuming the provider.
+    /// without resuming the provider. A side chat's shows its agent alone:
+    /// it has no head to leave a subagent by.
     fn take_subject(
         &mut self,
         thread: ThreadKey,
@@ -173,6 +174,9 @@ impl CockpitView {
         cx: &mut Context<Self>,
     ) -> Option<usize> {
         let index = self.pane_for(thread)?;
+        if self.panel.side_chat.read(cx).owns(thread) {
+            return None;
+        }
         let open = self.cockpit.read(cx).thread(thread)?;
         let subject = open.activity().canonical_subject(&subject);
         let generation = open.activity().subject(&subject)?.revision();
@@ -233,24 +237,23 @@ impl CockpitView {
     ) {
         match answered {
             Ok(true) => {
-                if let Some(index) = self.pane_for(thread) {
+                if let Some(pane) = self.conversation(thread) {
                     let pending = self.cockpit.read(cx).thread(thread).is_some_and(|open| {
                         open.pending_decisions().iter().any(|p| &p.handle == handle)
                     });
                     if !pending {
-                        let pane = self.panes[index].identity;
+                        let identity = pane.read(cx).identity;
                         self.decisions
-                            .update(cx, |decisions, _| decisions.forget(pane, handle));
+                            .update(cx, |decisions, _| decisions.forget(identity, handle));
                     }
-                    let value = None;
-                    self.panes[index].update(cx, |pane, _| pane.request_error = value);
+                    pane.update(cx, |pane, _| pane.request_error = None);
                 }
             }
             Ok(false) => {}
             Err(error) => {
-                if let Some(index) = self.pane_for(thread) {
+                if let Some(pane) = self.conversation(thread) {
                     let value = Some((handle.clone(), error.to_string()));
-                    self.panes[index].update(cx, |pane, _| pane.request_error = value);
+                    pane.update(cx, |pane, _| pane.request_error = value);
                 }
             }
         }
@@ -258,31 +261,25 @@ impl CockpitView {
         cx.notify();
     }
 
-    /// The Decision cards this Pane's selected Subject shows, as a snapshot
-    /// of the cockpit: the requests, their owner's provider and context,
-    /// and the Pane's forms. They scroll with the transcript's rows.
-    pub(super) fn decision_cards(&self, index: usize, cx: &gpui::App) -> Option<Cards> {
-        let subject = self.panes.get(index)?.read(cx).selected.clone();
-        self.decision_inputs(index, &subject, cx)
+    /// Whether `pane` shows `request`: a Pane its selected Subject's, a
+    /// side chat every one its fork asks, as it has no view of a subagent.
+    fn shows_request(&self, pane: &PaneView, request: &PendingDecision, cx: &gpui::App) -> bool {
+        shown_on(pane, request)
+            || pane.thread().is_some_and(|thread| self.panel.side_chat.read(cx).owns(thread))
     }
 
-    /// The cards of `subject`'s requests, answered through Pane `index`'s
-    /// forms: the Pane that holds the Thread, so a compact view of an agent
-    /// and the Pane showing it fill in one form.
-    pub(super) fn decision_inputs(
-        &self,
-        index: usize,
-        subject: &Subject,
-        cx: &gpui::App,
-    ) -> Option<Cards> {
-        let pane = self.panes.get(index)?;
+    /// The Decision cards `pane` shows, as a snapshot of the cockpit: the
+    /// requests, their owner's provider and context, and the Pane's forms.
+    /// They scroll with the transcript's rows.
+    pub(super) fn decision_cards(&self, pane: &Entity<PaneView>, cx: &gpui::App) -> Option<Cards> {
+        let pane = pane.read(cx);
         let thread = pane.thread()?;
         let open = self.cockpit.read(cx).thread(thread)?;
         let activity = open.activity();
         let requests: Vec<(PendingDecision, bool)> = activity
             .pending_decisions()
             .iter()
-            .filter(|request| shown_for(subject, request))
+            .filter(|request| self.shows_request(pane, request, cx))
             .map(|request| {
                 // An async question asks while its agent works on.
                 let working = !request.decision.blocks_execution()
@@ -349,9 +346,9 @@ impl CockpitView {
                 .workspace()
                 .map(|workspace| workspace.cwd().to_path_buf()),
             reading: self.prefs.settings.reading_size,
-            rich: pane.read(cx).rich.clone(),
+            rich: pane.rich.clone(),
             forms: self.decisions.read(cx).forms(pane.identity)?.clone(),
-            request_error: pane.read(cx).request_error.clone(),
+            request_error: pane.request_error.clone(),
             narrow: false,
             requests,
             kept_in: None,
@@ -365,21 +362,21 @@ impl CockpitView {
         fields: &[ferrite_core::FormField],
         cx: &mut Context<Self>,
     ) {
-        let Some(index) = self.pane_for(thread) else {
+        let Some(pane) = self.conversation(thread) else {
             return;
         };
-        let pane = self.panes[index].identity;
+        let identity = pane.read(cx).identity;
         let Some(values) = self
             .decisions
             .read(cx)
-            .forms(pane)
+            .forms(identity)
             .and_then(|forms| forms.form_values(handle, fields, cx))
         else {
             return;
         };
         if let Err(error) = ferrite_core::validate_form(fields, &values) {
             let value = Some((handle.clone(), error));
-            self.panes[index].update(cx, |pane, _| pane.request_error = value);
+            pane.update(cx, |pane, _| pane.request_error = value);
             cx.notify();
             return;
         }
@@ -387,15 +384,10 @@ impl CockpitView {
     }
 
     pub(super) fn clear_request_error(&mut self, thread: ThreadKey, handle: &DecisionHandle, cx: &mut gpui::App) {
-        if let Some(index) = self.pane_for(thread) {
-            if self.panes[index]
-                .read(cx).request_error
-                .as_ref()
-                .is_some_and(|(failed, _)| failed == handle)
-            {
-                let value = None;
-                self.panes[index].update(cx, |pane, _| pane.request_error = value);
-            }
+        if let Some(pane) = self.conversation(thread) {
+            pane.update(cx, |pane, _| {
+                pane.request_error.take_if(|(failed, _)| failed == handle);
+            });
         }
     }
 
@@ -409,14 +401,14 @@ impl CockpitView {
         quiet: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(index) = self.pane_for(thread) else {
+        let Some(pane) = self.conversation(thread) else {
             return false;
         };
-        let pane = self.panes[index].identity;
+        let identity = pane.read(cx).identity;
         let Some(answers) = self
             .decisions
             .read(cx)
-            .forms(pane)
+            .forms(identity)
             .and_then(|forms| forms.question_answers(handle, cx))
         else {
             return false;
@@ -424,7 +416,7 @@ impl CockpitView {
         if !decision::answered(&answers) {
             if !quiet {
                 let error = (handle.clone(), "Answer each question before sending.".into());
-                self.panes[index].update(cx, |pane, _| pane.request_error = Some(error));
+                pane.update(cx, |pane, _| pane.request_error = Some(error));
                 cx.notify();
             }
             return false;
@@ -433,31 +425,29 @@ impl CockpitView {
         true
     }
 
-    /// ↵ on an empty Main Composer line: send the question this Pane shows
-    /// when every one of its questions is answered. False leaves the key to
-    /// the Composer (an empty line's ↵ takes a held prompt back).
-    pub(super) fn send_ready_question(&mut self, cx: &mut Context<Self>) -> bool {
-        let index = self.focused(cx);
-        let Some(request) = self.shown_request(index, cx) else {
+    /// ↵ on `pane`'s empty line: send the question it shows when every one
+    /// of its questions is answered. False leaves the key to the Composer
+    /// (an empty line's ↵ takes a held prompt back).
+    pub(super) fn send_ready_question(&mut self, pane: &Entity<PaneView>, cx: &mut Context<Self>) -> bool {
+        let Some(request) = self.shown_request(pane, cx) else {
             return false;
         };
         if request.submitting || pane::questions_of(&request.decision).is_none() {
             return false;
         }
-        let thread = self.panes[index].thread().expect("a request has a Thread");
+        let thread = pane.read(cx).thread().expect("a request has a Thread");
         self.send_question_form(thread, &request.handle, true, cx)
     }
 
-    /// The first request this Pane's selected Subject shows — the one its
-    /// digit keys pick in.
-    pub(super) fn shown_request(&self, index: usize, cx: &gpui::App) -> Option<PendingDecision> {
-        let pane = self.panes.get(index)?;
+    /// The first request `pane` shows, the one its digit keys pick in.
+    pub(super) fn shown_request(&self, pane: &Entity<PaneView>, cx: &gpui::App) -> Option<PendingDecision> {
+        let pane = pane.read(cx);
         self.cockpit
             .read(cx)
             .thread(pane.thread()?)?
             .pending_decisions()
             .iter()
-            .find(|request| shown_on(pane.read(cx), request))
+            .find(|request| self.shows_request(pane, request, cx))
             .cloned()
     }
 
@@ -483,38 +473,21 @@ impl CockpitView {
         })
     }
 
-    /// What the cards of Pane `index` kept goes with each Decision its
-    /// Thread no longer waits on.
-    pub(super) fn prune_request_forms(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(thread) = self.panes[index]
-            .thread()
-            .and_then(|id| self.cockpit.read(cx).thread(id))
-        else {
+    /// What `thread`'s cards kept goes with each Decision it no longer
+    /// waits on.
+    pub(super) fn prune_request_forms(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
+        let Some(open) = self.cockpit.read(cx).thread(thread) else {
             return;
         };
-        let pending = thread.pending_decisions();
-        let pane = self.panes[index].identity;
-        if let Some(forms) = self.decisions.read(cx).forms(pane) {
+        let pending = open.pending_decisions();
+        if let Some(forms) = self.decisions.read(cx).forms(PaneIdentity::Thread(thread)) {
             forms.retain(|handle| pending.iter().any(|request| &request.handle == handle));
         }
     }
 
-    pub(super) fn answer_subject(&mut self, answer: Answer, cx: &mut Context<Self>) {
-        let index = self.focused(cx);
-        let Some(thread) = self.panes.get(index).and_then(|pane| pane.thread()) else {
-            return;
-        };
-        let Some(request) =
-            self.cockpit
-                .read(cx)
-                .thread(thread)
-                .and_then(|thread| {
-                    thread.pending_decisions().iter().find(|request| {
-                        request.subject.as_ref() == Some(&self.panes[index].read(cx).selected)
-                    })
-                })
-                .cloned()
-        else {
+    /// Answer the request `pane` shows.
+    pub(super) fn answer_shown(&mut self, pane: &Entity<PaneView>, answer: Answer, cx: &mut Context<Self>) {
+        let Some((thread, request)) = pane.read(cx).thread().zip(self.shown_request(pane, cx)) else {
             return;
         };
         self.answer_request(thread, request, answer, cx);

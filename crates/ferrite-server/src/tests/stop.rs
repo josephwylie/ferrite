@@ -189,6 +189,7 @@ fn at_work(peer: &mut Peer) -> (ThreadId, doorbell::Sender<SessionEvent>) {
             thread,
             text: "and then this".into(),
             prompt_id: None,
+            follow_up: Default::default(),
         })
         .unwrap();
     let client_id = peer.queued.lock().unwrap()[0].clone();

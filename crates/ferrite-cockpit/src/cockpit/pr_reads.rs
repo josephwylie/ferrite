@@ -1,12 +1,19 @@
 //! When the window asks `gh` for a Thread's PR on its own: as the Thread
 //! is focused, and each time its work may have moved its git or forge
-//! state (`Transcript::published`, HD27).
+//! state (`Transcript::published`, HD27); and while the PR the Panel shows
+//! has checks still running.
 //!
 //! Only the root's pump writes what it remembers, and only the root asks,
 //! so it is a plain struct on the root (ADR 0041). The reading itself is
 //! the Facts' (`ask_pr`, `pr_answered`).
 
+use std::time::Instant;
+
+use ferrite_core::pull_request::{PrSource, PrTarget};
+use ferrite_prs::pull_request::PrAsk;
+
 use super::*;
+use crate::pr::AUTO_EVERY;
 
 #[derive(Default)]
 pub(super) struct PrReads {
@@ -16,6 +23,8 @@ pub(super) struct PrReads {
     /// Each Thread's `Transcript::published` as last seen: when it moves,
     /// its PR is read again at once.
     published: std::collections::HashMap<ThreadKey, u64>,
+    /// The shown PR whose checks run, and when it was last read for them.
+    running: Option<(PrTarget, Instant)>,
     /// The PR reads `check_pr` would have sent `gh`: (Thread, manual).
     #[cfg(test)]
     pub(crate) asked: Vec<(ThreadKey, bool)>,
@@ -40,6 +49,17 @@ impl PrReads {
             .is_some_and(|seen| seen != count)
     }
 
+    /// `running` is the shown PR whose checks run at `now`: whether to read
+    /// it again, `AUTO_EVERY` since it was seen running or last read.
+    fn checks_due(&mut self, running: Option<PrTarget>, now: Instant) -> bool {
+        let since = self.running.filter(|(target, _)| Some(*target) == running).map(|(_, at)| at);
+        let due = since.is_some_and(|at| now.saturating_duration_since(at) >= AUTO_EVERY);
+        if due || since.is_none() {
+            self.running = running.map(|target| (target, now));
+        }
+        due
+    }
+
     /// Forget every Thread `keep` lets go.
     pub(super) fn retain_threads(&mut self, keep: impl Fn(ThreadKey) -> bool) {
         self.published.retain(|thread, _| keep(*thread));
@@ -57,8 +77,27 @@ impl CockpitView {
     /// whose work published since, have their PR read.
     pub(super) fn pace_pr_reads(&mut self, cx: &mut Context<Self>) {
         self.refresh_published(cx);
-        if let Some(thread) = self.pr_reads.focus_moved(self.focused_thread(cx)) {
+        if let Some(thread) = self.pr_reads.focus_moved(self.board_thread(cx)) {
             self.check_pr(thread, false, cx);
+        }
+        self.poll_running_checks(cx);
+    }
+
+    /// The shown PR is read again now and then while its checks run. As
+    /// they end, the nav's reading of it is asked for too.
+    fn poll_running_checks(&mut self, cx: &mut Context<Self>) {
+        let shown = self.shown_pr(cx);
+        let running = shown.filter(|target| self.pull_request.read(cx).checks_run(*target));
+        let watched = self.pr_reads.running.map(|(target, _)| target);
+        let now = cx.background_executor().now();
+        if let Some(target) = running.filter(|_| self.pr_reads.checks_due(running, now)) {
+            self.read_pr_snapshot(target, PrAsk::Quietly, cx);
+        }
+        if running.is_none() {
+            self.pr_reads.running = None;
+            if let Some(PrSource::Thread(thread)) = watched.filter(|_| watched == shown).map(|target| target.source) {
+                self.check_pr(thread, false, cx);
+            }
         }
     }
 
@@ -71,6 +110,11 @@ impl CockpitView {
         if manual {
             self.refresh_pr_tab(thread, cx);
         }
+        self.ask_branch_pr(thread, manual, cx);
+    }
+
+    /// `check_pr` without the tab.
+    pub(super) fn ask_branch_pr(&mut self, thread: ThreadKey, manual: bool, cx: &mut Context<Self>) {
         let Some(path) = self.thread_path(thread, cx) else {
             return;
         };
@@ -93,10 +137,15 @@ impl CockpitView {
             .cockpit
             .update(cx, |cockpit, _| cockpit.pull_request(thread.machine(), &path));
         cx.spawn(async move |this, cx| {
-            // A read that failed is `gh` with nothing to say: no label.
-            let reading = ferrite_ui::answer::answered(answer, cx).await.ok().flatten();
-            this.update(cx, |view, cx| view.pr_landed(thread, reading, cx))
-                .ok();
+            let read = ferrite_ui::answer::answered(answer, cx).await;
+            this.update(cx, |view, cx| match read {
+                Ok(reading) => view.pr_landed(thread, reading, cx),
+                Err(_) => {
+                    view.facts.pr_unanswered(thread);
+                    view.notify_part(parts::Part::Nav, cx);
+                }
+            })
+            .ok();
         })
         .detach();
     }

@@ -434,18 +434,19 @@ fn details_preferences_can_empty_and_restore_the_card(cx: &mut TestAppContext) {
                 "Changes",
                 "Lineage",
                 "Context window",
+                "Machine load",
                 "Reset to default",
             ],
             "a row for each group the card draws"
         );
-        assert!(items[..5].iter().all(|(item, _)| !item.checked));
-        assert!(!items[5].0.disabled);
+        assert!(items[..6].iter().all(|(item, _)| !item.checked));
+        assert!(!items[6].0.disabled);
         let saved = Settings::load(&view.prefs.dir).unwrap();
         assert!(ContextCardItem::ALL
             .into_iter()
             .all(|item| !saved.context_card_preferences.visible(item)));
     });
-    let reset = cx.debug_bounds("context-menu-row-6").unwrap();
+    let reset = cx.debug_bounds("context-menu-row-7").unwrap();
     cx.simulate_click(reset.center(), gpui::Modifiers::none());
     tick(cx);
     assert!(cx.debug_bounds("details-environment").is_some());
@@ -457,6 +458,71 @@ fn details_preferences_can_empty_and_restore_the_card(cx: &mut TestAppContext) {
             .context_card_preferences
             .visible(ContextCardItem::Context));
     });
+}
+
+/// Machine load is off until the card's menu shows it. Then it reads the
+/// Thread's machine as the card opens and every 5 s, each part in the ink
+/// of its pressure and memory as the shorter of itself and virtual memory;
+/// a shut card reads nothing.
+#[gpui::test]
+fn machine_load_is_read_while_the_card_shows_it(cx: &mut TestAppContext) {
+    use ferrite_core::machine_load::{Cpu, Disk, Gauge, MachineLoad, Pressure, MEMORY_GB};
+    use ferrite_core::settings::ContextCardItem;
+    let (view, _, cx) = solo("details-load", 1440., cx);
+    let says = |percent: u8, view: &gpui::Entity<CockpitView>, cx: &mut gpui::VisualTestContext| {
+        let gauge = |used, total, pressure| Some(Gauge { used: used * MEMORY_GB, total: total * MEMORY_GB, pressure });
+        let load = MachineLoad {
+            cpu: Some(Cpu { percent, tasks_per_core: Some(1.4), pressure: Some(Pressure::None) }),
+            memory: gauge(58, 64, Pressure::Elevated),
+            virtual_memory: gauge(92, 96, Pressure::Severe),
+            disks: vec![Disk {
+                name: Some("C:".into()),
+                space: Gauge { used: 927_000_000_000, total: 931_000_000_000, pressure: Pressure::Severe },
+            }],
+            ..Default::default()
+        };
+        view.update(cx, |view, cx| {
+            view.cockpit.update(cx, |cockpit, _| cockpit.fixture_machine_load(load));
+        });
+    };
+    let words = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, _| window.debug_text(selector)).unwrap_or_default()
+    };
+    let wait = |cx: &mut gpui::VisualTestContext| {
+        cx.executor().advance_clock(std::time::Duration::from_secs(5));
+        tick(cx);
+        tick(cx);
+    };
+    says(97, &view, cx);
+    cx.simulate_keystrokes("cmd-shift-b");
+    tick(cx);
+    assert!(cx.debug_bounds("details-load-cpu").is_none(), "off by default");
+    view.update(cx, |view, cx| {
+        view.change_settings(
+            |settings| settings.context_card_preferences.set(ContextCardItem::Load, true),
+            cx,
+        );
+    });
+    tick(cx);
+    tick(cx);
+    assert_eq!(words("details-load-cpu", cx), ["CPU", "97%"]);
+    assert_eq!(words("details-load-memory", cx), ["Virtual memory", "92 / 96 GB"]);
+    assert_eq!(words("details-load-disk", cx), ["Disk C:", "927 / 931 GB"]);
+    let hovers = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        let row = cx.debug_bounds(selector).unwrap();
+        super::machines::tooltip_at(cx, row.center()).unwrap_or_default()
+    };
+    assert_eq!(hovers("details-load-cpu", cx), "1.4 tasks per core, last minute");
+    assert_eq!(
+        hovers("details-load-memory", cx),
+        "Memory 6.0 GB free \u{b7} Virtual memory 4.0 GB free"
+    );
+    says(12, &view, cx);
+    wait(cx);
+    assert_eq!(words("details-load-cpu", cx), ["CPU", "12%"]);
+    cx.simulate_keystrokes("cmd-shift-b");
+    wait(cx);
+    assert!(cx.debug_bounds("details-load-cpu").is_none());
 }
 
 /// Lineage as the prototype draws it: a `Lineage · N running` head, a row

@@ -1,7 +1,8 @@
 //! What a caller asks of the linked machines themselves, answered off the
 //! pump: `machine.list` with `reach`, T3 Code's linked environments list,
 //! which asks every machine at once and gives each [`PROBE`] to answer
-//! (`LIST_PROBE_TIMEOUT`); and `provider.list` or `project.list` of one
+//! (`LIST_PROBE_TIMEOUT`), its load with it; and `provider.list`,
+//! `project.list` or `machine.load` of one
 //! machine, what T3's `orchestrator_capabilities` and `t3_project_list`
 //! with an `environmentId` list.
 
@@ -11,7 +12,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use ferrite_engine::api::schema::MachineListParams;
+use ferrite_core::machine_load::MachineLoad;
+use ferrite_engine::api::schema::{MachineListParams, MachineParams};
 use ferrite_engine::api::{ApiError, CallerId, Code, Method};
 
 use super::{refusal, words, PeerFailure, Peers, Server};
@@ -44,7 +46,32 @@ impl Server {
             Err(refused) => return Some(Err(refused)),
         };
         let peers = Arc::clone(&self.delegation.peers);
-        self.off_pump(caller, id, move || Ok(reached(&peers, listed)));
+        let here = self.loads.ask(self.load_subject(true));
+        self.off_pump(caller, id, move || {
+            let mut listed = reached(&peers, listed);
+            if let Ok(load) = here.recv() {
+                listed["load"] = serde_json::json!(load);
+            }
+            Ok(listed)
+        });
+        None
+    }
+
+    /// `machine.load`: this computer's, or the linked `machine`'s own.
+    pub(crate) fn api_machine_load(
+        &mut self,
+        caller: CallerId,
+        id: &str,
+        machine: Option<String>,
+    ) -> Option<Result<Value, ApiError>> {
+        if let Some(machine) = machine {
+            return self.api_ask_machine(caller, id, machine, Method::MachineLoad(MachineParams::default()));
+        }
+        let load = self.loads.ask(self.load_subject(true));
+        self.off_pump(caller, id, move || {
+            let load: MachineLoad = load.recv().map_err(|gone| ApiError::new(Code::Failed, gone.to_string()))?;
+            Ok(serde_json::json!({ "load": load }))
+        });
         None
     }
 
@@ -112,7 +139,8 @@ impl Server {
 
 /// `listed` (`machine.list`'s answer) with whether each machine answers
 /// now: `status` `reachable`, `unreachable` or `sign_in`, and the
-/// `problem` when not. All are asked at once.
+/// `problem` when not; its `load` when its Server says one. All are asked
+/// at once.
 fn reached(peers: &Arc<Peers>, mut listed: Value) -> Value {
     let Some(machines) = listed["machines"].as_array_mut() else {
         return listed;
@@ -123,7 +151,13 @@ fn reached(peers: &Arc<Peers>, mut listed: Value) -> Value {
         let (peers, tell) = (Arc::clone(peers), tell.clone());
         std::thread::spawn(move || {
             ferrite_core::spawn::serve_the_operator();
-            let _ = tell.send((at, peers.identify(&name).map(|_| ())));
+            let peer = peers.identify(&name);
+            let _ = tell.send((at, peer.as_ref().map(|_| Value::Null).map_err(Clone::clone)));
+            let Ok(peer) = peer else { return };
+            let load = Method::MachineLoad(MachineParams::default());
+            if let Ok(mut answer) = peers.call(&peer.server, load) {
+                let _ = tell.send((at, Ok(answer["load"].take())));
+            }
         });
     }
     drop(tell);
@@ -135,7 +169,12 @@ fn reached(peers: &Arc<Peers>, mut listed: Value) -> Value {
     for (machine, answer) in machines.iter_mut().zip(answers) {
         let name = machine["id"].as_str().unwrap_or_default().to_string();
         let (status, problem) = match answer {
-            Some(Ok(())) => ("reachable", None),
+            Some(Ok(load)) => {
+                if !load.is_null() {
+                    machine["load"] = load;
+                }
+                ("reachable", None)
+            }
             Some(Err(failure @ PeerFailure::SignIn)) => ("sign_in", Some(words(&failure, &name))),
             Some(Err(failure @ PeerFailure::Expired)) => ("expired", Some(words(&failure, &name))),
             Some(Err(failure)) => ("unreachable", Some(words(&failure, &name))),

@@ -569,3 +569,59 @@ fn the_toasts_tend_on_the_windows_notify_and_on_arrived_alone(cx: &mut TestAppCo
     );
     assert!(drawn::hearings() > notified, "the model's Arrived alone tends");
 }
+
+/// The Usage page in a window nobody touches: a reading redraws it as it
+/// arrives, and a `Providers` message that moves no account's reading
+/// redraws nothing.
+#[gpui::test]
+fn an_idle_window_draws_a_reading_as_it_arrives_and_nothing_else(cx: &mut TestAppContext) {
+    use ferrite_core::protocol::{ProviderState, ServerMessage, WireAccount, WireAccountState};
+    use ferrite_core::{LimitWindow, RateLimitWindow};
+    let _clock = hold_wall_clock();
+    let (view, _fake, panes, cx) = window("wakes-usage", 1, cx);
+    let say = |live_sessions: usize, used: Option<f32>, cx: &mut gpui::VisualTestContext| {
+        let weekly = used.map(|used| RateLimitWindow::new(LimitWindow::weekly(), used, None));
+        let said = ServerMessage::Providers {
+            revision: 0,
+            providers: vec![ProviderState {
+                provider: Provider::Claude,
+                live_sessions,
+                models: Vec::new(),
+                limits: None,
+                accounts: vec![WireAccountState {
+                    account: WireAccount::Cli,
+                    label: Default::default(),
+                    limits: weekly.into_iter().collect(),
+                    reading: used.is_none(),
+                    sign_in_expired: false,
+                }],
+            }],
+        };
+        view.update(cx, |view, cx| view.cockpit.update(cx, |cockpit, _| cockpit.fixture_task_alert(said)));
+        for _ in 0..3 {
+            beat(cx);
+        }
+    };
+    say(1, None, cx);
+    view.update(cx, |view, cx| {
+        view.toggle_usage(cx);
+        cx.notify();
+    });
+    for _ in 0..1_000 / PUMP_MS {
+        beat(cx);
+    }
+    assert!(cx.debug_bounds("usage-claude-0").is_some(), "the page lists the account");
+    assert!(cx.debug_bounds("usage-claude-0-weekly").is_none(), "it is being read");
+
+    let before = counts(&panes);
+    say(2, None, cx);
+    let unmoved = counts(&panes) - before;
+    assert_eq!(unmoved.root, 0, "a Session started elsewhere draws nothing here");
+
+    say(2, Some(0.4), cx);
+    assert!(cx.debug_bounds("usage-claude-0-weekly").is_some(), "the reading is drawn");
+
+    let before = counts(&panes);
+    say(1, Some(0.4), cx);
+    assert_eq!((counts(&panes) - before).root, 0, "the same reading again draws nothing");
+}

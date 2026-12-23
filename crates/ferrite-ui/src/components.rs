@@ -425,21 +425,6 @@ impl MenuDoor {
     }
 }
 
-/// A Surface's own row of tools under the Panel's head: `SURFACE_BAR_H`
-/// tall, a hairline under it.
-pub fn surface_bar() -> Div {
-    use theme::*;
-    div()
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .gap(px(S2))
-        .h(px(SURFACE_BAR_H))
-        .px(px(S4))
-        .border_b(px(HAIRLINE_W))
-        .border_color(LINE)
-}
-
 /// A row's context menu, as a right click opens one on macOS: `press` runs
 /// as the right button goes down, given where, and the press goes no
 /// further, so a row under it opens no menu of its own.
@@ -1243,6 +1228,7 @@ pub fn picker(id: impl Into<ElementId>, label: impl IntoElement, open: bool, cx:
         .h(px(theme::CTL_SM))
         .px(px(theme::S4))
         .text_size(px(theme::T_SM))
+        .line_height(px(theme::LH_SM))
         .font_weight(theme::W_LABEL)
         .text_color(ink)
         .child(
@@ -1281,6 +1267,7 @@ pub fn row_button(
         .h(px(theme::ROW))
         .px(px(theme::S4))
         .text_size(px(theme::T_MD))
+        .line_height(px(theme::LH_MD))
         .font_weight(theme::W_BODY)
         .text_color(ink)
         .child(
@@ -1657,12 +1644,17 @@ pub fn chip() -> Div {
 /// A chip's remove, the prototype's `.chip .ib`: a `CTL_XS` square at
 /// `R_CTL`, the `CLOSE` mark at `ICON_SM` in `TEXT_3`, a tab stop.
 pub fn chip_remove(id: impl Into<ElementId>) -> Button {
+    chip_button(id, icons::CLOSE)
+}
+
+/// A button in a chip, as `chip_remove` with another mark.
+pub fn chip_button(id: impl Into<ElementId>, glyph: &'static str) -> Button {
     button(id)
         .tab_stop(true)
         .p_0()
         .flex_shrink_0()
         .size(px(theme::CTL_XS))
-        .child(icons::icon(icons::CLOSE, theme::ICON_SM, theme::TEXT_3))
+        .child(icons::icon(glyph, theme::ICON_SM, theme::TEXT_3))
 }
 
 /// A reading of how much is used, the prototype's `.meter`: a bar `S2`
@@ -1682,6 +1674,45 @@ pub fn meter(fraction: f32, ink: u32) -> Div {
                 .w(gpui::relative(fraction.clamp(0., 1.)))
                 .bg(rgb(ink)),
         )
+}
+
+/// `meter` with its pace mark, as T3 Code draws one: a tick where even
+/// spending would stand now (`pace`), in a gap cut from the bar in
+/// `ground`, the surface it lies on. The tick says its share under the
+/// pointer. With no `pace`, the bar alone.
+pub fn paced_meter(id: impl Into<SharedString>, fraction: f32, ink: u32, pace: Option<f32>, ground: u32) -> Div {
+    let id = id.into();
+    let selector = id.to_string();
+    let mark = pace.map(|pace| {
+        let share = (pace.clamp(0., 1.) * 100.).round() as u32;
+        div()
+            .id(id)
+            .debug_selector(move || selector)
+            .absolute()
+            .left(gpui::relative(pace.clamp(0., 1.)))
+            .ml(px(-theme::S2))
+            .w(px(2. * theme::S2))
+            .h_full()
+            .flex()
+            .justify_center()
+            .tip(format!("Even spend {share}%"))
+            .child(
+                div()
+                    .h_full()
+                    .px(px(theme::S1))
+                    .bg(rgb(ground))
+                    .child(div().w(px(theme::S1)).h_full().bg(rgb(theme::TEXT))),
+            )
+    });
+    div().relative().w_full().child(meter(fraction, ink)).children(mark.map(|mark| {
+        div()
+            .absolute()
+            .top(px(-theme::S1))
+            .bottom(px(-theme::S1))
+            .left(px(theme::S1))
+            .right(px(theme::S1))
+            .child(mark)
+    }))
 }
 
 /// How far something has come, as a bar across what holds it: the kit's
@@ -2714,6 +2745,30 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         cx.update(|cx| assert!(motion::pulse_parked(cx), "no loop leased the clock"));
+    }
+
+    /// A button's own line is its font's size, and words that may be cut clip
+    /// to their line: a control's words stand on a line that holds the tails
+    /// of `y` and `p`.
+    #[gpui::test]
+    fn a_controls_cut_words_keep_their_tails(cx: &mut gpui::TestAppContext) {
+        struct Controls;
+        impl gpui::Render for Controls {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                let words = |selector: &'static str| {
+                    div().min_w_0().truncate().debug_selector(move || selector.into()).child("Bypass permissions")
+                };
+                div()
+                    .child(picker("picker", words("picker-words"), false, cx))
+                    .child(row_button("row", words("row-words"), false, cx))
+            }
+        }
+        cx.update(theme::init_components);
+        let (_, cx) = cx.add_window_view(|_, _| Controls);
+        cx.run_until_parked();
+        for (selector, line) in [("picker-words", theme::LH_SM), ("row-words", theme::LH_MD)] {
+            assert_eq!(cx.debug_bounds(selector).unwrap().size.height, px(line), "{selector}");
+        }
     }
 
     /// Lit, a shine steps: it declares its next step on the pulse clock and

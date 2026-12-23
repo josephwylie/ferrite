@@ -7,6 +7,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{ProjectKey, ThreadKey};
 
+mod check_log;
+mod write;
+pub use check_log::failed_log;
+pub use write::{MergeMethod, Merging, PrWrite, ReviewThread, Verdict};
+
 /// The branch's pull request, as the forge reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullRequest {
@@ -703,6 +708,8 @@ mod tests {
             head_oid: String::new(),
             base_ref: "main".into(),
             merge: forge::Merge::Clean,
+            merging: Default::default(),
+            viewer_is_author: false,
             sync: forge::Sync::InSync,
             checks: vec![
                 check("a", forge::CheckStatus::Running),

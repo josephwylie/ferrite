@@ -696,6 +696,100 @@ fn effort_opens_the_picker_on_its_reasoning_column(cx: &mut TestAppContext) {
     assert_eq!(column(&view, cx).0, Column::List, "the chip opens on the list");
 }
 
+/// ⌃> and ⌃< step the shown Thread's effort a rung at a time with no picker
+/// open, rest at the ladder's ends, and leave it alone while a turn runs. They
+/// choose what a draft starts at too.
+#[gpui::test]
+fn the_effort_keys_step_a_threads_and_a_drafts_effort(cx: &mut TestAppContext) {
+    let (mut core, _fake) = cockpit("effort-keys", 1);
+    let thread = core.threads()[0];
+    core.set_effort(thread, Some("medium".into())).now().unwrap();
+    bind_production_keys(cx);
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    tick(cx);
+    let mut press = |keys: &str| {
+        cx.simulate_keystrokes(keys);
+        tick(cx);
+        view.read_with(cx, |view, cx| {
+            assert!(view.model_picker_view(cx).is_none(), "no picker opens");
+            view.cockpit.read(cx).thread(thread).unwrap().effort().map(str::to_string)
+        })
+    };
+    assert_eq!(press("ctrl->").as_deref(), Some("high"));
+    assert_eq!(press("ctrl-<").as_deref(), Some("medium"));
+    assert_eq!(press("ctrl-<").as_deref(), Some("low"));
+    assert_eq!(press("ctrl-<").as_deref(), Some("low"), "the bottom rung");
+    for _ in 0..8 {
+        press("ctrl->");
+    }
+    assert_eq!(press("ctrl->").as_deref(), Some("max"), "the top rung");
+
+    view.update(cx, |view, cx| {
+        let _ = view.cockpit.update(cx, |cockpit, _| cockpit.send(thread, "work".into()));
+        view.cockpit.update(cx, |cockpit, _| cockpit.apply_input(
+            thread,
+            ferrite_core::transcript::Input::Event(SessionEvent::RunState {
+                state: ferrite_core::RunState::Running,
+            }),
+        ));
+    });
+    cx.simulate_keystrokes("ctrl-<");
+    tick(cx);
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.cockpit.read(cx).thread(thread).unwrap().effort(), Some("max"));
+    });
+
+    view.update(cx, |view, cx| {
+        view.open_draft(DraftTarget::Main, cx);
+        view.update_focused_draft(cx, |draft| draft.binding.choose_effort(Some("medium".into())));
+    });
+    tick(cx);
+    cx.simulate_keystrokes("ctrl->");
+    tick(cx);
+    view.read_with(cx, |view, cx| {
+        let draft = view.panes[view.focused(cx)].read(cx).draft().expect("still a draft");
+        assert_eq!(draft.binding.effort(), Some("high"));
+    });
+}
+
+/// Quick presses each count, though the provider answers one change at a
+/// time, and with Settings or the palette up the keys do nothing.
+#[gpui::test]
+fn quick_effort_presses_each_count_and_none_reach_a_covered_thread(cx: &mut TestAppContext) {
+    let (mut core, fake) = cockpit("effort-keys-quick", 1);
+    let thread = core.threads()[0];
+    core.set_effort(thread, Some("low".into())).now().unwrap();
+    *fake.effort_answers.borrow_mut() = Some(Vec::new());
+    bind_production_keys(cx);
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    tick(cx);
+    let effort = |cx: &mut gpui::VisualTestContext| {
+        view.read_with(cx, |view, cx| view.cockpit.read(cx).thread(thread).unwrap().effort().map(str::to_string))
+    };
+    let answer = |cx: &mut gpui::VisualTestContext| {
+        let answers = std::mem::take(fake.effort_answers.borrow_mut().as_mut().unwrap());
+        answers.iter().for_each(|answer| answer.send(Ok(())).unwrap());
+        tick(cx);
+        answers.len()
+    };
+    cx.simulate_keystrokes("ctrl-> ctrl-> ctrl->");
+    tick(cx);
+    assert_eq!(answer(cx), 1, "one change is asked for at a time");
+    assert_eq!(answer(cx), 1);
+    assert_eq!(effort(cx).as_deref(), Some("xhigh"), "three presses, three rungs");
+
+    for open in ["cmd-,", "cmd-k"] {
+        cx.simulate_keystrokes(open);
+        tick(cx);
+        cx.simulate_keystrokes("ctrl-<");
+        tick(cx);
+        assert_eq!(answer(cx), 0, "{open} covers the Thread");
+        cx.simulate_keystrokes("escape");
+        tick(cx);
+    }
+}
+
 #[gpui::test]
 fn wrapped_composer_draft_lands_and_stops_animating(cx: &mut TestAppContext) {
     bind_production_keys(cx);
@@ -709,6 +803,9 @@ fn wrapped_composer_draft_lands_and_stops_animating(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_secs(2));
     ferrite_ui::motion::testing::drive();
     view.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    // The Panel's tabs ask for a frame as each new width reaches them.
+    cx.update(|window, cx| window.simulate_next_frame(cx));
     cx.run_until_parked();
     assert_eq!(
         cx.update(|window, cx| window.simulate_next_frame(cx)),

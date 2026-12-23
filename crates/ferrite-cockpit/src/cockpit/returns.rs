@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 pub(crate) struct Returning {
     /// The Threads asked for the prompt their agent handed back: the pump
     /// looks every frame, and asks each once at a time.
-    handed_back: HashSet<ThreadKey>,
+    pub(super) handed_back: HashSet<ThreadKey>,
     /// The history steps pressed on each Thread, oldest first: the first
     /// is asked, the rest wait for its answer, since each step starts from
     /// what the one before it put in the Composer.
@@ -33,8 +33,8 @@ impl CockpitView {
         Some(self.panes[index].read(cx).composer.clone())
     }
 
-    /// Each Thread on screen whose agent handed a prompt back is asked
-    /// for it: the pump's, every frame.
+    /// Each Thread with a Composer whose agent handed a prompt back is asked
+    /// for it: the pump's, every frame. One without keeps it at its Server.
     pub(super) fn take_handed_back_prompts(&mut self, cx: &mut Context<Self>) {
         let shown: Vec<ThreadKey> = self.panes.iter().filter_map(|pane| pane.thread()).collect();
         for thread in shown {
@@ -57,22 +57,37 @@ impl CockpitView {
                 let Ok(Some((held, prepend))) = taken else {
                     return;
                 };
-                match view.composer_of(thread, cx) {
-                    Some(composer) => {
-                        let content = view.recovered_content(thread, held);
-                        composer.update(cx, |composer, cx| composer.restore_content(content, prepend, cx));
-                        cx.notify();
-                    }
-                    None => ferrite_core::log!(
-                        "a prompt handed back to thread {} had no Composer to go to",
-                        thread.thread()
-                    ),
-                }
+                view.put_handed_back(thread, held, prepend, cx);
                 // A Thread can hold more than one.
                 view.take_handed_back(thread, cx);
             },
             cx,
         );
+    }
+
+    /// `prompt`, which `thread`'s Server no longer holds, joins its draft:
+    /// in its Composer, or, its Pane gone since it was asked for, where the
+    /// next one starts from. Written down at once, for this window has the
+    /// only copy.
+    pub(super) fn put_handed_back(
+        &mut self,
+        thread: ThreadKey,
+        prompt: String,
+        prepend: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let composer = self.composer_of(thread, cx).unwrap_or_else(|| {
+            let composer = cx.new(Composer::new);
+            self.restore_draft(thread, &composer, cx);
+            composer
+        });
+        let content = self.recovered_content(thread, prompt);
+        let draft = composer.update(cx, |composer, cx| {
+            composer.restore_content(content, prepend, cx);
+            composer.content()
+        });
+        self.keep_draft_now(thread, draft, cx);
+        cx.notify();
     }
 
     /// Enter on an empty line takes `thread`'s held prompt back to edit.
@@ -81,12 +96,9 @@ impl CockpitView {
         self.when_answered(
             asked,
             move |view, held, cx| {
-                let (Ok(Some(held)), Some(composer)) = (held, view.composer_of(thread, cx)) else {
-                    return;
-                };
-                let content = view.recovered_content(thread, held);
-                composer.update(cx, |composer, cx| composer.restore_content(content, true, cx));
-                cx.notify();
+                if let Ok(Some(held)) = held {
+                    view.put_handed_back(thread, held, true, cx);
+                }
             },
             cx,
         );

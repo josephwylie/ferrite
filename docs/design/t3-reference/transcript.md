@@ -289,15 +289,15 @@ Claude 5.1 and later write the update they would say before a call as a thinking
   - Folders start collapsed (persisted per run). The tree virtualises past a row threshold. Remaining files show as `N more files in the full diff` (ghost-muted xs).
 - Clicking a file opens the diff at that file. Right-click gives a file context menu.
 
-## 16. "Waiting on 2 subagents … Details Stop" (ThreadNow line) and the Background work dialog
+## 16. "Waiting on 2 subagents … Details Stop" (ThreadNow line) and its list
 
 - This is the timeline **footer** (ChatView.tsx:3081+), the last thing in the list above the composer, not a banner. `ThreadNowLine` (ThreadNow.tsx:18-66):
   `mx-auto flex w-full min-w-0 max-w-(--chat-content-max-width) items-baseline gap-1.5 px-1 pb-2 text-xs text-muted-foreground [&_svg]:size-3.5`. It fades in with `transition-opacity duration-150 ease-out starting:opacity-0`.
 - Icon: `TerminalIcon` if every task is a command, otherwise `CircleDashedIcon`.
 - Title (`presentPendingBackgroundWork`, packages/client-runtime/src/state/threadExecution.ts:568-616): `Waiting on 2 subagents` or `Running 1 command and 2 subagents` (joinWithAnd of kind counts). A single named task reads `Waiting · <label>`, an unnamed one `Waiting on a subagent`.
 - Description after it at `text-muted-foreground/60`: a single task's activity (a subagent's progress); of several, the newest progress (`label: activity`), or the labels joined by `, `.
-- Actions `ms-1.5 flex shrink-0 items-baseline gap-2.5`: a ticking `formatDuration` when there is a single task; **`Details`** (InlineButton: `font-medium text-foreground hover:underline underline-offset-2`); **`Stop`** (InlineButton, `Stopping...` while it stops). There is no `Open` on the line (ThreadActivityBanners.tsx:198-302 at 0fd48228): a subagent opens from its row or the dialog.
-- `Details` opens a **Dialog titled "Background work"** (BackgroundWorkDetails.tsx). It is `space-y-5`, one section per task (`space-y-2 text-sm`): `h3.font-medium` title with `Waiting`/`Running` (`text-xs muted`) at the right; the command in `rounded-md border border-border bg-muted/20 p-3 font-mono text-xs whitespace-pre-wrap`; live output (CommandOutputPanel, max-h-80); and an `Open subagent` inline button.
+- Actions `ms-1.5 flex shrink-0 items-baseline gap-2.5`: a ticking `formatDuration` when there is a single task; **`Details`** (InlineButton: `font-medium text-foreground hover:underline underline-offset-2`); **`Stop`** (InlineButton, `Stopping...` while it stops). There is no `Open` on the line (ThreadActivityBanners.tsx:198-302 at 0fd48228): a subagent opens from its row or the list.
+- `Details` opens the work **under the line**, in place, and reads `Hide` while it is open (BackgroundWorkDetails.tsx, #57935). A region at most 384px tall that scrolls in itself, a branch per task on a 1px spine with rounded elbows, subagents first: a subagent is one pressable line that opens its chat; a command is its title and time over the command and its live output. It stays open while a subagent is looked at.
 - Other ThreadNow lines share the same look: stopping (`Stopping` / `Agent not responding to Stop` + `Force stop`), the goal, sync status, and child input requests.
 
 ## 17. Inline thread links and file links

@@ -142,7 +142,6 @@ impl Kept {
                 door_up: self.door_up,
                 open,
                 rename: None,
-                limits: RateLimits::default(),
                 free_disk: None,
                 update: None,
             },
@@ -640,9 +639,9 @@ fn a_thread_row_is_one_line_a_hairline_from_the_next(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn clicking_the_nav_usage_button_opens_the_plan_usage_popover(cx: &mut TestAppContext) {
-    let (_view, _kept, _heard, _doors, cx) = open(kept(&[(1, Section::Active)]), cx);
-    assert!(!shows(cx, "plan-usage-card"));
+fn the_foots_usage_button_asks_for_the_usage_page(cx: &mut TestAppContext) {
+    let (_view, _kept, heard, _doors, cx) = open(kept(&[(1, Section::Active)]), cx);
+    heard.take();
     click(cx, "nav-usage");
-    assert!(shows(cx, "plan-usage-card"));
+    assert_eq!(heard.take(), ["Usage"]);
 }

@@ -2326,6 +2326,7 @@ dependencies = [
  "ferrite-ui",
  "gpui-kit",
  "gpui-pre-reqwest-client",
+ "keyring",
  "libc",
  "winresource",
 ]
@@ -2440,11 +2441,14 @@ dependencies = [
  "dunce",
  "ferrite-core",
  "ferrite-reviewr",
+ "indexmap",
  "libc",
+ "memchr",
  "portable-pty",
  "schemars",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "ureq",
  "windows-sys 0.61.2",
 ]
@@ -2550,6 +2554,7 @@ dependencies = [
  "ignore",
  "neo_frizbee",
  "process-wrap",
+ "serde",
  "serde_json",
  "similar",
  "syntect",
@@ -2583,6 +2588,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "subtle",
+ "sysinfo",
  "tokio",
  "tokio-tungstenite 0.28.0",
  "ureq",
@@ -2607,9 +2613,11 @@ version = "0.4.0"
 dependencies = [
  "alacritty_terminal",
  "ctor",
+ "ferrite-core",
  "ferrite-ui",
  "gpui-kit",
  "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2624,9 +2632,14 @@ dependencies = [
  "ferrite-ui",
  "futures",
  "gpui-kit",
+ "image",
  "libc",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
  "serde",
  "serde_json",
+ "unicode-width",
+ "windows 0.62.2",
 ]
 
 [[package]]

@@ -137,8 +137,12 @@ impl Reopen {
                 kept.display()
             ));
         }
-        if let Some(notice) = start.native_queue.disconnect(provider == Provider::Codex) {
-            start.say(notice);
+        let unheard = start.native_queue.disconnect(provider == Provider::Codex, |ids| {
+            crate::providers::prompts_read(provider, resume.as_deref(), ids)
+        });
+        for text in unheard {
+            revival.writer().record_prompt(&text)?;
+            start.activity.apply(ActivityInput::Replay(Input::Prompt(text)));
         }
         start.activity.apply(ActivityInput::Connect {
             generation: start.generation,

@@ -447,6 +447,8 @@ fn build_snapshot(
         head_oid: source_tip(pr).to_string(),
         base_ref: bare_ref(pr["targetRefName"].as_str().unwrap_or_default()),
         merge: derive_merge(pr, evaluations),
+        merging: Default::default(),
+        viewer_is_author: false,
         sync,
         checks,
         comments: merge_comments(rows, pr),
@@ -651,6 +653,7 @@ fn merge_comments(threads: &[&Value], pr: &Value) -> Vec<Comment> {
             created_at: root["publishedDate"].as_str().unwrap_or("").to_string(),
             is_resolved,
             is_outdated: false,
+            thread: None,
             replies: replies_from_thread(thread),
         });
     }

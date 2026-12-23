@@ -258,36 +258,34 @@ fn path_str(path: &Path) -> Result<&str, GitError> {
 }
 
 /// The branch's PR through `gh`, as `pr_view` reads it.
-pub fn pull_request(cwd: &Path) -> Option<PullRequest> {
-    parse_pr_json(&pr_view(cwd)?)
+pub fn pull_request(cwd: &Path) -> Result<Option<PullRequest>, String> {
+    Ok(pr_view(cwd)?.as_deref().and_then(parse_pr_json))
 }
 
 /// `gh pr view`'s JSON for the branch checked out at `cwd`: what a Server
 /// answers a window with (`pull_request` on the wire), for the window to
-/// read with `parse_pr_json`. Every failure — no `gh`, not logged in, not
-/// a GitHub remote, no PR for this branch — is the same answer: nothing to
-/// say about a PR. `gh` reads the checkout through `git`, so it is held to
-/// the same no-optional-locks rule.
-pub fn pr_view(cwd: &Path) -> Option<String> {
-    gh(
-        cwd,
-        &[
-            "pr",
-            "view",
-            "--json",
-            "number,state,isDraft,url,title,statusCheckRollup,mergeable",
-        ],
-    )
+/// read with `parse_pr_json`; `None` for a branch without one. An error is
+/// a read that failed (no `gh`, no network, not logged in), which says
+/// nothing of the PR. `gh` reads the checkout through `git`, so it is held
+/// to the same no-optional-locks rule.
+pub fn pr_view(cwd: &Path) -> Result<Option<String>, String> {
+    let fields = "number,state,isDraft,url,title,statusCheckRollup,mergeable";
+    let output = gh_output(cwd, &["pr", "view", "--json", fields]).map_err(|error| error.to_string())?;
+    if output.status.success() {
+        return Ok(Some(String::from_utf8_lossy(&output.stdout).into_owned()));
+    }
+    let said = String::from_utf8_lossy(&output.stderr);
+    match no_pr(&said) {
+        true => Ok(None),
+        false => Err(said.trim().to_string()),
+    }
 }
 
-/// Run one `gh` command in `cwd`, answering its stdout; `None` on every
-/// failure.
-fn gh(cwd: &Path, args: &[&str]) -> Option<String> {
-    let output = gh_output(cwd, args).ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+/// Whether what `gh pr view` failed with says that there is no PR.
+fn no_pr(said: &str) -> bool {
+    ["no pull requests found", "could not determine current branch", "no git remotes found"]
+        .iter()
+        .any(|none| said.contains(none))
 }
 
 /// Run one `gh` command in `cwd` as the PR reads do, answering all it
@@ -326,6 +324,26 @@ pub fn git_for_tests(repo: &Path, args: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only `gh`'s own word that there is no PR says so; no network and no
+    /// login do not.
+    #[test]
+    fn a_failed_pr_read_is_not_a_branch_without_one() {
+        for none in [
+            "no pull requests found for branch \"fix\"",
+            "could not determine current branch: failed to run git: not on any branch",
+            "no git remotes found",
+        ] {
+            assert!(no_pr(none), "{none}");
+        }
+        for failed in [
+            "",
+            "error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com",
+            "To get started with GitHub CLI, please run:  gh auth login",
+        ] {
+            assert!(!no_pr(failed), "{failed}");
+        }
+    }
     use ferrite_core::checkout::{BranchDiff, DiffBase};
     use ferrite_core::git_read::{
         branch_diff, branches, checkout_branch, default_branch, pick_default_branch, worktree_paths,

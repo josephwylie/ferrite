@@ -2,7 +2,11 @@ use super::*;
 use ferrite_core::progress::{BackgroundTask, ProgressEvent, TaskStatus};
 
 fn running(fake: &Fake, tasks: &[(&str, &str)]) {
-    fake.streams.borrow()[0]
+    running_in(fake, 0, tasks);
+}
+
+pub(super) fn running_in(fake: &Fake, thread: usize, tasks: &[(&str, &str)]) {
+    fake.streams.borrow()[thread]
         .send(SessionEvent::Progress {
             event: ProgressEvent::BackgroundSnapshot {
                 tasks: tasks
@@ -40,34 +44,120 @@ fn background_work_is_the_transcripts_last_line(cx: &mut TestAppContext) {
     assert!(debug_bounds(cx, "background-work-line".into()).is_none());
 }
 
-/// `Details` opens the `Background work` dialog with a section per task.
-/// Once the last of the work ends the window leaves it up, saying there is
-/// none rather than drawing nothing under its title.
-#[gpui::test]
-fn details_opens_the_background_work_dialog_and_it_outlasts_the_work(cx: &mut TestAppContext) {
-    let (core, fake) = cockpit("background-dialog", 1);
-    let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    running(&fake, &[("task:1", "cargo test"), ("task:2", "npm run dev")]);
+fn press_details(cx: &mut gpui::VisualTestContext) {
+    let details = bounds(cx, "background-details".into());
+    cx.simulate_click(details.center(), gpui::Modifiers::none());
     tick(cx);
-    assert!(debug_bounds(cx, "background-dialog".into()).is_none());
+}
+
+fn drawn(cx: &mut gpui::VisualTestContext, selector: &str) -> String {
+    cx.update(|window, _| window.debug_text(selector)).unwrap_or_default().join(" ")
+}
+
+/// `Details` lists the work under the line, a branch each, and turns to
+/// `Hide`, which shuts it. A list whose work has all ended goes with its
+/// line, and the next work's line starts shut.
+#[gpui::test]
+fn details_lists_the_work_under_the_line_until_hide(cx: &mut TestAppContext) {
+    let (core, fake) = cockpit("background-tree", 1);
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    let long = format!("cargo test {}", "--package ferrite ".repeat(12));
+    running(&fake, &[("task:1", &long), ("task:2", "npm run dev")]);
+    tick(cx);
+    assert!(debug_bounds(cx, "background-tree".into()).is_none());
+    let title = drawn(cx, "background-work-title");
+    assert!(title.ends_with("2 commands"), "the labels give way first: {title}");
     assert!(
         debug_bounds(cx, "background-work-detail".into()).is_some(),
         "several tasks list their labels after the title"
     );
-    let details = bounds(cx, "background-details".into());
-    cx.simulate_click(details.center(), gpui::Modifiers::none());
-    tick(cx);
-    assert!(debug_bounds(cx, "background-dialog".into()).is_some());
-    assert!(debug_bounds(cx, "background-dialog-section".into()).is_some(), "work is listed");
+    assert_eq!(drawn(cx, "background-details"), "Details");
+    press_details(cx);
+    assert!(!view.read_with(cx, |view, cx| view.sheet_up(cx)), "nothing covers the window");
+    assert_eq!(drawn(cx, "background-details"), "Hide");
+    assert!(debug_bounds(cx, "background-work-detail".into()).is_none(), "the list has the labels");
+    let line = bounds(cx, "background-work-line".into());
+    let first = bounds(cx, "background-tree-task:1".into());
+    let second = bounds(cx, "background-tree-task:2".into());
+    assert!(first.top() >= line.bottom(), "the list is under its line");
+    assert_eq!(second.top(), first.bottom(), "the branches join");
+    assert!(drawn(cx, "background-tree-task:1").contains("cargo test"));
 
+    press_details(cx);
+    assert!(debug_bounds(cx, "background-tree".into()).is_none());
+
+    press_details(cx);
     running(&fake, &[]);
     tick(cx);
-    assert!(debug_bounds(cx, "background-dialog".into()).is_some(), "the dialog stays up");
-    assert!(debug_bounds(cx, "background-dialog-section".into()).is_none());
-    assert!(
-        debug_bounds(cx, "background-dialog-empty".into()).is_some(),
-        "it says there is no background work"
-    );
+    assert!(debug_bounds(cx, "background-tree".into()).is_none());
+    running(&fake, &[("task:3", "cargo test")]);
+    tick(cx);
+    assert_eq!(drawn(cx, "background-details"), "Details", "the next line starts shut");
+}
+
+/// Launch `command` into the background as `call`, the provider's task
+/// `task:<call>`.
+fn launch_command(fake: &Fake, call: &str, command: &str, title: &str) {
+    launch_command_in(fake, 0, call, command, title);
+}
+
+pub(super) fn launch_command_in(fake: &Fake, thread: usize, call: &str, command: &str, title: &str) {
+    let send = |event: SessionEvent| fake.streams.borrow()[thread].send(event).unwrap();
+    send(SessionEvent::ToolStarted {
+        id: call.into(),
+        name: "Bash".into(),
+        input: serde_json::json!({"command": command, "description": title}),
+    });
+    send(SessionEvent::ToolCompleted {
+        id: call.into(),
+        output: "Command running in background with ID: b1.".into(),
+        is_error: false,
+        result: ferrite_core::ToolResult::Background { task: format!("task:{call}") },
+    });
+}
+
+fn end_turn(fake: &Fake) {
+    fake.streams.borrow()[0]
+        .send(SessionEvent::TurnEnded {
+            outcome: ferrite_core::TurnOutcome::Completed,
+            cost_usd: None,
+        })
+        .unwrap();
+}
+
+/// A command's branch holds what it ran and prints as the command does; the
+/// commands stand in the order they started, whatever the provider's. The
+/// list opens though another call moved the line before the button was let go.
+#[gpui::test]
+fn a_commands_branch_shows_its_command_and_live_output(cx: &mut TestAppContext) {
+    let (core, fake) = cockpit("background-tree-command", 1);
+    let (_view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    launch_command(&fake, "call", "cargo test --workspace", "Run the tests");
+    launch_command(&fake, "later", "npm run dev", "Start the server");
+    end_turn(&fake);
+    running(&fake, &[("task:later", "Start the server"), ("task:call", "Run the tests")]);
+    tick(cx);
+    let seen = bounds(cx, "background-details".into());
+    let details = seen.center();
+    cx.simulate_mouse_down(details, gpui::MouseButton::Left, gpui::Modifiers::none());
+    launch_command(&fake, "burst", "cargo doc", "Write the documentation");
+    fake.streams.borrow()[0].send(SessionEvent::TextDelta { text: "All three run.\n\nMore soon.".into() }).unwrap();
+    end_turn(&fake);
+    tick(cx);
+    let now = bounds(cx, "background-details".into());
+    assert_eq!(now.right(), seen.right(), "more words do not push it aside");
+    assert!(!now.contains(&details), "the transcript moved the line");
+    cx.simulate_mouse_up(details, gpui::MouseButton::Left, gpui::Modifiers::none());
+    tick(cx);
+    let (first, second) = (bounds(cx, "background-tree-call".into()), bounds(cx, "background-tree-later".into()));
+    assert!(first.top() < second.top(), "as started");
+    let branch = drawn(cx, "background-tree-call");
+    assert!(branch.contains("Run the tests") && branch.contains("cargo test --workspace"), "{branch}");
+    fake.streams.borrow()[0]
+        .send(SessionEvent::ToolOutputDelta { id: "call".into(), text: "running 3 tests\n".into() })
+        .unwrap();
+    tick(cx);
+    assert!(drawn(cx, "background-tree-call").contains("running 3 tests"));
 }
 
 /// One Claude subagent goes by three names (its `Agent` call, its task and
@@ -276,14 +366,52 @@ fn a_finished_tasks_stop_is_forgotten(cx: &mut TestAppContext) {
     assert!(debug_bounds(cx, "background-stop-says-Stop".into()).is_some(), "the line is plain Stop again");
 }
 
+/// Main's `Agent` call `call`, in the background or awaited, and the agent
+/// it started.
+fn launch_agent(fake: &Fake, call: &str, background: bool) -> ferrite_core::activity::AgentKey {
+    launch_agent_in(fake, 0, call, background)
+}
+
+fn launch_agent_in(
+    fake: &Fake,
+    thread: usize,
+    call: &str,
+    background: bool,
+) -> ferrite_core::activity::AgentKey {
+    let send = |event: SessionEvent| fake.streams.borrow()[thread].send(event).unwrap();
+    send(SessionEvent::ToolStarted {
+        id: call.into(),
+        name: "Agent".into(),
+        input: serde_json::json!({"description": call, "prompt": "Read the docs"}),
+    });
+    if background {
+        send(SessionEvent::ToolCompleted {
+            id: call.into(),
+            output: "Async agent launched.".into(),
+            is_error: false,
+            result: ferrite_core::ToolResult::Background { task: format!("agent:{call}") },
+        });
+    }
+    working_agent_in(fake, thread, call, call)
+}
+
 fn working_agent(fake: &Fake, native: &str, name: &str) -> ferrite_core::activity::AgentKey {
+    working_agent_in(fake, 0, native, name)
+}
+
+fn working_agent_in(
+    fake: &Fake,
+    thread: usize,
+    native: &str,
+    name: &str,
+) -> ferrite_core::activity::AgentKey {
     use ferrite_core::activity::{ActivityEvent, AgentInfo, AgentKey, AgentStatus, Subject, TranscriptCoverage};
     let key = AgentKey::new(Provider::Claude, "ui-fixture", native);
     let mut info = AgentInfo::new(key.clone());
     info.name = Some(name.into());
     info.parent = Some(Subject::Main);
     info.coverage = TranscriptCoverage::Live;
-    let stream = &fake.streams.borrow()[0];
+    let stream = &fake.streams.borrow()[thread];
     stream.send(SessionEvent::Activity(ActivityEvent::Discovered(info))).unwrap();
     stream
         .send(SessionEvent::Activity(ActivityEvent::Status {
@@ -375,25 +503,31 @@ fn open_background_tab(view: &gpui::Entity<CockpitView>, cx: &mut gpui::VisualTe
     tick(cx);
 }
 
-/// The line, its dialog and the Background tab count the same work: an
-/// agent the Thread waits on is in all three.
+/// The line, its tree and the Background tab count the same work, in one
+/// order: subagents first, each kind as its calls were made.
 #[gpui::test]
-fn an_agent_waited_on_is_in_the_line_the_dialog_and_the_tab(cx: &mut TestAppContext) {
-    let (core, fake) = cockpit("background-inventory-agent", 1);
+fn the_line_the_tree_and_the_tab_count_the_same_work_in_call_order(cx: &mut TestAppContext) {
+    let (core, fake) = cockpit("background-inventory", 1);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    working_agent(&fake, "toolu_a", "Read the docs");
+    launch_command(&fake, "run", "npm run dev", "Start the server");
+    launch_agent(&fake, "toolu_z", true);
+    launch_agent(&fake, "toolu_a", true);
+    end_turn(&fake);
     tick(cx);
     open_background_tab(&view, cx);
-    assert!(debug_bounds(cx, "background-work-line".into()).is_some());
-    assert!(debug_bounds(cx, "background-running-0".into()).is_some(), "the tab lists it");
-    let details = bounds(cx, "background-details".into());
-    cx.simulate_click(details.center(), gpui::Modifiers::none());
-    tick(cx);
-    assert!(debug_bounds(cx, "background-dialog-open-toolu_a".into()).is_some(), "the dialog lists it");
+    assert_eq!(drawn(cx, "background-work-title"), "Waiting on 2 subagents and 1 command");
+    press_details(cx);
+    let tops = ["toolu_z", "toolu_a", "run"].map(|call| bounds(cx, format!("background-tree-{call}")).top());
+    assert!(tops[0] < tops[1] && tops[1] < tops[2], "{tops:?}");
+    for (row, title) in ["toolu_z", "toolu_a", "Start the server"].into_iter().enumerate() {
+        let row = drawn(cx, &format!("background-running-{row}"));
+        assert!(row.contains(title), "{row}");
+    }
 }
 
-/// A press on an agent's row in the Background tab, and `Open thread` in
-/// the dialog, give the Pane that agent's full chat.
+/// A press on an agent's row in the Background tab, and on its branch under
+/// the line, give the Pane that agent's full chat. The tree is still open
+/// on the way back.
 #[gpui::test]
 fn opening_a_background_agent_shows_its_full_chat(cx: &mut TestAppContext) {
     use ferrite_core::activity::Subject;
@@ -414,37 +548,35 @@ fn opening_a_background_agent_shows_its_full_chat(cx: &mut TestAppContext) {
         view.update(app, |view, cx| view.select_subject(view.panes[0].thread().unwrap(), Subject::Main, window, cx))
     });
     tick(cx);
-    let details = bounds(cx, "background-details".into());
-    cx.simulate_click(details.center(), gpui::Modifiers::none());
-    tick(cx);
-    let open = bounds(cx, "background-dialog-open-toolu_a".into());
+    press_details(cx);
+    let open = bounds(cx, "background-tree-open-toolu_a".into());
     cx.simulate_click(open.center(), gpui::Modifiers::none());
     tick(cx);
-    assert_eq!(selected(&view, cx), Subject::Subagent(key), "the dialog's Open thread");
+    assert_eq!(selected(&view, cx), Subject::Subagent(key), "its branch");
+    cx.update(|window, app| {
+        view.update(app, |view, cx| view.select_subject(view.panes[0].thread().unwrap(), Subject::Main, window, cx))
+    });
+    tick(cx);
+    assert!(debug_bounds(cx, "background-tree".into()).is_some());
 }
 
 /// While Main's turn runs its agents are rows of the transcript, so the line
-/// stays away, but the Background tab keeps listing them.
+/// stays away, but the Background tab keeps listing them. A list the
+/// operator opened stands through Main's turns, and work that still runs
+/// keeps its row; the list goes with the last of it.
 #[gpui::test]
-fn an_agent_is_in_the_tab_while_main_is_busy(cx: &mut TestAppContext) {
+fn an_agent_keeps_its_row_through_mains_turns(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("background-inventory-busy", 1);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     let send = |event: SessionEvent| fake.streams.borrow()[0].send(event).unwrap();
-    for id in ["toolu_bg", "toolu_fg"] {
-        send(SessionEvent::ToolStarted {
-            id: id.into(),
-            name: "Agent".into(),
-            input: serde_json::json!({"description": id, "prompt": "Read the docs"}),
-        });
-    }
-    send(SessionEvent::ToolCompleted {
-        id: "toolu_bg".into(),
-        output: "Async agent launched.".into(),
-        is_error: false,
-        result: ferrite_core::ToolResult::Background { task: "agent:bg".into() },
-    });
-    working_agent(&fake, "toolu_bg", "In the background");
-    working_agent(&fake, "toolu_fg", "Waited on");
+    let ended = |key: &ferrite_core::activity::AgentKey| {
+        send(SessionEvent::Activity(ferrite_core::activity::ActivityEvent::Status {
+            key: key.clone(),
+            state: ferrite_core::activity::AgentStatus::Idle,
+        }))
+    };
+    let background = launch_agent(&fake, "toolu_bg", true);
+    let foreground = launch_agent(&fake, "toolu_fg", false);
     tick(cx);
     assert!(view.read_with(cx, |view, cx| {
         view.cockpit.read(cx).thread(view.panes[0].thread().unwrap()).unwrap().busy()
@@ -456,6 +588,35 @@ fn an_agent_is_in_the_tab_while_main_is_busy(cx: &mut TestAppContext) {
         debug_bounds(cx, "background-running-1".into()).is_none(),
         "the agent Main waits on is not background work"
     );
+
+    // Main's turn over, the agent it waited on works on in the background.
+    end_turn(&fake);
+    tick(cx);
+    press_details(cx);
+    let rows = |cx: &mut gpui::VisualTestContext| {
+        ["toolu_bg", "toolu_fg"].map(|call| debug_bounds(cx, format!("background-tree-{call}")).is_some())
+    };
+    assert_eq!(rows(cx), [true, true]);
+    send(SessionEvent::TextDelta { text: "Working on it".into() });
+    tick(cx);
+    assert_eq!(rows(cx), [true, true], "Main's turn takes no row");
+    assert_eq!(drawn(cx, "background-work-title"), "Running 2 subagents");
+    ended(&foreground);
+    tick(cx);
+    assert_eq!(rows(cx), [true, false], "only the ended one goes");
+    end_turn(&fake);
+    tick(cx);
+    assert_eq!(rows(cx), [true, false]);
+    assert_eq!(drawn(cx, "background-details"), "Hide");
+    ended(&background);
+    send(SessionEvent::ToolCompleted {
+        id: "toolu_bg".into(),
+        output: "Read.".into(),
+        is_error: false,
+        result: ferrite_core::ToolResult::Opaque,
+    });
+    tick(cx);
+    assert!(debug_bounds(cx, "background-work-line".into()).is_none());
 }
 
 /// A command only a progress snapshot knows of is in the tab as well.
@@ -517,4 +678,101 @@ fn the_lines_clock_widens_clear_of_details(cx: &mut TestAppContext) {
     let details = bounds(cx, "background-details".into());
     assert!(wide.size.width > narrow.size.width, "`10s` is laid out wider than `9s`");
     assert!(wide.right() <= details.left(), "the clock stays clear of Details");
+}
+
+/// The Background tab says how a command ended once, and only where it did
+/// not end well: a failure by its code under what it printed; a command its
+/// Session's end cut off by that, as it has no code.
+#[gpui::test]
+fn a_finished_command_says_once_how_it_ended(cx: &mut TestAppContext) {
+    let (core, fake) = cockpit("background-ended", 1);
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    let send = |event: SessionEvent| fake.streams.borrow()[0].send(event).unwrap();
+    launch_command(&fake, "fine", "echo bee", "Buzz");
+    launch_command(&fake, "quiet", "sleep 1", "Wait");
+    launch_command(&fake, "failed", "echo oops; exit 3", "Fail");
+    launch_command(&fake, "cut", "npm run dev", "Start the dev server");
+    end_turn(&fake);
+    for (id, output, stdout, code) in [
+        ("fine", "bee\n", "bee\n", 0),
+        ("quiet", "", "", 0),
+        ("failed", "Exit code 3\noops\n", "oops\n", 3),
+    ] {
+        send(SessionEvent::ToolCompleted {
+            id: id.into(),
+            output: output.into(),
+            is_error: code != 0,
+            result: ferrite_core::ToolResult::Command {
+                stdout: stdout.into(),
+                stderr: String::new(),
+                exit_code: Some(code),
+                duration_ms: None,
+            },
+        });
+    }
+    send(SessionEvent::Closed { reason: "the session ended".into() });
+    tick(cx);
+    open_background_tab(&view, cx);
+    let mut opened = |row: &str, says: &str| {
+        assert!(drawn(cx, row).contains(says), "{}", drawn(cx, row));
+        let press = |cx: &mut gpui::VisualTestContext| {
+            let at = bounds(cx, row.to_owned()).center();
+            cx.simulate_click(at, gpui::Modifiers::none());
+            tick(cx);
+        };
+        press(cx);
+        let output = cx.update(|window, _| window.debug_text("background-output")).unwrap();
+        press(cx);
+        output
+    };
+    assert_eq!(
+        opened("background-finished-0", "Cut off"),
+        ["$ npm run dev", "[cut off when the session ended]"]
+    );
+    assert_eq!(
+        opened("background-finished-1", "Failed"),
+        ["$ echo oops; exit 3", "oops", "[exited with code 3]"]
+    );
+    assert_eq!(opened("background-finished-2", "Wait"), ["$ sleep 1", "No output"]);
+    assert_eq!(opened("background-finished-3", "Buzz"), ["$ echo bee", "bee"]);
+}
+
+/// A window that starts watching a Thread whose background work already
+/// runs (it restarted, or was on another Thread) reads it as running since
+/// its launch, not as cut off; the nav has the Thread working all along.
+#[gpui::test]
+fn a_window_that_comes_later_reads_running_work_as_running(cx: &mut TestAppContext) {
+    let held = hold_wall_clock();
+    let (core, fake) = cockpit("background-late-window", 2);
+    let thread = core.threads()[1];
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    tick(cx);
+    launch_command_in(&fake, 1, "call", "sleep 600", "Long bg");
+    running_in(&fake, 1, &[("task:call", "Long bg")]);
+    launch_agent_in(&fake, 1, "toolu_agent", true);
+    fake.streams.borrow()[1]
+        .send(SessionEvent::TurnEnded {
+            outcome: ferrite_core::TurnOutcome::Completed,
+            cost_usd: None,
+        })
+        .unwrap();
+    tick(cx);
+    view.read_with(cx, |view, cx| {
+        assert!(view.cockpit.read(cx).thread(thread).unwrap().background_work());
+        let working: Vec<_> = view.nav_state(cx).working.iter().map(|row| row.key).collect();
+        assert_eq!(working, [thread]);
+    });
+    held.advance(Duration::from_secs(75));
+    view.update(cx, |view, cx| view.show_thread(thread, cx));
+    tick(cx);
+    tick(cx);
+    press_details(cx);
+    let agent = drawn(cx, "background-tree-toolu_agent");
+    assert!(agent.contains("1m 15s"), "{agent}");
+    let branch = drawn(cx, "background-tree-call");
+    assert!(branch.contains("No output yet") && branch.contains("1m 15s"), "{branch}");
+    open_background_tab(&view, cx);
+    let row = drawn(cx, "background-running-1");
+    assert!(row.contains("Long bg") && row.contains("1m 15s"), "{row}");
+    assert!(debug_bounds(cx, "background-finished-0".into()).is_none(), "it has not finished");
 }

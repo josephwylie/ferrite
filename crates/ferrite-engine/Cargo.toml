@@ -16,9 +16,15 @@ ferrite-core = { path = "../ferrite-core" }
 # herdr-reviewr's review core, vendored: the Review slot's reads (ADR 0021).
 ferrite-reviewr = { path = "../ferrite-reviewr" }
 serde = { workspace = true }
+indexmap = { version = "2", features = ["serde"] }
 serde_json = { workspace = true }
 base64 = "0.22"
 chrono = { version = "0.4.45", features = ["serde"] }
+# The lines of a provider's history files that name usage, told from the
+# rest unparsed, and the keys their requests are counted by
+# (`usage_history`).
+memchr = "2"
+sha2 = "0.10"
 ureq = { version = "3", features = ["platform-verifier"] }
 # The API's JSON Schema, generated from its one declaration of each
 # operation (`api::schema`).
@@ -38,7 +44,7 @@ libc = "0.2"
 
 # An npm-installed provider CLI on Windows is a `.cmd` shim: the Session's
 # child is cmd.exe with the real CLI beneath it, and only a Job Object can
-# kill or meter that whole tree (`providers::job`). A read of its output is
+# kill or meter that whole tree (`ferrite_core::job`). A read of its output is
 # stopped by cancelling it (`providers::lines`). The TCP ports this
 # computer listens on are read from its TCP table
 # (`providers::endpoint::found`).

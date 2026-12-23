@@ -1,13 +1,11 @@
 //! The nav's and the panel's columns (`columns.rs`): each slides open and
 //! shut, the board following the width on screen, a reversal turns around
 //! from where it is, what slides out takes no input, and reduced motion
-//! lands at once. And the panel's width: a tool's floor is never the
-//! operator's saved width.
+//! lands at once. And the panel's width, one for every tab.
 
 use super::*;
 use crate::cockpit::surfaces::{SurfaceId, Surfaces};
-use crate::cockpit::panel::least_w;
-use ferrite_ui::theme::{MOTION_SLIDE, WINDOW_PAD};
+use ferrite_ui::theme::{MOTION_SLIDE, SIDE_PANEL_DEFAULT_W, WINDOW_PAD};
 
 fn window<'a>(
     name: &str,
@@ -84,18 +82,18 @@ fn fold_nav(folded: bool, view: &Entity<CockpitView>, cx: &mut gpui::VisualTestC
 #[gpui::test]
 fn the_panel_slides_open_and_shut(cx: &mut TestAppContext) {
     let (view, cx) = window("column-panel-slide", 1600., cx);
-    assert_eq!(panel_w(cx), least_w(), "first paint is at rest");
+    assert_eq!(panel_w(cx), SIDE_PANEL_DEFAULT_W, "first paint is at rest");
 
     toggle_panel(&view, cx);
     at(MOTION_SLIDE.ms / 4, cx);
     let closing = panel_w(cx);
     assert!(
-        closing > 0.0 && closing < least_w() - 20.0,
+        closing > 0.0 && closing < SIDE_PANEL_DEFAULT_W - 20.0,
         "mid-close: {closing}"
     );
     let right = card_right(&view, cx);
     assert!(
-        right > 1600. - least_w() + 20.0 && right < 1600. - WINDOW_PAD,
+        right > 1600. - SIDE_PANEL_DEFAULT_W + 20.0 && right < 1600. - WINDOW_PAD,
         "the board follows: {right}"
     );
     assert!(
@@ -112,11 +110,11 @@ fn the_panel_slides_open_and_shut(cx: &mut TestAppContext) {
     at(MOTION_SLIDE.ms / 4, cx);
     let opening = panel_w(cx);
     assert!(
-        opening > 0.0 && opening < least_w() - 20.0,
+        opening > 0.0 && opening < SIDE_PANEL_DEFAULT_W - 20.0,
         "mid-open: {opening}"
     );
     at(MOTION_SLIDE.ms, cx);
-    assert_eq!(panel_w(cx), least_w());
+    assert_eq!(panel_w(cx), SIDE_PANEL_DEFAULT_W);
     assert_eq!(frame(cx), 0);
 }
 
@@ -128,7 +126,7 @@ fn a_reversal_starts_from_the_current_frame(cx: &mut TestAppContext) {
     toggle_panel(&view, cx);
     at(MOTION_SLIDE.ms / 2, cx);
     let before = panel_w(cx);
-    assert!(before > 0.0 && before < least_w(), "mid-close: {before}");
+    assert!(before > 0.0 && before < SIDE_PANEL_DEFAULT_W, "mid-close: {before}");
 
     toggle_panel(&view, cx);
     at(1, cx);
@@ -140,7 +138,7 @@ fn a_reversal_starts_from_the_current_frame(cx: &mut TestAppContext) {
     at(MOTION_SLIDE.ms / 4, cx);
     assert!(panel_w(cx) > after, "and now opening");
     at(MOTION_SLIDE.ms, cx);
-    assert_eq!(panel_w(cx), least_w());
+    assert_eq!(panel_w(cx), SIDE_PANEL_DEFAULT_W);
 }
 
 /// Drag the panel's edge to `x` with the real pointer, and let go.
@@ -163,11 +161,8 @@ fn a_panel_sliding_out_takes_no_input(cx: &mut TestAppContext) {
     at(MOTION_SLIDE.ms / 4, cx);
     assert!(cx.debug_bounds("column-veil").is_some(), "sliding out");
     drag_edge(1000., cx);
-    let thread = thread(&view, cx);
-    let width = view.read_with(cx, |view, _| {
-        view.panel.surfaces.get(thread).map(|s| s.width)
-    });
-    assert_eq!(width, Some(0.0), "no width was taken from a deaf panel");
+    let width = view.read_with(cx, |view, _| view.panel.surfaces.width());
+    assert_eq!(width, None, "no width was taken from a deaf panel");
 }
 
 /// The nav column rides the same slide: its edge and the board's left
@@ -230,7 +225,7 @@ fn reduced_motion_lands_both_columns(cx: &mut TestAppContext) {
     toggle_panel(&view, cx);
     fold_nav(false, &view, cx);
     frame(cx);
-    assert_eq!(panel_w(cx), least_w());
+    assert_eq!(panel_w(cx), SIDE_PANEL_DEFAULT_W);
     assert_eq!(board_left(cx), WIDTH);
     assert_eq!(frame(cx), 0);
 }
@@ -249,34 +244,22 @@ fn drawn_w(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) -> f32 
     view.read_with(cx, |view, cx| view.panel_target_w(cx))
 }
 
-/// Files and Overview draw at the one compact width, through closing,
-/// reopening and a restart: no tab saves a width of its own.
+/// Files and Overview draw at the one default width, through closing and
+/// reopening.
 #[gpui::test]
-fn every_tab_draws_at_the_compact_width(cx: &mut TestAppContext) {
+fn every_tab_draws_at_the_default_width(cx: &mut TestAppContext) {
     let (view, cx) = window("column-floor", 1600., cx);
-    let thread = thread(&view, cx);
-    assert_eq!(drawn_w(&view, cx), least_w());
+    assert_eq!(drawn_w(&view, cx), SIDE_PANEL_DEFAULT_W);
 
     show(&view, SurfaceId::Files, cx);
-    assert_eq!(drawn_w(&view, cx), least_w(), "Files at the same width");
+    assert_eq!(drawn_w(&view, cx), SIDE_PANEL_DEFAULT_W, "Files at the same width");
     show(&view, SurfaceId::Overview, cx);
-    assert_eq!(drawn_w(&view, cx), least_w());
+    assert_eq!(drawn_w(&view, cx), SIDE_PANEL_DEFAULT_W);
 
     toggle_panel(&view, cx);
     toggle_panel(&view, cx);
     settle(cx);
-    assert_eq!(drawn_w(&view, cx), least_w(), "closed and reopened");
-
-    view.update(cx, |view, cx| view.flush_panel_persistence(cx));
-    let (saved, dir) = view.read_with(cx, |view, _| {
-        (
-            view.panel.surfaces.get(thread).map(|state| state.width),
-            view.prefs.dir.clone(),
-        )
-    });
-    assert_eq!(saved, Some(0.0), "no width was ever chosen");
-    let restarted = Surfaces::saved_in(&dir, thread.thread());
-    assert_eq!(restarted.map(|state| state.width), Some(0.0));
+    assert_eq!(drawn_w(&view, cx), SIDE_PANEL_DEFAULT_W, "closed and reopened");
 }
 
 /// A width the operator dragged is theirs: every tab draws at it, and it is
@@ -284,7 +267,6 @@ fn every_tab_draws_at_the_compact_width(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_dragged_width_is_every_tabs_and_survives_a_restart(cx: &mut TestAppContext) {
     let (view, cx) = window("column-drag", 1600., cx);
-    let thread = thread(&view, cx);
     drag_edge(1600. - WINDOW_PAD - 480., cx);
     settle(cx);
     assert_eq!(
@@ -302,8 +284,7 @@ fn a_dragged_width_is_every_tabs_and_survives_a_restart(cx: &mut TestAppContext)
     // writer has not yet saved.
     view.update(cx, |view, cx| view.flush_panel_persistence(cx));
     let dir = view.read_with(cx, |view, _| view.prefs.dir.clone());
-    let restarted = Surfaces::saved_in(&dir, thread.thread());
-    assert_eq!(restarted.map(|state| state.width), Some(480.0));
+    assert_eq!(Surfaces::load(&dir, |_| true).unwrap().width(), Some(480.0));
 }
 
 /// The keyboard inside a Panel that slides shut is taken back at once: what
