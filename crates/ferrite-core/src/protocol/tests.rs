@@ -4943,8 +4943,8 @@ fn applied_inputs_survive_the_wire() {
             key: AgentKey::from_stored("[\"claude\",\"r\",\"a\"]".into()),
             state: crate::activity::AgentStatus::Idle,
         }),
-        ActivityInput::connect(3),
-        ActivityInput::disconnect(),
+        ActivityInput::Connect { generation: 3, at },
+        ActivityInput::Disconnect { at },
         ActivityInput::Prompted(subject.clone()),
         ActivityInput::AnswerSubmitted {
             handle: (&handle()).into(),
