@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use ferrite_core::account::{runs_on, Account, ActiveAccounts};
 use ferrite_core::endpoint::{GivenBack, Served};
+use ferrite_core::disk::pump;
 use ferrite_core::doorbell::Sender;
 use ferrite_core::git_read;
 
@@ -277,15 +278,16 @@ pub trait Spawner {
         self.spawn(request).map(SessionLifecycle::ready)
     }
 
-    /// `start`, once `prepare` has run (ADR 0018). A ready adapter runs it
-    /// here, on the caller's thread; production runs it first on the
-    /// thread it starts the CLI on, so the caller waits for neither.
+    /// `start`, once `prepare` has run (ADR 0018). A scripted adapter (a
+    /// test's, the demo's) runs it here, on the caller's thread; production
+    /// runs it first on the thread it starts the CLI on, so the caller waits
+    /// for neither.
     fn start_after(
         &mut self,
         prepare: Preparation,
         request: SpawnRequest,
     ) -> io::Result<SessionLifecycle> {
-        prepare()?;
+        pump::excused(pump::Excuse::Scripted, prepare)?;
         self.start(request)
     }
 }

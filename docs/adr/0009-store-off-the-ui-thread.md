@@ -126,6 +126,7 @@ pump is not caught, so new file access belongs in one of them.
 | `Settings` | reading `settings.json` when a call asks about linked machines | a window writes that file, so memory may be behind it |
 | `Parked` | reading a parked Thread's facts, or whether it was ever prompted, off its log | a bounded read (below), except for a prompt far into a log older than schema 13, which is looked for in all of it |
 | `Queue` | syncing `queue.json` | the save of a prompt is not on a lane yet |
+| `Scripted` | the start of a scripted agent, in a test or the demo | it is ready when `start_after` returns; a provider's start waits on a thread of its own |
 
 `queue.json` holds every prompt of the operator's that no agent has read,
 wherever it waits: at the provider, for the turn's end, for a Session still
