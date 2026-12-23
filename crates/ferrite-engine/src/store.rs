@@ -39,6 +39,9 @@ mod owing;
 mod receipt;
 pub use owing::Owing;
 pub use receipt::{poll_all, wait_all, Receipt, Saved, Settles};
+mod read_mark;
+mod said;
+pub use said::Said;
 mod worker;
 #[cfg(any(test, feature = "test-support"))]
 pub use worker::lock as worker_lock;
@@ -53,6 +56,8 @@ mod durability_tests;
 mod revive_tests;
 #[cfg(test)]
 mod rewind_tests;
+#[cfg(test)]
+mod said_tests;
 
 /// How far apart the store's marks sit, at least: what a peek or a reopen
 /// reads back from the end of a log to find its facts.
@@ -1139,6 +1144,13 @@ impl Store {
             #[cfg(any(test, feature = "test-support"))]
             shared: self.shared.clone(),
         })
+    }
+
+    /// How long one Thread's log is and when it was last written: the same
+    /// while nothing was added to it.
+    fn log_stat(&self, id: ThreadId) -> io::Result<(u64, SystemTime)> {
+        let log = fs::metadata(self.log_path(id))?;
+        Ok((log.len(), log.modified()?))
     }
 
     /// One Thread's whole log, as bytes.

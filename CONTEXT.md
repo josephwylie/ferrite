@@ -428,6 +428,13 @@ that stopped short keeps it waiting until it is resumed or the operator
 picks where the Draft runs. The new thread key walks the Drafts that stand,
 one that failed to start among them with its words and why.
 
+**Passage**
+A stretch of a Thread's log shown in its Pane in place of the newest rows:
+a message found by search that the transcript no longer draws, with what was
+said round it (ADR 0060). Scroll to end, or a sent prompt, goes back to the
+live conversation.
+_Avoid_: snapshot, history view.
+
 **Current Thread**
 The Thread the operator is in: the focused one, else the open Thread focus
 last left (focus on a Draft). A new Thread starts in its Project; only a
