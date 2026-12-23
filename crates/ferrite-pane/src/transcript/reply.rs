@@ -54,7 +54,13 @@ pub(super) struct SelectionReply {
 pub(super) struct CitedPassage {
     pub(super) marks: FindMarks,
     reveal: u8,
+    /// They painted, and the view went to them.
+    settled: bool,
 }
+
+/// How often a landing looks for its words while their text is parsed: two
+/// seconds in all, `MOTION_PULSE_TICK_MS` apart.
+const PARSING_LOOKS: usize = 60;
 
 /// The row holding `block`.
 pub(super) fn row_of(rows: &super::TranscriptRows, block: BlockId) -> Option<usize> {
@@ -310,29 +316,58 @@ impl TranscriptView {
         cx: &mut Context<Self>,
     ) {
         self.navigate(Navigate::Reveal { row }, cx);
+        let report: Rc<gpui::base::text::FindReport> = Rc::default();
         self.cited = Some(CitedPassage {
-            marks: FindMarks { query, active: Some((key, 0)), report: Rc::default() },
+            marks: FindMarks { query, active: Some((key, 0)), report: report.clone() },
             reveal: crate::find::REVEAL_FRAMES,
+            settled: false,
         });
+        // A long text is parsed off the window and paints when it is done.
+        cx.spawn(async move |view, cx| {
+            for _ in 0..PARSING_LOOKS {
+                cx.background_executor().timer(Duration::from_millis(theme::MOTION_PULSE_TICK_MS)).await;
+                let waits = view.update(cx, |view, cx| {
+                    let cited = view.cited.as_ref().filter(|cited| Rc::ptr_eq(&cited.marks.report, &report));
+                    let waits = cited.is_some_and(|cited| !cited.settled);
+                    if waits {
+                        cx.notify();
+                    }
+                    waits
+                });
+                if !waits.unwrap_or(false) {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     /// Each render while a landing is due: scroll the passage into the
     /// reading line once it has painted (`settle_hit`). The settle is this
     /// landing's own movement, so the mark it set survives it.
     pub(super) fn settle_cited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(cited) = self.cited.as_mut() else {
+        let Some(cited) = self.cited.as_mut().filter(|cited| !cited.settled) else {
             return;
         };
-        let found = super::find::painted(&mut cited.reveal, &cited.marks.report, window);
-        if found.is_none() && cited.reveal > 0 {
-            // An animation frame alone can reuse this cached view before the mark reports.
-            cx.defer_in(window, |_, _, cx| cx.notify());
-        }
-        if let Some(found) = found {
-            let cited = self.cited.take();
+        let Some(found) = cited.marks.report.revealed.get() else {
+            if cited.reveal > 0 {
+                cited.reveal -= 1;
+                window.request_animation_frame();
+                // An animation frame alone can reuse this cached view before the mark reports.
+                cx.defer_in(window, |_, _, cx| cx.notify());
+            }
+            return;
+        };
+        cited.settled = true;
+        let cited = self.cited.take();
+        // Words come upon from another place are read with what stands above
+        // them.
+        if cited.as_ref().is_some_and(|cited| cited.marks.query.said.is_some()) {
+            self.navigate(Navigate::Settle { at: found.top() }, cx);
+        } else {
             self.settle_hit(found, cx);
-            self.cited = cited;
         }
+        self.cited = cited;
     }
 
     /// Where the landed passage last painted, as the tests read it.

@@ -117,6 +117,7 @@ fn assert_landed(view: &Entity<CockpitView>, cx: &mut gpui::VisualTestContext) {
         let words = transcript.cited_painted().expect("the words are marked");
         let area = transcript.scroll().bounds();
         assert!(words.top() >= area.top() && words.bottom() <= area.bottom(), "{words:?} in {area:?}");
+        assert!(words.top() - area.top() > px(100.), "what stands above them is in view too");
         assert!(!transcript.is_following_tail());
     });
 }
@@ -187,11 +188,12 @@ fn a_message_the_transcript_no_longer_holds_is_still_read(cx: &mut TestAppContex
 }
 
 /// An answer longer than the window is opened where it says the words, not
-/// at its top, in the live rows and in a passage alike.
+/// at its top, in the live rows and in a passage alike. One this long is
+/// parsed off the window, so it paints some frames after its row does.
 #[gpui::test]
 fn a_long_answer_is_opened_where_it_says_the_words(cx: &mut TestAppContext) {
-    let padding = "A paragraph that only pads the answer.\n\n".repeat(40);
-    let answer = format!("## The gates\n\n{padding}- The harbour gate opens at dawn.\n\n```rust\nfn gate() {{}}\n```\n\n{padding}");
+    let padding = "A paragraph that only pads the answer.\n\n".repeat(80);
+    let answer = format!("## The gates\n\n{padding}```rust\nfn gate() {{}}\n```\n\nSo `sync` in `src/lib.rs:12` moved; and `notes/plan.md` says the harbour gate opens at dawn.\n\n{padding}");
     let logs = [saying(20, 15, &answer), saying(400, 150, &answer.replace("harbour", "quayside"))];
     let (view, _fake, _dir, cx) = over("search-long", &logs, cx);
     look_for("harbour gate", cx);

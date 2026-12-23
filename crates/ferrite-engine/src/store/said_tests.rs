@@ -298,6 +298,12 @@ fn an_answer_takes_its_time_from_the_minute_it_was_given_in() {
 }
 
 #[test]
+fn an_answer_with_no_time_of_its_own_takes_its_prompts() {
+    let searched = one("said-undated", &[prompt("go"), sent("2026-01-01T10:00:00Z", "p"), text("needle")]);
+    assert_eq!(searched.ask("needle").0[0].said_ms, Some(1767261600000));
+}
+
+#[test]
 fn a_log_that_grew_is_read_on() {
     let start = log(&[prompt(&"go ".repeat(100_000)), delta("a", "the port for")]);
     let searched = Searched::new("said-grew", &[(1, start.clone())]);

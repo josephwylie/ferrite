@@ -402,12 +402,13 @@ impl Conversation {
             // The Server's words, not the operator's.
             Record::Wake { .. } => self.turn(),
             Record::PromptObservation { sent_at, prompt_id } => {
+                self.now_ms = stamp_ms(&sent_at).or(self.now_ms);
                 let messages = self.messages.len();
                 if let Some((id, before)) = self.turns.last_mut().filter(|(id, _)| id.is_none()) {
                     *id = prompt_id;
                     if *before + 1 == messages {
                         let prompt = &mut self.messages[*before];
-                        prompt.said_ms = stamp_ms(&sent_at).or(prompt.said_ms);
+                        prompt.said_ms = self.now_ms;
                     }
                 }
             }
