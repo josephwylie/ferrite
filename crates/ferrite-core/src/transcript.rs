@@ -1952,11 +1952,24 @@ impl Transcript {
     fn prompts(&self, input: &Input) -> Option<bool> {
         match input {
             Input::Prompt(_) | Input::Wake(_) => Some(true),
-            Input::Revived
+            // Of another name's turn alone (`apply_sparing`).
+            Input::Retired if self.spared.is_some() => None,
+            Input::Retired
+            | Input::Revived
             | Input::Event(SessionEvent::TurnEnded { .. } | SessionEvent::Closed { .. }) => Some(false),
             Input::Joined { stood, .. } => stood.map(|(_, prompted)| prompted),
             _ => None,
         }
+    }
+
+    /// Whether a prompt is out here with its turn not yet ended.
+    pub(crate) fn prompted(&self) -> bool {
+        self.prompted
+    }
+
+    /// The turn that runs has its prompt (`ActivityInput::Prompted`).
+    pub(crate) fn mark_prompted(&mut self) {
+        self.prompted = true;
     }
 
     /// Hear `input` of a Subject whose rows are not kept.

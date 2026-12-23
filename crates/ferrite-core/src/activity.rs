@@ -337,6 +337,9 @@ pub enum ActivityInput {
         generation: u64,
     },
     Disconnect,
+    /// The turn that runs in this Subject has its prompt: what a window that
+    /// attaches is told, once a `Connect` has ended what its log ran.
+    Prompted(Subject),
     AnswerSubmitted {
         handle: DecisionHandle,
     },
@@ -1205,8 +1208,8 @@ impl RuntimeState {
 
 /// What an Activity holds that its log does not: each subject's runtime
 /// (what `replay_event` keeps across a rebuild), the pending Decisions
-/// under their handles, the Session generation it hears, and whether
-/// Main's operator turn is out. A restart carries it to an Activity
+/// under their handles, and the Session generation it hears. A restart
+/// carries it to an Activity
 /// replayed from the same log (`Activity::restore_runtime`), which then
 /// reads as the one it was taken from.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -1214,7 +1217,6 @@ pub struct ActivityRuntime {
     generation: u64,
     connected: bool,
     next_decision: u64,
-    main_operator_turn: bool,
     main: RuntimeState,
     agents: Vec<(AgentKey, RuntimeState)>,
     pending: Vec<PendingDecision>,
@@ -1256,7 +1258,6 @@ pub struct Activity {
     sequence: u64,
     connected: bool,
     limited: bool,
-    main_operator_turn: bool,
     /// What the Server's PR watching holds of the Thread (ADR 0046): not
     /// the provider's word, so no input carries it. Its owner sets it
     /// (`set_watching`): the Engine from the Thread's watches, a window
@@ -1289,7 +1290,6 @@ impl Activity {
             sequence: 0,
             connected: false,
             limited: false,
-            main_operator_turn: false,
             watching: Default::default(),
             delegating: Default::default(),
         }
@@ -1321,7 +1321,6 @@ impl Activity {
             generation: self.generation,
             connected: self.connected,
             next_decision: self.next_decision,
-            main_operator_turn: self.main_operator_turn,
             main: RuntimeState::capture(&self.main),
             agents: self
                 .agents
@@ -1338,7 +1337,6 @@ impl Activity {
         self.generation = runtime.generation;
         self.connected = runtime.connected;
         self.next_decision = runtime.next_decision;
-        self.main_operator_turn = runtime.main_operator_turn;
         runtime.main.restore(&mut self.main);
         for (key, state) in runtime.agents {
             if let Some(agent) = self.agents.get_mut(&key) {
@@ -1398,6 +1396,15 @@ impl Activity {
             ActivityInput::Disconnect => {
                 self.connected = false;
                 self.invalidate()
+            }
+            ActivityInput::Prompted(subject) => {
+                if let Some(state) = self.state_mut(&subject) {
+                    state.transcript.mark_prompted();
+                }
+                ActivityUpdate {
+                    changed: vec![subject],
+                    ..ActivityUpdate::default()
+                }
             }
             ActivityInput::AnswerSubmitted { handle } => {
                 if let Some(pending) = self.pending.iter_mut().find(|p| p.handle == handle) {
@@ -1566,7 +1573,6 @@ impl Activity {
     fn invalidate(&mut self) -> ActivityUpdate {
         let mut changed = vec![Subject::Main];
         let at = crate::clock::instant();
-        self.main_operator_turn = false;
         self.main.fresh = false;
         self.main.busy = false;
         self.main.stop_timings(at, Timings::All);
@@ -1619,9 +1625,6 @@ impl Activity {
         // A wake starts a Main turn as the operator's prompt does.
         let prompt = matches!(input, Input::Prompt(_) | Input::Wake(_));
         let previous_busy = self.main.busy;
-        if prompt && self.is_now(live) {
-            self.main_operator_turn = true;
-        }
         let ended = matches!(input, Input::Event(SessionEvent::TurnEnded { .. }));
         let closed = matches!(input, Input::Event(SessionEvent::Closed { .. }));
         let mut update = ActivityUpdate {
@@ -1633,16 +1636,15 @@ impl Activity {
             main_settled: live && ended,
             ..ActivityUpdate::default()
         };
-        // A log can end inside the turn that a revival then ends.
-        if (ended && self.is_now(live)) || matches!(input, Input::Revived) {
-            self.main_operator_turn = false;
-        }
         if live && ended {
             self.remove_subject_decisions(&Subject::Main, &mut update);
         }
+        // A prompt a replay adds to a connected Thread is of before.
+        self.main.past = prompt && !self.is_now(live);
         let blocks = self
             .main
             .append(input, None, None, self.sequence, at, live, self.limits);
+        self.main.past = false;
         if prompt {
             self.main.busy = previous_busy;
         }
@@ -1694,7 +1696,6 @@ impl Activity {
         self.tree_changed = true;
         self.pending.clear();
         self.limited = false;
-        self.main_operator_turn = false;
         ActivityUpdate {
             changed,
             blocks: vec![(Subject::Main, transcript::Update { evicted, ..blocks })],
@@ -1873,7 +1874,7 @@ impl Activity {
                 update = self.execution(Subject::Main, id.clone(), event.clone(), at, live, true);
             }
             ActivityEvent::BackgroundTurnEnded { outcome, cost_usd } => {
-                let preserve_foreground = self.main_operator_turn
+                let preserve_foreground = self.main.transcript.prompted()
                     || self
                         .pending
                         .iter()
@@ -2154,9 +2155,6 @@ impl Activity {
             main_settled: live && ended && subject == Subject::Main,
             ..ActivityUpdate::default()
         };
-        if ended && root_signal && subject == Subject::Main && self.is_now(live) {
-            self.main_operator_turn = false;
-        }
         if live && ended {
             self.remove_subject_decisions(&subject, &mut update);
         }
@@ -2665,7 +2663,8 @@ impl<'a> ActivityView<'a> {
             || self.main().transcript().progress().working_background() > 0
     }
     /// What runs right now, as the inputs that say so: Main's turn, its
-    /// background tasks (shells, monitors) and each live Subagent's status.
+    /// background tasks (shells, monitors), each live Subagent's status, and
+    /// whose turn has its prompt.
     /// A replay never reads anything as running and a `Connect` retires
     /// what it did read, so a watcher fed the log is told these after.
     pub fn now(self, at: Instant) -> Vec<ActivityInput> {
@@ -2702,13 +2701,19 @@ impl<'a> ActivityView<'a> {
                 },
                 at,
             });
-        main.chain(agents).collect()
+        let subagents = self.activity.agents.iter();
+        let prompted = subagents
+            .map(|(key, agent)| (Subject::Subagent(key.clone()), &agent.state))
+            .chain([(Subject::Main, &self.activity.main)])
+            .filter(|(_, state)| state.transcript.prompted())
+            .map(|(subject, _)| ActivityInput::Prompted(subject));
+        main.chain(agents).chain(prompted).collect()
     }
     /// Is an operator prompt out and unanswered — from the live prompt
     /// until the root turn end that answers it? True before the provider
     /// has streamed a byte, which `SubjectView::busy` is not.
     pub fn main_operator_turn(self) -> bool {
-        self.activity.main_operator_turn
+        self.activity.main.transcript.prompted()
     }
     /// Is a live Session feeding this Activity?
     pub fn connected(self) -> bool {
