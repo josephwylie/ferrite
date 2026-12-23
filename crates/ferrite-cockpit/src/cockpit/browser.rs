@@ -242,14 +242,12 @@ impl Browsers {
         Some((browser.state.clone(), browser.error.clone()))
     }
 
-    /// How many of `thread`'s attach and actions the Server has yet to
-    /// answer.
+    /// How many of `thread`'s asks the Server has yet to answer.
     #[cfg(test)]
     pub(super) fn unanswered_for_test(&self, thread: ThreadKey) -> usize {
-        self.threads.get(&thread).map_or(0, |browser| {
-            let action = |waiting: &&Waiting| matches!(waiting, Waiting::Action { .. });
-            usize::from(browser.attaching.is_some()) + browser.waiting.iter().filter(action).count()
-        })
+        self.threads
+            .get(&thread)
+            .map_or(0, |browser| usize::from(browser.attaching.is_some()) + browser.waiting.len())
     }
 }
 

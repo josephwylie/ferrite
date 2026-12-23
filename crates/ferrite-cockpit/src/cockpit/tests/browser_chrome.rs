@@ -195,6 +195,65 @@ fn a_late_close_of_the_only_page_empties_the_address_a_new_tab_left(cx: &mut Tes
     assert_eq!(address_text(&view, thread, cx), "");
 }
 
+/// The only page closed as it comes back on screen, from its menu or as a
+/// new tab over it goes: the window reports it shown behind the close, so
+/// the Server refuses the report. The page went, and the start page shows.
+#[gpui::test]
+fn a_page_reported_as_it_closes_leaves_the_start_page(cx: &mut TestAppContext) {
+    let (_engine, view, thread, cx) = browser_window(cx, "bnt-close-reported");
+    press_page_menu(&view, thread, "New tab", cx);
+    answered(&view, thread, cx);
+    let stalled = super::machines::stall_browser_line();
+    cx.simulate_keystrokes("cmd-w");
+    cx.simulate_keystrokes("cmd-w");
+    tick(cx);
+    let asked = view.read_with(cx, |view, _| view.browsers.unanswered_for_test(thread));
+    assert_eq!(asked, 2, "the premise: the close, and the page's report behind it");
+    stalled.let_go();
+    answered(&view, thread, cx);
+    shows_the_start_page(&view, thread, cx);
+}
+
+/// Close pressed again before the Server answered the first: the second
+/// finds the page gone, as it asked.
+#[gpui::test]
+fn a_page_closed_twice_leaves_the_start_page(cx: &mut TestAppContext) {
+    let (_engine, view, thread, cx) = browser_window(cx, "bnt-close-twice");
+    let stalled = super::machines::stall_browser_line();
+    press_page_menu(&view, thread, "Close tab", cx);
+    press_page_menu(&view, thread, "Close tab", cx);
+    stalled.let_go();
+    answered(&view, thread, cx);
+    shows_the_start_page(&view, thread, cx);
+}
+
+/// The page reloaded from its menu: it is reported shown again behind the
+/// reload, as the document before it, which the Server refuses. The page
+/// stays in sight.
+#[gpui::test]
+fn a_page_reported_as_it_reloads_stays_in_sight(cx: &mut TestAppContext) {
+    let (_engine, view, thread, cx) = browser_window(cx, "bnt-reload-reported");
+    press_page_menu(&view, thread, "New tab", cx);
+    answered(&view, thread, cx);
+    let stalled = super::machines::stall_browser_line();
+    cx.simulate_keystrokes("cmd-w");
+    cx.simulate_keystrokes("cmd-r");
+    tick(cx);
+    let asked = view.read_with(cx, |view, _| view.browsers.unanswered_for_test(thread));
+    assert_eq!(asked, 2, "the premise: the reload, and the page's report behind it");
+    stalled.let_go();
+    answered(&view, thread, cx);
+    assert_eq!(view.read_with(cx, |view, _| view.browsers.shown_for_test(thread)).unwrap().1, None);
+    assert!(cx.debug_bounds("browser-notice").is_none(), "nothing covers the page");
+}
+
+fn shows_the_start_page(view: &Entity<CockpitView>, thread: ThreadKey, cx: &mut gpui::VisualTestContext) {
+    let (state, notice) = view.read_with(cx, |view, _| view.browsers.shown_for_test(thread)).unwrap();
+    assert!(state.tabs.is_empty(), "the page closed");
+    assert_eq!(notice, None);
+    assert!(cx.debug_bounds("browser-start").is_some());
+}
+
 /// The Browser opened again on its Thread, and New tab pressed before the
 /// Server answered the attach: the page the attach selects leaves what
 /// is being typed for the new tab.
