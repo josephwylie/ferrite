@@ -650,8 +650,16 @@ fn on_timeline<'a>(
     (view, PrTarget::thread(thread, 48), cx)
 }
 
-/// ⌘⏎ sends a reply under its thread, once; it waits in its field until
-/// the PR read after it shows it. Esc gives one up unsent.
+fn words_at(view: &Entity<CockpitView>, target: PrTarget, spot: &Spot, cx: &mut gpui::VisualTestContext) -> Option<String> {
+    view.read_with(cx, |view, cx| {
+        let field = view.pull_request.read(cx).words_field(target, spot.clone())?;
+        Some(field.read(cx).text().to_string())
+    })
+}
+
+/// ⌘⏎ sends a reply under its thread, once. Its field keeps the keyboard and
+/// what is typed on while `gh` has it, and goes once it is left empty. Esc
+/// gives one up unsent.
 #[gpui::test]
 fn a_reply_goes_to_its_thread(cx: &mut TestAppContext) {
     let (view, target, cx) = on_timeline("pr-words-reply", with_thread(false), cx);
@@ -672,12 +680,60 @@ fn a_reply_goes_to_its_thread(cx: &mut TestAppContext) {
     reply.answer(Ok(()));
     tick(cx);
     let spot = Spot::Thread("PRRT_1".into());
-    let field = |cx: &mut gpui::VisualTestContext| {
-        view.read_with(cx, |view, cx| view.pull_request.read(cx).words_field(target, spot.clone()).is_some())
-    };
-    assert!(field(cx), "kept until the PR shows it");
+    cx.simulate_input("And");
     answer(&view, with_thread(false), cx);
-    assert!(!field(cx));
+    cx.simulate_input(" tested.");
+    tick(cx);
+    assert_eq!(words_at(&view, target, &spot, cx).as_deref(), Some("And tested."));
+    assert_eq!(composer_text(&view, cx), "", "none of it went to the prompt");
+
+    cx.simulate_keystrokes("cmd-enter");
+    tick(cx);
+    writes(&view, cx).remove(0).answer(Ok(()));
+    tick(cx);
+    answer(&view, with_thread(false), cx);
+    assert_eq!(words_at(&view, target, &spot, cx).as_deref(), Some(""), "it has the keyboard yet");
+    view.update_in(cx, |view, window, cx| view.panes[0].composer(cx).update(cx, |line, cx| window.focus(&line.focus_handle(cx), cx)));
+    tick(cx);
+    assert_eq!(words_at(&view, target, &spot, cx), None);
+}
+
+/// Refused words are back in the field over those typed since.
+#[gpui::test]
+fn refused_words_come_back_over_what_was_typed_since(cx: &mut TestAppContext) {
+    let (view, target, cx) = on_timeline("pr-words-refused", snapshot(WirePrState::Open), cx);
+    let line = cx.debug_bounds("pr-say").unwrap().origin + gpui::point(px(40.), px(18.));
+    cx.simulate_click(line, gpui::Modifiers::none());
+    cx.simulate_input("One.");
+    cx.simulate_keystrokes("cmd-enter");
+    tick(cx);
+    cx.simulate_input("Two.");
+    writes(&view, cx).remove(0).answer(Err("gh: no network"));
+    tick(cx);
+    answer(&view, snapshot(WirePrState::Open), cx);
+    assert_eq!(words_at(&view, target, &Spot::Pr, cx).as_deref(), Some("One.\n\nTwo."));
+}
+
+/// ⇥ goes from the field round its buttons, and ⏎ presses the one it is on;
+/// the keyboard is then back in the field.
+#[gpui::test]
+fn a_review_is_approved_from_the_keyboard(cx: &mut TestAppContext) {
+    let (view, target, cx) = on_timeline("pr-words-keys", snapshot(WirePrState::Open), cx);
+    let line = cx.debug_bounds("pr-say").unwrap().origin + gpui::point(px(40.), px(18.));
+    cx.simulate_click(line, gpui::Modifiers::none());
+    cx.simulate_input("Good.");
+    for key in ["tab", "tab", "tab", "tab", "shift-tab"] {
+        cx.simulate_keystrokes(key);
+        tick(cx);
+    }
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
+    tick(cx);
+    let asked = writes(&view, cx).remove(0);
+    assert_eq!(asked.write, PrWrite::Review { verdict: Verdict::Approve, body: "Good.".into() });
+    cx.simulate_input("More.");
+    tick(cx);
+    assert_eq!(words_at(&view, target, &Spot::Pr, cx).as_deref(), Some("More."));
 }
 
 /// A thread is resolved, and unresolved, by one press; a refusal stands
@@ -721,11 +777,7 @@ fn a_review_comments_approves_or_asks_for_changes(cx: &mut TestAppContext) {
     tick(cx);
     answer(&view, snapshot(WirePrState::Open), cx);
     assert!(cx.debug_bounds("pr-words-refused").is_some());
-    let kept = view.read_with(cx, |view, cx| {
-        let field = view.pull_request.read(cx).words_field(target, Spot::Pr).unwrap();
-        field.read(cx).text().to_string()
-    });
-    assert_eq!(kept, "Rows still jump.");
+    assert_eq!(words_at(&view, target, &Spot::Pr, cx).as_deref(), Some("Rows still jump."));
 
     let own = WirePr { viewer_is_author: true, ..snapshot(WirePrState::Open) };
     view.update(cx, |view, cx| {

@@ -1,21 +1,24 @@
 //! Words the operator writes on a pull request from the Timeline: a review
 //! of the whole of it, a reply under a thread, and a thread resolved. `gh`
-//! sends each once; what it refuses stays in its field with why.
+//! sends each once; what it refuses goes back in its field with why.
 
 use std::collections::HashMap;
 
 use ferrite_core::pull_request::{PrTarget, PrWrite, ReviewThread, Verdict};
 use ferrite_pane::composer::{Composer, Role};
-use ferrite_ui::components::{text_button, ButtonKind};
+use ferrite_ui::components::{control_focus, text_button, ButtonKind};
+use gpui::component::button::Button;
 use gpui::prelude::*;
-use gpui::{div, px, rgb, AnyElement, App, ClickEvent, Context, Div, Entity, Focusable, SharedString, WeakEntity, Window};
+use gpui::{div, px, rgb, AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, SharedString, WeakEntity, Window};
 
 use super::{on, PrEvent, PrShown, PrTab, PrTone, PullRequestView, WirePr};
 
-gpui::actions!(pr_words, [Send, Cancel]);
+gpui::actions!(pr_words, [Send, Cancel, Next, Previous]);
 
 /// The fields' key context: ⏎ is a new line, ⌘⏎ sends.
 const KEY_CONTEXT: &str = "PrWords";
+/// A field's and its buttons': ⇥ goes round them.
+const CARD_CONTEXT: &str = "PrWordsCard";
 
 /// What words are about.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -36,12 +39,46 @@ enum Stage {
 
 #[derive(Default)]
 struct Draft {
-    field: Option<Entity<Composer>>,
+    field: Option<Field>,
     stage: Stage,
-    /// The words went, not a resolve: the field goes with them.
-    spoken: bool,
+    /// The words on their way, out of the field so that it takes the next
+    /// ones. None for a resolve.
+    sent: Option<String>,
     /// `gh` took it.
     taken: bool,
+    /// A reply of it is on the PR: with nothing more in it, it goes once the
+    /// keyboard is elsewhere.
+    answered: bool,
+}
+
+struct Field {
+    line: Entity<Composer>,
+    /// Its buttons', in the order they are drawn.
+    buttons: [FocusHandle; 3],
+}
+
+impl Field {
+    fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
+        self.line.focus_handle(cx).is_focused(window) || self.buttons.iter().any(|button| button.is_focused(window))
+    }
+}
+
+impl Draft {
+    /// What was refused goes back in the field, over what was typed since.
+    fn give_back(&mut self, cx: &mut App) {
+        let (Some(sent), Some(field)) = (self.sent.take(), &self.field) else {
+            return;
+        };
+        field.line.update(cx, |line, cx| {
+            let since = line.text().trim();
+            let words = match (sent.is_empty(), since.is_empty()) {
+                (true, _) => since.to_string(),
+                (_, true) => sent,
+                _ => format!("{sent}\n\n{since}"),
+            };
+            line.set(words, cx);
+        });
+    }
 }
 
 #[derive(Default)]
@@ -62,11 +99,9 @@ impl Words {
             if *of != target || !draft.taken {
                 return true;
             }
-            if draft.spoken {
-                return false;
-            }
             draft.stage = Stage::Rest;
             draft.taken = false;
+            draft.answered = draft.sent.take().is_some();
             draft.field.is_some()
         });
     }
@@ -77,20 +112,27 @@ impl Words {
 }
 
 /// A field for words, drawn again as it empties or fills.
-fn field(cx: &mut Context<PullRequestView>) -> Entity<Composer> {
-    let field = cx.new(|cx| {
+fn field(cx: &mut Context<PullRequestView>) -> Field {
+    let line = cx.new(|cx| {
         let mut line = Composer::new(cx);
         line.set_role(Role::Field(Some(KEY_CONTEXT)), cx);
         line.set_visible_row_limit(ferrite_pane::composer::MAX_ROWS, cx);
         line
     });
-    cx.observe(&field, |_, _, cx| cx.notify()).detach();
-    field
+    cx.observe(&line, |_, _, cx| cx.notify()).detach();
+    Field { line, buttons: std::array::from_fn(|_| cx.focus_handle()) }
 }
 
 impl PullRequestView {
-    /// The review's field is there before the Timeline draws it.
-    pub(super) fn ready_review(&mut self, shown: PrShown, cx: &mut Context<Self>) {
+    /// The review's field is there before the Timeline draws it, and a
+    /// reply's is gone once it is done with.
+    pub(super) fn ready_words(&mut self, shown: PrShown, window: &Window, cx: &mut Context<Self>) {
+        self.words.0.retain(|(_, spot), draft| {
+            let done = *spot != Spot::Pr && draft.answered && draft.stage == Stage::Rest;
+            !done || draft.field.as_ref().is_some_and(|field| {
+                !field.line.read(cx).text().is_empty() || field.has_keyboard(window, cx)
+            })
+        });
         if shown.tab != PrTab::Timeline || !shown.branch {
             return;
         }
@@ -102,8 +144,9 @@ impl PullRequestView {
 
     fn open_reply(&mut self, target: PrTarget, thread: String, window: &mut Window, cx: &mut Context<Self>) {
         let draft = self.words.0.entry((target, Spot::Thread(thread))).or_default();
+        draft.answered = false;
         let field = draft.field.get_or_insert_with(|| field(cx));
-        window.focus(&field.focus_handle(cx), cx);
+        window.focus(&field.line.focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -117,7 +160,7 @@ impl PullRequestView {
     /// What is written at `spot`.
     fn written(&self, target: PrTarget, spot: &Spot, cx: &App) -> String {
         let field = self.words.get(target, spot).and_then(|draft| draft.field.as_ref());
-        field.map_or_else(String::new, |field| field.read(cx).text().trim().to_string())
+        field.map_or_else(String::new, |field| field.line.read(cx).text().trim().to_string())
     }
 
     /// Ask the window to have `gh` do `write`, unless `spot` has one out.
@@ -127,7 +170,13 @@ impl PullRequestView {
         }
         let draft = self.words.0.entry((target, spot.clone())).or_default();
         draft.stage = Stage::Sending;
-        draft.spoken = matches!(write, PrWrite::Review { .. } | PrWrite::Reply { .. });
+        draft.sent = match &write {
+            PrWrite::Review { body, .. } | PrWrite::Reply { body, .. } => Some(body.clone()),
+            _ => None,
+        };
+        if let Some(field) = draft.field.as_ref().filter(|_| draft.sent.is_some()) {
+            field.line.update(cx, |line, cx| line.set(String::new(), cx));
+        }
         cx.emit(PrEvent::Send(target, spot, write));
         cx.notify();
     }
@@ -161,7 +210,10 @@ impl PullRequestView {
                 if let Some(draft) = view.words.0.get_mut(&(target, spot)) {
                     match done {
                         Ok(()) => draft.taken = true,
-                        Err(refused) => draft.stage = Stage::Failed(refused.to_string()),
+                        Err(refused) => {
+                            draft.stage = Stage::Failed(refused.to_string());
+                            draft.give_back(cx);
+                        }
                     }
                 }
                 cx.emit(PrEvent::Written(target));
@@ -170,6 +222,12 @@ impl PullRequestView {
             .ok();
         })
         .detach();
+    }
+
+    /// Whether a field for words, or a button of one, has the keyboard.
+    pub fn words_hold_keyboard(&self, window: &Window, cx: &App) -> bool {
+        let mut fields = self.words.0.values().filter_map(|draft| draft.field.as_ref());
+        fields.any(|field| field.has_keyboard(window, cx))
     }
 
     /// The Timeline's first card: a review of the PR. Its author is offered
@@ -189,10 +247,13 @@ impl PullRequestView {
         let wordless = self.written(target, &Spot::Pr, cx).is_empty();
         let buttons = verdicts.into_iter().map(|(id, label, verdict)| {
             let off = held || wordless && verdict != Verdict::Approve;
-            text_button(id, ButtonKind::Plain, label, off, cx)
+            let button = text_button(id, ButtonKind::Plain, label, off, cx)
                 .debug_selector(move || id.into())
-                .on_click(on(this, move |view, _: &ClickEvent, _, cx| view.say(target, Spot::Pr, verdict, cx)))
-                .into_any_element()
+                .on_click(on(this, move |view, _: &ClickEvent, window, cx| {
+                    view.keyboard_to_field(target, &Spot::Pr, window, cx);
+                    view.say(target, Spot::Pr, verdict, cx)
+                }));
+            (button, !off)
         });
         let buttons = buttons.collect();
         Some(self.words_card(target, Spot::Pr, "pr-say", "Leave a comment", buttons, this, cx)?.into_any_element())
@@ -218,14 +279,18 @@ impl PullRequestView {
             let empty = self.written(target, &spot, cx).is_empty();
             let (gone, said) = (spot.clone(), spot.clone());
             let buttons = vec![
-                button("pr-reply-cancel", "Cancel", held)
-                    .on_click(on(this, move |view, _: &ClickEvent, _, cx| view.close_reply(target, &gone, cx)))
-                    .into_any_element(),
-                button("pr-reply-send", "Reply", held || empty)
-                    .on_click(on(this, move |view, _: &ClickEvent, _, cx| {
+                (
+                    button("pr-reply-cancel", "Cancel", held)
+                        .on_click(on(this, move |view, _: &ClickEvent, _, cx| view.close_reply(target, &gone, cx))),
+                    !held,
+                ),
+                (
+                    button("pr-reply-send", "Reply", held || empty).on_click(on(this, move |view, _: &ClickEvent, window, cx| {
+                        view.keyboard_to_field(target, &said, window, cx);
                         view.say(target, said.clone(), Verdict::Comment, cx)
-                    }))
-                    .into_any_element(),
+                    })),
+                    !held && !empty,
+                ),
             ];
             return Some(self.words_card(target, spot, "pr-reply-card", "Reply", buttons, this, cx)?.into_any_element());
         }
@@ -241,7 +306,11 @@ impl PullRequestView {
         };
         let settle = may.then(|| {
             let id = thread.id.clone();
-            button("pr-resolve", label, held).on_click(on(this, move |view, _: &ClickEvent, _, cx| {
+            button("pr-resolve", label, held).on_click(on(this, move |view, event: &ClickEvent, _, cx| {
+                // The second press of a double click would take it back.
+                if event.click_count() > 1 {
+                    return;
+                }
                 let thread = id.clone();
                 let write = match resolved {
                     true => PrWrite::Unresolve { thread },
@@ -272,21 +341,54 @@ impl PullRequestView {
         )
     }
 
-    /// `spot`'s field over its `buttons`, with why the last send failed.
+    /// A button of `spot`'s was pressed from the keyboard, and may stop
+    /// taking it: back to the field.
+    fn keyboard_to_field(&self, target: PrTarget, spot: &Spot, window: &mut Window, cx: &mut Context<Self>) {
+        let field = self.words.get(target, spot).and_then(|draft| draft.field.as_ref());
+        if let Some(field) = field.filter(|field| field.has_keyboard(window, cx)) {
+            window.focus(&field.line.focus_handle(cx), cx);
+        }
+    }
+
+    /// `spot`'s field over its `buttons`, each with whether it can be
+    /// pressed, and why the last send failed.
     fn words_card(
         &self,
         target: PrTarget,
         spot: Spot,
         selector: &'static str,
         hint: &'static str,
-        buttons: Vec<AnyElement>,
+        buttons: Vec<(Button, bool)>,
         this: &WeakEntity<Self>,
         cx: &App,
     ) -> Option<Div> {
         use ferrite_ui::theme::*;
-        let line = self.words.get(target, &spot)?.field.clone()?;
+        let draft = self.words.get(target, &spot)?;
+        let field = draft.field.as_ref()?;
+        let line = field.line.clone();
         let empty = line.read(cx).text().is_empty();
+        let hint = if draft.stage == Stage::Sending { "Sending\u{2026}" } else { hint };
         let gone = spot.clone();
+        let mut walk = vec![line.focus_handle(cx)];
+        let buttons: Vec<_> = buttons
+            .into_iter()
+            .zip(&field.buttons)
+            .map(|((button, on), handle)| {
+                walk.extend(on.then(|| handle.clone()));
+                button
+                    .track_focus(handle)
+                    .focus_visible(control_focus)
+                    .capture_any_mouse_down(|_, window, _| window.prevent_default())
+            })
+            .collect();
+        let step = |by: usize| {
+            let walk = walk.clone();
+            move |window: &mut Window, cx: &mut App| {
+                let at = walk.iter().position(|stop| stop.is_focused(window)).unwrap_or(0);
+                window.focus(&walk[(at + by) % walk.len()], cx);
+            }
+        };
+        let (next, previous) = (step(1), step(walk.len() - 1));
         let refused = self.refused(target, &spot);
         Some(
             div()
@@ -300,7 +402,10 @@ impl PullRequestView {
                 .bg(rgb(FLOAT))
                 .border_1()
                 .border_color(LINE_2)
+                .key_context(CARD_CONTEXT)
                 .track_focus(&line.focus_handle(cx))
+                .on_action(move |_: &Next, window, cx| next(window, cx))
+                .on_action(move |_: &Previous, window, cx| previous(window, cx))
                 .on_action(on(this, move |view, _: &Send, _, cx| {
                     view.say(target, spot.clone(), Verdict::Comment, cx)
                 }))
@@ -314,6 +419,6 @@ impl PullRequestView {
     /// The field at `spot`: what the tests type in.
     #[cfg(any(test, feature = "test-support"))]
     pub fn words_field(&self, target: PrTarget, spot: Spot) -> Option<Entity<Composer>> {
-        self.words.get(target, &spot)?.field.clone()
+        Some(self.words.get(target, &spot)?.field.as_ref()?.line.clone())
     }
 }

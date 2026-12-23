@@ -1364,10 +1364,10 @@ impl PullRequestView {
 }
 
 impl Render for PullRequestView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         match self.inputs.read(&(), cx) {
             Some(inputs) => {
-                self.ready_review(inputs.shown, cx);
+                self.ready_words(inputs.shown, window, cx);
                 self.surface(inputs, cx)
             }
             None => div().into_any_element(),
@@ -1495,6 +1495,8 @@ impl PullRequestView {
                     .flex()
                     .items_center()
                     .gap(px(S4))
+                    // The row reaches past its words by its own inset.
+                    .pr(px(S4))
                     .child(div().flex_1().min_w_0().child(row))
                     .child(fix)
                     .into_any_element()

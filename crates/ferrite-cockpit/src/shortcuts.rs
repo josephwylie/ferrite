@@ -223,6 +223,8 @@ pub(crate) fn label(action: &str, context: Option<&str>) -> Option<Entry> {
         | "reply::Close"
         | "pr_words::Send"
         | "pr_words::Cancel"
+        | "pr_words::Next"
+        | "pr_words::Previous"
         | "palette::SelectNext"
         | "palette::SelectPrevious"
         | "palette::Confirm"
