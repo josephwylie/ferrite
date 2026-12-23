@@ -76,16 +76,23 @@ pub fn during_prompts(steered: bool) -> Sample {
     }
     std::thread::sleep(Duration::from_millis(500));
     let mut sample = summary(&slow::take());
-    // A steered turn is still running, and its last prompts may wait up to
-    // the flush interval for the log.
+    // A steered turn is still running, and its last prompts may wait for the
+    // log: up to the flush interval, or for as long as the drive stalls.
     end_turn();
-    std::thread::sleep(Duration::from_millis(500));
-    let log = std::fs::read_to_string(dir.join("threads").join(thread.to_string()).join("log.jsonl"))
-        .expect("read the log");
-    let recorded: Vec<&str> = log.lines().filter(|line| !line.contains("\"prompt_held\"")).collect();
-    let kept = (1..=PROMPTS)
-        .filter(|prompt| recorded.iter().any(|line| line.contains(&format!("Prompt {prompt}: "))))
-        .count();
+    let log = dir.join("threads").join(thread.to_string()).join("log.jsonl");
+    let recorded = || {
+        let log = std::fs::read_to_string(&log).expect("read the log");
+        let recorded: Vec<&str> = log.lines().filter(|line| !line.contains("\"prompt_held\"")).collect();
+        let is_recorded = |prompt: &usize| recorded.iter().any(|line| line.contains(&format!("Prompt {prompt}: ")));
+        (1..=PROMPTS).filter(is_recorded).count()
+    };
+    let gives_up = Instant::now() + Duration::from_secs(60);
+    let mut kept = recorded();
+    while kept < PROMPTS && Instant::now() < gives_up {
+        std::thread::sleep(Duration::from_millis(100));
+        served.core.pump();
+        kept = recorded();
+    }
     let handed = fixture::HANDED.lock().unwrap();
     let to_agent: Vec<f64> = sent.iter().zip(handed.iter()).skip(1).map(|(sent, handed)| ms(*handed - *sent)).collect();
     sample.set("to_agent_p50_ms", percentile(&to_agent, 0.5));
