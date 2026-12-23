@@ -2079,15 +2079,14 @@ impl Activity {
                 if matches!(state, AgentStatus::Working | AgentStatus::Pending)
                     && agent.state.transcript.progress().phase.is_none()
                 {
-                    agent
-                        .state
-                        .transcript
-                        .apply(Input::Event(SessionEvent::Progress {
-                            event: crate::progress::ProgressEvent::Phase {
-                                phase: crate::progress::Phase::Working,
-                                detail: String::new(),
-                            },
-                        }));
+                    let works = Input::Event(SessionEvent::Progress {
+                        event: crate::progress::ProgressEvent::Phase {
+                            phase: crate::progress::Phase::Working,
+                            detail: String::new(),
+                        },
+                    });
+                    let blocks = agent.state.transcript.apply(works);
+                    update.blocks.push((subject.clone(), blocks));
                 }
                 if !settled {
                     if let Some(outcome) = state.turn_outcome() {

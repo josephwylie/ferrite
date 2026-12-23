@@ -346,6 +346,19 @@ fn a_compaction_that_its_turns_end_settles_is_drawn_settled() {
 }
 
 #[test]
+fn a_compaction_that_ended_with_its_session_is_drawn_settled_as_work_goes_on() {
+    Story::new()
+        .then([Step::Open, Step::Connect])
+        .agent(None, phase(Phase::Compacting))
+        .then([Step::Load(1), Step::Look, Step::Connect])
+        .activity(ActivityEvent::Status {
+            key: named("agent"),
+            state: AgentStatus::Working,
+        })
+        .lives();
+}
+
+#[test]
 fn a_refused_permission_mode_is_said_once_and_kept() {
     let refused = || {
         Step::Hear(Input::Event(SessionEvent::ControlRefused {

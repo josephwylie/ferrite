@@ -3650,7 +3650,8 @@ impl Transcript {
     }
 
     /// The call's result: shown, or why not. A shown visual that asked to
-    /// replace the one before it folds that one away.
+    /// replace the one before it folds that one away. Once shown it stays so,
+    /// and replaces no other, whatever its call is said to have come to again.
     fn settle_visual(&mut self, id: &str, output: &str, is_error: bool) -> Vec<BlockId> {
         let mut dirty = Vec::new();
         let Some(index) = self.visual_index(id) else {
@@ -3659,14 +3660,15 @@ impl Transcript {
         let Body::Visual(visual) = &mut self.blocks[index].body else {
             return dirty;
         };
+        if visual.status == crate::visual::Status::Shown {
+            return dirty;
+        }
         let status = if is_error {
             crate::visual::Status::Failed(trim(output, ERROR_CHARS))
         } else {
             crate::visual::Status::Shown
         };
-        // Said again, it replaces no other.
-        let shown = visual.status == crate::visual::Status::Shown;
-        let replaces = !is_error && visual.replace && !shown;
+        let replaces = !is_error && visual.replace;
         if visual.status != status {
             visual.status = status;
             dirty.push(self.blocks[index].id);
