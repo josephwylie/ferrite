@@ -113,7 +113,7 @@ impl Files {
         after: Vec<Receipt>,
         owed: bool,
     ) -> io::Result<Receipt> {
-        let documents = if owed { self.documents.clone() } else { self.documents.apart() };
+        let documents = if owed { self.documents.clone() } else { self.documents.unasked() };
         documents.promise(path, Change::Whole(serde_json::to_vec_pretty(value)?), after)
     }
 
@@ -311,7 +311,7 @@ fn migrate(files: &Files, state: State, legacy: &Path) -> io::Result<()> {
         }
         saves.push(files.save(part_path(&files.dir, *project), board, Vec::new(), false)?);
     }
-    let documents = files.documents.apart();
+    let documents = files.documents.unasked();
     let mut aside = legacy.as_os_str().to_owned();
     aside.push(".migrated");
     let kept = documents.promise(aside.into(), Change::Whole(std::fs::read(legacy)?), saves)?;
@@ -723,7 +723,7 @@ impl Factory {
     }
 
     /// One change, whoever asks. Its effects come out of a later step, once
-    /// it is on disk, and whoever asked is owed that (`Documents::owed`).
+    /// it is on disk, and whoever asked is owed that (`Documents::owing`).
     pub fn command(&mut self, command: Command, now_ms: i64) -> Result<Answer, Refusal> {
         self.command_after(command, now_ms, Vec::new())
     }

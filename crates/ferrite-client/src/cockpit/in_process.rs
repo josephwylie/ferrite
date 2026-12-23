@@ -201,14 +201,10 @@ impl Link for InProcess {
     }
 
     fn execute(&mut self, op: Op) -> Executed {
-        drop(self.engine.owed());
-        let executed = self.engine.execute(&commanded(op));
-        let saved = self.engine.await_saves();
+        let refusal = |message| WireError { code: ErrorCode::Failed, message };
+        let executed = self.engine.saved(refusal, |engine| engine.execute(&commanded(op)));
         self.await_changes();
-        replied(executed.and_then(|done| match saved {
-            Ok(()) => Ok(done),
-            Err(message) => Err(WireError { code: ErrorCode::Failed, message }),
-        }))
+        replied(executed)
     }
 
     fn tell(&mut self, op: Op) {
@@ -341,7 +337,7 @@ impl Link for InProcess {
 
     /// Read off its Store at once, as a Server reads it off its pump.
     fn read_transcript(&mut self, thread: ThreadId) -> Ask<String> {
-        let text = self.engine.browser_store().full_history_text(thread);
+        let text = self.engine.store().full_history_text(thread);
         Ask::answered(text.map_err(io::Error::other))
     }
 
@@ -354,7 +350,7 @@ impl Link for InProcess {
     }
 
     fn upload_attachment(&self, path: PathBuf) -> io::Result<ferrite_core::attachment_transfer::Upload> {
-        let store = self.engine.browser_store().dir().to_path_buf();
+        let store = self.engine.store().dir().to_path_buf();
         if std::fs::metadata(&path).is_ok_and(|meta| meta.is_dir()) {
             let attachments_root = store.join("attachments");
             Ok(ferrite_core::attachment_transfer::upload_directory(path, move || {
@@ -373,7 +369,7 @@ impl Link for InProcess {
     }
 
     fn read_attachment(&self, path: PathBuf) -> io::Result<Receiver<io::Result<Vec<u8>>>> {
-        let store = self.engine.browser_store().dir().to_path_buf();
+        let store = self.engine.store().dir().to_path_buf();
         Ok(read_here(move || {
             let mut session = ferrite_core::attachment_transfer::Session::new(store);
             ferrite_core::attachment_transfer::read(path, |request| session.execute(request))

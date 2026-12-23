@@ -38,7 +38,7 @@ use ferrite_core::provider::{Provider, ProviderChoice};
 use crate::providers::{ResumeFailure, Session, SettingAck};
 use ferrite_core::roster::{BootstrapResult, Bootstrapped, DraftId};
 use crate::session::SessionLifecycle;
-use crate::store::{wait_all, Receipt, Saved, Settles, Store, ThreadWriter};
+use crate::store::{wait_all, Receipt, Settles, Store, ThreadWriter};
 use ferrite_core::thread_log::{Facts, PersistedBinding};
 use crate::suggest::Suggestion;
 use ferrite_core::transcript::{Input, Transcript, Update};
@@ -1582,7 +1582,7 @@ fn boot_id() -> String {
 const QUIT_SYNC_DEADLINE: Duration = Duration::from_millis(500);
 
 impl Engine {
-    pub fn browser_store(&self) -> &Store {
+    pub fn store(&self) -> &Store {
         &self.store
     }
 
@@ -1649,19 +1649,20 @@ impl Engine {
         Self::try_new(store, spawner).expect("the workspace registry opens")
     }
 
-    /// What the acts since this was last asked wait for before they may be
-    /// answered: saves not yet on disk.
-    pub fn owed(&self) -> Vec<Receipt> {
-        self.store.documents().owed()
-    }
-
-    /// Wait until what is owed is on disk, for a caller that may: whether
-    /// the disk took it all.
-    pub fn await_saves(&mut self) -> Saved {
+    /// Run `act` and wait for the disk to have all of it, for a host with
+    /// nothing else to serve: a save refused is `act` refused, as `refusal`
+    /// words it.
+    pub fn saved<T, E>(
+        &mut self,
+        refusal: impl FnOnce(String) -> E,
+        act: impl FnOnce(&mut Self) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let documents = self.store.documents().clone();
+        let act = documents.owing(|| act(self));
         self.await_openings();
-        let saved = self.owed().iter().map(Receipt::wait).fold(Ok(()), Result::and);
+        let over = act.wait(refusal);
         self.settle_saves();
-        saved
+        over
     }
 
     /// Whether a provider switch or a rewind waits for its log alone.

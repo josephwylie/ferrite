@@ -400,7 +400,7 @@ impl Registry {
     }
 
     /// Change the registry to `next` and hand it over to be saved. Whoever
-    /// answers the act waits for the save (`Documents::owed`).
+    /// answers the act waits for the save (`Documents::owing`).
     fn promise(&mut self, next: Projects) -> io::Result<()> {
         let whole = Change::Whole(next.to_bytes()?);
         self.kept
@@ -792,24 +792,22 @@ mod tests {
         }
         let store = Store::open(dir.join("store")).unwrap();
         let mut registry = Registry::open(&store).unwrap();
-        let saved = |registry: &Registry| {
-            registry.documents.owed().iter().try_for_each(crate::store::Receipt::wait)
+        let register = |registry: &mut Registry, roots: &[&PathBuf]| {
+            let documents = registry.documents.clone();
+            let act = documents.owing(|| roots.iter().try_for_each(|root| registry.register(root).map(drop)));
+            act.wait(io::Error::other)
         };
-        registry.register(&first).unwrap();
-        saved(&registry).unwrap();
+        register(&mut registry, &[&first]).unwrap();
 
         let jam = store.dir().join("registry.json.tmp");
         fs::create_dir(&jam).unwrap();
-        registry.register(&second).unwrap();
-        registry.register(&third).unwrap();
-        assert!(saved(&registry).is_err());
+        assert!(register(&mut registry, &[&second, &third]).is_err());
         registry.settle();
         assert_eq!(registry.projects().len(), 1);
 
         fs::remove_dir(&jam).unwrap();
         assert_eq!(Registry::open(&store).unwrap().projects().len(), 1);
-        registry.register(&second).unwrap();
-        saved(&registry).unwrap();
+        register(&mut registry, &[&second]).unwrap();
         assert_eq!(Registry::open(&store).unwrap().projects().len(), 2);
     }
 

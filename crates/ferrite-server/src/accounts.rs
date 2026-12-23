@@ -356,7 +356,7 @@ impl Accounts {
     /// The copy kept in `settings`, of the Server `home`, saved through the
     /// lanes `documents` hands to.
     pub(crate) fn open(documents: &Documents, settings: &Path, vault: Vault, home: ServerId) -> Self {
-        let documents = documents.apart();
+        let documents = documents.unasked();
         let dir = settings.join("accounts");
         let records = match documents.read(&dir.join("accounts.json")) {
             Ok(None) => Records::default(),

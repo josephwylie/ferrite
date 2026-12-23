@@ -50,8 +50,8 @@ fn talking(store: Store) -> (Engine, ThreadId, mpsc::Sender<SessionEvent>) {
     let checkout = store.dir().to_path_buf();
     let (started, sessions) = mpsc::channel();
     let mut engine = Engine::try_new(store, Box::new(Talkers(started))).unwrap();
-    let thread = engine.open(Provider::Claude, WorkspaceChoice::Main { checkout }).unwrap();
-    engine.await_saves().unwrap();
+    let main = WorkspaceChoice::Main { checkout };
+    let thread = engine.saved(io::Error::other, |engine| engine.open(Provider::Claude, main)).unwrap();
     (engine, thread, sessions.recv_timeout(PATIENCE).unwrap())
 }
 

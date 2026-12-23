@@ -125,7 +125,7 @@ impl Reopen {
         let retuned = named.names_any();
         if launch.is_some() || retuned {
             launch_args::save(agent_args.as_ref())
-                .and_then(|change| store.documents().apart().promise(saved, change, Vec::new()))?
+                .and_then(|change| store.documents().unasked().promise(saved, change, Vec::new()))?
                 .wait()
                 .map_err(io::Error::other)?;
         }
@@ -200,8 +200,8 @@ impl Reopened {
 impl Engine {
     /// Reopen a parked Thread: its history is replayed from the log into a
     /// fresh Transcript, with nothing running in it (ADR 0032). Its Session
-    /// starts when the Thread is used, told where to resume. The receipt is
-    /// settled once it is open.
+    /// starts when the Thread is used, told where to resume. Whoever asked
+    /// is owed that it is open.
     ///
     /// With `launch` (`thread.revive`, ADR 0031) its arguments replace the
     /// saved ones, and its Session carries on `launch.resume`'s
@@ -209,13 +209,14 @@ impl Engine {
     /// there is none. The Thread keeps its id, as a Herdr pane does when its
     /// agent is started again. Its Session starts now; one that cannot parks
     /// the Thread again.
-    pub fn revive(&mut self, thread: ThreadId, launch: Option<Launch>) -> Result<Receipt, LoadError> {
+    pub fn revive(&mut self, thread: ThreadId, launch: Option<Launch>) -> Result<(), LoadError> {
         let starts = launch.is_some();
         let read = self.reopen_with(thread, launch)?.begin();
         let (told, opened) = Settles::pending();
         let opening = Opening { read, starts, told, opened: opened.clone() };
         self.openings.insert(thread, opening);
-        Ok(opened)
+        self.store.documents().owe(opened);
+        Ok(())
     }
 
     /// Whether `thread` is being read to open: settled once it is open, or

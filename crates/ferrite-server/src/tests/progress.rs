@@ -288,18 +288,17 @@ fn an_opened_thread_whose_worktree_is_refused_is_refused_in_the_reply() {
     let (spawner, _providers, gate) = off_loop();
     let mut engine = engine(&dir.join("threads"), spawner);
 
-    engine
-        .open(
-            Provider::Claude,
-            ferrite_core::checkout::WorkspaceChoice::NamedWorktree {
-                repo: repo.clone(),
-                branch: "taken".into(),
-                base: None,
-            },
-        )
-        .expect("it is made off the loop");
-    gate.send(()).unwrap();
-    let error = engine.await_saves().expect_err("git refuses a taken branch");
+    let worktree = ferrite_core::checkout::WorkspaceChoice::NamedWorktree {
+        repo: repo.clone(),
+        branch: "taken".into(),
+        base: None,
+    };
+    let opened = engine.saved(io::Error::other, |engine| {
+        engine.open(Provider::Claude, worktree).expect("it is made off the loop");
+        gate.send(()).unwrap();
+        Ok(())
+    });
+    let error = opened.expect_err("git refuses a taken branch");
 
     assert!(error.to_string().contains("taken"), "the reply says what git said: {error}");
     assert!(engine.threads().is_empty(), "a half-made Thread stayed");

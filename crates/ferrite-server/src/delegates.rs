@@ -461,59 +461,76 @@ impl Server {
                     Err(ApiError::new(Code::Failed, "the start ended with no answer"))
                 }
             };
-            let answer = launched.and_then(|(peer, thread)| self.record_launch(&launch, peer, thread));
-            for (caller, id) in launch.callers {
-                self.api.reply(caller, id, answer.clone());
-            }
+            let (peer, thread) = match launched {
+                Ok(launched) => launched,
+                Err(error) => {
+                    self.tell_callers(launch.callers, Err(error));
+                    continue;
+                }
+            };
+            let recorded = self.owing(|server| server.record_launch(&launch, &peer, thread));
+            self.answer(recorded, move |server, recorded| {
+                let answer = recorded.map_err(|why| {
+                    ferrite_core::log!("thread {}: a Delegate could not be recorded: {why}", launch.parent);
+                    server.stop_unrecorded(&peer, thread)
+                });
+                server.tell_callers(launch.callers, answer);
+            });
         }
     }
 
-    fn record_launch(&mut self, launch: &Launch, peer: Peer, thread: ThreadId) -> Result<Value, ApiError> {
+    fn tell_callers(&mut self, callers: Vec<(CallerId, String)>, answer: Result<Value, ApiError>) {
+        for (caller, id) in callers {
+            self.api.reply(caller, id, answer.clone());
+        }
+    }
+
+    /// Stop `thread` on `peer`, which this machine holds no record of: the
+    /// refusal its start is answered with.
+    fn stop_unrecorded(&self, peer: &Peer, thread: ThreadId) -> ApiError {
+        let peers = Arc::clone(&self.delegation.peers);
+        let server = peer.server.clone();
+        std::thread::spawn(move || {
+            ferrite_core::spawn::serve_the_operator();
+            let _ = peers.call(&server, Method::ThreadStop(ThreadParams { thread }));
+        });
+        ApiError::new(
+            Code::Failed,
+            format!(
+                "the Delegate could not be recorded here, so its Thread {thread} on {} is being stopped",
+                peer.label
+            ),
+        )
+    }
+
+    fn record_launch(&mut self, launch: &Launch, peer: &Peer, thread: ThreadId) -> Result<Value, String> {
         let parent = launch.parent;
         // A parent parked while it started stops it at once.
         let open = self.engine.thread(parent).is_some();
+        let mut started_here = None;
         let recorded = self.engine.amend_delegates(parent, |delegates| {
-            if delegates.by_request(&launch.request).is_some() {
-                return false;
+            let known = delegates.by_request(&launch.request).cloned();
+            let new = known.is_none();
+            if new {
+                delegates.start(Started {
+                    server: peer.server.clone(),
+                    machine: peer.label.clone(),
+                    thread,
+                    request: launch.request.clone(),
+                    title: launch.title.clone(),
+                    task: launch.task.clone(),
+                    provider: launch.runs.provider,
+                    model: launch.runs.model.clone(),
+                });
+                if !open {
+                    delegates.stop_with_parent();
+                }
             }
-            delegates.start(Started {
-                server: peer.server.clone(),
-                machine: peer.label.clone(),
-                thread,
-                request: launch.request.clone(),
-                title: launch.title.clone(),
-                task: launch.task.clone(),
-                provider: launch.runs.provider,
-                model: launch.runs.model.clone(),
-            });
-            if !open {
-                delegates.stop_with_parent();
-            }
-            true
+            started_here = known.or_else(|| delegates.by_request(&launch.request).cloned());
+            new
         });
-        let delegates = recorded.and_then(|_| self.engine.delegates(parent));
-        let delegate = match delegates {
-            Ok(delegates) => delegates.by_request(&launch.request).cloned(),
-            Err(error) => {
-                ferrite_core::log!("thread {parent}: a Delegate could not be recorded: {error}");
-                None
-            }
-        };
-        let Some(delegate) = delegate else {
-            let peers = Arc::clone(&self.delegation.peers);
-            let server = peer.server.clone();
-            std::thread::spawn(move || {
-                ferrite_core::spawn::serve_the_operator();
-                let _ = peers.call(&server, Method::ThreadStop(ThreadParams { thread }));
-            });
-            return Err(ApiError::new(
-                Code::Failed,
-                format!(
-                    "the Delegate could not be recorded here, so its Thread {thread} on {} is being stopped",
-                    peer.label
-                ),
-            ));
-        };
+        recorded.map_err(|error| error.to_string())?;
+        let delegate = started_here.ok_or("no Delegate was started")?;
         if !open {
             self.delegation.parked.insert((parent, delegate.id), delegate.clone());
         }
@@ -606,7 +623,7 @@ impl Server {
         let Ok(parked) = self.engine.parked() else {
             return;
         };
-        let store = self.engine.browser_store().clone();
+        let store = self.engine.store().clone();
         let tell = self.delegation.tell.clone();
         std::thread::spawn(move || {
             ferrite_core::spawn::serve_the_operator();

@@ -287,7 +287,8 @@ fn a_thread_the_disk_refuses_is_reported_and_leaves_nothing() {
     scene.say("as before");
     scene.receive();
     assert_eq!(scene.started, 0, "no agent started");
-    assert!(scene.window.mirrors.view(ThreadId::new(2)).is_none(), "no window holds it");
+    // What is open is told apart from what is said: either may come first.
+    scene.window.until(|window| window.mirrors.view(ThreadId::new(2)).is_none());
     std::fs::remove_file(&taken).unwrap();
     let checkout = scene.harness.dir.clone();
     scene.command(Op::Open { provider: Provider::Claude, workspace: WireChoice::Main { checkout } });

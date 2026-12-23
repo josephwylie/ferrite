@@ -3116,9 +3116,7 @@ fn a_thread_parked_again_is_read_again() {
     engine.park(thread).unwrap();
     assert_eq!(next_parked(&mut engine)[0].turns, Some(0));
 
-    engine.revive(thread, None).unwrap();
-
-    engine.await_saves().unwrap();
+    engine.saved(|why| why, |engine| engine.revive(thread, None).map_err(|error| error.to_string())).unwrap();
     let _ = engine.send(thread, "again".into());
     engine.park(thread).unwrap();
     assert_eq!(next_parked(&mut engine)[0].turns, Some(1));
@@ -5670,8 +5668,7 @@ fn a_revived_thread_is_still_held_when_its_window_watches_it() {
     engine.take_messages();
 
     let start = engine.log_bytes_read();
-    engine.revive(thread, None).unwrap();
-    engine.await_saves().unwrap();
+    engine.saved(|why| why, |engine| engine.revive(thread, None).map_err(|error| error.to_string())).unwrap();
     engine.take_messages();
     let revived = engine.log_bytes_read() - start;
     assert!(revived > 0, "the revive reads the log");

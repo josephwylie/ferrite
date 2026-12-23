@@ -229,13 +229,7 @@ impl Engine {
                     .map_err(failed)
             }
             Op::Park { thread } => self.park(*thread).map(|()| None).map_err(failed),
-            Op::Revive { thread } => self
-                .revive(*thread, None)
-                .map(|opened| {
-                    self.store.documents().owe(opened);
-                    None
-                })
-                .map_err(failed),
+            Op::Revive { thread } => self.revive(*thread, None).map(|()| None).map_err(failed),
             Op::Delete { thread } => self.delete(*thread).map(|()| None).map_err(failed),
             Op::Import { path } => self
                 .import(path)

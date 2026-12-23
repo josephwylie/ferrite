@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 use super::super::Server;
 use ferrite_engine::api::schema::{ProjectOpenParams, WorktreeCreateParams};
 use ferrite_engine::api::{self, ApiError, Code};
+use ferrite_engine::store::Owing;
 use ferrite_core::project::ProjectId;
 use ferrite_core::protocol::{Done, Op, ProjectAction};
 use ferrite_core::settings::Settings;
@@ -142,7 +143,7 @@ impl Server {
     pub(super) fn create_worktree(
         &mut self,
         params: WorktreeCreateParams,
-        then: impl FnOnce(&mut Server, Result<Value, ApiError>) + 'static,
+        then: impl FnOnce(&mut Server, Owing<Result<Value, ApiError>>) + 'static,
     ) {
         let WorktreeCreateParams { cwd, branch, base } = params;
         let look = move || {
@@ -157,12 +158,13 @@ impl Server {
             });
             let (repo, project, path) = match placed {
                 Ok(placed) => placed,
-                Err(error) => return then(server, Err(error)),
+                Err(error) => return then(server, Owing::refused(error)),
             };
             let (tree, named) = (path.clone(), branch.clone());
             let add = move || workspace::add_worktree(&repo, &tree, &named, base.as_deref()).map_err(failed);
             server.apart(add, move |server, added| {
-                let made = added.and_then(|()| {
+                let made = server.owing(|server| {
+                    added?;
                     server.engine.worktree_made(project, &branch, &path).map_err(failed)?;
                     Ok(json!({
                         "worktree": { "path": path, "branch": branch },
@@ -182,7 +184,7 @@ impl Server {
     pub(crate) fn remove_worktree(
         &mut self,
         path: PathBuf,
-        then: impl FnOnce(&mut Server, Result<Value, ApiError>) + 'static,
+        then: impl FnOnce(&mut Server, Owing<Result<Value, ApiError>>) + 'static,
     ) {
         let (tree, bound) = (path.clone(), self.engine.threads_in_worktree(&path));
         let look = move || {
@@ -216,12 +218,13 @@ impl Server {
             });
             let (repo, bound) = match parked {
                 Ok(parked) => parked,
-                Err(error) => return then(server, Err(error)),
+                Err(error) => return then(server, Owing::refused(error)),
             };
             let tree = path.clone();
             let remove = move || workspace::remove_worktree(&repo, &tree).map_err(failed);
             server.apart(remove, move |server, removed| {
-                let retired = removed.and_then(|()| {
+                let retired = server.owing(|server| {
+                    removed?;
                     let threads: Vec<ThreadId> = bound.iter().map(|(thread, ..)| *thread).collect();
                     for (thread, repo, path) in bound {
                         server.engine.retire_worktree(thread, repo, &path).map_err(failed)?;

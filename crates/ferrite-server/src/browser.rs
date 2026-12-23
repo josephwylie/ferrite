@@ -77,7 +77,7 @@ impl Server {
         {
             return Err(failed("This browser capture is already being retained"));
         }
-        let dir = self.engine.browser_store().dir().join(thread.to_string());
+        let dir = self.engine.store().dir().join(thread.to_string());
         let answer = self
             .browser_disk
             .submit(|answer| disk::Job::Capture(dir, capture, bytes, answer));
@@ -109,7 +109,7 @@ impl Server {
                 "Open this Thread before reviewing its browser captures",
             ));
         }
-        let dir = self.engine.browser_store().dir().join(thread.to_string());
+        let dir = self.engine.store().dir().join(thread.to_string());
         let hash = hash.to_owned();
         let answer = self
             .browser_disk

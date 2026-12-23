@@ -34,8 +34,10 @@ use lanes::Lanes;
 mod log;
 use log::Log;
 pub use log::{CompletionFacts, ThreadWriter};
+mod owing;
 mod receipt;
 pub(crate) use receipt::Settles;
+pub use owing::Owing;
 pub use receipt::{apart, poll_all, wait_all, Receipt, Saved};
 mod worker;
 #[cfg(any(test, feature = "test-support"))]
@@ -1273,7 +1275,7 @@ impl Store {
         let id = next
             .as_mut()
             .map_err(|why| io::Error::new(io::ErrorKind::InvalidData, why.clone()))?;
-        let raised = self.documents.apart().promise(
+        let raised = self.documents.unasked().promise(
             self.dir.join(NEXT_ID),
             Change::Whole((*id + 1).to_string().into_bytes()),
             Vec::new(),

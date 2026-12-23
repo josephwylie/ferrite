@@ -218,7 +218,7 @@ impl Server {
             || self.subagents.hosted_unfreezable();
         // What a window asked for and the disk has not taken: its answer
         // goes out before the restart.
-        let saving = !self.unsaved.is_empty() || self.engine.browser_store().saving();
+        let saving = !self.unsaved.is_empty() || self.engine.store().saving();
         if (waiting || saving) && Instant::now() < until {
             return None;
         }
@@ -244,7 +244,7 @@ impl Server {
         };
         ferrite_core::log!("server: restarting ({when:?})");
         mark_restart(
-            self.engine.browser_store().dir(),
+            self.engine.store().dir(),
             &Process {
                 boot_id: self.engine.boot_id().into(),
                 instance: Some(self.instance.clone()),
@@ -269,7 +269,7 @@ impl Server {
         self.broadcast();
         let file = self
             .engine
-            .browser_store()
+            .store()
             .dir()
             .join(format!("{PREFIX}{}.json", std::process::id()));
         let mut successor = match self.hand_over(&executable, &file, &handoff, &left) {
@@ -284,7 +284,7 @@ impl Server {
         self.say(ServerMessage::Restarting { when });
         self.sign_ins.clear();
         self.let_clients_go();
-        if let Err(error) = self.engine.browser_store().flush() {
+        if let Err(error) = self.engine.store().flush() {
             ferrite_core::log!("server: not every record was written before restarting: {error}");
         }
         self.keep_awake.let_go();
@@ -398,7 +398,7 @@ impl Server {
                 ferrite_core::log!("server: the API is unavailable: {error}");
             }
         }
-        restart_over(self.engine.browser_store().dir());
+        restart_over(self.engine.store().dir());
         self.say(ServerMessage::Notification {
             title: ferrite_core::protocol::NOT_RESTARTED.into(),
             body: Some(error.to_string()),

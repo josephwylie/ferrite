@@ -37,6 +37,11 @@ fn parked(name: &str, count: usize) -> (Engine, PathBuf, Vec<ThreadId>) {
     (engine, store, threads)
 }
 
+/// Delete `thread`, as whoever asks hears it went.
+fn delete(engine: &mut Engine, thread: ThreadId) -> io::Result<()> {
+    engine.saved(io::Error::other, |engine| engine.delete(thread).map_err(io::Error::other))
+}
+
 /// The parked Threads the Engine publishes now, or `None` when what it
 /// last published still stands.
 fn listed(engine: &mut Engine) -> Option<Vec<ThreadId>> {
@@ -61,9 +66,8 @@ fn a_thread_whose_log_does_not_read_is_deleted_with_its_directory() {
     fs::write(files(damaged).join("log.jsonl"), "not a log\n").unwrap();
     fs::remove_file(files(emptied).join("log.jsonl")).unwrap();
 
-    engine.delete(damaged).unwrap();
-    engine.delete(emptied).unwrap();
-    engine.await_saves().unwrap();
+    delete(&mut engine, damaged).unwrap();
+    delete(&mut engine, emptied).unwrap();
 
     assert!(!files(damaged).exists(), "the damaged log's directory is gone");
     assert!(!files(emptied).exists(), "and the emptied one's");
@@ -81,15 +85,33 @@ fn a_thread_whose_files_cannot_go_is_not_deleted() {
     assert_eq!(listed(&mut engine), Some(vec![thread]));
     let held = Pinned::new(&store, thread).unwrap();
 
-    engine.delete(thread).unwrap();
-    assert!(engine.await_saves().is_err());
+    assert!(delete(&mut engine, thread).is_err());
     assert!(log.exists(), "its log stays");
     assert_eq!(engine.store.thread_ids().unwrap(), vec![thread]);
     assert_eq!(listed(&mut engine), None, "its row stands");
 
     drop(held);
-    engine.delete(thread).unwrap();
-    engine.await_saves().unwrap();
+    delete(&mut engine, thread).unwrap();
     assert!(!log.exists());
     assert_eq!(listed(&mut engine), Some(vec![]));
+}
+
+/// An act of several saves is refused when any was, though the disk said so
+/// before the act was done.
+#[test]
+fn an_act_whose_first_save_was_refused_is_refused() {
+    let (mut engine, store, threads) = parked("one-refused", 2);
+    let [stuck, goes] = threads[..] else {
+        unreachable!()
+    };
+    let held = Pinned::new(&store, stuck).unwrap();
+    let both = engine.saved(io::Error::other, |engine| {
+        engine.delete(stuck).map_err(io::Error::other)?;
+        while engine.store.thread_ids()? != [stuck, goes] {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        engine.delete(goes).map_err(io::Error::other)
+    });
+    assert!(both.is_err(), "one of them is still there");
+    drop(held);
 }

@@ -15,6 +15,7 @@ use std::sync::{mpsc, Arc};
 
 use serde_json::{json, Value};
 
+use ferrite_engine::store::Owing;
 use ferrite_engine::api::schema::{PrParams, PrWatchParams};
 use ferrite_engine::api::{unknown_thread, ApiError, CallerId, Code};
 use ferrite_engine::pr_watch::{
@@ -285,7 +286,7 @@ impl Server {
         request: u64,
         thread: ThreadId,
         url: &str,
-    ) {
+    ) -> Option<Result<Option<Done>, WireError>> {
         let params = PrParams {
             thread: Some(thread),
             url: Some(url.to_string()),
@@ -293,13 +294,10 @@ impl Server {
         };
         let asker = Asker::Window { client, request };
         let answered = match self.pr_target(None, &params) {
-            Ok((thread, target)) => match self.start_watch(asker, thread, target, None) {
-                Some(answered) => answered,
-                None => return,
-            },
+            Ok((thread, target)) => self.start_watch(asker, thread, target, None)?,
             Err(error) => Err(error),
         };
-        self.answer_start(Asker::Window { client, request }, answered);
+        Some(to_window(answered))
     }
 
     /// Watch `target` for `thread`: at once when it is already watched
@@ -337,28 +335,12 @@ impl Server {
         None
     }
 
-    /// Answer whoever started a watch. A window reads a PR that already
-    /// ended as a refusal, in the words the agent is told.
-    fn answer_start(&mut self, asker: Asker, answered: Result<Value, ApiError>) {
+    /// Answer whoever started a watch.
+    fn answer_start(&mut self, asker: Asker, act: Owing<Result<Value, ApiError>>) {
         match asker {
-            Asker::Api { caller, id } => self.api.reply(caller, id, answered),
+            Asker::Api { caller, id } => self.answer_api(caller, id, act),
             Asker::Window { client, request } => {
-                let failed = |message| WireError {
-                    code: ErrorCode::Failed,
-                    message,
-                };
-                let replied = match answered {
-                    Ok(value) => match value.get("state").and_then(Value::as_str) {
-                        Some(state) => Err(failed(format!(
-                            "This PR is already {state}, so there is nothing to watch."
-                        ))),
-                        None => Ok(Some(Done::PrWatch {
-                            watching: value["watching"].as_bool().unwrap_or_default(),
-                        })),
-                    },
-                    Err(error) => Err(failed(error.message)),
-                };
-                self.reply(client, request, replied);
+                self.answer(act, move |server, answered| server.reply(client, request, to_window(answered)));
             }
         }
     }
@@ -431,7 +413,8 @@ impl Server {
                     ended["next"] = json!(format!(
                         "This PR is already {state}, so there is nothing to watch. Report that and end your turn."
                     ));
-                    self.answer_start(start.asker, Ok(ended));
+                    let ended = self.owing(|_| Ok(ended));
+                    self.answer_start(start.asker, ended);
                     continue;
                 }
                 // A pending rollup has no failure yet, so any failure the
@@ -446,7 +429,7 @@ impl Server {
                 ),
                 Err(ReadError::Unusable { setup }) => {
                     let refused = ApiError::new(Code::Failed, setup);
-                    self.answer_start(start.asker, Err(refused));
+                    self.answer_start(start.asker, Owing::refused(refused));
                     continue;
                 }
                 Err(_) => None,
@@ -456,10 +439,11 @@ impl Server {
                     .is_some()
             });
             let answer = answer(&start.target, true, was);
-            let result = self
-                .watch_pr(start.thread, start.target, start.until, checks_pending)
-                .map(|_| answer);
-            self.answer_start(start.asker, result);
+            let watched = self.owing(|server| {
+                server.watch_pr(start.thread, start.target, start.until, checks_pending)?;
+                Ok(answer)
+            });
+            self.answer_start(start.asker, watched);
         }
     }
 
@@ -941,6 +925,21 @@ fn commit_to(fact: &mut pull_request::WatchFact, watch: &Watch, commit: Commit) 
     match commit {
         Commit::Advance(next) => fact.advance(repository, number, started, next),
         Commit::End(last) => fact.end(repository, number, Some(started), last),
+    }
+}
+
+/// A watch call's `answer` as a window reads it: a PR that already ended is
+/// a refusal, in the words the agent is told.
+fn to_window(answered: Result<Value, ApiError>) -> Result<Option<Done>, WireError> {
+    let failed = |message| WireError { code: ErrorCode::Failed, message };
+    let answer = answered.map_err(|error| failed(error.message))?;
+    match answer.get("state").and_then(Value::as_str) {
+        Some(state) => Err(failed(format!(
+            "This PR is already {state}, so there is nothing to watch."
+        ))),
+        None => Ok(Some(Done::PrWatch {
+            watching: answer["watching"].as_bool().unwrap_or_default(),
+        })),
     }
 }
 

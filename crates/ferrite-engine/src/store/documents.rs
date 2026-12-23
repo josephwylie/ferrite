@@ -3,33 +3,39 @@
 //! to its lane never waits for the disk.
 
 use super::lanes::{read_file, Change};
+use super::owing::{Owed, Owing};
 use super::receipt::{Receipt, Saved};
-use super::worker::lock;
 use super::Shared;
 use std::collections::VecDeque;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-/// Hands documents to their lanes, and keeps the receipts of those it
-/// promised until `owed` takes them.
+/// Hands documents to their lanes. What is promised through it is owed to
+/// the act under way (`owing`).
 #[derive(Clone)]
 pub struct Documents {
     shared: Arc<Shared>,
-    owed: Arc<Mutex<Vec<Receipt>>>,
+    owed: Owed,
 }
 
 impl Documents {
     pub(super) fn new(shared: Arc<Shared>) -> Self {
         Self {
             shared,
-            owed: Arc::default(),
+            owed: Owed::default(),
         }
     }
 
-    /// Another handle, which owes nobody what is promised through this one.
-    pub fn apart(&self) -> Self {
+    /// Another handle, for saves no act under way asked for.
+    pub fn unasked(&self) -> Self {
         Self::new(self.shared.clone())
+    }
+
+    /// Run `act`, and hold what it gives until the saves made meanwhile are
+    /// over.
+    pub fn owing<T>(&self, act: impl FnOnce() -> T) -> Owing<T> {
+        self.owed.during(act)
     }
 
     /// Change the document at `path` once every one of `after` is on disk.
@@ -68,17 +74,9 @@ impl Documents {
         read_file(path)
     }
 
-    /// The act being carried out relies on this save, whoever asked for it.
-    pub fn owe(&self, receipt: Receipt) {
-        let mut owed = lock(&self.owed);
-        owed.retain(|receipt| receipt.poll().is_none());
-        owed.push(receipt);
-    }
-
-    /// What was promised since this was last asked: what the answer to the
-    /// act that promised it waits for.
-    pub fn owed(&self) -> Vec<Receipt> {
-        std::mem::take(&mut *lock(&self.owed))
+    /// The act under way relies on this save, whoever made it.
+    pub(crate) fn owe(&self, receipt: Receipt) {
+        self.owed.owe(receipt);
     }
 }
 

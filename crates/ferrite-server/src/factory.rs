@@ -297,13 +297,12 @@ impl Server {
             self.say_to(thread, text);
             return;
         }
-        match self.engine.revive(thread, None) {
-            Ok(opened) => self.once_saved(vec![opened], move |server, opened| match opened {
-                Ok(()) => server.say_to(thread, text),
-                Err(why) => server.not_reopened(thread, text, &why),
-            }),
-            Err(error) => self.not_reopened(thread, text, &error.to_string()),
-        }
+        let revive = |server: &mut Self| server.engine.revive(thread, None).map_err(|error| error.to_string());
+        let opened = self.owing(revive);
+        self.answer(opened, move |server, opened| match opened {
+            Ok(()) => server.say_to(thread, text),
+            Err(why) => server.not_reopened(thread, text, &why),
+        });
     }
 
     fn say_to(&mut self, thread: ThreadId, text: String) {
@@ -335,28 +334,24 @@ impl Server {
     ) {
         self.adopt_strays(&task);
         let worktree = self.factory.task(&task).and_then(|task| task.worktree.clone());
-        let (deleted, owed) = self.owing(|server| server.factory.command(Command::Delete { task }, server.now_ms()));
-        match (deleted, worktree) {
-            (Err(refusal), _) => then(self, Err(refusal.into())),
+        let deleted = self.owing(|server| {
+            server.factory.command(Command::Delete { task }, server.now_ms()).map_err(ApiError::from)
+        });
+        match worktree.filter(|_| deleted.given().is_ok()) {
             // Its removal comes out of a step once the disk has the delete.
-            (Ok(_), Some(path)) => {
+            Some(path) => {
                 self.deletions.insert(path.clone(), Box::new(then));
-                self.once_saved(owed, move |server, saved| {
-                    if let Err(why) = saved {
+                self.answer(deleted, move |server, deleted| {
+                    if let Err(refusal) = deleted {
                         if let Some(then) = server.deletions.remove(&path) {
-                            then(server, Err(ApiError::new(Code::Failed, why)));
+                            then(server, Err(refusal));
                         }
                     }
                 });
-                self.step_factory();
             }
-            (Ok(_), None) => {
-                self.once_saved(owed, move |server, saved| {
-                    then(server, saved.map(|()| None).map_err(|why| ApiError::new(Code::Failed, why)));
-                });
-                self.step_factory();
-            }
+            None => self.answer(deleted, move |server, deleted| then(server, deleted.map(|_| None))),
         }
+        self.step_factory();
     }
 
     /// An open Thread `task` owns but never heard of was a Worker whose
@@ -448,16 +443,17 @@ impl Server {
             owner: Some(ThreadOwner::Task(task.clone())),
             ..Default::default()
         };
-        let (opened, owed) = self.owing(|server| {
+        let opened = self.owing(|server| {
             let workspace = match standing.map_err(|error| error.message)? {
                 Some(path) => WorkspaceChoice::ExistingWorktree { repo, path },
                 None => WorkspaceChoice::NamedWorktree { repo, branch, base: None },
             };
             server.open_owned(agent, workspace, launch, title, prompt)
         });
-        let thread = match opened {
-            Ok(thread) => thread,
+        let thread = match opened.given() {
+            Ok(thread) => *thread,
             Err(why) => {
+                let why = why.clone();
                 self.report(Command::WorkerFailed { task, thread: None, why }, Vec::new());
                 return;
             }
@@ -469,7 +465,7 @@ impl Server {
         // On disk only after its Thread is.
         let made = self.engine.unsaved(thread).into_iter().collect();
         self.report(Command::WorkerStarted { task: task.clone(), thread, worktree }, made);
-        self.once_saved(owed, move |server, made| {
+        self.answer(opened, move |server, made| {
             if let Err(why) = made {
                 server.report(Command::WorkerFailed { task, thread: Some(thread), why }, Vec::new());
             }
@@ -534,20 +530,22 @@ impl Server {
         then: impl FnOnce(&mut Server, Option<String>) + 'static,
     ) {
         self.remove_worktree(path.clone(), move |server, removed| {
-            let kept = removed.err().and_then(|error| match error.code {
-                // Never made, or gone by hand.
-                Code::WorktreeNotFound => None,
-                Code::DirtyWorktreeRequiresForce => Some(format!(
-                    "The worktree {} has uncommitted changes, so it was left in place.",
-                    path.display()
-                )),
-                _ => Some(format!(
-                    "The worktree {} was left in place: {}",
-                    path.display(),
-                    error.message
-                )),
+            server.answer(removed, move |server, removed| {
+                let kept = removed.err().and_then(|error| match error.code {
+                    // Never made, or gone by hand.
+                    Code::WorktreeNotFound => None,
+                    Code::DirtyWorktreeRequiresForce => Some(format!(
+                        "The worktree {} has uncommitted changes, so it was left in place.",
+                        path.display()
+                    )),
+                    _ => Some(format!(
+                        "The worktree {} was left in place: {}",
+                        path.display(),
+                        error.message
+                    )),
+                });
+                then(server, kept);
             });
-            then(server, kept);
         });
     }
 

@@ -41,7 +41,7 @@ use ferrite_engine::github::{GitHub, Gh};
 use ferrite_core::server::{settings_dir, store_dir, ServerId};
 use ferrite_core::settings::{ServerDefaults, SessionDefaults, Settings};
 use ferrite_engine::spawner::{ProcessRss, Spawn, RSS_LIMIT};
-use ferrite_engine::store::{apart, poll_all, Change, Receipt, Saved, Store};
+use ferrite_engine::store::{apart, poll_all, Change, Owing, Receipt, Saved, Store};
 use ferrite_engine::usage_history;
 use ferrite_core::ThreadId;
 
@@ -663,6 +663,29 @@ struct Server {
     before_endpoints: bool,
 }
 
+/// How an act the disk refused is refused to whoever asked for it.
+trait Refusal: 'static {
+    fn of_disk(why: String) -> Self;
+}
+
+impl Refusal for WireError {
+    fn of_disk(why: String) -> Self {
+        failed(why)
+    }
+}
+
+impl Refusal for ApiError {
+    fn of_disk(why: String) -> Self {
+        ApiError::new(Code::Failed, why)
+    }
+}
+
+impl Refusal for String {
+    fn of_disk(why: String) -> Self {
+        why
+    }
+}
+
 impl Server {
     fn new(
         engine: Engine,
@@ -673,14 +696,14 @@ impl Server {
         settings_dir: PathBuf,
         heard: mpsc::Sender<Heard>,
     ) -> Self {
-        let browser = browser::load(engine.browser_store());
-        let browser_disk = browser::Disk::new(engine.browser_store().clone());
-        let factory = factory::load(engine.browser_store());
+        let browser = browser::load(engine.store());
+        let browser_disk = browser::Disk::new(engine.store().clone());
+        let factory = factory::load(engine.store());
         let tools = Tools::new(heard.clone());
-        let usage_history = usage_history::History::new(engine.browser_store().dir(), usage_history::roots());
+        let usage_history = usage_history::History::new(engine.store().dir(), usage_history::roots());
         // A machine run for a test keeps no token in the operator's
         // credential store: `run` gives the system's.
-        let held = Arc::new(accounts::Accounts::open(engine.browser_store().documents(), &settings_dir, accounts::Vault::Files, id.clone()));
+        let held = Arc::new(accounts::Accounts::open(engine.store().documents(), &settings_dir, accounts::Vault::Files, id.clone()));
         let clock: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(|| ferrite_core::clock::now().timestamp_millis());
         Self {
             engine,
@@ -1044,8 +1067,15 @@ impl Server {
     }
 
     fn command(&mut self, id: ClientId, Command { id: request, op }: Command) {
-        // What nobody asked for owes this command nothing.
-        drop(self.engine.owed());
+        let act = self.owing(|server| server.carry_out_command(id, request, op));
+        if let Some(act) = act.transpose() {
+            self.answer(act, move |server, executed| server.reply(id, request, executed));
+        }
+    }
+
+    /// Carry out a window's `op`: what it gives, or none where it answers
+    /// `request` itself once it knows.
+    fn carry_out_command(&mut self, id: ClientId, request: u64, op: Op) -> Option<Result<Option<Done>, WireError>> {
         if self.browser_write.is_some()
             && matches!(
                 &op,
@@ -1057,7 +1087,7 @@ impl Server {
             )
         {
             self.browser_changes.push_back((id, Some(request), op));
-            return;
+            return None;
         }
         let executed = match &op {
             Op::BrowserDispatch { request, boot_id, thread, owner, document, revision } => {
@@ -1174,31 +1204,31 @@ impl Server {
                     });
                     server.reply(id, request, defaults);
                 });
-                return;
+                return None;
             }
             Op::Cli { action } => {
                 self.cli(id, request, action);
-                return;
+                return None;
             }
             Op::SignIn { provider, step } => {
                 self.sign_in(id, request, *provider, step);
-                return;
+                return None;
             }
             Op::Accounts { step } => {
                 self.accounts(id, request, step);
-                return;
+                return None;
             }
             Op::SettingsChanged => {
                 self.settings_in_turn(None, move |server, settings| {
                     let applied = settings.map(|settings| server.apply_settings(&settings));
                     server.reply(id, request, applied.map(|()| None).map_err(failed));
                 });
-                return;
+                return None;
             }
             Op::SearchFiles { thread, query } => match self.engine.search_files(*thread, query) {
                 Ok(answer) => {
                     self.searches.push((id, request, answer));
-                    return;
+                    return None;
                 }
                 Err(error) => Err(failed(error)),
             },
@@ -1208,7 +1238,7 @@ impl Server {
                     self.read_off_pump(id, request, move || {
                         Ok(Some(ferrite_core::git_read::repo_listing(&root).into()))
                     });
-                    return;
+                    return None;
                 }
                 None => Err(failed("no such Project")),
             },
@@ -1218,12 +1248,12 @@ impl Server {
                     let load = load.recv().map_err(failed)?;
                     Ok(Some(Done::MachineLoad { load }))
                 });
-                return;
+                return None;
             }
             Op::Repositories => {
                 let read = self.engine.repositories();
                 self.read_off_pump(id, request, move || Ok(Some(read().into())));
-                return;
+                return None;
             }
             Op::ListCommands { provider, cwd } => match self.engine.discover_commands(*provider, cwd) {
                 Some(listing) => {
@@ -1233,7 +1263,7 @@ impl Server {
                             commands: commands.iter().map(Into::into).collect(),
                         }))
                     });
-                    return;
+                    return None;
                 }
                 None => Err(failed("this server lists no commands")),
             },
@@ -1248,7 +1278,7 @@ impl Server {
                                 roots: found.roots,
                             }))
                         });
-                        return;
+                        return None;
                     }
                     None => Err(failed("this server lists no sessions")),
                 }
@@ -1256,10 +1286,9 @@ impl Server {
             Op::UsageHistory => Ok(Some(Done::UsageHistory { history: self.usage_history.count() })),
             Op::Attachment { request: operation } => {
                 if !self.attachments.contains_key(&id) && self.attachments.len() >= 16 {
-                    self.reply(id, request, Err(failed("Too many attachment transfers are active. Retry shortly.")));
-                    return;
+                    return Some(Err(failed("Too many attachment transfers are active. Retry shortly.")));
                 }
-                let store = self.engine.browser_store().dir().to_path_buf();
+                let store = self.engine.store().dir().to_path_buf();
                 let uploads = self.attachments.entry(id).or_insert_with(|| {
                     Arc::new(Mutex::new(ferrite_core::attachment_transfer::Session::new(store)))
                 }).clone();
@@ -1269,16 +1298,15 @@ impl Server {
                         .execute(operation)
                         .map(|reply| Some(Done::Attachment { reply })).map_err(failed)
                 });
-                return;
+                return None;
             }
             Op::Tree { request: operation } => {
                 if !self.trees.contains_key(&id) && self.trees.len() >= tree::MOST {
-                    self.reply(id, request, Err(failed("Too many tree transfers are active. Retry shortly.")));
-                    return;
+                    return Some(Err(failed("Too many tree transfers are active. Retry shortly.")));
                 }
                 let heard = self.heard.clone();
                 self.trees.entry(id).or_insert_with(|| tree::Lane::open(id, heard, self.settings_dir.clone())).ask(request, operation.clone());
-                return;
+                return None;
             }
             Op::Changes { request: operation } => {
                 let operation = operation.clone();
@@ -1286,7 +1314,7 @@ impl Server {
                     ferrite_core::changes::execute(operation)
                         .map(|reply| Some(Done::Changes { reply })).map_err(failed)
                 });
-                return;
+                return None;
             }
             Op::FileOperation { request: operation } => {
                 let operation = operation.clone();
@@ -1295,7 +1323,7 @@ impl Server {
                         .map(|reply| Some(Done::FileOperation { reply }))
                         .map_err(failed)
                 });
-                return;
+                return None;
             }
             Op::ListDir { path } => {
                 let path = path.clone();
@@ -1304,7 +1332,7 @@ impl Server {
                         .map(|listing| Some(listing.into()))
                         .map_err(failed)
                 });
-                return;
+                return None;
             }
             Op::ReviewDiff {
                 path,
@@ -1322,7 +1350,7 @@ impl Server {
                             })
                             .map_err(failed)
                     });
-                    return;
+                    return None;
                 }
                 None => Err(failed("this server cannot read that scope")),
             },
@@ -1343,7 +1371,7 @@ impl Server {
                             })
                             .map_err(failed)
                     });
-                    return;
+                    return None;
                 }
                 None => Err(failed("this server cannot read that scope")),
             },
@@ -1358,7 +1386,7 @@ impl Server {
                         })
                         .map_err(failed)
                 });
-                return;
+                return None;
             }
             Op::SearchRepo { path, query } => {
                 let (path, query) = (path.clone(), query.clone());
@@ -1367,15 +1395,15 @@ impl Server {
                         .map(|results| Some(results.into()))
                         .map_err(failed)
                 });
-                return;
+                return None;
             }
             Op::ReadTranscript { thread } => {
-                let (store, thread) = (self.engine.browser_store().clone(), *thread);
+                let (store, thread) = (self.engine.store().clone(), *thread);
                 self.read_off_pump(id, request, move || {
                     let text = store.full_history_text(thread).map_err(failed)?;
                     Ok(Some(Done::Text { text }))
                 });
-                return;
+                return None;
             }
             Op::ReadFile { path, file } => {
                 let (path, file) = (path.clone(), file.clone());
@@ -1384,7 +1412,7 @@ impl Server {
                         .map(|text| Some(Done::Text { text }))
                         .map_err(|notice| failed(notice.message()))
                 });
-                return;
+                return None;
             }
             Op::ReviewPullRequestDiff { path, number } => {
                 let (path, number, forge) = (path.clone(), *number, self.forge.clone());
@@ -1395,7 +1423,7 @@ impl Server {
                         }))
                         .map_err(failed)
                 });
-                return;
+                return None;
             }
             Op::ReviewPullRequest { path, number } => {
                 let (path, number, forge) = (path.clone(), *number, self.forge.clone());
@@ -1410,7 +1438,7 @@ impl Server {
                         ferrite_core::protocol::ReviewPullRequest::of(view, noun).into(),
                     ))
                 });
-                return;
+                return None;
             }
             Op::ListPullRequests { path, filter } => {
                 let (path, filter, forge) = (path.clone(), *filter, self.forge.clone());
@@ -1420,7 +1448,7 @@ impl Server {
                         ferrite_core::protocol::ReviewPullRequests::of(list, "PR").into(),
                     ))
                 });
-                return;
+                return None;
             }
             Op::ListFiles { path } => {
                 let path = path.clone();
@@ -1433,7 +1461,7 @@ impl Server {
                         })
                         .map_err(failed)
                 });
-                return;
+                return None;
             }
             Op::ListBases { path } => {
                 let path = path.clone();
@@ -1442,7 +1470,7 @@ impl Server {
                         .map(|bases| Some(bases.into()))
                         .map_err(failed)
                 });
-                return;
+                return None;
             }
             Op::PickBase { path, base } => {
                 let (path, base) = (path.clone(), base.clone());
@@ -1451,7 +1479,7 @@ impl Server {
                         .map(|()| Some(Done::Changed { changed: true }))
                         .map_err(failed)
                 });
-                return;
+                return None;
             }
             Op::PullRequest { path } => {
                 let path = path.clone();
@@ -1460,15 +1488,14 @@ impl Server {
                         json: ferrite_engine::workspace::pr_view(&path),
                     }))
                 });
-                return;
+                return None;
             }
             Op::WatchPr {
                 thread,
                 url,
                 watching: true,
             } => {
-                self.window_watch_pr(id, request, *thread, url);
-                return;
+                return self.window_watch_pr(id, request, *thread, url);
             }
             Op::LocalServers { thread } => {
                 let owner = self.engine.local_servers(*thread);
@@ -1476,7 +1503,7 @@ impl Server {
                     let servers = owner.servers().map_err(failed)?;
                     Ok(Some(Done::LocalServers { servers }))
                 });
-                return;
+                return None;
             }
             // The operator's cancel is the agent's `delegate.cancel`.
             Op::CancelDelegate { thread, delegate } => self
@@ -1509,7 +1536,7 @@ impl Server {
                             self.send(id, ServerMessage::Starting { request, thread });
                         }
                         self.broadcast();
-                        return;
+                        return None;
                     }
                     Err(error) => Err(error),
                 }
@@ -1543,7 +1570,7 @@ impl Server {
                         .map_err(factory::wire_error);
                     server.reply(id, request, deleted);
                 });
-                return;
+                return None;
             }
             Op::Task { action } => self.task_command(action),
             Op::Workflow { action } => self.workflow_command(action),
@@ -1552,7 +1579,7 @@ impl Server {
                 let github = Arc::clone(&self.github);
                 let ask = ask.clone();
                 self.read_off_pump(id, request, move || github::list(&*github, &ask));
-                return;
+                return None;
             }
             Op::Restart { when } => match handoff::successor(&self.info.executable) {
                 Ok(_) => {
@@ -1595,27 +1622,17 @@ impl Server {
             if matches!(&op, Op::Browser { .. } | Op::BrowserPage { .. }) {
                 if let Some(write) = &mut self.browser_write {
                     write.reply = browser::Reply::Window(id, request);
-                    return;
+                    return None;
                 }
             }
             if matches!(
                 &op,
                 Op::BrowserCapture { .. } | Op::BrowserCaptureImage { .. }
             ) {
-                return;
+                return None;
             }
         }
-        let owed = self.engine.owed();
-        if executed.is_err() || owed.is_empty() {
-            self.reply(id, request, executed);
-            return;
-        }
-        // The windows see what changed now; whoever asked hears it is done
-        // once the disk has it.
-        self.broadcast();
-        self.once_saved(owed, move |server, saved| {
-            server.reply(id, request, saved.map_err(failed).and(executed));
-        });
+        Some(executed)
     }
 
     fn reply(&mut self, id: ClientId, request: u64, executed: Result<Option<Done>, WireError>) {
@@ -1657,7 +1674,7 @@ impl Server {
             Ok(change)
         }));
         let path = self.settings_dir.join(Settings::FILE);
-        match self.engine.browser_store().documents().promise(path, edit, Vec::new()) {
+        match self.engine.store().documents().promise(path, edit, Vec::new()) {
             Ok(receipt) => self.once_saved(vec![receipt], move |server, saved| {
                 then(server, saved.map(|()| settings.recv().expect("it was read before it was saved")));
             }),
@@ -1690,22 +1707,29 @@ impl Server {
             let given = over
                 .map_err(|why| ApiError::new(Code::Failed, why))
                 .and_then(|()| given.recv().expect("sent before it was over"));
-            // What nobody asked for owes this act nothing.
-            drop(server.engine.owed());
             then(server, given);
         });
     }
 
-    /// Run `act`: what it gives, and what it alone waits for the disk to
-    /// have.
-    fn owing<T>(&mut self, act: impl FnOnce(&mut Self) -> T) -> (T, Vec<Receipt>) {
-        let before = self.engine.owed();
-        let given = act(self);
-        let owed = self.engine.owed();
-        for receipt in before {
-            self.engine.browser_store().documents().owe(receipt);
+    /// Run `act`, and hold what it gives until the saves it made are over
+    /// (`answer`).
+    fn owing<T>(&mut self, act: impl FnOnce(&mut Self) -> T) -> Owing<T> {
+        let documents = self.engine.store().documents().clone();
+        documents.owing(|| act(self))
+    }
+
+    /// Run `then` on the pump with how `act` went, once the disk has what it
+    /// saved or refused it. The windows see what it changed meanwhile.
+    fn answer<T: 'static, E: Refusal>(
+        &mut self,
+        act: Owing<Result<T, E>>,
+        then: impl FnOnce(&mut Self, Result<T, E>) + 'static,
+    ) {
+        let (saves, answer) = act.split(E::of_disk);
+        if poll_all(&saves).is_none() {
+            self.broadcast();
         }
-        (given, owed)
+        self.once_saved(saves, move |server, saved| then(server, answer(saved)));
     }
 
     /// Go on with what waited for a save that is over now.
@@ -1811,7 +1835,7 @@ impl Server {
     /// temp folder and every open Thread, and with `named` the agents to
     /// name the heaviest of.
     fn load_subject(&self, named: bool) -> machine_load::Subject {
-        let mut places = vec![self.engine.browser_store().dir().to_path_buf(), std::env::temp_dir()];
+        let mut places = vec![self.engine.store().dir().to_path_buf(), std::env::temp_dir()];
         places.extend(self.engine.checkouts().into_iter().map(|(_, cwd)| cwd));
         let agents = named.then(|| self.engine.agent_processes()).unwrap_or_default();
         machine_load::Subject {

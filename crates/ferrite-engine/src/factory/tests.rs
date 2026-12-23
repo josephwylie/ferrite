@@ -568,9 +568,10 @@ fn a_change_is_written_before_its_effects() {
     let documents = crate::store::Store::open(&path).unwrap().documents().clone();
     let mut factory = Factory::open(&path, documents.clone());
     std::fs::write(dir.join(DIR_NAME), b"not a directory").unwrap();
-    let task = start(&mut factory, "Fix it");
-    let refused = documents.owed().iter().try_for_each(crate::store::Receipt::wait);
-    assert!(refused.unwrap_err().contains("could not be saved"));
+    let mut task = None;
+    let act = documents.owing(|| Ok::<_, String>(task = Some(start(&mut factory, "Fix it"))));
+    assert!(act.wait(|why| why).unwrap_err().contains("could not be saved"));
+    let task = task.unwrap();
     assert!(factory.saved_step(3, &seen(true, 0)).is_empty());
     assert_eq!(factory.task(&task), None, "a refused change is withdrawn");
     std::fs::remove_dir_all(&dir).unwrap();

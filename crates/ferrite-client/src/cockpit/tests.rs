@@ -297,6 +297,14 @@ impl Spawner for Fake {
 
 /// Reopen a parked Thread and start its agent, as the operator starting
 /// to write to it does (ADR 0032), and leave the Composer empty again.
+/// Reopen parked `thread` started as `launch` says, and wait until it is.
+fn revive_with(cockpit: &mut Cockpit, thread: ThreadKey, launch: ferrite_engine::engine::Launch) {
+    let revive = |engine: &mut Engine| {
+        engine.revive(thread.thread(), Some(launch)).map_err(|error| error.to_string())
+    };
+    cockpit.engine_mut().saved(|why| why, revive).unwrap();
+}
+
 fn revive_awake(cockpit: &mut Cockpit, thread: ThreadKey) {
     cockpit.revive(thread).now().unwrap();
     wake(cockpit, thread);
@@ -5124,18 +5132,13 @@ fn stale_board_launch_after_handover_resumes_the_current_provider() {
         fake.streams.borrow().last().unwrap().send(ended()).unwrap();
         core.pump();
         core.park(thread).now().unwrap();
-        core.engine_mut()
-            .revive(
-                thread.thread(),
-                Some(ferrite_engine::engine::Launch {
-                    launch_provider: Some(from),
-                    args: args.into_iter().map(String::from).collect(),
-                    resume: Some("old-conversation".into()),
-                    ..Default::default()
-                }),
-            )
-            .unwrap();
-        core.engine_mut().await_saves().unwrap();
+        let launch = ferrite_engine::engine::Launch {
+            launch_provider: Some(from),
+            args: args.into_iter().map(String::from).collect(),
+            resume: Some("old-conversation".into()),
+            ..Default::default()
+        };
+        revive_with(&mut core, thread, launch);
         assert_eq!(
             core.engine().thread(thread.thread()).unwrap().provider(),
             to
@@ -5248,10 +5251,7 @@ fn a_thread_revived_with_a_new_launch_keeps_its_id() {
         args: vec!["--model".into(), "opus".into()],
         ..Default::default()
     };
-    core.engine_mut()
-        .revive(thread.thread(), Some(again))
-        .unwrap();
-    core.engine_mut().await_saves().unwrap();
+    revive_with(&mut core, thread, again);
     assert!(core.engine().thread(thread.thread()).is_some());
     assert_eq!(fake.models.borrow().last().unwrap().as_deref(), Some("opus"));
     assert!(fake.args.borrow().last().unwrap().is_empty(), "the model is the Thread's");
@@ -5265,10 +5265,7 @@ fn a_thread_revived_with_a_new_launch_keeps_its_id() {
         resume: Some("sess-1".into()),
         ..Default::default()
     };
-    core.engine_mut()
-        .revive(thread.thread(), Some(resumed))
-        .unwrap();
-    core.engine_mut().await_saves().unwrap();
+    revive_with(&mut core, thread, resumed);
     assert_eq!(
         fake.resumed.borrow().last().unwrap().as_deref(),
         Some("sess-1")
