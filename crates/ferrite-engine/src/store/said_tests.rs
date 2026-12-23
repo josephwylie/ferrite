@@ -4,7 +4,7 @@
 use ferrite_core::activity::{Activity, ActivityEvent, ActivityInput, AgentKey, ExecutionEvent, Subject};
 use ferrite_core::protocol::WireRecord;
 use ferrite_core::search::{Hit, Passage, Reply, Request, Who};
-use ferrite_core::thread_log::LogRecord;
+use ferrite_core::thread_log::{Handed, LogRecord};
 use ferrite_core::transcript::Body;
 
 use super::compat_tests::{plant, scratch};
@@ -430,4 +430,71 @@ fn what_was_read_is_let_go_when_nobody_searches() {
     clock.advance(std::time::Duration::from_secs(60));
     searched.said.expire();
     assert!(searched.said.messages(ThreadId::new(1)).is_empty());
+}
+
+/// A prompt is said once an agent has it, whatever the log held of it before.
+#[test]
+fn a_prompt_is_found_once_when_an_agent_has_it() {
+    let dir = scratch("said-held");
+    let store = Store::open(&dir).unwrap();
+    let main = WorkspaceBinding::Main { checkout: "/fixture/repo".into() };
+    let (_, mut writer) = store.create(Provider::Claude, None, main).unwrap();
+    let searched = Searched { dir, store, said: Said::default() };
+    let to = || Handed { provider: Provider::Claude, session: None };
+    let text = |text: &str| SessionEvent::TextDelta { text: text.into() };
+
+    writer.record_prompt("go");
+    writer.record_event(&text("the harbour "), None);
+    for id in ["read", "dropped", "waits"] {
+        writer.hold_prompt(id, &format!("needle {id}"), Vec::new(), None).unwrap();
+    }
+    writer.hand_prompt("read", to()).unwrap();
+    writer.hand_prompt("dropped", to()).unwrap();
+    writer.let_go_prompts(vec!["dropped".into()], Some(to()));
+    writer.let_go_prompts(vec!["dropped".into()], None);
+    writer.record_event(&text("gate"), None);
+    writer.write_now().unwrap();
+    assert!(searched.lines("needle").is_empty(), "no agent has one yet");
+    assert_eq!(searched.lines("harbour gate"), ["the harbour gate"], "they do not part an answer");
+
+    writer.record_sent("read", "needle read");
+    writer.write_now().unwrap();
+    let (hits, total) = searched.ask("needle");
+    assert_eq!((hits[0].line.as_str(), hits.len(), total), ("needle read", 1, 1));
+    let passage = searched.around(&hits[0]).expect("still said");
+    assert_eq!(drawn(&passage.records[passage.message.clone()]), ["needle read"]);
+    assert_eq!(drawn(&passage.records), ["go", "the harbour gate", "needle read"]);
+}
+
+/// Going to a message opens its Thread, which upgrades an older log under
+/// the hit: a longer header, and what `queue.json` held at its end. Every
+/// prompt here is as long as the header grows by, so each one's old place
+/// is where another begins now.
+#[test]
+fn a_hit_from_before_an_upgrade_is_the_same_message_after_it() {
+    let turns = |grown: usize| {
+        let line = log(&[prompt("")]).len() - HEADER.len() - 1;
+        let said = |n| prompt(&format!("needle {n} {}", "x".repeat(grown - line - "needle 0 ".len())));
+        (0..5).map(said).collect::<Vec<_>>()
+    };
+    let upgraded_by = |name: &str, inputs: &[Input]| {
+        let searched = one(name, inputs);
+        let queue = r#"{"pending":{},"after_turn":[{"id":"q","text":"needle queued"}]}"#;
+        fs::write(searched.dir.join("1").join("queue.json"), queue).unwrap();
+        let hits = searched.ask("needle").0;
+        drop(searched.store.writer(ThreadId::new(1)).unwrap());
+        let bytes = fs::read(searched.dir.join("1").join("log.jsonl")).unwrap();
+        let header = bytes.iter().position(|byte| *byte == b'\n').unwrap();
+        (searched, hits, header - HEADER.len())
+    };
+    let (_, _, grown) = upgraded_by("said-upgrade-measured", &[prompt("go")]);
+    let (searched, hits, again) = upgraded_by("said-upgrade", &turns(grown));
+    assert_eq!((again, hits.len()), (grown, 3));
+
+    for hit in &hits {
+        let passage = searched.around(hit).expect("still said");
+        let said = drawn(&passage.records[passage.message.clone()]);
+        assert_eq!(said, [hit.line.as_str()]);
+    }
+    assert_eq!(searched.ask("needle"), (hits, 5), "and it is named as before");
 }

@@ -47,8 +47,9 @@ pub enum Who {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hit {
     pub thread: ThreadId,
-    /// Where in the Thread's log the line the message began on starts. It
-    /// names the message for as long as the log holds it: a log only grows.
+    /// How far past the log's first line the line the message began on
+    /// starts. It names the message for as long as the log holds it: a log
+    /// only grows, and an upgrade writes only its first line anew.
     pub at: u64,
     pub who: Who,
     /// The message cut round the match, on one line.

@@ -57,8 +57,8 @@ impl Said {
             }
             Request::Around { thread, at } => {
                 let mut log = kept.logs.remove(thread).unwrap_or_default();
-                log.read_on(store, *thread)?;
-                let passage = log.around(store, *thread, *at)?;
+                let read = log.read_on(store, *thread)?;
+                let passage = log.around(read, *at)?;
                 kept.logs.insert(*thread, log);
                 Ok(Reply::Around { passage })
             }
@@ -119,6 +119,8 @@ impl Kept {
             rank: search::Rank,
             thread: ThreadId,
             message: &'a Message,
+            /// The message's name (`Hit::at`).
+            name: u64,
             at: std::ops::Range<usize>,
         }
         let mut matched: Vec<_> = self
@@ -129,7 +131,7 @@ impl Kept {
                 log.heard.messages.iter().filter_map(|message| {
                     let found = query.find(&message.text)?;
                     let rank = std::cmp::Reverse((found.together, message.said_ms));
-                    Some(Matched { rank, thread: *thread, message, at: found.at })
+                    Some(Matched { rank, thread: *thread, message, name: message.at - log.header, at: found.at })
                 })
             })
             .collect();
@@ -149,7 +151,7 @@ impl Kept {
             .take(LISTED)
             .map(|hit| Hit {
                 thread: hit.thread,
-                at: hit.message.at,
+                at: hit.name,
                 who: hit.message.who,
                 line: hit.message.line(query, hit.at),
                 said_ms: hit.message.said_ms,
@@ -167,6 +169,10 @@ struct SaidLog {
     mark: Option<ReadMark>,
     /// The log's length and time of change as it was read.
     stat: Option<(u64, SystemTime)>,
+    /// How long its first line is. An upgrade writes that line anew and
+    /// keeps the bytes after it, so messages are named by where they begin
+    /// past it.
+    header: u64,
     /// The Factory's own Thread, which the operator's list does not hold.
     owned: bool,
     heard: Conversation,
@@ -174,13 +180,15 @@ struct SaidLog {
 
 impl SaidLog {
     /// Read what the log gained since the last time, or all of it when it is
-    /// no longer the log that was read.
-    fn read_on(&mut self, store: &Store, id: ThreadId) -> io::Result<()> {
-        let stat = store.log_stat(id)?;
-        if self.stat == Some(stat) {
-            return Ok(());
-        }
+    /// no longer the log that was read. Answers the file it now knows: an
+    /// upgrade may put another in its place at any moment.
+    fn read_on(&mut self, store: &Store, id: ThreadId) -> io::Result<LogRead> {
         let mut log = store.read_log(id)?;
+        let file = log.file.metadata()?;
+        let stat = (file.len(), file.modified()?);
+        if self.stat == Some(stat) {
+            return Ok(log);
+        }
         let from = match &self.mark {
             Some(mark) if mark.still_marks(&mut log)? => mark.through,
             _ => {
@@ -191,6 +199,7 @@ impl SaidLog {
         log.seek(io::SeekFrom::Start(from))?;
         let through = each_line(&mut log, from, |at, line| {
             if at == 0 {
+                self.header = line.len() as u64 + 1;
                 self.owned = serde_json::from_slice::<Header>(line).is_ok_and(|header| header.owner.is_some());
                 return true;
             }
@@ -206,12 +215,14 @@ impl SaidLog {
         })?;
         self.mark = Some(ReadMark::of(&mut log, through)?);
         self.stat = Some(stat);
-        Ok(())
+        Ok(log)
     }
 
-    /// The message that began at `at`, with what stood round it.
-    fn around(&self, store: &Store, id: ThreadId, at: u64) -> io::Result<Option<Passage>> {
+    /// The message named `at`, with what stood round it in `log`, the file
+    /// `read_on` answered.
+    fn around(&self, mut log: LogRead, at: u64) -> io::Result<Option<Passage>> {
         let messages = &self.heard.messages;
+        let at = at.saturating_add(self.header);
         let Some(message) = messages
             .binary_search_by_key(&at, |message| message.at)
             .ok()
@@ -232,7 +243,6 @@ impl SaidLog {
         let mut after = 0;
         let mut earlier = from > 0;
         let mut later = false;
-        let mut log = store.read_log(id)?;
         log.seek(io::SeekFrom::Start(messages[from].at))?;
         each_line(&mut log, messages[from].at, |line_at, line| {
             if line_at >= until || after > BYTES_AROUND {
