@@ -4,7 +4,7 @@ use std::fs;
 use std::sync::mpsc;
 
 use super::*;
-use crate::providers::{ForkAck, ForkRequest, Forked};
+use crate::providers::{Cut, ForkAck, ForkRequest, Forked, RewindAck, RewindRequest, Rewound};
 use ferrite_core::disk::slow;
 
 /// A Session that hears nothing and says what the test sends it.
@@ -23,6 +23,11 @@ impl Session for Talker {
     fn fork(&mut self, _: ForkRequest) -> io::Result<ForkAck> {
         let (told, answer) = mpsc::channel();
         told.send(Ok(Forked::Fresh)).unwrap();
+        Ok(answer)
+    }
+    fn rewind(&mut self, _: RewindRequest) -> io::Result<RewindAck> {
+        let (told, answer) = mpsc::channel();
+        told.send(Ok(Rewound { cut: Cut::InPlace, files: None })).unwrap();
         Ok(answer)
     }
     fn respond_to_decision(&mut self, _: &str, _: DecisionAnswer) -> io::Result<()> {
@@ -156,6 +161,34 @@ fn a_fork_during_a_turn_ends_where_it_was_asked() {
     let shown = format!("{:?}", engine.threads[&fork].transcript().blocks());
     assert!(shown.contains("before the fork"), "{shown}");
     assert!(!shown.contains("after the fork"), "{shown}");
+}
+
+/// What the agent says after it cut its conversation stays, though the disk
+/// was still busy with the cut when it was said.
+#[test]
+fn what_is_said_after_a_rewind_outlives_it() {
+    const PROMPT: &str = "3f2b8c1e-5d4a-4c6b-9e7f-0a1b2c3d4e5f";
+    let (mut engine, thread, said) = talking(Store::open(scratch("rewind-said")).unwrap());
+    let _ = engine.send_as(thread, "go".into(), Some(PROMPT));
+    let done = SessionEvent::TurnEnded { outcome: ferrite_core::TurnOutcome::Completed, cost_usd: None };
+    said.send(done).unwrap();
+    until(
+        || {
+            engine.pump();
+            !engine.threads[&thread].busy()
+        },
+        "the turn never ended",
+    );
+
+    slow::crash_after(Some(0));
+    engine.rewind(thread, PROMPT, false, false).unwrap();
+    engine.pump();
+    said.send(SessionEvent::TextDelta { text: "after the cut".into() }).unwrap();
+    engine.pump();
+    slow::crash_after(None);
+
+    until_shown(&mut engine, thread, "rewound to before");
+    until_shown(&mut engine, thread, "after the cut");
 }
 
 /// What a parked Thread's log says is known while the disk is still busy

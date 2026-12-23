@@ -1459,6 +1459,18 @@ impl Thread {
         });
     }
 
+    /// Whether what its Session says waits, in the bounded channel its
+    /// provider fills: the disk refuses the log or is far behind with it, a
+    /// history is being read, or a switch or a cut is on its way to the log,
+    /// and what is heard now would be told on its wrong side.
+    fn waits_to_hear(&self) -> bool {
+        self.store_error.is_some()
+            || self.writer.behind()
+            || self.history_backpressure()
+            || self.replacement.as_ref().is_some_and(Replacement::settling)
+            || self.rewinding.as_ref().is_some_and(rewind::Rewinding::cutting)
+    }
+
     /// Hear what the disk says of the log: a reason it is not being written
     /// is said once. Whether that moved.
     fn heed_store(&mut self) -> bool {
@@ -4139,23 +4151,8 @@ impl Engine {
             // for new work; highlighted Blocks remain an explicit next-frame wake.
             let highlighted = thread.activity.apply(ActivityInput::DrainHighlights);
             update.absorb(highlighted, false);
-            // A log the disk refuses, or is far behind with, holds the
-            // Session's events: the bounded provider channel fills rather
-            // than more be accepted than the disk can keep.
             update.activity_changed |= thread.heed_store();
-            if thread.store_error.is_some() || thread.writer.behind() {
-                if update.activity_changed {
-                    frame.push(update);
-                }
-                continue;
-            }
-            if thread.history_backpressure() {
-                if update.activity_changed {
-                    frame.push(update);
-                }
-                continue;
-            }
-            if thread.replacement.as_ref().is_some_and(Replacement::settling) {
+            if thread.waits_to_hear() {
                 if update.activity_changed {
                     frame.push(update);
                 }

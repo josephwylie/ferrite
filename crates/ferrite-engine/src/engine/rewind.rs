@@ -439,12 +439,14 @@ impl Rewinding {
         matches!(self.ask, Ask::Rewind(_))
     }
 
+    /// Whether the cut is on its way to the log.
+    pub(super) fn cutting(&self) -> bool {
+        matches!(self.stage, Stage::Moving { .. } | Stage::Cut { .. })
+    }
+
     /// Whether its agent has answered, and it waits for the disk alone.
     pub(super) fn answered(&self) -> bool {
-        matches!(
-            self.stage,
-            Stage::Moving { .. } | Stage::Cut { .. } | Stage::Forking(_)
-        )
+        self.cutting() || matches!(self.stage, Stage::Forking(_))
     }
 
     fn request(&self) -> &RewindRequest {
