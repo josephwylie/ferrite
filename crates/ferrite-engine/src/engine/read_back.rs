@@ -41,7 +41,14 @@ impl Engine {
         let (told, over) = Settles::pending();
         self.removals.retain(|removal| removal.poll().is_none());
         self.removals.push(over);
+        self.removals_begun += 1;
         told
+    }
+
+    /// How many worktree removals are over: what was seen of a folder before
+    /// one ended may be gone.
+    pub fn removals_over(&self) -> usize {
+        self.removals_begun - self.removals.iter().filter(|removal| removal.poll().is_none()).count()
     }
 
     /// What a new Thread waits for before it starts.

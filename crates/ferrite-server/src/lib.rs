@@ -1817,14 +1817,19 @@ impl Server {
     }
 
     /// Run `act` once the disk was asked about `folders`, which it goes by:
-    /// at once when there are none.
+    /// at once when there are none, and again where a worktree went
+    /// meanwhile.
     fn knowing(&mut self, folders: Vec<PathBuf>, act: impl FnOnce(&mut Self) + 'static) {
         if folders.is_empty() {
             return act(self);
         }
+        let (removals, asked) = (self.engine.removals_over(), folders.clone());
         self.apart(
-            move || Ok(Looked::at(folders)),
-            move |server, looked: Result<_, String>| server.with(looked.unwrap_or_default(), act),
+            move || Ok(Looked::at(asked)),
+            move |server, looked: Result<_, String>| match server.engine.removals_over() == removals {
+                true => server.with(looked.unwrap_or_default(), act),
+                false => server.knowing(folders, act),
+            },
         );
     }
 

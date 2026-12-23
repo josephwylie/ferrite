@@ -265,6 +265,31 @@ fn a_draft_told_of_as_its_window_closes_is_nobodys() {
     assert!(harness.sessions.try_recv().is_err(), "its agent started for nobody");
 }
 
+/// The removal begins while the disk is asked about the worktree the Thread
+/// is to start in.
+#[test]
+fn no_thread_starts_in_a_worktree_whose_removal_began_while_it_was_looked_at() {
+    for request in [None, Some("once")] {
+        let harness = start(&format!("disk-start-removed-{}", request.is_some()));
+        let repo = repo_in(&harness.dir);
+        let mut caller = call(&harness);
+        let create = serde_json::json!({ "cwd": repo, "branch": "going", "base": "main" });
+        let created = caller.answer("1", "worktree.create", create);
+        let tree = PathBuf::from(created["result"]["worktree"]["path"].as_str().unwrap());
+
+        slow::delay(Duration::from_millis(300));
+        caller.ask("2", "thread.start", serde_json::json!({ "cwd": tree, "request": request }));
+        caller.ask("3", "worktree.remove", serde_json::json!({ "path": tree }));
+        let answers = [caller.next(), caller.next()];
+        slow::delay(Duration::ZERO);
+        for answer in &answers {
+            assert_eq!(answer.get("error").is_some(), answer["id"] == "2", "{answers:?}");
+        }
+        assert!(!tree.exists());
+        assert!(harness.sessions.try_recv().is_err(), "no agent started");
+    }
+}
+
 /// An act that ends lets the one behind it go before anything else is heard.
 #[test]
 fn what_waits_behind_an_act_goes_on_with_it() {

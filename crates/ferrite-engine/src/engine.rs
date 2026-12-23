@@ -1556,6 +1556,8 @@ pub struct Engine {
     shut: BTreeMap<ThreadId, Receipt>,
     /// The worktree removals under way (`Engine::removing_worktree`).
     removals: Vec<Receipt>,
+    /// How many there have been.
+    removals_begun: usize,
     /// The parked Threads being read to open (`Engine::revive`).
     openings: BTreeMap<ThreadId, reopen::Opening>,
     revision: u64,
@@ -1673,6 +1675,7 @@ impl Engine {
             readings: BTreeMap::new(),
             shut: BTreeMap::new(),
             removals: Vec::new(),
+            removals_begun: 0,
             openings: BTreeMap::new(),
             revision: 0,
             spawner,

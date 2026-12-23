@@ -23,7 +23,7 @@ use ferrite_core::checkout::WorkspaceChoice;
 use ferrite_core::disk::pump::{self, Excuse};
 use ferrite_core::drive::Action;
 use ferrite_engine::engine::{Launch, ReadBack};
-use ferrite_engine::store::Owing;
+use ferrite_engine::store::{Owing, Receipt};
 use ferrite_core::protocol::{Done, Op, ProjectAction, ServerMessage, WireAnswer};
 use ferrite_core::provider::Provider;
 use ferrite_core::runtime_mode::RuntimeMode;
@@ -42,57 +42,31 @@ impl Server {
             api::Heard::Joined(caller, answers) => self.api.join(caller, answers),
             api::Heard::Request(caller, request) => {
                 self.api.hold(caller, &request.id);
-                let prompted = match &request.method {
-                    Method::AgentPrompt(params) => Some(params.thread),
-                    _ => None,
-                };
-                let turn = request.method.thread().and_then(|thread| match request.method {
-                    Method::AgentPrompt(_) | Method::AgentInterrupt(_) | Method::DecisionAnswer(_) => {
-                        self.engine.ready(thread)
-                    }
-                    _ => self.engine.waits_for(thread),
-                });
-                let turn = turn.or_else(|| self.engine.ready_for_prompt(prompted?));
-                let starts = matches!(request.method, Method::ThreadStart(_) | Method::DelegateStart(_));
-                match turn.or_else(|| self.engine.start_waits_for().filter(|_| starts)) {
-                    // It waits its turn behind the Thread's reading, or the
-                    // worktree's removal.
-                    Some(turn) => self.once_saved(vec![turn], move |server, _| {
-                        server.api_request(caller, request);
-                    }),
-                    None => self.api_request(caller, request),
-                }
+                self.api_request(caller, request);
             }
             api::Heard::Hungup(caller) => self.api.hang_up(caller),
         }
     }
 
-    fn api_request(
-        &mut self,
-        caller_id: CallerId,
-        Request {
-            id,
-            method,
-            caller: from,
-        }: Request,
-    ) {
-        let caller = self.caller(from);
-        if let Err(refused) = caller.may(&method) {
-            self.api.reply(caller_id, id, Err(refused));
-            return;
-        }
-        self.once_looked(caller_id, id, from, method);
-    }
-
-    /// Carry out `method` once the folders it is answered from were looked
-    /// at: again where a Project came meanwhile.
-    fn once_looked(&mut self, caller_id: CallerId, id: String, from: Option<ThreadId>, method: Method) {
-        let folders = self.folders(from, &method);
+    /// Carry out `request` in its turn: once the folders it is answered from
+    /// were looked at, again where a Project came meanwhile, and what it
+    /// waits behind is over.
+    fn api_request(&mut self, caller_id: CallerId, request: Request) {
+        let folders = self.folders(request.caller, &request.method);
         self.knowing(folders, move |server| {
-            if !server.engine.registry().looked().covers(&server.folders(from, &method)) {
-                return server.once_looked(caller_id, id, from, method);
+            if !server.engine.registry().looked().covers(&server.folders(request.caller, &request.method)) {
+                return server.api_request(caller_id, request);
             }
+            // Asked after the look, as a window's act does
+            // (`message_in_turn`): a worktree's removal can begin during one.
+            if let Some(turn) = server.turn(&request.method) {
+                return server.once_saved(vec![turn], move |server, _| server.api_request(caller_id, request));
+            }
+            let Request { id, method, caller: from } = request;
             let caller = server.caller(from);
+            if let Err(refused) = caller.may(&method) {
+                return server.api.reply(caller_id, id, Err(refused));
+            }
             // What changed before the request reaches the windows and the
             // subscribers first.
             server.broadcast();
@@ -101,6 +75,21 @@ impl Server {
                 server.answer_api(caller_id, id, act);
             }
         });
+    }
+
+    /// What must be over before `method` is carried out: its Thread's
+    /// reading, or a worktree's removal (`Engine::ready_for`, a window's).
+    fn turn(&mut self, method: &Method) -> Option<Receipt> {
+        let turn = method.thread().and_then(|thread| match method {
+            Method::AgentPrompt(_) | Method::AgentInterrupt(_) | Method::DecisionAnswer(_) => self.engine.ready(thread),
+            _ => self.engine.waits_for(thread),
+        });
+        let turn = turn.or_else(|| match method {
+            Method::AgentPrompt(params) => self.engine.ready_for_prompt(params.thread),
+            _ => None,
+        });
+        let starts = matches!(method, Method::ThreadStart(_) | Method::DelegateStart(_));
+        turn.or_else(|| self.engine.start_waits_for().filter(|_| starts))
     }
 
     /// The folders `method`, asked from `from`, is answered from: looked at
@@ -174,7 +163,15 @@ impl Server {
                         }
                     });
                     let store = params.request.is_some().then(|| self.engine.store().clone());
+                    let removals = self.engine.removals_over();
                     let start = move |server: &mut Self, read: Result<(), ApiError>| {
+                        // A worktree can have gone during the read, or be going.
+                        let removal = server.engine.start_waits_for();
+                        if removal.is_some() || server.engine.removals_over() != removals {
+                            let request = Request { id, method: Method::ThreadStart(params), caller: from };
+                            let removal = removal.into_iter().collect();
+                            return server.once_saved(removal, move |server, _| server.api_request(caller_id, request));
+                        }
                         let opened = server.owing(|server| read.and_then(|()| server.start_thread(from, params)));
                         server.answer_open(caller_id, id, opened, ready);
                     };
