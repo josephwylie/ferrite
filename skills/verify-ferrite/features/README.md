@@ -78,6 +78,7 @@ exactly four H2s in order: `Sub-features`, `How to get to it (user POV)`,
 - [Popups](./popups.md): the five menus and cards in one slot, the keyboard and Escape.
 - [Usage](./usage.md): every account's windows on one page, from the nav's foot.
 - [Files](./files.md): file tabs, moved along, shown and closed with the keyboard.
+- [Search across past Threads](./search-threads.md): messages in the palette, and the jump to one.
 - [Changes](./changes.md): the checkout's diff and a pull request's Code, each following what it shows.
 - [Terminal](./terminal.md): the wheel, find, splits, titles and the question before a close.
 - [Machines](./machines.md): a second Server linked to the run, and a file uploading to it.
