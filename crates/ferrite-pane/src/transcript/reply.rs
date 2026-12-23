@@ -303,26 +303,27 @@ impl TranscriptView {
             })
             .map(|(_, text)| text.key.clone());
         match holder {
-            Some(key) => self.mark_passage(row, key, query, cx),
+            Some(key) => self.mark_passage(row, (key, 0), query, cx),
             None => self.navigate(Navigate::Cite { row }, cx),
         }
         cx.notify();
         true
     }
 
-    /// Bring `row` into view, `query`'s first occurrence in its text `key`
-    /// marked until the reader scrolls.
+    /// Bring `row` into view, the occurrence `active` of `query` (the key of
+    /// one of its texts, and which in that text) marked until the reader
+    /// scrolls.
     pub(super) fn mark_passage(
         &mut self,
         row: usize,
-        key: SharedString,
+        active: (SharedString, usize),
         query: crate::find::Query,
         cx: &mut Context<Self>,
     ) {
         self.navigate(Navigate::Reveal { row }, cx);
         let report: Rc<gpui::base::text::FindReport> = Rc::default();
         self.cited = Some(CitedPassage {
-            marks: FindMarks { query, active: Some((key, 0)), report: report.clone() },
+            marks: FindMarks { query, active: Some(active), report: report.clone() },
             reveal: crate::find::REVEAL_FRAMES,
             settled: false,
         });

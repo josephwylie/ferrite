@@ -1568,7 +1568,10 @@ impl Render for TranscriptView {
                         }
                         Some(total)
                     };
-                    if let Some(into) = now.jump {
+                    // Rows just swapped in stand unmeasured until the list is
+                    // laid out at the prompt: the jump waits for that.
+                    let unmeasured = now.jump.is_some() && state.bounds_for_item(now.index).is_none();
+                    if let Some(into) = now.jump.filter(|_| !unmeasured) {
                         let measured = below(now.index);
                         let view_h = f32::from(state.viewport_bounds().size.height);
                         let room =
@@ -1589,7 +1592,7 @@ impl Render for TranscriptView {
                             }
                             again = true;
                         }
-                    } else if now.room > 0.0 {
+                    } else if !unmeasured && now.room > 0.0 {
                         let used = match below(now.index) {
                             Some(grown) if grown > now.below + 0.5 => Runway {
                                 room: (now.room - (grown - now.below)).max(0.0),

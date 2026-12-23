@@ -849,10 +849,11 @@ impl CockpitView {
     /// A send in Pane `index`: its prompt, once it arrives, scrolls to the
     /// top of the transcript (`TranscriptView::scroll_to_new_prompt`).
     pub(super) fn scroll_transcript_to_new_prompt(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.leave_passage(index, cx);
+        // Asked before the live rows are back: they come with the prompt.
         if let Some(transcript) = self.panes[index].read(cx).transcript() {
             transcript.update(cx, |transcript, cx| transcript.scroll_to_new_prompt(cx));
         }
+        self.show_live_rows(index, cx);
     }
 
     pub(super) fn scroll_transcript_to_bottom(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -865,14 +866,23 @@ impl CockpitView {
     /// Pane `index` back to its Thread's live rows, at their end, from a
     /// passage of its log.
     pub(super) fn leave_passage(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.panes[index].update(cx, |pane, _| pane.passage.take()).is_none() {
+        if !self.show_live_rows(index, cx) {
             return;
         }
-        self.sync_transcript(index, cx);
         if let Some(transcript) = self.panes[index].read(cx).transcript() {
             transcript.update(cx, |transcript, cx| transcript.scroll_to_bottom(cx));
         }
-        cx.notify();
+    }
+
+    /// Put pane `index`'s live rows back in place of a passage: whether it
+    /// showed one.
+    fn show_live_rows(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
+        let left = self.panes[index].update(cx, |pane, _| pane.passage.take()).is_some();
+        if left {
+            self.sync_transcript(index, cx);
+            cx.notify();
+        }
+        left
     }
 
     pub(super) fn transcript_event(

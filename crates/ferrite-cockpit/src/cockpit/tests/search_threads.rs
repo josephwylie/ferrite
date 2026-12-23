@@ -361,6 +361,62 @@ fn a_second_message_of_the_same_thread_is_gone_to_as_the_first(cx: &mut TestAppC
     }
 }
 
+/// Two answers with nothing between them are drawn as one text: each is gone
+/// to where it says the words itself.
+#[gpui::test]
+fn the_second_of_two_answers_that_say_the_same_is_gone_to(cx: &mut TestAppContext) {
+    let log = [
+        r#"{"schema":20,"provider":"claude","title":"Twice"}"#,
+        r#"{"type":"prompt","text":"question"}"#,
+        r#"{"type":"activity","observation":{"kind":"main_content","id":"one","event":{"kind":"text_delta","text":"First, the harbour gate opens at dawn."}}}"#,
+        r#"{"type":"activity","observation":{"kind":"main_content","id":"two","event":{"kind":"text_delta","text":"Second, the harbour gate opens at dawn."}}}"#,
+        r#"{"type":"turn_ended","outcome":"completed","cost_usd":null}"#,
+    ];
+    let (view, _fake, _dir, cx) = over("search-twice", &[log.join("\n") + "\n"], cx);
+    let mut marked = Vec::new();
+    for down in 0..2 {
+        look_for("harbour gate", cx);
+        while !matches!(on(&view, cx), Some(crate::palette::Act::Message { .. })) {
+            cx.simulate_keystrokes("down");
+        }
+        for _ in 0..down {
+            cx.simulate_keystrokes("down");
+        }
+        go(&view, cx);
+        until(cx, |cx| {
+            settled(&view, cx);
+            shown(&view, cx).read_with(cx, |transcript, _| transcript.cited_painted().is_some())
+        });
+        marked.push(shown(&view, cx).read_with(cx, |transcript, _| transcript.cited_painted().unwrap().top()));
+    }
+    assert!((marked[0] - marked[1]).abs() > px(10.), "each is marked where it stands: {marked:?}");
+}
+
+/// A prompt sent from a passage goes to the top of the live rows, with the
+/// room under it for its answer, though none of them has been measured.
+#[gpui::test]
+fn a_prompt_sent_from_a_passage_goes_to_the_top(cx: &mut TestAppContext) {
+    let (view, fake, _dir, cx) = over("search-send", &[long(400, 150)], cx);
+    cx.simulate_resize(gpui::size(px(1920.), px(1080.)));
+    look_for("harbour gate", cx);
+    go(&view, cx);
+    assert_landed(&view, cx);
+    assert!(in_passage(&view, cx));
+    ferrite_ui::motion::testing::drive();
+    cx.simulate_input("carry on");
+    cx.simulate_keystrokes("enter");
+    until(cx, |cx| {
+        super::send_scroll::at(16, cx);
+        !fake.sent.borrow().is_empty() && !in_passage(&view, cx)
+    });
+    for _ in 0..40 {
+        super::send_scroll::at(16, cx);
+    }
+    let (prompt, area) = (cx.debug_bounds("transcript-prompt").expect("the prompt"), shown(&view, cx).read_with(cx, |transcript, _| transcript.scroll().bounds()));
+    assert!(prompt.top() < area.top() + area.size.height / 3., "{prompt:?} in {area:?}");
+    assert!(shown(&view, cx).read_with(cx, |transcript, _| transcript.send_anchored()));
+}
+
 #[gpui::test]
 fn the_way_back_from_a_passage_is_the_pill(cx: &mut TestAppContext) {
     let (view, _fake, _dir, cx) = over("search-pill", &[long(400, 150)], cx);

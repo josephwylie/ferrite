@@ -5,9 +5,10 @@
 use std::rc::Rc;
 
 use ferrite_core::search::Query;
-use ferrite_core::transcript::BlockId;
+use ferrite_core::transcript::{Block, BlockId};
 use gpui::Context;
 
+use super::rows::joined;
 use super::{Navigate, TranscriptRows, TranscriptView};
 use crate::find::Said;
 use crate::pane::{DisclosureId, DisclosureState};
@@ -19,6 +20,18 @@ pub(super) struct Landing {
     words: Rc<Query>,
     /// The disclosures already asked to open: a toggle is never asked twice.
     opening: Vec<DisclosureId>,
+}
+
+/// One text of the message.
+struct Part {
+    /// The Block its row begins with.
+    block: BlockId,
+    text: RunText,
+    /// What the message says in it, a line for each run.
+    said: String,
+    /// What a message before it says in the same text: two answers with
+    /// nothing between them are drawn as one.
+    before: String,
 }
 
 impl TranscriptView {
@@ -37,22 +50,22 @@ impl TranscriptView {
         let Some(mut landing) = self.landing.take() else {
             return;
         };
-        let texts = self.texts_of(&landing.message);
+        let parts = self.parts_of(&landing.message);
         let words = &landing.words;
-        let first = |says: &dyn Fn(&str) -> bool| texts.iter().find(|(_, text)| says(&text.find_text()));
+        let first = |says: &dyn Fn(&str) -> bool| parts.iter().find(|part| says(&part.said));
         let together = first(&|text| text.lines().any(|line| !words.phrases(line).is_empty()));
         let holding = together
             .or_else(|| first(&|text| words.find(text).is_some()))
             .or_else(|| first(&|text| !words.words(text).is_empty()));
         let together = together.is_some();
-        let Some((block, shown)) = holding.or(texts.first()) else {
+        let Some(shown) = holding.or(parts.first()) else {
             // Nothing of it is text: its row is what there is to go to.
             if let Some(row) = landing.message.iter().find_map(|block| self.row_holding(*block)) {
                 self.navigate(Navigate::Cite { row }, cx);
             }
             return;
         };
-        let mut shut = shown.reveals.clone();
+        let mut shut = shown.text.reveals.clone();
         shut.retain(|id| self.tool_state(id) != DisclosureState::Expanded);
         if !shut.is_empty() {
             shut.retain(|id| !landing.opening.contains(id));
@@ -63,22 +76,22 @@ impl TranscriptView {
             self.landing = Some(landing);
             return;
         }
-        let Some(row) = self.row_holding(*block) else {
+        let Some(row) = self.row_holding(shown.block) else {
             return;
         };
         match holding {
-            Some((_, text)) => {
+            Some(part) => {
                 let said = Said { words: landing.words, together };
                 let query = crate::find::Query { said: Some(said), ..Default::default() };
-                self.mark_passage(row, text.key.clone(), query, cx);
+                let before = part.before.lines().map(|line| query.matches(line).len()).sum();
+                self.mark_passage(row, (part.text.key.clone(), before), query, cx);
             }
             None => self.navigate(Navigate::Cite { row }, cx),
         }
     }
 
-    /// The texts the rows of `message` draw once nothing hides them, each
-    /// with the Block its row begins with.
-    fn texts_of(&self, message: &[BlockId]) -> Vec<(BlockId, RunText)> {
+    /// The texts the rows of `message` draw once nothing hides them.
+    fn parts_of(&self, message: &[BlockId]) -> Vec<Part> {
         let blocks = &self.input.body.blocks;
         let shape = self.input.shape();
         let open = TranscriptRows::new(blocks, &shape.opened(blocks), self.grid().size);
@@ -92,7 +105,17 @@ impl TranscriptView {
                     runs.begin_row();
                     self.collect_row_text(row, &runs, true);
                 });
-                texts.into_iter().map(move |text| (block, text))
+                texts.into_iter().map(move |text| {
+                    if row.source().is_none() {
+                        return Part { block, said: text.find_text(), before: String::new(), text };
+                    }
+                    let of_it = |block: &Block| message.contains(&block.id);
+                    let from = row.blocks().iter().position(of_it).unwrap_or(0);
+                    let (before, rest) = row.blocks().split_at(from);
+                    let rest = &rest[..rest.iter().take_while(|block| of_it(block)).count()];
+                    let drawn = |blocks| gpui::base::text::TextView::markdown_find_text(&joined(blocks));
+                    Part { block, said: drawn(rest), before: drawn(before), text }
+                })
             })
             .collect()
     }
