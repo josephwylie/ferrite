@@ -1039,6 +1039,7 @@ impl SubjectState {
 
     fn rebuild(&mut self, limits: ActivityLimits) -> transcript::Update {
         let runtime = self.transcript.runtime();
+        let first = self.transcript.blocks().first().map(|block| block.id);
         let evicted = self
             .transcript
             .blocks()
@@ -1047,6 +1048,8 @@ impl SubjectState {
             .collect();
         let (lexer, highlights) = Lexer::new();
         self.transcript = Transcript::with_capacity(Arc::new(lexer), limits.blocks_per_subject);
+        // Blocks trimmed off the front leave the rest their names.
+        self.transcript.number_from(first);
         self.highlights = highlights; // drops answers for the old content revision
         self.authors.clear();
         for at in 0..self.records.len() {

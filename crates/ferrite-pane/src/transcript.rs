@@ -707,8 +707,9 @@ impl TranscriptView {
         let after = &input.presentation;
         let namespace_changed = before.namespace != after.namespace;
         // An agent's standing is its call's: it changes the blocks.
+        let thread_changed = before.thread != after.thread;
         let content_changed = namespace_changed
-            || before.thread != after.thread
+            || thread_changed
             || before.content_revision != after.content_revision
             || before.agents != after.agents
             || before.skills != after.skills;
@@ -790,9 +791,13 @@ impl TranscriptView {
             }
             let send_pending = std::mem::take(&mut self.jump_to_new_prompt);
             // What was moving the old history's viewport has nothing to
-            // move in the new one.
+            // move in the new one. The same Thread's reader stays put.
             if namespace_changed {
+                let place = self.scroll.reading_place().filter(|_| !thread_changed);
                 self.revoke_automatic_movement();
+                if let Some(place) = place {
+                    self.scroll.keep_at(place);
+                }
             }
             if send_pending {
                 self.navigate(Navigate::Prompt { eased: true }, cx);

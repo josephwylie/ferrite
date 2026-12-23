@@ -295,3 +295,43 @@ fn the_text_cache_releases_a_subjects_older_history_generations(cx: &mut TestApp
         "older generations still cached: {main:?}"
     );
 }
+
+/// The agent takes back something it said, which makes Main's history anew
+/// and draws every answer afresh, a long one some frames after its row. A
+/// reader who had scrolled up stays at what they were reading.
+#[gpui::test]
+fn a_reader_stays_put_when_the_history_is_made_anew(cx: &mut TestAppContext) {
+    let (core, fake) = cockpit("retention-reader", 1);
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    cx.simulate_resize(gpui::size(px(1200.), px(700.)));
+    for _ in 0..3 {
+        let text = (0..60).map(|at| format!("Paragraph {at} about tides, harbours and ropes, which pads the answer out.\n\n")).collect();
+        for event in [
+            SessionEvent::TextDelta { text },
+            SessionEvent::TurnEnded { outcome: ferrite_core::TurnOutcome::Completed, cost_usd: None },
+        ] {
+            fake.streams.borrow()[0].send(event).unwrap();
+        }
+        tick(cx);
+    }
+    fake.streams.borrow()[0].send(SessionEvent::TextDelta { text: "More to come.\n\n".into() }).unwrap();
+    tick(cx);
+    let transcript = view.read_with(cx, |view, cx| view.panes[0].read(cx).transcript().unwrap());
+    let scroll = transcript.read_with(cx, |transcript, _| transcript.scroll().clone());
+    cx.simulate_event(gpui::ScrollWheelEvent {
+        position: scroll.bounds().center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(900.))),
+        ..Default::default()
+    });
+    tick(cx);
+    assert!(!scroll.is_following_tail(), "the premise: scrolled up");
+    let reading = scroll.list_state().logical_scroll_top();
+    regenerate(&fake, 0);
+    for _ in 0..6 {
+        tick(cx);
+    }
+    assert!(!scroll.is_following_tail(), "not taken to the end");
+    let now = scroll.list_state().logical_scroll_top();
+    assert_eq!(now.item_ix, reading.item_ix);
+    assert!((now.offset_in_item - reading.offset_in_item).abs() < px(1.), "{reading:?} -> {now:?}");
+}
