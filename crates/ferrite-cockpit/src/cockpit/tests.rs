@@ -8,12 +8,15 @@ mod checks;
 mod column_motion;
 mod completion_checks;
 mod coordinator;
+mod command_enter;
 mod composer_chips;
 mod browser_annotations;
 mod browser_asks;
 mod tells;
 mod toast_home;
 mod browser_chrome;
+mod browser_focus;
+mod browser_keys;
 mod composer_controls;
 mod composer_menus;
 mod transcript_reading;
@@ -35,6 +38,7 @@ mod palette_and_keys;
 mod forks;
 mod window_frame;
 mod hands;
+mod image_drawing;
 mod image_viewer;
 mod interaction_regressions;
 mod key_ownership;
@@ -1088,16 +1092,27 @@ fn caret(
     block: usize,
     byte: usize,
 ) -> gpui::Point<gpui::Pixels> {
+    caret_in(0, view, cx, block, byte)
+}
+
+/// `caret` in Pane `pane`.
+fn caret_in(
+    pane: usize,
+    view: &gpui::Entity<CockpitView>,
+    cx: &mut gpui::VisualTestContext,
+    block: usize,
+    byte: usize,
+) -> gpui::Point<gpui::Pixels> {
     cx.update(|window, cx| {
         let view = view.read(cx);
-        let thread = view.panes[0].thread().unwrap();
+        let thread = view.panes[pane].thread().unwrap();
         let blocks = view
             .cockpit
             .read(cx)
             .thread(thread)
             .unwrap()
             .activity()
-            .subject(&view.panes[0].read(cx).selected)
+            .subject(&view.panes[pane].read(cx).selected)
             .unwrap()
             .transcript()
             .blocks();
@@ -1118,7 +1133,7 @@ fn caret(
             (
                 format!(
                     "markdown-{}-{:?}",
-                    view.panes[0].read(cx).text_namespace(),
+                    view.panes[pane].read(cx).text_namespace(),
                     current.markdown_run.unwrap_or(blocks[start].id)
                 ),
                 block - start,
@@ -1139,7 +1154,7 @@ fn caret(
             (
                 format!(
                     "literal-{}-{:?}-0",
-                    view.panes[0].read(cx).text_namespace(),
+                    view.panes[pane].read(cx).text_namespace(),
                     current.id
                 ),
                 0,

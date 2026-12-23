@@ -4,7 +4,7 @@
 use super::*;
 use ferrite_core::account::Account;
 use ferrite_ui::components::MenuItem;
-use ferrite_core::{ContextDetails, RateLimitWindow, RateLimits};
+use ferrite_core::{RateLimitWindow, RateLimits};
 
 /// What a Composer's usage ring and its card read: the windows of the
 /// account shown, its plan where it was named, and the accounts its Thread
@@ -282,7 +282,7 @@ pub fn reset_label(limit: &RateLimitWindow, now: SystemTime) -> Option<SharedStr
 }
 
 /// A token count as the Overview reads it: only as precise as it needs to
-/// be — `640`, `1.5k`, `64k`, `109.9k`, `1.2M`.
+/// be — `640`, `1.5k`, `64k`, `109.9k`, `1.2M`, `3.4B`.
 pub fn compact_count(count: u64) -> String {
     fn trimmed(value: f64) -> String {
         let text = format!("{value:.1}");
@@ -291,7 +291,8 @@ pub fn compact_count(count: u64) -> String {
     match count {
         0..=999 => count.to_string(),
         1_000..=999_999 => format!("{}k", trimmed(count as f64 / 1_000.)),
-        _ => format!("{}M", trimmed(count as f64 / 1_000_000.)),
+        1_000_000..=999_999_999 => format!("{}M", trimmed(count as f64 / 1_000_000.)),
+        _ => format!("{}B", trimmed(count as f64 / 1_000_000_000.)),
     }
 }
 
@@ -307,7 +308,7 @@ fn category_in_window(name: &str) -> bool {
 /// category that takes room — Claude's Free space is what the window has
 /// left, so the window's contents and it add up to the window. A breakdown
 /// without Free space leaves the window unknown: a guess is worse than none.
-pub(super) fn context_window(
+pub fn context_window(
     reported: Option<u64>,
     categories: &[ferrite_core::ContextCategory],
 ) -> Option<u64> {
@@ -326,48 +327,6 @@ pub(super) fn context_window(
     (window > 0).then_some(window)
 }
 
-/// The Overview's Context, the prototype's: `27% used · 109.9k / 400k` in
-/// 12 `TEXT_3`, then a `meter` `METER_TOP` under it, its fill in
-/// `context_ink`. A window the provider does not size reads its count
-/// alone (`64k tokens`), over no meter. Counts are reported values, never
-/// estimates.
-pub fn context_reading(usage: ferrite_core::transcript::Usage, details: Option<&ContextDetails>) -> Div {
-    let categories = details.map_or(&[][..], |details| details.categories.as_slice());
-    let current = usage.total_tokens;
-    let window = context_window(usage.context_window, categories);
-    let words = match window {
-        Some(window) => format!(
-            "{} used \u{b7} {} / {}",
-            percent(current as f32 / window as f32),
-            compact_count(current),
-            compact_count(window),
-        ),
-        None => format!("{} tokens", compact_count(current)),
-    };
-    div()
-        .debug_selector(move || format!("context-usage-current-{current}"))
-        .flex()
-        .flex_col()
-        .child(
-            components::tabular(div())
-                .debug_selector(move || match window {
-                    Some(window) => format!("context-usage-maximum-{window}"),
-                    None => "context-usage-maximum-unknown".into(),
-                })
-                .text_size(px(theme::T_SM))
-                .line_height(px(theme::LH_SM))
-                .text_color(rgb(TEXT_3))
-                .child(words),
-        )
-        .children(window.map(|window| {
-            let fraction = current as f32 / window as f32;
-            let share = percent(fraction);
-            components::meter(fraction, context_ink(fraction))
-                .debug_selector(move || format!("context-usage-context-{}", share.trim_end_matches('%')))
-                .mt(px(theme::METER_TOP))
-        }))
-}
-
 /// A usage reading's ink: neutral `TEXT` until the window runs tight
 /// (`USAGE_TIGHT`), then `WARN`. There is no `DANGER` step: a full
 /// window stops nothing until the provider says so. Colour is state; a
@@ -384,18 +343,6 @@ pub fn usage_ink(fraction: f32) -> u32 {
 /// the window runs tight (`USAGE_TIGHT`), then `WARN`.
 fn usage_bar_ink(fraction: f32) -> u32 {
     if fraction >= theme::USAGE_TIGHT {
-        WARN
-    } else {
-        theme::TEXT_2
-    }
-}
-
-/// The context meter's fill: `TEXT_2` while the window has room, `WARN`
-/// from `CTX_METER_WARN`, `DANGER` from `CTX_METER_FULL`.
-pub fn context_ink(fraction: f32) -> u32 {
-    if fraction >= theme::CTX_METER_FULL {
-        DANGER
-    } else if fraction >= theme::CTX_METER_WARN {
         WARN
     } else {
         theme::TEXT_2

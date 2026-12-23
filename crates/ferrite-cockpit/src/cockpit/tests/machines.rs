@@ -352,6 +352,7 @@ fn reach(name: &str, bridge: fn(&Machine, &std::path::Path) -> Bridge) -> Reach 
             version: "0".into(),
         },
         renderer: None,
+        browser: false,
         driven: false,
         bridge,
     }
@@ -2196,6 +2197,43 @@ fn a_restart_restores_each_machines_pins_drafts_and_panes(cx: &mut TestAppContex
     assert_eq!(draft_of(&view, theirs, cx), "there", "box's draft is box's");
 }
 
+/// A machine let go of while a message for it waits on its file: the
+/// message is its Thread's draft, for when the window holds it again.
+#[gpui::test]
+fn a_message_waiting_on_its_file_outlives_its_machine(cx: &mut TestAppContext) {
+    let (mut core, _fake, machines, _agents) = two_machines("landing-let-go", 1);
+    let on_box = machines.held(1).unwrap();
+    let theirs = open_on(&mut core, on_box);
+    let dir = scratch("machines-landing-prefs");
+    let mut prefs = Preferences::ephemeral();
+    prefs.dir = dir.clone();
+    let (view, cx) = window_of(cx, core, machines, prefs);
+    until(cx, |cx| view.read_with(cx, |view, _| view.pane_for(theirs).is_some()));
+    draft_in(&view, theirs, "look at this", cx);
+    let local = dir.join("notes.txt");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(&local, "on this computer").unwrap();
+    view.update_in(cx, |view, window, cx| {
+        let index = view.pane_for(theirs).unwrap();
+        let composer = view.panes[index].read(cx).composer.clone();
+        composer.update(cx, |composer, cx| {
+            composer.add_local_files(std::slice::from_ref(&local), cx);
+            composer.pending_uploads(cx);
+        });
+        view.focus_pane(index, cx);
+        view.submit_as(ferrite_core::prompt_queue::FollowUp::Steer, window, cx);
+        assert_eq!(view.sends.on_the_way(theirs), 1);
+        view.prefs.settings.machines.clear();
+        view.machines_changed(cx);
+        assert_eq!(view.sends.on_the_way(theirs), 0);
+        view.save_drafts(cx);
+    });
+    let drafts = ferrite_core::drafts::Drafts::load(&dir);
+    let kept = drafts.thread(&SavedThread { machine: on_box_key(), thread: theirs.thread() }).unwrap();
+    assert_eq!(kept.text, "look at this");
+    assert_eq!(kept.local, [local]);
+}
+
 /// A machine's parked Threads are its Server's to list: its logs stay on
 /// it. They show in the nav's Parked section, called what the machine's
 /// log calls them, and a click revives one there.
@@ -2612,7 +2650,7 @@ fn a_draft_on_a_machine_starts_a_thread_in_a_directory_typed_there(cx: &mut Test
     view.update(cx, |view, cx| {
         view.close_popup(cx);
         composer.update(cx, |composer, cx| composer.set("hello box".into(), cx));
-        view.bootstrap_draft(cx);
+        view.bootstrap_draft(view.focused(cx), cx);
     });
     until(cx, |cx| {
         view.read_with(cx, |view, cx| view.cockpit.read(cx).threads().len() == 1)
@@ -2897,7 +2935,7 @@ fn conversation_browser_shares_the_live_preview_and_new_tab_opens_separately(cx:
     // until then Enter would open a third.
     super::browser_chrome::page_shown_at(&view, thread, "http://localhost:5173/second", cx);
     engine.defer_browser_navigation(true);
-    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_keystrokes("cmd-l");
     cx.simulate_input("http://localhost:5173/delayed");
     cx.simulate_keystrokes("enter");
     until(cx, |_| engine.journal().contains(&Call::BrowserNavigate("http://localhost:5173/delayed".into())));
@@ -2914,7 +2952,7 @@ fn conversation_browser_shares_the_live_preview_and_new_tab_opens_separately(cx:
     engine.defer_browser_navigation(false);
     // And on the page it went to once the window has that one.
     super::browser_chrome::page_shown_at(&view, thread, "http://localhost:5173/delayed", cx);
-    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_keystrokes("cmd-l");
     cx.simulate_input("http://localhost:5173/delayed#section");
     cx.simulate_keystrokes("enter");
     until(cx, |cx| view.update(cx, |view, cx| {
@@ -3606,7 +3644,7 @@ fn letting_a_machine_go_forgets_only_its_toasts(cx: &mut TestAppContext) {
 /// crosses back.
 #[gpui::test]
 fn a_side_chat_question_box_refuses_goes_back_to_the_tab_it_was_asked_from(cx: &mut TestAppContext) {
-    use super::side_chat::{draft, press_tab, shown_fork, side_tabs};
+    use super::side_chat::{composer_at, draft, press_tab, shown_fork, side_tabs};
     bind_production_keys(cx);
     let (mut core, _fake, machines, agents) = two_machines("side-chat-unsent", 0);
     let on_box = machines.held(1).unwrap();
@@ -3626,7 +3664,9 @@ fn a_side_chat_question_box_refuses_goes_back_to_the_tab_it_was_asked_from(cx: &
     );
     until(cx, |cx| shows(&view, theirs, "alpha", cx));
     for _ in 0..2 {
-        view.update(cx, |view, cx| view.open_side_chat(theirs, cx));
+        view.update(cx, |view, cx| {
+            view.open_side_chat(theirs, cx);
+        });
         until(cx, |cx| {
             view.read_with(cx, |view, cx| {
                 shown_fork(view, theirs, cx).is_some() && view.panel.side_chat.read(cx).unsettled().is_empty()
@@ -3647,12 +3687,12 @@ fn a_side_chat_question_box_refuses_goes_back_to_the_tab_it_was_asked_from(cx: &
     press_tab(cx, tabs[0]);
     held.let_go();
     let field = |view: &CockpitView, index, cx: &gpui::App| {
-        let field = view.panel.side_chat.read(cx).field_of(theirs, index).cloned();
+        let field = composer_at(view, theirs, index, cx);
         field.map(|field| field.read(cx).text().to_string())
     };
     until(cx, |cx| view.read_with(cx, |view, cx| field(view, 1, cx).as_deref() == Some("what is alpha?")));
     view.read_with(cx, |view, cx| {
-        assert_eq!(view.panel.side_chat.read(cx).titles(theirs).1, 0, "the first tab shows");
+        assert_eq!(view.active_surface(theirs), Some(super::super::surfaces::SurfaceId::SideChat(tabs[0])), "the first tab shows");
         assert_eq!(field(view, 0, cx).as_deref(), Some(""), "not in the tab shown");
     });
 }

@@ -57,7 +57,7 @@ impl CockpitView {
     /// whose work published since, have their PR read.
     pub(super) fn pace_pr_reads(&mut self, cx: &mut Context<Self>) {
         self.refresh_published(cx);
-        if let Some(thread) = self.pr_reads.focus_moved(self.focused_thread(cx)) {
+        if let Some(thread) = self.pr_reads.focus_moved(self.board_thread(cx)) {
             self.check_pr(thread, false, cx);
         }
     }
@@ -71,6 +71,11 @@ impl CockpitView {
         if manual {
             self.refresh_pr_tab(thread, cx);
         }
+        self.ask_branch_pr(thread, manual, cx);
+    }
+
+    /// `check_pr` without the tab.
+    pub(super) fn ask_branch_pr(&mut self, thread: ThreadKey, manual: bool, cx: &mut Context<Self>) {
         let Some(path) = self.thread_path(thread, cx) else {
             return;
         };
@@ -93,10 +98,15 @@ impl CockpitView {
             .cockpit
             .update(cx, |cockpit, _| cockpit.pull_request(thread.machine(), &path));
         cx.spawn(async move |this, cx| {
-            // A read that failed is `gh` with nothing to say: no label.
-            let reading = ferrite_ui::answer::answered(answer, cx).await.ok().flatten();
-            this.update(cx, |view, cx| view.pr_landed(thread, reading, cx))
-                .ok();
+            let read = ferrite_ui::answer::answered(answer, cx).await;
+            this.update(cx, |view, cx| match read {
+                Ok(reading) => view.pr_landed(thread, reading, cx),
+                Err(_) => {
+                    view.facts.pr_unanswered(thread);
+                    view.notify_part(parts::Part::Nav, cx);
+                }
+            })
+            .ok();
         })
         .detach();
     }

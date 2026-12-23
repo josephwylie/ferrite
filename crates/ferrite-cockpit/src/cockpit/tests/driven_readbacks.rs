@@ -16,6 +16,28 @@ fn driver(name: &str) -> Driver {
     driver
 }
 
+/// Work slower than the timer that asks for it, as a frame is in a debug
+/// build on a busy computer, once put the window seconds, then minutes behind.
+#[test]
+fn a_timer_whose_work_outlasts_it_does_not_hold_the_window_up() {
+    let mut driver = driver("driven-slow-timer");
+    let fired = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = fired.clone();
+    driver.update(move |_, _, cx| {
+        cx.spawn(async move |_, cx| loop {
+            cx.background_executor().timer(std::time::Duration::from_millis(5)).await;
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            count.set(count.get() + 1);
+        })
+        .detach();
+    });
+    for _ in 0..4 {
+        driver.pass(16);
+    }
+    assert!((3..=4).contains(&fired.get()), "once a pass, not {} times", fired.get());
+    driver.close();
+}
+
 #[test]
 fn text_reads_what_an_element_shows_and_refuses_one_not_drawn() {
     let mut driver = driver("driven-text");

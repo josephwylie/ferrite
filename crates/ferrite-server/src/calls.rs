@@ -266,6 +266,12 @@ impl Server {
                 Some(result) => result,
                 None => return,
             },
+            Method::MachineLoad(MachineParams { machine }) => {
+                match self.api_machine_load(caller_id, &id, machine) {
+                    Some(result) => result,
+                    None => return,
+                }
+            }
             // `endpoints`: it runs self-hosted models (ADR 0056). A Server
             // before them would send one to Anthropic on its own sign-in.
             Method::IdentityGet(_) => Ok(json!({ "server_id": self.id, "endpoints": self.runs_endpoints() })),
@@ -429,6 +435,9 @@ impl Server {
             Method::WindowShot(shot) => return self.drive(caller_id, id, Action::Shot(shot)),
             Method::WindowResize(size) => return self.drive(caller_id, id, Action::Resize(size)),
             Method::WindowDrag(drag) => return self.drive(caller_id, id, Action::Drag(drag)),
+            Method::WindowScroll(scroll) => {
+                return self.drive(caller_id, id, Action::Scroll(scroll))
+            }
             Method::WindowText(find) => return self.drive(caller_id, id, Action::Read(find)),
             Method::WindowFocus(_) => return self.drive(caller_id, id, Action::Focus),
             Method::PrWatch(params) => match self.api_pr_watch(caller_id, &id, from, params) {
@@ -508,7 +517,7 @@ impl Server {
     }
 
     /// How many windows hear what the Server says to them all.
-    fn windows(&self) -> usize {
+    pub(super) fn windows(&self) -> usize {
         self.clients
             .values()
             .filter(|client| client.welcomed)

@@ -9,14 +9,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ferrite_core::drive::{
-    Action, Answer, Click, Drag, Find, Focused, Keys, Press, Resize, Shot, Target, Text,
+    Action, Answer, Click, Drag, Find, Focused, Keys, Press, Resize, Scroll, Shot, Target, Text,
 };
 use ferrite_core::settings::Settings;
+use ferrite_pane::visual::web::fake::FakeEngine;
 use ferrite_ui::keymap::{self, Binding};
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, Context, Entity, HeadlessAppContext, KeyUpEvent,
-    Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PlatformInput, Point, Styled as _, Window,
+    AnyWindowHandle, App, AppContext as _, Context, Entity, HeadlessAppContext, KeyDownEvent,
+    KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PlatformInput, Point, ScrollDelta, ScrollWheelEvent, Styled as _, Window,
 };
 
 use crate::cockpit::{CockpitView, Preferences};
@@ -50,7 +51,13 @@ pub fn run(http: Arc<dyn gpui::http_client::HttpClient>, installs: Arc<ferrite_c
         ferrite_core::settings::SessionDefaults::from_settings(&settings),
     ));
     let mut cx = app(keys);
-    cx.update(|cx| cx.set_http_client(http));
+    cx.update(|cx| {
+        cx.set_http_client(http);
+        // The system draws no dialog over an off-screen window: drawn in
+        // it, a question can be read in a shot and answered by a click.
+        cx.set_prompt_builder(gpui::fallback_prompt_renderer);
+    });
+    let pages = pages(&mut cx);
     let mut machines = Machines::new(
         Reach {
             settings_dir: settings_dir.clone(),
@@ -61,6 +68,7 @@ pub fn run(http: Arc<dyn gpui::http_client::HttpClient>, installs: Arc<ferrite_c
                 version: env!("CARGO_PKG_VERSION").into(),
             },
             renderer: None,
+            browser: pages.is_some(),
             driven: true,
             bridge: ferrite_core::machine::Bridge::for_machine,
         },
@@ -93,8 +101,12 @@ pub fn run(http: Arc<dyn gpui::http_client::HttpClient>, installs: Arc<ferrite_c
         std::process::id(),
         store.display()
     );
+    let mut told = 0;
     loop {
         driver.pass(TICK_MS);
+        if let Some((engine, log)) = &pages {
+            told = tell(engine, told, log);
+        }
         let source = driver.current_view();
         let requests = driver.cx.update(|cx| {
             source.update(cx, |view, cx| view.cockpit.update(cx, |cockpit, _| cockpit.take_drives()))
@@ -108,6 +120,35 @@ pub fn run(http: Arc<dyn gpui::http_client::HttpClient>, installs: Arc<ferrite_c
             });
         }
     }
+}
+
+/// `FERRITE_HEADLESS_PAGES=<file>`: the window has Browsers, their pages
+/// stand-ins that load at once and draw no website, and what each page is
+/// given is written to the file, a line each.
+fn pages(cx: &mut HeadlessAppContext) -> Option<(std::rc::Rc<FakeEngine>, PathBuf)> {
+    let log = PathBuf::from(std::env::var_os("FERRITE_HEADLESS_PAGES")?);
+    let engine = std::rc::Rc::new(FakeEngine::new());
+    cx.update(|cx| ferrite_pane::visual::engine::Visuals::install(engine.clone(), cx));
+    Some((engine, log))
+}
+
+/// Write what the pages were given since the `told` first calls, and
+/// answer how many there are now.
+fn tell(engine: &FakeEngine, told: usize, log: &Path) -> usize {
+    use std::io::Write as _;
+    let calls = engine.journal();
+    if calls.len() > told {
+        let lines: String = calls[told..].iter().map(|call| format!("{call:?}\n")).collect();
+        let written = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+            .and_then(|mut file| file.write_all(lines.as_bytes()));
+        if let Err(error) = written {
+            eprintln!("ferrite --headless: {}: {error}", log.display());
+        }
+    }
+    calls.len()
 }
 
 /// The point a target names: a selector's centre as the last frame drew
@@ -193,6 +234,19 @@ fn act(driver: &mut Driver, action: Action) -> Result<Answer, String> {
                 from_y: from.y.into(),
                 to_x: to.x.into(),
                 to_y: to.y.into(),
+            })
+        }
+        Action::Scroll(Scroll { at, lines, up }) => {
+            let at = place(driver, at)?;
+            let lines = if up { lines as f32 } else { -(lines as f32) };
+            driver.mouse(PlatformInput::ScrollWheel(ScrollWheelEvent {
+                position: at,
+                delta: ScrollDelta::Lines(gpui::point(0., lines)),
+                ..Default::default()
+            }));
+            Ok(Answer::Scrolled {
+                x: at.x.into(),
+                y: at.y.into(),
             })
         }
         Action::Shot(Shot { path }) => {
@@ -329,11 +383,16 @@ impl Driver {
     /// window draws only if something in it changed, as on screen. The
     /// executor catches up on all the real time since its last pass, the
     /// time spent drawing and shooting too, so a timer set for a clock's
-    /// next reading fires when the clock reads it.
+    /// next reading fires when the clock reads it. It gets there in one
+    /// step: a timer that came due many times over that time fires once, as
+    /// a screen drops the frames it missed. Fired once each, frames slower
+    /// than their timer put the clock further behind on every pass.
     pub fn pass(&mut self, ms: u64) {
         std::thread::sleep(Duration::from_millis(ms));
         let now = std::time::Instant::now();
-        self.cx.advance_clock(now - self.synced);
+        let dispatcher = self.cx.background_executor.dispatcher();
+        let test = dispatcher.as_test().expect("the headless app runs on the test dispatcher");
+        test.scheduler().clock().advance(now - self.synced);
         self.synced = now;
         self.cx.run_until_parked();
         self.cx
@@ -364,15 +423,19 @@ impl Driver {
     }
 
     /// Keystrokes pressed in order, each given time to land; none when
-    /// one is not a keystroke. Whether something took each.
+    /// one is not a keystroke. `held:cmd-enter` is that key repeating while
+    /// it is down. Whether something took each.
     pub fn keys(&mut self, keystrokes: &[&str]) -> Result<Vec<bool>, String> {
         let parsed = keystrokes
             .iter()
-            .map(|keystroke| parse(keystroke))
+            .map(|keystroke| match keystroke.strip_prefix("held:") {
+                Some(held) => parse(held).map(|keystroke| (keystroke, true)),
+                None => parse(keystroke).map(|keystroke| (keystroke, false)),
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let mut handled = Vec::new();
-        for keystroke in parsed {
-            handled.push(self.press(keystroke));
+        for (keystroke, held) in parsed {
+            handled.push(if held { self.repeat(keystroke) } else { self.press(keystroke) });
             self.tick(60);
         }
         Ok(handled)
@@ -414,6 +477,17 @@ impl Driver {
             })
             .expect("the off-screen window stands");
         down || !up.propagate
+    }
+
+    /// One more key-down of a key held, which comes before its release.
+    fn repeat(&mut self, keystroke: Keystroke) -> bool {
+        let event = PlatformInput::KeyDown(KeyDownEvent { keystroke, is_held: true, prefer_character_input: false });
+        let handled = self
+            .cx
+            .update_window(self.window, |_, window, cx| window.dispatch_event(event, cx))
+            .expect("the off-screen window stands");
+        self.cx.run_until_parked();
+        !handled.propagate
     }
 
     /// Where the last frame drew the element of this `debug_selector`.
@@ -594,18 +668,28 @@ fn temp_root() -> PathBuf {
 /// and repos are never touched.
 pub(crate) fn throwaway(var: &str, default: &str) -> PathBuf {
     let path = PathBuf::from(std::env::var(var).unwrap_or_else(|_| default.to_string()));
-    let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
-    let allowed = [
-        temp_root(),
-        PathBuf::from("/private/tmp"),
-        PathBuf::from("/tmp"),
-    ];
-    if !allowed.iter().any(|root| canonical.starts_with(root)) {
+    if !is_throwaway(&path) {
         eprintln!(
             "ferrite: {var} must be a throwaway path under the temp directory, not {}",
             path.display()
         );
         std::process::exit(2);
     }
-    canonical
+    canonical(&path)
+}
+
+/// Whether `path` is under the temp directory, where a headless run and all
+/// it keeps must be. One not made yet has no canonical name to compare.
+pub fn is_throwaway(path: &Path) -> bool {
+    let allowed = [
+        temp_root(),
+        std::env::temp_dir(),
+        PathBuf::from("/private/tmp"),
+        PathBuf::from("/tmp"),
+    ];
+    allowed.iter().any(|root| canonical(path).starts_with(root))
+}
+
+fn canonical(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }

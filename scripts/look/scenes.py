@@ -108,11 +108,11 @@ LANDMARKS = [
     "view-head", "view-title", "view-breadcrumb", "title-tools", "history-arrows",
     "content-card", "board", "stage", "transcript-prompt", "transcript-answer", "turn-fold", "transcript-tail", "next-steps",
     "composer-block", "composer-row", "composer-toolbar", "composer-footer", "composer-send", "composer-attach",
-    "panel", "panel-head", "panel-tabs", "panel-body", "panel-context", "details-card",
+    "panel", "panel-head", "panel-tabs", "panel-body", "details-card",
     "question-island", "approval-prompt", "decision-actions", "find-bar", "palette", "settings-card",
     "context-menu", "mode-menu", "model-picker", "plan-usage-card", "choice-menu", "answer-menu",
     "decision-allow-menu", "composer-menu-drawer", "panel-tab-Overview", "panel-plus", "panel-maximize",
-    "panel-environment", "decision-head", "approval-well",
+    "panel-sections", "decision-head", "approval-well",
     "question-choice-0-0", "question-choice-0-1", "decision-eyebrow", "lightbox", "review", "prs-board", "factory-board",
     "nav-undo-notice", "nav-hover-card", "empty-board", "start-hero", "draft-empty",
 ]
@@ -1533,13 +1533,13 @@ def request_thread(look, title, prompt):
     look.run.wait("question-island")
 
 
-@state("background-dialog", "Background work: a dev server running.", panel=False)
-def s_background_dialog(look):
+@state("background-tree", "Background work listed under its line: a dev server running.", panel=False)
+def s_background_tree(look):
     # The background job keeps the Thread working, so the turn is not waited on.
     side_thread(look, "Dev server", "Start the dev server.", until=None)
     look.run.wait("background-details", seconds=20)
     look.run.click("background-details")
-    look.run.wait("background-dialog")
+    look.run.wait("background-tree")
 
 
 @state("shelf-parked", "The sidebar's Parked shelf opened.")
@@ -1790,7 +1790,7 @@ def prepare(look, sid, panel):
         up = [s for s in ("context-menu", "palette", "settings-card", "lightbox", "find-bar", "mode-menu",
                           "model-picker", "plan-usage-card", "choice-menu", "answer-menu", "decision-allow-menu",
                           "composer-menu-drawer", "shortcuts-sheet", "project-editor-card",
-                          "session-controls-card", "background-dialog", "rename-field", "cite-comment-field",
+                          "session-controls-card", "rename-field", "cite-comment-field",
                           "selection-reply", "review-comment-field", "review-base-picker", "review", "new-task-card",
                           "task-panel", "factory-board", "prs-board") if run.find(s)]
         if not up:
@@ -1799,7 +1799,7 @@ def prepare(look, sid, panel):
         time.sleep(0.3)
     look.nav_top()
     # Only when another tab shows: the pointer left on the tab draws its ×.
-    if run.find("panel-tab-Overview") and not run.find("panel-environment-head"):
+    if run.find("panel-tab-Overview") and not run.find("panel-sections"):
         run.click("panel-tab-Overview", check=False)
     # Text a state typed and left (a menu's trigger, a steer), unless it
     # waits queued behind a Decision. The placeholder's own words (it names

@@ -103,6 +103,8 @@ pub enum Start {
     Place { server: String, ahead: u32 },
     /// `Starting gpu`: its server is being started.
     Waking { server: String },
+    /// `Uploading`: its first message's files are on their way.
+    Uploading,
 }
 
 impl Start {
@@ -124,6 +126,7 @@ impl Start {
             Start::Place { server, ahead: 0 } => format!("Waiting for {server}"),
             Start::Place { server, ahead } => format!("Waiting for {server} \u{b7} {ahead} ahead"),
             Start::Waking { server } => format!("Starting {server}"),
+            Start::Uploading => "Uploading".to_owned(),
         }
     }
 }
@@ -587,7 +590,7 @@ impl RenderOnce for LiveClock {
             cx,
         );
         let selector = self.selector;
-        div()
+        ferrite_ui::components::tabular(div())
             .debug_selector(move || selector.into())
             .whitespace_nowrap()
             .child(SharedString::from(self.reading()))
@@ -625,6 +628,39 @@ mod tests {
         let clock = cx.debug_bounds("short-clock").expect("the clock");
         assert_eq!(clock.size.height, px(16.), "one line");
     }
+
+    /// The overlay draws each second in the box of the last one laid out, so
+    /// a second as long takes the same room: `48s` is not cut to `4…` in the
+    /// box of `11s`.
+    #[test]
+    fn a_counting_clock_is_as_wide_whatever_its_digits() {
+        struct Two;
+        impl Render for Two {
+            fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let now = ferrite_core::clock::instant();
+                div()
+                    .flex()
+                    .items_start()
+                    .child(counting_clock(now, "narrow-clock", |_| "11s".to_owned()))
+                    .child(counting_clock(now, "wide-clock", |_| "48s".to_owned()))
+            }
+        }
+        let mut cx = gpui::HeadlessAppContext::new(Arc::new(crate::rich::WideCode));
+        cx.update(crate::pane::init_components);
+        let window = cx
+            .open_window(gpui::size(px(400.), px(100.)), |_, cx| cx.new(|_| Two))
+            .unwrap();
+        cx.run_until_parked();
+        let (narrow, wide) = cx
+            .update_window(window.into(), |_, window, cx| {
+                let _ = window.draw(cx);
+                let width = |selector| window.debug_bounds(selector).expect("a clock").size.width;
+                (width("narrow-clock"), width("wide-clock"))
+            })
+            .unwrap();
+        assert_eq!(narrow, wide);
+    }
+
     use ferrite_core::transcript::{Input, Lexer};
     use ferrite_core::SessionEvent;
     use std::sync::Arc;

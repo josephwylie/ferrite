@@ -645,25 +645,8 @@ impl ConnectionsView {
                 } => verification.focus.clone(),
                 _ => editor.focus.clone(),
             };
-            let mut visited = Vec::new();
-            loop {
-                if modifiers.shift {
-                    window.focus_prev(cx);
-                } else {
-                    window.focus_next(cx);
-                }
-                let Some(focused) = window.focused(cx) else {
-                    break;
-                };
-                if scope.contains_focused(window, cx) {
-                    break;
-                }
-                if visited.contains(&focused) {
-                    window.focus(&scope, cx);
-                    break;
-                }
-                visited.push(focused);
-            }
+            let inside = |window: &Window, cx: &gpui::App| scope.contains_focused(window, cx);
+            ferrite_ui::stop::walk_within(modifiers.shift, inside, window, cx);
             return;
         }
         if key == "escape" && !modifiers.modified() {

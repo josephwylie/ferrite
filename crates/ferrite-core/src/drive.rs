@@ -20,6 +20,7 @@ pub enum Action {
     Attach(Attach),
     Resize(Resize),
     Drag(Drag),
+    Scroll(Scroll),
     /// The text the last frame showed inside an element.
     Read(Find),
     /// What holds the keyboard.
@@ -225,6 +226,67 @@ impl From<Drag> for DragParams {
     }
 }
 
+/// The wheel turned with the pointer at a place.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "ScrollParams", into = "ScrollParams")]
+pub struct Scroll {
+    pub at: Target,
+    pub lines: u32,
+    pub up: bool,
+}
+
+/// A turn of the wheel as the API and the CLI write it: at a `selector`,
+/// or at `x` and `y`.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[schemars(extend("oneOf" = [
+    { "type": "object", "required": ["lines", "selector"], "properties": { "lines": { "type": "integer" }, "selector": { "type": "string" } } },
+    { "type": "object", "required": ["lines", "x", "y"], "properties": { "lines": { "type": "integer" }, "x": { "type": "integer" }, "y": { "type": "integer" } } },
+]))]
+struct ScrollParams {
+    /// How many lines the wheel turns: a mouse's notch is three.
+    lines: u32,
+    /// Turn it up, toward what came before. Down otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    up: bool,
+    /// Over the centre of what the last frame drew for this
+    /// `debug_selector`. Or give `x` and `y`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selector: Option<String>,
+    /// With `y`: the point the pointer is at, in the window's logical
+    /// pixels from its top left.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    x: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    y: Option<u32>,
+}
+
+impl TryFrom<ScrollParams> for Scroll {
+    type Error = String;
+
+    fn try_from(params: ScrollParams) -> Result<Self, String> {
+        let at = target(params.selector, params.x, params.y)
+            .ok_or("a scroll is at a `selector`, or at `x` and `y`")?;
+        Ok(Self {
+            at,
+            lines: params.lines,
+            up: params.up,
+        })
+    }
+}
+
+impl From<Scroll> for ScrollParams {
+    fn from(Scroll { at, lines, up }: Scroll) -> Self {
+        let (selector, x, y) = at.into_params();
+        Self {
+            lines,
+            up,
+            selector,
+            x,
+            y,
+        }
+    }
+}
+
 /// An element the last frame drew, by its `debug_selector`: where
 /// (`window.find`), or what it shows (`window.text`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -264,7 +326,17 @@ pub enum Answer {
     /// The size the window has now.
     Resized { width: f32, height: f32 },
     /// Where the button went down and where it came up.
-    Dragged { from_x: f32, from_y: f32, to_x: f32, to_y: f32 },
+    Dragged {
+        from_x: f32,
+        from_y: f32,
+        to_x: f32,
+        to_y: f32,
+    },
+    /// Where the pointer was as the wheel turned.
+    Scrolled {
+        x: f32,
+        y: f32,
+    },
     /// Each line of text painted inside the element's bounds, in paint
     /// order: its own and anything drawn over it, clipped lines left out.
     Read { lines: Vec<String> },

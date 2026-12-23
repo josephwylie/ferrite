@@ -5,7 +5,7 @@ date: 2026-11-18
 
 # One sheet at a time, in one host
 
-Ferrite has five sheets: Settings, the Project card, the Background work
+Ferrite had five sheets: Settings, the Project card, the Background work
 dialog, the New task sheet and a Task's Rework or Direct this task sheet.
 Each drew its own veil and wrote its own outside press, fade, focus and
 Escape. Only Settings and the Project card closed each other, by hand, in
@@ -38,13 +38,12 @@ their openers. Two of the five had no Escape.
   button all reach it. Escape is one step of the root's `interrupt` chain,
   wherever focus is. An editor open inside Settings closes before it.
 - **Settings and the Project card are the first two.**
-- **The Background work dialog is the third.** `BackgroundDialogView`
-  (`cockpit/background_dialog_view.rs`) owns which Thread it shows and its
-  focus. It draws that Thread's running work and where its stops stand,
-  and emits `BackgroundDialogEvent`: stop, open an agent's thread, close.
-  The stopping stays the root's, because the background line under the
-  transcript stops the same work. A dialog whose Thread is no longer open
-  closes.
+- **The Background work dialog was the third, and is gone** (2026-12-22).
+  Background work is a Thread's ambient state, and a veil over the whole
+  window is too much for a look at it. `Details` on the line under the
+  transcript now lists the work under the line itself (T3's #57935), so
+  the dialog, its view and its `Sheet` variant went. A sheet is for a task
+  that takes the operator away from what is under it.
 - **The New task sheet is the fourth.** `NewTaskView`
   (`ferrite_factory::new_task` since ADR 0041's 2026-11-25 amendment;
   the root's side is `cockpit/new_task.rs`) owns its instructions and PR fields, which
@@ -71,7 +70,7 @@ their openers. Two of the five had no Escape.
   no longer shows or the Task leaves the board, it closes, and a send
   taken closes it. Escape now closes it, and a menu it opened closes
   before it.
-- **All five sheets are in the host.** No sheet draws its own veil, and
+- **Every sheet is in the host.** No sheet draws its own veil, and
   `hide_sheet` is the one close path for every one of them. ADR 0043 does
   the same for the menus and cards that hang over the window.
 - **Nothing large stands in the veil beside a card.** The veil only dims,
@@ -92,6 +91,18 @@ their openers. Two of the five had no Escape.
   Direct this task keep, per Task on its Factory (`KeptDirection`), each
   kind's text and choices apart from the other's, and a send taken spends
   its own kind's only. Whether a send was tried is not kept.
+
+## Amendment (2026-12-22): a draft's image is drawn on in a sheet
+
+`ImageDrawingView` (`cockpit/image_drawing.rs`) is the drawing tools over
+one image of a draft, opened by the pencil on its chip. It owns the marks
+until Done and the copy being written. It takes the draft's Composer and
+hands it the marked copy (`Composer::mark_image`), then says it is closed.
+Once the draft no longer holds the image, it closes. A press on the veil
+does not close it while it holds marks the draft does not; Escape and
+Cancel do. The tools, the marks and their undo are the `Board`
+(`ferrite_pane::drawing_board`), which the browser annotation editor draws
+with too.
 
 ## Precedent
 

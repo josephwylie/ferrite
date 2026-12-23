@@ -436,6 +436,14 @@ pub struct ClaudeCapabilities {
     pub account: ferrite_core::account::AccountLabel,
 }
 
+/// `super::prompts_read`, of Claude's own session file.
+pub(super) fn prompts_read(session: &str, ids: &[String]) -> std::collections::HashSet<String> {
+    queue::read_in(&rewind::projects_root(), session, ids).unwrap_or_else(|error| {
+        ferrite_core::log!("claude: what session {session} read is not known: {error}");
+        Default::default()
+    })
+}
+
 /// `get_usage` reads the CLI sign-in's windows with no model call. Where it
 /// reads none, as a held token's may (unverified), one turn does: on the
 /// cheapest model at low effort, with no tools, MCP server or skills, and
@@ -1190,6 +1198,11 @@ impl ClaudeSession {
     /// answers with the wrapper's child instead.
     pub fn pid(&self) -> Option<u32> {
         Some(lock(&self.shared.process).watchdog_pid())
+    }
+
+    #[cfg(windows)]
+    pub fn job(&self) -> Option<std::os::windows::io::OwnedHandle> {
+        lock(&self.shared.process).own_job()
     }
 
     /// The bounded event stream. Poll with `try_recv`/`try_iter`; the UI

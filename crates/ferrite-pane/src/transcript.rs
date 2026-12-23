@@ -285,6 +285,8 @@ pub struct Unread {
     /// It can still be edited or removed.
     pub takes_back: bool,
     pub sends_now: bool,
+    /// Its files are on their way to the agent's machine, and its turn waits.
+    pub uploading: bool,
 }
 
 impl TranscriptInput {
@@ -351,6 +353,9 @@ pub enum TranscriptEvent {
     /// the Block that showed the passage: a Reply chip in the Pane's tray
     /// (`Composer::reply`).
     Reply(ferrite_core::replies::Reply, Option<BlockId>, Option<gpui::base::TextSelectionAnchor>),
+    /// A selection's `Ask in side chat`: the passage, for the Thread's side
+    /// chat.
+    AskAside(ferrite_core::replies::Reply),
     /// A background call's `View live output ▸`: the Background tasks
     /// pane.
     OpenBackground,
@@ -370,6 +375,9 @@ pub enum TranscriptEvent {
     CopyFullHistory,
     /// A Delegate's divider pressed: the Thread that delegated it.
     OpenParent,
+    /// The find bar pressed, which hides the press from the Pane: the
+    /// operator is in it.
+    FindPressed,
 }
 
 /// A stable GPUI entity for one Pane Subject's heavy transcript subtree.
@@ -448,10 +456,10 @@ pub struct TranscriptView {
     texts: Vec<(usize, RunText)>,
     /// The find bar, while it is open (⌘F).
     find: Option<find::TranscriptFind>,
-    /// The Cite button a finished selection offers (`reply`), and where
-    /// the left press that may be selecting landed.
+    /// The Cite button a finished selection offers (`reply`).
     reply: Option<reply::SelectionReply>,
-    pressed_at: Option<gpui::Point<gpui::Pixels>>,
+    /// The last left press was in here (`hold_selection`).
+    holds_selection: bool,
     /// A message's or a link's menu, while open (`message_menu`).
     message_menu: Option<message_menu::MessageMenu>,
     /// The answers pinned as chapters (`message_menu`), by last block.
@@ -541,11 +549,7 @@ impl TranscriptView {
         );
         let scroll = TranscriptScroll::new(rows.len());
         scroll.scroll_to_bottom();
-        let scope = if input.presentation.focused {
-            gpui::base::TextSelectionScopeId::default()
-        } else {
-            input.presentation.selection_scope
-        };
+        let scope = input.presentation.selection_scope;
         let linked = LinkedProse::new(target_context(&input));
         let times = answer_times(&input.body.blocks);
         // Chromium came up (the first visual asked for it): draw the
@@ -590,7 +594,7 @@ impl TranscriptView {
             texts: Vec::new(),
             find: None,
             reply: None,
-            pressed_at: None,
+            holds_selection: false,
             message_menu: None,
             pinned: HashSet::new(),
         };
@@ -770,12 +774,7 @@ impl TranscriptView {
             if disclosure_changed || reading_changed || working_toggled {
                 self.scroll.remeasure_all();
             }
-            let scope = if self.input.presentation.focused {
-                gpui::base::TextSelectionScopeId::default()
-            } else {
-                self.input.presentation.selection_scope
-            };
-            self.document.set_scope(scope, cx);
+            self.document.set_scope(self.selection_scope(), cx);
             if content_changed || disclosure_changed || shape_changed || workspace_changed {
                 self.sync_members(cx);
             }
@@ -1693,11 +1692,8 @@ impl Render for TranscriptView {
                     .id("transcript-controls-end")
                     .track_focus(&self.controls_end),
             )
-            .text_selection_scope(if self.input.presentation.focused {
-                gpui::base::TextSelectionScopeId::default()
-            } else {
-                self.input.presentation.selection_scope
-            });
+            .on_mouse_down_out(cx.listener(Self::pressed_elsewhere))
+            .text_selection_scope(self.selection_scope());
         let latest = self.scroll_to_end_pill(cx);
         if crate::file_links::take_fading() {
             cx.notify();

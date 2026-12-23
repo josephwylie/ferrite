@@ -25,8 +25,8 @@ mod work_row;
 pub(crate) use agents::{is_agent, render_agent, render_agent_steps, AgentStepsCx, AgentRowCx};
 pub use agents::{AgentClock, AgentFace, AgentFaces, AgentRun, Elsewhere};
 pub use background_work::{
-    background_work_line, inline_action, inline_button, now_line, present as present_background_work,
-    BackgroundTask, NowLine, WorkKind,
+    background_tree, background_work_line, inline_action, inline_button, now_line,
+    present as present_background_work, BackgroundTask, Branch, BranchPress, NowLine, WorkKind,
 };
 pub use block::{code, Grid};
 #[cfg(any(test, feature = "test-support"))]
@@ -41,14 +41,14 @@ use composer::{composer_card, head_face, ComposerStack};
 pub use composer::in_column;
 pub use menus::{menu_popover, menu_row, picker_row, MenuRow};
 use output::{call_body, render_diff, running_tests, step_diff, step_diff_lines};
-pub use output::{diff_number_cells, test_elbow, trail_diff_stat, DiffKind, DiffPaint, TestElbow};
+pub use output::{diff_number_cells, shell, test_elbow, trail_diff_stat, DiffKind, DiffPaint, Shell, TestElbow};
 pub use prompt::{prompt_text, PromptText};
 pub(crate) use text::{
     collect_block_text, collect_group_text, group_live, group_tools, is_agent_steps, FileNames, LONE_FILE,
 };
 pub use turn_end::{failure_strip, strip_button};
 pub use usage::{
-    account_section, compact_count, context_ink, context_reading, plan_usage_card, plan_usage_fraction,
+    account_section, compact_count, context_window, plan_usage_card, plan_usage_fraction,
     plan_usage_ring, reset_label, usage_ink, AccountChoice, AccountChoices, PlanUsage,
 };
 pub(crate) use work_row::{StepControl, StepPress};
@@ -238,6 +238,8 @@ pub struct DraftBinding {
     /// A failed bootstrap's words, shown where the band is. The Pane stays
     /// draft and the prompt stays in the Composer.
     pub error: Option<SharedString>,
+    /// The words of a first send that waits for its files to upload.
+    pub landing: Option<String>,
 }
 
 /// The band's chips, in tab order: the model (its effort a submenu
@@ -570,9 +572,16 @@ impl PaneView {
         self.disclosure.target.as_ref()
     }
 
-    pub fn prune_tools(&mut self, calls: &HashSet<DisclosureId>) {
+    /// Forget every disclosure but `calls`. A message opened while it was
+    /// unread stays open as the prompt it became, which `read` names.
+    pub fn prune_tools(&mut self, calls: &HashSet<DisclosureId>, read: Vec<(std::rc::Rc<str>, BlockId)>) {
         let expanded = self.disclosure.expanded.clone();
         let target = self.disclosure.target.clone();
+        for (unread, prompt) in read {
+            if self.disclosure.expanded.remove(&DisclosureId::Unread(unread)) {
+                self.disclosure.expanded.insert(DisclosureId::Prompt(prompt));
+            }
+        }
         self.disclosure.expanded.retain(|call| calls.contains(call));
         if self
             .disclosure
@@ -943,10 +952,12 @@ pub fn render_draft(view: &PaneView, state: DraftState<'_>) -> impl IntoElement 
 }
 
 /// What an empty Thread's or a draft's hero asks: what should be built in
-/// its Project, or what to work on in a scratch Thread, which has none.
+/// its Project, or what to work on in a scratch Thread, which has none. A
+/// side chat's says what it is for.
 pub enum Hero {
     Project(SharedString),
     Scratch,
+    SideChat,
 }
 
 /// A draft's, an empty Thread's or the empty board's centre, the
@@ -1007,6 +1018,7 @@ fn start_hero(hero: Hero, height: f32) -> Div {
         Hero::Project(project) if height < theme::HERO_SHORT_WINDOW => project,
         Hero::Project(project) => format!("What should we build in {project}?").into(),
         Hero::Scratch => components::GREETING.into(),
+        Hero::SideChat => "Ask a quick question".into(),
     };
     components::ask_heading()
         .debug_selector(|| "start-hero".into())
@@ -1500,13 +1512,17 @@ mod tests {
     use ferrite_core::docview::Instruments;
     use ferrite_core::prompt_queue::FollowUp;
     use ferrite_core::provider::Provider;
-    /// A multi-line queued prompt reads as one line in its one-line row.
+    /// A multi-line queued prompt reads as one line in its one-line row,
+    /// its files by name.
     #[test]
     fn a_queued_prompt_previews_on_one_line() {
+        use ferrite_core::prompt_files::compose;
+        let files = ["shot.png", "note.txt"].map(|name| std::env::temp_dir().join(name));
         assert_eq!(
-            queued_preview("try again...\n@\"/tmp/shot.png\"\r\n\n  thanks "),
-            "try again... @\"/tmp/shot.png\" thanks"
+            queued_preview(&compose("try again...\r\n\n  thanks", &files)),
+            "try again... thanks \u{b7} shot.png, note.txt"
         );
+        assert_eq!(queued_preview(&compose("", &files[..1])), "shot.png");
     }
     /// The placeholder carries one key hint at most (ADR 0014): a
     /// prediction's accept key, the one thing about it the line cannot
@@ -3110,6 +3126,7 @@ mod tests {
     fn card_counts_read_compactly() {
         assert_eq!(compact_count(640), "640");
         assert_eq!(compact_count(1_500), "1.5k");
+        assert_eq!(compact_count(3_400_000_000), "3.4B");
         assert_eq!(compact_count(2_000), "2k");
         assert_eq!(compact_count(64_000), "64k");
         assert_eq!(compact_count(109_900), "109.9k");
@@ -3338,14 +3355,6 @@ mod tests {
             composer_queue_height(9),
             (1 + theme::QUEUE_ROWS_SHOWN) as f32 * theme::ROW
         );
-    }
-
-    /// The context meter fills in `TEXT_2`, then yellow, then red.
-    #[test]
-    fn the_context_meter_fills_by_state() {
-        assert_eq!(context_ink(0.27), TEXT_2);
-        assert_eq!(context_ink(0.61), WARN);
-        assert_eq!(context_ink(0.90), DANGER);
     }
 
     /// Usage is neutral until it runs tight: colour is state.

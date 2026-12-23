@@ -1545,6 +1545,7 @@ mod tests {
             steer: true,
             takes_back: true,
             sends_now: false,
+            uploading: false,
         };
         let mut transcript = Transcript::default();
         prompt(&mut transcript, "go");

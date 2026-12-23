@@ -711,19 +711,19 @@ impl CockpitView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(thread) = self.focused_thread(cx).filter(|thread| self.uses_remote_files(*thread, cx)) {
+        if let Some(thread) = self.board_thread(cx).filter(|thread| self.uses_remote_files(*thread, cx)) {
             self.open_in_files(thread, path, line, true, cx);
             return;
         }
         if self
-            .pane_machine(self.focused(cx), cx)
+            .pane_machine(self.board_pane(cx), cx)
             .is_some_and(|machine| self.elsewhere(machine, cx))
         {
             self.nav_notice.hint("Start a Thread in this remote workspace before opening its files.");
             cx.notify();
             return;
         }
-        if let Some(pane) = self.panes.get(self.focused(cx)) {
+        if let Some(pane) = self.panes.get(self.board_pane(cx)) {
             pane.preview(cx).open(path, line, &[], None, window, cx);
         }
         cx.notify();
@@ -875,6 +875,10 @@ impl CockpitView {
             let Some(thread) = self.panes[index].thread() else {
                 continue;
             };
+            // A Panel saved for one, by a build that opened its links there.
+            if self.panel.side_chat.read(cx).owns(thread) {
+                continue;
+            }
             let wanted = match self.active_surface(thread) {
                 Some(SurfaceId::File(path)) => path,
                 Some(SurfaceId::Browser) => PathBuf::from(BROWSER_PATH),

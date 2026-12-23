@@ -20,7 +20,7 @@
 //! text and reports its layout back, so a press lands the caret where it
 //! fell.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -29,7 +29,6 @@ use std::time::Duration;
 
 use ferrite_pane::composer as keys;
 use ferrite_pane::line::Line;
-use ferrite_pane::transcript::Page;
 use ferrite_ui::pointer::Pointer;
 use ferrite_ui::theme;
 use gpui::prelude::*;
@@ -50,9 +49,21 @@ actions!(editor, [Enter, Tab, PageUp, PageDown, Save]);
 /// How long after the last edit Auto save writes the file.
 pub const AUTO_SAVE_AFTER: Duration = Duration::from_millis(800);
 /// How far past the viewport the list lays out rows.
-const OVERDRAW: f32 = 400.0;
+pub(super) const OVERDRAW: f32 = 400.0;
 /// Lines kept above a line the view jumps to.
 const REVEAL_CONTEXT: usize = 3;
+/// Frames a reveal takes at most: one draws the line, the next its row.
+const REVEAL_FRAMES: u8 = 4;
+
+/// Text on its way into view.
+#[derive(Clone, Copy)]
+struct Reveal {
+    at: usize,
+    /// Kept clear at the view's top, where the find bar stands over a hit.
+    clear: Pixels,
+    /// Frames it may still take.
+    left: u8,
+}
 
 pub(crate) enum Event {
     /// The text changed.
@@ -97,6 +108,8 @@ pub struct Editor {
     remote_read: Option<gpui::Task<()>>,
     /// The file's modification time and size when `follow_disk` last read it.
     seen: Option<(std::time::SystemTime, u64)>,
+    /// The file was not on disk when `follow_disk` last looked.
+    gone: bool,
     save: SaveState,
     /// The last write was refused, and none has landed since.
     refused: bool,
@@ -104,13 +117,16 @@ pub struct Editor {
     /// The tab is to close once its text is on disk.
     closing: bool,
     focus: FocusHandle,
-    list: ListState,
+    pub(super) list: ListState,
     /// Each painted line's shaped text, for a press to read its column from.
     layouts: Rc<RefCell<HashMap<usize, TextLayout>>>,
     /// The column ↑ and ↓ keep aiming at, in characters.
     goal_column: Option<usize>,
     dragging: bool,
     caret_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    /// Text being brought into view, and the frames it may still take: which
+    /// row of a wrapped line it is on shows once the line is drawn.
+    revealing: Cell<Option<Reveal>>,
     pause: Option<gpui::Task<()>>,
     writing: Option<gpui::Task<()>>,
     find: Option<ferrite_pane::find::Find>,
@@ -128,6 +144,7 @@ impl Editor {
         let mut text = Line::default();
         let on_disk = save::fingerprint(source.as_bytes());
         text.set(source);
+        text.forget_edits();
         text.place_caret(0);
         let mut editor = Self {
             path: path.to_path_buf(),
@@ -141,6 +158,7 @@ impl Editor {
             remote: None,
             remote_read: None,
             seen: None,
+            gone: false,
             save: SaveState::Idle,
             refused: false,
             writer: save::replace_file,
@@ -151,6 +169,7 @@ impl Editor {
             goal_column: None,
             dragging: false,
             caret_bounds: Rc::default(),
+            revealing: Cell::default(),
             pause: None,
             writing: None,
             find: None,
@@ -171,7 +190,7 @@ impl Editor {
     pub(crate) fn configure(&mut self, settings: Settings, cx: &mut Context<Self>) {
         if self.settings != settings {
             self.settings = settings;
-            self.list.reset(self.starts.len());
+            self.list.remeasure();
             if self.is_dirty() && settings.auto_save {
                 self.schedule_save(cx);
             }
@@ -211,7 +230,7 @@ impl Editor {
         };
         find.search(ranges.into_iter().map(|range| &text[range]), from, cx);
         if let Some(hit) = find.active().copied() {
-            self.reveal_line(hit.unit);
+            self.reveal_hit(hit);
         }
         cx.notify();
     }
@@ -222,7 +241,7 @@ impl Editor {
             .as_mut()
             .and_then(|find| find.step(forward).copied());
         if let Some(hit) = hit {
-            self.reveal_line(hit.unit);
+            self.reveal_hit(hit);
             cx.notify();
         }
     }
@@ -260,6 +279,20 @@ impl Editor {
     /// A write finished that a close was waiting on.
     pub fn is_closing_clean(&self) -> bool {
         self.closing && !self.is_dirty()
+    }
+
+    /// A close that waits on an answer in the status bar.
+    pub fn is_closing_stuck(&self) -> bool {
+        self.closing
+            && matches!(
+                self.save,
+                SaveState::Failed(_) | SaveState::Conflict | SaveState::ReloadFailed(_)
+            )
+    }
+
+    /// Whether the file was deleted under the buffer.
+    pub fn is_gone(&self) -> bool {
+        self.gone
     }
 
     fn begin_save(&mut self, overwrite: bool, cx: &mut Context<Self>) {
@@ -308,6 +341,7 @@ impl Editor {
             Outcome::Written(on_disk) => {
                 self.saved_revision = revision;
                 self.on_disk = on_disk;
+                self.gone = false;
                 if self.is_dirty() {
                     self.schedule_save(cx);
                     SaveState::Idle
@@ -327,14 +361,23 @@ impl Editor {
     /// An edited buffer is left alone; saving it reports the conflict. The
     /// file is read only once its size or modification time has moved.
     pub fn follow_disk(&mut self, cx: &mut Context<Self>) {
+        if self.remote.is_some() {
+            if !self.is_dirty() && !matches!(self.save, SaveState::Saving(_)) {
+                self.read_remote(false, cx);
+            }
+            return;
+        }
+        let found = std::fs::metadata(&self.path);
+        let gone = matches!(&found, Err(error) if error.kind() == std::io::ErrorKind::NotFound);
+        if gone != self.gone {
+            self.gone = gone;
+            cx.emit(Event::Settled);
+            cx.notify();
+        }
         if self.is_dirty() || matches!(self.save, SaveState::Saving(_)) {
             return;
         }
-        if self.remote.is_some() {
-            self.read_remote(false, cx);
-            return;
-        }
-        let stamp = std::fs::metadata(&self.path)
+        let stamp = found
             .ok()
             .and_then(|meta| Some((meta.modified().ok()?, meta.len())));
         if stamp.is_none() || stamp == self.seen {
@@ -486,34 +529,72 @@ impl Editor {
     }
 
     fn reveal_caret(&self) {
-        self.reveal_line(self.cursor_line());
+        self.reveal(self.text.cursor(), px(0.));
     }
 
-    /// Bring `line` into view. A line the list has not laid out has no
-    /// measured height, so a reveal would stop short of it: the list is put
-    /// on it instead, and measures it on the next frame.
-    fn reveal_line(&self, line: usize) {
-        if self.list.bounds_for_item(line).is_some() {
+    fn reveal_hit(&self, hit: ferrite_pane::find::Hit) {
+        let line = self.line_range(hit.unit);
+        let found = self.find.as_ref().and_then(|find| {
+            find.query().matches(&self.text.text()[line.clone()]).into_iter().nth(hit.ordinal)
+        });
+        self.reveal(line.start + found.map_or(0, |found| found.start), px(ferrite_pane::find::BAR_FOOT));
+    }
+
+    /// Bring the text at `at` into view: its line now, if none of it shows,
+    /// and its row once the line is drawn (`settle_reveal`).
+    fn reveal(&self, at: usize, clear: Pixels) {
+        self.revealing.set(Some(Reveal { at, clear, left: REVEAL_FRAMES }));
+        let (line, view) = (self.line_of(at), self.list.viewport_bounds());
+        let shows = self
+            .list
+            .bounds_for_item(line)
+            .is_some_and(|line| line.top() < view.bottom() && line.bottom() > view.top());
+        if !shows {
+            self.bring_line(line, REVEAL_CONTEXT);
+        }
+    }
+
+    /// Bring `line` into view, by no more than it takes from the lines
+    /// beside it. One the list has not laid out has no measured height: the
+    /// list is put `context` lines above it instead, and measures it on the
+    /// next frame.
+    fn bring_line(&self, line: usize, context: usize) {
+        let above = line + 1 == self.list.logical_scroll_top().item_ix;
+        if above || self.list.bounds_for_item(line).is_some() {
             self.list.scroll_to_reveal_item(line);
         } else {
             self.list.scroll_to(ListOffset {
-                item_ix: line.saturating_sub(REVEAL_CONTEXT),
+                item_ix: line.saturating_sub(context),
                 offset_in_item: px(0.),
             });
         }
     }
 
-    /// Move the view alone, as the paging keys do when the caret is not
-    /// the reader's.
-    pub fn scroll_page(&self, page: Page) {
-        match page {
-            Page::Top => self.list.scroll_to(ListOffset::default()),
-            Page::Bottom => self.list.scroll_to_end(),
-            Page::Up => self
-                .list
-                .scroll_by(-self.list.viewport_bounds().size.height),
-            Page::Down => self.list.scroll_by(self.list.viewport_bounds().size.height),
+    /// With the lines drawn, scroll the row being revealed into view.
+    /// Whether that needs another frame.
+    fn settle_reveal(&self) -> bool {
+        let Some(reveal) = self.revealing.take().filter(|to| to.left > 0 && to.at <= self.text.text().len()) else {
+            return false;
+        };
+        let Reveal { at, clear, left } = reveal;
+        let (line, view) = (self.line_of(at), self.list.viewport_bounds());
+        let row = self.layouts.borrow().get(&line).and_then(|layout| {
+            let top = layout.position_for_index(at - self.starts[line])?.y;
+            Some((top, top + layout.line_height()))
+        });
+        match row {
+            Some((top, _)) if top < view.top() + clear && !self.at_top() => self.list.scroll_by(top - view.top() - clear),
+            Some((_, bottom)) if bottom > view.bottom() => self.list.scroll_by(bottom - view.bottom()),
+            Some(_) => return false,
+            None => self.bring_line(line, 0),
         }
+        self.revealing.set(Some(Reveal { left: left - 1, ..reveal }));
+        true
+    }
+
+    fn at_top(&self) -> bool {
+        let top = self.list.logical_scroll_top();
+        top.item_ix == 0 && top.offset_in_item == px(0.)
     }
 
     // ------------------------------------------------------------- acts
@@ -529,27 +610,55 @@ impl Editor {
         cx.notify();
     }
 
+    /// A selection made with the pointer at `y`. What is under it is in view
+    /// already: scrolled, the next press of a double click would be on
+    /// another word. A drag out of the view takes the view along.
+    fn pointed(&mut self, y: Pixels, cx: &mut Context<Self>, act: impl FnOnce(&mut Self)) {
+        self.goal_column = None;
+        self.revealing.take();
+        act(self);
+        let view = self.list.viewport_bounds();
+        if y < view.top() || y >= view.bottom() {
+            self.reveal_caret();
+        }
+        cx.notify();
+    }
+
     /// An edit: the text changes, and is saved after a pause.
     fn edit(&mut self, cx: &mut Context<Self>, act: impl FnOnce(&mut Line)) {
-        let was = self.starts.len();
+        let (was, from) = (self.starts.len(), self.line_of(self.text.selection().start));
         act(&mut self.text);
         self.goal_column = None;
         self.reindex();
-        if self.starts.len() != was {
-            self.list.reset(self.starts.len());
-        } else {
-            let line = self.cursor_line();
-            self.list.splice(line..line + 1, 1);
-        }
+        self.relist(was, from);
+        self.revealing.set(Some(Reveal { at: self.text.cursor(), clear: px(0.), left: REVEAL_FRAMES }));
         self.revision += 1;
         self.closing = false;
         if self.save == SaveState::Saved {
             self.save = SaveState::Idle;
         }
         self.schedule_save(cx);
-        self.reveal_caret();
         cx.emit(Event::Edited);
         cx.notify();
+    }
+
+    /// The list after an edit that began on line `from` of `was`: only the
+    /// lines it changed are laid out anew, so the view stays where it is.
+    fn relist(&self, was: usize, from: usize) {
+        let (line, now) = (self.cursor_line(), self.starts.len());
+        if now == was {
+            return self.list.remeasure_items(line..line + 1);
+        }
+        let (first, top) = (from.min(line), self.list.logical_scroll_top());
+        // What follows the caret is what followed the edit.
+        match was.checked_sub(now - 1 - line).filter(|end| *end >= first) {
+            Some(end) => self.list.splice(first..end, line + 1 - first),
+            None => self.list.reset(now),
+        }
+        // The splice puts a line it replaced at its top.
+        if top.item_ix == first {
+            self.list.scroll_to(top);
+        }
     }
 
     fn schedule_save(&mut self, cx: &mut Context<Self>) {
@@ -583,9 +692,93 @@ impl Editor {
         });
     }
 
-    fn page(&self) -> isize {
-        let viewport = self.list.viewport_bounds().size.height;
-        ((viewport / px(theme::LH_DIFF)) as isize - 1).max(1)
+    /// A page down begins with the last line now whole in view, and one up
+    /// ends with the first row: a line wraps onto any number of rows, so the
+    /// lines drawn say how far that is. The caret keeps its place in the
+    /// view, and at either end goes to the first or the last line.
+    fn page(&mut self, down: bool, cx: &mut Context<Self>) {
+        let (caret, top, view) = (self.cursor_line(), self.list.logical_scroll_top(), self.list.viewport_bounds());
+        let (bottom, last) = (self.last_whole_line(), self.starts.len() - 1);
+        let end = self.list.bounds_for_item(last).is_some_and(|row| row.bottom() <= view.bottom());
+        if down && end {
+            return self.step_lines(last.max(caret + 1) as isize - caret as isize, false, cx);
+        }
+        if !down && self.at_top() {
+            return self.step_lines(-(caret.max(1) as isize), false, cx);
+        }
+        let within = caret.clamp(top.item_ix, bottom) - top.item_ix;
+        let to = if down { self.page_below(top, bottom) } else { self.page_above(top) };
+        self.list.scroll_to(to);
+        let first = to.item_ix + usize::from(to.offset_in_item > px(0.));
+        let whole = self.list.bounds_for_item(first).is_some_and(|row| row.bottom() <= view.bottom());
+        let current = self.column_of(self.text.cursor());
+        let column = *self.goal_column.get_or_insert(current);
+        let at = if whole {
+            self.offset_at_column((first + within).min(self.last_whole_line()), column)
+        } else {
+            self.offset_in_part_shown(to)
+        };
+        self.text.place_caret(at);
+        cx.notify();
+    }
+
+    /// Text in the middle of what the view shows of the line it begins in,
+    /// one it does not show whole. Near enough: a row holds about as much as
+    /// the next.
+    fn offset_in_part_shown(&self, top: ListOffset) -> usize {
+        let height = self.list.bounds_for_item(top.item_ix).map_or(px(0.), |row| row.size.height);
+        let shown = (height - top.offset_in_item).min(self.list.viewport_bounds().size.height);
+        let part = (top.offset_in_item + shown / 2.) / height;
+        let columns = self.column_of(self.line_range(top.item_ix).end);
+        self.offset_at_column(top.item_ix, (columns as f32 * part) as usize)
+    }
+
+    /// The last line laid out whole above the viewport's bottom, at least the
+    /// one it begins with.
+    fn last_whole_line(&self) -> usize {
+        let (top, end) = (self.list.logical_scroll_top().item_ix, self.list.viewport_bounds().bottom());
+        (top + 1..self.starts.len())
+            .take_while(|line| self.list.bounds_for_item(*line).is_some_and(|row| row.bottom() <= end))
+            .last()
+            .unwrap_or(top)
+    }
+
+    /// Where a page down from `top` begins, `bottom` the last line whole in
+    /// view: a row short of a view on in a line that goes on below it.
+    fn page_below(&self, top: ListOffset, bottom: usize) -> ListOffset {
+        let view = self.list.viewport_bounds();
+        let goes_on = self.list.bounds_for_item(top.item_ix).is_some_and(|row| row.bottom() > view.bottom());
+        if goes_on {
+            let on = view.size.height - px(theme::LH_DIFF);
+            return ListOffset { item_ix: top.item_ix, offset_in_item: top.offset_in_item + on };
+        }
+        ListOffset { item_ix: bottom.max(top.item_ix + 1), offset_in_item: px(0.) }
+    }
+
+    /// Where a page up from `top` begins: at a line's own top, but in a line
+    /// taller than the view. A line never laid out is of unknown height, and
+    /// ends it early.
+    fn page_above(&self, top: ListOffset) -> ListOffset {
+        let view = self.list.viewport_bounds().size.height;
+        let mut left = view - px(theme::LH_DIFF);
+        if top.offset_in_item >= left {
+            return ListOffset { item_ix: top.item_ix, offset_in_item: top.offset_in_item - left };
+        }
+        left -= top.offset_in_item;
+        let mut first = top.item_ix;
+        while first > 0 {
+            self.list.scroll_to(ListOffset { item_ix: first - 1, offset_in_item: px(0.) });
+            match self.list.bounds_for_item(first - 1).map(|row| row.size.height) {
+                Some(height) if height <= left => left -= height,
+                Some(height) if height > view => {
+                    return ListOffset { item_ix: first - 1, offset_in_item: height - left };
+                }
+                _ => break,
+            }
+            first -= 1;
+        }
+        let moved = first < top.item_ix || top.offset_in_item > px(0.);
+        ListOffset { item_ix: if moved { first } else { first - 1 }, offset_in_item: px(0.) }
     }
 
     fn line_start(&mut self, select: bool, cx: &mut Context<Self>) {
@@ -655,7 +848,7 @@ impl Editor {
             .unwrap_or(0);
         let at = range.start + column.min(range.len());
         self.dragging = true;
-        self.moved(cx, false, |editor| match event.click_count {
+        self.pointed(event.position.y, cx, |editor| match event.click_count {
             1 if event.modifiers.shift => editor.text.select_to(at),
             1 => editor.text.place_caret(at),
             2 => editor.text.select_word_at(at),
@@ -684,7 +877,7 @@ impl Editor {
         if let Some((line, column)) = hit {
             let range = self.line_range(line);
             let at = range.start + column.min(range.len());
-            self.moved(cx, false, |editor| editor.text.select_to(at));
+            self.pointed(event.position.y, cx, |editor| editor.text.select_to(at));
         }
     }
 
@@ -778,6 +971,7 @@ impl Editor {
             )
             .child(
                 div()
+                    .debug_selector(move || format!("editor-line-{line}"))
                     .flex_1()
                     .min_w_0()
                     .pr(px(theme::READER_NUMBER_GAP))
@@ -897,6 +1091,19 @@ impl Editor {
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity();
+        // Only what this frame draws has a place in it.
+        self.layouts.borrow_mut().clear();
+        if self.revealing.get().is_some() {
+            let editor = this.clone();
+            // Once the frame is drawn.
+            cx.defer(move |cx| {
+                editor.update(cx, |editor, cx| {
+                    if editor.settle_reveal() {
+                        cx.notify();
+                    }
+                })
+            });
+        }
         let root = div()
             .debug_selector(|| "editor".into())
             .key_context(ferrite_ui::keymap::FILE_EDITOR)
@@ -954,8 +1161,8 @@ impl Render for Editor {
             keys::SelectEnd => |e, cx| e.line_end(true, cx),
             keys::Up => |e, cx| e.step_lines(-1, false, cx),
             keys::Down => |e, cx| e.step_lines(1, false, cx),
-            PageUp => |e, cx| e.step_lines(-e.page(), false, cx),
-            PageDown => |e, cx| e.step_lines(e.page(), false, cx),
+            PageUp => |e, cx| e.page(false, cx),
+            PageDown => |e, cx| e.page(true, cx),
             Save => |e, cx| e.save(cx),
         );
         root.on_action(
@@ -1216,6 +1423,17 @@ impl Editor {
         &self.save
     }
 
+    /// The selected text, and the lines it is on as `:12` or `:12-14`.
+    pub(super) fn selection(&self) -> Option<(String, String)> {
+        let text = self.text.selected_text()?.to_string();
+        let range = self.text.selection();
+        // A selection that ends at a line's start holds none of that line.
+        let end = range.end - usize::from(text.ends_with('\n'));
+        let (first, last) = (self.line_of(range.start) + 1, self.line_of(end) + 1);
+        let lines = if first == last { format!(":{first}") } else { format!(":{first}-{last}") };
+        Some((lines, text))
+    }
+
     pub fn text(&self) -> &str {
         self.text.text()
     }
@@ -1259,6 +1477,32 @@ impl Editor {
         self.list.bounds_for_item(line - 1).is_some_and(|bounds| {
             bounds.top() >= viewport.top() && bounds.bottom() <= viewport.bottom()
         })
+    }
+
+    /// What the viewport shows of line `line` (1-based), in points from its
+    /// top, and its height.
+    pub fn part_in_view_for_test(&self, line: usize) -> Option<(Range<f32>, f32)> {
+        let (view, row) = (self.list.viewport_bounds(), self.list.bounds_for_item(line - 1)?);
+        let (from, to) = (row.top().max(view.top()) - row.top(), row.bottom().min(view.bottom()) - row.top());
+        (from < to).then(|| (f32::from(from)..f32::from(to), f32::from(row.size.height)))
+    }
+
+    /// Scroll line `line` (1-based) to the viewport's top.
+    pub fn top_at_for_test(&mut self, line: usize, cx: &mut Context<Self>) {
+        self.list.scroll_to(ListOffset { item_ix: line - 1, offset_in_item: px(0.) });
+        cx.notify();
+    }
+
+    /// How far below the viewport's top line `line` (1-based) begins.
+    pub fn line_top_for_test(&self, line: usize) -> Option<f32> {
+        let row = self.list.bounds_for_item(line - 1)?;
+        Some(f32::from(row.top() - self.list.viewport_bounds().top()))
+    }
+
+    /// Whether the caret has been drawn in the viewport since last asked.
+    pub fn caret_drawn_in_view_for_test(&self) -> bool {
+        let view = self.list.viewport_bounds();
+        self.caret_bounds.take().is_some_and(|caret| caret.top() >= view.top() && caret.bottom() <= view.bottom())
     }
 
     /// The first line (1-based) the viewport shows.

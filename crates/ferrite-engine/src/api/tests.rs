@@ -239,6 +239,7 @@ fn the_operations_are_the_ones_declared_and_never_renamed() {
             "window.attach",
             "window.resize",
             "window.drag",
+            "window.scroll",
             "window.text",
             "window.focus",
             "identity.get",
@@ -267,6 +268,7 @@ fn the_operations_are_the_ones_declared_and_never_renamed() {
             "endpoint.address",
             "tools.list",
             "tools.call",
+            "machine.load",
         ]
     );
 }
@@ -648,6 +650,11 @@ fn samples() -> Vec<Request> {
             from: drive::Target::Selector("panel-edge".into()),
             to: drive::Target::Point { x: 900, y: 400 },
         })),
+        request(Method::WindowScroll(drive::Scroll {
+            at: drive::Target::Selector("terminal".into()),
+            lines: 3,
+            up: true,
+        })),
         request(Method::WindowText(drive::Find {
             selector: "composer-block".into(),
         })),
@@ -780,6 +787,7 @@ fn samples() -> Vec<Request> {
             call_id: Some("call_2".into()),
             main: true,
         })),
+        request(Method::MachineLoad(MachineParams::default())),
     ]
 }
 
@@ -1698,7 +1706,7 @@ fn a_thread_starts_where_the_cli_runs_unless_told() {
 /// The headless window's keys come as every word left; a click is at a
 /// selector or a point, single, double or right, and nothing else; a
 /// resize is a width and a height; a drag is from a selector or a point to
-/// a selector or a point; a shot's path is read from where the CLI runs.
+/// a selector or a point; a scroll is a number of lines over either; a shot's path is read from where the CLI runs.
 #[test]
 fn window_actions_read_as_the_window_takes_them() {
     assert_eq!(
@@ -1778,6 +1786,25 @@ fn window_actions_read_as_the_window_takes_them() {
         &["--from-selector", "a", "--from-x", "1", "--from-y", "2", "--to-selector", "b"],
     ] {
         assert!(parse("window.drag", wrong).is_err(), "{wrong:?}");
+    }
+    assert_eq!(
+        parse("window.scroll", &["6", "--selector", "terminal", "--up"]),
+        Ok(Method::WindowScroll(drive::Scroll {
+            at: drive::Target::Selector("terminal".into()),
+            lines: 6,
+            up: true,
+        }))
+    );
+    assert_eq!(
+        parse("window.scroll", &["3", "--x", "900", "--y", "400"]),
+        Ok(Method::WindowScroll(drive::Scroll {
+            at: drive::Target::Point { x: 900, y: 400 },
+            lines: 3,
+            up: false,
+        }))
+    );
+    for wrong in [&["3"][..], &["--selector", "terminal"]] {
+        assert!(parse("window.scroll", wrong).is_err(), "{wrong:?}");
     }
     assert_eq!(
         parse("window.shot", &["shots/settings.png"]),
