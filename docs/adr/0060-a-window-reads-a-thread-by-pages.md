@@ -24,8 +24,8 @@ open at any moment (`store/history/window.rs`).
   (`Heard`) is never joined on a link either. Joining is the exception a
   wire message opts into (`connection::merge`), and these do not.
 - **An opening is of one moment.** The log says nothing of what runs, since
-  when, or what waits. `ThreadWriter::live` takes that with the place the
-  log ended at, and the opening is read to exactly there.
+  when, or what waits. `Reader::live` takes that with the place the log
+  ended at, and the opening is read to exactly there.
 - **An answer may come at any time.** It says the last line it was read
   to. The Reader tells the lines it heard since again on top of it, or keeps
   it until it has heard that far. So a worker may answer, and nothing has to
@@ -43,15 +43,30 @@ open at any moment (`store/history/window.rs`).
   gone row of a Subagent nobody reads has the Reader ask what it says now.
 - **The index says how a Thread goes on.** Which conversation to resume,
   where in it, and what a provider switch still owes are followed line by
-  line (`Resumption`), so a reopen asks `LogPages::reopening` and replays
-  nothing.
+  line (`Resumption`), so a reopen asks `LogPages::reopening`. It reads again
+  only the prompts since the last reset, and what a switch still owes.
 - **A read that fails forgets the index.** It would hold half a line. The
-  next question reads the log anew.
+  next question reads the log anew. A damaged line is no failure: it is
+  passed over, as a replay passes it.
+- **The Server holds a Reader too.** It opens a Thread from its pages and
+  lives on as a window does, but looks at nothing: Main's newest page, and of
+  a Subagent only what its rows say. What it needs of older rows it asks the
+  index for, and tests hold those answers to what a whole replay says.
+- **One desk per Thread reads its log** (`engine/history_desk.rs`). It owns
+  the `LogPages`, takes one reading after another on a thread that lives
+  while there are any, and answers off the pump. The log's own writing lane
+  does not do it, because a first pass of a long log would hold back its
+  writes. The desk gives up the open file before a park or a delete, and lets
+  go of the index once nobody has watched the Thread for a minute.
 
 ## Tradeoffs
 
 - The Server holds an index per Thread that a window reads: 37 MB for the
-  log of 181 MB, built once in under a second.
+  log of 181 MB, built in under a second. It is built anew by each Server and
+  after it was let go of, so a hand-off reads every held log once.
+- A Server's own Transcript may start within a turn. What it draws from that
+  (a suggestion after a very long answer) has the end of the turn and the
+  prompt the index names.
 - A line that changes a row of an old page costs a question. The page is
   read again only if its rows are here; else only its names are sent.
 - A Subject whose name turns out to be another's loses its older rows for

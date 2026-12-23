@@ -163,29 +163,22 @@ truth, and a switch could not land with its facts. Rewriting the header in
 place was rejected because a torn write would destroy the one line that has
 nothing before it to recover from.
 
-**Marks.** A mark restates the facts, counts the turns and Subagents a parked
-row shows, and names a **base**, where a replay may start. One is appended
+**Marks.** A mark restates the facts and counts the turns and Subagents a
+parked row shows. One is appended
 once 1 MiB, or 16 times the last mark's size if that is more, has been written
 since the last. One is also appended when a Thread is parked, Ferrite quits, a
 log is upgraded, or a rewind lands. A mark is appended only when everything
 before it is synced, so it never vouches for a line a power cut took. Under a
 stream that never pauses on a slow disk it waits.
 
-A base is the start of a turn with at least twice the Main content that
-Activity keeps after it. Its `carry` lists the earlier records a replay from
-there needs: the newest of each kind where only the newest counts, the lists
-of tasks and plans, each Subagent's identity and status, and the prompts since
-the last reset (`store/base.rs`). A mark is never truth. A reader that finds
-no usable base replays the whole log and sees the same Thread. Saving
-Activity's own state in the mark was rejected, because every change of that
-state would change the schema.
+A mark is never truth. It once also named a base, where a replay might start.
+The index of a log (ADR 0060) finds that itself, and what an older mark says
+of one is passed over.
 
 **Reading.** A parked row reads the header and then back from the end to the
 newest mark. Counts for a log older than schema 13 are worked out off the pump
-and kept in `summaries.json`, which may be deleted. Opening a Thread reads the
-base's carry by offset and then the log from the base on. A Subagent from
-before the base comes back with its identity and status, and its words are
-read when it is shown (ADR 0002).
+and kept in `summaries.json`, which may be deleted. A Thread is opened from the
+index of its log, and nobody replays it (ADR 0060).
 
 **Repair.** After a crash only what follows the newest whole mark is in doubt.
 A last line that lacks only its newline is given it. Anything unreadable is
@@ -232,10 +225,10 @@ Four rules hold for the context a provider is given. Tests name them by
 number.
 
 1. Every logged event is logged once, in order.
-2. The ids a Session resumes by are always carried, whatever a base leaves
-   out.
-3. A provider switch hands over every exchange since the last reset, from a
-   read of the whole log. The bounded read is never used for it.
+2. The ids a Session resumes by are always known, however far back the log
+   says them.
+3. A provider switch hands over every exchange since the last reset, read from
+   the log itself and never from the rows that are held of it.
 4. Nothing the store does to a log loses a record. Marks and facts append, an
    upgrade copies bytes, and a repair keeps what it cuts.
 
