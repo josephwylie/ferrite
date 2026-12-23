@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 /// The last ids a Subject was told, oldest first. A copy shares their text:
 /// each opening of a Thread copies those of every Subagent.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(from = "Vec<String>", into = "Vec<String>")]
 pub(super) struct Ids {
     order: VecDeque<Arc<str>>,

@@ -10,10 +10,12 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Value};
 
 use super::*;
-use ferrite_core::activity::ActivityLimits;
+use crate::connection::Connection;
 use crate::providers::handoff::{CliHandoff, Held, SessionHandoff, Transferred};
 use ferrite_core::activity::{AgentInfo, AgentKey, AgentStatus, ExecutionEvent, TranscriptCoverage};
 use ferrite_core::clock::ThreadFixture;
+use ferrite_core::protocol::{ClientMessage, Follower, Told};
+use ferrite_core::thread_log::page::Place;
 use ferrite_core::progress::{ProgressEvent, TaskStatus};
 use ferrite_core::activity::DecisionHandle;
 use ferrite_core::TurnOutcome;
@@ -189,75 +191,68 @@ impl Spawner for Spawn {
 /// A window's mirror of one Thread, fed what its Engine publishes, as a
 /// window's is (`protocol::incoming`).
 struct Mirror {
-    thread: ThreadId,
-    activity: Activity,
-    limits: ActivityLimits,
-    generation: u64,
+    follower: Follower,
     seq: u64,
     /// Every input it was sent, with its `seq`.
     inputs: Vec<(u64, Value)>,
-    /// How many times it was told to start over.
-    resets: usize,
+    /// How many times it was opened.
+    opened: usize,
 }
 
 impl Mirror {
-    fn new(thread: ThreadId, limits: ActivityLimits) -> Self {
-        Self {
-            thread,
-            activity: Activity::new(limits),
-            limits,
-            generation: 0,
+    /// One that has all there is of the Thread.
+    fn of(thread: ThreadId, engine: &mut Engine) -> Self {
+        let mut mirror = Self {
+            follower: Follower::default(),
             seq: 0,
             inputs: Vec::new(),
-            resets: 0,
+            opened: 0,
+        };
+        mirror.follower.watch();
+        let link = Connection::unserved();
+        while let Some(says) = mirror.follower.say(thread, None) {
+            match says {
+                ClientMessage::Watch { .. } => {
+                    let owed = link.owe(thread, None).unwrap();
+                    engine.open_for_window(thread, owed).unwrap();
+                }
+                ClientMessage::ReadHistory { question, .. } => {
+                    let owed = link.owe(thread, Some(question.number())).unwrap();
+                    engine.answer_window(thread, question, owed);
+                }
+                other => unreachable!("it says {other:?}"),
+            }
+            let answer = loop {
+                match link.pop() {
+                    Some(answer) => break answer,
+                    None => std::thread::yield_now(),
+                }
+            };
+            mirror.hear(&[answer], engine.boot);
         }
+        mirror
     }
 
-    fn apply(&mut self, input: &protocol::WireInput, at: Instant) {
-        if let Some(input) = protocol::incoming(input, self.generation, at) {
-            if let ActivityInput::Connect { generation, .. } = input {
-                self.generation = generation;
-            }
-            self.activity.apply(input);
-        }
+    fn view(&self) -> ActivityView<'_> {
+        self.follower.reader().view()
     }
 
     fn hear(&mut self, messages: &[ServerMessage], boot: Instant) {
         for message in messages {
             match message {
-                ServerMessage::History {
-                    thread,
-                    after,
-                    inputs,
-                } if *thread == self.thread => {
-                    if *after == 0 {
-                        self.activity = Activity::new(self.limits);
-                        self.generation = 0;
-                        self.resets += 1;
-                    }
-                    for input in inputs {
-                        self.apply(input, boot);
-                    }
-                }
-                ServerMessage::HistoryEnd { thread, seq, live } if *thread == self.thread => {
-                    self.seq = *seq;
-                    for input in live {
-                        self.apply(input, boot);
-                    }
-                }
-                ServerMessage::Input {
-                    thread,
-                    seq,
-                    at_ms,
-                    input,
-                } if *thread == self.thread => {
-                    assert_eq!(*seq, self.seq + 1, "inputs follow one another");
-                    self.seq = *seq;
-                    self.inputs.push((*seq, normal(json!({ "at_ms": at_ms, "input": input }))));
-                    self.apply(input, protocol::instant_at(*at_ms, boot));
+                ServerMessage::Opening { seq, .. } => self.seq = *seq,
+                ServerMessage::Input { heard, .. } => {
+                    assert_eq!(heard.seq, self.seq + 1, "inputs follow one another");
+                    self.seq = heard.seq;
+                    let input = json!({ "at_ms": heard.at_ms, "input": heard.input });
+                    self.inputs.push((heard.seq, normal(input)));
                 }
                 _ => {}
             }
+            let opened = &mut self.opened;
+            self.follower.hear(message.clone(), boot, &mut |told| {
+                *opened += usize::from(matches!(told, Told::Opened));
+            });
         }
     }
 }
@@ -284,7 +279,7 @@ impl Run {
         // Read here, on this thread's clock.
         let read = engine.reopen_later(thread).unwrap().read().unwrap();
         engine.take_in(read).unwrap();
-        let mirror = Mirror::new(thread, engine.store.activity_limits());
+        let mirror = Mirror::of(thread, &mut engine);
         let mut run = Run {
             engine,
             processes,
@@ -294,21 +289,9 @@ impl Run {
             mirror,
             clock,
         };
-        run.hear();
-        let history = run.history();
-        run.mirror.hear(&history, run.engine.boot);
+        // The mirror has what was published before it.
+        run.engine.take_messages();
         run
-    }
-
-    /// What a window that opens the Thread now is given of it.
-    fn history(&mut self) -> Vec<ServerMessage> {
-        let mut messages = Vec::new();
-        let mut send = |message| {
-            messages.push(message);
-            Ok(())
-        };
-        self.engine.history(self.thread).unwrap().send(&mut send).unwrap();
-        messages
     }
 
     fn hear(&mut self) {
@@ -590,7 +573,7 @@ fn a_thread_continued_by_another_engine_reads_as_one_that_never_stopped() {
     };
     run.hear();
     assert_eq!(run.mirror.seq, carried, "the successor publishes nothing of the hand-over");
-    assert_eq!(run.mirror.resets, 1, "nor starts its windows over");
+    assert_eq!(run.mirror.opened, 1, "nor starts its windows over");
     assert_eq!(
         fs::read(log_path(&run.dir, thread)).unwrap(),
         logged,
@@ -628,7 +611,7 @@ fn a_thread_continued_by_its_own_engine_reads_as_one_that_never_stopped() {
     assert!(failures.is_empty(), "every Session thaws: {failures:?}");
     after(&mut run, &decision);
 
-    assert_eq!(run.mirror.resets, 1, "its window never started over");
+    assert_eq!(run.mirror.opened, 1, "its window never started over");
     same("inputs", &json!(run.mirror.inputs), &json!(expected_inputs));
     same("seen", &run.seen(), &expected);
     let told = run.processes.all.lock().unwrap().remove(0);
@@ -661,10 +644,9 @@ fn a_question_that_waits_is_drawn_once_by_a_window_that_opens() {
     run.say(0, SessionEvent::TextDelta { text: "Meanwhile".into() });
     run.tick();
 
-    let mut opened = Mirror::new(thread, run.engine.store.activity_limits());
-    opened.hear(&run.history(), run.engine.boot);
+    let opened = Mirror::of(thread, &mut run.engine);
     for mirror in [&run.mirror, &opened] {
-        let view = mirror.activity.view();
+        let view = mirror.view();
         let rows = view.main().transcript().blocks().iter();
         let asked = rows.filter(|row| format!("{:?}", row.body).contains("Which crate?"));
         assert_eq!(asked.count(), 1);
@@ -826,7 +808,7 @@ fn a_thread_left_out_ends_within_the_freeze_heard_to_its_last_word() {
     assert!(heard["main"].to_string().contains("the crate"), "{heard}");
     assert!(heard["children"].to_string().contains("the build"), "{heard}");
     assert!(!state.activity.view().main().busy(), "it heard its Session close");
-    assert!(!run.mirror.activity.view().main().busy(), "and so did its window");
+    assert!(!run.mirror.view().main().busy(), "and so did its window");
     let told = mirrored(&run.mirror);
     assert!(told["main"].to_string().contains("the crate"), "{told}");
 
@@ -952,7 +934,7 @@ fn an_idle_thread_with_no_session_keeps_its_seq_and_activity() {
         run.mirror.inputs.iter().any(|(seq, _)| *seq == carried + 1),
         "what it publishes next follows the last seq its window saw"
     );
-    assert_eq!(run.mirror.resets, 1);
+    assert_eq!(run.mirror.opened, 1);
     assert_eq!(run.processes.told(1).0, vec!["again".to_string()], "a new Session took it");
 }
 
@@ -1235,16 +1217,20 @@ fn log(dir: &Path, thread: ThreadId) -> Value {
 
 /// What an Activity holds, as a window would read it.
 fn mirrored(mirror: &Mirror) -> Value {
-    let runtime = serde_json::to_value(mirror.activity.runtime()).unwrap();
-    dump(mirror.activity.view(), runtime)
+    dump(mirror.view(), beside(mirror.follower.reader().live(Place::at(0))))
 }
 
 /// What the Engine holds of `thread`: of its Subagents, no row.
 fn held(thread: &Thread) -> Value {
-    let mut live = serde_json::to_value(thread.activity.live(thread.writer.end())).unwrap();
-    // How long its log is says what it logged of ids of any length.
+    dump(thread.activity.view(), beside(thread.activity.live(Place::at(0))))
+}
+
+/// What it holds beside the log. How long that is says how long the ids in it
+/// are, so it is left out.
+fn beside(live: ferrite_core::activity::Live) -> Value {
+    let mut live = serde_json::to_value(live).unwrap();
     live.as_object_mut().unwrap().remove("end");
-    dump(thread.activity.view(), live)
+    live
 }
 
 fn dump(view: ActivityView, runtime: Value) -> Value {

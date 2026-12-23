@@ -222,8 +222,9 @@ fn running_work(open: &ferrite_client::cockpit::ThreadView<'_>, facts: Option<&T
         })
         .collect();
     work.sort_by_key(|work| {
-        let at = work.call.as_deref().and_then(|call| calls.get(call));
-        (work.task.kind, at.copied().unwrap_or(usize::MAX))
+        // One whose row was let go of was called before all that are here.
+        let at = work.call.as_deref().map(|call| calls.get(call).map_or(0, |at| at + 1));
+        (work.task.kind, at.unwrap_or(usize::MAX))
     });
     work
 }

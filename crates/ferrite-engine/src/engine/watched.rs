@@ -1,8 +1,13 @@
-//! The Threads windows watch: what each is told of the history it has none
-//! of, and what is let go of once nobody watches.
+//! The Threads windows watch: what each is told of the history it lacks, and
+//! what is let go of once nobody watches.
+
+use ferrite_core::activity::Live;
+use ferrite_core::protocol::WireOpening;
+use ferrite_core::thread_log::page::{Place, Question};
 
 use super::*;
-use crate::store::{Replay, Unread};
+use crate::connection::Owed;
+use crate::store::{LogPages, Unread};
 
 /// How long a Thread read back from its log is held before it may be let
 /// go again, so a Thread read often reads its log at most once a minute. A
@@ -11,12 +16,11 @@ use crate::store::{Replay, Unread};
 pub(super) const HOLD_AT_LEAST: Duration = Duration::from_secs(60);
 
 impl Engine {
-    /// A Thread's history for a watcher that has none of it: as much of its
-    /// log as its mirror holds, read off the pump thread up to a checkpoint
-    /// taken now, then the live state the log never holds —
-    /// the Session's connection, pending Decisions, MCP state, limits.
-    /// Everything published so far is in it; inputs continue after `seq`.
-    pub fn history(&mut self, thread: ThreadId) -> Option<History> {
+    /// Have what opens `thread` made for a window that has nothing of it, off
+    /// the pump: Main's newest page, who its Subagents are, and what runs. All
+    /// that was published so far is in it, and its inputs go on after the `seq`
+    /// this gives.
+    pub fn open_for_window(&mut self, thread: ThreadId, owed: Owed) -> Option<u64> {
         // Its watcher holds it from here, before the Server next says so.
         if let Some(watched) = &mut self.watched {
             watched.insert(thread);
@@ -27,24 +31,29 @@ impl Engine {
             let _ = saved.wait();
         }
         self.publish();
-        let state = self.threads.get_mut(&thread)?;
+        let seq = self.published.get(&thread).map_or(0, |published| published.seq);
+        let state = self.threads.get(&thread)?;
+        let live = state.activity.live(state.writer.end());
+        let boot = self.boot;
+        drop(state.desk.ask(move |pages| {
+            if owed.is_wanted() {
+                owed.say(opening(pages, thread, seq, live, boot));
+            }
+        }));
+        Some(seq)
+    }
+
+    /// Have what a window asks of the log of `thread` read, off the pump.
+    pub fn answer_window(&self, thread: ThreadId, question: Question, owed: Owed) {
+        let Some(state) = self.threads.get(&thread) else {
+            return;
+        };
         let end = state.writer.end();
-        state.activity.told_from = end;
-        let live = state.activity.view().beside_the_log(ferrite_core::clock::instant());
-        let live = live.iter().filter_map(|input| match protocol::outgoing(input, None) {
-            Outgoing::Input(input) => Some(input),
-            _ => None,
-        });
-        Some(History {
-            thread,
-            replay: state.desk.ask(move |pages| pages.replay(end)),
-            desk: state.desk.clone(),
-            live: live.collect(),
-            seq: self
-                .published
-                .get(&thread)
-                .map_or(0, |published| published.seq),
-        })
+        drop(state.desk.ask(move |pages| {
+            if owed.is_wanted() {
+                owed.say(answer(pages, thread, &question, end));
+            }
+        }));
     }
 
     /// What a Server's windows watch now. A Thread newly watched is held
@@ -86,7 +95,6 @@ impl Engine {
                     .is_none_or(|at| now.saturating_duration_since(at) >= HOLD_AT_LEAST)
             {
                 thread.activity.be(Reader::starting(thread.writer.end()));
-                thread.history.clear();
                 thread.held = false;
                 thread.state_changed = true;
             }
@@ -94,104 +102,46 @@ impl Engine {
     }
 }
 
-/// How much of a history one `history` message carries, encoded: a log of
-/// any size crosses the link in pieces no reader refuses.
-pub(super) const HISTORY_CHUNK: usize = 1 << 20;
-
-/// A watched Thread rebuilt from its log (`history` … `history_end`),
-/// read and sent off the pump thread (`Engine::history`), as much of it at a
-/// time as one `history` carries.
-pub struct History {
+/// What opens `thread` for a window: all that its inputs to `seq` left it at,
+/// which is `live` beside its log.
+pub(crate) fn opening(
+    pages: &mut LogPages,
     thread: ThreadId,
-    desk: Desk,
-    replay: Receiver<Result<Replay, Unread>>,
-    live: Vec<protocol::WireInput>,
     seq: u64,
-}
-
-impl History {
-    /// The last `seq` this history covers: the Thread's inputs continue after it.
-    pub fn seq(&self) -> u64 {
-        self.seq
-    }
-
-    /// Read the log and hand `send` its `history` pieces, then
-    /// `history_end`. A log that cannot be read leaves the history there:
-    /// the watcher still gets the live state and what follows.
-    pub fn send(self, send: &mut dyn FnMut(ServerMessage) -> io::Result<()>) -> io::Result<()> {
-        let thread = self.thread;
-        let mut chunks = Chunks { thread, after: 0, inputs: Vec::new(), bytes: 0 };
-        chunks.push([ActivityInput::disconnect()], send)?;
-        let mut replay = self.replay.recv().unwrap_or_else(|_| Err(stopped()));
-        loop {
-            match replay {
-                Ok(on) if on.is_over() => break,
-                Ok(mut on) => {
-                    let read = self.desk.ask(move |pages| {
-                        let inputs = pages.replay_on(&mut on)?;
-                        Ok((inputs, on))
-                    });
-                    replay = match read.recv().unwrap_or_else(|_| Err(stopped())) {
-                        Ok((inputs, on)) => {
-                            chunks.push(inputs, send)?;
-                            Ok(on)
-                        }
-                        Err(error) => Err(error),
-                    };
-                }
-                Err(error) => {
-                    ferrite_core::log!("thread {thread}: its history could not be read: {error}");
-                    break;
-                }
-            }
+    live: Live,
+    boot: Instant,
+) -> ServerMessage {
+    match pages.opening(Some(live)) {
+        Ok(opening) => {
+            let opening = Box::new(WireOpening::of(opening, boot));
+            ServerMessage::Opening { thread, seq, opening }
         }
-        chunks.send(send)?;
-        send(ServerMessage::HistoryEnd {
-            thread,
-            seq: self.seq,
-            live: self.live,
-        })
+        Err(why) => unread(thread, None, why),
     }
 }
 
-fn stopped() -> Unread {
-    Unread::Disk(io::Error::other("its read stopped"))
-}
-
-/// A history cut into `history` messages of `HISTORY_CHUNK`.
-struct Chunks {
+/// What a window asked of the log of `thread`, which ended at `end` then.
+pub(crate) fn answer(
+    pages: &mut LogPages,
     thread: ThreadId,
-    /// How many inputs were sent before these.
-    after: u64,
-    inputs: Vec<protocol::WireInput>,
-    bytes: usize,
+    question: &Question,
+    end: Place,
+) -> ServerMessage {
+    match pages.answer(question, end) {
+        Ok(answer) => ServerMessage::Answer { thread, answer: Box::new(answer) },
+        Err(why) => unread(thread, Some(question.number()), why),
+    }
 }
 
-type Send<'a> = &'a mut dyn FnMut(ServerMessage) -> io::Result<()>;
-
-impl Chunks {
-    fn push(&mut self, inputs: impl IntoIterator<Item = ActivityInput>, send: Send) -> io::Result<()> {
-        for input in inputs {
-            let Outgoing::Input(input) = protocol::outgoing(&input, None) else {
-                continue;
-            };
-            self.bytes += protocol::encode(&input).len();
-            self.inputs.push(input);
-            if self.bytes >= HISTORY_CHUNK {
-                self.send(send)?;
-            }
+/// Why a window is not told what it waits for. One that only came too late is
+/// asked for again.
+fn unread(thread: ThreadId, number: Option<u64>, why: Unread) -> ServerMessage {
+    let error = match why {
+        Unread::Passed => None,
+        why => {
+            ferrite_core::log!("thread {thread}: its history could not be read: {why}");
+            Some(why.to_string())
         }
-        Ok(())
-    }
-
-    /// Send what is left, or that there was nothing.
-    fn send(&mut self, send: Send) -> io::Result<()> {
-        if self.inputs.is_empty() && self.after > 0 {
-            return Ok(());
-        }
-        let (after, inputs) = (self.after, std::mem::take(&mut self.inputs));
-        self.after += inputs.len() as u64;
-        self.bytes = 0;
-        send(ServerMessage::History { thread: self.thread, after, inputs })
-    }
+    };
+    ServerMessage::Unread { thread, number, error }
 }

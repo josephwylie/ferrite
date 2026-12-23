@@ -25,6 +25,7 @@ pub use ferrite_core::prompt_history::HistoryDirection;
 pub use ferrite_core::provider::ProviderChoice;
 use ferrite_core::checkout::WorkspaceChoice;
 use ferrite_core::header::LoadError;
+use ferrite_core::machine::Failure;
 use ferrite_core::machine_load::MachineLoad;
 use ferrite_core::notifications::{DecisionNoticeId, NoticeId, Notifications};
 use ferrite_core::project::{ProjectId, Projects};
@@ -271,8 +272,7 @@ impl Cockpit {
         let saved_as = attach.saved_as.clone();
         let mut remote = remote::Remote::new(attach);
         let arrived = if local { remote.attach_now() } else { None };
-        // A Server's Store retains what a Store does by default.
-        let mut machine = HeldMachine::new(Box::new(remote), Default::default(), saved_as);
+        let mut machine = HeldMachine::new(Box::new(remote), saved_as);
         // A window streams only what it draws, from its first attach on: it
         // draws nothing yet (ADR 0032).
         machine.drawn = Some(Drawn::default());
@@ -720,7 +720,17 @@ impl Cockpit {
         if matches!(self.server_restart(machine), Some(ServerRestart::Restarting)) {
             return Ok(());
         }
-        let result = self.server_command(machine, Op::Restart { when });
+        let other_version = matches!(
+            self.server(machine),
+            Some(ServerState::Detached { attention: Some(Failure::OtherVersion), .. })
+        );
+        let result = match other_version {
+            true => self
+                .held_mut(machine)
+                .and_then(HeldMachine::remote)
+                .and_then(|server| server.restart_other_version(when)),
+            false => self.server_command(machine, Op::Restart { when }),
+        };
         if let Ok(server) = self.held_mut(machine).and_then(HeldMachine::remote) {
             match &result {
                 Ok(()) => server.restarting(),
@@ -1033,40 +1043,6 @@ impl Cockpit {
     /// waits for it.
     pub fn park(&mut self, thread: ThreadKey) -> Ask<()> {
         self.ask_on_then(thread, |thread| Op::Park { thread }, done, Follow::Parked(thread))
-    }
-
-    pub fn ensure_subject_history(
-        &mut self,
-        thread: ThreadKey,
-        subject: &Subject,
-    ) -> io::Result<bool> {
-        self.load_subject(thread, subject, false)
-    }
-
-    pub fn subject_history_error(&self, thread: ThreadKey, subject: &Subject) -> Option<&str> {
-        let (machine, thread) = self.at(thread)?;
-        machine.mirrors.history_error(thread, subject)
-    }
-
-    pub fn retry_subject_history(
-        &mut self,
-        thread: ThreadKey,
-        subject: &Subject,
-    ) -> io::Result<bool> {
-        self.load_subject(thread, subject, true)
-    }
-
-    fn load_subject(
-        &mut self,
-        thread: ThreadKey,
-        subject: &Subject,
-        retry: bool,
-    ) -> io::Result<bool> {
-        changed(self.act_on(thread, |thread| Op::LoadSubject {
-            thread,
-            subject: subject.into(),
-            retry,
-        }))
     }
 
     /// CLI session files to adopt into `machine`, found off the UI thread.
@@ -2829,14 +2805,23 @@ impl Cockpit {
         landed
     }
 
-    /// Record the Subject the renderer is actually showing. Invalid or stale
-    /// children fall back to Main, so a replacement Session cannot suppress a
-    /// later Main request with an old selection.
+    /// Record the Subject the renderer is actually showing: of the Subagents,
+    /// its rows alone are held. Invalid or stale children fall back to Main,
+    /// so a replacement Session cannot suppress a later Main request with an
+    /// old selection.
     pub fn set_visible_subject(&mut self, thread: ThreadKey, subject: Subject) {
-        if subject == Subject::Main {
-            self.visible_subjects.remove(&thread);
-        } else {
-            self.visible_subjects.insert(thread, subject.clone());
+        let showed = match &subject {
+            Subject::Main => self.visible_subjects.remove(&thread),
+            Subject::Subagent(_) => self.visible_subjects.insert(thread, subject.clone()),
+        };
+        if let Ok(held) = self.held_mut(thread.machine()) {
+            if let Some(showed) = showed.filter(|showed| *showed != subject) {
+                held.mirrors.hide(thread.thread(), &showed);
+            }
+            if subject != Subject::Main {
+                held.mirrors.show(thread.thread(), &subject);
+                held.catch_up();
+            }
         }
         self.tell_on(thread, |thread| Op::ShowSubject {
             thread,
@@ -3037,7 +3022,7 @@ impl Cockpit {
                     PaneIdentity::Thread(blank) => {
                         if self
                             .thread(blank)
-                            .is_some_and(|open| open.transcript().offers_import())
+                            .is_some_and(|open| open.offers_import())
                         {
                             // An import still waits for each of its acts.
                             let deleted = done(self.act_on(blank, |thread| Op::Delete { thread }));

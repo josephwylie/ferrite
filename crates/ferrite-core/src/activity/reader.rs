@@ -84,6 +84,13 @@ struct Past {
     drawn: Option<Drawn>,
 }
 
+/// What a window draws of a Subject: the end of its transcript.
+pub struct Last<'a> {
+    pub rows: Vec<&'a Block>,
+    /// Whether the first of them is the first there is.
+    pub starts: bool,
+}
+
 struct Drawn {
     blocks: Vec<Block>,
     timings: HashMap<String, ToolTiming>,
@@ -355,6 +362,54 @@ impl Reader {
         shown.looks = Some(rows);
         self.let_go(&subject);
         self.due |= self.lacks(&subject);
+    }
+
+    /// The window draws the last `most` rows of each Subject (`last`): have as
+    /// many as the log does.
+    pub fn look_at_last(&mut self, most: usize) {
+        let shown = self.shown.iter().filter(|(_, shown)| shown.read.is_some());
+        let looks: Vec<_> = shown
+            .filter_map(|(subject, _)| {
+                let here = self.activity.here(subject);
+                let rows = self.last(subject, most).rows;
+                let start = || self.activity.starts_at(subject).map(BlockId::first);
+                let first = rows.first().map(|row| row.id).or_else(start)?;
+                let last = rows.last().map_or(first, |row| row.id);
+                Some((subject.clone(), (here.len() < most).then_some(first..=last)))
+            })
+            .collect();
+        for (subject, looks) in looks {
+            let shown = self.shown.get_mut(&subject).expect("it shows");
+            if shown.looks == looks {
+                continue;
+            }
+            shown.looks = looks;
+            self.let_go(&subject);
+            self.due |= self.lacks(&subject);
+        }
+    }
+
+    /// The last rows of `subject`, at most `most`, with none between them
+    /// missing.
+    pub fn last(&self, subject: &Subject, most: usize) -> Last<'_> {
+        let subject = self.now(subject);
+        let here = self.activity.here(&subject);
+        let older = || self.shown.get(&subject).into_iter().flat_map(|shown| &shown.older);
+        let live = self.activity.unseen(&subject);
+        let mut rows: Vec<_> = here.iter().rev().take(most).collect();
+        for page in older() {
+            let drawn = match &page.drawn {
+                Some(drawn) => drawn.blocks.as_slice(),
+                None if page.rows.is_empty() => &[],
+                None => break,
+            };
+            let last = drawn.iter().rev().take(most - rows.len());
+            rows.extend(last.map(|row| live.iter().find(|live| live.id == row.id).unwrap_or(row)));
+        }
+        rows.reverse();
+        let all = here.len() + older().map(|page| page.rows.len()).sum::<usize>();
+        let starts = self.starts_the_log(&subject) && rows.len() == all;
+        Last { rows, starts }
     }
 
     /// Whether the first row it shows of `subject` is the first there is.

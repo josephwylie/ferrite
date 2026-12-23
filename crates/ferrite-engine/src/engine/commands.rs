@@ -270,20 +270,6 @@ impl Engine {
                 let changed = self.worktrees_listed(*thread, listed.clone(), taken_at);
                 Ok(Some(Done::Changed { changed }))
             }
-            Op::LoadSubject {
-                thread,
-                subject,
-                retry,
-            } => {
-                let subject = subject.try_into().map_err(|_| unknown())?;
-                if *retry {
-                    self.retry_subject_history(*thread, &subject)
-                } else {
-                    self.ensure_subject_history(*thread, &subject)
-                }
-                .map(|changed| Some(Done::Changed { changed }))
-                .map_err(failed)
-            }
             Op::ShowSubject { thread, subject } => {
                 let subject = subject.try_into().map_err(|_| unknown())?;
                 self.set_visible_subject(*thread, subject);

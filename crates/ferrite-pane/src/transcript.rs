@@ -179,7 +179,7 @@ pub struct TranscriptPresentation<'a> {
     pub selection_scope: gpui::base::TextSelectionScopeId,
     pub thread: ThreadId,
     pub namespace: SharedString,
-    pub content_revision: (u64, u64),
+    pub content_revision: (u64, u64, u64),
     pub display_revision: u64,
     pub signal_status: Option<Status>,
     pub focused: bool,
@@ -285,6 +285,8 @@ pub struct Earlier {
     /// Whether the whole history can be copied out
     /// (`TranscriptEvent::CopyFullHistory`): the row offers it only then.
     pub copyable: bool,
+    /// Whether what came before is not here because it could not be read.
+    pub unread: bool,
 }
 
 /// A message in the chat that its agent has not read yet
@@ -511,7 +513,7 @@ impl TranscriptView {
                 selection_scope: gpui::base::TextSelectionScopeId::new(),
                 thread,
                 namespace,
-                content_revision: (0, 0),
+                content_revision: (0, 0, 0),
                 display_revision: 0,
                 signal_status: None,
                 focused: false,
@@ -856,6 +858,11 @@ impl TranscriptView {
     pub fn selection_document(&self) -> gpui::base::TextSelectionDocument {
         self.document.clone()
     }
+    /// Whether it has rows of its Subject to draw.
+    pub fn draws_rows(&self) -> bool {
+        !self.input.body.blocks.is_empty()
+    }
+
     pub(crate) fn transcript_focus(&self) -> FocusHandle {
         self.transcript_focus.clone()
     }
@@ -1777,7 +1784,7 @@ mod tests {
             }];
             view.update(cx, |view, cx| {
                 let presentation = super::TranscriptPresentation {
-                    content_revision: (1, 0),
+                    content_revision: (1, 0, 0),
                     skills: std::borrow::Cow::Borrowed(&commands),
                     ..view.input.presentation.clone()
                 };
@@ -1833,7 +1840,7 @@ mod tests {
         transcript.apply(Input::Prompt("Fix the tests".into()));
         view.update(cx, |view, cx| {
             let presentation = super::TranscriptPresentation {
-                content_revision: (1, 0),
+                content_revision: (1, 0, 0),
                 parent: Some(super::ParentLink {
                     title: "Ship it".into(),
                     machine: "mac".into(),
@@ -1891,7 +1898,7 @@ mod tests {
     ) {
         view.update(cx, |view, cx| {
             let presentation = super::TranscriptPresentation {
-                content_revision: (revision, 0),
+                content_revision: (revision, 0, 0),
                 workspace,
                 ..view.input.presentation.clone()
             };
@@ -1952,7 +1959,7 @@ mod tests {
     ) {
         view.update(cx, |view, cx| {
             let presentation = super::TranscriptPresentation {
-                content_revision: (revision, 0),
+                content_revision: (revision, 0, 0),
                 working: crate::pane::working_tail(crate::pane::WorkingFacts {
                     transcript,
                     thread: ferrite_core::ThreadId::new(1),

@@ -288,6 +288,7 @@ fn a_failed_tunnel_tells_the_window_why() {
             version: "0".into(),
         },
         capabilities: Vec::new(),
+        history: None,
     };
     let Err(error) = bridge.attach(hello) else {
         panic!("attached to nothing");
@@ -320,6 +321,7 @@ fn a_refused_session_tells_the_window_to_sign_in() {
             version: "0".into(),
         },
         capabilities: Vec::new(),
+        history: None,
     };
     let Err(error) = bridge.attach(hello) else {
         panic!("attached through a refused dial");

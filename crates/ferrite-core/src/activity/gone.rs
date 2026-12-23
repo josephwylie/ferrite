@@ -11,7 +11,7 @@ use crate::thread_log::page::Place;
 use crate::transcript::{join_sections, Block, BlockId, Body, Gist, InAnswer, Row, Transcript};
 
 /// What the rows a Subject let go of still say.
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Gone {
     /// In row order, and none of a row that is here.
     gists: Vec<Gist>,
@@ -24,7 +24,7 @@ pub struct Gone {
 
 /// What closes a run of rows. They may be told in any order, and a row more
 /// than once.
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct Closing {
     /// The last row that ended whatever was said before it.
     after: Option<BlockId>,
@@ -32,7 +32,7 @@ struct Closing {
     rows: Vec<Closes>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Closes {
     row: BlockId,
     /// The item it is of, which may yet be taken back.

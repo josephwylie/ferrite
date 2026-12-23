@@ -335,7 +335,7 @@ fn a_restart_and_a_stop_leave_no_hold_behind() {
     let harness = serve_configured(dir.clone(), None, Tuning::default(), holds(&system));
     let mut window = attach(&harness.address);
     let (thread, _provider) = open(&mut window, &harness);
-    window.watch(thread, None);
+    window.watch(thread);
     window.command(
         2,
         Op::Send {

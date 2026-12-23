@@ -125,6 +125,7 @@ pub(super) fn attach(
             version: env!("CARGO_PKG_VERSION").into(),
         },
         capabilities: Vec::new(),
+        history: None,
     };
     let bridge = machine.map(|machine| Bridge::for_machine(machine, settings_dir));
     let attached = match &bridge {

@@ -4,9 +4,10 @@
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
-use ferrite_core::activity::{PendingDecision, ToolTiming};
+use ferrite_core::activity::{ActivityView, Last, PendingDecision, ToolTiming};
 use ferrite_core::checkout::WorkspaceBinding;
 use ferrite_core::digest::Turn;
+use ferrite_core::pane_update::DRAWN_ROWS;
 use ferrite_core::prompt_queue::{Delivery, FollowUp, QueueItem};
 use ferrite_core::provider::Provider;
 use ferrite_core::transcript::Transcript;
@@ -51,7 +52,6 @@ pub(super) struct Facts {
     pub(super) resume_lost: bool,
     pub(super) recovered: usize,
     pub(super) wants_listing: bool,
-    pub(super) history_errors: HashMap<String, String>,
     pub(super) titling: bool,
 }
 
@@ -121,11 +121,6 @@ impl From<ThreadState> for Facts {
             recovered: state.recovered.len(),
             wants_listing: state.wants_listing,
             titling: state.titling,
-            history_errors: state
-                .history_errors
-                .into_iter()
-                .map(|error| (error.agent, error.error))
-                .collect(),
         }
     }
 }
@@ -181,12 +176,11 @@ impl HeldDigest {
 #[derive(Clone, Copy)]
 pub struct ThreadView<'a> {
     pub(super) thread: ThreadId,
-    pub(super) activity: ActivityView<'a>,
+    pub(super) history: &'a Follower,
     pub(super) facts: &'a Facts,
     /// The digest's answers, while this window does not hold the Activity.
     pub(super) stand_in: Option<&'a HeldDigest>,
     pub(super) digest: Option<&'a Digest>,
-    pub(super) loaded: bool,
 }
 
 impl<'a> ThreadView<'a> {
@@ -203,8 +197,47 @@ impl<'a> ThreadView<'a> {
         self.facts.permission_modes.clone()
     }
 
+    /// Who is in the Thread and how each Subject stands. Of a Transcript it
+    /// has only the newest page: what a Pane draws is `last`.
     pub fn activity(&self) -> ActivityView<'a> {
-        self.activity
+        self.history.reader().view()
+    }
+
+    /// The rows a Pane draws of `subject`: its last, none between them
+    /// missing.
+    pub fn last(&self, subject: &Subject) -> Last<'a> {
+        self.history.reader().last(subject, DRAWN_ROWS)
+    }
+
+    /// Another whenever `last` or `timing` of `subject` may say otherwise.
+    pub fn presentation_revision(&self, subject: &Subject) -> (u64, u64, u64) {
+        let subject = self.activity().subject(subject);
+        let (rows, timings) = subject.map_or((0, 0), |subject| subject.presentation_revision());
+        (rows, timings, self.history.paged())
+    }
+
+    /// Whether nothing was ever said in it, and this window knows that.
+    pub fn is_blank(&self) -> bool {
+        let last = self.last(&Subject::Main);
+        last.starts && last.rows.is_empty()
+    }
+
+    /// Whether it still offers adopting a CLI session: at rest, and no
+    /// conversation in it yet. One predicate for every surface that opens the
+    /// door, so no two can disagree.
+    pub fn offers_import(&self) -> bool {
+        self.last(&Subject::Main).starts && self.transcript().offers_import()
+    }
+
+    /// How long `call` of `subject` took, or since when it runs. `None`: it
+    /// was never measured.
+    pub fn timing(&self, subject: &Subject, call: &str) -> Option<ToolTiming> {
+        self.history.reader().timing(subject, call)
+    }
+
+    /// Why some of its history is not here, while it cannot be read.
+    pub fn history_unread(&self) -> Option<&'a str> {
+        self.history.unread()
     }
 
     pub fn store_error(&self) -> Option<&'a str> {
@@ -212,13 +245,13 @@ impl<'a> ThreadView<'a> {
     }
 
     pub fn transcript(&self) -> &'a Transcript {
-        self.activity.main().transcript()
+        self.activity().main().transcript()
     }
 
-    /// Whether the transcript holds this Thread's history: a window streams
-    /// it only once it draws the Thread, so until then it is empty.
+    /// Whether this window has the end of the Thread's history: it streams it
+    /// only once it draws the Thread, so until then there is none.
     pub fn history_loaded(&self) -> bool {
-        self.loaded
+        self.history.is_opened()
     }
 
     /// Which backend serves this Thread.
@@ -280,20 +313,19 @@ impl<'a> ThreadView<'a> {
         self.facts.suggestion.as_deref()
     }
 
-    /// What every window reads of this Thread away from its Transcript —
-    /// its Wall card, counts and finish — as the Server last sent it, else
-    /// folded here from the Activity: a Server too old to send digests
-    /// mirrors every open Thread whole.
     pub fn snooze(&self) -> Option<ferrite_core::snooze::Snooze> {
         self.facts.snooze
     }
 
+    /// What every window reads of this Thread away from its Transcript —
+    /// its Wall card, counts and finish — as the Server last sent it, else,
+    /// before the first comes, folded here from what the window holds.
     pub fn digest(&self) -> Cow<'a, Digest> {
         match self.digest {
             Some(digest) => Cow::Borrowed(digest),
             None => Cow::Owned(Digest::of(
                 self.thread,
-                self.activity,
+                self.activity(),
                 None,
                 ferrite_core::clock::instant(),
             )),
@@ -310,7 +342,7 @@ impl<'a> ThreadView<'a> {
     pub fn pending_decisions(&self) -> &'a [PendingDecision] {
         match self.stand_in {
             Some(held) => &held.pending,
-            None => self.activity.decisions(),
+            None => self.activity().decisions(),
         }
     }
 
@@ -334,7 +366,7 @@ impl<'a> ThreadView<'a> {
     pub fn prompt_title(&self) -> Option<String> {
         match self.stand_in {
             Some(held) => held.digest.prompt_title.clone(),
-            None => self.activity.main().prompt_title(),
+            None => self.activity().main().prompt_title(),
         }
     }
 
@@ -342,7 +374,7 @@ impl<'a> ThreadView<'a> {
     pub fn subagents(&self) -> usize {
         match self.stand_in {
             Some(held) => held.digest.subagents,
-            None => self.activity.children().len(),
+            None => self.activity().children().len(),
         }
     }
 
@@ -353,7 +385,7 @@ impl<'a> ThreadView<'a> {
         match self.stand_in {
             Some(held) => Some(held.turn.clone()),
             None => self
-                .activity
+                .activity()
                 .subject(subject)
                 .map(|subject| Turn::of(subject.transcript())),
         }
@@ -363,7 +395,7 @@ impl<'a> ThreadView<'a> {
     pub fn working_descendants(&self) -> usize {
         match self.stand_in {
             Some(held) => held.digest.working_descendants,
-            None => self.activity.working_descendants(),
+            None => self.activity().working_descendants(),
         }
     }
 
@@ -424,7 +456,7 @@ impl<'a> ThreadView<'a> {
     pub fn working(&self) -> bool {
         match self.stand_in {
             Some(held) => held.digest.working,
-            None => self.activity.main().busy(),
+            None => self.activity().main().busy(),
         }
     }
 
@@ -433,7 +465,7 @@ impl<'a> ThreadView<'a> {
     pub fn background_work(&self) -> bool {
         match self.stand_in {
             Some(held) => held.digest.background_work,
-            None => self.activity.background_work(),
+            None => self.activity().background_work(),
         }
     }
 
@@ -458,7 +490,7 @@ impl<'a> ThreadView<'a> {
     pub fn operator_turn(&self) -> bool {
         match self.stand_in {
             Some(held) => held.digest.operator_turn,
-            None => self.activity.main_operator_turn(),
+            None => self.activity().main_operator_turn(),
         }
     }
 
@@ -481,12 +513,6 @@ impl<'a> ThreadView<'a> {
 
     pub fn has_prompt_history(&self) -> bool {
         self.facts.has_prompt_history
-    }
-
-    /// The wall clocks of this Thread's tool calls, keyed by call id. Never
-    /// a guess: a call with no measured clock is absent.
-    pub fn tool_timings(&self) -> &'a HashMap<String, ToolTiming> {
-        self.activity.main().tool_timings()
     }
 
     /// The live Session's command menu (#23): what `/` offers in this

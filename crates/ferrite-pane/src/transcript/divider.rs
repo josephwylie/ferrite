@@ -31,6 +31,10 @@ pub(super) fn note_line(text: &str) -> gpui::Div {
 /// and why, `Copy full history` under them when the Thread's log can give it
 /// back, and a hairline between it and the history that is shown.
 pub(super) fn earlier_boundary(earlier: Option<Earlier>, view: Option<Entity<TranscriptView>>) -> AnyElement {
+    let says = match earlier.is_some_and(|earlier| earlier.unread) {
+        true => "Earlier messages couldn\u{2019}t be read from this Thread\u{2019}s log.",
+        false => "Earlier messages aren\u{2019}t shown here. This view keeps the latest.",
+    };
     let copy = earlier.filter(|earlier| earlier.copyable).and(view).map(|view| {
         pane::inline_button("earlier-copy", "Copy full history")
             .debug_selector(|| "earlier-copy".into())
@@ -54,7 +58,7 @@ pub(super) fn earlier_boundary(earlier: Option<Earlier>, view: Option<Entity<Tra
         .line_height(px(theme::LH_SM))
         .text_color(gpui::rgb(theme::TEXT_2))
         .text_center()
-        .child("Earlier messages aren\u{2019}t shown here. This view keeps the latest.")
+        .child(says)
         .children(copy)
         .child(div().w_full().h(px(theme::HAIRLINE_W)).bg(divider_line()))
         .into_any_element()

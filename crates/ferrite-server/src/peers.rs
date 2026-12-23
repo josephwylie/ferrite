@@ -414,6 +414,7 @@ fn unreached(failure: machine::Failure) -> PeerFailure {
         failure if failure.older_ferrited() => PeerFailure::Unsupported(
             "the machine's `ferrited` is older than `api-bridge`: update it there".into(),
         ),
+        machine::Failure::OtherVersion => PeerFailure::Unsupported(failure.to_string()),
         machine::Failure::Unreachable(said) => PeerFailure::Unreachable(said),
     }
 }

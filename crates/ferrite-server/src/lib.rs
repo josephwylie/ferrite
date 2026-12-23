@@ -25,12 +25,12 @@ use std::time::{Duration, Instant};
 use ferrite_engine::api::tools::Tools;
 use ferrite_engine::api::{Api, ApiError, Code};
 use ferrite_engine::engine::{Engine, Reopen};
-use ferrite_engine::connection::{self, ClientId, Connection, Heard, Ring};
+use ferrite_engine::connection::{self, ClientId, Connection, Heard, Lagged, Ring};
 use ferrite_core::disk::pump::{self, Excuse};
 use ferrite_core::doorbell::{self, Hears};
 use ferrite_core::link;
 use ferrite_core::protocol::{
-    self, Capability, ClientMessage, ClosedBy, Command, Done, ErrorCode, Op, ServerInfo,
+    self, Capability, ClientMessage, ClosedBy, Command, Done, ErrorCode, HistoryShape, Op, ServerInfo,
     ServerMessage, TaskAction, When, WireError, WireFile, WireHandle,
 };
 use ferrite_core::header::LoadError;
@@ -921,6 +921,7 @@ impl Server {
             if let ClientMessage::Hello {
                 generation,
                 capabilities,
+                history,
                 ..
             } = message
             {
@@ -935,8 +936,11 @@ impl Server {
                     self.instance.clone(),
                     protocol::ms_since(now, self.started),
                 );
-                if let ServerMessage::Welcome { capabilities, .. } = &mut welcome {
-                    capabilities.retain(|said| runs_endpoints || *said != Capability::Endpoints);
+                if let ServerMessage::Welcome { capabilities: ours, error, .. } = &mut welcome {
+                    ours.retain(|said| runs_endpoints || *said != Capability::Endpoints);
+                    if error.is_none() {
+                        *error = HistoryShape::refusal(history, &capabilities);
+                    }
                 }
                 let accepted = !matches!(welcome, ServerMessage::Welcome { error: Some(_), .. });
                 let _ = client.connection.send(welcome);
@@ -986,6 +990,12 @@ impl Server {
             ClientMessage::Unwatch { thread } => {
                 client.watching.remove(&thread);
             }
+            ClientMessage::ReadHistory { thread, question } => {
+                match client.connection.owe(thread, Some(question.number())) {
+                    Ok(owed) => self.engine.answer_window(thread, question, owed),
+                    Err(Lagged) => self.lagged(id),
+                }
+            }
             ClientMessage::Command(command) => self.command(id, command),
             ClientMessage::BrowserReply {
                 request,
@@ -1030,8 +1040,8 @@ impl Server {
     }
 
     /// Stream a Thread to a client: from the ring when it resumes this boot
-    /// within it, otherwise its history first, read from the log on a
-    /// thread of its own and sent in pieces as they come.
+    /// within it, otherwise what opens it first, which waits in its place
+    /// until that is read off the log.
     fn watch(&mut self, id: ClientId, thread: ThreadId, resume: Option<protocol::Resume>) {
         self.broadcast();
         let missed = resume
@@ -1044,23 +1054,17 @@ impl Server {
                 }
             }
             None => {
-                let Some(history) = self.engine.history(thread) else {
-                    return;
-                };
-                self.rings
-                    .entry(thread)
-                    .or_insert_with(|| Ring::after(history.seq()));
                 let Some(client) = self.clients.get(&id) else {
                     return;
                 };
-                if client
-                    .connection
-                    .history(thread, Box::new(move |send| history.send(send)))
-                    .is_err()
-                {
+                let Ok(owed) = client.connection.owe(thread, None) else {
                     self.lagged(id);
                     return;
-                }
+                };
+                let Some(seq) = self.engine.open_for_window(thread, owed) else {
+                    return;
+                };
+                self.rings.entry(thread).or_insert_with(|| Ring::after(seq));
             }
         }
         if let Some(client) = self.clients.get_mut(&id) {
@@ -1962,13 +1966,13 @@ impl Server {
         for message in messages {
             self.api.relay(&message);
             match &message {
-                ServerMessage::Input { thread, seq, .. } => {
+                ServerMessage::Input { thread, heard } => {
                     if let Some(ring) = self.rings.get_mut(thread) {
-                        ring.push(*seq, message.clone());
+                        ring.push(heard.seq, message.clone());
                     }
                 }
                 // A new Activity: a resume cannot cross its start.
-                ServerMessage::HistoryEnd { thread, seq, .. } => {
+                ServerMessage::Reset { thread, seq } => {
                     if let Some(ring) = self.rings.get_mut(thread) {
                         *ring = Ring::after(*seq);
                     }
@@ -1986,8 +1990,7 @@ impl Server {
             let scope = match &message {
                 ServerMessage::Input { thread, .. }
                 | ServerMessage::ToolDraft { thread, .. }
-                | ServerMessage::History { thread, .. }
-                | ServerMessage::HistoryEnd { thread, .. } => Some(*thread),
+                | ServerMessage::Reset { thread, .. } => Some(*thread),
                 _ => None,
             };
             let receivers: Vec<ClientId> = self

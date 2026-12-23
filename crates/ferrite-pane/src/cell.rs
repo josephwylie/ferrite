@@ -594,7 +594,7 @@ fn content(
         start: inputs
             .facts
             .as_ref()
-            .filter(|_| !sheet_up && pane.read(cx).is_main() && open.transcript().blocks().is_empty())
+            .filter(|_| !sheet_up && pane.read(cx).is_main() && open.is_blank())
             .map(|(project, _)| match project.clone() {
                 Some(project) => pane::Hero::Project(project),
                 None => pane::Hero::Scratch,

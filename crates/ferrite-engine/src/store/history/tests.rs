@@ -139,7 +139,7 @@ fn kinds_in(store: &Store, id: ThreadId) -> Vec<String> {
 }
 
 pub(super) fn read(store: &Store, id: ThreadId, cuts: Cuts) -> LogPages {
-    let mut pages = LogPages::of(store.log_file(id), Weak::new(), store.base_cost(), cuts);
+    let mut pages = LogPages::of(store.log_file(id), Weak::new(), cuts);
     pages.read_on(END).unwrap();
     pages
 }
@@ -318,6 +318,6 @@ fn pages_loaded_newest_first_show_what_a_full_replay_shows_across_many_seeds() {
 impl Store {
     /// `log_pages`, cut otherwise.
     pub(super) fn log_pages_cut(&self, id: ThreadId, writer: &ThreadWriter, cuts: Cuts) -> LogPages {
-        LogPages::of(self.log_file(id), writer.follow(), self.base_cost(), cuts)
+        LogPages::of(self.log_file(id), writer.follow(), cuts)
     }
 }

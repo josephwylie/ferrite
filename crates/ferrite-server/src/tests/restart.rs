@@ -134,7 +134,7 @@ fn a_restart_hands_a_turn_over_and_the_window_resumes_as_if_never_gone() {
     let harness = serve_in(dir.clone(), None);
     let mut window = attach(&harness.address);
     let (thread, provider) = open(&mut window, &harness);
-    window.watch(thread, None);
+    window.watch(thread);
     window.command(2, Op::Send { thread, text: "go".into(), prompt_id: None });
     told_prompts(&harness, 1);
     provider.send(text("BEFORE-RESTART ")).unwrap();
@@ -157,22 +157,14 @@ fn a_restart_hands_a_turn_over_and_the_window_resumes_as_if_never_gone() {
     // The provider runs on while no Server reads it.
     provider.send(text("AFTER-RESTART ")).unwrap();
 
-    let Window {
-        mut mirrors,
-        boot_id,
-        instance,
-        ..
-    } = window;
-    let after = mirrors.seq(thread).unwrap();
     let successor = serve_successor(harness, taken, &dir.join("next"));
     let mut back = attach(&successor.address);
     assert!(!marked(&dir), "the successor listens");
-    assert_eq!(back.boot_id, boot_id, "the same boot");
-    assert_ne!(back.instance, instance, "another Server process");
-    std::mem::swap(&mut back.mirrors, &mut mirrors);
-    back.watch(thread, Some(Resume { boot_id, after }));
+    assert_eq!(back.boot_id, window.boot_id, "the same boot");
+    assert_ne!(back.instance, window.instance, "another Server process");
+    back.go_on(window);
     back.until(heard(thread, "AFTER-RESTART"));
-    assert_eq!(back.histories, 0, "resumed from the ring");
+    assert_eq!(back.openings, 0, "resumed from the ring");
 
     assert_eq!(pending_handle(&mut back, thread, None), handle);
     let answered = back.command(5, allow(thread, &handle));
@@ -213,7 +205,7 @@ fn what_a_window_sends_again_across_a_restart_is_taken_once() {
     let harness = serve_in(dir.clone(), None);
     let mut window = attach(&harness.address);
     let (thread, provider) = open(&mut window, &harness);
-    window.watch(thread, None);
+    window.watch(thread);
     let send = Op::Send {
         thread,
         text: "ONCE-PROMPT".into(),
@@ -278,7 +270,7 @@ fn a_restart_that_cannot_relaunch_carries_on_here() {
     );
     let mut window = attach(&harness.address);
     let (thread, provider) = open(&mut window, &harness);
-    window.watch(thread, None);
+    window.watch(thread);
     window.command(2, Op::Send { thread, text: "go".into(), prompt_id: None });
     told_prompts(&harness, 1);
     provider.send(text("BEFORE ")).unwrap();
@@ -320,8 +312,8 @@ fn a_thread_not_frozen_in_time_ends_while_the_other_carries_on() {
     let (handed, handed_provider) = open(&mut window, &harness);
     let (left, left_provider) = open(&mut window, &harness);
     harness.spawn.parked.busy.lock().unwrap().insert(1);
-    window.watch(handed, None);
-    window.watch(left, None);
+    window.watch(handed);
+    window.watch(left);
     window.command(2, Op::Send { thread: handed, text: "go".into(), prompt_id: None });
     window.command(3, Op::Send { thread: left, text: "go".into(), prompt_id: None });
     told_prompts(&harness, 2);
@@ -340,8 +332,8 @@ fn a_thread_not_frozen_in_time_ends_while_the_other_carries_on() {
 
     let successor = serve_successor(harness, taken, &dir.join("next"));
     let mut back = attach(&successor.address);
-    back.watch(handed, None);
-    back.watch(left, None);
+    back.watch(handed);
+    back.watch(left);
     back.until(heard(handed, "CARRIED ON"));
     back.until(heard(left, "LEFT"));
     back.until(|window| {
@@ -391,7 +383,7 @@ fn a_session_left_out_ends_heard_to_its_last_word_before_the_hand_over() {
     let mut window = attach(&harness.address);
     let (left, provider) = open(&mut window, &harness);
     harness.spawn.parked.busy.lock().unwrap().insert(0);
-    window.watch(left, None);
+    window.watch(left);
     window.command(2, Op::Send { thread: left, text: "go".into(), prompt_id: None });
     told_prompts(&harness, 1);
     provider.send(text("WORKING ")).unwrap();
@@ -494,7 +486,7 @@ fn stop_now_still_ends_every_session() {
     let harness = start("stop-ends");
     let mut window = attach(&harness.address);
     let (thread, provider) = open(&mut window, &harness);
-    window.watch(thread, None);
+    window.watch(thread);
     window.command(2, Op::Send { thread, text: "go".into(), prompt_id: None });
     told_prompts(&harness, 1);
 

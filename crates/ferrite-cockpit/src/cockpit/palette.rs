@@ -438,7 +438,7 @@ impl CockpitView {
         let blank = match pane.identity {
             PaneIdentity::Draft(_) => pane.read(cx).composer.read(cx).is_empty(),
             PaneIdentity::Thread(thread) => {
-                pane::offers_import(self.cockpit.read(cx).thread(thread).map(|open| open.transcript()))
+                self.cockpit.read(cx).thread(thread).is_some_and(|open| open.offers_import())
             }
         };
         blank.then_some(pane.identity)

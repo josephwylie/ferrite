@@ -950,6 +950,7 @@ fn stale_request_after_replacement(replacement: Replacement) {
         h.control.sent(1).is_empty(),
         "restoration/replacement must not release a queued prompt"
     );
+    h.cockpit.set_visible_subject(h.thread, Subject::Subagent(alpha.clone()));
     let view = h.cockpit.thread(h.thread).unwrap();
     assert!(
         view.activity().decisions().is_empty(),
@@ -1011,182 +1012,86 @@ fn handover_preserves_child_history_and_rejects_old_provider_decisions() {
     stale_request_after_replacement(Replacement::Handover);
 }
 
-fn pump_until(h: &mut Harness, mut ready: impl FnMut(&Cockpit) -> bool) {
-    // These are persistence/replay acceptance checks, not throughput budgets.
-    // Parallel Windows runners can spend over five seconds flushing the tree.
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        h.cockpit.pump();
-        if ready(&h.cockpit) {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "background history did not settle ({} children observed)",
-            h.cockpit
-                .thread(h.thread)
-                .unwrap()
-                .activity()
-                .children()
-                .len()
-        );
-        std::thread::sleep(Duration::from_millis(1));
+/// Two children that finished long ago, each with one paragraph. Whoever is
+/// not shown has no rows here.
+fn finished_children(h: &mut Harness) -> [AgentKey; 2] {
+    let children = ["first", "second"].map(|name| {
+        let key = h.child(name);
+        let text = format!("PREFIX OF {name}\n\n");
+        h.content(0, &key, &format!("{name}-prefix"), ExecutionEvent::Text { text });
+        h.content(0, &key, &format!("{name}-end"), child_ended());
+        key
+    });
+    h.cockpit.pump();
+    for key in &children {
+        assert_eq!(h.said_by(key), None, "nobody shows it");
     }
+    children
 }
 
-/// Fill the default 128-child transcript cache, then view child 129 to evict
-/// the oldest idle child. Every child's metadata and log remain available.
-fn evicted_oldest(h: &mut Harness) -> AgentKey {
-    let mut children = Vec::new();
-    for index in 0..129 {
-        let key = h.child(&format!("cache-child-{index}"));
-        h.content(
-            0,
-            &key,
-            &format!("prefix-{index}"),
-            ExecutionEvent::Text {
-                text: format!("FROZEN PREFIX {index}\n\n"),
-            },
-        );
-        h.content(0, &key, &format!("finished-{index}"), child_ended());
-        children.push(key);
+impl Harness {
+    fn show(&mut self, key: &AgentKey) {
+        self.cockpit.set_visible_subject(self.thread, Subject::Subagent(key.clone()));
     }
-    let thread = h.thread;
-    let last = Subject::Subagent(children.last().unwrap().clone());
-    pump_until(h, |cockpit| {
-        let view = cockpit.thread(thread).unwrap().activity();
-        view.children().len() == 129 && view.subject(&last).unwrap().status() == AgentStatus::Idle
-    });
-    assert!(!h
-        .cockpit
-        .thread(thread)
-        .unwrap()
-        .activity()
-        .subject(&last)
-        .unwrap()
-        .retained());
-    assert!(h.cockpit.ensure_subject_history(thread, &last).unwrap());
-    assert!(
-        !h.cockpit.ensure_subject_history(thread, &last).unwrap(),
-        "a pending read must not be queued twice"
-    );
-    pump_until(h, |cockpit| {
-        let view = cockpit.thread(thread).unwrap().activity();
-        let last = view.subject(&last).unwrap();
-        last.retained() && text(last.transcript()).contains("FROZEN PREFIX 128")
-    });
-    let first = children.remove(0);
-    let view = h.cockpit.thread(thread).unwrap().activity();
-    let first_view = view.subject(&Subject::Subagent(first.clone())).unwrap();
-    assert!(!first_view.retained());
-    assert!(text(first_view.transcript()).is_empty());
-    assert_eq!(view.children().len(), 129);
-    first
+
+    fn says(&mut self, key: &AgentKey, id: &str, words: &str) {
+        self.content(0, key, id, ExecutionEvent::Text { text: format!("{words}\n\n") });
+    }
+
+    /// What a Pane reads of `key`: `None` while none shows it.
+    fn said_by(&self, key: &AgentKey) -> Option<String> {
+        let view = self.cockpit.thread(self.thread).unwrap().activity();
+        let child = view.subject(&Subject::Subagent(key.clone())).unwrap();
+        child.retained().then(|| text(child.transcript()))
+    }
+
+    fn took(&self, key: &AgentKey, call: &str) -> Option<Duration> {
+        let subject = Subject::Subagent(key.clone());
+        match self.cockpit.thread(self.thread).unwrap().timing(&subject, call) {
+            Some(ferrite_core::activity::ToolTiming::Done(took)) => Some(took),
+            _ => None,
+        }
+    }
 }
 
 #[test]
-fn evicted_child_history_merges_frozen_prefix_and_live_tail_once_without_changing_runtime() {
+fn a_child_that_is_shown_has_what_it_said_before_and_since_and_runs_as_it_did() {
     let mut h = Harness::new();
-    let key = evicted_oldest(&mut h);
+    let [key, other] = finished_children(&mut h);
     let subject = Subject::Subagent(key.clone());
-    h.content(
-        0,
-        &key,
-        "working-before-read",
-        ExecutionEvent::Text {
-            text: "PRE CHECKPOINT\n\n".to_owned(),
-        },
-    );
-    h.child_decision(0, &key, "history-still-waiting");
+    h.says(&key, "before", "BEFORE IT SHOWS");
+    h.child_decision(0, &key, "still-waiting");
     h.cockpit.pump();
-    let thread = h.thread;
-    let before = h.cockpit.thread(thread).unwrap().activity();
-    let before_subject = before.subject(&subject).unwrap();
-    assert!(before_subject.busy());
-    assert_eq!(before_subject.status(), AgentStatus::Waiting);
-    let handle = before.decisions()[0].handle.clone();
+    let handle = h.cockpit.thread(h.thread).unwrap().activity().decisions()[0].handle.clone();
 
-    assert!(h.cockpit.ensure_subject_history(thread, &subject).unwrap());
-    h.content(
-        0,
-        &key,
-        "after-checkpoint",
-        ExecutionEvent::Text {
-            text: "LIVE AFTER CHECKPOINT\n\n".to_owned(),
-        },
-    );
-    pump_until(&mut h, |cockpit| {
-        let view = cockpit.thread(thread).unwrap().activity();
-        let child = view.subject(&subject).unwrap();
-        child.retained()
-            && text(child.transcript()).contains("FROZEN PREFIX 0")
-            && text(child.transcript()).contains("LIVE AFTER CHECKPOINT")
-    });
-    let view = h.cockpit.thread(thread).unwrap().activity();
+    h.show(&key);
+    h.says(&key, "since", "SINCE IT SHOWS");
+    h.cockpit.pump();
+
+    assert_eq!(h.said_by(&key).as_deref(), Some("PREFIX OF first\nBEFORE IT SHOWS\nSINCE IT SHOWS"));
+    let view = h.cockpit.thread(h.thread).unwrap().activity();
     let child = view.subject(&subject).unwrap();
-    assert_eq!(
-        text(child.transcript()),
-        "FROZEN PREFIX 0\nPRE CHECKPOINT\nLIVE AFTER CHECKPOINT"
-    );
     assert!(child.busy());
     assert!(child.fresh());
     assert_eq!(child.status(), AgentStatus::Waiting);
     assert_eq!(view.decisions().len(), 1);
     assert_eq!(view.decisions()[0].handle, handle);
     assert!(h.control.sent(0).is_empty(), "viewing cannot send a prompt");
-    assert!(!h
-        .cockpit
-        .ensure_subject_history(thread, &Subject::Main)
-        .unwrap());
+
+    h.show(&other);
+    assert_eq!(h.said_by(&other).as_deref(), Some("PREFIX OF second"));
+    assert_eq!(h.said_by(&key), None, "the Pane left it");
 }
 
 #[test]
-fn tool_durations_survive_eviction_and_history_reload() {
-    use ferrite_core::activity::ToolTiming;
-
+fn how_long_a_childs_call_took_is_known_once_it_shows() {
     let mut h = Harness::new();
     let key = h.child("timed-child");
-    let subject = Subject::Subagent(key.clone());
-    h.content(
-        0,
-        &key,
-        "local-start",
-        ExecutionEvent::ToolStarted {
-            id: "local".into(),
-            name: "Bash".into(),
-            input: json!({}),
-        },
-    );
-    // Keep every child Working so selecting the overflow child evicts the
-    // oldest, including its still-running locally measured tool.
-    let mut last = key.clone();
-    for index in 0..128 {
-        last = h.child(&format!("working-{index}"));
-        h.content(
-            0,
-            &last,
-            "working",
-            ExecutionEvent::Text {
-                text: "WORKING".into(),
-            },
-        );
-    }
-    let last_subject = Subject::Subagent(last.clone());
-    let thread = h.thread;
-    pump_until(&mut h, |cockpit| {
-        let view = cockpit.thread(thread).unwrap().activity();
-        view.children().len() == 129
-            && view.subject(&last_subject).unwrap().status() == AgentStatus::Working
-    });
-    assert!(!h
-        .cockpit
-        .thread(thread)
-        .unwrap()
-        .activity()
-        .subject(&last_subject)
-        .unwrap()
-        .retained());
-
+    let started = ExecutionEvent::ToolStarted {
+        id: "local".into(),
+        name: "Bash".into(),
+        input: json!({}),
+    };
     let completed = |id: &str, duration_ms| ExecutionEvent::ToolCompleted {
         id: id.into(),
         output: String::new(),
@@ -1198,288 +1103,97 @@ fn tool_durations_survive_eviction_and_history_reload() {
             duration_ms,
         },
     };
-    h.content(
-        0,
-        &last,
-        "never-retained-done",
-        completed("native", Some(17)),
-    );
+    h.content(0, &key, "local-start", started);
     h.cockpit.pump();
-    assert!(h
-        .cockpit
-        .ensure_subject_history(thread, &last_subject)
-        .unwrap());
-    pump_until(&mut h, |cockpit| {
-        cockpit
-            .thread(thread)
-            .unwrap()
-            .activity()
-            .subject(&last_subject)
-            .unwrap()
-            .retained()
-    });
-    let view = h.cockpit.thread(thread).unwrap().activity();
-    assert!(
-        matches!(
-            view.subject(&last_subject).unwrap().timings().get("native"),
-            Some(ToolTiming::Done(elapsed)) if *elapsed == Duration::from_millis(17)
-        ),
-        "never-retained native durations must be recoverable from disk"
-    );
-    let child = view.subject(&subject).unwrap();
-    assert!(!child.retained());
-    assert!(matches!(
-        child.timings().get("local"),
-        Some(ToolTiming::Running(_))
-    ));
-    let minimum_elapsed =
-        Duration::from_millis(child.timings()["local"].elapsed().as_millis() as u64);
-
+    let waited = Duration::from_millis(20);
+    std::thread::sleep(waited);
     h.content(0, &key, "native-done", completed("native", Some(42)));
     h.content(0, &key, "local-done", completed("local", None));
     h.content(0, &key, "finished", child_ended());
     h.cockpit.pump();
-    assert!(h
-        .cockpit
-        .thread(thread)
-        .unwrap()
-        .activity()
-        .subject(&subject)
-        .unwrap()
-        .timings()
-        .is_empty());
 
-    assert!(h.cockpit.ensure_subject_history(thread, &subject).unwrap());
-    pump_until(&mut h, |cockpit| {
-        cockpit
-            .thread(thread)
-            .unwrap()
-            .activity()
-            .subject(&subject)
-            .unwrap()
-            .retained()
-    });
-    let view = h.cockpit.thread(thread).unwrap().activity();
-    let child = view.subject(&subject).unwrap();
-    assert!(
-        matches!(
-            child.timings().get("native"),
-            Some(ToolTiming::Done(elapsed)) if *elapsed == Duration::from_millis(42)
-        ),
-        "an evicted child's native duration must survive history reload"
-    );
-    assert!(
-        matches!(
-            child.timings().get("local"),
-            Some(ToolTiming::Done(elapsed)) if *elapsed >= minimum_elapsed
-        ),
-        "the clock started before eviction must be persisted on completion"
-    );
-    assert!(h.control.sent(0).is_empty());
+    h.show(&key);
+    assert_eq!(h.took(&key, "native"), Some(Duration::from_millis(42)));
+    let took = h.took(&key, "local");
+    assert!(took.is_some_and(|took| took >= waited), "{took:?}");
+    h.cockpit.set_visible_subject(h.thread, Subject::Main);
+    h.show(&key);
+    assert_eq!(h.took(&key, "local"), took, "read again, it says the same");
 }
 
 #[test]
-fn a_rename_leaves_a_history_read_in_flight_whole() {
+fn a_child_shown_after_a_rename_is_whole() {
     let mut h = Harness::new();
-    let key = evicted_oldest(&mut h);
-    let subject = Subject::Subagent(key.clone());
-    let thread = h.thread;
-    assert!(h.cockpit.ensure_subject_history(thread, &subject).unwrap());
-    h.cockpit
-        .rename_thread(thread, "renamed during read").now()
-        .unwrap();
-    h.content(
-        0,
-        &key,
-        "after-rename",
-        ExecutionEvent::Text {
-            text: "AFTER THE RENAME\n\n".to_owned(),
-        },
-    );
-    pump_until(&mut h, |cockpit| {
-        let child = cockpit
-            .thread(thread)
-            .unwrap()
-            .activity()
-            .subject(&subject)
-            .unwrap();
-        child.retained() && text(child.transcript()).contains("AFTER THE RENAME")
-    });
-    let child = h
-        .cockpit
-        .thread(thread)
-        .unwrap()
-        .activity()
-        .subject(&subject)
-        .unwrap();
-    assert_eq!(
-        text(child.transcript()),
-        "FROZEN PREFIX 0\nAFTER THE RENAME"
-    );
+    let [key, _] = finished_children(&mut h);
+    h.cockpit.rename_thread(h.thread, "renamed before it is read").now().unwrap();
+    h.show(&key);
+    h.says(&key, "after-rename", "AFTER THE RENAME");
+    h.cockpit.pump();
+    assert_eq!(h.said_by(&key).as_deref(), Some("PREFIX OF first\nAFTER THE RENAME"));
 }
 
 #[test]
-fn watchdog_replacement_invalidates_pending_history_read_before_a_new_read() {
+fn a_child_that_shows_goes_on_showing_as_the_watchdog_replaces_its_session() {
     let mut h = Harness::new();
-    let key = evicted_oldest(&mut h);
-    let subject = Subject::Subagent(key.clone());
-    let thread = h.thread;
-    let generation = h.cockpit.thread(thread).unwrap().activity().generation();
-    assert!(h.cockpit.ensure_subject_history(thread, &subject).unwrap());
+    let [key, _] = finished_children(&mut h);
+    let generation = h.cockpit.thread(h.thread).unwrap().activity().generation();
+    h.show(&key);
     h.cockpit.watch_memory(Box::new(OverBudget), 1);
     assert_eq!(h.cockpit.sweep().len(), 1);
     h.cockpit.pump();
-    let view = h.cockpit.thread(thread).unwrap().activity();
+    let view = h.cockpit.thread(h.thread).unwrap().activity();
     assert_ne!(view.generation(), generation);
-    assert!(
-        !view.subject(&subject).unwrap().retained(),
-        "the previous Session generation cannot repopulate the cache"
-    );
-    assert!(h.cockpit.ensure_subject_history(thread, &subject).unwrap());
-    pump_until(&mut h, |cockpit| {
-        let child = cockpit
-            .thread(thread)
-            .unwrap()
-            .activity()
-            .subject(&subject)
-            .unwrap();
-        child.retained() && text(child.transcript()).contains("FROZEN PREFIX 0")
-    });
-    let child = h
-        .cockpit
-        .thread(thread)
-        .unwrap()
-        .activity()
-        .subject(&subject)
-        .unwrap();
-    assert_eq!(text(child.transcript()), "FROZEN PREFIX 0");
+    let child = view.subject(&Subject::Subagent(key.clone())).unwrap();
     assert!(!child.busy());
     assert!(!child.fresh());
+    assert_eq!(h.said_by(&key).as_deref(), Some("PREFIX OF first"));
     assert!(h.control.sent(1).is_empty());
 }
 
 #[test]
-fn aliasing_evicted_history_into_a_retained_child_recovers_both_prefixes_and_live_decision() {
-    // Cover selection both before and after the identity join. The selected
-    // case covers both an outstanding read and a read completed before the join,
-    // without relying on disk-thread scheduling. The unselected case needs its evicted prefix.
-    for (select_before_alias, finish_read_before_alias) in
-        [(false, false), (true, false), (true, true)]
-    {
+fn two_names_of_one_child_show_what_was_said_under_each_and_its_live_decision() {
+    for shown_before in [false, true] {
         let mut h = Harness::new();
-        let source = evicted_oldest(&mut h);
-        let canonical = AgentKey::new(Provider::Codex, "main-0", "cache-child-1");
-        let source_subject = Subject::Subagent(source.clone());
-        let canonical_subject = Subject::Subagent(canonical.clone());
-        let thread = h.thread;
-        assert!(h
-            .cockpit
-            .thread(thread)
-            .unwrap()
-            .activity()
-            .subject(&canonical_subject)
-            .unwrap()
-            .retained());
-        h.content(
-            0,
-            &canonical,
-            "canonical-live",
-            ExecutionEvent::Text {
-                text: "CANONICAL LIVE\n\n".to_owned(),
-            },
-        );
-        h.content(
-            0,
-            &source,
-            "source-live",
-            ExecutionEvent::Text {
-                text: "SOURCE LIVE\n\n".to_owned(),
-            },
-        );
+        let [source, canonical] = finished_children(&mut h);
+        h.says(&canonical, "canonical-live", "CANONICAL LIVE");
+        h.says(&source, "source-live", "SOURCE LIVE");
         h.child_decision(0, &source, "alias-still-waiting");
         h.cockpit.pump();
-        let handle = h.cockpit.thread(thread).unwrap().activity().decisions()[0]
-            .handle
-            .clone();
-        if select_before_alias {
-            assert!(h
-                .cockpit
-                .ensure_subject_history(thread, &source_subject)
-                .unwrap());
+        let handle = h.cockpit.thread(h.thread).unwrap().activity().decisions()[0].handle.clone();
+        if shown_before {
+            h.show(&source);
         }
-        if finish_read_before_alias {
-            pump_until(&mut h, |cockpit| {
-                cockpit
-                    .thread(thread)
-                    .unwrap()
-                    .activity()
-                    .subject(&source_subject)
-                    .unwrap()
-                    .retained()
-            });
-        }
-        h.control.activity(
-            0,
-            ActivityEvent::Alias {
-                from: source.clone(),
-                to: canonical.clone(),
-            },
-        );
-        h.content(
-            0,
-            &canonical,
-            "after-alias",
-            ExecutionEvent::Text {
-                text: "TAIL AFTER ALIAS\n\n".to_owned(),
-            },
-        );
-        pump_until(&mut h, |cockpit| {
-            let view = cockpit.thread(thread).unwrap().activity();
-            let child = view.subject(&canonical_subject).unwrap();
-            child.retained()
-                && text(child.transcript()).contains("FROZEN PREFIX 0")
-                && text(child.transcript()).contains("FROZEN PREFIX 1\n")
-                && text(child.transcript()).contains("TAIL AFTER ALIAS")
-        });
-        let view = h.cockpit.thread(thread).unwrap().activity();
-        let child = view.subject(&canonical_subject).unwrap();
+        let (from, to) = (source.clone(), canonical.clone());
+        h.control.activity(0, ActivityEvent::Alias { from, to });
+        h.says(&canonical, "after-alias", "AFTER ALIAS");
+        h.cockpit.pump();
+        h.show(&canonical);
+
         assert_eq!(
-            text(child.transcript()),
-            "FROZEN PREFIX 0\nFROZEN PREFIX 1\nCANONICAL LIVE\nSOURCE LIVE\nTAIL AFTER ALIAS",
-            "selection before alias: {select_before_alias}, read completed: {finish_read_before_alias}"
+            h.said_by(&canonical).as_deref(),
+            Some("PREFIX OF first\nPREFIX OF second\nCANONICAL LIVE\nSOURCE LIVE\nAFTER ALIAS"),
+            "shown before: {shown_before}"
         );
-        assert_eq!(view.canonical_subject(&source_subject), canonical_subject);
-        assert_eq!(view.children().len(), 128);
+        let [source, canonical] = [source, canonical].map(Subject::Subagent);
+        let view = h.cockpit.thread(h.thread).unwrap().activity();
+        assert_eq!(view.canonical_subject(&source), canonical);
+        assert_eq!(view.children().len(), 1);
+        let child = view.subject(&canonical).unwrap();
         assert!(child.busy());
-        assert!(child.fresh());
         assert_eq!(child.status(), AgentStatus::Waiting);
         assert_eq!(view.decisions().len(), 1);
         assert_eq!(view.decisions()[0].handle, handle);
-        assert_eq!(view.decisions()[0].subject, Some(canonical_subject));
-        assert!(h.control.sent(0).is_empty());
-        assert!(h.control.replies(0).is_empty());
-        assert!(h
-            .cockpit
-            .respond_decision(thread, &handle, allow()).now()
-            .unwrap());
-        assert_eq!(
-            h.control.replies(0),
-            [Reply {
-                id: "alias-still-waiting".to_owned(),
-                answer: allow(),
-                succeeded: true,
-            }]
-        );
+        assert_eq!(view.decisions()[0].subject, Some(canonical));
+        assert!(h.cockpit.respond_decision(h.thread, &handle, allow()).now().unwrap());
+        let reply = Reply { id: "alias-still-waiting".to_owned(), answer: allow(), succeeded: true };
+        assert_eq!(h.control.replies(0), [reply]);
     }
 }
 
 #[test]
-fn child_history_reload_cannot_restore_old_labels_or_reattach_a_detached_child() {
+fn a_child_that_shows_is_called_as_it_was_last_and_stays_detached() {
     let mut h = Harness::new();
-    let key = evicted_oldest(&mut h);
-    let subject = Subject::Subagent(key.clone());
-    let thread = h.thread;
-    assert!(h.cockpit.ensure_subject_history(thread, &subject).unwrap());
+    let [key, _] = finished_children(&mut h);
     let mut latest = AgentInfo::new(key.clone());
     latest.parent = Some(Subject::Main);
     latest.name = Some("Updated provider name".to_owned());
@@ -1487,61 +1201,19 @@ fn child_history_reload_cannot_restore_old_labels_or_reattach_a_detached_child()
     latest.coverage = TranscriptCoverage::Live;
     h.control.activity(0, ActivityEvent::Discovered(latest));
     h.cockpit.pump();
-    pump_until(&mut h, |cockpit| {
-        let child = cockpit
-            .thread(thread)
-            .unwrap()
-            .activity()
-            .subject(&subject)
-            .unwrap();
-        child.retained() && text(child.transcript()).contains("FROZEN PREFIX 0")
-    });
-    let children = h.cockpit.thread(thread).unwrap().activity().children();
+    h.show(&key);
+    let children = h.cockpit.thread(h.thread).unwrap().activity().children();
     let child = children.iter().find(|child| child.key() == &key).unwrap();
     assert_eq!(child.info().name.as_deref(), Some("Updated provider name"));
-    assert_eq!(
-        child.info().description.as_deref(),
-        Some("Current task description")
-    );
+    assert_eq!(child.info().description.as_deref(), Some("Current task description"));
 
-    // Viewing the next evicted child makes this idle child evicted again.
-    let next = Subject::Subagent(AgentKey::new(Provider::Codex, "main-0", "cache-child-1"));
-    assert!(h.cockpit.ensure_subject_history(thread, &next).unwrap());
-    pump_until(&mut h, |cockpit| {
-        cockpit
-            .thread(thread)
-            .unwrap()
-            .activity()
-            .subject(&next)
-            .unwrap()
-            .retained()
-    });
-    assert!(!h
-        .cockpit
-        .thread(thread)
-        .unwrap()
-        .activity()
-        .subject(&subject)
-        .unwrap()
-        .retained());
-    assert!(h.cockpit.ensure_subject_history(thread, &subject).unwrap());
-    h.control
-        .activity(0, ActivityEvent::Detached { key: key.clone() });
+    h.control.activity(0, ActivityEvent::Detached { key: key.clone() });
     h.cockpit.pump();
-    pump_until(&mut h, |cockpit| {
-        let child = cockpit
-            .thread(thread)
-            .unwrap()
-            .activity()
-            .subject(&subject)
-            .unwrap();
-        child.retained() && text(child.transcript()).contains("FROZEN PREFIX 0")
-    });
-    let view = h.cockpit.thread(thread).unwrap().activity();
+    let view = h.cockpit.thread(h.thread).unwrap().activity();
     assert!(view.children().iter().all(|child| child.key() != &key));
-    let child = view.subject(&subject).unwrap();
+    let child = view.subject(&Subject::Subagent(key.clone())).unwrap();
     assert!(!child.busy());
     assert!(!child.fresh());
     assert_eq!(child.coverage(), TranscriptCoverage::Unavailable);
-    assert_eq!(text(child.transcript()), "FROZEN PREFIX 0");
+    assert_eq!(h.said_by(&key).as_deref(), Some("PREFIX OF first"));
 }

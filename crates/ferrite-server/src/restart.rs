@@ -182,6 +182,7 @@ fn attach(address: &Path, patience: Duration) -> io::Result<(Client, Process)> {
             version: env!("CARGO_PKG_VERSION").into(),
         },
         capabilities: Vec::new(),
+        history: None,
     };
     let attached = Client::attach_within(address, hello, patience)?;
     let process = Process::welcomed(&attached.welcome)

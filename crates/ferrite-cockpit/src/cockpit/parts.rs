@@ -27,6 +27,7 @@
 
 use std::collections::HashMap;
 
+use ferrite_core::activity::Subject;
 use ferrite_core::roster::PaneIdentity;
 use gpui::{
     div, prelude::*, AnyElement, AnyView, Context, Div, Entity, StyleRefinement, Window,
@@ -547,8 +548,8 @@ impl CockpitView {
         let began = self.panel.side_chat.read(cx).began(thread);
         ThreadInputs {
             side_chat_empty: began.zip(open).is_some_and(|(began, open)| {
-                let blocks = open.transcript().blocks();
-                open.history_loaded() && began.inherited(blocks) == blocks.len()
+                let rows = open.last(&Subject::Main).rows;
+                open.history_loaded() && began.inherited(&rows) == rows.len()
             }),
             facts: self
                 .facts

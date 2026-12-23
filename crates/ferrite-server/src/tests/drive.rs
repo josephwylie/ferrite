@@ -17,6 +17,7 @@ fn attach_driven(address: &Path) -> Client {
                 version: "0".into(),
             },
             capabilities: vec![Capability::Driven],
+            history: None,
         },
     )
     .unwrap()

@@ -2,16 +2,29 @@
 //! come over a link, some way behind; its log is read by a worker, some way
 //! behind that; and it may open at any moment of the Thread's life, and open
 //! again while an answer to the one before is still on its way.
+//!
+//! It is the app's own: what the Server sends waits in a `Connection`, each
+//! message crosses as the line it is encoded in, and the window is a `Follower`.
+//! Only the socket and the pump are played.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::time::Instant;
 
 use ferrite_core::activity::{Activity, ActivityUpdate, ActivityView, Live, Reader, Subject};
+use ferrite_core::clock;
+use ferrite_core::protocol::{self, ClientMessage, Follower, ServerMessage, Told};
 use ferrite_core::thread_log::heard::Heard;
-use ferrite_core::thread_log::page::{Answer, Opening, Place, Question};
+use ferrite_core::thread_log::page::{Place, Question};
 use ferrite_core::transcript::{Block, BlockId};
+use ferrite_core::ThreadId;
 
-use super::check::{linked, roster, subjects, Report};
-use super::{Cuts, LogPages, END};
+use super::check::{roster, subjects, Report};
+use super::{Cuts, LogPages};
+use crate::connection::{Connection, Owed, Ring};
+use crate::engine::{answer, opening, tell};
+
+const THREAD: ThreadId = ThreadId::new(1);
+const BOOT: &str = "a boot";
 
 /// How far apart a Thread, what reads its log, and a window are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +37,9 @@ pub(super) struct Link {
     /// Answers overtake what was sent before them, wait for what is sent
     /// after, come twice, or are lost.
     pub astray: bool,
+    /// Now and then what the Thread heard never comes, and the window has to
+    /// see that it did not.
+    pub loses: bool,
 }
 
 const fn link(behind: usize, worker: usize) -> Link {
@@ -31,6 +47,7 @@ const fn link(behind: usize, worker: usize) -> Link {
         behind,
         worker,
         astray: false,
+        loses: false,
     }
 }
 
@@ -38,8 +55,17 @@ const fn link(behind: usize, worker: usize) -> Link {
 pub(super) const IN_TURN: [Link; 5] =
     [link(0, 0), link(3, 0), link(2, 4), link(17, 9), link(0, 1)];
 
-pub(super) const LINKS: [Link; 7] = [
+pub(super) const LINKS: [Link; 9] = [
     link(0, 0),
+    Link {
+        loses: true,
+        ..link(4, 1)
+    },
+    Link {
+        loses: true,
+        astray: true,
+        ..link(0, 3)
+    },
     Link {
         astray: true,
         ..link(0, 0)
@@ -61,17 +87,18 @@ pub(super) struct Answers {
     pub dropped: usize,
 }
 
-enum Sent {
-    Heard(Heard),
-    Opened(Opening),
-    Answered(Answer),
+/// The Server's end, as a window asks something of it.
+pub(super) struct Serves<'a> {
+    pub reader: &'a Reader,
+    /// Where its log ends.
+    pub end: Place,
 }
 
 enum Job {
-    /// Open the Thread, which stood so as it was asked.
-    Open(Live),
+    /// Open the Thread, which was so at that `seq`.
+    Open(Live, u64, Owed),
     /// Answer what was asked where the log ended there.
-    Answer(Question, Place),
+    Answer(Question, Place, Owed),
 }
 
 /// How many rows a window shows at once.
@@ -81,29 +108,37 @@ pub(super) const VIEWPORT: usize = 3;
 /// updates tell it and no more.
 type Drawn = BTreeMap<Subject, BTreeMap<BlockId, Option<Block>>>;
 
-/// One window, and the Store's side that answers it.
+/// One window, and the Server's side that answers it.
 pub(super) struct Paged {
     pub cuts: Cuts,
     most: usize,
     link: Link,
     history: LogPages,
-    /// `None` until what opens it comes.
-    reader: Option<Reader>,
-    /// What it heard until then.
-    waits: Vec<Heard>,
+    follower: Follower,
     window: Drawn,
     /// The first row the window looks at, of each Subject it scrolled.
     looks: BTreeMap<Subject, BlockId>,
+    /// The Server's clock zero.
+    boot: Instant,
+    /// That of the last input the Thread was told as.
+    seq: u64,
+    /// What a window that comes back missed.
+    ring: Ring,
+    sends: Connection,
     /// What the worker has still to do, each with how much the Thread hears
     /// before it does.
     jobs: VecDeque<(usize, Job)>,
-    /// On its way, the oldest first.
-    sent: VecDeque<Sent>,
-    /// An answer that comes when more was sent.
-    late: Option<Answer>,
-    /// How many answers on their way are to a question it asked again since.
-    stale: usize,
+    /// An answer that overtook all that waits.
+    early: Option<ServerMessage>,
+    /// One that comes when more was sent.
+    late: Option<ServerMessage>,
+    /// An input the link lost. A line is lost once another comes after it: the
+    /// last of all is only late.
+    lost: Option<ServerMessage>,
+    /// The question whose answer it waits for.
+    last: Option<u64>,
     asked: usize,
+    came: usize,
     pub answers: Answers,
     /// For each Subject that shows, how many rows were not here then. Whatever
     /// it hears later, no more than those may be missing.
@@ -112,29 +147,36 @@ pub(super) struct Paged {
 
 impl Paged {
     pub fn open(
-        mut history: LogPages,
+        history: LogPages,
         (cuts, most): (Cuts, usize),
         link: Link,
+        serves: &Serves,
     ) -> Self {
-        let opening = linked(history.opening(None).unwrap()).unwrap();
+        let mut follower = Follower::default();
+        follower.watch();
         let mut paged = Self {
             cuts,
             most,
             link,
             history,
-            reader: None,
-            waits: Vec::new(),
+            follower,
             window: BTreeMap::new(),
             looks: BTreeMap::new(),
+            boot: clock::instant(),
+            seq: 0,
+            ring: Ring::default(),
+            sends: Connection::unserved(),
             jobs: VecDeque::new(),
-            sent: VecDeque::new(),
+            early: None,
             late: None,
-            stale: 0,
+            lost: None,
+            last: None,
             asked: 0,
+            came: 0,
             answers: Answers::default(),
             missing: BTreeMap::new(),
         };
-        paged.opened(opening).unwrap();
+        paged.settle(serves).unwrap();
         paged
     }
 
@@ -144,73 +186,60 @@ impl Paged {
     }
 
     pub fn reader(&mut self) -> &mut Reader {
-        self.reader.as_mut().expect("it opened")
+        self.follower.reader_mut()
     }
 
     pub fn pages(&self) -> &LogPages {
         &self.history
     }
 
-    /// Another window opens on the same link, on a Thread that is `live` now.
-    /// What was sent to the one before still comes.
-    pub fn attach(&mut self, live: Live) {
-        self.sent.retain(|sent| !matches!(sent, Sent::Heard(_)));
-        self.jobs.retain(|(_, job)| !matches!(job, Job::Open(_)));
-        self.sent.retain(|sent| !matches!(sent, Sent::Opened(_)));
-        self.reader = None;
-        self.waits.clear();
-        self.window.clear();
-        self.looks.clear();
-        self.missing.clear();
-        self.stale = self.under_way();
-        self.jobs.push_back((self.link.worker, Job::Open(live)));
-        self.work();
+    /// Another window opens on the same link. What was sent to the one before
+    /// still comes.
+    pub fn attach(&mut self, serves: &Serves) {
+        self.follower.unwatch();
+        self.follower.watch();
+        self.forget();
+        self.last = None;
+        self.ask(serves);
     }
 
     /// Its Server is another process now, which reads the log by `history`.
-    /// What the old one was asked is lost with it.
-    pub fn continue_on(&mut self, history: LogPages, live: Live) {
+    /// What was on its way is lost with the old one.
+    pub fn continue_on(&mut self, history: LogPages, serves: &Serves) {
         self.history = history;
         self.jobs.clear();
-        self.sent.retain(|sent| !matches!(sent, Sent::Answered(_)));
-        self.late = None;
-        self.stale = 0;
-        let opens = self.sent.iter().any(|sent| matches!(sent, Sent::Opened(_)));
-        match &mut self.reader {
-            Some(reader) => reader.unanswered(),
-            None if opens => {}
-            None => self.attach(live),
-        }
+        self.sends = Connection::unserved();
+        (self.early, self.late, self.lost, self.last) = (None, None, None, None);
+        self.follower.attached(true);
+        self.ask(serves);
     }
 
-    fn opened(&mut self, opening: Opening) -> Result<(), String> {
-        let mut reader = Reader::open(opening);
-        reader.grow_to(self.most);
-        self.reader = Some(reader);
-        let rows = self.reader().rows(&Subject::Main).into_iter();
-        let rows = rows.map(|(row, block)| (row, block.cloned())).collect();
-        self.window.insert(Subject::Main, rows);
-        for heard in std::mem::take(&mut self.waits) {
-            self.heard(heard)?;
-        }
-        Ok(())
+    /// The window has yet to draw the Thread.
+    fn forget(&mut self) {
+        self.window.clear();
+        self.looks.clear();
+        self.missing.clear();
     }
 
     /// Its Thread heard this.
-    pub fn hear(&mut self, heard: Heard) -> Result<(), String> {
+    pub fn hear(&mut self, heard: Heard, serves: &Serves) -> Result<(), String> {
         // The worker may read a line before that is sent.
         let first = self.asked % 2 == 0;
         if first {
             self.work();
         }
-        self.sent.push_back(Sent::Heard(heard));
+        let now = protocol::ms_since(clock::instant(), self.boot);
+        if let Some(told) = tell(THREAD, heard, &mut self.seq, self.boot, now) {
+            if let ServerMessage::Input { heard, .. } = &told {
+                self.ring.push(heard.seq, told.clone());
+            }
+            self.sends.send(told).unwrap();
+        }
         if !first {
             self.work();
         }
-        self.ask();
-        while self.sent.len() > self.link.behind {
-            self.receive()?;
-        }
+        self.ask(serves);
+        while self.sends.waiting() > self.link.behind && self.receive(serves)? {}
         Ok(())
     }
 
@@ -228,101 +257,141 @@ impl Paged {
 
     fn do_job(&mut self, job: Job) {
         match job {
-            Job::Open(live) => {
-                let opening = self.history.opening(Some(live)).unwrap();
-                self.sent.push_back(Sent::Opened(linked(opening).unwrap()));
+            Job::Open(live, seq, owed) => {
+                owed.say(opening(&mut self.history, THREAD, seq, live, self.boot));
             }
-            Job::Answer(question, end) => {
-                let answer = self.history.answer(&question, end).unwrap();
-                self.answered(linked(answer).unwrap());
+            Job::Answer(question, end, owed) => {
+                let answer = answer(&mut self.history, THREAD, &question, end);
+                self.answered(answer, question.number(), owed);
             }
         }
     }
 
-    fn answered(&mut self, answer: Answer) {
+    fn answered(&mut self, answer: ServerMessage, number: u64, owed: Owed) {
+        let again = ServerMessage::Unread {
+            thread: THREAD,
+            number: Some(number),
+            error: None,
+        };
         let becomes = if self.link.astray { self.asked % 5 } else { 4 };
         match becomes {
-            0 => self.sent.push_front(Sent::Answered(answer)),
-            1 => self.late = Some(answer),
-            2 => {
-                self.sent.push_back(Sent::Answered(answer.clone()));
+            0 => {
+                self.early = Some(answer.clone());
+                owed.say(answer);
+            }
+            1 => {
                 self.late = Some(answer);
+                owed.say(again);
             }
-            3 => {
-                if let Some(reader) = &mut self.reader {
-                    reader.unanswered();
-                }
+            2 => {
+                self.late = Some(answer.clone());
+                owed.say(answer);
             }
-            _ => self.sent.push_back(Sent::Answered(answer)),
+            3 => owed.say(again),
+            _ => owed.say(answer),
         }
     }
 
-    /// How many answers are still to come.
-    fn under_way(&self) -> usize {
-        let asked = self.jobs.iter();
-        let asked = asked.filter(|(_, job)| matches!(job, Job::Answer(..)));
-        let sent = self.sent.iter();
-        let sent = sent.filter(|sent| matches!(sent, Sent::Answered(_)));
-        asked.count() + sent.count()
-    }
-
-    /// Ask what it lacks, if anything.
-    fn ask(&mut self) -> bool {
-        let Some(question) = self.reader.as_mut().and_then(Reader::ask) else {
+    /// Tell the Server what the window has to, if anything.
+    fn ask(&mut self, serves: &Serves) -> bool {
+        let Some(says) = self.follower.say(THREAD, Some(BOOT)) else {
             return false;
         };
-        let question: Question = linked(question).unwrap();
-        self.stale = self.under_way();
-        self.asked += 1;
-        let writer = self.history.writer.upgrade();
-        let end = writer.map_or(END, |writer| writer.end());
-        self.jobs
-            .push_back((self.link.worker, Job::Answer(question, end)));
+        let line = protocol::encode(&says);
+        let job = match protocol::decode(&line).unwrap() {
+            ClientMessage::Watch { resume, .. } => {
+                let missed = resume.and_then(|resume| self.ring.since(resume.after));
+                if let Some(missed) = missed {
+                    missed.into_iter().for_each(|told| self.sends.send(told).unwrap());
+                    return true;
+                }
+                let owed = self.sends.owe(THREAD, None).unwrap();
+                Job::Open(serves.reader.live(serves.end), self.seq, owed)
+            }
+            ClientMessage::ReadHistory { question, .. } => {
+                self.last = Some(question.number());
+                self.asked += 1;
+                let owed = self.sends.owe(THREAD, Some(question.number())).unwrap();
+                Job::Answer(question, serves.end, owed)
+            }
+            other => unreachable!("it says {other:?}"),
+        };
+        self.jobs.push_back((self.link.worker, job));
         if self.link.worker == 0 {
             self.work();
         }
         true
     }
 
-    /// The first of what is on its way comes.
-    fn receive(&mut self) -> Result<(), String> {
-        match self.sent.pop_front() {
-            None => return Ok(()),
-            Some(Sent::Opened(opening)) => self.opened(opening)?,
-            Some(Sent::Heard(heard)) if self.reader.is_none() => self.waits.push(heard),
-            Some(Sent::Heard(heard)) => {
-                self.heard(heard)?;
-                self.sent.extend(self.late.take().map(Sent::Answered));
+    /// The first of what can come comes, if anything can.
+    fn receive(&mut self, serves: &Serves) -> Result<bool, String> {
+        let early = self.early.take();
+        let Some(message) = early.or_else(|| self.sends.pop()) else {
+            return Ok(false);
+        };
+        self.came += 1;
+        if let ServerMessage::Input { .. } = &message {
+            let late = self.late.take();
+            self.lost = None;
+            match self.link.loses && self.came % 11 == 0 {
+                true => self.lost = Some(message),
+                false => self.take(message)?,
             }
-            Some(Sent::Answered(answer)) => {
-                let took = self.reader.as_mut().and_then(|reader| reader.take(answer));
-                let anothers = self.stale > 0;
-                self.stale = self.stale.saturating_sub(1);
-                match took {
-                    Some(_) if anothers && !self.link.astray => {
-                        return Err("it took the answer to another question".into());
-                    }
-                    Some(update) => {
-                        self.answers.taken += 1;
-                        self.stale = 0;
-                        self.draw(update)?;
-                    }
-                    None => {
-                        self.answers.dropped += 1;
-                        if !anothers && !self.link.astray {
-                            return Err("it dropped an answer that came in its turn".into());
-                        }
-                    }
-                }
+            if let Some(late) = late {
+                self.take(late)?;
+            }
+        } else {
+            self.take(message)?;
+        }
+        self.ask(serves);
+        Ok(true)
+    }
+
+    fn take(&mut self, message: ServerMessage) -> Result<(), String> {
+        let message = protocol::decode(&protocol::encode(&message)).unwrap();
+        let answers = match &message {
+            ServerMessage::Answer { answer, .. } => Some(answer.number()),
+            _ => None,
+        };
+        let mut told = Vec::new();
+        self.follower.hear(message, self.boot, &mut |change| told.push(change));
+        if let Some(number) = answers {
+            self.count(self.last == Some(number), !told.is_empty())?;
+        }
+        for change in told {
+            match change {
+                Told::Opened => self.opened(),
+                Told::Changed { update, .. } => self.draw(update)?,
             }
         }
-        self.ask();
         Ok(())
     }
 
-    fn heard(&mut self, heard: Heard) -> Result<(), String> {
-        let update = self.reader().hear(heard);
-        self.draw(update)
+    fn opened(&mut self) {
+        self.forget();
+        let most = self.most;
+        self.reader().grow_to(most);
+        let rows = self.reader().rows(&Subject::Main).into_iter();
+        let rows = rows.map(|(row, block)| (row, block.cloned())).collect();
+        self.window.insert(Subject::Main, rows);
+    }
+
+    /// An answer came, to `its` latest question or another, and the window
+    /// `took` it or did not.
+    fn count(&mut self, its: bool, took: bool) -> Result<(), String> {
+        let in_turn = !self.link.astray && !self.link.loses;
+        if took {
+            self.answers.taken += 1;
+            return match its {
+                true => Ok(()),
+                false => Err("it took the answer to another question".into()),
+            };
+        }
+        self.answers.dropped += 1;
+        match its && in_turn {
+            true => Err("it dropped an answer that came in its turn".into()),
+            false => Ok(()),
+        }
     }
 
     /// Draw what `update` says changed.
@@ -335,7 +404,7 @@ impl Paged {
                 self.window.remove(&subject);
                 continue;
             }
-            let reader = self.reader.as_ref().expect("it opened");
+            let reader = self.follower.reader();
             let rows: BTreeMap<_, _> = reader.rows(&subject).into_iter().collect();
             let window = self.window.entry(subject).or_default();
             for row in &blocks.evicted {
@@ -353,16 +422,21 @@ impl Paged {
     }
 
     /// Have all it was sent, and all it asks for.
-    pub fn settle(&mut self) -> Result<(), String> {
+    pub fn settle(&mut self, serves: &Serves) -> Result<(), String> {
         for _ in 0..1000 {
             while let Some((_, job)) = self.jobs.pop_front() {
                 self.do_job(job);
             }
-            self.sent.extend(self.late.take().map(Sent::Answered));
-            if !self.ask() && self.sent.is_empty() && self.jobs.is_empty() && self.late.is_none() {
+            let asks = self.ask(serves);
+            let comes = self.receive(serves)?;
+            if comes {
+                continue;
+            }
+            if let Some(late) = self.late.take().or_else(|| self.lost.take()) {
+                self.take(late)?;
+            } else if !asks && self.jobs.is_empty() {
                 return Ok(());
             }
-            self.receive()?;
         }
         Err("it asks for ever".into())
     }
@@ -389,26 +463,21 @@ impl Paged {
     }
 
     pub fn load(&mut self, subject: &Subject) {
-        let Some(reader) = &mut self.reader else {
-            return;
-        };
-        if reader.shown().contains(subject) {
+        if self.reader().shown().contains(subject) {
             let up = self.at(subject).saturating_sub(VIEWPORT);
             return self.look(subject, up);
         }
-        reader.show(subject);
+        self.follower.show(subject);
     }
 
     pub fn down(&mut self, subject: &Subject) {
-        if let Some(reader) = &self.reader {
-            let rows = reader.rows(subject).len();
-            self.look(subject, rows.saturating_sub(VIEWPORT));
-        }
+        let rows = self.reader().rows(subject).len();
+        self.look(subject, rows.saturating_sub(VIEWPORT));
     }
 
     pub fn hide(&mut self, subject: &Subject) {
-        if let Some(reader) = self.reader.as_mut().filter(|_| *subject != Subject::Main) {
-            reader.hide(subject);
+        if *subject != Subject::Main {
+            self.follower.hide(subject);
             self.missing.remove(subject);
             self.window.remove(subject);
             self.looks.remove(subject);
@@ -419,7 +488,7 @@ impl Paged {
     /// `reloaded`, a replay of the log.
     pub fn compare(&mut self, whole: &Activity, reloaded: &Activity) -> Report {
         let mut report = Report::default();
-        let reader = self.reader.as_ref().expect("it opened");
+        let reader = self.follower.reader();
         report.states("roster", roster(whole.view()), roster(reader.view()));
         report.states("beside the log", beside(whole.view()), beside(reader.view()));
         report.facts(whole, reader.view());

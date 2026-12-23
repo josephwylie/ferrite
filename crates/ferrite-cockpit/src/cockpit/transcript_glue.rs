@@ -90,7 +90,8 @@ pub(super) fn agent_faces(activity: ActivityView<'_>) -> AgentFaces {
                 (!detail.is_empty()).then(|| detail.to_owned())
             })
             .flatten();
-        let result = (!live).then(|| last_words(transcript.blocks())).flatten();
+        let said = || activity.subject(&agent.subject())?.last_words();
+        let result = (!live).then(said).flatten();
         let clock = agent_clock(activity, agent, &call);
         faces.insert(
             call,
@@ -153,27 +154,6 @@ fn call_took(
         ferrite_core::activity::ToolTiming::Done(took) => Some(AgentClock::Took(*took)),
         ferrite_core::activity::ToolTiming::Running(_) => None,
     }
-}
-
-/// What an agent said last: the prose that closes its transcript (its
-/// answer), after whatever it last ran. `SubjectView::last_words` of the rows
-/// held, read from the end alone.
-fn last_words(blocks: &[ferrite_core::transcript::Block]) -> Option<String> {
-    use ferrite_core::transcript::Body;
-    let mut words: Vec<String> = blocks
-        .iter()
-        .rev()
-        .filter(|block| !matches!(block.body, Body::TurnEnd(_) | Body::Meta(_) | Body::NextSteps(_)))
-        .map_while(|block| match &block.body {
-            Body::Paragraph { spans } | Body::Heading { spans, .. } | Body::Bullet { spans } => {
-                Some(spans.iter().map(|span| span.text.as_str()).collect::<String>())
-            }
-            _ => None,
-        })
-        .collect();
-    words.reverse();
-    let words = words.join("\n");
-    (!words.trim().is_empty()).then_some(words)
 }
 
 /// What the failure strip says of a failed turn: the provider's reason,
@@ -567,21 +547,29 @@ impl CockpitView {
         else {
             return;
         };
-        let Some(subject_view) = self
-            .cockpit
-            .read(cx)
-            .thread(thread)
-            .and_then(|open| open.activity().subject(&subject))
-        else {
+        let Some(open) = self.cockpit.read(cx).thread(thread) else {
             return;
         };
+        let Some(subject_view) = open.activity().subject(&subject) else {
+            return;
+        };
+        let unread = open.history_unread().is_some();
+        // What it drew stands until the rows it is to draw come.
+        let waits = !unread && !(open.history_loaded() && subject_view.retained());
+        if waits && self.panes[index].read(cx).transcript().is_some_and(|it| it.read(cx).draws_rows()) {
+            return;
+        }
+        let last = open.last(&subject);
         // What the root's own reads give, before the model is lent to the
         // transcript's update below.
         // A side chat shows none of the Thread's history its fork began
         // with, and what only the Thread's own Pane can act on is left out.
         let began = self.panel.side_chat.read(cx).began(thread).cloned();
-        let earlier = Self::earlier_history(subject_view.transcript(), self.panes[index].read(cx).is_main())
-            .filter(|_| began.is_none());
+        // Main's whole history can be copied out: its Server reads the log
+        // (`copy_transcript`).
+        let copyable = self.panes[index].read(cx).is_main();
+        let earlier = (!last.starts && !waits && began.is_none())
+            .then_some(ferrite_pane::transcript::Earlier { copyable, unread });
         let delegates = self.delegate_faces(thread, subject_view.transcript(), cx);
         let parent = self.delegator_link(index, cx);
         let tail = self.transcript_tail(index, cx);
@@ -611,7 +599,7 @@ impl CockpitView {
             let Some(subject_view) = open.activity().subject(&subject) else {
                 return;
             };
-            let revision = subject_view.presentation_revision();
+            let revision = open.presentation_revision(&subject);
             let status = pane::transcript_status(subject_view.status(), subject_view.fresh());
             // The gated call hides while its Decision waits as the tail row.
             let pending_call = tail
@@ -681,17 +669,14 @@ impl CockpitView {
                 parent,
                 queued,
             };
-            let transcript = subject_view.transcript();
             entity.update(cx, |view, cx| {
                 view.reconcile(
                     presentation,
                     move || {
-                        let blocks = pane::rendered_window(transcript.blocks());
-                        let before = transcript.blocks().len() - blocks.len();
-                        let inherited = began.map_or(0, |began| began.inherited(transcript.blocks()));
-                        let hidden = inherited.saturating_sub(before);
+                        let rows = open.last(&subject).rows;
+                        let hidden = began.map_or(0, |began| began.inherited(&rows));
                         ferrite_pane::transcript::TranscriptBody {
-                            blocks: blocks[hidden..].to_vec(),
+                            blocks: rows[hidden..].iter().map(|&row| row.clone()).collect(),
                             preview,
                             expanded: disclosure.0,
                             target: disclosure.1,
@@ -702,20 +687,6 @@ impl CockpitView {
                 );
             });
         });
-    }
-
-    /// Whether the Thread began before the first row `transcript` draws: its
-    /// Blocks were dropped to the limit, or the pane's window is cut from
-    /// them. Main's whole history can be copied out: its Server replays the
-    /// log (`copy_transcript`).
-    pub(super) fn earlier_history(
-        transcript: &ferrite_core::transcript::Transcript,
-        main: bool,
-    ) -> Option<ferrite_pane::transcript::Earlier> {
-        let dropped = transcript.earlier_dropped();
-        let cut = pane::rendered_window(transcript.blocks()).len()
-            < transcript.blocks().len();
-        (dropped || cut).then_some(ferrite_pane::transcript::Earlier { copyable: main })
     }
 
     /// Whether `thread`'s Pane is the window's plane, on its black ground,
@@ -736,30 +707,6 @@ impl CockpitView {
         );
         shown.extend(self.side_chat_pane(cx));
         shown.into_iter().for_each(|index| self.sync_transcript(index, cx));
-    }
-
-    /// Core's child-retention budget evicted these Subjects. Release only
-    /// their retained row trees; normal tab switches retain scroll state.
-    pub(super) fn release_evicted_transcripts(
-        &mut self,
-        index: usize,
-        changed: &[ferrite_client::cockpit::SubjectUpdate],
-        cx: &mut gpui::App,
-    ) {
-        let Some(thread) = self.panes[index].thread() else {
-            return;
-        };
-        let Some(activity) = self.cockpit.read(cx).thread(thread).map(|thread| thread.activity()) else {
-            return;
-        };
-        let evicted: Vec<ferrite_core::activity::Subject> = changed
-            .iter()
-            .map(|change| activity.canonical_subject(&change.subject))
-            .filter(|subject| activity.subject(subject).is_some_and(|subject| !subject.retained()))
-            .collect();
-        for subject in evicted {
-            self.panes[index].release_transcript(&subject, cx);
-        }
     }
 
     /// PageUp, PageDown, Home or End on the focused Pane's transcript; the
@@ -981,14 +928,8 @@ impl CockpitView {
             .map(pane::DisclosureId::Unread)
             .collect();
         let mut read = Vec::new();
-        if let Some(transcript) = self
-            .cockpit
-            .read(cx)
-            .thread(thread)
-            .and_then(|open| open.activity().subject(&self.panes[index].read(cx).selected))
-            .map(|subject| subject.transcript())
-        {
-            for block in transcript.blocks() {
+        if let Some(open) = self.cockpit.read(cx).thread(thread) {
+            for block in open.last(&self.panes[index].read(cx).selected).rows {
                 match &block.body {
                     ferrite_core::transcript::Body::Tool(tool) => {
                         valid.insert(pane::DisclosureId::Tool(tool.call.clone()));

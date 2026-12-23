@@ -9,7 +9,7 @@
 //! the forge, the GitHub login, the Factory, the disk — with what a
 //! fixture world says of them.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 pub use ferrite_engine::engine::{AgentLaunch, Engine, Preparation, RssSampler, SpawnRequest, Spawner};
 use ferrite_core::checkout::WorkspaceChoice;
 use ferrite_core::clock::ServerClock;
+use ferrite_engine::connection::Connection;
 use ferrite_engine::engine::Launch;
 use ferrite_core::local_server::LocalServer;
 use ferrite_core::machine::Bridge;
@@ -40,7 +41,7 @@ use ferrite_reviewr::search::SearchResults;
 
 use super::held::{Executed, HeldMachine, Link};
 use super::remote::{Answer, Arrival};
-use super::{mirror, read_here, Ask, Cockpit};
+use super::{read_here, Ask, Cockpit};
 
 mod factory;
 
@@ -92,9 +93,8 @@ pub(super) struct InProcess {
     changes_watched: std::sync::Arc<ferrite_core::changes::Watches>,
     /// What its Server said besides its Engine, for the next `poll`.
     heard: Vec<ServerMessage>,
-    /// The Threads its window was told of from their start, or was given the
-    /// history of (`stream`).
-    told: BTreeSet<ThreadId>,
+    /// What its window waits for of its Threads' histories (`say`).
+    sends: Connection,
 }
 
 impl InProcess {
@@ -129,7 +129,7 @@ impl InProcess {
             factory: Default::default(),
             changes_watched: Default::default(),
             heard: Vec::new(),
-            told: BTreeSet::new(),
+            sends: Connection::unserved(),
         }
     }
 
@@ -184,17 +184,6 @@ impl Link for InProcess {
                 .map(Arrival::Started),
         );
         arrived.extend(self.heard.drain(..).map(Arrival::Message));
-        for arrival in &arrived {
-            match arrival {
-                Arrival::Message(ServerMessage::HistoryEnd { thread, .. }) => {
-                    self.told.insert(*thread);
-                }
-                Arrival::Message(ServerMessage::Roster { roster, .. }) => {
-                    self.told.retain(|thread| roster.open.contains(thread));
-                }
-                _ => {}
-            }
-        }
         arrived
     }
 
@@ -275,25 +264,29 @@ impl Link for InProcess {
         answer(reply);
     }
 
-    /// As a Server streams a watch: what the Engine published was taken
-    /// this pump, so the history meets it exactly.
-    fn stream(&mut self, watched: &[ThreadId], mirrors: &mut mirror::Mirrors) {
-        let fresh: Vec<ThreadId> = watched
-            .iter()
-            .filter(|thread| !self.told.contains(thread) || !mirrors.watched(**thread))
-            .copied()
-            .collect();
-        mirrors.watch_only(watched);
-        let boot = self.engine.boot();
-        for thread in fresh {
-            if let Some(history) = self.engine.history(thread) {
-                self.told.insert(thread);
-                let _ = history.send(&mut |message| {
-                    mirrors.receive(message, boot);
-                    Ok(())
-                });
+    /// As its Server does, but that this waits for what is read of a log. Its
+    /// window holds nothing more of a Thread than a Server's does.
+    fn say(&mut self, message: ClientMessage) -> Vec<ServerMessage> {
+        let owe = |thread, number| self.sends.owe(thread, number).expect("it never lags");
+        match crossed(message) {
+            ClientMessage::Watch { thread, .. } => {
+                let owed = owe(thread, None);
+                self.engine.open_for_window(thread, owed);
+            }
+            ClientMessage::ReadHistory { thread, question } => {
+                let owed = owe(thread, Some(question.number()));
+                self.engine.answer_window(thread, question, owed);
+            }
+            _ => {}
+        }
+        let mut answers = Vec::new();
+        while self.sends.waiting() > 0 {
+            match self.sends.pop() {
+                Some(answer) => answers.push(crossed(answer)),
+                None => std::thread::sleep(std::time::Duration::from_millis(1)),
             }
         }
+        answers
     }
 
     fn bootstrap(&mut self, draft: DraftId, _: &str, op: Op) -> io::Result<Option<ThreadId>> {
@@ -821,15 +814,10 @@ impl Cockpit {
         spawner: Box<dyn Spawner>,
         saved_as: MachineKey,
     ) -> io::Result<HeldMachine> {
-        let limits = store.activity_limits();
         let mut engine = Engine::try_new(store, spawner)?;
         // Its window pumps it: a park is listed by the pump that parked it.
         engine.read_parked_in_place();
-        Ok(HeldMachine::new(
-            Box::new(InProcess::new(engine)),
-            limits,
-            saved_as,
-        ))
+        Ok(HeldMachine::new(Box::new(InProcess::new(engine)), saved_as))
     }
 
     fn hold_machine(&mut self, machine: HeldMachine) -> MachineId {

@@ -5,8 +5,10 @@ use std::sync::mpsc;
 
 use ferrite_engine::connection::{Connection, Heard};
 use ferrite_core::endpoint::Whose;
+use ferrite_engine::store::Store;
 use ferrite_core::MachineId;
-use ferrite_core::protocol::{SharedRoster, When, WireChoice};
+use ferrite_core::protocol::{Resume, SharedRoster, WireChoice, WireHeard, WireOpening};
+use ferrite_core::thread_log::page::Place;
 use ferrite_core::provider::Provider;
 use ferrite_core::ThreadKey;
 
@@ -183,23 +185,10 @@ fn server_restarting(
                     let connection = &connections[&id];
                     let stream = match &resume {
                         None => vec![
-                            ServerMessage::History {
-                                thread,
-                                after: 0,
-                                inputs: vec![said("before")],
-                            },
-                            ServerMessage::HistoryEnd {
-                                thread,
-                                seq: 1,
-                                live: Vec::new(),
-                            },
+                            ServerMessage::Opening { thread, seq: 0, opening: Box::new(nothing_said()) },
+                            said(thread, 1, "before"),
                         ],
-                        Some(resume) => vec![ServerMessage::Input {
-                            thread,
-                            seq: resume.after + 1,
-                            at_ms: 0,
-                            input: said("after"),
-                        }],
+                        Some(resume) => vec![said(thread, resume.after + 1, "after")],
                     };
                     for message in stream {
                         connection.send(message).unwrap();
@@ -273,18 +262,28 @@ fn one_thread_open(boot_id: &str) -> Snapshot {
     }
 }
 
+/// What opens a Thread of which nothing was heard.
+fn nothing_said() -> WireOpening {
+    let dir = scratch("nothing-said");
+    let store = Store::open(&dir).unwrap();
+    let main = ferrite_core::checkout::WorkspaceBinding::Main { checkout: "/repo".into() };
+    let (id, writer) = store.create(Provider::Claude, None, main).unwrap();
+    WireOpening::of(store.log_pages(id, &writer).opening(None).unwrap(), Instant::now())
+}
+
 /// An agent's words, as a Server streams them.
-fn said(text: &str) -> protocol::WireInput {
+fn said(thread: ThreadId, seq: u64, text: &str) -> ServerMessage {
     let input = ferrite_core::activity::ActivityInput::Main {
         input: ferrite_core::transcript::Input::Event(ferrite_core::SessionEvent::TextDelta {
             text: format!("{text}\n\n"),
         }),
         at: Instant::now(),
     };
-    match protocol::outgoing(&input, None) {
-        protocol::Outgoing::Input(input) => input,
-        _ => unreachable!("a text delta crosses as an input"),
-    }
+    let protocol::Outgoing::Input(input) = protocol::outgoing(&input, None) else {
+        unreachable!("a text delta crosses as an input");
+    };
+    let place = Some(Place::at(10_000 * seq));
+    ServerMessage::Input { thread, heard: WireHeard::new(seq, 0, place, input) }
 }
 
 /// A window on the Server for `store`, and the Thread it serves.
@@ -559,6 +558,7 @@ fn whether_the_server_names_fork_owners_is_learned_on_every_attach() {
             server: server_info(),
             boot_id: "b-1".into(),
             capabilities: vec![protocol::Capability::BrowserDispatch],
+            history: Some(HistoryShape::OURS),
             error: None,
             uptime_ms: Some(0),
             server_id: None,
@@ -774,6 +774,7 @@ fn a_servers_build_dates_from_its_process_and_its_clock_from_its_boot() {
             server: server_info(),
             boot_id: "b-1".into(),
             capabilities: Vec::new(),
+            history: Some(HistoryShape::OURS),
             error: None,
             uptime_ms: Some(60_000),
             server_id: None,

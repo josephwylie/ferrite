@@ -31,7 +31,7 @@ pub mod history;
 mod resumption;
 mod documents;
 pub use documents::{Document, Documents};
-pub use history::{LogPages, Reopening, Replay, Unread};
+pub use history::{LogPages, Reopening, Unread};
 mod lanes;
 pub use lanes::Change;
 use lanes::Lanes;
@@ -852,11 +852,6 @@ impl Store {
     /// What the Activity of a Thread read from this store retains.
     pub fn activity_limits(&self) -> ferrite_core::activity::ActivityLimits {
         self.activity_limits
-    }
-
-    /// The Main cost a replay base must have after it.
-    fn base_cost(&self) -> u64 {
-        2 * self.activity_limits.content_bytes_per_subject as u64
     }
 
     /// A switch's exchanges read on a thread of their own wait for `hold`
@@ -2078,42 +2073,6 @@ impl Store {
         self.shared.sync(&log, SyncLevel::Full)
     }
 
-    /// Recover one child's recent persisted content for an off-thread cache
-    /// reload. No current status or actionable request is restored. The return
-    /// value is bounded by Activity's default rendering budget; omitted local
-    /// history is explicitly Partial. Two scans retain the alias graph and a
-    /// bounded target projection, plus one line/decoded record at a time.
-    /// A single externally supplied line can still be arbitrarily large.
-    /// Call this on a worker, never from the paint path.
-    pub fn agent_inputs(
-        &self,
-        thread: ThreadId,
-        key: &ferrite_core::activity::AgentKey,
-    ) -> Result<Vec<ferrite_core::activity::ActivityInput>, LoadError> {
-        let file = File::open(self.log_path(thread))?;
-        let through = file.metadata()?.len();
-        activity::read_agent_inputs(file, thread, key, through, self.activity_limits)
-    }
-
-    /// Read only what `log` held when it was asked for. Later appends belong
-    /// to the caller's live-event buffer, so streamed deltas are replayed
-    /// exactly once when an evicted cache is restored.
-    /// The caller invalidates this work on a header rewrite or Thread change.
-    pub fn agent_inputs_at(
-        &self,
-        log: LogAt,
-        key: &ferrite_core::activity::AgentKey,
-    ) -> Result<Vec<ferrite_core::activity::ActivityInput>, LoadError> {
-        let through = written(&log.through)?;
-        activity::read_agent_inputs(
-            File::open(self.log_path(log.thread))?,
-            log.thread,
-            key,
-            through,
-            self.activity_limits,
-        )
-    }
-
     /// A Thread's whole conversation as plain text (`transcript::plain_text`),
     /// replayed from its log under no Block or byte limit: what the
     /// Thread's capped view (`Activity`'s limits) no longer holds. The log
@@ -2139,7 +2098,7 @@ impl Store {
     }
 
     fn pages(&self, id: ThreadId, writer: std::sync::Weak<Log>) -> LogPages {
-        LogPages::of(self.log_file(id), writer, self.base_cost(), history::CUTS)
+        LogPages::of(self.log_file(id), writer, history::CUTS)
     }
 
     /// Thread `id`'s log, to be opened for reading when it is read.

@@ -12,6 +12,7 @@
 //! (`side_chat_inputs`, asked with the forks its tabs hold); what it asks
 //! it says as a `SideChatEvent`.
 
+use ferrite_core::activity::Subject;
 use ferrite_core::replies::Reply;
 use ferrite_core::ThreadKey;
 use ferrite_prs::side_chat::{Began, Fork, Forks, SideChatEvent, SideChatInputs, SideChatView};
@@ -152,7 +153,7 @@ impl CockpitView {
     /// fork's history.
     fn held_history(&self, fork: ThreadKey, cx: &gpui::App) -> Option<Began> {
         let open = self.cockpit.read(cx).thread(fork)?;
-        open.history_loaded().then(|| Began::after(open.transcript().blocks()))
+        open.history_loaded().then(|| Began::after(&open.last(&Subject::Main).rows))
     }
 
     /// Each fork whose history has landed since its tab took it says where
@@ -432,8 +433,8 @@ impl CockpitView {
         if transcript.status() != Status::Idle {
             return None;
         }
-        let blocks = transcript.blocks();
-        let blocks = &blocks[fork.began.as_ref()?.inherited(blocks)..];
+        let rows = open.last(&Subject::Main).rows;
+        let blocks = &rows[fork.began.as_ref()?.inherited(&rows)..];
         let asked = blocks.iter().rposition(|block| matches!(block.body, Body::Prompt(_)))?;
         let run = &blocks[asked..];
         if run.len() < 2 {

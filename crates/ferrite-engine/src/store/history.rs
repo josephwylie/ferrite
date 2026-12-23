@@ -29,15 +29,12 @@ use super::{log::Log as Writer, LogFile};
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod check;
-mod base;
 mod index;
 mod log;
 mod reopening;
-mod replay;
 mod track;
 
 pub use reopening::Reopening;
-pub use replay::Replay;
 
 /// How much of a Subject's log one page aims to hold.
 const PAGE_BYTES: u64 = 512 * 1024;
@@ -136,11 +133,9 @@ impl From<Unread> for LoadError {
 }
 
 impl LogPages {
-    /// The log at `file`. `base_cost`: what a replay of it has of Main after
-    /// its base (`Bases`).
-    pub(super) fn of(file: LogFile, writer: Weak<Writer>, base_cost: u64, cuts: Cuts) -> Self {
+    pub(super) fn of(file: LogFile, writer: Weak<Writer>, cuts: Cuts) -> Self {
         Self {
-            index: Index::new(Log::new(file), cuts.piece, base_cost),
+            index: Index::new(Log::new(file), cuts.piece),
             page_bytes: cuts.page,
             start: 0,
             end: 0,

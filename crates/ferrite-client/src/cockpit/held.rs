@@ -19,7 +19,7 @@ use ferrite_core::machine::Bridge;
 use ferrite_core::machine_load::MachineLoad;
 use ferrite_core::pane_update::PaneUpdate;
 use ferrite_core::protocol::{
-    CliAction, Done, GitHubAsk, Op, ReviewPullRequest, ReviewPullRequests, ServerMessage, WireError,
+    CliAction, ClientMessage, Done, GitHubAsk, Op, ReviewPullRequest, ReviewPullRequests, ServerMessage, WireError,
     WirePrFilter,
 };
 use ferrite_core::provider::Provider;
@@ -71,13 +71,7 @@ pub(super) struct HeldMachine {
 }
 
 impl HeldMachine {
-    /// `limits` are what its Engine's Activity retains, so its mirrors
-    /// retain the same.
-    pub(super) fn new(
-        link: Box<dyn Link>,
-        limits: ferrite_core::activity::ActivityLimits,
-        saved_as: MachineKey,
-    ) -> Self {
+    pub(super) fn new(link: Box<dyn Link>, saved_as: MachineKey) -> Self {
         Self {
             id: MachineId::mint(),
             saved_as,
@@ -85,7 +79,7 @@ impl HeldMachine {
             arrived: false,
             parked: parked::Parked::default(),
             synced: Vec::new(),
-            mirrors: mirror::Mirrors::retaining(limits),
+            mirrors: mirror::Mirrors::default(),
             shared: shared::Shared::new(),
             told: None,
             seen_told: BTreeMap::new(),
@@ -148,7 +142,6 @@ impl HeldMachine {
                     self.shared.attached(&snapshot);
                     self.parked.attached(&snapshot);
                     self.mirrors.retain(&self.shared.open);
-                    self.mirrors.restore_decisions(&snapshot.decisions);
                     for state in snapshot.threads {
                         self.mirrors.receive(
                             ServerMessage::Thread {
@@ -343,7 +336,24 @@ impl HeldMachine {
         if let Some(drawn) = &mut self.drawn {
             drawn.retain(&self.shared.open);
         }
-        self.link.stream(&watched, &mut self.mirrors);
+        self.mirrors.watch_only(&watched);
+        self.catch_up();
+    }
+
+    /// Ask for what the mirrors lack of what they stream. The rest of what
+    /// they ask waits for the Server's answers, which come as messages do.
+    pub(super) fn catch_up(&mut self) {
+        let boot = self.boot();
+        while self.link.reaches_server() {
+            let says = self.mirrors.say();
+            let answers: Vec<_> = says.into_iter().flat_map(|says| self.link.say(says)).collect();
+            if answers.is_empty() {
+                return;
+            }
+            for answer in answers {
+                self.mirrors.receive(answer, boot);
+            }
+        }
     }
 
     /// Tell the Engine what changed of what only this window knows of this
@@ -463,9 +473,9 @@ pub(super) trait Link {
     /// not come in time; at once when it cannot go.
     fn ask_act(&mut self, op: Op, answer: remote::Answer);
 
-    /// Stream exactly `watched` into `mirrors`, each from where its mirror
-    /// left off; the rest stop.
-    fn stream(&mut self, watched: &[ThreadId], mirrors: &mut mirror::Mirrors);
+    /// Tell its Engine what a mirror has to of the history it follows. What
+    /// is answered at once, by an Engine in this process, is given back.
+    fn say(&mut self, message: ClientMessage) -> Vec<ServerMessage>;
 
     /// A Draft's first send: the Thread it became when it started at once,
     /// else `None`, and it settles in `poll`.

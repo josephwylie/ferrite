@@ -326,19 +326,6 @@ impl SubjectState {
         })
     }
 
-    /// The calls that run at `at`, and for how long each has.
-    pub(super) fn running_calls(&self, at: Instant) -> HashMap<String, Duration> {
-        self.transcript
-            .running_tools()
-            .filter_map(|tool| match self.timings.get(&tool.call)? {
-                ToolTiming::Running(since) => {
-                    Some((tool.call.clone(), at.saturating_duration_since(*since)))
-                }
-                ToolTiming::Done(_) => None,
-            })
-            .collect()
-    }
-
     /// Whether `call` launched background work that has not reported back.
     pub(super) fn in_background(&self, call: &str) -> bool {
         self.transcript.running_in_background(call)
@@ -1007,7 +994,7 @@ impl SubjectState {
     }
 }
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct RuntimeState {
     pub(super) transcript: transcript::Runtime,
     pub(super) status: AgentStatus,

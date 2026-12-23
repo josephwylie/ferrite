@@ -121,6 +121,7 @@ fn an_attach_given_patience_ends_when_the_server_never_welcomes() {
             version: "test".into(),
         },
         capabilities: vec![],
+        history: None,
     };
     let (ended, attach) = mpsc::channel();
     std::thread::spawn(move || {
@@ -212,6 +213,7 @@ fn browser_annotation_upload_does_not_wait_for_socket_and_keeps_following_messag
                 version: "test".into(),
             },
             capabilities: vec![],
+            history: None,
         },
     )
     .unwrap();

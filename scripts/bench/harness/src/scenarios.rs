@@ -699,6 +699,7 @@ fn window_welcome(
                 version: "0".into(),
             },
             capabilities: Vec::new(),
+            history: None,
         };
         if let Ok(attached) = ferrite_core::link::Client::attach(&address, hello) {
             return Some((started.elapsed(), attached));

@@ -225,6 +225,7 @@ fn prepare(
                 version: VERSION.into(),
             },
             capabilities: Vec::new(),
+            history: None,
         },
     )?;
     loop {

@@ -11,13 +11,17 @@
 //! - Optional behaviour is negotiated by name in `capabilities`.
 //! - A change these rules cannot carry is generation 2, offered beside 1.
 //!
-//! Durable history crosses in the log's own schema ([`LogRecord`]): the
+//! A Thread's history is outside the first two: each side names the one shape
+//! of it that it speaks in its first message, and a window and a Server that
+//! speak two part there, before either says more ([`HistoryShape`]).
+//!
+//! What a Thread hears crosses in the log's own schema ([`LogRecord`]): the
 //! log's lines, not a second encoding of them. What the log never keeps —
 //! Decisions, menus, connection state — crosses as the small [`Live`]
 //! vocabulary. Fixtures for every message are in `protocol/fixtures/gen1`
 //! and are append-only.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -28,14 +32,19 @@ use crate::checkout::{WorkspaceBinding, WorkspaceChoice};
 use crate::project::ProjectId;
 use crate::prompt_queue::FollowUp;
 use crate::provider::Provider;
+use crate::thread_log::page::{Answer, Question};
 use crate::thread_log::LogRecord;
 use crate::transcript::Input;
 use crate::{SessionEvent, ThreadId};
 use ferrite_reviewr::ferrite::Read;
 use ferrite_reviewr::model::CommitPick;
 
+mod follow;
+pub use follow::*;
 mod inputs;
 pub use inputs::*;
+mod pages;
+pub use pages::*;
 mod review;
 pub use review::*;
 
@@ -58,9 +67,13 @@ pub enum ClientMessage {
         client: Peer,
         #[serde(default)]
         capabilities: Vec<Capability>,
+        /// How this client reads a Thread's history: a window's is its
+        /// Server's, or it is let go (`HistoryShape::refusal`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        history: Option<HistoryShape>,
     },
     /// Stream this Thread's inputs: from `resume` when this boot still holds
-    /// it, otherwise from its history.
+    /// it, otherwise an `opening` first.
     Watch {
         thread: ThreadId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -68,6 +81,12 @@ pub enum ClientMessage {
     },
     Unwatch {
         thread: ThreadId,
+    },
+    /// What this window lacks of a Thread it watches. The next about that
+    /// Thread takes the place of one not answered yet.
+    ReadHistory {
+        thread: ThreadId,
+        question: Question,
     },
     Command(Command),
     BrowserReply {
@@ -503,14 +522,6 @@ pub enum Op {
         listed: Vec<PathBuf>,
         age_ms: u64,
     },
-    /// Read an evicted Subagent's history back from the log; `retry`
-    /// forgets a failed read first.
-    LoadSubject {
-        thread: ThreadId,
-        subject: WireSubject,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        retry: bool,
-    },
     /// Main's whole transcript as plain text, replayed from the log under
     /// no Block limit: what Copy conversation copies once a window's view
     /// dropped its earliest Blocks (ADR 0049). Replied `text`.
@@ -760,7 +771,6 @@ impl Op {
             | Op::Revive { thread, .. }
             | Op::Delete { thread, .. }
             | Op::WorktreesListed { thread, .. }
-            | Op::LoadSubject { thread, .. }
             | Op::ReadTranscript { thread }
             | Op::ShowSubject { thread, .. }
             | Op::Say { thread, .. }
@@ -1742,7 +1752,11 @@ pub enum ServerMessage {
         boot_id: String,
         #[serde(default)]
         capabilities: Vec<Capability>,
-        /// Set when the generations do not meet; the Server then closes.
+        /// How this Server writes a Thread's history. A window that reads it
+        /// another way says so and goes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        history: Option<HistoryShape>,
+        /// Set when the two do not meet; the Server then closes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<WireError>,
         /// The Server's clock now, as `at_ms` counts it: a window offsets
@@ -1771,26 +1785,41 @@ pub enum ServerMessage {
         instance_uptime_ms: Option<u64>,
     },
     Snapshot(Snapshot),
-    /// A watched Thread's log, from its start or after `after`.
-    History {
-        thread: ThreadId,
-        after: u64,
-        inputs: Vec<WireInput>,
-    },
-    /// The history is complete up to `seq`; `live` rebuilds what the log
-    /// never holds and is still in effect. Inputs continue after `seq`.
-    HistoryEnd {
+    /// What opens a watched Thread, as it stood after its input `seq`. Its
+    /// inputs go on from there.
+    Opening {
         thread: ThreadId,
         seq: u64,
-        live: Vec<WireInput>,
+        opening: Box<WireOpening>,
     },
-    /// One input the Server applied to a watched Thread, in order.
+    /// What a `read_history` asked for.
+    Answer {
+        thread: ThreadId,
+        answer: Box<Answer>,
+    },
+    /// The log could not be read: not for the question of that `number`, or
+    /// with none, not to open the Thread.
+    Unread {
+        thread: ThreadId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        number: Option<u64>,
+        /// Why. `None`: nothing is wrong, and the same is worth asking again
+        /// at once.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// A watched Thread is another conversation from here on, whose first
+    /// input comes after `seq`: what a window holds of it is over, and it
+    /// watches it anew.
+    Reset {
+        thread: ThreadId,
+        seq: u64,
+    },
+    /// What the Server applied to a watched Thread, in order.
     Input {
         thread: ThreadId,
-        seq: u64,
-        /// The Server's monotonic clock since its boot.
-        at_ms: u64,
-        input: WireInput,
+        #[serde(flatten)]
+        heard: WireHeard,
     },
     Decision {
         thread: ThreadId,
@@ -2681,9 +2710,6 @@ pub struct ThreadState {
     /// The binding waits on a fresh worktree listing to follow its agent.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wants_listing: bool,
-    /// Subagent histories that could not be read back from the log.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub history_errors: Vec<WireHistoryError>,
     /// The Server's titler is writing its title from its first prompt.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub titling: bool,
@@ -2727,12 +2753,6 @@ impl ThreadState {
 pub struct WireRecovered {
     pub text: String,
     pub prepend: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WireHistoryError {
-    pub agent: String,
-    pub error: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3176,6 +3196,7 @@ pub fn welcome(
             Capability::Endpoints,
             Capability::GivesBack,
         ],
+        history: Some(HistoryShape::OURS),
         error: (generation != GENERATION).then(|| WireError {
             code: ErrorCode::UnsupportedGeneration,
             message: format!("this server speaks generation {GENERATION}, not {generation}"),

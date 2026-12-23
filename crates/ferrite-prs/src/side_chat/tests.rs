@@ -176,11 +176,16 @@ fn a_side_chat_begins_after_the_threads_last_prompt() {
         transcript.blocks().to_vec()
     };
     prompt("one");
-    let held = prompt("two");
+    let two = prompt("two");
+    let held: Vec<_> = two.iter().collect();
     let began = Began::after(&held);
     assert_eq!(began.inherited(&held), held.len(), "nothing of its own yet");
-    let blocks = prompt("aside");
+    prompt("aside");
+    let three = prompt("aside again");
+    let blocks: Vec<_> = three.iter().collect();
     assert_eq!(began.inherited(&blocks), held.len());
+    assert_eq!(began.inherited(&blocks[1..]), held.len() - 1, "its oldest row was let go of");
+    assert_eq!(began.inherited(&blocks[3..]), 0, "all of the Thread's were");
     let later = Began::after(&blocks);
     assert_eq!(later.inherited(&blocks), blocks.len());
     assert_eq!(Began::after(&[]).inherited(&blocks), 0, "a Thread with no prompt");

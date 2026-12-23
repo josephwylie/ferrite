@@ -34,7 +34,7 @@
 
 use std::collections::HashMap;
 
-use ferrite_core::transcript::{Block, Body};
+use ferrite_core::transcript::{Block, BlockId, Body};
 use ferrite_core::{Rehold, ThreadId, ThreadKey};
 use ferrite_pane::cell::CellSlot;
 use ferrite_pane::composer::Composer;
@@ -45,36 +45,39 @@ use gpui::{
     SharedString, Window,
 };
 
-/// Where a side chat begins in its fork's transcript: past the last prompt
-/// of the Thread's, named by its stamp and how many before it share that
-/// stamp. Not a count of blocks: a long transcript drops its oldest, and one
-/// read back from its log may hold fewer.
+/// Where a side chat begins in its fork's transcript: past the last row of
+/// the Thread's.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Began {
-    sent_at: Option<String>,
-    same: usize,
+#[serde(untagged)]
+pub enum Began {
+    /// As a window kept it before a row had one name for good: past the last
+    /// prompt with this stamp, `same` of which share it.
+    Stamped { sent_at: Option<String>, same: usize },
+    After { row: Option<BlockId> },
 }
 
 impl Began {
-    /// A side chat that begins after all of `blocks`.
-    pub fn after(blocks: &[Block]) -> Self {
-        let sent_at = blocks.iter().rev().filter(|block| is_prompt(block)).find_map(|block| block.sent_at.clone());
-        let same = blocks.iter().filter(|block| is_prompt(block) && block.sent_at == sent_at).count();
-        Self { sent_at, same }
+    /// A side chat that begins after all of `rows`.
+    pub fn after(rows: &[&Block]) -> Self {
+        Self::After { row: rows.last().map(|row| row.id) }
     }
 
-    /// How many of `blocks` are the Thread's: all of them until the side
-    /// chat is first asked something.
-    pub fn inherited(&self, blocks: &[Block]) -> usize {
-        let last = match &self.sent_at {
-            None => None,
-            stamp => {
-                let mut same = blocks.iter().enumerate().filter(|(_, block)| is_prompt(block) && block.sent_at == *stamp);
-                same.by_ref().take(self.same).last()
+    /// How many of `rows` are the Thread's: all of them until the side chat
+    /// is first asked something.
+    pub fn inherited(&self, rows: &[&Block]) -> usize {
+        let from = match self {
+            Self::After { row } => rows.partition_point(|it| Some(it.id) <= *row),
+            Self::Stamped { sent_at: None, .. } => 0,
+            Self::Stamped { sent_at, same } => {
+                let stamped = rows.iter().enumerate().filter(|(_, row)| is_prompt(row) && row.sent_at == *sent_at);
+                stamped.take(*same).last().map_or(0, |(at, _)| at + 1)
             }
         };
-        let from = last.map_or(0, |(at, _)| at + 1);
-        blocks[from..].iter().position(is_prompt).map_or(blocks.len(), |at| from + at)
+        // The Thread's last row is far above: the side chat was asked much.
+        if let (0, Self::After { row: Some(_) }) = (from, self) {
+            return 0;
+        }
+        rows[from..].iter().position(|row| is_prompt(row)).map_or(rows.len(), |at| from + at)
     }
 }
 

@@ -1,29 +1,16 @@
-//! A window told of a log from a base on shows what a full replay shows
-//! (ADR 0009): the same Main transcript and runtime, the same children (those
-//! known from before the base evicted, their content left on disk).
+//! What a Thread that is opened again knows of a log it reads the end of.
 
-use super::compat_tests::{render_activity, scratch};
+use super::compat_tests::scratch;
 use super::*;
 use ferrite_core::activity::{
-    Activity, ActivityEvent, ActivityInput, ActivityLimits, AgentInfo, AgentKey, AgentStatus,
+    Activity, ActivityEvent, ActivityInput, AgentInfo, AgentKey, AgentStatus,
     ExecutionEvent, Reader, Subject,
 };
 use ferrite_core::thread_log::heard::Heard;
-use ferrite_core::thread_log::page::Place;
-use ferrite_core::TurnOutcome;
 use ferrite_core::progress::{
     BackgroundTask, Phase, PlanStep, PlanTask, ProgressEvent, StepStatus, TaskStatus,
 };
-
-/// A small world: a window of 4 KB, so a few hundred KB of log is long.
-fn limits() -> ActivityLimits {
-    ActivityLimits {
-        max_children: 3,
-        blocks_per_subject: 40,
-        content_bytes_per_subject: 4096,
-        dedup_ids_per_subject: 256,
-    }
-}
+use ferrite_core::TurnOutcome;
 
 pub(super) struct Rng(pub u64);
 
@@ -312,147 +299,11 @@ pub(super) fn write_thread(store: &Store, seed: u64, turns: usize) -> ThreadId {
     id
 }
 
-fn replayed(inputs: Vec<ActivityInput>) -> Activity {
-    let mut activity = Activity::new(limits());
-    activity.apply(ActivityInput::disconnect());
-    for input in inputs {
-        activity.apply(input);
-    }
-    activity
-}
-
-/// What an operator sees of an Activity, children known from before the
-/// base reduced to what their eviction keeps: identity and status.
-fn seen(activity: &Activity, evicted: &[&str]) -> String {
-    let mut out = String::new();
-    // A tool's time shows only on its block: timings of blocks long since
-    // trimmed are invisible, and only a full replay restores them.
-    let visible: Vec<String> = activity
-        .view()
-        .main()
-        .transcript()
-        .blocks()
-        .iter()
-        .filter_map(|block| match &block.body {
-            ferrite_core::transcript::Body::Tool(tool) => Some(format!("{}=", tool.call)),
-            _ => None,
-        })
-        .collect();
-    for line in render_activity(activity).lines() {
-        if line.starts_with("child ") {
-            break;
-        }
-        if line.starts_with("timings=") {
-            let mut timings: Vec<String> = activity
-                .view()
-                .main()
-                .tool_timings()
-                .iter()
-                .map(|(id, timing)| format!("{id}={timing:?}"))
-                .filter(|timing| visible.iter().any(|call| timing.starts_with(call.as_str())))
-                .collect();
-            timings.sort();
-            out.push_str(&format!("visible timings={timings:?}\n"));
-            continue;
-        }
-        out.push_str(line);
-        out.push('\n');
-    }
-    for child in activity.view().children() {
-        let key = child.key().as_str();
-        out.push_str(&format!(
-            "child {key} {:?} status={:?}\n",
-            child.info(),
-            child.status()
-        ));
-        if !evicted.contains(&key) {
-            out.push_str(&format!(
-                "  coverage={:?} retained={}\n",
-                child.coverage(),
-                child.retained()
-            ));
-            for block in child.transcript().blocks() {
-                out.push_str(&format!("    {:?}\n", block.body));
-            }
-        }
-    }
-    out
-}
-
-/// What a window that opens is told of a log: some of its lines, from a base
-/// on, or all of them where there is none.
-fn told(store: &Store, id: ThreadId) -> Vec<ActivityInput> {
-    let mut pages = store.log_pages(id, &store.writer(id).unwrap());
-    let mut replay = pages.replay(Place::LAST).unwrap();
-    let mut inputs = Vec::new();
-    while !replay.is_over() {
-        inputs.extend(pages.replay_on(&mut replay).unwrap());
-    }
-    inputs
-}
-
-/// Whose content is left for the window to ask for.
-fn evicted(inputs: &[ActivityInput]) -> Vec<String> {
-    let evicted = inputs.iter().filter_map(|input| match input {
-        ActivityInput::Evict(Subject::Subagent(key)) => Some(key.as_str().to_owned()),
-        _ => None,
-    });
-    evicted.collect()
-}
-
-/// The property: for seeded long Threads, what a window is told and a full
-/// replay show the same Thread, and the window is told far less.
-#[test]
-fn a_window_told_from_a_base_shows_what_a_full_replay_shows() {
-    windows_told_from_a_base_show_what_full_replays_show(6);
-}
-
-/// The same property over four times the seeds, for rarer interleavings.
-#[test]
-#[ignore = "soak: the full seed sweep"]
-fn a_window_told_from_a_base_shows_what_a_full_replay_shows_across_many_seeds() {
-    windows_told_from_a_base_show_what_full_replays_show(24);
-}
-
-fn windows_told_from_a_base_show_what_full_replays_show(seeds: u64) {
-    let mut bounded = 0;
-    for seed in 0..seeds {
-        let dir = scratch(&format!("revive-equivalence-{seed}"));
-        let store = Store::open(&dir).unwrap().scaled(16 * 1024, limits());
-        let id = write_thread(&store, seed, 300 + (seed as usize % 5) * 100);
-
-        let full = store.load(id).unwrap().activity_inputs();
-        let told = told(&store, id);
-        bounded += usize::from(told.len() < full.len() / 2);
-
-        let evicted = evicted(&told);
-        let evicted: Vec<&str> = evicted.iter().map(String::as_str).collect();
-        let expected = seen(&replayed(full), &evicted);
-        let actual = seen(&replayed(told), &evicted);
-        if expected != actual {
-            let diverged = expected
-                .lines()
-                .zip(actual.lines())
-                .position(|(a, b)| a != b);
-            panic!(
-                "seed {seed}: the window shows a different Thread at line {diverged:?}\n\
-                 --- full\n{expected}\n--- told\n{actual}"
-            );
-        }
-        let _ = fs::remove_dir_all(&dir);
-    }
-    // Five in six: a short seeded Thread may fit its window whole.
-    assert!(
-        bounded * 6 >= seeds as usize * 5,
-        "only {bounded} of {seeds} windows were told less than half the log"
-    );
-}
-
 /// A Subagent that was let go of, and a turn that ended in the background, are
-/// no rows: the window is told of them however long ago they were.
+/// no rows: what opens the Thread says them however long ago they were.
 #[test]
-fn a_window_told_from_a_base_knows_what_ended_long_before_it() {
-    let store = Store::open(scratch("revive-ended")).unwrap().scaled(16 * 1024, limits());
+fn a_thread_that_opens_knows_what_ended_long_before_its_newest_page() {
+    let store = Store::open(scratch("revive-ended")).unwrap();
     let checkout = "/fixture/repo".into();
     let main = WorkspaceBinding::Main { checkout };
     let (id, mut writer) = store.create(Provider::Claude, None, main).unwrap();
@@ -473,26 +324,32 @@ fn a_window_told_from_a_base_knows_what_ended_long_before_it() {
     for event in [ActivityEvent::Discovered(child), ActivityEvent::Detached { key }, ended] {
         writer.record_event(&SessionEvent::Activity(event), None);
     }
-    // The base: a turn that runs on.
+    // A turn that runs on, over more than a page.
     writer.record_prompt("go on");
-    for _ in 0..20 {
-        let text = "word ".repeat(200);
+    for call in 0..60 {
+        let id = format!("call-{call}");
+        let input = serde_json::json!({ "command": "x".repeat(1000) });
+        writer.record_event(&SessionEvent::ToolStarted { id, name: "Bash".into(), input }, None);
+    }
+    for _ in 0..60 {
+        let text = "word ".repeat(2000);
         writer.record_event(&SessionEvent::TextDelta { text }, None);
     }
     writer.write_fully().unwrap();
     drop(writer);
 
-    let full = store.load(id).unwrap().activity_inputs();
-    let told = told(&store, id);
-    assert!(told.len() < full.len() / 2, "it is told from a base on");
-    let ends = |inputs| {
-        let activity = replayed(inputs);
-        let view = activity.view();
+    let mut whole = Activity::default();
+    for input in store.load(id).unwrap().activity_inputs() {
+        whole.apply(input);
+    }
+    let mut pages = store.log_pages(id, &store.writer(id).unwrap());
+    let opened = Reader::open(pages.opening(None).unwrap());
+    assert!(!opened.starts_the_log(&Subject::Main), "its newest page is not all of it");
+    let ends = |view: ferrite_core::activity::ActivityView| {
         (view.children().len(), view.main().last_outcome().cloned())
     };
-    let knows = ends(told);
-    assert_eq!(knows, (0, Some(TurnOutcome::Interrupted)));
-    assert_eq!(knows, ends(full));
+    assert_eq!(ends(opened.view()), (0, Some(TurnOutcome::Interrupted)));
+    assert_eq!(ends(opened.view()), ends(whole.view()));
 }
 
 /// A log that ends inside a turn — the Server crashed, was killed, or

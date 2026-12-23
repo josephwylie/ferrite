@@ -8,7 +8,7 @@
 //! operator sends while a restart is under way is held and sent once the
 //! window reaches the Server that took over the boot (ADR 0054).
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -33,8 +33,8 @@ use ferrite_core::machine_load::MachineLoad;
 use ferrite_core::project::ProjectId;
 use ferrite_core::prompt_files::FileSuggestion;
 use ferrite_core::protocol::{
-    self, Capability, ClientMessage, Command, Done, ErrorCode, Op, Peer, Resume, ServerInfo,
-    ServerMessage, Snapshot, WireError, WirePng,
+    self, Capability, ClientMessage, Command, Done, ErrorCode, HistoryShape, Op, Peer, ServerInfo,
+    ServerMessage, Snapshot, When, WireError, WirePng,
 };
 use ferrite_core::protocol::{ReviewPullRequest, ReviewPullRequests, WirePrFilter, WirePrList};
 use ferrite_core::pull_request::{parse_pr_json, PrWrite, PullRequest};
@@ -141,6 +141,9 @@ const MACHINE_RETRY_MOST: Duration = Duration::from_secs(30);
 /// milliseconds.
 const RESTART_GRACE: Duration = Duration::from_secs(2);
 const RESTART_POLL: Duration = Duration::from_millis(25);
+/// How long the operator's click waits for each answer of a Server this window
+/// is not attached to.
+const RESTART_WAIT: Duration = Duration::from_secs(2);
 
 /// What attaching needs: where the Server is, how to start one, and who
 /// this window is.
@@ -321,7 +324,6 @@ pub(crate) struct Remote {
     held: VecDeque<Held>,
     /// `review_read`s in flight, by command.
     reviews: BTreeMap<u64, Review>,
-    watching: BTreeSet<ThreadId>,
     /// Visuals drawn here, answered from the renderer's threads.
     rendered: (
         ferrite_core::doorbell::Sender<ClientMessage>,
@@ -357,7 +359,6 @@ impl Remote {
             answers: BTreeMap::new(),
             held: VecDeque::new(),
             reviews: BTreeMap::new(),
-            watching: BTreeSet::new(),
             rendered: ferrite_core::doorbell::channel(),
         }
     }
@@ -479,11 +480,7 @@ impl Remote {
         }
         let endpoint = self.attach.server.clone();
         let store = self.attach.store.clone();
-        let hello = ClientMessage::Hello {
-            generation: protocol::GENERATION,
-            client: self.attach.client.clone(),
-            capabilities: Vec::new(),
-        };
+        let hello = side_hello(&self.attach);
         Ok(move || Ok((attach_to(&store, &endpoint, hello, patience, true)?, endpoint)))
     }
 
@@ -768,35 +765,6 @@ impl Remote {
         );
     }
 
-    /// Stream exactly `threads` to this window: each from where its mirror
-    /// left off (`resume`), which the Server serves only on the boot the
-    /// resume names, else from its history. The rest stop streaming.
-    pub(crate) fn watch(&mut self, threads: &[ThreadId], resume: impl Fn(ThreadId) -> Option<Resume>) {
-        if self.attachment.is_none() {
-            return;
-        }
-        let dropped: Vec<ThreadId> = self
-            .watching
-            .iter()
-            .filter(|thread| !threads.contains(thread))
-            .copied()
-            .collect();
-        for thread in dropped {
-            self.watching.remove(&thread);
-            self.say(&ClientMessage::Unwatch { thread });
-        }
-        for &thread in threads {
-            if self.watching.contains(&thread) {
-                continue;
-            }
-            self.watching.insert(thread);
-            self.say(&ClientMessage::Watch {
-                thread,
-                resume: resume(thread),
-            });
-        }
-    }
-
     fn send_command(&mut self, op: Op) -> Result<u64, WireError> {
         #[cfg(any(test, feature = "test-support"))]
         let _sent = waits::Timing::of(&op, false);
@@ -830,7 +798,7 @@ impl Remote {
             welcome,
             clock,
             snapshot,
-        } = match attached {
+        } = match attached.and_then(reads_ours) {
             Ok(attached) => attached,
             Err(error) => {
                 let most = match &self.attach.server {
@@ -843,9 +811,12 @@ impl Remote {
                         MACHINE_RETRY_MOST
                     }
                 };
-                self.attention = machine::failure(&error)
-                    .filter(|failure| failure.needs_operator())
-                    .cloned();
+                self.attention = match error.kind() {
+                    io::ErrorKind::Unsupported => Some(Failure::OtherVersion),
+                    _ => machine::failure(&error)
+                        .filter(|failure| failure.needs_operator())
+                        .cloned(),
+                };
                 if self.restart_grace.is_some_and(|until| Instant::now() < until) {
                     self.retry_at = Instant::now() + RESTART_POLL;
                     return None;
@@ -914,7 +885,6 @@ impl Remote {
         });
         self.backoff = RETRY_FIRST;
         self.attention = None;
-        self.watching.clear();
         ferrite_core::log!("attached to the Ferrite server, boot {}", snapshot.boot_id);
         self.release_held();
         Some(Arrival::Attached { snapshot })
@@ -996,7 +966,6 @@ impl Remote {
         ferrite_core::log!("{reason}");
         self.detached = reason.to_string();
         self.retry_at = Instant::now();
-        self.watching.clear();
         self.searches.clear();
         let cut = std::mem::take(&mut self.answers)
             .into_values()
@@ -1134,6 +1103,18 @@ impl Remote {
             asked: ferrite_core::clock::instant(),
             let_go: false,
         });
+    }
+
+    /// Restart a Server of another version, which this window is not attached
+    /// to: a connection that asks for no Thread may still tell it to.
+    pub(crate) fn restart_other_version(&mut self, when: When) -> io::Result<()> {
+        let (store, server) = (&self.attach.store, &self.attach.server);
+        let link::Attached { mut client, welcome, snapshot, .. } =
+            attach_to(store, server, side_hello(&self.attach), Some(RESTART_WAIT), false)?;
+        if let ServerMessage::Welcome { instance, .. } = welcome {
+            self.last = Some(Process { boot_id: snapshot.boot_id, instance });
+        }
+        client.ask(1, Op::Restart { when }, RESTART_WAIT).map(drop)
     }
 
     /// The Server refused the restart.
@@ -1492,9 +1473,9 @@ impl Link for Remote {
         }
     }
 
-    fn stream(&mut self, watched: &[ThreadId], mirrors: &mut super::mirror::Mirrors) {
-        self.watch(watched, |thread| mirrors.resume(thread));
-        mirrors.watch_only(watched);
+    fn say(&mut self, message: ClientMessage) -> Vec<ServerMessage> {
+        Remote::say(self, &message);
+        Vec::new()
     }
 
     /// A Draft's first send: answered when the Thread starts, in `poll`.
@@ -2049,6 +2030,28 @@ fn attach_to(
     }
 }
 
+/// `attached`, where its Server writes a Thread's history as this window reads
+/// it. No Server that does not may show it anything (`HistoryShape`).
+fn reads_ours(attached: link::Attached) -> io::Result<link::Attached> {
+    match &attached.welcome {
+        ServerMessage::Welcome { history, .. } if *history == Some(HistoryShape::OURS) => Ok(attached),
+        _ => Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this server is another version of Ferrite than this window",
+        )),
+    }
+}
+
+/// This window on a connection that shows no Thread.
+fn side_hello(attach: &Attach) -> ClientMessage {
+    ClientMessage::Hello {
+        generation: protocol::GENERATION,
+        client: attach.client.clone(),
+        capabilities: Vec::new(),
+        history: None,
+    }
+}
+
 /// Who this window is, that it draws Visuals when it can, and that it
 /// lists the parked Threads its Server publishes (a Server from before
 /// every window did sends them only to a window that says so).
@@ -2069,6 +2072,7 @@ fn hello(attach: &Attach) -> ClientMessage {
         generation: protocol::GENERATION,
         client: attach.client.clone(),
         capabilities,
+        history: Some(HistoryShape::OURS),
     }
 }
 

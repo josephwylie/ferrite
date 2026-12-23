@@ -32,6 +32,7 @@ fn attach(address: &Path) -> link::Attached {
                 version: "0".into(),
             },
             capabilities: Vec::new(),
+            history: None,
         };
         match Client::attach(address, hello) {
             Ok(attached) => return attached,

@@ -283,7 +283,7 @@ fn a_call_that_ended_with_no_result_keeps_its_time() {
     let runs = || {
         let story = Story::new().prompt("ask").then([Step::Open, Step::Connect]);
         let story = story.main(None, started("call"));
-        story.agent(None, started("its call")).then([Step::Running])
+        story.agent(None, started("its call")).then([Step::Wait])
     };
     runs().main(None, stopped).then([Step::Disconnect]).lives();
     runs().then([Step::Disconnect]).turns(3).lives();
@@ -375,17 +375,6 @@ fn a_subagent_nobody_reads_stays_at_rest_as_its_words_are_told_whole() {
         .agent(Some("words"), ExecutionEvent::TextDelta { text: part })
         .then([Step::Open, Step::Connect])
         .agent(Some("words"), ExecutionEvent::TextSnapshot { text: whole })
-        .lives();
-}
-
-#[test]
-fn a_call_told_to_run_from_a_page_not_loaded_names_no_row() {
-    Story::new()
-        .prompt("ask")
-        .then([Step::Open, Step::Connect])
-        .main(None, started("long"))
-        .turns(20)
-        .then([Step::Look, Step::Running])
         .lives();
 }
 

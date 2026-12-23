@@ -138,7 +138,7 @@ fn a_restart_of_its_caller_hands_a_remote_subagent_over_mid_turn() {
     let dir = caller.dir.clone();
     let mut window = attach(&caller.address);
     let (thread, agent) = open(&mut window, &caller);
-    window.watch(thread, None);
+    window.watch(thread);
     let sub_id = spawn_remote(&caller, thread, &pc.dir);
     let remote = pc.sessions.recv_timeout(PATIENCE).unwrap();
     until("its task reached the host", || told(&pc, TASK));
@@ -152,21 +152,13 @@ fn a_restart_of_its_caller_hands_a_remote_subagent_over_mid_turn() {
     // The Subagent works on at its host while no caller follows it.
     remote.send(text("DURING ")).unwrap();
 
-    let Window {
-        mut mirrors,
-        boot_id,
-        instance,
-        ..
-    } = window;
-    let after = mirrors.seq(thread).unwrap();
     let successor = serve_successor(caller, taken, &dir.join("next"));
     let mut back = attach(&successor.address);
-    assert_eq!(back.boot_id, boot_id, "the same boot");
-    assert_ne!(back.instance, instance, "another Server process");
-    std::mem::swap(&mut back.mirrors, &mut mirrors);
-    back.watch(thread, Some(Resume { boot_id, after }));
+    assert_eq!(back.boot_id, window.boot_id, "the same boot");
+    assert_ne!(back.instance, window.instance, "another Server process");
+    back.go_on(window);
     back.until(subagent_said(thread, "DURING"));
-    assert_eq!(back.histories, 0, "handed over, so resumed from its ring");
+    assert_eq!(back.openings, 0, "handed over, so resumed from its ring");
     agent.send(text("MAIN CARRIED ON")).expect("its own Session was handed over");
     back.until(heard(thread, "MAIN CARRIED ON"));
 
@@ -225,7 +217,7 @@ fn a_caller_whose_restart_fails_follows_its_remote_subagent_on() {
     );
     let mut window = attach(&caller.address);
     let (thread, _agent) = open(&mut window, &caller);
-    window.watch(thread, None);
+    window.watch(thread);
     let sub_id = spawn_remote(&caller, thread, &pc.dir);
     let remote = pc.sessions.recv_timeout(PATIENCE).unwrap();
     until("its task reached the host", || told(&pc, TASK));
@@ -261,7 +253,7 @@ fn a_remote_subagent_not_taken_over_is_stopped_on_its_host() {
     let dir = caller.dir.clone();
     let mut window = attach(&caller.address);
     let (thread, _agent) = open(&mut window, &caller);
-    window.watch(thread, None);
+    window.watch(thread);
     spawn_remote(&caller, thread, &pc.dir);
     let remote = pc.sessions.recv_timeout(PATIENCE).unwrap();
     until("its task reached the host", || told(&pc, TASK));
@@ -328,7 +320,7 @@ fn a_restart_of_its_host_hands_a_remote_subagent_over_mid_turn() {
     let caller = linked("handover-host-caller", &link, Box::new(|_| {}));
     let mut window = attach(&caller.address);
     let (thread, _agent) = open(&mut window, &caller);
-    window.watch(thread, None);
+    window.watch(thread);
     let sub_id = spawn_remote(&caller, thread, &pc.dir);
     let remote = pc.sessions.recv_timeout(PATIENCE).unwrap();
     until("its task reached the host", || told(&pc, TASK));
@@ -396,7 +388,7 @@ fn what_is_sent_while_its_host_restarts_arrives_once_in_order() {
     let caller = linked("handover-host-gap-caller", &link, Box::new(|_| {}));
     let mut window = attach(&caller.address);
     let (thread, _agent) = open(&mut window, &caller);
-    window.watch(thread, None);
+    window.watch(thread);
     let sub_id = spawn_remote(&caller, thread, &pc.dir);
     let remote = pc.sessions.recv_timeout(PATIENCE).unwrap();
     until("its task reached the host", || told(&pc, TASK));
@@ -446,7 +438,7 @@ fn a_host_whose_restart_fails_hosts_its_subagent_on() {
     let caller = linked("handover-host-fails-caller", &link, Box::new(|_| {}));
     let mut window = attach(&caller.address);
     let (thread, _agent) = open(&mut window, &caller);
-    window.watch(thread, None);
+    window.watch(thread);
     let sub_id = spawn_remote(&caller, thread, &pc.dir);
     let remote = pc.sessions.recv_timeout(PATIENCE).unwrap();
     until("its task reached the host", || told(&pc, TASK));
@@ -480,7 +472,7 @@ fn a_host_that_restarts_without_handing_over_ends_the_subagents_turn() {
     let caller = linked("handover-host-older-caller", &link, Box::new(|_| {}));
     let mut window = attach(&caller.address);
     let (thread, _agent) = open(&mut window, &caller);
-    window.watch(thread, None);
+    window.watch(thread);
     spawn_remote(&caller, thread, &pc.dir);
     let remote = pc.sessions.recv_timeout(PATIENCE).unwrap();
     until("its task reached the host", || told(&pc, TASK));

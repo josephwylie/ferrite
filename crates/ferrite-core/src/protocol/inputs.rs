@@ -55,10 +55,6 @@ pub enum Live {
         generation: u64,
     },
     Disconnect,
-    /// The turn that runs in `subject` has its prompt.
-    Prompted {
-        subject: WireSubject,
-    },
     AnswerSubmitted {
         handle: WireHandle,
     },
@@ -75,10 +71,6 @@ pub enum Live {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         subject: Option<WireSubject>,
         decision: WireDecision,
-        /// It waited before the client came, and the history before this has
-        /// what was said of it.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        pending: bool,
     },
     DecisionReply {
         id: String,
@@ -126,25 +118,6 @@ pub enum Live {
     ControlRefused {
         control: WireControl,
         message: String,
-    },
-    /// Tool clocks a replay restores, in milliseconds by call id.
-    RestoreTimings {
-        subject: WireSubject,
-        timings: BTreeMap<String, u64>,
-    },
-    /// For how long the turn that runs now has run, and its open calls by
-    /// call id, in milliseconds: what the log a watch replayed leaves open.
-    Running {
-        subject: WireSubject,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        turn: Option<u64>,
-        calls: BTreeMap<String, u64>,
-    },
-    Retain {
-        subject: WireSubject,
-    },
-    Evict {
-        subject: WireSubject,
     },
     #[serde(other)]
     Unknown,
@@ -234,14 +207,6 @@ pub fn outgoing(input: &ActivityInput, duration: Option<Duration>) -> Outgoing {
             generation: *generation,
         }),
         ActivityInput::Disconnect { .. } => live(Live::Disconnect),
-        ActivityInput::Pending { subject, decision } => live(Live::Decision {
-            subject: subject.as_ref().map(Into::into),
-            decision: decision.into(),
-            pending: true,
-        }),
-        ActivityInput::Prompted(subject) => live(Live::Prompted {
-            subject: subject.into(),
-        }),
         ActivityInput::AnswerSubmitted { handle } => live(Live::AnswerSubmitted {
             handle: handle.into(),
         }),
@@ -251,31 +216,12 @@ pub fn outgoing(input: &ActivityInput, duration: Option<Duration>) -> Outgoing {
             handle: handle.into(),
             allowed: *allowed,
         }),
-        ActivityInput::RestoreTimings { subject, timings } => live(Live::RestoreTimings {
-            subject: subject.into(),
-            timings: millis(timings),
-        }),
-        ActivityInput::Running { subject, turn, calls, .. } => live(Live::Running {
-            subject: subject.into(),
-            turn: turn.map(|turn| turn.as_millis() as u64),
-            calls: millis(calls),
-        }),
-        ActivityInput::Retain(subject) => live(Live::Retain {
-            subject: subject.into(),
-        }),
-        ActivityInput::Evict(subject) => live(Live::Evict {
-            subject: subject.into(),
-        }),
-        ActivityInput::DrainHighlights => Outgoing::Local,
+        // What one side keeps, and what only a replay of a whole log says.
+        ActivityInput::RestoreTimings { .. }
+        | ActivityInput::Retain(_)
+        | ActivityInput::Evict(_)
+        | ActivityInput::DrainHighlights => Outgoing::Local,
     }
-}
-
-fn millis(calls: &HashMap<String, Duration>) -> BTreeMap<String, u64> {
-    calls.iter().map(|(id, time)| (id.clone(), time.as_millis() as u64)).collect()
-}
-
-fn durations(calls: &BTreeMap<String, u64>) -> HashMap<String, Duration> {
-    calls.iter().map(|(id, ms)| (id.clone(), Duration::from_millis(*ms))).collect()
 }
 
 fn main_outgoing(input: &Input, duration: Option<Duration>) -> Outgoing {
@@ -399,7 +345,6 @@ fn live_activity(event: &ActivityEvent) -> Option<Live> {
         ActivityEvent::Decision { subject, decision } => Live::Decision {
             subject: subject.as_ref().map(Into::into),
             decision: decision.into(),
-            pending: false,
         },
         ActivityEvent::DecisionReply { id, error } => Live::DecisionReply {
             id: id.clone(),
@@ -462,7 +407,6 @@ pub fn incoming(
                     at,
                 },
                 Live::Disconnect => ActivityInput::Disconnect { at },
-                Live::Prompted { subject } => ActivityInput::Prompted(subject.try_into().ok()?),
                 Live::AnswerSubmitted { handle } => ActivityInput::AnswerSubmitted {
                     handle: handle.into(),
                 },
@@ -474,20 +418,13 @@ pub fn incoming(
                 Live::DecisionRequested { decision } => main(SessionEvent::DecisionRequested {
                     decision: decision.try_into().ok()?,
                 }),
-                Live::Decision {
-                    subject,
-                    decision,
-                    pending,
-                } => {
+                Live::Decision { subject, decision } => {
                     let subject = match subject {
                         Some(subject) => Some(subject.try_into().ok()?),
                         None => None,
                     };
                     let decision = decision.try_into().ok()?;
-                    match pending {
-                        true => ActivityInput::Pending { subject, decision },
-                        false => observe(ActivityEvent::Decision { subject, decision }),
-                    }
+                    observe(ActivityEvent::Decision { subject, decision })
                 }
                 Live::DecisionReply { id, error } => observe(ActivityEvent::DecisionReply {
                     id: id.clone(),
@@ -535,18 +472,6 @@ pub fn incoming(
                     control: control.try_into().ok()?,
                     message: message.clone(),
                 }),
-                Live::RestoreTimings { subject, timings } => ActivityInput::RestoreTimings {
-                    subject: subject.try_into().ok()?,
-                    timings: durations(timings),
-                },
-                Live::Running { subject, turn, calls } => ActivityInput::Running {
-                    subject: subject.try_into().ok()?,
-                    turn: turn.map(Duration::from_millis),
-                    calls: durations(calls),
-                    at,
-                },
-                Live::Retain { subject } => ActivityInput::Retain(subject.try_into().ok()?),
-                Live::Evict { subject } => ActivityInput::Evict(subject.try_into().ok()?),
                 Live::Unknown => return None,
             }
         }

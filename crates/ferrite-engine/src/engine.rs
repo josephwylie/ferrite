@@ -61,7 +61,6 @@ mod handoff;
 mod disk_tests;
 #[cfg(test)]
 mod handoff_tests;
-mod history;
 mod history_desk;
 mod journaled;
 #[cfg(any(test, feature = "test-support"))]
@@ -80,6 +79,10 @@ mod threads;
 mod titles;
 mod usage;
 mod watched;
+#[cfg(test)]
+pub(crate) use publish::tell;
+#[cfg(test)]
+pub(crate) use watched::{answer, opening};
 mod windows;
 
 use history_desk::Desk;
@@ -93,7 +96,6 @@ pub use handoff::{
 };
 pub use reopen::{Reopen, Reopened};
 pub use subagents::{ManagedStatus, ManagedSubagentInfo, ManagedSubagentSpec};
-pub use watched::History;
 pub use windows::WindowId;
 
 /// How a Thread's first Session starts, beyond its provider and checkout
@@ -515,8 +517,6 @@ struct Thread {
     /// `resume`. No start tries again until `start_fresh_conversation`
     /// replaces the conversation.
     resume_lost: bool,
-    history: HashMap<AgentKey, history::Pending>,
-    history_errors: HashMap<AgentKey, String>,
     /// The live Session, or None while the Thread is not in use (ADR 0032).
     session: Option<SessionLifecycle>,
     replacement: Option<Replacement>,
@@ -781,8 +781,6 @@ impl Thread {
             generation,
             store_error: None,
             resume_lost: false,
-            history: HashMap::new(),
-            history_errors: HashMap::new(),
             session,
             replacement: None,
             writer,
@@ -896,18 +894,6 @@ impl Thread {
                 })
                 .collect(),
             wants_listing: self.follow.wants_listing(),
-            history_errors: {
-                let mut errors: Vec<_> = self
-                    .history_errors
-                    .iter()
-                    .map(|(key, error)| protocol::WireHistoryError {
-                        agent: key.as_str().to_string(),
-                        error: error.clone(),
-                    })
-                    .collect();
-                errors.sort_by(|a, b| a.agent.cmp(&b.agent));
-                errors
-            },
             titling: self.titling.writing(),
         }
     }
@@ -916,9 +902,7 @@ impl Thread {
     /// takes it, its log says so, and its clients are told it by the place of
     /// the line that does (`Heard`).
     fn take(&mut self, input: ActivityInput) -> ActivityUpdate {
-        let applied = self.activity.hear(input, &mut self.writer);
-        self.buffer_history(&applied);
-        applied
+        self.activity.hear(input, &mut self.writer)
     }
 
     /// `take`, for what Main says.
@@ -1298,20 +1282,17 @@ impl Thread {
             ));
         }
         self.invalidate_suggestion();
-        self.history.clear();
-        self.history_errors.clear();
         self.generation = next_generation();
         self.take(ActivityInput::connect(self.generation));
     }
 
     /// Whether what its Session says waits, in the bounded channel its
-    /// provider fills: the disk refuses the log or is far behind with it, a
-    /// history is being read, or a switch or a cut is on its way to the log,
+    /// provider fills: the disk refuses the log or is far behind with it, or
+    /// a switch or a cut is on its way to the log,
     /// and what is heard now would be told on its wrong side.
     fn waits_to_hear(&self) -> bool {
         self.store_error.is_some()
             || self.writer.behind()
-            || self.history_backpressure()
             || self.replacement.as_ref().is_some_and(Replacement::settling)
             || self.rewinding.as_ref().is_some_and(rewind::Rewinding::cutting)
     }
@@ -1397,7 +1378,6 @@ pub struct Engine {
     models_changed: bool,
     bootstraps: HashMap<ThreadId, PendingBootstrap>,
     bootstrap_results: Vec<BootstrapResult>,
-    history_loader: Option<history::Loader>,
     /// What every Thread has to tell the operator once they look away:
     /// the Notices, and the per-Thread deferrals behind them.
     notifications: Notifications,
@@ -1495,7 +1475,6 @@ impl Engine {
             models_changed: false,
             bootstraps: HashMap::new(),
             bootstrap_results: Vec::new(),
-            history_loader: None,
             notifications: Notifications::default(),
             visible_subjects: BTreeMap::new(),
             watched: None,
@@ -2707,7 +2686,8 @@ impl Engine {
         let state = self.threads.get_mut(&thread).expect("checked");
         match kind {
             ReplacementKind::Fresh => {
-                state.activity.replace(Reader::starting(state.writer.end()));
+                let session_id = String::new();
+                state.apply(Input::Event(SessionEvent::ConversationReset { session_id }));
                 state.resume = None;
                 state.resume_lost = false;
                 state.carry = None;
@@ -3983,8 +3963,6 @@ impl Engine {
         // themselves a fresh prediction. Gathered here and asked after the
         // walk: the walk holds `threads` mutably.
         let mut ended: Vec<ThreadId> = Vec::new();
-        frame.extend(self.advance_history());
-        let mut history_reloads = Vec::new();
         // A Thread is told again when the walk hears from its Session or
         // says its Pane changed (below, after the walk).
         for (id, thread) in self.threads.walk_mut() {
@@ -4015,11 +3993,9 @@ impl Engine {
                 allowance_warnings: &mut self.allowance_warnings,
                 model_cache: &mut self.model_cache,
                 models_changed: &mut self.models_changed,
-                most_children: self.store.activity_limits().max_children,
-                history_reloads: &mut history_reloads,
             };
             for _ in 0..256 {
-                if thread.writer.behind() || thread.history_backpressure() {
+                if thread.writer.behind() {
                     break;
                 }
                 let Some(event) = thread
@@ -4106,15 +4082,6 @@ impl Engine {
             self.request_suggestion(id);
         }
         self.publish_turn_agents();
-        for (thread, subject) in history_reloads {
-            if let Err(error) = self.ensure_subject_history(thread, &subject) {
-                if let (Some(state), Subject::Subagent(key)) =
-                    (self.threads.get_mut(&thread), subject)
-                {
-                    state.history_errors.insert(key, error.to_string());
-                }
-            }
-        }
         for update in &frame {
             self.threads.mark_changed(update.thread);
         }

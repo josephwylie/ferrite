@@ -262,7 +262,12 @@ impl Report {
     /// Answers how many of those come before.
     fn rows(&mut self, whole: SubjectView, reader: &Reader, subject: &Subject) -> Option<usize> {
         let who = who(subject);
-        let (all, shown) = (rows(whole.transcript().blocks()), reader.rows(subject));
+        let (mut all, mut shown) = (rows(whole.transcript().blocks()), reader.rows(subject));
+        // A window that opens has a call still being written after all that the
+        // log says, wherever it began.
+        for rows in [&mut all, &mut shown] {
+            rows.sort_by_key(|(_, block)| block.is_some_and(|block| reader.is_draft(subject, block)));
+        }
         let Some(left) = all.len().checked_sub(shown.len()) else {
             let what = format!("{who}: more Blocks than the log");
             self.differ(what, &all, &shown);
@@ -450,8 +455,7 @@ impl fmt::Display for Report {
 /// `LogPages::check` compares.
 pub fn index(log: &Path) -> Result<(LogPages, Duration), LoadError> {
     let began = Instant::now();
-    let base = 2 * ActivityLimits::default().content_bytes_per_subject as u64;
-    let mut history = LogPages::of(LogFile::at(log), Weak::new(), base, CUTS);
+    let mut history = LogPages::of(LogFile::at(log), Weak::new(), CUTS);
     history.read_on(END)?;
     Ok((history, began.elapsed()))
 }

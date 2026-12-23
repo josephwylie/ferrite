@@ -34,6 +34,10 @@ pub(crate) enum Gone {
     /// A paired link's session ended there: only a new pairing undoes it.
     Revoked,
     NotInstalled,
+    /// This computer's Server is another version than this window.
+    OtherVersion,
+    /// A machine's is.
+    OtherVersionThere,
 }
 /// The offer to restart an older Server.
 struct Updating;
@@ -175,6 +179,8 @@ impl CockpitView {
                     }
                 }
                 let gone = match (&name, attention) {
+                    (None, Some(Failure::OtherVersion)) => Gone::OtherVersion,
+                    (Some(_), Some(Failure::OtherVersion)) => Gone::OtherVersionThere,
                     (None, _) => Gone::NoServer,
                     (Some(_), Some(Failure::SignIn)) => Gone::SignIn,
                     (Some(_), Some(Failure::Revoked)) => Gone::Revoked,
@@ -217,6 +223,20 @@ impl CockpitView {
                          again; Ferrite connects once you have."
                             .to_string(),
                     ),
+                    Gone::OtherVersion => (
+                        "Ferrite’s server is another version".to_string(),
+                        "It and this window cannot read each other’s Threads. Click to \
+                         restart it on the installed build; if this stays, close Ferrite \
+                         and open it again."
+                            .to_string(),
+                    ),
+                    Gone::OtherVersionThere => (
+                        format!("Update Ferrite on {name}"),
+                        "Its server is another version than this window, and they cannot \
+                         read each other’s Threads. Ferrite connects once both run the \
+                         same. Click to try now."
+                            .to_string(),
+                    ),
                     Gone::NotInstalled => (
                         format!("{name} has no ferrited"),
                         format!(
@@ -237,6 +257,8 @@ impl CockpitView {
                             view.update(cx, |view, cx| {
                                 if matches!(gone, Gone::SignIn | Gone::Revoked) {
                                     view.sign_in(machine, window, cx);
+                                } else if gone == Gone::OtherVersion {
+                                    view.restart_this_computer(window, cx);
                                 } else {
                                     view.cockpit
                                         .update(cx, |cockpit, _| cockpit.retry_server(machine));

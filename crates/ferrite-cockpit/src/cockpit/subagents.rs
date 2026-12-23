@@ -164,8 +164,8 @@ impl CockpitView {
         self.take_subject(thread, subject, cx);
     }
 
-    /// The Pane that now shows `subject`, its saved history asked for
-    /// without resuming the provider. A side chat's shows its agent alone:
+    /// The Pane that now shows `subject`, whose rows are asked for as they are
+    /// (`set_visible_subject`). A side chat's shows its agent alone:
     /// it has no head to leave a subagent by.
     fn take_subject(
         &mut self,
@@ -182,7 +182,6 @@ impl CockpitView {
         let generation = open.activity().subject(&subject)?.revision();
         self.panes[index].update(cx, |pane, cx| pane.select_subject(subject, generation, cx));
         self.panes[index].read(cx).details.reset_pages();
-        self.retry_subject_history(index, cx);
         let selected = self.panes[index].read(cx).selected.clone();
         self.cockpit
             .update(cx, |cockpit, _| cockpit.set_visible_subject(thread, selected));
@@ -449,28 +448,6 @@ impl CockpitView {
             .iter()
             .find(|request| self.shows_request(pane, request, cx))
             .cloned()
-    }
-
-    pub(super) fn retry_subject_history(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(thread) = self.panes[index].thread() else {
-            return;
-        };
-        let subject = self.panes[index].read(cx).selected.clone();
-        let value = self.load_subject_history(thread, &subject, cx);
-        self.panes[index].update(cx, |pane, _| pane.history_error = value);
-        cx.notify();
-    }
-
-    /// Ask core for `subject`'s saved history (it never resumes the
-    /// provider); the reason it could not be had.
-    pub(super) fn load_subject_history(&mut self, thread: ThreadKey, subject: &Subject, cx: &mut gpui::App) -> Option<String> {
-        self.cockpit.update(cx, |cockpit, _| {
-            cockpit
-                .ensure_subject_history(thread, subject)
-                .err()
-                .map(|error| error.to_string())
-                .or_else(|| cockpit.subject_history_error(thread, subject).map(str::to_string))
-        })
     }
 
     /// What `thread`'s cards kept goes with each Decision it no longer
