@@ -2065,8 +2065,7 @@ pub struct Snapshot {
     pub providers: Option<Vec<ProviderState>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parked: Option<Vec<ParkedThread>>,
-    /// Every open Thread's digest. A Server that sends none mirrors every
-    /// open Thread whole to its windows, as generation 1 began.
+    /// Every open Thread's digest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub digests: Option<Vec<ThreadDigest>>,
     /// Every Factory's Tasks (ADR 0037).

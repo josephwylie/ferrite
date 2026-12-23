@@ -298,16 +298,15 @@ impl HeldMachine {
             })
     }
 
-    /// The Threads this window streams whole from this machine: those it
-    /// draws at Transcript level, and on this computer those drawn or at
-    /// work within `UNWATCH_AFTER`. Another machine is a round trip and a
-    /// link away, so its Threads stream whole only while drawn (F-A2):
-    /// their status, Decisions and Notices arrive all the same. Until the
-    /// window says what it draws, or while its Engine sends no digests to
-    /// read the rest from, every open one.
+    /// The Threads this window streams from this machine: those it draws at
+    /// Transcript level, and on this computer those drawn or at work within
+    /// `UNWATCH_AFTER`. Another machine is a round trip and a link away, so
+    /// its Threads stream only while drawn (F-A2): their status, Decisions
+    /// and Notices arrive all the same. Until the window says what it draws,
+    /// every open one.
     fn watched(&self) -> Vec<ThreadId> {
         let open = &self.shared.open;
-        let Some(drawn) = self.drawn.as_ref().filter(|_| self.mirrors.digested()) else {
+        let Some(drawn) = &self.drawn else {
             return open.clone();
         };
         let now = ferrite_core::clock::instant();

@@ -56,9 +56,6 @@ pub struct Mirrors {
     /// A Session announced other models, or a Thread's model or effort
     /// moved, since the window last asked: an open model picker's ✓.
     models_changed: bool,
-    /// Whether the Engine sends digests: only then can a window hold less
-    /// than every open Thread whole.
-    digested: bool,
 }
 
 impl Mirrors {
@@ -102,7 +99,6 @@ impl Mirrors {
                 let mirror = self.threads.entry(thread).or_default();
                 mirror.digest = Some(HeldDigest::of(digest, boot));
                 mirror.server_holds_from_digest();
-                self.digested = true;
                 updated(&mut self.updates, thread).activity_changed = true;
             }
             ServerMessage::Roster { roster, .. } => {
@@ -189,10 +185,8 @@ impl Mirrors {
             .collect()
     }
 
-    /// A Server's snapshot: whether it sends digests, and each open
-    /// Thread's.
+    /// Each open Thread's digest, from a Server's snapshot.
     pub(crate) fn attached(&mut self, digests: Option<Vec<protocol::ThreadDigest>>, boot: Instant) {
-        self.digested = digests.is_some();
         for protocol::ThreadDigest { thread, digest } in digests.unwrap_or_default() {
             self.receive(ServerMessage::Digest { thread, digest }, boot);
         }
@@ -216,11 +210,6 @@ impl Mirrors {
     pub(crate) fn watched(&self, thread: ThreadId) -> bool {
         let mirror = self.threads.get(&thread);
         mirror.is_some_and(|mirror| mirror.follower.is_watching())
-    }
-
-    /// Whether the Engine sends digests.
-    pub(crate) fn digested(&self) -> bool {
-        self.digested
     }
 
     /// Stream only these Threads: the rest let go of their history and
