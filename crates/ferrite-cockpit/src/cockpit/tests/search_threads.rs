@@ -451,6 +451,37 @@ fn a_prompt_sent_from_a_passage_goes_to_the_top(cx: &mut TestAppContext) {
     assert!(shown(&view, cx).read_with(cx, |transcript, _| transcript.send_anchored()));
 }
 
+/// The newest prompt, its long answer still being parsed under it: it comes to
+/// the reading line once there is enough below it.
+#[gpui::test]
+fn a_prompt_over_a_long_answer_is_brought_to_the_reading_line(cx: &mut TestAppContext) {
+    let long = "A paragraph that only pads the answer.\n\n".repeat(200);
+    let turns = (0..400).map(|turn| match turn {
+        150 => ("The lighthouse keeper sleeps.".into(), "answer".into()),
+        399 => ("The copper kettle boils.".into(), long.clone()),
+        _ => (format!("question {turn}"), format!("answer {turn}")),
+    });
+    let (view, _fake, _dir, cx) = over("search-newest", &[log("Long ago", turns)], cx);
+    cx.simulate_resize(gpui::size(px(1920.), px(1080.)));
+    for _ in 0..2 {
+        look_for("lighthouse keeper", cx);
+        go(&view, cx);
+        assert_landed(&view, cx);
+        look_for("copper kettle", cx);
+        go(&view, cx);
+        assert_landed(&view, cx);
+        for _ in 0..5 {
+            leap(cx, Duration::from_millis(200));
+            settled(&view, cx);
+        }
+        shown(&view, cx).read_with(cx, |transcript, _| {
+            let (at, area) = (transcript.cited_painted().unwrap().top(), transcript.scroll().bounds());
+            let line = area.top() + area.size.height / 3.;
+            assert!((at - line).abs() < px(2.), "at {at:?}, read at {line:?}");
+        });
+    }
+}
+
 #[gpui::test]
 fn the_way_back_from_a_passage_is_the_pill(cx: &mut TestAppContext) {
     let (view, _fake, _dir, cx) = over("search-pill", &[long(400, 150)], cx);

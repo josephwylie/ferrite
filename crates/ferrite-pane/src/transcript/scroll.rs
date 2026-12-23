@@ -55,10 +55,10 @@ struct ReadingPlace {
     /// kept there until they move, whatever grows above it (a long answer is
     /// parsed off the window, and drawn some frames after its row).
     kept: bool,
-    /// How far off its line the last move toward it began. A layout measures
-    /// only the rows near the viewport, so a way through unmeasured ones
-    /// takes several.
-    due: Option<Pixels>,
+    /// How far off its line the last move toward it began, and how far the
+    /// rows then scrolled. A layout measures only the rows near the viewport,
+    /// so a way through unmeasured ones takes several.
+    due: Option<(Pixels, Pixels)>,
 }
 
 /// How much of the way down a row `height` tall `depth` is.
@@ -372,7 +372,8 @@ impl TranscriptScroll {
 
     /// Move `place` toward its line as far as the measured rows go, and say
     /// whether that moved the view. Not once it stands there, nor when the
-    /// last move changed nothing: an end of the rows is in the way.
+    /// last move changed nothing: an end of the rows is in the way, until
+    /// they grow.
     fn bring(&self, place: &mut ReadingPlace, rows: &TranscriptRows) -> bool {
         let Some(index) = rows.position(&place.row) else {
             return false;
@@ -393,7 +394,10 @@ impl TranscriptScroll {
         }
         let into = place.depth - place.line;
         let left = bounds.top() + into - viewport.top();
-        let stuck = place.due.replace(left).is_some_and(|last| (left - last).abs() <= THERE);
+        let extent = self.list.max_offset_for_scrollbar().y;
+        let stuck = place.due.replace((left, extent)).is_some_and(|(last, before)| {
+            (left - last).abs() <= THERE && extent == before
+        });
         if left.abs() <= THERE || stuck {
             return false;
         }
