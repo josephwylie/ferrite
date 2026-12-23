@@ -778,10 +778,16 @@ impl TranscriptView {
                     self.reproject();
                 }
             }
+            let sent = self.send_anchor.clone();
             let read = match namespace_changed {
                 true => Vec::new(),
                 false => self.note_read(&previous),
             };
+            // The sent prompt was read, so another row stands for it: it goes
+            // on to the top from where it is.
+            if self.send_anchor != sent {
+                self.navigate(Navigate::Prompt { eased: self.scroll.easing() }, cx);
+            }
             let send_pending = std::mem::take(&mut self.jump_to_new_prompt);
             // What was moving the old history's viewport has nothing to
             // move in the new one.
@@ -2032,6 +2038,65 @@ mod tests {
         transcript.apply(Input::Prompt("Fix the nav".into()));
         show(&view, &transcript, 2, None, cx);
         assert_eq!(view.read_with(cx, |view, _| view.arrivals()), 1, "the bubble pops");
+    }
+
+    /// A sent prompt the agent reads while it still eases up goes on to the
+    /// top, and lets go for the turn's first work as any other does.
+    #[gpui::test]
+    fn a_prompt_read_on_its_way_up_is_still_followed(cx: &mut gpui::TestAppContext) {
+        ferrite_ui::motion::testing::drive();
+        let (view, cx) = linking_view("read-mid-ease", cx);
+        let mut transcript = Transcript::default();
+        transcript.apply(Input::Prompt("first".into()));
+        for line in 0..80 {
+            say(&mut transcript, &format!("Answer line {line}\n\n"));
+        }
+        let unread = |unread: Vec<super::Unread>, revision, transcript: &Transcript, cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |view, cx| {
+                let presentation = super::TranscriptPresentation {
+                    content_revision: (revision, 0),
+                    unread,
+                    ..view.input.presentation.clone()
+                };
+                let body = super::TranscriptBody {
+                    blocks: transcript.blocks().to_vec(),
+                    preview: view.input.body.preview.clone(),
+                    expanded: Default::default(),
+                    target: None,
+                };
+                view.reconcile(presentation, || body, crate::select::TranscriptText::default(), cx);
+            });
+            cx.run_until_parked();
+        };
+        show(&view, &transcript, 1, None, cx);
+        view.update(cx, |view, cx| view.scroll_to_new_prompt(cx));
+        let sent = super::Unread {
+            id: "sent".into(),
+            text: "second".into(),
+            steer: false,
+            takes_back: false,
+            sends_now: false,
+            uploading: false,
+        };
+        unread(vec![sent], 2, &transcript, cx);
+        frame(cx);
+        cx.executor().advance_clock(Duration::from_millis(16));
+        frame(cx);
+        assert!(view.read_with(cx, |view, _| view.scroll.easing()), "the premise: on its way");
+
+        transcript.apply(Input::Prompt("second".into()));
+        unread(Vec::new(), 3, &transcript, cx);
+        settle(cx);
+        view.read_with(cx, |view, _| {
+            assert!(view.send_anchored(), "still held");
+            let area = view.scroll.bounds();
+            let at = view.rows.rows().iter().rposition(|row| row.kind() == super::RowKind::Prompt).unwrap();
+            let prompt = view.scroll.list_state().bounds_for_item(at).expect("drawn");
+            assert!((prompt.top() - area.top()).abs() < area.size.height / 10., "{prompt:?} at the top of {area:?}");
+        });
+        transcript.apply(Input::Event(SessionEvent::ThinkingDelta { text: "Let me see.".into() }));
+        unread(Vec::new(), 4, &transcript, cx);
+        assert!(view.read_with(cx, |view, _| view.is_following_tail()), "its work is followed");
     }
 
     /// A turn's end folds its work away: the call on screen stays, shutting
