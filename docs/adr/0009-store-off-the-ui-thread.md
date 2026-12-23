@@ -100,7 +100,8 @@ Task's Worker comes after its Thread. If one is refused, so is the save.
 back of a let-go one (ADR 0032). A provider switch reads its exchanges, a fork
 its source and an import its file off the pump too. What is asked of a Thread
 while it is read, and of one whose worktree is being removed, waits its turn
-in the order it came. Other Threads do not wait.
+in the order it came. Other Threads do not wait. A new Thread does wait while
+any worktree is being removed, since it might start there.
 
 **Bounds.** A log with 16 MiB unwritten is written at once and stops taking
 from its own Session, whose channel then fills. A file with 64 saves waiting
@@ -125,16 +126,42 @@ pump is not caught, so new file access belongs in one of them.
 | `Leaving` | writing every log at a stop or a hand-over | no window is served any more |
 | `Settings` | reading `settings.json` when a call asks about linked machines | a window writes that file, so memory may be behind it |
 | `Parked` | reading a parked Thread's facts, or whether it was ever prompted, off its log | a bounded read (below), except for a prompt far into a log older than schema 13, which is looked for in all of it |
-| `Queue` | syncing `queue.json` | the save of a prompt is not on a lane yet |
 | `Scripted` | the start of a scripted agent, in a test or the demo | it is ready when `start_after` returns; a provider's start waits on a thread of its own |
 
-`queue.json` holds every prompt of the operator's that no agent has read,
-wherever it waits: at the provider, for the turn's end, for a Session still
-starting, or for a Composer to take it back. A prompt leaves it when an agent
-reads it or a window takes it. It is the one place such a prompt comes back
-from (`Capability::GivesBack`): the window's own copy only gives it its files
-and quotes back. It is written on the pump, synced behind a barrier before its
-rename. One that cannot be read starts empty and says so in a Notice.
+## A prompt
+
+A prompt is a line in its Thread's log from before any agent has it. No other
+file holds it.
+
+| State | What the disk has | What the window was told | What a crash there leaves |
+|---|---|---|---|
+| accepted | nothing | nothing | no agent had it, and the window keeps its text as unsent |
+| held | a `prompt_held` line, synced: its id and its text | "taken" | it comes back to the Composer |
+| handed to the agent | the same line | "taken" | the agent's own history says whether it read this id. If so the prompt is recorded, once. If not it comes back to the Composer |
+| recorded | a `prompt` line with the same id, perhaps not synced | "taken" | as handed to the agent, if a power cut took the line. Else as on disk |
+| on disk | both lines, synced | "taken" | the agent had it, and the log has it once |
+| taken back, or dropped | a `prompts_let_go` line with its id | its text is in a Composer | if a crash took the line, the text comes back once more |
+
+**An agent gets a prompt only after the disk has its held line**
+(`Queue::saved`). So no agent acts on a prompt that a crash can lose. It costs
+one sync before each prompt is delivered. A disk that refuses the line refuses
+the prompt, and the window keeps the draft.
+
+**The id makes a replay safe.** The held line, the agent's history and the
+`prompt` line share it. A held line is open until a `prompt` or a
+`prompts_let_go` line names its id (`HeldPrompts`). A rewind or a reset does
+not close one.
+
+**A prompt that comes back is not sent by Ferrite.** The operator sends it. A
+provider that cannot be asked what it read (ACP) may therefore give back a
+prompt its agent had read. An idle agent's prompt is recorded when it is
+written to the agent's pipe, so a power cut before the agent reads the pipe
+leaves it in the log and unread.
+
+A `queue.json` beside the log, as before schema 21, was rejected. Two files
+have no order between them, so a crash could lose a prompt from both. The
+upgrade moves what that file held into the log with the same rename. One that
+cannot be read stays where it is, and a Notice names it.
 
 ## The log
 
