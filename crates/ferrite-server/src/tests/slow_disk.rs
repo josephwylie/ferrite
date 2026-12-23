@@ -64,6 +64,16 @@ const ROWS: &[Row] = &[
     Row { action: "a window attaches and watches", act: attaches },
     Row { action: "a past session is imported", act: import },
     Row { action: "a keyed start, right after a park", act: keyed_start },
+    Row { action: "a first send git refuses", act: first_send_refused },
+    Row { action: "an agent starts a Thread in a Project", act: start_in_project },
+    Row { action: "an agent adds a worktree", act: add_worktree },
+    Row { action: "the Projects are listed", act: list_projects },
+    Row { action: "a Project is opened", act: open_project },
+    Row { action: "a Project gains a folder", act: add_folder },
+    Row { action: "a Project is found by its folder", act: find_project },
+    Row { action: "a prompt, a Thread with a root of its own", act: rooted_prompt },
+    Row { action: "an agent edits files in a worktree", act: edits_elsewhere },
+    Row { action: "a restart, its executable gone", act: restart_refused },
 ];
 
 #[test]
@@ -169,6 +179,59 @@ fn a_window_that_opens_mid_stream_reads_every_word_once() {
     assert!(says(&second, words(0..40).trim_end()), "{:?}", second.said(thread));
 }
 
+fn first_prompt(checkout: &std::path::Path) -> Op {
+    Op::Bootstrap {
+        provider: Provider::Claude,
+        model: None,
+        effort: None,
+        permission_mode: None,
+        account: None,
+        workspace: WireChoice::Main { checkout: checkout.into() },
+        prompt: "begin".into(),
+        group: None,
+        new_group_with: None,
+    }
+}
+
+/// The disk is asked about the folder first, and the cancel waits behind
+/// that, or it would find nothing to cancel.
+#[test]
+fn a_first_send_cancelled_while_its_folder_is_looked_at_never_starts() {
+    let harness = start("disk-cancelled");
+    let mut window = attach(&harness.address);
+    slow::delay(Duration::from_millis(200));
+    window.client.send(&ClientMessage::Command(Command { id: 1, op: first_prompt(&harness.dir) })).unwrap();
+    let cancelled = answer(&mut window, 2, Op::CancelBootstrap { request: 1 });
+    slow::delay(Duration::ZERO);
+    assert!(
+        matches!(cancelled, ServerMessage::Reply { ok: Some(Done::Changed { changed: true }), .. }),
+        "{cancelled:?}"
+    );
+}
+
+#[test]
+fn a_first_send_starts_though_its_window_closes_while_the_folder_is_looked_at() {
+    let harness = start("disk-closed");
+    let folder = harness.dir.join("elsewhere");
+    std::fs::create_dir(&folder).unwrap();
+    let mut window = attach(&harness.address);
+    slow::delay(Duration::from_millis(200));
+    for (id, op) in [(1, first_prompt(&harness.dir)), (2, first_prompt(&folder))] {
+        window.client.send(&ClientMessage::Command(Command { id, op })).unwrap();
+    }
+    drop(window);
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let projects = call(&harness).answer("a", "project.list", serde_json::json!({}));
+        if projects["result"]["projects"].as_array().is_some_and(|projects| projects.len() == 2) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{projects}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    slow::delay(Duration::ZERO);
+}
+
 const SLOW: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
@@ -242,7 +305,9 @@ impl Stage {
         ready: Sender<(PathBuf, std::thread::ThreadId, ThreadId)>,
         probed: Receiver<()>,
     ) -> Self {
-        let harness = start(name);
+        // No row restarts it: what it would start is gone.
+        let gone = Box::new(|server: &mut Server| server.info.executable = "gone".into());
+        let harness = serve_configured(scratch(name), None, Tuning::default(), gone);
         let mut window = attach(&harness.address);
         let (beside, _) = open(&mut window, &harness);
         let (thread, provider) = open(&mut window, &harness);
@@ -270,6 +335,15 @@ impl Stage {
         let reply = answer(&mut self.window, self.asked, op);
         assert!(matches!(reply, ServerMessage::Reply { error: None, .. }), "{reply:?}");
         reply
+    }
+
+    /// What the API gives a caller, however slow the disk.
+    fn api(&mut self, method: &str, params: serde_json::Value) -> serde_json::Value {
+        let mut caller = call(&self.harness);
+        caller.ask("a", method, params);
+        let mut answer = caller.heard.recv_timeout(SLOW_PATIENCE).expect("the Server answers");
+        assert!(answer["error"].is_null(), "{answer}");
+        answer["result"].take()
     }
 
     fn watch(&mut self) {
@@ -405,17 +479,7 @@ fn queued(mut stage: Stage) {
 }
 
 fn first_send_in(stage: &mut Stage, checkout: PathBuf) {
-    stage.ask(Op::Bootstrap {
-        provider: Provider::Claude,
-        model: None,
-        effort: None,
-        permission_mode: None,
-        account: None,
-        workspace: WireChoice::Main { checkout },
-        prompt: "begin".into(),
-        group: None,
-        new_group_with: None,
-    });
+    stage.ask(first_prompt(&checkout));
     stage.rest();
 }
 
@@ -563,12 +627,149 @@ fn import(mut stage: Stage) {
 /// too.
 fn keyed_start(mut stage: Stage) {
     let thread = stage.thread;
-    let mut caller = call(&stage.harness);
     stage.go();
     stage.ask(Op::Park { thread });
     let cwd = stage.harness.dir.clone();
-    let started = caller.answer("k", "thread.start", serde_json::json!({ "cwd": cwd, "request": "once" }));
-    assert!(started["result"]["thread"].is_object(), "{started}");
+    let started = stage.api("thread.start", serde_json::json!({ "cwd": cwd, "request": "once" }));
+    assert!(started["thread"].is_object(), "{started}");
+    stage.rest();
+}
+
+/// `git worktree add` refuses the branch: what the start registered is taken
+/// back.
+fn first_send_refused(mut stage: Stage) {
+    let repo = repo_in(&scratch(&format!("disk-refused-{}", stage.delay.as_millis())));
+    stage.go();
+    stage.asked += 1;
+    let refused = answer(
+        &mut stage.window,
+        stage.asked,
+        Op::Bootstrap {
+            provider: Provider::Claude,
+            model: None,
+            effort: None,
+            permission_mode: None,
+            account: None,
+            workspace: WireChoice::NamedWorktree { repo, branch: "main".into(), base: None },
+            prompt: "begin".into(),
+            group: None,
+            new_group_with: None,
+        },
+    );
+    assert!(matches!(refused, ServerMessage::Reply { error: Some(_), .. }), "{refused:?}");
+    stage.rest();
+}
+
+fn start_in_project(mut stage: Stage) {
+    let project = stage.project();
+    let cwd = stage.harness.dir.clone();
+    let project = ferrite_engine::api::project_id(project);
+    stage.go();
+    let started = stage.api("thread.start", serde_json::json!({ "cwd": cwd, "project": project }));
+    assert!(started["thread"].is_object(), "{started}");
+    stage.rest();
+}
+
+fn add_worktree(mut stage: Stage) {
+    let repo = repo_in(&scratch(&format!("disk-worktree-{}", stage.delay.as_millis())));
+    stage.go();
+    let made = stage.api("worktree.create", serde_json::json!({ "cwd": repo, "branch": "beside" }));
+    assert!(made["worktree"].is_object(), "{made}");
+    stage.rest();
+}
+
+fn list_projects(mut stage: Stage) {
+    stage.go();
+    let listed = stage.api("project.list", serde_json::json!({}));
+    assert_eq!(listed["projects"].as_array().map(Vec::len), Some(1), "{listed}");
+    stage.rest();
+}
+
+fn elsewhere(stage: &Stage) -> PathBuf {
+    let elsewhere = scratch(&format!("disk-elsewhere-{}", stage.delay.as_millis()));
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    elsewhere
+}
+
+fn open_project(mut stage: Stage) {
+    let cwd = elsewhere(&stage);
+    stage.go();
+    let opened = stage.api("project.open", serde_json::json!({ "cwd": cwd }));
+    assert!(opened["project"].is_object(), "{opened}");
+    stage.rest();
+}
+
+fn add_folder(mut stage: Stage) {
+    let project = stage.project();
+    let roots = vec![elsewhere(&stage)];
+    stage.go();
+    stage.ask(Op::Project { action: ProjectAction::AddDirectories { project, roots } });
+    stage.rest();
+}
+
+fn find_project(mut stage: Stage) {
+    let cwd = stage.harness.dir.clone();
+    stage.go();
+    let cleared = stage.api("task.clear", serde_json::json!({ "cwd": cwd }));
+    assert_eq!(cleared["changed"], false, "{cleared}");
+    stage.rest();
+}
+
+/// Some Threads from before Projects name a root of their own.
+fn rooted_prompt(mut stage: Stage) {
+    let thread = ThreadId::new(90);
+    let root = elsewhere(&stage);
+    let main = &stage.harness.dir;
+    let header = serde_json::json!({
+        "schema": 5,
+        "provider": "claude",
+        "workspace": { "kind": "main", "checkout": main },
+        "session_project_root": root,
+    });
+    let log = stage.harness.dir.join("threads").join("90");
+    std::fs::create_dir(&log).unwrap();
+    std::fs::write(log.join("log.jsonl"), format!("{header}\n")).unwrap();
+    stage.ask(Op::Revive { thread });
+    stage.thread = thread;
+    stage.go();
+    stage.prompt("again", None);
+    stage.rest();
+}
+
+/// Which of its checkouts a Thread works in is read off its agent's edits.
+fn edits_elsewhere(mut stage: Stage) {
+    let main = stage.harness.dir.clone();
+    let tree = main.join("beside");
+    std::fs::create_dir(&tree).unwrap();
+    let thread = stage.thread;
+    stage.ask(Op::WorktreesListed { thread, listed: vec![main, tree.clone()], age_ms: 0 });
+    stage.go();
+    for edit in 0..3 {
+        stage
+            .provider
+            .send(SessionEvent::ToolStarted {
+                id: format!("edit-{edit}"),
+                name: "Edit".into(),
+                input: serde_json::json!({ "file_path": tree.join("file.txt") }),
+            })
+            .unwrap();
+    }
+    let binding = |window: &Window| {
+        window.mirrors.view(thread).and_then(|view| view.workspace().map(|bound| bound.cwd().to_path_buf()))
+    };
+    let tree = dunce::canonicalize(tree).unwrap();
+    let deadline = Instant::now() + SLOW_PATIENCE;
+    while binding(&stage.window).as_deref() != Some(tree.as_path()) {
+        assert!(Instant::now() < deadline, "bound to {:?}", binding(&stage.window));
+        stage.rest();
+    }
+}
+
+fn restart_refused(mut stage: Stage) {
+    stage.go();
+    stage.asked += 1;
+    let refused = answer(&mut stage.window, stage.asked, Op::Restart { when: When::Now });
+    assert!(matches!(refused, ServerMessage::Reply { error: Some(_), .. }), "{refused:?}");
     stage.rest();
 }
 

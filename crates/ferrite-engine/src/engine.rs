@@ -39,23 +39,24 @@ use ferrite_core::provider::{Provider, ProviderChoice};
 use crate::providers::{ResumeFailure, Session, SettingAck};
 use ferrite_core::roster::{BootstrapResult, Bootstrapped, DraftId};
 use crate::session::SessionLifecycle;
-use crate::store::{wait_all, Receipt, Settles, Store, ThreadWriter};
+use crate::store::{wait_all, Receipt, Saved, Settles, Store, ThreadWriter};
 use ferrite_core::thread_log::{Facts, Handed, PersistedBinding};
 use crate::suggest::Suggestion;
 use ferrite_core::transcript::{Input, Transcript, Update};
 use crate::workspace;
-use crate::workspace::follow::{Follow, Move};
 use crate::workspace::registry::{self, Registry};
+use crate::workspace::Looked;
 use ferrite_core::{Decision, DecisionAnswer, ModelInfo, SessionEvent, ThreadId};
 
 #[cfg(test)]
 mod account_tests;
 mod announced;
 mod commands;
-pub use commands::Sent;
+pub use commands::{folders, Sent};
 #[cfg(test)]
 mod delete_tests;
 mod events;
+mod following;
 mod handoff;
 #[cfg(test)]
 mod disk_tests;
@@ -66,12 +67,14 @@ mod history;
 mod probe;
 mod launch_args;
 mod parked;
+mod placement;
 #[cfg(test)]
 mod prompt_tests;
 mod queue;
 mod read_back;
 mod reopen;
 mod rewind;
+mod root;
 mod stop;
 mod subagents;
 mod threads;
@@ -79,6 +82,8 @@ mod titles;
 mod usage;
 mod windows;
 
+use following::Following;
+use placement::{placement, Reserved};
 use threads::Threads;
 
 pub use handoff::{
@@ -165,7 +170,9 @@ pub struct SpawnRequest<'a> {
     /// recorded.
     pub cwd: Option<&'a Path>,
     /// Other roots in the same Project. Providers expose these alongside
-    /// `cwd`; they never change which directory the Session starts in.
+    /// `cwd`; they never change which directory the Session starts in. One
+    /// that holds `cwd` by another spelling may be among them: whoever
+    /// starts the Session asks the disk, and leaves it out.
     pub additional_directories: Vec<PathBuf>,
     /// What the Thread was started with beyond Ferrite's own
     /// (`thread.start`).
@@ -192,17 +199,19 @@ pub struct AgentLaunch<'a> {
     pub args: &'a [String],
 }
 
+/// The Project's directories a Session in `cwd` works in besides that: as
+/// the paths are spelled, which the spawner checks against the disk
+/// (`SpawnRequest::additional_directories`).
 fn project_additional_directories(
     registry: &Registry,
     project: Option<ProjectId>,
     cwd: Option<&Path>,
 ) -> Vec<PathBuf> {
-    let cwd = cwd.map(|cwd| dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf()));
     project
         .and_then(|project| registry.project(project))
         .into_iter()
         .flat_map(|project| project.directories())
-        .filter(|directory| !cwd.as_deref().is_some_and(|cwd| cwd.starts_with(directory)))
+        .filter(|directory| !cwd.is_some_and(|cwd| cwd.starts_with(directory)))
         .map(Path::to_path_buf)
         .collect()
 }
@@ -641,7 +650,7 @@ struct Thread {
     branch: Option<String>,
     /// What Main has been seen doing that bears on where it works: the
     /// binding follows it (`workspace::follow`).
-    follow: Follow,
+    follow: Following,
     /// Armed whenever a Session is constructed or attached (open, revive,
     /// send-respawn, sweep-respawn); taken by the first prompt that goes
     /// out, which is the one that carries the hidden session-context
@@ -696,7 +705,7 @@ struct Thread {
     rewinding: Option<rewind::Rewinding>,
     /// The worktree this Thread registered for its first start to make,
     /// until that start settles (`Engine::forget_unmade`).
-    reserved_worktree: Option<PathBuf>,
+    reserved_worktree: Option<Reserved>,
 }
 
 impl Thread {
@@ -853,7 +862,7 @@ impl Thread {
             workspace: workspace.as_ref().map(PersistedBinding::live),
             session_project_root,
             branch: None,
-            follow: Follow::default(),
+            follow: Following::default(),
             preface_pending: true,
             carry: None,
             announced,
@@ -1535,6 +1544,8 @@ pub struct Engine {
     /// Deletes under way: a Thread the disk will not let go of is listed
     /// again.
     deletes: Vec<Receipt>,
+    /// Whether the root a Thread names stands, being asked (`root`).
+    roots: BTreeMap<ThreadId, Receipt>,
     /// Imports whose Threads are not on disk yet, so not listed.
     imports: Vec<Receipt>,
     /// Let-go Threads being read back (`Engine::ready`).
@@ -1654,6 +1665,7 @@ impl Engine {
             parked_listing: parked::ParkedListing::default(),
             creates: Vec::new(),
             deletes: Vec::new(),
+            roots: BTreeMap::new(),
             imports: Vec::new(),
             readings: BTreeMap::new(),
             shut: BTreeMap::new(),
@@ -1915,6 +1927,12 @@ impl Engine {
         &self.registry
     }
 
+    /// What the disk said of the folders the next act names (`Looked`), and
+    /// what it had said until now.
+    pub fn know(&mut self, looked: Looked) -> Looked {
+        self.registry.know(looked)
+    }
+
     /// Which repository each Project is, read when the answer is called: a
     /// `repositories` ask, answered off the thread that holds the Engine,
     /// since it reads each Project's git config.
@@ -2038,13 +2056,7 @@ impl Engine {
         thread.replacement = None;
         thread.replace_generation();
         let spawned = self.spawner.start_after(
-            placement(
-                &self.registry,
-                self.store.dir(),
-                thread.workspace.as_ref(),
-                id,
-                thread.writer.unsaved(),
-            ),
+            thread.placement(&self.registry, self.store.dir(), id),
             thread.spawn_request(
                 id,
                 cwd.as_deref(),
@@ -2380,6 +2392,8 @@ impl Engine {
                 (WorkspaceBinding::Worktree { repo, path }, None, None)
             }
         };
+        let (told, prepared) = Settles::pending();
+        let reserved = reserved.map(|path| Reserved { path, placed: prepared.clone() });
         let begun = self.store.begin(
             Facts {
                 workspace: Some(PersistedBinding::from_live(&binding)),
@@ -2416,8 +2430,7 @@ impl Engine {
                 }
             }
         }
-        let place = placement(&self.registry, self.store.dir(), Some(&binding), id, None);
-        let (told, prepared) = Settles::pending();
+        let place = placement(&self.registry, self.store.dir(), Some(&binding), None, id, None);
         let prepare: Preparation = Box::new(move || {
             // Its log first: no agent starts for a Thread a crash would lose.
             let ready = wait_all(&saves).map_err(io::Error::other).and_then(|()| {
@@ -2485,7 +2498,7 @@ impl Engine {
     }
 
     /// A new Thread that cannot start leaves nothing.
-    fn undo_new(&mut self, id: ThreadId, reserved: Option<PathBuf>) {
+    fn undo_new(&mut self, id: ThreadId, reserved: Option<Reserved>) {
         if let Err(error) = self.delete_log(id) {
             ferrite_core::log!("thread {id}: it could not be deleted: {error}");
         }
@@ -2496,6 +2509,8 @@ impl Engine {
     /// for them to be gone.
     fn delete_log(&mut self, id: ThreadId) -> io::Result<()> {
         let gone = self.store.begin_delete(id)?;
+        // Its creation is refused with it, and is no reason to delete it again.
+        self.creates.retain(|(made, _)| *made != id);
         self.deletes.push(gone.clone());
         self.store.documents().owe(gone);
         Ok(())
@@ -2516,8 +2531,8 @@ impl Engine {
     /// A worktree a new Thread registered whose tree never came to stand is
     /// forgotten once its first start fails: no later start remakes it on a
     /// branch git refused or the operator never chose.
-    fn forget_unmade(&mut self, reserved: Option<PathBuf>) {
-        let Some(path) = reserved.filter(|path| !path.join(".git").exists()) else {
+    fn forget_unmade(&mut self, reserved: Option<Reserved>) {
+        let Some(Reserved { path, .. }) = reserved.filter(|reserved| reserved.placed.poll() != Some(Ok(()))) else {
             return;
         };
         if let Err(error) = self.registry.remove_worktree(&path) {
@@ -2812,13 +2827,7 @@ impl Engine {
                 _ => None,
             };
             let started = self.spawner.start_after(
-                placement(
-                    &self.registry,
-                    self.store.dir(),
-                    state.workspace.as_ref(),
-                    thread,
-                    state.writer.unsaved(),
-                ),
+                state.placement(&self.registry, self.store.dir(), thread),
                 SpawnRequest {
                     thread: Some(thread),
                     provider,
@@ -3205,14 +3214,14 @@ impl Engine {
             self.visible_subjects.remove(&thread);
         }
         self.follow_account(thread);
+        let vanished = self.vanished_root(thread);
         let Some(state) = self.threads.get_mut(&thread) else {
             return Admission::Refused("no such Thread".into());
         };
         state.prompt_history.reset();
-        // Guarded before anything spawns: a refused send must not leave a
-        // fresh provider process behind. `deliver` guards again for the
-        // sends that never pass through here.
-        if let Some(refusal) = vanished_root_refusal(state) {
+        // Before anything spawns: a refused send must not leave a fresh
+        // provider process behind.
+        if let Some(refusal) = vanished {
             state.apply(Input::Notice(refusal.clone()));
             return Admission::Refused(refusal);
         }
@@ -3297,9 +3306,6 @@ impl Engine {
         if self.restarting {
             return Err(io::Error::other(handoff::RESTARTING));
         }
-        if let Some(refusal) = vanished_root_refusal(state) {
-            return Err(io::Error::new(io::ErrorKind::NotFound, refusal));
-        }
         if state.resume_lost {
             return Err(io::Error::other(
                 "the provider cannot resume this conversation: start a fresh one to go on",
@@ -3318,13 +3324,7 @@ impl Engine {
         .map(Path::to_path_buf);
         let additional_directories =
             project_additional_directories(&self.registry, project, cwd.as_deref());
-        let place = placement(
-            &self.registry,
-            self.store.dir(),
-            state.workspace.as_ref(),
-            thread,
-            state.writer.unsaved(),
-        );
+        let place = state.placement(&self.registry, self.store.dir(), thread);
         state.follow(&self.active_accounts);
         let launch = match first {
             Some(args) => launch_args::for_provider(Some(args), state.provider),
@@ -3718,11 +3718,12 @@ impl Engine {
     /// cockpit never runs git in its pump — and `taken_at`, the driver's
     /// clock from before it asked git, so a listing that was already being
     /// read when a creation finished is not mistaken for one that could
-    /// name it. Answers whether the Thread's
-    /// binding moved: into a worktree its agent made or has been working
+    /// name it. It moves the Thread's binding
+    /// (`follow_agents`): into a worktree its agent made or has been working
     /// in, or back to main when a worktree the agent adopted is gone. A
     /// worktree Ferrite minted is never abandoned for vanishing — revive
-    /// recreates those on their branch.
+    /// recreates those on their branch. Answers whether it moved already,
+    /// as it has where the disk is asked in place.
     pub fn worktrees_listed(
         &mut self,
         thread: ThreadId,
@@ -3732,21 +3733,10 @@ impl Engine {
         let Some(state) = self.threads.get_mut(&thread) else {
             return false;
         };
-        let adopted = match &state.workspace {
-            Some(WorkspaceBinding::Worktree { path, .. })
-                if self.registry.branch_for(path).is_none() =>
-            {
-                Some(path.clone())
-            }
-            _ => None,
-        };
-        let Some(moved) = state
-            .follow
-            .observe_listing(listed, taken_at, adopted.as_deref())
-        else {
-            return false;
-        };
-        apply_move(state, moved)
+        state.follow.see(following::Seen::Listed { listed, at: taken_at });
+        let before = state.workspace.clone();
+        self.follow_agents();
+        self.threads.get(&thread).is_some_and(|state| state.workspace != before)
     }
 
     pub fn threads(&self) -> Vec<ThreadId> {
@@ -4347,6 +4337,7 @@ impl Engine {
                 frame.push(update);
             }
         }
+        self.follow_agents();
         // After the walk: whatever the provider said before its answer to a
         // setting change is in the transcript ahead of the change's line.
         frame.extend(self.settle_tuning());
@@ -4456,11 +4447,12 @@ impl Engine {
                 ferrite_core::log!("thread {thread}: could not wake: {error}");
             }
         }
+        let vanished = self.vanished_root(thread);
         let Some(state) = self.threads.get_mut(&thread) else {
             return false;
         };
         state.prompt_history.reset();
-        if let Some(refusal) = vanished_root_refusal(state) {
+        if let Some(refusal) = vanished {
             state.apply(Input::Notice(refusal));
             return false;
         }
@@ -6406,22 +6398,6 @@ fn could_not_start(provider: Provider) -> String {
     format!("{} could not start to say so", provider.cli_name())
 }
 
-/// The #24 guard: a session project root that no longer exists on disk
-/// refuses the send — readably, naming the path and the remedy — never a
-/// silent fallback to working in the binding.
-fn vanished_root_refusal(state: &Thread) -> Option<String> {
-    let root = state.session_project_root.as_ref()?;
-    #[cfg(any(test, feature = "test-support"))]
-    let _disk = ferrite_core::disk::slow::call(ferrite_core::disk::slow::Call::Look);
-    if root.exists() {
-        return None;
-    }
-    Some(format!(
-        "send refused: session project root {} no longer exists — re-pick it",
-        root.display()
-    ))
-}
-
 /// Who a prompt is from: the operator, held under its id, or the Server on
 /// its own.
 enum Said {
@@ -6439,9 +6415,6 @@ fn deliver(state: &mut Thread, said: Said, suggestions_enabled: bool) -> io::Res
         Said::Operator(held) => (held.text.clone(), held.id.clone()),
         Said::Server(wake) => (wake.text.clone(), client_id(state.generation)),
     };
-    if let Some(refusal) = vanished_root_refusal(state) {
-        return Err(io::Error::new(io::ErrorKind::NotFound, refusal));
-    }
     let Some(session) = state
         .session
         .as_mut()
@@ -6582,60 +6555,6 @@ fn worktree_branch(registry: &Registry, path: &Path, thread: ThreadId) -> String
         .unwrap_or_else(|| branch_name(thread))
 }
 
-/// What every start of a Thread's Session waits on (ADR 0018): the change
-/// of the Thread the disk does not have yet, `unsaved`, and its worktree
-/// checked if standing, or made if missing and Ferrite's own
-/// (registered, or pre-registry under the store). A new Thread's first
-/// start, a revive's and any later one alike, so a worktree a revival
-/// could not place is tried again on the next send rather than spawned
-/// into while missing. The branch is looked up here; the git calls run
-/// wherever the spawner runs the preparation.
-fn placement(
-    registry: &Registry,
-    store_dir: &Path,
-    workspace: Option<&WorkspaceBinding>,
-    thread: ThreadId,
-    unsaved: Option<Receipt>,
-) -> Preparation {
-    let worktree = match workspace {
-        Some(WorkspaceBinding::Worktree { repo, path })
-            if path.exists()
-                || registry.branch_for(path).is_some()
-                || path.starts_with(store_dir) =>
-        {
-            Some((
-                repo.clone(),
-                path.clone(),
-                worktree_branch(registry, path, thread),
-            ))
-        }
-        _ => None,
-    };
-    Box::new(move || {
-        if let Some(unsaved) = unsaved {
-            unsaved.wait().map_err(io::Error::other)?;
-        }
-        match worktree {
-            Some((repo, path, branch)) => {
-                place_worktree(&repo, &path, &branch).map_err(io::Error::other)
-            }
-            None => Ok(()),
-        }
-    })
-}
-
-/// A Thread's worktree made real, or the tree standing there checked: the
-/// git half of `placement`, which needs no registry.
-fn place_worktree(repo: &Path, path: &Path, branch: &str) -> Result<(), git_read::GitError> {
-    // Anything already standing at the path must BE the worktree — a
-    // directory that merely exists there (squatting where one was, or was
-    // never) must not be silently rebuilt over or spawned into.
-    if path.exists() {
-        return registry::adoption_check(repo, path);
-    }
-    workspace::ensure_worktree(repo, path, branch)
-}
-
 /// What a new Thread owes whoever asked for it. Its checkout is made off
 /// the loop either way, by its first start: before the reply, for a caller
 /// whose reply says whether it could be (`thread.start`, a Factory Worker),
@@ -6718,39 +6637,6 @@ fn control_kind(action: &ferrite_core::SessionControl) -> ferrite_core::ControlK
         ferrite_core::SessionControl::BackgroundTasks => ferrite_core::ControlKind::BackgroundTasks,
         ferrite_core::SessionControl::SetPermissionMode { .. } => ferrite_core::ControlKind::SetPermissionMode,
     }
-}
-
-/// Rebind a live Thread where `follow` says its agent went. The header is
-/// rewritten first, so a Thread parked a moment later revives there too;
-/// a refused rewrite leaves the binding as it was — the log and the live
-/// state never disagree. The live Session is not restarted: the agent
-/// already works there by its own paths, and the next spawn (revive,
-/// watchdog restart) lands in the new cwd through the one cwd chain.
-fn apply_move(state: &mut Thread, moved: Move) -> bool {
-    let Some(binding) = state.workspace.clone() else {
-        return false;
-    };
-    let repo = binding.repo().to_path_buf();
-    let next = match moved {
-        Move::ToMain => WorkspaceBinding::Main { checkout: repo },
-        Move::Into(path) if git_read::canonical(&path) == git_read::canonical(&repo) => {
-            WorkspaceBinding::Main { checkout: repo }
-        }
-        Move::Into(path) => WorkspaceBinding::Worktree { repo, path },
-    };
-    if next == binding {
-        return false;
-    }
-    let bound = PersistedBinding::from_live(&next);
-    if let Err(error) = state.writer.amend(|facts| facts.workspace = Some(bound)) {
-        state.apply(Input::Notice(format!(
-            "that its agent moved could not be saved: {error}"
-        )));
-        return false;
-    }
-    state.workspace = Some(next);
-    state.follow.reset();
-    true
 }
 
 /// The Threads `store` holds that are not `open`, in creation order: one

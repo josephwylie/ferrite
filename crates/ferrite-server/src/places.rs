@@ -79,9 +79,9 @@ pub(crate) trait Host: Send + Sync + 'static {
     /// Have `name`'s server unload its models, with its own key: why not,
     /// when it did not.
     fn unload(&self, name: &EndpointName) -> Result<(), String>;
-    /// Let go of what each server's start command wrote, but `needed`'s,
-    /// whose last line a wake may still read.
-    fn trim(&self, needed: &[EndpointName]);
+    /// Let go of what each server's start command wrote, but where `needed`
+    /// says that a wake may still read its last line. It waits for the disk.
+    fn trim(&self, needed: &dyn Fn(&EndpointName) -> bool);
 }
 
 /// A start command running.
@@ -589,17 +589,16 @@ impl Places {
             }
             *trimmed = Some(now);
         }
-        let needed: Vec<EndpointName> = self
-            .lines()
-            .iter()
-            .filter(|(_, line)| match line.power {
-                Power::Up { .. } => false,
-                Power::Waking => true,
-                Power::Unknown | Power::Stopping { .. } | Power::Rested { .. } => line.start.is_some(),
-            })
-            .map(|(name, _)| name.clone())
-            .collect();
-        self.0.host.trim(&needed);
+        let places = self.clone();
+        std::thread::spawn(move || {
+            places.0.host.trim(&|name| {
+                places.lines().get(name).is_some_and(|line| match line.power {
+                    Power::Up { .. } => false,
+                    Power::Waking => true,
+                    Power::Unknown | Power::Stopping { .. } | Power::Rested { .. } => line.start.is_some(),
+                })
+            });
+        });
     }
 
     /// Start a thread that wakes `name`'s server for the places taken on
@@ -886,6 +885,7 @@ impl Hosted {
 
     /// Where a start command of `name` writes: its log, emptied.
     fn output(&self, name: &EndpointName) -> io::Result<File> {
+        ferrite_core::disk::pump::waits();
         std::fs::create_dir_all(&self.logs)?;
         let log = self.log(name);
         // Emptied through a handle of its own: one that only appends may
@@ -948,17 +948,18 @@ impl Host for Hosted {
         ferrite_engine::providers::endpoint::unload(name, &address, kind, &key)
     }
 
-    fn trim(&self, needed: &[EndpointName]) {
+    fn trim(&self, needed: &dyn Fn(&EndpointName) -> bool) {
+        ferrite_core::disk::asks();
         let Ok(logs) = std::fs::read_dir(&self.logs) else {
             return;
         };
         for log in logs.flatten() {
             let path = log.path();
             let named = path.file_stem().and_then(|stem| EndpointName::parse(&stem.to_string_lossy()).ok());
-            let Some(name) = named.filter(|name| !needed.contains(name)) else {
+            let Some(name) = named else {
                 continue;
             };
-            if log.metadata().is_ok_and(|kept| kept.len() > TAIL) {
+            if log.metadata().is_ok_and(|kept| kept.len() > TAIL) && !needed(&name) {
                 if let Err(error) = OpenOptions::new().write(true).open(&path).and_then(|log| log.set_len(0)) {
                     ferrite_core::log!("server: the start output of {name} could not be let go: {error}");
                 }
@@ -1005,6 +1006,7 @@ impl Drop for Running {
 }
 
 fn read_tail(path: &std::path::Path) -> Option<String> {
+    ferrite_core::disk::pump::waits();
     let mut file = File::open(path).ok()?;
     let length = file.metadata().ok()?.len();
     file.seek(SeekFrom::Start(length.saturating_sub(TAIL))).ok()?;

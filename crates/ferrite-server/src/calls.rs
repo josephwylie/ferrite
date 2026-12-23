@@ -28,7 +28,7 @@ use ferrite_core::protocol::{Done, Op, ProjectAction, ServerMessage, WireAnswer}
 use ferrite_core::provider::Provider;
 use ferrite_core::runtime_mode::RuntimeMode;
 use ferrite_core::settings::Settings;
-use ferrite_engine::workspace;
+use ferrite_engine::workspace::Looked;
 use ferrite_core::ThreadId;
 
 mod projects;
@@ -42,12 +42,17 @@ impl Server {
             api::Heard::Joined(caller, answers) => self.api.join(caller, answers),
             api::Heard::Request(caller, request) => {
                 self.api.hold(caller, &request.id);
+                let prompted = match &request.method {
+                    Method::AgentPrompt(params) => Some(params.thread),
+                    _ => None,
+                };
                 let turn = request.method.thread().and_then(|thread| match request.method {
                     Method::AgentPrompt(_) | Method::AgentInterrupt(_) | Method::DecisionAnswer(_) => {
                         self.engine.ready(thread)
                     }
                     _ => self.engine.waits_for(thread),
                 });
+                let turn = turn.or_else(|| self.engine.ready_for_prompt(prompted?));
                 let starts = matches!(request.method, Method::ThreadStart(_) | Method::DelegateStart(_));
                 match turn.or_else(|| self.engine.start_waits_for().filter(|_| starts)) {
                     // It waits its turn behind the Thread's reading, or the
@@ -76,12 +81,62 @@ impl Server {
             self.api.reply(caller_id, id, Err(refused));
             return;
         }
-        // What changed before the request reaches the windows and the
-        // subscribers first.
-        self.broadcast();
-        let act = self.owing(|server| server.api_call(caller_id, id.clone(), from, caller, method));
-        if let Some(act) = act.transpose() {
-            self.answer_api(caller_id, id, act);
+        self.once_looked(caller_id, id, from, method);
+    }
+
+    /// Carry out `method` once the folders it is answered from were looked
+    /// at: again where a Project came meanwhile.
+    fn once_looked(&mut self, caller_id: CallerId, id: String, from: Option<ThreadId>, method: Method) {
+        let folders = self.folders(from, &method);
+        self.knowing(folders, move |server| {
+            if !server.engine.registry().looked().covers(&server.folders(from, &method)) {
+                return server.once_looked(caller_id, id, from, method);
+            }
+            let caller = server.caller(from);
+            // What changed before the request reaches the windows and the
+            // subscribers first.
+            server.broadcast();
+            let act = server.owing(|server| server.api_call(caller_id, id.clone(), from, caller, method));
+            if let Some(act) = act.transpose() {
+                server.answer_api(caller_id, id, act);
+            }
+        });
+    }
+
+    /// The folders `method`, asked from `from`, is answered from: looked at
+    /// before it is carried out (`knowing`).
+    fn folders(&self, from: Option<ThreadId>, method: &Method) -> Vec<PathBuf> {
+        let registry = self.engine.registry();
+        let roots = || registry.projects().iter().map(|project| project.root.clone());
+        let root = |named: &str| {
+            let project = self.project(named).ok().and_then(|project| registry.project(project));
+            project.map(|project| project.root.clone()).into_iter().collect()
+        };
+        // Its Project is found by the folder only where it is not named.
+        let within = |project: &Option<String>, cwd: &Option<PathBuf>| match project {
+            Some(_) => Vec::new(),
+            None => cwd.iter().cloned().collect(),
+        };
+        // What a start on another machine finds its Project there by.
+        let theirs = || {
+            let view = self.engine.thread(from?)?;
+            Some(view.workspace()?.cwd().to_path_buf())
+        };
+        match method {
+            Method::ProjectList(_) => roots().collect(),
+            Method::ProjectOpen(params) => roots().chain([params.cwd.clone()]).collect(),
+            Method::ProjectGet(params) | Method::ProjectFocus(params) | Method::ProjectClose(params) => {
+                root(&params.project)
+            }
+            Method::ProjectRename(params) => root(&params.project),
+            Method::ThreadStart(params) => theirs().into_iter().chain([params.cwd.clone()]).collect(),
+            Method::DelegateStart(_) | Method::SubagentStart(_) => theirs().into_iter().collect(),
+            Method::TaskStart(params) => within(&params.project, &params.cwd),
+            Method::TaskClear(params) => within(&params.project, &params.cwd),
+            Method::WorkflowCreate(params) => within(&params.project, &params.cwd),
+            Method::CoordinatorSay(params) => within(&params.project, &params.cwd),
+            Method::CoordinatorSet(params) => within(&params.project, &params.cwd),
+            _ => Vec::new(),
         }
     }
 
@@ -124,7 +179,13 @@ impl Server {
                         server.answer_open(caller_id, id, opened, ready);
                     };
                     match store {
-                        Some(store) => self.apart(move || store.read_requests().map_err(super::Refusal::of_disk), start),
+                        Some(store) => {
+                            let looked = self.engine.know(Looked::default());
+                            self.apart(
+                                move || store.read_requests().map_err(super::Refusal::of_disk),
+                                move |server, read| server.with(looked, |server| start(server, read)),
+                            );
+                        }
                         None => start(self, Ok(())),
                     }
                     return None;
@@ -701,7 +762,7 @@ impl Server {
         let (checkout, project) = match &params.project {
             Some(project) => {
                 let project = self.project(project)?;
-                let cwd = dunce::canonicalize(&params.cwd)
+                let cwd = self.engine.registry().looked().resolve(&params.cwd)
                     .map_err(|error| ApiError::new(Code::Failed, error.to_string()))?;
                 let directory = self.directory_in(project, &cwd)?;
                 // As Herdr's tab starts in its cwd, the Thread works in
@@ -718,7 +779,7 @@ impl Server {
                 Some(ferrite_core::ThreadOwner::Factory(self.project(&project)?))
             }
         };
-        let workspace = workspace_choice(checkout, params.worktree, params.branch, params.base)?;
+        let workspace = workspace_choice(self.engine.registry().looked(), checkout, params.worktree, params.branch, params.base)?;
         // A Delegate runs on the held account its parent ran on (ADR
         // 0055), and does not start where it is not held.
         let pin = params
@@ -1101,6 +1162,7 @@ impl Caller {
 /// `worktree.create` made); else `cwd` itself, or with `worktree` a new
 /// worktree of its repository, on `branch` from `base` when named.
 fn workspace_choice(
+    looked: &Looked,
     cwd: PathBuf,
     worktree: bool,
     branch: Option<String>,
@@ -1110,7 +1172,7 @@ fn workspace_choice(
     if base.is_some() && branch.is_none() {
         return invalid("base goes with branch");
     }
-    if let Some(checkout) = workspace::checkout_of(&cwd).filter(|checkout| checkout.linked) {
+    if let Some(checkout) = looked.checkout_of(&cwd).filter(|checkout| checkout.linked) {
         if branch.is_some() {
             return invalid("cwd is a worktree already: it is opened, so it takes no branch");
         }

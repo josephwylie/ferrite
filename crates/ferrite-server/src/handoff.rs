@@ -181,7 +181,7 @@ pub(super) trait Successor {
 /// Not the running image's own path: on Linux, once an update replaced the
 /// file, that reads `… (deleted)`.
 pub(super) fn successor(executable: &Path) -> io::Result<PathBuf> {
-    if executable.exists() {
+    if ferrite_core::disk::exists(executable) {
         Ok(executable.to_path_buf())
     } else {
         Err(io::Error::new(
@@ -319,6 +319,7 @@ impl Server {
         handoff: &EngineHandoff,
         left: &[(ThreadId, Unfreezable)],
     ) -> io::Result<Box<dyn Successor>> {
+        pump::waits();
         // One a failed restart of this Server could not delete would be
         // read by the successor before this one is written.
         if let Err(error) = fs::remove_file(file) {
@@ -380,6 +381,7 @@ impl Server {
     /// `exec` returned: every handed-over Thread thaws here, its processes
     /// having run on, and this Server carries on.
     fn fall_back(&mut self, file: &Path, mut handoff: EngineHandoff, error: &io::Error) {
+        pump::waits();
         ferrite_core::log!("server: could not restart, carrying on: {error}");
         if let Err(error) = fs::remove_file(file) {
             if error.kind() != io::ErrorKind::NotFound {
@@ -532,6 +534,7 @@ impl Drop for Taken {
 /// Unix this process was that Server, with nothing left to go back to, so
 /// every process handed over is ended and its Threads are reopened.
 pub(super) fn take(file: &Path, after: Option<u32>) -> io::Result<Taken> {
+    pump::waits();
     let Some(text) = written(file, after) else {
         return Ok(Taken::default());
     };
@@ -553,6 +556,7 @@ pub(super) fn take(file: &Path, after: Option<u32>) -> io::Result<Taken> {
 /// The hand-off's text, once written: waited for, bounded, while the
 /// Server that writes it runs.
 fn written(file: &Path, after: Option<u32>) -> Option<Vec<u8>> {
+    pump::waits();
     let predecessor = after.and_then(Predecessor::by_pid);
     let until = Instant::now() + WRITE_WAIT;
     loop {
@@ -676,6 +680,7 @@ pub(super) fn start(
 /// Delete every hand-off left in the Store's directory `store`: called
 /// once this Server holds the Store's claim, so none is any Server's now.
 pub(super) fn clear(store: &Path) {
+    pump::waits();
     let Ok(entries) = fs::read_dir(store) else {
         return;
     };
@@ -705,6 +710,7 @@ fn mark_restart(store: &Path, process: &Process) {
 /// No restart's gap stands at the API socket of the Store in `store`: a
 /// Server listens there, or the one that marked it carries on.
 pub(super) fn restart_over(store: &Path) {
+    pump::waits();
     let mark = ferrite_core::server::restart::mark(&ferrite_core::link::api_address(store));
     if let Err(error) = fs::remove_file(mark) {
         if error.kind() != io::ErrorKind::NotFound {
@@ -833,6 +839,7 @@ impl Successor for Spawned {
     }
 
     fn taken(&mut self, file: &Path) -> io::Result<()> {
+        pump::waits();
         let until = Instant::now() + TAKE_WAIT;
         while file.try_exists()? {
             if let Some(status) = self.child.try_wait()? {

@@ -142,6 +142,7 @@ pub fn execute(request: Request) -> io::Result<Reply> {
 }
 
 fn checked_path(root: &Path, path: &Path) -> io::Result<PathBuf> {
+    crate::disk::pump::waits();
     if !root.is_absolute()
         || root.as_os_str().len() > MAX_PATH_BYTES
         || path.as_os_str().len() > MAX_PATH_BYTES
@@ -168,6 +169,7 @@ fn checked_path(root: &Path, path: &Path) -> io::Result<PathBuf> {
 }
 
 fn read_text_bytes(path: &Path) -> io::Result<Vec<u8>> {
+    crate::disk::pump::waits();
     let file = std::fs::File::open(path)?;
     if !file.metadata()?.is_file() {
         return Err(io::Error::other("This path is not a regular file."));
@@ -207,6 +209,7 @@ impl Budget {
 }
 
 fn directory(root: &Path, path: &Path, budget: &mut Budget) -> io::Result<Vec<Entry>> {
+    crate::disk::pump::waits();
     let target = checked_path(root, path)?;
     let mut entries = Vec::new();
     for entry in std::fs::read_dir(target)? {
@@ -292,6 +295,7 @@ fn snapshot(root: &Path, mut directories: Vec<PathBuf>, search: bool) -> io::Res
 }
 
 fn status(root: &Path) -> Vec<(PathBuf, Status)> {
+    crate::disk::pump::waits();
     use crate::spawn::NoConsoleWindow;
     use std::process::{Command, Stdio};
     let Ok(mut child) = Command::new("git")
@@ -346,6 +350,7 @@ fn status(root: &Path) -> Vec<(PathBuf, Status)> {
 
 /// Replace the target atomically where its directory permits staging.
 pub fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    crate::disk::pump::waits();
     static WRITES: AtomicU64 = AtomicU64::new(0);
     let Ok(target) = std::fs::canonicalize(path) else {
         return std::fs::write(path, bytes);

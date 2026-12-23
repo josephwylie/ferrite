@@ -1,0 +1,55 @@
+import unittest
+
+from check_pump_disk import bare, main
+
+
+SOURCE = '''use std::fs;
+
+fn says_so(path: &Path) -> bool {
+    pump::waits();
+    path.exists()
+}
+
+fn asks_a_question(path: &Path) -> bool {
+    disk::asks();
+    path.is_file()
+}
+
+fn asks_through_the_disk(path: &Path) -> io::Result<PathBuf> {
+    disk::canonicalize(path)
+}
+
+// fs::read(path) in a comment, and "fs::read(path)" in words
+fn hidden(path: &Path) -> bool {
+    path
+        .exists()
+}
+
+fn starts(command: &mut Command) -> io::Result<Child> {
+    command.spawn()
+}
+
+#[cfg(test)]
+mod tests {
+    fn scratch(path: &Path) { fs::create_dir_all(path).unwrap(); }
+}
+'''
+
+
+class PumpDiskTests(unittest.TestCase):
+    def test_a_call_that_does_not_say_it_waits_is_found(self):
+        self.assertEqual(
+            [(call.line, call.function) for call in bare("a.rs", SOURCE)],
+            [(20, "hidden"), (24, "starts")],
+        )
+
+    def test_what_a_caller_says_covers_the_functions_inside_it(self):
+        source = "fn outer() {\n    waits();\n    fn inner() { fs::read(path); }\n}\n"
+        self.assertEqual(list(bare("a.rs", source)), [])
+
+    def test_the_engine_and_the_server_say_each_wait(self):
+        self.assertEqual(main(), 0, "each is printed above")
+
+
+if __name__ == "__main__":
+    unittest.main()

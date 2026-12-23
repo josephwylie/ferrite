@@ -276,6 +276,7 @@ fn archived_submission(command: &Command, archive: &[Task]) -> Option<TaskId> {
 /// Archive, saved, and the old file set aside. It waits for the disk: the
 /// Factory opens before the Server serves.
 fn migrate(files: &Files, state: State, legacy: &Path) -> io::Result<()> {
+    ferrite_core::disk::pump::waits();
     let ids = Ids {
         task: state.next.max(1),
         workflow: state.next_workflow.max(1),
@@ -500,6 +501,7 @@ impl Factory {
     /// never started afresh over, nor written. Every other Project's part
     /// runs. A Factory still in one older file is moved into parts first.
     pub fn open(store: &Path, documents: Documents) -> Self {
+        ferrite_core::disk::pump::waits();
         let mut factory = Self::in_memory();
         let dir = store.join(DIR_NAME);
         let files = Files { dir: dir.clone(), documents };

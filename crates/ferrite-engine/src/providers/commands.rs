@@ -56,6 +56,7 @@ fn probe<T: Send + 'static>(
     timeout: Duration,
     query: fn(ChildStdin, BufReader<ChildStdout>, Provider, &Path) -> io::Result<T>,
 ) -> io::Result<T> {
+    ferrite_core::disk::pump::waits();
     let mut command = ferrite_core::spawn::agent(ferrite_core::spawn::spawnable_program(program));
     match provider {
         Provider::Codex => {
@@ -126,6 +127,7 @@ fn probe_acp(
     timeout: Duration,
     post_session_wait: Duration,
 ) -> io::Result<Vec<SessionCommand>> {
+    ferrite_core::disk::pump::waits();
     let mut command = ferrite_core::spawn::agent(ferrite_core::spawn::spawnable_program(program));
     match provider {
         Provider::Grok => {

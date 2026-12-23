@@ -180,6 +180,7 @@ const HANDBACK_LIMIT: u64 = 64 * 1024;
 /// when the file cannot be read (another machine's path, a CLI that
 /// removed it).
 pub(super) fn read_output(path: &str) -> Option<String> {
+    ferrite_core::disk::pump::waits();
     let mut file = File::open(path).ok()?;
     let length = file.metadata().ok()?.len();
     let skip = length.saturating_sub(HANDBACK_LIMIT);
@@ -205,6 +206,7 @@ struct Locator {
 
 impl Locator {
     fn find(&self) -> Option<PathBuf> {
+        ferrite_core::disk::pump::waits();
         let file = Path::new(&self.session).join("tasks").join(format!("{}.output", self.task));
         entries(&self.root)
             .filter(|user| {
@@ -218,6 +220,7 @@ impl Locator {
 }
 
 fn entries(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    ferrite_core::disk::pump::waits();
     std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path())
 }
 
@@ -257,6 +260,7 @@ impl Follower {
         mut follow: Follow,
         sender: ferrite_core::doorbell::SyncSender<SessionEvent>,
     ) -> Option<Self> {
+        ferrite_core::disk::pump::waits();
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
         let thread = thread::Builder::new()

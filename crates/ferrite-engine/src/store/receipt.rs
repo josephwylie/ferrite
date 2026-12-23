@@ -56,7 +56,8 @@ impl Receipt {
 pub struct Settles(Receipt);
 
 impl Settles {
-    pub(crate) fn pending() -> (Self, Receipt) {
+    /// An act not over yet, and its receipt.
+    pub fn pending() -> (Self, Receipt) {
         let over = Receipt(Arc::default());
         (Self(over.clone()), over)
     }

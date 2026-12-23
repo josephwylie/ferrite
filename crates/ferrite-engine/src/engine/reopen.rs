@@ -67,6 +67,7 @@ impl Reopen {
     /// Read the Thread's log from its bounded base and replay it with
     /// nothing running, amend what reopening changes, and mark it open.
     pub fn read(self) -> Result<Reopened, LoadError> {
+        ferrite_core::disk::pump::waits();
         let Self {
             thread,
             writer,

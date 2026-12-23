@@ -17,9 +17,11 @@ use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use ferrite_core::disk;
 use ferrite_core::git_read::GitError;
 use ferrite_core::project::{Project, ProjectId, Projects, WorktreeEntry};
 
+use super::Looked;
 use crate::store::{Change, Document, Documents, Receipt, Store};
 
 /// The registered projects and their worktrees, persisted in one file under
@@ -29,6 +31,7 @@ pub struct Registry {
     documents: Documents,
     path: PathBuf,
     kept: Document<Projects>,
+    looked: Looked,
 }
 
 const FILE_NAME: &str = "registry.json";
@@ -56,7 +59,18 @@ impl Registry {
             documents: store.documents().clone(),
             path,
             kept: Document::new(registered),
+            looked: Looked::default(),
         })
+    }
+
+    /// What the disk said of the folders the act being carried out names.
+    pub fn looked(&self) -> &Looked {
+        &self.looked
+    }
+
+    /// Know `looked` in place of what was known until now, which it gives.
+    pub(crate) fn know(&mut self, looked: Looked) -> Looked {
+        std::mem::replace(&mut self.looked, looked)
     }
 
     /// Register a project root, idempotently: the path is canonicalized, and
@@ -73,7 +87,7 @@ impl Registry {
     pub fn register_directories(&mut self, roots: &[PathBuf]) -> io::Result<ProjectId> {
         let mut resolved = Vec::new();
         for root in roots {
-            let root = canonical_root(root)?;
+            let root = self.canonical_root(root)?;
             if !resolved.contains(&root) {
                 resolved.push(root);
             }
@@ -151,13 +165,25 @@ impl Registry {
         Ok(id)
     }
 
+    /// A directory the operator named, as the registry keeps it. One it
+    /// keeps already is spelled so.
+    fn canonical_root(&self, root: &Path) -> io::Result<PathBuf> {
+        if let Some(known) = self.looked.known(root) {
+            return known;
+        }
+        if self.projects.iter().any(|project| project.directories().any(|directory| directory == root)) {
+            return Ok(root.to_path_buf());
+        }
+        self.looked.resolve(root)
+    }
+
     /// Add roots to one Project atomically. Paths are canonicalized and no
     /// directory may belong to two Projects; repeats already on this Project
     /// are harmless, and alone save nothing.
     pub fn add_directories(&mut self, id: ProjectId, roots: &[PathBuf]) -> io::Result<()> {
         let roots = roots
             .iter()
-            .map(|root| canonical_root(root))
+            .map(|root| self.canonical_root(root))
             .collect::<io::Result<Vec<_>>>()?;
         let mut next = Projects::clone(&self.kept);
         let mut added = false;
@@ -194,7 +220,7 @@ impl Registry {
         index: usize,
         root: &Path,
     ) -> io::Result<()> {
-        let root = canonical_root(root)?;
+        let root = self.canonical_root(root)?;
         let current = self
             .project(id)
             .and_then(|project| project.directories().nth(index))
@@ -445,10 +471,10 @@ pub fn adoption_check(repo: &Path, path: &Path) -> Result<(), GitError> {
     let registered = ferrite_core::git_read::worktree_paths(repo)?;
     // Compared canonicalized: git prints resolved paths, and the registry
     // stores what it was handed.
-    let canonical = dunce::canonicalize(path).map_err(GitError::Io)?;
+    let canonical = disk::canonicalize(path).map_err(GitError::Io)?;
     if registered
         .iter()
-        .any(|worktree| dunce::canonicalize(worktree).ok().as_deref() == Some(&canonical))
+        .any(|worktree| disk::canonicalize(worktree).ok().as_deref() == Some(&canonical))
     {
         return Ok(());
     }
@@ -459,13 +485,6 @@ pub fn adoption_check(repo: &Path, path: &Path) -> Result<(), GitError> {
             repo.display()
         ),
     })
-}
-
-/// A directory the operator named, as the registry keeps it: `~` spelled
-/// out for this computer — a window holding a machine sends the path as typed
-/// (ADR 0026) — then canonicalized.
-fn canonical_root(root: &Path) -> io::Result<PathBuf> {
-    dunce::canonicalize(ferrite_core::folder::expand_home(root))
 }
 
 /// A root's leaf name, for selector rows.

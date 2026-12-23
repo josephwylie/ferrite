@@ -734,11 +734,11 @@ fn a_thread_whose_record_cannot_be_written_down_is_left_out_alone() {
 
     let state = run.engine.threads.get_mut(&thread).unwrap();
     let listed = vec![scratch("unwritable-follow").join(not_unicode())];
-    state.follow.observe_listing(listed, Instant::now(), None);
+    state.follow.gathered.observe_listing(listed, Instant::now(), None);
     left_out_alone(&mut run, thread, beside);
 
     let state = run.engine.threads.get_mut(&thread).unwrap();
-    state.follow.observe_listing(Vec::new(), Instant::now(), None);
+    state.follow.gathered.observe_listing(Vec::new(), Instant::now(), None);
     let managed = state.managed_subagents.values_mut().next().unwrap();
     managed.cwd = Some(not_unicode());
     left_out_alone(&mut run, thread, beside);
@@ -758,7 +758,7 @@ fn a_thread_left_out_ends_within_the_freeze_heard_to_its_last_word() {
     before(&mut run);
     let state = run.engine.threads.get_mut(&thread).unwrap();
     let listed = vec![scratch("left-out-follow").join(not_unicode())];
-    state.follow.observe_listing(listed, Instant::now(), None);
+    state.follow.gathered.observe_listing(listed, Instant::now(), None);
 
     let Frozen { handoff, left } = run.engine.freeze();
     assert!(

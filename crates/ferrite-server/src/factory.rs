@@ -27,7 +27,6 @@ use ferrite_core::protocol::{Done, ServerMessage, TaskAction, WireError, Workflo
 use ferrite_core::provider::ProviderChoice;
 use ferrite_core::settings::Settings;
 use ferrite_engine::store::{wait_all, Receipt, Store};
-use ferrite_engine::workspace;
 use ferrite_core::{Attention, ThreadId, ThreadOwner};
 
 /// How long a Project's listing of skills is reused before it is asked
@@ -419,7 +418,7 @@ impl Server {
                     .find(|listed| listed.branch.as_deref() == Some(branch.as_str()))
                     .map(|listed| listed.path)
             });
-            Ok(known.filter(|path| path.exists()))
+            Ok(known.filter(|path| ferrite_core::disk::exists(path)))
         };
         self.apart(standing, move |server, standing| {
             // Stopped or deleted meanwhile, it wants no Worker; sent to
@@ -912,22 +911,18 @@ impl Server {
         match (project, cwd) {
             (Some(project), _) => self.project(project),
             (None, Some(cwd)) => {
-                let cwd = dunce::canonicalize(cwd)
+                let cwd = self
+                    .engine
+                    .registry()
+                    .looked()
+                    .resolve(cwd)
                     .map_err(|error| ApiError::new(Code::Failed, error.to_string()))?;
-                let registry = self.engine.registry();
-                registry
-                    .containing(&cwd)
-                    .or_else(|| {
-                        let checkout =
-                            workspace::checkout_of(&cwd).filter(|checkout| checkout.linked)?;
-                        registry.containing(&checkout.repo)
-                    })
-                    .ok_or_else(|| {
-                        ApiError::new(
-                            Code::ProjectNotFound,
-                            "no Project holds that directory: open one with `project open`",
-                        )
-                    })
+                self.holding(&cwd).ok_or_else(|| {
+                    ApiError::new(
+                        Code::ProjectNotFound,
+                        "no Project holds that directory: open one with `project open`",
+                    )
+                })
             }
             (None, None) => Err(ApiError::new(
                 Code::InvalidRequest,

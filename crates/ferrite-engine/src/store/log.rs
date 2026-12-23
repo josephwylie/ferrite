@@ -564,6 +564,7 @@ impl Log {
     }
 
     fn place(&self, disk: &mut Option<Disk>, store: &Store, file: File, tail: Tail) -> io::Result<()> {
+        pump::waits();
         let synced_through = Arc::new(OpenOptions::new().write(true).open(&self.path)?);
         {
             let mut pending = lock(&self.pending);
@@ -1029,6 +1030,7 @@ impl Log {
     /// Parked: the operator's choice is durable first, and the next launch
     /// reopens nothing it should not.
     fn unmark(&self) -> io::Result<()> {
+        pump::waits();
         let unmark = self.disk().as_ref().and_then(|disk| disk.unmark.clone());
         let Some((marker, state_marker)) = unmark else {
             return Ok(());
@@ -1564,6 +1566,7 @@ impl Disk {
 
     /// Write `bytes` at the end of the log now, or not at all.
     fn append_now(&mut self, bytes: &[u8]) -> io::Result<()> {
+        pump::waits();
         self.usable()?;
         let before = self.len;
         #[cfg(any(test, feature = "test-support"))]
@@ -1614,6 +1617,7 @@ impl Disk {
     /// What this log holds and cannot write, kept beside it for the next
     /// revive to report (`Store::quit`).
     fn keep_pending(&mut self) {
+        pump::waits();
         let mut bytes = self
             .pending_flush
             .as_ref()

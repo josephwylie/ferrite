@@ -110,6 +110,7 @@ pub fn parse_models(text: &str) -> Vec<ModelInfo> {
 }
 
 fn list_models(program: &str) -> io::Result<Vec<ModelInfo>> {
+    ferrite_core::disk::pump::waits();
     let program = ferrite_core::spawn::spawnable_program(program);
     let output = Command::new(&program)
         .arg("models")

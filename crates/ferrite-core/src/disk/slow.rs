@@ -1,7 +1,7 @@
 //! A disk a test slows on purpose, and what each call into it took.
 //!
-//! The calls that wait for the drive (a sync, a write-through rename) take
-//! at least [`delay`]; a write to the page cache does not. A log write also
+//! The calls that wait for the drive (a sync, a write-through rename, a
+//! question about a path) take at least [`delay`]; a write to the page cache does not. A log write also
 //! waits for a sync of the same open file, as Windows makes it: a cloned
 //! handle is the same kernel file object, which runs one call at a time. So
 //! does opening that file by its path, which Windows holds until the sync
@@ -262,6 +262,13 @@ pub fn call(call: Call) -> Running {
         std::thread::sleep(delay);
     }
     running
+}
+
+/// Something is about to be asked of a path.
+pub fn look() {
+    let _running = Running::new(Call::Look);
+    let delay = disk().delay;
+    std::thread::sleep(delay);
 }
 
 /// `file` is about to be synced.

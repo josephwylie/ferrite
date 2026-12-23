@@ -191,6 +191,7 @@ impl History {
 /// Server that counts them reads too, whatever path it has them at. 0 where
 /// there is none.
 fn origin(roots: &[(Provider, PathBuf)]) -> u64 {
+    ferrite_core::disk::pump::waits();
     let made = |root: &PathBuf| Some(millis(std::fs::metadata(root).ok()?.created().ok()?).to_le_bytes());
     let made: Vec<_> = roots.iter().filter_map(|(_, root)| made(root)).collect();
     if made.is_empty() {
@@ -265,6 +266,7 @@ fn millis(at: SystemTime) -> u64 {
 /// The history files under `dir` written since `since_ms`. A folder that
 /// cannot be read has none: that CLI was never run here.
 fn list(provider: Provider, dir: &Path, since_ms: u64, into: &mut Vec<HistoryFile>) {
+    ferrite_core::disk::pump::waits();
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -292,6 +294,7 @@ fn list(provider: Provider, dir: &Path, since_ms: u64, into: &mut Vec<HistoryFil
 /// Read what `file` holds past `place`, or all of it when what came before
 /// is not what was read.
 fn read_file(file: &HistoryFile, place: Option<&Place>) -> io::Result<Found> {
+    ferrite_core::disk::pump::waits();
     let mut source = File::open(&file.path)?;
     let going_on = match place {
         Some(Place { end, .. }) if end.read_to <= file.size && guard(&mut source, end.read_to)? == end.guard => place,

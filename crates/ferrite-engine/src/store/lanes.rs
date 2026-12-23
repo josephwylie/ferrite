@@ -218,6 +218,7 @@ impl Save {
 
 impl Change {
     pub(super) fn make(self, path: &Path) -> io::Result<()> {
+        pump::waits();
         match self {
             Change::Whole(bytes) => {
                 if let Some(dir) = path.parent() {
@@ -248,6 +249,7 @@ pub(super) fn read_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
 /// Whole or not at all to every reader, but not synced: a power cut may
 /// lose it, and what it says is learned again.
 fn replace_unsynced(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    pump::waits();
     let mut beside = path.as_os_str().to_owned();
     beside.push(".tmp");
     let beside = PathBuf::from(beside);

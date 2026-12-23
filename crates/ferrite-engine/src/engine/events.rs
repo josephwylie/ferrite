@@ -123,10 +123,8 @@ impl Hearing<'_> {
         };
         let completion = completion_observation(thread, &event);
         fold(thread, &event);
-        if let Some(moved) = follow_move(thread, &event) {
-            if apply_move(thread, moved) {
-                update.activity_changed = true;
-            }
+        if let Some(seen) = following::seen_in(&event) {
+            thread.follow.see(seen);
         }
         let content_changed = event_changes_content(&event);
         if content_changed && !matches!(&event, SessionEvent::Activity(_)) {
@@ -404,29 +402,6 @@ fn completion_observation(
             account: thread.account.clone(),
         },
     ))
-}
-
-/// Main's tool calls, as `follow` wants to see them: a start with its
-/// input, or a finish with its verdict. Subagents never move the Thread —
-/// they may well be working somewhere else on purpose.
-fn follow_move(state: &mut Thread, event: &SessionEvent) -> Option<Move> {
-    use ferrite_core::activity::ExecutionEvent;
-    let binding = state.workspace.as_ref()?;
-    let current = checkout::effective_cwd(state.session_project_root.as_deref(), Some(binding))?
-        .to_path_buf();
-    match event {
-        SessionEvent::ToolStarted { id, name, input }
-        | SessionEvent::Activity(ActivityEvent::MainContent {
-            event: ExecutionEvent::ToolStarted { id, name, input },
-            ..
-        }) => state.follow.observe_started(id, name, input, &current),
-        SessionEvent::ToolCompleted { id, is_error, .. }
-        | SessionEvent::Activity(ActivityEvent::MainContent {
-            event: ExecutionEvent::ToolCompleted { id, is_error, .. },
-            ..
-        }) => state.follow.observe_completed(id, *is_error),
-        _ => None,
-    }
 }
 
 /// Only Session-level metadata belongs here; execution state lives in Activity.

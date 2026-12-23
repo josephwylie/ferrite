@@ -164,7 +164,7 @@ struct ThreadLive {
     #[serde(default)]
     resume_said: bool,
     branch: Option<String>,
-    follow: Follow,
+    follow: Following,
     preface_pending: bool,
     carry: Option<String>,
     first_prompt_sent: bool,

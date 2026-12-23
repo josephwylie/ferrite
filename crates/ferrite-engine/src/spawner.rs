@@ -291,7 +291,9 @@ impl Spawner for Spawn {
         request: SpawnRequest,
         handoff: crate::providers::handoff::SessionHandoff,
     ) -> io::Result<Box<dyn Session>> {
-        self.config(request)?.thaw(handoff)
+        let mut config = self.config(request)?;
+        config.leave_out_cwd();
+        config.thaw(handoff)
     }
 
     fn default_effort(&self, provider: Provider) -> Option<String> {
@@ -309,9 +311,10 @@ impl Spawner for Spawn {
         prepare: Preparation,
         request: SpawnRequest,
     ) -> io::Result<SessionLifecycle> {
-        let config = self.config(request)?;
+        let mut config = self.config(request)?;
         SessionLifecycle::background(move |starting| {
             prepare()?;
+            config.leave_out_cwd();
             config.spawn(starting)
         })
     }
@@ -328,6 +331,22 @@ enum SessionConfig {
 }
 
 impl SessionConfig {
+    /// Leave out of the Session's additional directories those its cwd is
+    /// in, however it is spelled: the disk says which.
+    fn leave_out_cwd(&mut self) {
+        let (cwd, directories) = match self {
+            SessionConfig::Claude(config, _) => (&config.cwd, &mut config.additional_directories),
+            SessionConfig::Codex(config) => (&config.cwd, &mut config.additional_directories),
+            SessionConfig::Acp(config) => (&config.cwd, &mut config.additional_directories),
+        };
+        if directories.is_empty() {
+            return;
+        }
+        if let Some(cwd) = cwd.as_deref().and_then(|cwd| ferrite_core::disk::canonicalize(cwd).ok()) {
+            directories.retain(|directory| !cwd.starts_with(directory));
+        }
+    }
+
     /// Start it, telling `starting` what it waits on first. A served
     /// model's Session takes its place on its server, which may wait for a
     /// slot or for the server to wake, then asks the server through the

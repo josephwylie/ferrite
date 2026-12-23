@@ -1276,6 +1276,7 @@ fn write_msg(wire: &Mutex<Wire>, value: &Value) -> io::Result<()> {
 }
 
 fn check_version(provider: Provider, program: &str) -> Result<String, AcpSpawnError> {
+    ferrite_core::disk::pump::waits();
     let output = Command::new(program)
         .arg("--version")
         .no_console_window()
