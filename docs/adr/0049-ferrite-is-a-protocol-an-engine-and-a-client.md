@@ -362,8 +362,9 @@ Two shapes:
 - **A. The Server's messages, and asks for the rest.** The header is the
   mirror's and an idle Thread's age is `active_ms`, the same times the
   log's tail carries. The last write is a new digest field, `written_ms`:
-  the time the log's writer keeps of its last write, never read off the
-  disk, where Windows holds that read behind a running sync. The whole
+  the time the log's writer keeps of its last write: read off the disk
+  once, as the log opens, and not again, since Windows holds that read
+  behind a running sync. The whole
   history is a new command, `read_transcript {thread}`, replied `text`,
   which the Server replays off its pump as it reads `turn_result`. The
   limits are passed in, a Store's defaults, as a Server's Store has them.
