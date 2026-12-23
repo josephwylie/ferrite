@@ -7,7 +7,6 @@
 //! A line waits (`Waiting`) until it is in the file, so whoever reads the log
 //! has all of it without asking the disk to write.
 
-use super::base::Tracker;
 use super::documents::Document;
 use super::lanes::{caught, BEHIND};
 use super::receipt::{wait_all, Receipt, Settles};
@@ -18,14 +17,14 @@ use ferrite_core::activity::{ActivityInput, ActivityUpdate};
 use ferrite_core::disk::pump;
 use ferrite_core::thread_log::heard::{self, Heard};
 use ferrite_core::thread_log::page::Place;
-use ferrite_core::thread_log::{handover_notice, Base, Facts, LogRecord, Record, Summary};
+use ferrite_core::thread_log::{handover_notice, Facts, LogRecord, Record, Summary};
 use ferrite_core::transcript::Input;
 use ferrite_core::SessionEvent;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex, MutexGuard};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 /// How long a panicking thread waits for another that is writing a log.
@@ -82,14 +81,6 @@ enum Known {
     Read(Document<Facts>),
 }
 
-/// A log as it stood at a hand-over.
-pub(super) struct Through {
-    pub(super) len: u64,
-    /// Where a replay may start.
-    pub(super) base: Option<Base>,
-    pub(super) facts: Facts,
-}
-
 /// One Thread's log file.
 pub(super) struct Disk {
     pub(super) file: File,
@@ -120,8 +111,6 @@ pub(super) struct Disk {
     /// unknown (a log whose last mark predates them).
     pub(super) summary: Option<Summary>,
     mark_spacing: u64,
-    pub(super) tracker: Option<Tracker>,
-    pub(super) inherited: Option<Base>,
     /// How much of the log is synced behind a barrier, and through the
     /// drive's cache.
     synced: u64,
@@ -143,14 +132,11 @@ pub struct ThreadWriter {
 }
 
 impl ThreadWriter {
-    /// Log what a Thread heard: `input`, and what its Activity made of it
-    /// (`applied`). Answers what a `Reader` hears.
-    pub fn log(&mut self, input: ActivityInput, applied: &ActivityUpdate) -> Heard {
-        let mut place = None;
-        for line in heard::lines(&input, applied) {
-            place = self.log.accept(line.into());
-        }
-        Heard::new(place, input)
+    /// The log's next line. Nothing moves where it will stand while this is
+    /// held.
+    pub fn next_line(&mut self) -> NextLine<'_> {
+        let pending = lock(&self.log.pending);
+        NextLine { log: &self.log, pending }
     }
 
     /// Where the next line will stand, and so where the log ends now.
@@ -294,6 +280,11 @@ impl ThreadWriter {
         self.log.wake();
     }
 
+    /// The log, for whoever reads it while this writes it.
+    pub(super) fn follow(&self) -> Weak<Log> {
+        Arc::downgrade(&self.log)
+    }
+
     /// Everything accepted, written by this thread, which waits for it.
     pub fn write_now(&mut self) -> io::Result<()> {
         self.log.write()
@@ -308,7 +299,7 @@ impl ThreadWriter {
 
     /// Where the log ends once all that was accepted so far is written, for
     /// a thread that waits for it to read the log up to there.
-    pub(super) fn boundary(&mut self) -> mpsc::Receiver<io::Result<Through>> {
+    pub(super) fn boundary(&mut self) -> mpsc::Receiver<io::Result<u64>> {
         let (through, reader) = mpsc::channel();
         self.log.hand(Entry::Boundary(through));
         reader
@@ -380,6 +371,34 @@ impl ThreadWriter {
     }
 }
 
+/// Where a log's next line will stand, for that line to be written there
+/// (`ThreadWriter::next_line`).
+pub struct NextLine<'a> {
+    log: &'a Arc<Log>,
+    pending: MutexGuard<'a, Pending>,
+}
+
+impl NextLine<'_> {
+    pub fn place(&self) -> Place {
+        self.pending.end()
+    }
+
+    /// Log what a Thread heard: `input`, and what its Activity made of it
+    /// (`applied`). Answers what a `Reader` hears.
+    pub fn log(mut self, input: ActivityInput, applied: &ActivityUpdate) -> Heard {
+        let (mut place, mut due) = (None, false);
+        for line in heard::lines(&input, applied) {
+            place = Some(self.pending.end());
+            due |= self.pending.accept(line.into());
+        }
+        drop(self.pending);
+        if due {
+            self.log.wake();
+        }
+        Heard::new(place, input)
+    }
+}
+
 impl Drop for ThreadWriter {
     /// Its log is followed until all that was accepted is written and
     /// synced.
@@ -428,13 +447,14 @@ impl Log {
     }
 
     pub(super) fn end(&self) -> Place {
-        let end = lock(&self.pending).waiting.end();
-        end.expect("its log was opened")
+        lock(&self.pending).end()
     }
 
     /// What of the log is not in its file yet.
     pub(super) fn unwritten(&self) -> Unwritten {
-        lock(&self.pending).waiting.unwritten()
+        let pending = lock(&self.pending);
+        let unmade = !pending.opens && pending.waiting.end().is_some();
+        Unwritten { unmade, ..pending.waiting.unwritten() }
     }
 
     /// Open its file by `open`, unless it is open and sound: whoever comes
@@ -495,8 +515,6 @@ impl Log {
             broken: None,
             summary: tail.summary,
             mark_spacing: store.mark_spacing,
-            tracker: tail.tracker,
-            inherited: tail.base,
             synced: tail.len,
             full_synced: tail.len,
             released: false,
@@ -600,6 +618,7 @@ impl Log {
 
     /// Read or change the file's side of an open log: refused once its
     /// Thread is deleted.
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn with_disk<R>(&self, with: impl FnOnce(&mut Disk) -> R) -> io::Result<R> {
         let mut disk = self.disk();
         let disk = disk.as_mut().ok_or_else(|| {
@@ -654,28 +673,13 @@ impl Log {
         }
     }
 
-    /// Take `record` as the log's next line. Where it stands is certain from
-    /// here on, however often its write is tried.
+    /// `Pending::accept`, answering where the line stands: nowhere once the
+    /// log is closed.
     fn accept(self: &Arc<Self>, record: Record) -> Option<Place> {
-        let boundary = record.is_boundary();
-        let prompt = matches!(record, Record::Prompt { .. });
-        let line = Line::of(record);
         let (place, due) = {
             let mut pending = lock(&self.pending);
-            if pending.closed.is_some() {
-                return None;
-            }
-            pending.accepted += 1;
-            pending.prompted |= prompt;
-            let place = pending.waiting.end();
-            pending.waiting.push(Entry::Record(line));
-            pending.since.get_or_insert_with(Instant::now);
-            // Behind, the owner says no more until this is written.
-            let due = boundary || pending.aged() || pending.behind();
-            if due {
-                pending.written = SystemTime::now();
-            }
-            (place, due)
+            let place = pending.closed.is_none().then(|| pending.end());
+            (place, pending.accept(record))
         };
         if due {
             self.wake();
@@ -1129,6 +1133,35 @@ impl Pending {
         self.since.is_some_and(|since| since.elapsed() >= self.flush_interval)
     }
 
+    /// Where the log ends, and its next line will stand.
+    fn end(&self) -> Place {
+        self.waiting.end().expect("its log was opened")
+    }
+
+    /// Take `record` as the log's next line, and answer whether it is to be
+    /// written now. Where it stands is certain from here on, however often its
+    /// write is tried. A closed log keeps nothing, and the next line stands
+    /// after this one all the same.
+    fn accept(&mut self, record: Record) -> bool {
+        let boundary = record.is_boundary();
+        let prompt = matches!(record, Record::Prompt { .. });
+        let line = Line::of(record);
+        if self.closed.is_some() {
+            self.waiting.lose(&line);
+            return false;
+        }
+        self.accepted += 1;
+        self.prompted |= prompt;
+        self.waiting.push(Entry::Record(line));
+        self.since.get_or_insert_with(Instant::now);
+        // Behind, the owner says no more until this is written.
+        let due = boundary || self.aged() || self.behind();
+        if due {
+            self.written = SystemTime::now();
+        }
+        due
+    }
+
     fn behind(&self) -> bool {
         self.waiting.len() >= self.unwritten_limit
     }
@@ -1171,11 +1204,7 @@ impl Disk {
             Entry::Record(_) | Entry::Commit { .. } => unreachable!("a line is written"),
             Entry::Finish(told) => self.finish(told),
             Entry::Boundary(through) => {
-                let _ = through.send(Ok(Through {
-                    len: self.len,
-                    base: self.tracker.as_mut().and_then(Tracker::base),
-                    facts: self.facts.clone(),
-                }));
+                let _ = through.send(Ok(self.len));
             }
             Entry::Release { parked } => {
                 if parked {
@@ -1209,27 +1238,17 @@ impl Disk {
     fn took(&mut self, line: &Line) {
         let (at, record) = (self.followed, &line.record);
         self.followed += line.len() as u64;
-        if let Some(tracker) = self.tracker.as_mut() {
-            tracker.observe(at, record);
-        }
         if let Some(summary) = self.summary.as_mut() {
             summary.observe(record);
         }
         if let Some(facts) = record.facts() {
             self.facts = facts.clone();
         }
-        match record {
-            // A base a mark named may be a turn this dropped: none until the
-            // tracker finds one after it.
-            Record::Rewind { .. } => self.inherited = None,
-            Record::Mark { base, .. } => {
-                self.last_mark = Some(at);
-                self.mark_len = line.len();
-                self.inherited = base.clone();
-                #[cfg(any(test, feature = "test-support"))]
-                self.shared.journal("mark", at);
-            }
-            _ => {}
+        if let Record::Mark { .. } = record {
+            self.last_mark = Some(at);
+            self.mark_len = line.len();
+            #[cfg(any(test, feature = "test-support"))]
+            self.shared.journal("mark", at);
         }
     }
 
@@ -1315,14 +1334,10 @@ impl Disk {
 
     /// What a mark says here.
     fn mark(&mut self) -> Record {
-        // A fresh base when one is far enough back; else the newest one a
-        // mark named, still valid, only further back.
-        let base = self.tracker.as_mut().and_then(Tracker::base);
         Record::Mark {
             facts: self.facts.clone(),
             prev: self.last_mark,
             summary: self.summary.clone(),
-            base: base.or_else(|| self.inherited.clone()),
         }
     }
 

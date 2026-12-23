@@ -10,7 +10,6 @@ use std::sync::mpsc;
 use ferrite_core::thread_log::page::Place;
 use ferrite_core::thread_log::Record;
 
-use super::log::Through;
 use super::receipt::{Receipt, Settles};
 
 /// How much is written at once.
@@ -30,7 +29,7 @@ pub(super) enum Entry {
     /// cache, with a mark after it.
     Finish(Settles),
     /// Told where the log ends once everything before it is written.
-    Boundary(mpsc::Sender<io::Result<Through>>),
+    Boundary(mpsc::Sender<io::Result<u64>>),
     /// The owner is done with the log, its Thread parked or not.
     Release { parked: bool },
 }
@@ -60,6 +59,8 @@ pub(super) struct Unwritten {
     pub(super) at: u64,
     /// Moves when a line that could be read here was taken back.
     pub(super) refused: u64,
+    /// The file is still to be made, with a header before these.
+    pub(super) unmade: bool,
 }
 
 /// What comes next for whoever writes.
@@ -285,11 +286,19 @@ impl Waiting {
         std::mem::take(&mut self.entries)
     }
 
+    /// `line` is never written, and none stands where it would have.
+    pub(super) fn lose(&mut self, line: &Line) {
+        if let Some(at) = &mut self.at {
+            *at += line.len() as u64;
+        }
+    }
+
     pub(super) fn unwritten(&self) -> Unwritten {
         Unwritten {
             bytes: self.bytes(),
             at: self.at.unwrap_or(u64::MAX),
             refused: self.refused,
+            unmade: false,
         }
     }
 

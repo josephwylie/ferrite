@@ -1110,7 +1110,7 @@ fn hand_over_in_some_order(seed: u64) {
     for step in 0..150 {
         let (id, writer, handed) = &mut threads[roll(3) as usize];
         let word = format!("<{step}>");
-        let open = writer.get_or_insert_with(|| store.revive(*id).unwrap().take_writer());
+        let open = writer.get_or_insert_with(|| store.writer(*id).unwrap());
         match roll(8) {
             0 | 1 => drop(open.record_prompt(&word)),
             2..=4 => {

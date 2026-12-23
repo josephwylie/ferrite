@@ -3,25 +3,29 @@
 //! window looks, it shows what a Thread that has all of its log shows, and
 //! what a reload of that log would.
 
+use std::collections::BTreeSet;
 use std::fmt;
-use std::rc::Rc;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use ferrite_core::activity::{
-    Activity, ActivityEvent, ActivityInput, ActivityLimits, AgentInfo, AgentKey, Subject,
+    Activity, ActivityEvent, ActivityInput, ActivityLimits, AgentInfo, AgentKey, Reader, Subject,
+    ToolTiming,
 };
 use ferrite_core::clock::{self, ThreadFixture};
 use ferrite_core::provider::Provider;
-use ferrite_core::thread_log::heard::Heard;
+use ferrite_core::thread_log::heard::{lines, Heard};
 use ferrite_core::thread_log::LogRecord;
-use ferrite_core::transcript::{Input, Status};
+use ferrite_core::transcript::{plain_text, Block, Body, Input, Status};
 use ferrite_core::{Decision, DecisionDelivery, SessionEvent, ThreadId};
 
-use super::check::{linked, subjects};
+use super::check::{linked, roster, subjects, Report};
 use super::tests::{read, WAYS};
-use super::window::{Answers, Link, Paged, VIEWPORT};
-use super::{Cuts, LogPages};
+use super::window::{beside, Answers, Link, Paged, VIEWPORT};
+use super::{Cuts, LogPages, END};
+use crate::pr_watch::Commands;
 use crate::store::compat_tests::scratch;
 use crate::store::{Store, ThreadWriter};
 
@@ -114,12 +118,89 @@ pub(super) struct Differs {
     pub detail: String,
 }
 
-/// A Thread as the Engine holds it, all of it and its log, and Readers of it.
+/// A Thread as its Server holds it: the newest page of its log, and what
+/// reads that.
+struct Server {
+    reader: Reader,
+    pages: LogPages,
+    /// The merge and close commands it saw run and end, and those one that has
+    /// all of the log saw.
+    commands: [Commands; 2],
+}
+
+/// How it cuts the log, and the most Blocks it holds: few, so that what it is
+/// asked is seldom here.
+const SERVES: (Cuts, usize) = (Cuts { page: 1, piece: 1 }, 12);
+
+impl Server {
+    fn open(mut pages: LogPages, live: Option<ferrite_core::activity::Live>) -> Self {
+        let mut reader = Reader::open(linked(pages.opening(live).unwrap()).unwrap());
+        reader.grow_to(SERVES.1);
+        Self {
+            reader,
+            pages,
+            commands: Default::default(),
+        }
+    }
+
+    /// Hold what it says of its Thread, wherever that comes from, to what one
+    /// that has all of the log does: `whole`, and `reloaded` from it.
+    fn compare(&mut self, whole: &Activity, reloaded: &Activity) -> Report {
+        let mut report = Report::default();
+        let view = self.reader.view();
+        report.states("roster", roster(whole.view()), roster(view));
+        report.states("beside the log", beside(whole.view()), beside(view));
+        report.facts(whole, view);
+        for subject in subjects(whole.view()) {
+            report.subject(whole, &self.reader, &subject);
+            report.reloads(reloaded, &self.reader, &subject);
+        }
+
+        let [all, main] = [whole.view(), view].map(|view| view.main().transcript());
+        let running = [all, main].map(|main| {
+            let tools = main.running_tools();
+            tools.map(|tool| tool.call.clone()).collect::<Vec<_>>()
+        });
+        if running[0] != running[1] {
+            report.differ("the calls that run".into(), &running[0], &running[1]);
+        }
+        let prompts = self.pages.reopening().unwrap().prompts;
+        let last = prompts.last().map(String::as_str);
+        let [asks, asks_paged] = [all, main].map(|main| crate::suggest::context(main, last));
+        // Of a turn longer than what is here it has the end, and what was
+        // asked last.
+        let asked = |row: &Block| matches!(row.body, Body::Prompt(_));
+        let here = self.reader.starts(&Subject::Main).len() == 1;
+        let has_all = here && self.reader.starts_the_log(&Subject::Main);
+        let has_all = has_all || main.blocks().iter().any(asked);
+        if has_all && asks != asks_paged {
+            report.differ("what a suggestion is asked for".into(), asks, asks_paged);
+        }
+
+        let logged = reloaded.view().main().transcript();
+        let [ended, read] = [logged.turn_result(), self.pages.turn_result().unwrap()];
+        if ended != read {
+            report.differ("how its last turn ended".into(), ended, read);
+        }
+        let rows = logged.blocks();
+        for enough in [1, 5, usize::MAX] {
+            let read = self.pages.last_rows(END, |rows| rows.len() >= enough).unwrap();
+            let last = &rows[rows.len().saturating_sub(read.len())..];
+            if read.len() < enough.min(rows.len()) || plain_text(last) != plain_text(&read) {
+                report.differ("the last rows of its log".into(), last, &read);
+            }
+        }
+        report
+    }
+}
+
+/// A Thread and its log, one that has all of it, and windows on it.
 struct Lives {
     id: ThreadId,
     store: Store,
     /// `None` only while one Server hands over to the next.
     writer: Option<ThreadWriter>,
+    server: Server,
     whole: Activity,
     paged: Vec<Paged>,
     /// How many questions the Thread asked, and Subagents it was started here.
@@ -133,7 +214,10 @@ impl Lives {
     /// `log`: the lines it has when it opens, its header the first.
     fn open(log: String, links: &[Link]) -> Self {
         let clock = Rc::new(ThreadFixture::install(chrono::Local::now()));
-        let dir = scratch("lived");
+        // What the one before still writes goes on where that one was.
+        static NTH: AtomicUsize = AtomicUsize::new(0);
+        let nth = NTH.fetch_add(1, Ordering::Relaxed);
+        let dir = scratch(&format!("lived-{nth}"));
         let id = ThreadId::new(1);
         // Only a boundary and `Step::Flush` write what was logged.
         let store = Store::with_flush_interval(&dir, Duration::from_secs(3600)).unwrap();
@@ -150,12 +234,14 @@ impl Lives {
                 .map(move |most| (Cuts { page, piece }, most))
         });
         let open = |((cuts, most), link): ((Cuts, usize), &Link)| {
-            let history = writer.log_pages_cut(cuts).unwrap();
+            let history = store.log_pages_cut(id, &writer, cuts);
             Paged::open(history, (cuts, most), *link)
         };
         let paged: Vec<_> = ways.zip(links).map(open).collect();
+        let server = Server::open(store.log_pages_cut(id, &writer, SERVES.0), None);
         Self {
             whole: whole(paged[0].pages()),
+            server,
             paged,
             asked: 0,
             nested: 0,
@@ -167,12 +253,57 @@ impl Lives {
         }
     }
 
-    /// Hear `live` as the Engine does: its Activity takes it, the log is told
-    /// what that took, and the Readers hear it by its line's place.
+    /// Hear `live` as the Engine does: its Reader takes it, the log is told
+    /// what that took, and the windows hear it by its line's place.
     fn hear(&mut self, live: ActivityInput) -> Result<(), String> {
+        // How long these took a line says: one that says it again may not,
+        // where that line is not held.
+        let view = self.whole.view();
+        let done = subjects(view).into_iter().flat_map(|subject| {
+            let timings = view.subject(&subject).expect("one of them").timings().iter();
+            let done = timings.filter(|(_, timing)| matches!(timing, ToolTiming::Done(_)));
+            done.map(|(call, _)| call.clone())
+        });
+        let done: BTreeSet<String> = done.collect();
         let told = self.whole.apply(live.clone());
-        let heard = self.writer().log(live, &told);
+        let expected = lines(&live, &told);
+        let line = self.writer.as_mut().expect("a Server runs").next_line();
+        let (end, mut logged) = (line.place(), Vec::new());
+        let (heard, _) = self.server.reader.happen(live, end, |input, applied| {
+            logged = lines(&input, applied);
+            line.log(input, applied)
+        });
+        let [logged, expected] = [logged, expected].map(|lines| {
+            let mut lines = serde_json::to_value(lines).unwrap();
+            for line in lines.as_array_mut().unwrap() {
+                let said = &mut line["observation"];
+                let call = said["event"]["id"].as_str();
+                if call.is_some_and(|call| done.contains(call)) {
+                    said.as_object_mut().unwrap().remove("duration_ms");
+                }
+            }
+            lines
+        });
+        if logged != expected {
+            return Err(format!("its log says {logged} for {expected}"));
+        }
         self.tell(heard)
+    }
+
+    /// The Server reads what it lacks, and looks for commands.
+    fn serve(&mut self) -> Result<(), String> {
+        let end = self.writer().end();
+        while let Some(question) = self.server.reader.ask() {
+            let answer = self.server.pages.answer(&question, end).unwrap();
+            self.server.reader.take(answer);
+        }
+        let [paged, all] = &mut self.server.commands;
+        let ended = paged.scan(self.server.reader.view().main());
+        let expected = all.scan(self.whole.view().main());
+        match ended == expected {
+            true => Ok(()),
+            false => Err(format!("it saw {ended:?} end for {expected:?}")),
+        }
     }
 
     fn writer(&mut self) -> &mut ThreadWriter {
@@ -180,6 +311,7 @@ impl Lives {
     }
 
     fn tell(&mut self, heard: Heard) -> Result<(), String> {
+        self.serve()?;
         let mut windows = self.paged.iter_mut();
         windows.try_for_each(|paged| paged.hear(heard.clone()))
     }
@@ -262,19 +394,23 @@ impl Lives {
                     return Ok(());
                 }
                 self.whole.apply(heard.input().clone());
+                self.server.reader.hear(heard.clone());
                 self.tell(heard)
             }
             Step::HandOff => {
                 self.stick(false);
                 self.writer().write_now().unwrap();
+                let end = self.writer().end();
+                let live = linked(self.server.reader.live(end)).unwrap();
                 self.writer = None;
                 let writer = self.store.writer(self.id).unwrap();
                 let runtime = linked(self.whole.runtime()).unwrap();
                 self.whole = whole(&read(&self.store, self.id, Cuts { page: 1, piece: 1 }));
                 self.whole.restore_runtime(runtime);
-                let live = writer.live(&self.whole);
+                let pages = self.store.log_pages_cut(self.id, &writer, SERVES.0);
+                self.server = Server::open(pages, Some(live.clone()));
                 for paged in &mut self.paged {
-                    let history = writer.log_pages_cut(paged.cuts).unwrap();
+                    let history = self.store.log_pages_cut(self.id, &writer, paged.cuts);
                     paged.continue_on(history, live.clone());
                 }
                 self.writer = Some(writer);
@@ -302,7 +438,8 @@ impl Lives {
                 Ok(())
             }
             Step::Attach(at) => {
-                let live = self.writer.as_ref().expect("a Server runs").live(&self.whole);
+                let end = self.writer().end();
+                let live = self.server.reader.live(end);
                 let windows = self.paged.iter_mut().skip(at % 2).step_by(2);
                 windows.for_each(|window| window.attach(live.clone()));
                 Ok(())
@@ -408,19 +545,36 @@ impl Lives {
             let coloured = paged.reader().colour();
             paged.draw(coloured).expect("rows that are there");
         }
+        self.server.reader.colour();
         self.whole.apply(ActivityInput::DrainHighlights);
         let cuts = Cuts { page: 1, piece: 1 };
         let reloaded = read(&self.store, self.id, cuts).reload().unwrap();
-        for paged in &mut self.paged {
+        let report = self.server.compare(&self.whole, &reloaded);
+        first(report, whence, "its Server")?;
+        self.paged.iter_mut().try_for_each(|paged| {
             let report = paged.compare(&self.whole, &reloaded);
-            if let Some(first) = report.differences.into_iter().next() {
-                return Err(Differs {
-                    what: first.what,
-                    detail: format!("{whence}, {}\n{}", paged.way(), first.detail),
-                });
-            }
-        }
-        Ok(())
+            first(report, whence, &paged.way())
+        })
+    }
+}
+
+impl Drop for Lives {
+    fn drop(&mut self) {
+        self.writer = None;
+        let log = self.store.log_path(self.id);
+        let threads = log.ancestors().nth(2).expect("a Thread has a place");
+        let _ = std::fs::remove_dir_all(threads);
+    }
+}
+
+/// The first thing `report` says differs.
+fn first(report: Report, whence: &str, way: &str) -> Result<(), Differs> {
+    match report.differences.into_iter().next() {
+        Some(first) => Err(Differs {
+            what: first.what,
+            detail: format!("{whence}, {way}\n{}", first.detail),
+        }),
+        None => Ok(()),
     }
 }
 

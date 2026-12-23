@@ -139,7 +139,6 @@ impl Activity {
                 };
                 target.last_heard = target.last_heard.max(source.last_heard);
                 target.state.retained |= source.state.retained;
-                target.state.rehydrated |= source.state.rehydrated;
                 target.state.truncated |= source.state.truncated;
                 target.state.start = target.state.start.take().or(source.state.start.take());
                 target.state.gone.join(source.state.gone);

@@ -74,8 +74,9 @@ pub fn spawn(request: Request, replies: ferrite_core::doorbell::Sender<Suggestio
 /// no agent response yet, or the operator's own prompt is the tail.
 ///
 /// Both sides go in: what the operator asked shapes what they would ask next
-/// at least as much as what the agent answered.
-pub fn context(transcript: &Transcript) -> Option<String> {
+/// at least as much as what the agent answered. After a long response the
+/// transcript may not reach back to it: it is the `last` one sent.
+pub fn context(transcript: &Transcript, last: Option<&str>) -> Option<String> {
     let mut answer: Option<String> = None;
     let mut prompt: Option<String> = None;
     for block in transcript.blocks().iter().rev() {
@@ -103,7 +104,7 @@ pub fn context(transcript: &Transcript) -> Option<String> {
     if answer.is_empty() {
         return None;
     }
-    Some(match prompt {
+    Some(match prompt.as_deref().or(last) {
         Some(prompt) => format!(
             "Operator asked:\n{}\n\nAgent replied:\n{answer}",
             clip(prompt.trim())
@@ -238,10 +239,20 @@ mod tests {
     #[test]
     fn the_context_carries_the_prompt_and_the_answer() {
         let transcript = answered("fix the decoder", "Fixed it. Want me to run the tests?");
-        let context = context(&transcript).expect("an exchange to predict from");
+        let context = context(&transcript, None).expect("an exchange to predict from");
         assert!(context.contains("fix the decoder"), "{context}");
         assert!(context.contains("Want me to run the tests?"), "{context}");
         assert!(context.starts_with("Operator asked:"), "{context}");
+    }
+
+    /// The Engine holds the newest page of a Thread, which a long answer
+    /// fills.
+    #[test]
+    fn an_answer_with_no_row_before_it_is_to_the_last_prompt_sent() {
+        let mut transcript = Transcript::default();
+        transcript.apply(Input::Event(SessionEvent::TextDelta { text: "Fixed it.".into() }));
+        let context = context(&transcript, Some("fix the decoder")).unwrap();
+        assert_eq!(context, "Operator asked:\nfix the decoder\n\nAgent replied:\nFixed it.");
     }
 
     /// The operator has spoken since the last answer, so there is no response
@@ -250,12 +261,12 @@ mod tests {
     fn an_unanswered_prompt_is_not_worth_predicting() {
         let mut transcript = answered("fix the decoder", "Fixed it.");
         transcript.apply(Input::Prompt("now do the other one".into()));
-        assert_eq!(context(&transcript), None);
+        assert_eq!(context(&transcript, None), None);
     }
 
     #[test]
     fn an_empty_transcript_is_not_worth_predicting() {
-        assert_eq!(context(&Transcript::default()), None);
+        assert_eq!(context(&Transcript::default(), None), None);
     }
 
     /// Long responses are clipped from the front: the tail is what invites
@@ -264,7 +275,7 @@ mod tests {
     fn a_long_answer_keeps_its_tail() {
         let long = format!("{}\nWant me to run the tests?", "x".repeat(4000));
         let transcript = answered("go", &long);
-        let context = context(&transcript).expect("an exchange");
+        let context = context(&transcript, None).expect("an exchange");
         assert!(context.contains("Want me to run the tests?"), "{context}");
         assert!(
             context.chars().count() < 3000,

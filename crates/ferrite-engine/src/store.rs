@@ -21,19 +21,17 @@ use ferrite_core::project::ProjectId;
 use ferrite_core::provider::Provider;
 use ferrite_core::thread_log::activity::PersistedActivity;
 use ferrite_core::thread_log::{
-    Base, Facts, Header, PersistedBinding, Record, Summary, SCHEMA_VERSION,
+    Facts, Header, PersistedBinding, Record, Summary, SCHEMA_VERSION,
 };
 use ferrite_core::SessionEvent;
 use ferrite_core::{transcript::Input, ThreadId};
 
 mod activity;
-mod base;
 pub mod history;
 mod resumption;
-use base::Tracker;
 mod documents;
 pub use documents::{Document, Documents};
-pub use history::LogPages;
+pub use history::{LogPages, Reopening, Replay, Unread};
 mod lanes;
 pub use lanes::Change;
 use lanes::Lanes;
@@ -47,6 +45,8 @@ pub use receipt::{poll_all, wait_all, Receipt, Saved, Settles};
 use resumption::{Exchanges, PromptIds};
 pub use resumption::{Handover, ResumePoint};
 mod waiting;
+#[cfg(any(test, feature = "test-support"))]
+mod whole;
 mod worker;
 #[cfg(any(test, feature = "test-support"))]
 pub use worker::lock as worker_lock;
@@ -574,41 +574,14 @@ fn temp_beside(path: &Path) -> PathBuf {
 pub struct LogAt {
     thread: ThreadId,
     store: Store,
-    through: std::sync::mpsc::Receiver<io::Result<log::Through>>,
+    through: std::sync::mpsc::Receiver<io::Result<u64>>,
 }
 
 impl LogAt {
     /// All of it. Waits for the disk to have it.
     fn whole(self) -> Result<ThreadSnapshot, LoadError> {
-        let len = written(&self.through)?.len;
+        let len = written(&self.through)?;
         read_whole(self.thread, self.store.read_log(self.thread)?, len)
-    }
-
-    /// What a revive would read of the log: from its base when it can be
-    /// trusted, else all of it. Waits for the disk to have it.
-    pub fn load(self) -> Result<Replay, LoadError> {
-        let LogAt {
-            thread,
-            store,
-            through,
-        } = self;
-        let log::Through { len, base, facts } = written(&through)?;
-        let mut file = store.read_log(thread)?;
-        if let Some(base) = &base {
-            if let Some((records, _, evict)) =
-                read_from(file.try_clone()?, base, len, store.base_cost())?
-            {
-                return Ok(Replay {
-                    snapshot: ThreadSnapshot::of(thread, facts, records),
-                    evict,
-                });
-            }
-            file.seek(io::SeekFrom::Start(0))?;
-        }
-        Ok(Replay {
-            snapshot: read_whole(thread, file, len)?,
-            evict: Vec::new(),
-        })
     }
 }
 
@@ -619,115 +592,77 @@ fn read_whole(thread: ThreadId, log: LogRead, len: u64) -> Result<ThreadSnapshot
 }
 
 /// Wait until a log is written as far as `through` was asked for.
-fn written(through: &std::sync::mpsc::Receiver<io::Result<log::Through>>) -> io::Result<log::Through> {
+fn written(through: &std::sync::mpsc::Receiver<io::Result<u64>>) -> io::Result<u64> {
     pump::waits();
     through
         .recv()
         .unwrap_or_else(|_| Err(io::Error::other("its log was let go")))
 }
 
-/// The records a replay from `base` needs: the carried ones, read by
-/// offset, then the log from the base to `end`. `None` when the base
-/// cannot be trusted (an offset that is not a whole record), and the
-/// caller reads the whole log instead.
-#[allow(clippy::type_complexity)]
-fn read_from(
-    log: LogRead,
-    base: &Base,
-    end: u64,
-    base_cost: u64,
-) -> Result<Option<(Vec<Record>, Tracker, Vec<String>)>, LoadError> {
-    use std::io::BufRead;
-    // Small records mostly, read in log order: skip ahead within what
-    // is buffered rather than seek and refill for each one.
-    let mut file = io::BufReader::with_capacity(1024, log);
-    let mut position = 0;
-    let go_to = |file: &mut io::BufReader<LogRead>, position: u64, at: u64| {
-        if at >= position && at - position <= file.buffer().len() as u64 {
-            file.seek_relative((at - position) as i64)
-        } else {
-            file.seek(io::SeekFrom::Start(at)).map(|_| ())
-        }
-    };
-    let mut tracker = Tracker::new(base_cost);
-    let mut records = Vec::new();
-    let mut evict = Vec::new();
-    let mut line = Vec::new();
-    for at in &base.carry {
-        line.clear();
-        go_to(&mut file, position, *at)?;
-        position = *at + file.read_until(b'\n', &mut line)? as u64;
-        let Ok(record) = serde_json::from_slice::<Record>(&line) else {
-            return Ok(None);
-        };
-        if record.is_bookkeeping() || *at >= base.at {
-            return Ok(None);
-        }
-        if let Record::Activity { observation, .. } = &record {
-            evict.extend(observation.children().map(str::to_string));
-        }
-        tracker.seed(*at, &record);
-        records.push(record);
-    }
-    tracker.idle();
-    go_to(&mut file, position, base.at)?;
-    let mut at = base.at;
-    while at < end {
-        line.clear();
-        let read = file.read_until(b'\n', &mut line)?;
-        if read == 0 {
-            break;
-        }
-        let Ok(record) = serde_json::from_slice::<Record>(&line) else {
-            return Ok(None);
-        };
-        if at == base.at && !matches!(record, Record::Prompt { .. }) {
-            return Ok(None);
-        }
-        tracker.observe(at, &record);
-        if !record.is_bookkeeping() {
-            records.push(record);
-        }
-        at += read as u64;
-    }
-    evict.sort_unstable();
-    evict.dedup();
-    Ok(Some((records, tracker, evict)))
-}
-
-/// A log opened for reading. Every read of a log goes through one, so
-/// tests can count what a peek or a revive actually pulls off the disk.
-struct LogRead {
-    file: File,
+/// A log to be opened for reading. Every read of a log goes through one, so
+/// tests can count what a peek or an opening actually pulls off the disk.
+#[derive(Clone)]
+struct LogFile {
+    path: PathBuf,
     #[cfg(any(test, feature = "test-support"))]
-    shared: std::sync::Arc<Shared>,
+    shared: Option<std::sync::Arc<Shared>>,
 }
 
-impl LogRead {
-    /// The same log, read again; the two share a position.
-    fn try_clone(&self) -> io::Result<Self> {
-        Ok(Self {
-            file: self.file.try_clone()?,
+impl LogFile {
+    #[cfg(any(test, feature = "test-support"))]
+    fn at(path: &Path) -> Self {
+        Self { path: path.to_path_buf(), shared: None }
+    }
+
+    fn open(&self) -> io::Result<LogRead> {
+        pump::waits();
+        Ok(LogRead {
+            file: File::open(&self.path)?,
             #[cfg(any(test, feature = "test-support"))]
             shared: self.shared.clone(),
         })
     }
 }
 
+struct LogRead {
+    file: File,
+    #[cfg(any(test, feature = "test-support"))]
+    shared: Option<std::sync::Arc<Shared>>,
+}
+
+impl LogRead {
+    fn len(&self) -> io::Result<u64> {
+        Ok(self.file.metadata()?.len())
+    }
+}
+
+impl Read for &LogRead {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = (&self.file).read(buf)?;
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(shared) = &self.shared {
+            let counted = &shared.read_bytes;
+            counted.fetch_add(read as u64, std::sync::atomic::Ordering::Relaxed);
+        }
+        Ok(read)
+    }
+}
+
+impl Seek for &LogRead {
+    fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
+        (&self.file).seek(to)
+    }
+}
+
 impl Read for LogRead {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let read = self.file.read(buf)?;
-        #[cfg(any(test, feature = "test-support"))]
-        self.shared
-            .read_bytes
-            .fetch_add(read as u64, std::sync::atomic::Ordering::Relaxed);
-        Ok(read)
+        (&*self).read(buf)
     }
 }
 
 impl Seek for LogRead {
     fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
-        self.file.seek(to)
+        (&*self).seek(to)
     }
 }
 
@@ -1108,12 +1043,7 @@ impl Store {
 
     /// Open one Thread's log for reading.
     fn read_log(&self, id: ThreadId) -> io::Result<LogRead> {
-        pump::waits();
-        Ok(LogRead {
-            file: File::open(self.log_path(id))?,
-            #[cfg(any(test, feature = "test-support"))]
-            shared: self.shared.clone(),
-        })
+        self.log_file(id).open()
     }
 
     /// One Thread's whole log, as bytes.
@@ -1227,8 +1157,6 @@ impl Store {
                     last_mark: None,
                     mark_len: 0,
                     summary: Some(Summary::default()),
-                    tracker: Some(Tracker::new(self.base_cost())),
-                    base: None,
                 },
             )
         };
@@ -1276,9 +1204,7 @@ impl Store {
     fn write_whole(&self, id: ThreadId, facts: Facts, history: &[Record]) -> io::Result<()> {
         let mut log = line(&Header::of(facts.clone()))?;
         let mut summary = Summary::default();
-        let mut tracker = Tracker::new(self.base_cost());
         for record in history {
-            tracker.observe(log.len() as u64, record);
             summary.observe(record);
             log.push_str(&line(record)?);
         }
@@ -1286,7 +1212,6 @@ impl Store {
             facts,
             prev: None,
             summary: Some(summary),
-            base: tracker.base(),
         })?);
         let dir = self.dir.join(id.to_string());
         fs::create_dir(&dir)?;
@@ -1409,12 +1334,12 @@ impl Store {
     /// The caller settles the worktree's fate first — anything still under
     /// the Thread's directory goes with it.
     pub fn delete(&self, id: ThreadId) -> io::Result<()> {
-        self.begin_delete(id)?.wait().map_err(io::Error::other)
+        self.begin_delete(id, Vec::new())?.wait().map_err(io::Error::other)
     }
 
     /// `delete`, not waiting for the disk: the Thread is listed no more, and
     /// again if the disk refuses.
-    pub fn begin_delete(&self, id: ThreadId) -> io::Result<Receipt> {
+    pub fn begin_delete(&self, id: ThreadId, after: Vec<Receipt>) -> io::Result<Receipt> {
         self.writable()?;
         let dir = self.dir.join(id.to_string());
         worker::lock(&self.shared.going).insert(id);
@@ -1423,7 +1348,7 @@ impl Store {
         self.shared.lanes.promise(
             &self.shared,
             path.clone(),
-            Vec::new(),
+            after,
             Box::new(move |_| {
                 let shared = &store.shared;
                 shared
@@ -1959,7 +1884,7 @@ impl Store {
     }
 
     /// Open the log `writer` took, once its park is over.
-    fn open_taken(&self, id: ThreadId, writer: &ThreadWriter) -> Result<(), LoadError> {
+    pub(crate) fn open_taken(&self, id: ThreadId, writer: &ThreadWriter) -> Result<(), LoadError> {
         self.settle(id)?;
         writer.log.open_once(self, || self.open_log(id))?;
         writer.log.take_back();
@@ -2002,22 +1927,17 @@ impl Store {
                 return None;
             }
             match serde_json::from_slice::<Record>(&line) {
-                Ok(Record::Mark {
-                    facts,
-                    summary,
-                    base,
-                    ..
-                }) => Some((at, line.len() as u64 + 1, facts, summary, base)),
+                Ok(Record::Mark { facts, summary, .. }) => {
+                    Some((at, line.len() as u64 + 1, facts, summary))
+                }
                 _ => None,
             }
         });
         let (from, mut facts, mut summary) = match &mark {
-            Some((at, _, facts, summary, _)) => (*at, facts.clone(), summary.clone()),
+            Some((at, _, facts, summary)) => (*at, facts.clone(), summary.clone()),
             // Read from the header on, so the counts are exact.
             None => (header_end, header.facts(), Some(Summary::default())),
         };
-        // From the header on, the whole log passes through: follow it.
-        let mut tracker = mark.is_none().then(|| Tracker::new(self.base_cost()));
         let mut tail = Vec::new();
         let mut file = self.read_log(id)?;
         file.seek(io::SeekFrom::Start(from))?;
@@ -2037,17 +1957,14 @@ impl Store {
             if let Some(summary) = summary.as_mut() {
                 summary.observe(&record);
             }
-            if let Some(tracker) = tracker.as_mut() {
-                tracker.observe(from + readable as u64, &record);
-            }
             readable = (end + 1).min(tail.len());
         }
         self.repair_tail(id, from, &tail, readable)?;
         let file = OpenOptions::new().append(true).open(self.log_path(id))?;
         let meta = file.metadata()?;
-        let (last_mark, mark_len, base) = match mark {
-            Some((at, mark_len, _, _, base)) => (Some(at), mark_len as usize, base),
-            None => (None, 0, None),
+        let (last_mark, mark_len) = match mark {
+            Some((at, mark_len, _, _)) => (Some(at), mark_len as usize),
+            None => (None, 0),
         };
         Ok((
             file,
@@ -2058,8 +1975,6 @@ impl Store {
                 last_mark,
                 mark_len,
                 summary,
-                tracker,
-                base,
             },
         ))
     }
@@ -2079,25 +1994,10 @@ impl Store {
         }
         // A parked row counted this log's subagents once already: keep it.
         summary.subagents = self.cached_summary(id).and_then(|cached| cached.subagents);
-        // Follow every record where it will sit in the upgraded log — the
-        // same bytes after a new header line — so the upgrade's mark names
-        // a base, and a long Thread's first revive is already bounded.
-        let old_header = parsed
-            .offsets
-            .first()
-            .copied()
-            .unwrap_or(parsed.readable as u64);
-        let new_header = line(&Header::of(facts.clone()))?.len() as u64;
-        let mut tracker = Tracker::new(self.base_cost());
-        for (at, record) in parsed.offsets.iter().zip(&parsed.snapshot.records) {
-            tracker.observe(at - old_header + new_header, record);
-        }
-        let base = tracker.base();
         let mark = |summary: &Summary| Record::Mark {
             facts: facts.clone(),
             prev: None,
             summary: Some(summary.clone()),
-            base: base.clone(),
         };
         let marked = line(&mark(&summary))?;
         let (file, _) = self.rewrite_from(id, bytes, parsed, |_| {}, Some(mark(&summary)))?;
@@ -2111,8 +2011,6 @@ impl Store {
                 last_mark: Some(len - marked.len() as u64),
                 mark_len: marked.len(),
                 summary: Some(summary),
-                tracker: Some(tracker),
-                base,
             },
         ))
     }
@@ -2178,60 +2076,6 @@ impl Store {
         self.shared.sync(&log, SyncLevel::Full)
     }
 
-    /// Reopen a parked Thread for a revive: its writer, and what to replay,
-    /// read in time proportional to what Activity retains rather than to
-    /// the log (ADR 0009). The newest mark names a base — a turn start far
-    /// enough back that Activity's window lies wholly after it — and the
-    /// records before it that a replay from there needs first; those are
-    /// read by offset, then the log from the base on. Children known from
-    /// before the base come back as identity, status and outcome, their
-    /// content left on disk for the ADR-0002 loader to restore when shown.
-    /// Without a usable base the whole log is read, as before.
-    ///
-    /// A switch whose carry never went out still gets every exchange, read
-    /// whole (invariant 3).
-    pub fn revive(&self, id: ThreadId) -> Result<Revival, LoadError> {
-        self.revive_on(id, self.take(id)?)
-    }
-
-    /// `revive`, its writer taken already (`take`).
-    pub(crate) fn revive_on(&self, id: ThreadId, writer: ThreadWriter) -> Result<Revival, LoadError> {
-        self.open_taken(id, &writer)?;
-        let (base, len) = writer.log.with_disk(|disk| (disk.inherited.clone(), disk.len))?;
-        let bounded = match base {
-            Some(base) => read_from(self.read_log(id)?, &base, len, self.base_cost())?,
-            None => None,
-        };
-        let (records, tracker, evict) = match bounded {
-            Some(read) => read,
-            None => {
-                let parsed = parse(id, &self.read_whole_log(id)?)?;
-                let mut tracker = Tracker::new(self.base_cost());
-                for (at, record) in parsed.offsets.iter().zip(&parsed.snapshot.records) {
-                    tracker.observe(*at, record);
-                }
-                (parsed.snapshot.records, tracker, Vec::new())
-            }
-        };
-        // From here the writer follows the log, so its marks name fresh bases.
-        let counted = writer.log.with_disk(|disk| {
-            disk.tracker.get_or_insert(tracker);
-            disk.summary.as_ref().is_some_and(|summary| summary.prompted)
-        })?;
-        let snapshot = ThreadSnapshot::of(id, writer.facts(), records);
-        let owed = match snapshot.last_handover() {
-            Some(handover) if !handover.delivered => self.load(id)?.last_handover(),
-            _ => None,
-        };
-        let prompted = counted || snapshot.prompted();
-        Ok(Revival {
-            replay: Replay { snapshot, evict },
-            owed,
-            prompted,
-            writer: Some(writer),
-        })
-    }
-
     /// Recover one child's recent persisted content for an off-thread cache
     /// reload. No current status or actionable request is restored. The return
     /// value is bounded by Activity's default rendering budget; omitted local
@@ -2258,7 +2102,7 @@ impl Store {
         log: LogAt,
         key: &ferrite_core::activity::AgentKey,
     ) -> Result<Vec<ferrite_core::activity::ActivityInput>, LoadError> {
-        let through = written(&log.through)?.len;
+        let through = written(&log.through)?;
         activity::read_agent_inputs(
             File::open(self.log_path(log.thread))?,
             log.thread,
@@ -2280,11 +2124,29 @@ impl Store {
         ))
     }
 
-    /// How a Thread's latest turn ended and its answer, whole, replayed
-    /// from its log as `full_history_text` replays it: a parked Thread's
-    /// too. Reads the whole file: call it on a worker.
+    /// How a parked Thread's latest turn ended and its answer, whole, read off
+    /// its pages. It waits for the disk: call it on a worker.
     pub fn turn_result(&self, id: ThreadId) -> Result<ferrite_core::transcript::TurnResult, LoadError> {
-        Ok(self.replay_whole(id)?.view().main().transcript().turn_result())
+        self.settle(id)?;
+        Ok(self.pages(id, std::sync::Weak::new()).turn_result()?)
+    }
+
+    /// The log of Thread `id`, which `writer` writes, to be read by the page.
+    pub fn log_pages(&self, id: ThreadId, writer: &ThreadWriter) -> LogPages {
+        self.pages(id, writer.follow())
+    }
+
+    fn pages(&self, id: ThreadId, writer: std::sync::Weak<Log>) -> LogPages {
+        LogPages::of(self.log_file(id), writer, self.base_cost(), history::CUTS)
+    }
+
+    /// Thread `id`'s log, to be opened for reading when it is read.
+    fn log_file(&self, id: ThreadId) -> LogFile {
+        LogFile {
+            path: self.log_path(id),
+            #[cfg(any(test, feature = "test-support"))]
+            shared: Some(self.shared.clone()),
+        }
     }
 
     /// A Thread's log replayed under no Block or byte limit.
@@ -2416,78 +2278,6 @@ impl Store {
     }
 }
 
-/// What a revive replays and resumes from (`Store::revive`): the Thread's
-/// facts and the records a replay needs — the whole log, or a bounded read
-/// of it — plus its writer.
-pub struct Revival {
-    replay: Replay,
-    owed: Option<Handover>,
-    prompted: bool,
-    writer: Option<ThreadWriter>,
-}
-
-/// What a replay of a log reads: its records from a base, and the
-/// children known from before it.
-pub struct Replay {
-    snapshot: ThreadSnapshot,
-    /// Children known from before the replay base: evicted once the replay
-    /// is done, their content restored from disk when shown.
-    evict: Vec<String>,
-}
-
-impl Replay {
-    /// The facts and the records read; recall, the resume target and the
-    /// handover state read exactly as from a full load.
-    pub fn snapshot(&self) -> &ThreadSnapshot {
-        &self.snapshot
-    }
-
-    /// The replay, then the eviction of every child known from before the
-    /// replay base — after it, so later content cannot land on a child
-    /// already evicted.
-    pub fn activity_inputs(&self) -> Vec<ferrite_core::activity::ActivityInput> {
-        let mut inputs = self.snapshot.activity_inputs();
-        inputs.extend(self.evict.iter().map(|key| {
-            ferrite_core::activity::ActivityInput::Evict(ferrite_core::activity::Subject::Subagent(
-                ferrite_core::activity::AgentKey::from_stored(key.clone()),
-            ))
-        }));
-        inputs
-    }
-}
-
-impl Revival {
-    /// The facts and the records read (`Replay::snapshot`).
-    pub fn snapshot(&self) -> &ThreadSnapshot {
-        self.replay.snapshot()
-    }
-
-    /// The switch whose carry never went out, with every exchange before it.
-    pub(crate) fn owed_handover(&self) -> Option<&Handover> {
-        self.owed.as_ref()
-    }
-
-    /// Whether a prompt was ever sent: what locks the provider choice.
-    pub fn prompted(&self) -> bool {
-        self.prompted
-    }
-
-    /// What the replay applies (`Replay::activity_inputs`).
-    pub fn activity_inputs(&self) -> Vec<ferrite_core::activity::ActivityInput> {
-        self.replay.activity_inputs()
-    }
-
-    /// The Thread's writer, for amendments before the revive completes.
-    pub fn writer(&mut self) -> &mut ThreadWriter {
-        self.writer.as_mut().expect("taken once, last")
-    }
-
-    /// Take the writer for the revived Thread.
-    pub fn take_writer(&mut self) -> ThreadWriter {
-        self.writer.take().expect("taken once")
-    }
-}
-
 /// One Thread as loaded from disk: everything a restart needs.
 pub struct ThreadSnapshot {
     pub id: ThreadId,
@@ -2517,30 +2307,6 @@ pub(crate) type ExchangeRead =
     std::sync::mpsc::Receiver<Result<Vec<(String, String)>, LoadError>>;
 
 impl ThreadSnapshot {
-    /// The Thread as its facts and a replay's records say it.
-    fn of(id: ThreadId, facts: Facts, records: Vec<Record>) -> Self {
-        Self {
-            id,
-            provider: facts.provider,
-            schema: SCHEMA_VERSION,
-            workspace: facts.workspace,
-            session_project_root: facts.session_project_root,
-            model: facts.model,
-            project_id: facts.project_id,
-            title: facts.title,
-            snooze: facts.snooze,
-            effort: facts.effort,
-            owner: facts.owner,
-            delegated_from: facts.delegated_from,
-            request: facts.request,
-            cap: facts.cap,
-            pr_watch: facts.pr_watch,
-            delegates: facts.delegates,
-            pin: facts.pin,
-            records,
-        }
-    }
-
     fn facts(&self) -> Facts {
         Facts {
             provider: self.provider,
@@ -2637,54 +2403,6 @@ impl ThreadSnapshot {
         self.effort.clone()
     }
 
-    /// The provider-native id the next Session resumes with — the latest the
-    /// provider announced, so a provider that renames its session on resume
-    /// still resumes from the newest name. `None` before any Session spoke,
-    /// and `None` while a handover is undelivered. An Init can arrive before
-    /// the first prompt creates any provider-side conversation to resume.
-    pub fn resume_target(&self) -> Option<&str> {
-        if self
-            .last_handover()
-            .is_some_and(|handover| !handover.delivered)
-        {
-            return None;
-        }
-        self.records.iter().rev().find_map(|record| match record {
-            Record::Init { session_id, .. } => Some(Some(session_id.as_str())),
-            Record::ConversationReset { session_id } => Some(Some(session_id.as_str())),
-            Record::ResumeAt { session, .. } => Some(Some(session.as_str())),
-            Record::Handover { .. } => Some(None),
-            _ => None,
-        })?
-    }
-
-    /// The last provider switch in this log, with the conversation before
-    /// it as prompt/answer pairs (answer = the assistant text that followed
-    /// the prompt, tool runs and reasoning left out). `None` for a Thread
-    /// that never switched.
-    pub fn last_handover(&self) -> Option<Handover> {
-        let at = self
-            .records
-            .iter()
-            .rposition(|record| matches!(record, Record::Handover { .. }))?;
-        if self.records[at + 1..]
-            .iter()
-            .any(|record| matches!(record, Record::ConversationReset { .. }))
-        {
-            return None;
-        }
-        let Record::Handover { from, .. } = &self.records[at] else {
-            unreachable!("rposition matched a handover");
-        };
-        Some(Handover {
-            from: *from,
-            exchanges: self.exchanges_before(at),
-            delivered: self.records[at + 1..]
-                .iter()
-                .any(|record| matches!(record, Record::Prompt { .. } | Record::Wake { .. })),
-        })
-    }
-
     /// Every prompt since the last reset with the answer that followed it:
     /// what a provider switch made now carries.
     pub(crate) fn exchanges_so_far(&self) -> Vec<(String, String)> {
@@ -2700,12 +2418,6 @@ impl ThreadSnapshot {
             exchanges.observe(record);
         }
         exchanges.finish()
-    }
-
-    /// Whether these records have a prompt of the operator's.
-    fn prompted(&self) -> bool {
-        let mut records = self.records.iter();
-        records.any(|record| matches!(record, Record::Prompt { .. }))
     }
 
     /// Legacy Main-only inputs. Child facts and identity-bearing Main content
@@ -2736,11 +2448,7 @@ impl ThreadSnapshot {
         let mut inputs: Vec<_> = self
             .records
             .iter()
-            .filter(|record| !matches!(record, Record::ResumeAt { .. }) && !record.says_nothing())
-            .map(|record| match record {
-                Record::Activity { observation, .. } => ActivityInput::ReplayEvent(observation.live()),
-                _ => ActivityInput::Replay(record.input()),
-            })
+            .filter_map(replayed)
             .collect();
         let mut timings: std::collections::BTreeMap<
             Subject,
@@ -2811,39 +2519,16 @@ impl ThreadSnapshot {
         prompts.into_iter().flatten().collect()
     }
 
-    /// Where the next Session resumes the provider's conversation when not
-    /// at its end: the newest resume point not yet taken. A fork's is taken
-    /// by the Init of the conversation it forked; an in-place one by the
-    /// next prompt, which branches the conversation there for good.
-    pub fn resume_at(&self) -> Option<ResumePoint> {
-        let mut started = false;
-        for record in self.records.iter().rev() {
-            match record {
-                // A fork resumes at its entry or at the end; an in-place
-                // point names its entry.
-                Record::ResumeAt {
-                    session,
-                    at,
-                    fork,
-                    drops,
-                } if (at.is_some() || *fork) && !(started && *fork) => {
-                    return Some(ResumePoint {
-                        session: session.clone(),
-                        at: at.clone(),
-                        fork: *fork,
-                        drops: drops.clone(),
-                    })
-                }
-                Record::ResumeAt { .. }
-                | Record::Prompt { .. }
-                | Record::Wake { .. }
-                | Record::ConversationReset { .. }
-                | Record::Handover { .. } => return None,
-                Record::Init { .. } => started = true,
-                _ => {}
-            }
-        }
-        None
+}
+
+/// What `record` is to an Activity that replays its log, if it is anything.
+fn replayed(record: &Record) -> Option<ferrite_core::activity::ActivityInput> {
+    use ferrite_core::activity::ActivityInput;
+    match record {
+        Record::Activity { observation, .. } => Some(ActivityInput::ReplayEvent(observation.live())),
+        Record::ResumeAt { .. } => None,
+        record if record.is_bookkeeping() || record.says_nothing() => None,
+        record => Some(ActivityInput::Replay(record.input())),
     }
 }
 
@@ -2855,19 +2540,11 @@ struct Tail {
     last_mark: Option<u64>,
     mark_len: usize,
     summary: Option<Summary>,
-    /// Following the log record by record, when the writer has read (or
-    /// written) all of it that a base needs; `None` after a tail-only
-    /// reopen, whose marks keep naming the newest base it found.
-    tracker: Option<Tracker>,
-    /// The newest base a mark named.
-    base: Option<Base>,
 }
 
 /// A log read as far as it is readable.
 struct Parsed {
     snapshot: ThreadSnapshot,
-    /// Where each of `snapshot.records` starts in the log.
-    offsets: Vec<u64>,
     /// Where the readable log ends: after the last record that parsed, and
     /// its newline when it has one. Anything past it is a crash's fragment
     /// or damage.
@@ -2897,7 +2574,6 @@ fn parse(id: ThreadId, bytes: &[u8]) -> Result<Parsed, LoadError> {
     }
     let mut facts = header.facts();
     let mut records = Vec::new();
-    let mut offsets = Vec::new();
     while readable < bytes.len() {
         let (body_line, next) = line_at(readable);
         let Ok(record) = serde_json::from_slice::<Record>(body_line) else {
@@ -2907,7 +2583,6 @@ fn parse(id: ThreadId, bytes: &[u8]) -> Result<Parsed, LoadError> {
             facts = restated.clone();
         }
         if !record.is_bookkeeping() {
-            offsets.push(readable as u64);
             records.push(record);
         }
         readable = next;
@@ -2933,7 +2608,6 @@ fn parse(id: ThreadId, bytes: &[u8]) -> Result<Parsed, LoadError> {
             pin: facts.pin,
             records,
         },
-        offsets,
         readable,
     })
 }

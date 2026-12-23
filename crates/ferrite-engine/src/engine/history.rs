@@ -1,6 +1,8 @@
-//! A single bounded disk worker restores evicted child projections. The log
-//! prefix is frozen before reading; subsequent accepted facts are held by the
-//! Engine and replayed once after that prefix, without writing them again.
+//! A window lets go of its older Subagents' rows, and asks for those of one
+//! it shows again (`Op::LoadSubject`). A single bounded disk worker reads
+//! them. The log prefix is frozen before reading; subsequent accepted facts
+//! are held by the Engine and told once after that prefix. It is all said
+//! again to every window, and nothing the Engine did not hear.
 
 use super::*;
 use crate::store::LogAt;
@@ -122,8 +124,9 @@ impl Thread {
 }
 
 impl Engine {
-    /// Restore an evicted child from Ferrite's log. Viewing never starts or
-    /// resumes a provider child. Returns true only when a read was queued.
+    /// Have the windows told `subject`, a Subagent, from Ferrite's log.
+    /// Viewing never starts or resumes a provider child. Returns true only
+    /// when a read was queued.
     pub fn ensure_subject_history(
         &mut self,
         thread: ThreadId,
@@ -140,9 +143,7 @@ impl Engine {
         if let Some(error) = state.history_errors.get(&key) {
             return Err(io::Error::other(error.clone()));
         }
-        if view
-            .subject(&Subject::Subagent(key.clone()))
-            .is_none_or(|subject| subject.retained())
+        if view.subject(&Subject::Subagent(key.clone())).is_none()
             || state.history.keys().any(|pending| {
                 view.canonical_subject(&Subject::Subagent(pending.clone()))
                     == Subject::Subagent(key.clone())
@@ -202,11 +203,8 @@ impl Engine {
         subject: &Subject,
     ) -> io::Result<bool> {
         if let Some(state) = self.threads.get_mut(&thread) {
-            let subject = state.activity.view().canonical_subject(subject);
-            if let Subject::Subagent(key) = &subject {
-                if state.history_errors.remove(key).is_some() {
-                    state.activity.apply_unlogged(ActivityInput::Evict(subject));
-                }
+            if let Subject::Subagent(key) = state.activity.view().canonical_subject(subject) {
+                state.history_errors.remove(&key);
             }
         }
         self.ensure_subject_history(thread, subject)
@@ -240,29 +238,17 @@ impl Engine {
                 .activity
                 .view()
                 .canonical_subject(&Subject::Subagent(key.clone()));
-            if state
-                .activity
-                .view()
-                .subject(&subject)
-                .is_none_or(|view| view.retained())
-            {
-                continue;
-            }
-            let mut changed = PaneUpdate::new(thread);
-            changed.absorb(
-                state.activity.apply_unlogged(ActivityInput::Retain(subject.clone())),
-                true,
-            );
+            let mut tell = |input| state.activity.tell(Heard::unlogged(input));
+            // One that still has its rows takes all of them anew.
+            tell(ActivityInput::Evict(subject.clone()));
+            tell(ActivityInput::Retain(subject.clone()));
             if !pending.timings.is_empty() {
                 // Restore the live tail's clocks first so a duration in the
                 // older disk prefix cannot replace the newer completion.
-                changed.absorb(
-                    state.activity.apply_unlogged(ActivityInput::RestoreTimings {
-                        subject: subject.clone(),
-                        timings: pending.timings,
-                    }),
-                    true,
-                );
+                tell(ActivityInput::RestoreTimings {
+                    subject: subject.clone(),
+                    timings: pending.timings,
+                });
             }
             match completed.inputs {
                 Ok(inputs) => {
@@ -280,34 +266,24 @@ impl Engine {
                         ) {
                             continue;
                         }
-                        changed.absorb(state.activity.apply_unlogged(input), true);
+                        tell(input);
                     }
                 }
                 Err(error) => {
                     if let Subject::Subagent(key) = &subject {
                         state.history_errors.insert(key.clone(), error.to_string());
                     }
-                    changed.absorb(
-                        state.activity.apply_unlogged(ActivityInput::ReplayEvent(
-                            ActivityEvent::HistoryContent {
-                                key: key.clone(),
-                                id: None,
-                                event: ferrite_core::activity::ExecutionEvent::Notice {
-                                    text: format!("Earlier activity could not be loaded: {error}"),
-                                },
-                            },
-                        )),
-                        true,
-                    );
-                    changed.absorb(
-                        state
-                            .activity
-                            .apply_unlogged(ActivityInput::ReplayEvent(ActivityEvent::Coverage {
-                                key: key.clone(),
-                                coverage: ferrite_core::activity::TranscriptCoverage::Partial,
-                            })),
-                        false,
-                    );
+                    tell(ActivityInput::ReplayEvent(ActivityEvent::HistoryContent {
+                        key: key.clone(),
+                        id: None,
+                        event: ferrite_core::activity::ExecutionEvent::Notice {
+                            text: format!("Earlier activity could not be loaded: {error}"),
+                        },
+                    }));
+                    tell(ActivityInput::ReplayEvent(ActivityEvent::Coverage {
+                        key: key.clone(),
+                        coverage: ferrite_core::activity::TranscriptCoverage::Partial,
+                    }));
                 }
             }
             for event in pending.events {
@@ -328,11 +304,10 @@ impl Engine {
                     ActivityEvent::Alias { .. } => continue,
                     event => event,
                 };
-                changed.absorb(
-                    state.activity.apply_unlogged(ActivityInput::ReplayEvent(event)),
-                    true,
-                );
+                tell(ActivityInput::ReplayEvent(event));
             }
+            let mut changed = PaneUpdate::new(thread);
+            changed.activity_changed = true;
             changes.push(changed);
         }
         changes

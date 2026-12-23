@@ -1,33 +1,55 @@
 //! A Thread's Activity and what its windows are still to be told of it.
 
-use super::*;
+use std::sync::mpsc::TryRecvError;
 
-/// A Thread's Activity, and every input applied to it since the Engine
-/// last published: what its clients' mirrors apply, in the same order.
-/// Each input's instant is put on the millisecond grid of the Engine's boot,
-/// the precision the wire carries, so a mirror applies exactly it.
+use ferrite_core::activity::Live;
+use ferrite_core::protocol::{instant_at, ms_since};
+use ferrite_core::thread_log::page::{Answer, Place};
+use ferrite_core::transcript::Block;
+
+use super::*;
+use crate::store::Unread;
+
+/// How long a log that could not be read is left alone.
+const UNREAD_FOR: Duration = Duration::from_secs(5);
+
+/// A Thread's Activity, which holds the newest page of its log, and every
+/// input it heard since the Engine last published: what its clients' mirrors
+/// apply, in the same order. Each input's instant is put on the millisecond
+/// grid of the Engine's boot, the precision the wire carries, so a mirror
+/// applies exactly it.
 pub(super) struct Journaled {
-    pub(super) activity: Activity,
-    /// What each Activity it makes retains: the Store's.
-    pub(super) limits: ActivityLimits,
-    pub(super) boot: Instant,
+    reader: Reader,
+    boot: Instant,
     pub(super) applied: Vec<Heard>,
     /// The Activity was replaced since the last publish: mirrors start over.
     pub(super) reset: bool,
     /// What must be on disk before any of `applied` is told.
     pub(super) unsaved: Option<Receipt>,
+    /// Which of `applied` never was, should `unsaved` be refused.
+    refusable: Option<Place>,
+    /// The answer on its way to what `reader` asked.
+    answer: Option<Receiver<Result<Answer, Unread>>>,
+    /// Its log could not be read: when to ask again.
+    ask_at: Option<Instant>,
+    /// Where the history the last window was given ends (`Engine::history`).
+    pub(super) told_from: Place,
 }
 
 impl Journaled {
-    /// A new Activity: its mirrors start from nothing.
-    pub(super) fn new(boot: Instant, limits: ActivityLimits) -> Self {
+    /// `reader`, of which nobody was told anything: whoever holds what it was
+    /// before starts over.
+    pub(super) fn new(reader: Reader, boot: Instant) -> Self {
         Self {
-            activity: Activity::new(limits),
-            limits,
+            reader,
             boot,
             applied: Vec::new(),
             reset: true,
             unsaved: None,
+            refusable: None,
+            answer: None,
+            ask_at: None,
+            told_from: Place::at(0),
         }
     }
 
@@ -39,68 +61,125 @@ impl Journaled {
 
     /// Whether what it applied may be told by now.
     pub(super) fn may_tell(&mut self) -> bool {
-        self.unsaved.take_if(|saved| saved.poll().is_some());
+        if let Some(saved) = self.unsaved.as_ref().and_then(Receipt::poll) {
+            self.unsaved = None;
+            if let Some(refused) = self.refusable.take().filter(|_| saved.is_err()) {
+                self.applied.retain(|heard| heard.place() != Some(refused));
+                self.reader.take_back();
+            }
+        }
         self.unsaved.is_none()
     }
 
-    /// Apply `input` and log nothing: what the log says already, or never
-    /// keeps. What a Thread hears goes through `Thread::take`.
-    pub(super) fn apply_unlogged(&mut self, input: ActivityInput) -> ActivityUpdate {
-        self.apply_logged(Heard::unlogged(input))
-    }
-
-    /// Apply what a line of the log says already.
-    pub(super) fn apply_logged(&mut self, heard: Heard) -> ActivityUpdate {
-        let place = heard.place();
-        let (input, update) = self.apply(heard.into_input());
-        self.tell(Heard::new(place, input));
-        update
-    }
-
-    /// Apply `input`, at its instant on the grid. Whoever calls this tells
-    /// the clients.
-    pub(super) fn apply(&mut self, mut input: ActivityInput) -> (ActivityInput, ActivityUpdate) {
+    /// Hear `input` as it happens: `log`, its Thread's, says so.
+    pub(super) fn hear(&mut self, mut input: ActivityInput, log: &mut ThreadWriter) -> ActivityUpdate {
         if let ActivityInput::Main { at, .. }
         | ActivityInput::Observe { at, .. }
         | ActivityInput::Connect { at, .. }
         | ActivityInput::Disconnect { at }
         | ActivityInput::Answered { at, .. } = &mut input
         {
-            *at = ferrite_core::protocol::instant_at(ferrite_core::protocol::ms_since(*at, self.boot), self.boot);
+            *at = instant_at(ms_since(*at, self.boot), self.boot);
         }
-        let update = self.activity.apply(input.clone());
-        (input, update)
+        let line = log.next_line();
+        let end = line.place();
+        let logged = |input, applied: &ActivityUpdate| line.log(input, applied);
+        let (heard, update) = self.reader.happen(input, end, logged);
+        self.tell(heard);
+        update
     }
 
+    /// Hear a change its log was handed, which the disk may refuse: `saved`
+    /// says. Refused, nobody is told of it, and its row goes.
+    pub(super) fn hear_committed(&mut self, heard: Heard, saved: Receipt) {
+        self.reader.hear(heard.clone());
+        self.refusable = heard.place();
+        self.tell(heard);
+        self.tell_after(saved);
+    }
+
+    /// Have its clients hear `heard`.
     pub(super) fn tell(&mut self, heard: Heard) {
-        // The highlighter is each side's own: a mirror drains its own.
-        if !matches!(heard.input(), ActivityInput::DrainHighlights) {
-            self.applied.push(heard);
-        }
+        self.applied.push(heard);
+    }
+
+    /// Have the colours code got since last asked. Each mirror colours its
+    /// own.
+    pub(super) fn colour(&mut self) -> ActivityUpdate {
+        self.reader.colour()
+    }
+
+    /// `Reader::set_watching` and `Reader::set_delegating`. Answers whether
+    /// that moved.
+    pub(super) fn set_server_holds(
+        &mut self,
+        watching: ferrite_core::pull_request::Watching,
+        delegating: ferrite_core::delegate::Delegating,
+    ) -> bool {
+        self.reader.set_watching(watching) | self.reader.set_delegating(delegating)
+    }
+
+    /// `ThreadView::last_rows`.
+    pub(super) fn last_rows(&self, enough: impl Fn(&[Block]) -> bool) -> Option<&[Block]> {
+        let rows = self.view().main().transcript().blocks();
+        (enough(rows) || self.reader.starts_the_log(&Subject::Main)).then_some(rows)
     }
 
     pub(super) fn view(&self) -> ActivityView<'_> {
-        self.activity.view()
+        self.reader.view()
     }
 
-    /// Forget the Activity without telling the mirrors: a Thread let go to
-    /// its digest (`Engine::let_go_unused`).
-    pub(super) fn forget(&mut self) {
-        self.activity = Activity::new(self.limits);
-        self.applied.clear();
+    /// What it is beside its log, which ends at `end`.
+    pub(super) fn live(&self, end: Place) -> Live {
+        self.reader.live(end)
+    }
+
+    /// Whether what it lacks is being read, or is to be.
+    pub(super) fn is_lacking(&self) -> bool {
+        self.reader.is_lacking() && self.ask_at.is_none()
+    }
+
+    /// Have what it lacks of its log, which ends at `end`, read by `desk`,
+    /// and take what was read.
+    pub(super) fn read_on(&mut self, desk: &Desk, end: Place) {
+        // What the disk refused by now is no part of it.
+        self.may_tell();
+        if let Some(answer) = &self.answer {
+            let read = match answer.try_recv() {
+                Err(TryRecvError::Empty) => return,
+                Ok(read) => read.map_err(|error| error.to_string()),
+                Err(TryRecvError::Disconnected) => Err("its read stopped".into()),
+            };
+            self.answer = None;
+            match read {
+                Ok(answer) => drop(self.reader.take(answer)),
+                Err(why) => {
+                    ferrite_core::log!("what a Thread lacks of its log could not be read: {why}");
+                    self.reader.unanswered();
+                    self.ask_at = Some(ferrite_core::clock::instant() + UNREAD_FOR);
+                }
+            }
+        }
+        let waits = |at: Instant| ferrite_core::clock::instant() < at;
+        if self.ask_at.is_some_and(waits) {
+            return;
+        }
+        self.ask_at = None;
+        if let Some(question) = self.reader.ask() {
+            self.answer = Some(desk.ask(move |pages| pages.answer(&question, end)));
+        }
+    }
+
+    /// Be `reader`, of a conversation that starts over: mirrors do too.
+    pub(super) fn replace(&mut self, reader: Reader) {
+        let (told_from, unsaved) = (self.told_from, self.unsaved.take());
+        *self = Self { told_from, unsaved, ..Self::new(reader, self.boot) };
+    }
+
+    /// Be `reader`, which says what this did, or nothing of it: no mirror is
+    /// told.
+    pub(super) fn be(&mut self, reader: Reader) {
+        self.replace(reader);
         self.reset = false;
-    }
-
-    /// What was applied since the last publish is not news: an Activity
-    /// read back as every window was already told it (`Engine::hold`).
-    pub(super) fn settle(&mut self) {
-        self.applied.clear();
-    }
-
-    /// A fresh Activity, for a Session that starts the conversation over.
-    pub(super) fn replace(&mut self) {
-        self.activity = Activity::new(self.limits);
-        self.applied.clear();
-        self.reset = true;
     }
 }

@@ -1486,7 +1486,7 @@ impl Server {
                         ApiError::new(Code::Failed, format_peer_failure(&machine, &call.failure))
                     })
             })();
-            let _ = tx.send((result, None));
+            let _ = tx.send(result);
         });
         self.api_reads.push((caller, request_id.to_string(), rx));
         None

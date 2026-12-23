@@ -117,9 +117,6 @@ pub(super) struct SubjectState {
     /// transcript and timing presentation revisions.
     pub(super) revision: u64,
     pub(super) retained: bool,
-    // A per-subject disk replay receives new in-memory sequence numbers. They cannot order this prefix
-    // against another subject's live records when the identities join; reload their combined stored stream.
-    pub(super) rehydrated: bool,
     pub(super) truncated: bool,
     /// Where the content held begins, when the history before it is not
     /// here: records before it draw unseen rows, there for what lands on them.
@@ -161,7 +158,6 @@ impl SubjectState {
             timings_revision: 0,
             revision: 0,
             retained: true,
-            rehydrated: false,
             truncated: false,
             start: None,
             gone: gone::Gone::default(),
@@ -333,18 +329,12 @@ impl SubjectState {
     /// The calls that run at `at`, and for how long each has.
     pub(super) fn running_calls(&self, at: Instant) -> HashMap<String, Duration> {
         self.transcript
-            .blocks()
-            .iter()
-            .filter_map(|block| match &block.body {
-                transcript::Body::Tool(tool) if tool.state == transcript::ToolState::Running => {
-                    match self.timings.get(&tool.call)? {
-                        ToolTiming::Running(since) => {
-                            Some((tool.call.clone(), at.saturating_duration_since(*since)))
-                        }
-                        ToolTiming::Done(_) => None,
-                    }
+            .running_tools()
+            .filter_map(|tool| match self.timings.get(&tool.call)? {
+                ToolTiming::Running(since) => {
+                    Some((tool.call.clone(), at.saturating_duration_since(*since)))
                 }
-                _ => None,
+                ToolTiming::Done(_) => None,
             })
             .collect()
     }
@@ -371,6 +361,7 @@ impl SubjectState {
             let ran = timing.stop(at);
             self.stopped.extend(ran.map(|ran| (call.clone(), ran)));
         }
+        self.stopped.sort();
         if !self.retained {
             self.timings = HashMap::new();
         }

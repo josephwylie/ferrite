@@ -21,6 +21,7 @@ use ferrite_core::transcript::{Block, BlockId, Body};
 
 use super::track::Piece;
 use super::{LogPages, Run, CUTS, END};
+use crate::store::LogFile;
 
 mod facts;
 
@@ -449,7 +450,9 @@ impl fmt::Display for Report {
 /// `LogPages::check` compares.
 pub fn index(log: &Path) -> Result<(LogPages, Duration), LoadError> {
     let began = Instant::now();
-    let history = LogPages::read(log, Weak::new(), CUTS)?;
+    let base = 2 * ActivityLimits::default().content_bytes_per_subject as u64;
+    let mut history = LogPages::of(LogFile::at(log), Weak::new(), base, CUTS);
+    history.read_on(END)?;
     Ok((history, began.elapsed()))
 }
 
@@ -489,7 +492,9 @@ impl LogPages {
         let mut at = lines.read_until(b'\n', &mut bytes)? as u64;
         while let Some((line, record)) = super::next::<Record>(&mut lines, &mut bytes, at)? {
             at = line.end();
-            heard(line, record)?;
+            if let Some(record) = record {
+                heard(line, record)?;
+            }
         }
         Ok(())
     }
@@ -544,7 +549,7 @@ impl LogPages {
     /// Give `reader` what it lacks, which has heard all the log says.
     pub fn serve(&mut self, reader: &mut Reader) -> io::Result<()> {
         while let Some(question) = reader.ask() {
-            let answer = self.answer(&linked(question)?, END)?;
+            let answer = self.answer(&linked(question)?, END).map_err(io::Error::other)?;
             let taken = reader.take(linked(answer)?);
             assert!(taken.is_some(), "it came in its turn");
         }

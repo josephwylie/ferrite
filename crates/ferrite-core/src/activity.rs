@@ -775,7 +775,6 @@ impl Activity {
         }
         let agent = self.agents.get_mut(&key).expect("retained child exists");
         agent.state.retained = true;
-        agent.state.rehydrated = true;
         agent.state.truncated = false;
         agent.state.seen = Ids::default();
         agent.state.coverage = TranscriptCoverage::Partial;

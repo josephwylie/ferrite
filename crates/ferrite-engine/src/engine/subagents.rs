@@ -1033,7 +1033,7 @@ pub(super) fn handle_managed_event(
                 .activity
                 .view()
                 .subject(&Subject::Subagent(key.clone()))
-                .and_then(|s| s.transcript().turn_result().reply);
+                .and_then(|s| s.reply());
             let (managed_status, agent_status, error) = match outcome {
                 TurnOutcome::Completed => (ManagedStatus::Completed, AgentStatus::Idle, None),
                 TurnOutcome::Interrupted => {

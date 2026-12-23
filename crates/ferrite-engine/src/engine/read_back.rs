@@ -1,16 +1,55 @@
 //! Reading a let-go Thread back (ADR 0032): one with no Session that no
 //! window watches keeps only its digest (`Engine::let_go_unused`), and its
-//! log is read again when it is used. A Server reads it on another thread
-//! and keeps what is asked of the Thread meanwhile (`Engine::ready`).
+//! log is read again when it is used. A Server has it read off the pump and
+//! keeps what is asked of the Thread meanwhile (`Engine::ready`).
 
 use std::sync::mpsc::TryRecvError;
 
 use super::*;
-use ferrite_core::activity::ActivityView;
+use crate::store::{LogPages, Unread};
+use ferrite_core::thread_log::page::{Opening, Place};
+use ferrite_core::transcript::Block;
 
 pub(super) struct Reading {
-    read: Receiver<Result<ReadThread, LoadError>>,
+    read: Read,
     told: Settles,
+}
+
+/// A let-go Thread's log being read, which had taken `accepted` lines by
+/// then.
+struct Read {
+    opening: Receiver<Result<Opening, Unread>>,
+    accepted: u64,
+}
+
+impl Read {
+    fn of(state: &Thread) -> Self {
+        Self {
+            opening: state.desk.ask(|pages| pages.opening(None)),
+            accepted: state.writer.accepted(),
+        }
+    }
+}
+
+impl Thread {
+    /// Be what `opening` says, read off its log: nothing a window holds of
+    /// it changes, and its Session's generation is kept.
+    fn read_back(&mut self, opening: Opening) {
+        self.activity.be(Reader::open(opening));
+        let connect = ActivityInput::connect(self.generation);
+        for input in reopen::goes_on(&self.announced).chain([connect]) {
+            self.activity.hear(input, &mut self.writer);
+        }
+        self.activity.applied.clear();
+        self.held = true;
+        self.read_back_at = Some(ferrite_core::clock::instant());
+    }
+
+    /// Held as it is: its digest and notifications go on.
+    fn hold_unread(&mut self, thread: ThreadId, why: &str) {
+        ferrite_core::log!("thread {thread}: its log could not be read back: {why}");
+        self.held = true;
+    }
 }
 
 impl Engine {
@@ -44,166 +83,76 @@ impl Engine {
         if let Some(turn) = self.waits_for(thread) {
             return Some(turn);
         }
-        let read = self.read_back_later(thread)?.begin();
+        let state = self.threads.get(&thread).filter(|state| !state.held)?;
         let (told, over) = Settles::pending();
-        self.readings.insert(thread, Reading { read, told });
+        self.readings.insert(thread, Reading { read: Read::of(state), told });
         Some(over)
     }
 
     pub(super) fn settle_readings(&mut self) {
         for (thread, mut reading) in std::mem::take(&mut self.readings) {
-            let failed = match reading.read.try_recv() {
+            let read = match reading.read.opening.try_recv() {
                 Err(TryRecvError::Empty) => {
                     self.readings.insert(thread, reading);
                     continue;
                 }
-                Ok(Ok(read)) => {
-                    self.adopt(read);
-                    // Its log grew meanwhile.
-                    if let Some(again) = self.read_back_later(thread) {
-                        reading.read = again.begin();
+                Ok(read) => read.map_err(|error| error.to_string()),
+                Err(TryRecvError::Disconnected) => Err("its read stopped".into()),
+            };
+            if let Some(state) = self.threads.get_mut_if(&thread, |state| !state.held) {
+                match read {
+                    // Its log may say more by now.
+                    Ok(_) if state.writer.accepted() != reading.read.accepted => {
+                        reading.read = Read::of(state);
                         self.readings.insert(thread, reading);
                         continue;
                     }
-                    None
+                    Ok(opening) => state.read_back(opening),
+                    Err(why) => state.hold_unread(thread, &why),
                 }
-                Ok(Err(error)) => Some(error.to_string()),
-                Err(TryRecvError::Disconnected) => Some("its read stopped".into()),
-            };
-            if let Some(why) = failed {
-                self.hold_unread(thread, &why);
             }
             self.tell_server_holds(thread);
             reading.told.settle(Ok(()));
         }
     }
 
-    /// Held as it is: its digest and notifications go on.
-    fn hold_unread(&mut self, thread: ThreadId, why: &str) {
-        ferrite_core::log!("thread {thread}: its log could not be read back: {why}");
-        if let Some(state) = self.threads.get_mut(&thread) {
-            state.held = true;
-        }
-    }
-
-    /// Read a let-go Thread's Activity back from its log, as a revive does
-    /// but on its live writer, its Session's generation kept: nothing a
-    /// window holds of it changes. It waits for the disk: a Server has it
-    /// held already (`ready`).
+    /// Read a let-go Thread back here and now. It waits for the disk: a
+    /// Server has it held already (`ready`).
     pub(crate) fn hold(&mut self, thread: ThreadId) {
         let Some(state) = self.threads.get_mut_if(&thread, |state| !state.held) else {
             return;
         };
-        let replay = match self.store.log_at(thread, &mut state.writer).load() {
-            Ok(replay) => replay,
-            Err(error) => return self.hold_unread(thread, &error.to_string()),
-        };
-        let servers = state.announced.mcp_servers().to_vec();
-        let now = ferrite_core::clock::instant();
-        for input in read_back_inputs(replay.activity_inputs(), servers, now) {
-            state.activity.apply_unlogged(input);
+        ferrite_core::disk::pump::waits();
+        match Read::of(state).opening.recv() {
+            Ok(Ok(opening)) => state.read_back(opening),
+            Ok(Err(error)) => state.hold_unread(thread, &error.to_string()),
+            Err(_) => state.hold_unread(thread, "its read stopped"),
         }
-        state.read_back_at = Some(now);
-        state.activity.apply_unlogged(ActivityInput::connect(state.generation));
-        state.activity.settle();
-        state.held = true;
     }
 
-    /// A let-go Thread's log, to read back off the pump thread for
-    /// `agent.read`. `None` when the Thread is held, or not open: its
-    /// Activity is read where it is.
-    pub fn read_back_later(&mut self, thread: ThreadId) -> Option<ReadBack> {
-        let state = self.threads.get_mut_if(&thread, |state| !state.held)?;
-        Some(ReadBack {
-            thread,
-            accepted: state.writer.accepted(),
-            log: self.store.log_at(thread, &mut state.writer),
-            activity: Journaled::new(state.activity.boot, state.activity.limits),
-            servers: state.announced.mcp_servers().to_vec(),
-            at: ferrite_core::clock::instant(),
-        })
-    }
-
-    /// Hold what a read off the pump read back (`read_back_later`), as
-    /// `hold` would have read it, so the next read reads none of the log.
-    /// Dropped when the Thread was held meanwhile or its log has grown.
-    pub fn adopt(&mut self, read: ReadThread) {
-        let Some(state) = self.threads.get_mut_if(&read.thread, |state| !state.held) else {
-            return;
-        };
-        if state.writer.accepted() != read.accepted {
-            return;
-        }
-        state.activity.activity = read.activity.activity;
-        state.activity.apply_unlogged(ActivityInput::connect(state.generation));
-        state.activity.settle();
-        state.held = true;
-        state.read_back_at = Some(ferrite_core::clock::instant());
+    /// Have `read` read the log of `thread` off the pump, to where it ends
+    /// now. `None` where that is not open.
+    pub fn read_log<T: Send + 'static>(
+        &self,
+        thread: ThreadId,
+        read: impl FnOnce(&mut LogPages, Place) -> T + Send + 'static,
+    ) -> Option<Receiver<T>> {
+        let state = self.threads.get(&thread)?;
+        let end = state.writer.end();
+        Some(state.desk.ask(move |pages| read(pages, end)))
     }
 }
 
-/// A let-go Thread's log, read back on another thread as `Engine::hold`
-/// would read it (`Engine::read_back_later`).
-pub struct ReadBack {
-    thread: ThreadId,
-    log: crate::store::LogAt,
-    /// How many records its log had accepted.
-    accepted: u64,
-    activity: Journaled,
-    servers: Vec<ferrite_core::McpServer>,
-    at: Instant,
-}
-
-impl ReadBack {
-    fn begin(self) -> Receiver<Result<ReadThread, LoadError>> {
-        let (told, read) = ferrite_core::doorbell::channel();
-        std::thread::spawn(move || {
-            ferrite_core::spawn::serve_the_operator();
-            let _ = told.send(self.read());
-        });
-        read
+impl<'a> ThreadView<'a> {
+    /// Whether its Activity is here, or let go to its digest.
+    pub fn held(&self) -> bool {
+        self.state.held
     }
 
-    pub fn read(mut self) -> Result<ReadThread, LoadError> {
-        let inputs = self.log.load()?.activity_inputs();
-        for input in read_back_inputs(inputs, self.servers, self.at) {
-            self.activity.apply_unlogged(input);
-        }
-        self.activity.settle();
-        Ok(ReadThread {
-            thread: self.thread,
-            accepted: self.accepted,
-            activity: self.activity,
-        })
+    /// Main's last rows, where those held are `enough` or are all there are;
+    /// else its log has them (`LogPages::last_rows`).
+    pub fn last_rows(&self, enough: impl Fn(&[Block]) -> bool) -> Option<&'a [Block]> {
+        let activity = &self.state.activity;
+        self.state.held.then(|| activity.last_rows(enough)).flatten()
     }
-}
-
-/// A Thread's Activity read back off the pump, for the Engine to hold
-/// (`Engine::adopt`).
-pub struct ReadThread {
-    thread: ThreadId,
-    accepted: u64,
-    activity: Journaled,
-}
-
-impl ReadThread {
-    pub fn view(&self) -> ActivityView<'_> {
-        self.activity.view()
-    }
-}
-
-/// What a read back applies to a Thread's Activity: its log's `inputs`,
-/// then what the last Session announced still stands (ADR 0032).
-pub(super) fn read_back_inputs(
-    inputs: Vec<ActivityInput>,
-    servers: Vec<ferrite_core::McpServer>,
-    at: Instant,
-) -> impl Iterator<Item = ActivityInput> {
-    let main = move |input| ActivityInput::Main { input, at };
-    let announced = (!servers.is_empty())
-        .then(|| main(Input::Event(SessionEvent::McpServers { servers })));
-    std::iter::once(ActivityInput::disconnect())
-        .chain(inputs)
-        .chain(std::iter::once(main(Input::Revived)))
-        .chain(announced)
 }

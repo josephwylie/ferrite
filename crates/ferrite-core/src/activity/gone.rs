@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::{SubjectState, SubjectView};
 use crate::docview::{Changed, Tallied};
 use crate::thread_log::page::Place;
-use crate::transcript::{Block, BlockId, Body, Gist, Row, Transcript};
+use crate::transcript::{join_sections, Block, BlockId, Body, Gist, InAnswer, Row, Transcript};
 
 /// What the rows a Subject let go of still say.
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -22,70 +22,102 @@ pub struct Gone {
     changed: OnceLock<Tallied>,
 }
 
-/// The prose that closes a run of rows. They may be told in any order, and a
-/// row more than once.
+/// What closes a run of rows. They may be told in any order, and a row more
+/// than once.
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Closing {
     /// The last row that ended whatever was said before it.
     after: Option<BlockId>,
-    /// What was said since, in row order.
-    said: Vec<Said>,
+    /// The rows since, in their order.
+    rows: Vec<Closes>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-struct Said {
+struct Closes {
     row: BlockId,
     /// The item it is of, which may yet be taken back.
     item: Option<String>,
-    text: String,
+    /// What it says, if it is prose.
+    text: Option<String>,
+    /// Whether it is the foot of a turn, which no words end on.
+    foot: bool,
+    markdown: Option<String>,
+    is: InAnswer,
 }
 
 impl Closing {
     /// `row`, of `item`, is one of them.
     fn hear(&mut self, row: &Block, item: Option<String>) {
-        match &row.body {
-            Body::TurnEnd(_) | Body::Meta(_) => {}
+        let text = match &row.body {
             Body::Paragraph { spans } | Body::Heading { spans, .. } | Body::Bullet { spans } => {
-                let text = spans.iter().map(|span| span.text.as_str()).collect();
-                let row = row.id;
-                self.say(Said { row, item, text });
+                Some(spans.iter().map(|span| span.text.as_str()).collect())
             }
-            _ => self.end(row.id),
+            _ => None,
+        };
+        let is = InAnswer::of(row);
+        if is == InAnswer::Ends && text.is_none() {
+            return self.end(row.id);
         }
+        self.close(Closes {
+            row: row.id,
+            item,
+            text,
+            foot: matches!(row.body, Body::TurnEnd(_) | Body::Meta(_)),
+            markdown: row.markdown.clone(),
+            is,
+        });
     }
 
-    fn say(&mut self, said: Said) {
-        if self.after >= Some(said.row) {
+    fn close(&mut self, closes: Closes) {
+        if self.after >= Some(closes.row) {
             return;
         }
-        match self.said.binary_search_by_key(&said.row, |it| it.row) {
-            Ok(at) => self.said[at] = said,
-            Err(at) => self.said.insert(at, said),
+        match self.rows.binary_search_by_key(&closes.row, |it| it.row) {
+            Ok(at) => self.rows[at] = closes,
+            Err(at) => self.rows.insert(at, closes),
         }
     }
 
     fn end(&mut self, row: BlockId) {
         self.after = self.after.max(Some(row));
-        self.said.retain(|said| said.row > row);
+        self.rows.retain(|it| it.row > row);
     }
 
     fn join(&mut self, other: Self) {
-        for said in other.said {
-            self.say(said);
+        for closes in other.rows {
+            self.close(closes);
         }
         if let Some(row) = other.after {
             self.end(row);
         }
     }
 
-    fn last(&self) -> Option<BlockId> {
-        self.said.last().map(|said| said.row).or(self.after)
+    /// Those of them before `start`.
+    fn before(mut self, start: Place) -> Self {
+        if self.after.is_some_and(|row| row.line() >= start) {
+            return Self::default();
+        }
+        self.rows.retain(|it| it.row.line() < start);
+        self
     }
 
+    /// The prose they end on.
     fn words(&self) -> Option<String> {
-        let said: Vec<_> = self.said.iter().map(|said| said.text.as_str()).collect();
+        let rows = self.rows.iter().rev().filter(|it| !it.foot);
+        let mut said: Vec<_> = rows.map_while(|it| it.text.as_deref()).collect();
+        said.reverse();
         let words = said.join("\n");
         (!words.trim().is_empty()).then_some(words)
+    }
+
+    /// The answer they end on, as `transcript::final_reply` has it.
+    fn reply(&self) -> Option<String> {
+        use InAnswer::*;
+        let mut rows = self.rows.iter().rev();
+        let rows = rows.by_ref().skip_while(|it| matches!(it.is, Across | Trails));
+        let mut answer: Vec<_> = rows.take_while(|it| matches!(it.is, Section | Across)).collect();
+        answer.reverse();
+        join_sections(answer.into_iter().filter_map(|it| it.markdown.as_deref()))
     }
 }
 
@@ -145,8 +177,8 @@ impl Gone {
 
     /// `items` were taken back.
     pub(super) fn retract(&mut self, items: &[String]) {
-        let of = |said: &Said| said.item.as_ref().is_some_and(|item| items.contains(item));
-        self.closing.said.retain(|said| !of(said));
+        let of = |it: &Closes| it.item.as_ref().is_some_and(|item| items.contains(item));
+        self.closing.rows.retain(|it| !of(it));
     }
 
     /// Two names are one Subject, and `other` is what the rows of one said.
@@ -172,10 +204,7 @@ impl SubjectState {
         let before = gone.gists.partition_point(|gist| gist.row().line() < start);
         gone.gists.truncate(before);
         gone.changed.take();
-        // What a page begins with ends whatever was said before it.
-        let closing = self.closing();
-        let begun = closing.last().is_some_and(|row| row.line() >= start);
-        gone.closing = if begun { Closing::default() } else { closing };
+        gone.closing = self.closing().before(start);
         gone
     }
 
@@ -235,6 +264,12 @@ impl<'a> SubjectView<'a> {
     /// The prose that closes its history: its answer, after whatever it ran.
     pub fn last_words(self) -> Option<String> {
         self.state.closing().words()
+    }
+
+    /// The answer its latest turn ended on, whole
+    /// (`transcript::final_reply`).
+    pub fn reply(self) -> Option<String> {
+        self.state.closing().reply()
     }
 
     /// The first prompt sent under `id`: an older log's echo of it shares the

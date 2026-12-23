@@ -22,8 +22,10 @@ use ferrite_engine::api::{
 use ferrite_core::checkout::WorkspaceChoice;
 use ferrite_core::disk::pump::{self, Excuse};
 use ferrite_core::drive::Action;
-use ferrite_engine::engine::{Launch, ReadBack};
-use ferrite_engine::store::Owing;
+use ferrite_core::thread_log::page::Place;
+use ferrite_core::transcript::{plain_text, Block};
+use ferrite_engine::engine::Launch;
+use ferrite_engine::store::{LogPages, Owing, Unread};
 use ferrite_core::protocol::{Done, Op, ProjectAction, ServerMessage, WireAnswer};
 use ferrite_core::provider::Provider;
 use ferrite_core::runtime_mode::RuntimeMode;
@@ -208,28 +210,34 @@ impl Server {
                 }
                 None => Err(self.not_open(thread)),
             },
-            Method::AgentRead(params) => match self.engine.read_back_later(params.thread) {
-                Some(read_back) => {
-                    self.read_back_off_pump(caller_id, id, read_back, move |transcript| {
-                        read_answer(&params, transcript)
-                    });
-                    return None;
+            Method::AgentRead(params) => {
+                let enough = params.lines.unwrap_or(READ_LINES);
+                let enough = move |rows: &[Block]| plain_text(rows).lines().count() >= enough;
+                let Some(view) = self.engine.thread(params.thread) else {
+                    return Some(Err(self.not_open(params.thread)));
+                };
+                if let Some(rows) = view.last_rows(enough) {
+                    return Some(Ok(read_answer(&params, rows)));
                 }
-                None => self.read(&params),
-            },
+                self.answer_from_log(caller_id, id, params.thread, move |pages, end| {
+                    Ok(read_answer(&params, &pages.last_rows(end, enough)?))
+                });
+                return None;
+            }
             Method::AgentResult(params) => {
                 let thread = params.thread;
                 let outcome = self.engine.ended_turn(thread);
-                if let Some(read_back) = self.engine.read_back_later(thread) {
-                    self.read_back_off_pump(caller_id, id, read_back, move |transcript| {
-                        api::turn_answer(thread, outcome.as_ref(), transcript.turn_result().reply, false)
-                    });
-                    return None;
-                }
                 match self.engine.thread(thread) {
-                    Some(view) => {
-                        let reply = view.transcript().turn_result().reply;
+                    Some(view) if view.held() => {
+                        let reply = view.activity().main().reply();
                         Ok(api::turn_answer(thread, outcome.as_ref(), reply, false))
+                    }
+                    Some(_) => {
+                        self.answer_from_log(caller_id, id, thread, move |pages, _| {
+                            let reply = pages.turn_result()?.reply;
+                            Ok(api::turn_answer(thread, outcome.as_ref(), reply, false))
+                        });
+                        return None;
                     }
                     None if self.is_parked(thread) => {
                         self.parked_result_off_pump(caller_id, id, thread);
@@ -881,31 +889,28 @@ impl Server {
         self.execute(op).map(|_| ())
     }
 
-    /// A held Thread's transcript, read where it is.
-    fn read(&self, params: &AgentReadParams) -> Result<Value, ApiError> {
-        let view = self
-            .engine
-            .thread(params.thread)
-            .ok_or_else(|| self.not_open(params.thread))?;
-        Ok(read_answer(params, view.transcript()))
-    }
-
-    /// A parked Thread's latest turn (`agent.result`), replayed whole from
-    /// its log on a thread of its own.
+    /// A parked Thread's latest turn (`agent.result`), read off its log on a
+    /// thread of its own.
     fn parked_result_off_pump(&mut self, caller: CallerId, request: String, thread: ThreadId) {
         let store = self.engine.store().clone();
-        let (answer, answered) = ferrite_core::doorbell::channel();
-        std::thread::spawn(move || {
+        self.answer_off_pump(caller, request, move || {
             ferrite_core::spawn::serve_the_operator();
-            let reply = match store.turn_result(thread) {
-                Ok(turn) => Ok(api::turn_answer(thread, turn.outcome.as_ref(), turn.reply, true)),
-                Err(error) => Err(ApiError::new(
-                    Code::Failed,
-                    format!("the Thread's log could not be read: {error}"),
-                )),
-            };
-            let _ = answer.send((reply, None));
+            let turn = store.turn_result(thread).map_err(unread)?;
+            Ok(api::turn_answer(thread, turn.outcome.as_ref(), turn.reply, true))
         });
+    }
+
+    /// Answer `request` with what `read` finds in the log of `thread`, which
+    /// is open, while the pump goes on serving every window and Session.
+    fn answer_from_log(
+        &mut self,
+        caller: CallerId,
+        request: String,
+        thread: ThreadId,
+        read: impl FnOnce(&mut LogPages, Place) -> Result<Value, Unread> + Send + 'static,
+    ) {
+        let read = |pages: &mut LogPages, end| read(pages, end).map_err(unread);
+        let answered = self.engine.read_log(thread, read).expect("an open Thread");
         self.api_reads.push((caller, request, answered));
     }
 
@@ -919,57 +924,28 @@ impl Server {
     ) {
         let (answer, answered) = ferrite_core::doorbell::channel();
         std::thread::spawn(move || {
-            let _ = answer.send((work(), None));
+            let _ = answer.send(work());
         });
         self.api_reads.push((caller, request, answered));
     }
 
-    /// A let-go Thread's transcript, read back from its log on a thread of
-    /// its own while the pump goes on serving every window and Session,
-    /// and answered as `answer` reads it.
-    fn read_back_off_pump(
-        &mut self,
-        caller: CallerId,
-        request: String,
-        read_back: ReadBack,
-        answer_with: impl FnOnce(&ferrite_core::transcript::Transcript) -> Value + Send + 'static,
-    ) {
-        let (answer, answered) = ferrite_core::doorbell::channel();
-        std::thread::spawn(move || {
-            ferrite_core::spawn::serve_the_operator();
-            let read = read_back.read();
-            let reply = match &read {
-                Ok(read) => Ok(answer_with(read.view().main().transcript())),
-                Err(error) => Err(ApiError::new(
-                    Code::Failed,
-                    format!("the Thread's log could not be read back: {error}"),
-                )),
-            };
-            let _ = answer.send((reply, read.ok()));
-        });
-        self.api_reads.push((caller, request, answered));
-    }
-
-    /// Reply to each read off the pump that finished, and hold what it read.
+    /// Reply to each read off the pump that finished.
     pub(super) fn answer_api_reads(&mut self) {
         let mut answered = Vec::new();
         self.api_reads
             .retain(|(caller, request, answer)| match answer.try_recv() {
-                Ok((reply, read)) => {
-                    answered.push((*caller, request.clone(), reply, read));
+                Ok(reply) => {
+                    answered.push((*caller, request.clone(), reply));
                     false
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => true,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     let ended = ApiError::new(Code::Failed, "the read ended");
-                    answered.push((*caller, request.clone(), Err(ended), None));
+                    answered.push((*caller, request.clone(), Err(ended)));
                     false
                 }
             });
-        for (caller, request, reply, read) in answered {
-            if let Some(read) = read {
-                self.engine.adopt(read);
-            }
+        for (caller, request, reply) in answered {
             self.api.reply(caller, request, reply);
         }
     }
@@ -1028,9 +1004,14 @@ pub(super) fn refuse_widening(provider: Provider, args: &[String]) -> Result<(),
     }
 }
 
-/// `agent.read`'s answer: the last lines of `transcript` as plain text.
-fn read_answer(params: &AgentReadParams, transcript: &ferrite_core::transcript::Transcript) -> Value {
-    let text = ferrite_core::transcript::plain_text(transcript.blocks());
+fn unread(error: impl std::fmt::Display) -> ApiError {
+    let message = format!("the Thread's log could not be read: {error}");
+    ApiError::new(Code::Failed, message)
+}
+
+/// `agent.read`'s answer: the last lines of `rows` as plain text.
+fn read_answer(params: &AgentReadParams, rows: &[Block]) -> Value {
+    let text = plain_text(rows);
     let lines: Vec<&str> = text.lines().collect();
     let from = lines
         .len()

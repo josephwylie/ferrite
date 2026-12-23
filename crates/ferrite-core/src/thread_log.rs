@@ -318,14 +318,6 @@ impl Summary {
     }
 }
 
-/// A replay base, as a mark names it: the offset of a turn start, and the
-/// offsets of the records before it a replay from there needs first.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Base {
-    pub at: u64,
-    pub carry: Vec<u64>,
-}
-
 /// The persisted form of a Thread's workspace binding, mirroring
 /// `checkout::WorkspaceBinding` shape for shape — but the store's own type,
 /// so the live vocabulary can change without rewriting anyone's history.
@@ -585,9 +577,6 @@ pub enum Record {
         /// The parked row's counts at this point.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         summary: Option<Summary>,
-        /// Where a revive may start reading, and what it replays first.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        base: Option<Base>,
     },
 }
 

@@ -5,8 +5,8 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use ferrite_core::activity::{
-    Activity, ActivityEvent, ActivityInput, ActivityLimits, AgentKey, ExecutionEvent, Reader,
-    Subject,
+    Activity, ActivityEvent, ActivityInput, ActivityLimits, AgentKey, ExecutionEvent, Live,
+    Reader, Subject,
 };
 use ferrite_core::clock::ThreadFixture;
 use ferrite_core::provider::Provider;
@@ -19,7 +19,7 @@ use super::lived::as_heard;
 use super::tests::read;
 use super::{Cuts, LogPages};
 use crate::store::compat_tests::scratch;
-use crate::store::{Store, ThreadWriter};
+use crate::store::{LogRead, Store, ThreadWriter};
 
 /// A Thread the Engine holds, its log, and a Reader of it.
 struct Thread {
@@ -48,7 +48,7 @@ impl Thread {
             }
         }
         let cuts = Cuts { page, piece: 1 };
-        let mut history = writer.log_pages_cut(cuts).unwrap();
+        let mut history = store.log_pages_cut(id, &writer, cuts);
         let reader = Reader::open(history.opening(None).unwrap());
         let mut thread = Self {
             store,
@@ -64,7 +64,7 @@ impl Thread {
 
     fn take(&mut self, input: ActivityInput) {
         let applied = self.whole.apply(input.clone());
-        let heard = self.writer.log(input, &applied);
+        let heard = self.writer.next_line().log(input, &applied);
         self.reader.hear(heard);
     }
 
@@ -328,7 +328,7 @@ fn a_page_that_changes_far_from_the_window_sends_the_names_of_its_rows() {
         thread.hear(Input::Prompt(format!("ask {turn}")));
         thread.hear(says("answer", turn));
     }
-    let live = thread.writer.live(&thread.whole);
+    let live = Live::of(&thread.whole, thread.writer.end());
     thread.reader = Reader::open(thread.history.opening(Some(live)).unwrap());
     while !thread.reader.starts_the_log(main) {
         thread.look(0);
@@ -360,7 +360,8 @@ fn a_page_that_changes_far_from_the_window_sends_the_names_of_its_rows() {
 fn a_worker_answers_while_its_thread_goes_on() {
     let mut thread = Thread::of(40, 1);
     thread.hear(agent_says("words"));
-    let mut pages = thread.writer.log_pages_cut(Cuts { page: 1, piece: 1 }).unwrap();
+    let cuts = Cuts { page: 1, piece: 1 };
+    let mut pages = thread.store.log_pages_cut(thread.id, &thread.writer, cuts);
     let (asks, asked) = mpsc::channel::<(Question, _)>();
     let (answers, answered) = mpsc::channel();
     let worker = std::thread::spawn(move || {
@@ -472,7 +473,8 @@ fn a_log_that_could_not_be_read_is_read_anew() {
     thread.hear(told_anew("answer 3"));
     let question = thread.reader.ask().expect("the row is on no page here");
     let path = thread.store.log_path(thread.id);
-    let unreadable = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+    let file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+    let unreadable = Some(LogRead { file, shared: None });
     let log = std::mem::replace(&mut thread.history.index.log.file, unreadable);
     let end = thread.writer.end();
     assert!(thread.history.answer(&question, end).is_err());
@@ -500,7 +502,7 @@ fn a_subagent_cut_short_opens_the_thread_without_what_it_thought() {
     };
     thread.hear(agent_does(None, cut_short));
 
-    let live = thread.writer.live(&thread.whole);
+    let live = Live::of(&thread.whole, thread.writer.end());
     let opening = thread.history.opening(Some(live)).unwrap();
     let long = serde_json::to_vec(&opening).unwrap().len();
     assert!(long < 10_000, "{long} bytes");

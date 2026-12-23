@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use super::ids::Ids;
 use super::{
-    Activity, ActivityLimits, ActivityRuntime, ActivityUpdate, AgentInfo, AgentKey, AgentRan,
-    AgentState, Effect, Record, RuntimeState, Start, Subject, SubjectState, ToolTiming,
+    Activity, ActivityInput, ActivityLimits, ActivityRuntime, ActivityUpdate, AgentInfo, AgentKey,
+    AgentRan, AgentState, Effect, Record, RuntimeState, Start, Subject, SubjectState, ToolTiming,
     TranscriptCoverage,
 };
 use crate::thread_log::heard::Heard;
@@ -155,7 +155,7 @@ impl Roster {
 impl Page {
     /// The rows this page draws and how long their calls took: a function of
     /// the lines in it alone.
-    pub(crate) fn rows(self) -> (Vec<Block>, HashMap<String, ToolTiming>) {
+    pub fn rows(self) -> (Vec<Block>, HashMap<String, ToolTiming>) {
         let Alone { mut state, shown, .. } = Activity::alone(self, Vec::new());
         while let Ok(answer) = state.highlights.try_recv() {
             state.transcript.apply(answer);
@@ -194,8 +194,7 @@ impl Activity {
             newest,
             live,
         } = opening;
-        let mut activity = Self::placed(ActivityLimits::NONE);
-        activity.paged = true;
+        let mut activity = Self::unheard();
         activity.said = newest.span.read.offset();
         roster.seat(&mut activity);
         activity.show(newest, Vec::new());
@@ -204,6 +203,13 @@ impl Activity {
             activity.take_up(live);
         }
         activity.settle_order();
+        activity
+    }
+
+    /// One that lives on by its log's pages, and heard nothing yet.
+    pub(super) fn unheard() -> Self {
+        let mut activity = Self::placed(ActivityLimits::NONE);
+        activity.paged = true;
         activity
     }
 
@@ -221,6 +227,8 @@ impl Activity {
         let agents = agents.map(|(key, state)| (Subject::Subagent(key.clone()), state));
         for (subject, state) in agents.chain([(Subject::Main, &mut runtime.main)]) {
             if let Some(logged) = self.state(&subject) {
+                // It names no call whose row it had let go of.
+                state.transcript.run_calls_of_too(&logged.transcript);
                 for (call, took) in &logged.timings {
                     state.timings.entry(call.clone()).or_insert(*took);
                 }
@@ -240,6 +248,43 @@ impl Activity {
             update = self.cut_hidden(update);
         }
         update
+    }
+
+    /// Hear `input` as it happens. The log ends at `end`, and `log` has it say
+    /// what came of this, if that is anything it keeps.
+    pub(super) fn happen(
+        &mut self,
+        input: ActivityInput,
+        end: Place,
+        log: impl FnOnce(ActivityInput, &ActivityUpdate) -> Heard,
+    ) -> (Heard, ActivityUpdate) {
+        let unsaid = self.unsaid();
+        // A call still being written is all that is drawn of no line.
+        let drafts = matches!(&input, ActivityInput::Main { input, .. } if super::drafted(input).is_some());
+        self.sequence = if drafts { unsaid } else { end.offset() };
+        let update = self.take(input.clone());
+        let heard = log(input, &update);
+        match heard.place() {
+            Some(place) => self.said = place.offset(),
+            None if !drafts => self.unsay(end, &update),
+            None => {}
+        }
+        let update = self.cut_hidden(update);
+        (heard, update)
+    }
+
+    /// No line at `end` says what was just heard, so another will stand there.
+    fn unsay(&mut self, end: Place, update: &ActivityUpdate) {
+        let mut rows = update.blocks.iter().flat_map(|(_, blocks)| &blocks.dirty);
+        debug_assert!(rows.all(|row| row.line() != end), "a row of no line");
+        let unsaid = self.unsaid();
+        for subject in &update.changed {
+            let state = self.state_mut(subject);
+            let records = state.into_iter().flat_map(|state| state.records.iter_mut().rev());
+            for record in records.take_while(|record| record.sequence == end.offset()) {
+                (record.sequence, record.last) = (unsaid, unsaid);
+            }
+        }
     }
 
     /// After the last line, and before any that is still to come.

@@ -37,7 +37,7 @@ impl Report {
             }
             let [all, paged] = [whole.view(), view].map(|view| {
                 let subject = view.subject(&subject);
-                subject.map(|subject| subject.last_words())
+                subject.map(|subject| (subject.last_words(), subject.reply()))
             });
             if all != paged {
                 self.differ(format!("{}: its last words", who(&subject)), all, paged);

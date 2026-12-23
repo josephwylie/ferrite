@@ -22,7 +22,7 @@ use ferrite_core::doorbell::Sender;
 use ferrite_core::git_read;
 
 use ferrite_core::activity::{
-    Activity, ActivityEvent, ActivityInput, ActivityLimits, ActivityUpdate, ActivityView, AgentKey,
+    Reader,     Activity, ActivityEvent, ActivityInput, ActivityUpdate, ActivityView, AgentKey,
     DecisionHandle, PendingDecision, Subject, ToolTiming,
 };
 use ferrite_core::digest::{title_from_prompt, Digest};
@@ -61,9 +61,8 @@ mod handoff;
 mod disk_tests;
 #[cfg(test)]
 mod handoff_tests;
-#[cfg(test)]
-mod start_tests;
 mod history;
+mod history_desk;
 mod journaled;
 #[cfg(any(test, feature = "test-support"))]
 mod probe;
@@ -83,6 +82,7 @@ mod usage;
 mod watched;
 mod windows;
 
+use history_desk::Desk;
 use journaled::Journaled;
 use publish::{Published, PublishedShared};
 use start::Start;
@@ -91,7 +91,6 @@ use threads::Threads;
 pub use handoff::{
     BootIdentity, EngineHandoff, Frozen, Given, ThawFailure, ThreadHandoff, Unfreezable,
 };
-pub use read_back::{ReadBack, ReadThread};
 pub use reopen::{Reopen, Reopened};
 pub use subagents::{ManagedStatus, ManagedSubagentInfo, ManagedSubagentSpec};
 pub use watched::History;
@@ -449,7 +448,7 @@ enum Replacing {
     Reading(crate::store::ExchangeRead),
     /// The switch is in the log's hands, and can no longer be called off.
     /// With what the next prompt owes, for a handover.
-    Saving(Option<Receipt>, Option<(crate::store::Handover, Heard)>),
+    Saving(Option<Receipt>, Option<crate::store::Handover>),
 }
 
 impl Replacement {
@@ -508,6 +507,8 @@ struct PendingBootstrap {
 
 struct Thread {
     activity: Journaled,
+    /// What reads its log.
+    desk: Desk,
     generation: u64,
     store_error: Option<String>,
     /// Its provider answered a resume that it holds no conversation under
@@ -745,12 +746,10 @@ impl Thread {
     /// A Thread as its log says it is, ready to serve from `start`, and its
     /// Session when it starts with one.
     fn fresh(
-        mut start: Start,
+        start: Start,
         session: Option<SessionLifecycle>,
-        mut writer: ThreadWriter,
         resume: Option<String>,
     ) -> Self {
-        start.settle(&mut writer);
         let Facts {
             provider,
             workspace,
@@ -767,16 +766,18 @@ impl Thread {
             pr_watch,
             delegates,
             pin,
-        } = writer.facts();
+        } = start.writer.facts();
         let Start {
             generation,
             activity,
+            writer,
+            desk,
             native_queue,
             announced,
-            ..
         } = start;
         Self {
             activity,
+            desk,
             generation,
             store_error: None,
             resume_lost: false,
@@ -915,10 +916,8 @@ impl Thread {
     /// takes it, its log says so, and its clients are told it by the place of
     /// the line that does (`Heard`).
     fn take(&mut self, input: ActivityInput) -> ActivityUpdate {
-        let (input, applied) = self.activity.apply(input);
+        let applied = self.activity.hear(input, &mut self.writer);
         self.buffer_history(&applied);
-        let heard = self.writer.log(input, &applied);
-        self.activity.tell(heard);
         applied
     }
 
@@ -1104,8 +1103,7 @@ impl Thread {
     /// knows nothing of them. Answers whether that moved.
     fn sync_server_holds(&mut self) -> bool {
         let (watching, delegating) = self.server_holds();
-        let activity = &mut self.activity.activity;
-        activity.set_watching(watching) | activity.set_delegating(delegating)
+        self.activity.set_server_holds(watching, delegating)
     }
 
     /// What the Server holds of it, as its digest says it.
@@ -1539,6 +1537,11 @@ impl Engine {
         let over = act.wait(refusal);
         self.settle_saves();
         over
+    }
+
+    /// Whether a Thread lacks rows its log is being read for.
+    pub fn reads_a_log(&self) -> bool {
+        self.threads.values().any(|state| state.activity.is_lacking())
     }
 
     /// Whether a provider switch or a rewind waits for its log alone.
@@ -2168,7 +2171,7 @@ impl Engine {
             match saved {
                 Ok(saved) => saves.push(saved),
                 Err(error) => {
-                    self.undo_new(id, reserved);
+                    self.undo_new(id, reserved, None);
                     return Err(error);
                 }
             }
@@ -2213,7 +2216,7 @@ impl Engine {
             // already stays (real, registered, adoptable); one never made
             // is forgotten.
             Err(e) => {
-                self.undo_new(id, reserved);
+                self.undo_new(id, reserved, None);
                 return Err(e);
             }
         };
@@ -2226,9 +2229,8 @@ impl Engine {
         self.threads.insert(
             id,
             Thread::fresh(
-                Start::new(self.boot, &self.store, id, made),
+                Start::new(self.boot, &self.store, id, writer, made),
                 Some(session),
-                writer,
                 resume,
             ),
         );
@@ -2242,17 +2244,18 @@ impl Engine {
     }
 
     /// A new Thread that cannot start leaves nothing.
-    fn undo_new(&mut self, id: ThreadId, reserved: Option<PathBuf>) {
-        if let Err(error) = self.delete_log(id) {
+    fn undo_new(&mut self, id: ThreadId, reserved: Option<PathBuf>, desk: Option<Desk>) {
+        if let Err(error) = self.delete_log(id, desk) {
             ferrite_core::log!("thread {id}: it could not be deleted: {error}");
         }
         self.forget_unmade(reserved);
     }
 
-    /// Delete a Thread's files. Whatever answers the act that asked waits
-    /// for them to be gone.
-    fn delete_log(&mut self, id: ThreadId) -> io::Result<()> {
-        let gone = self.store.begin_delete(id)?;
+    /// Delete a Thread's files, once `desk` reads its log no more. Whatever
+    /// answers the act that asked waits for them to be gone.
+    fn delete_log(&mut self, id: ThreadId, desk: Option<Desk>) -> io::Result<()> {
+        let closed = desk.map(Desk::close);
+        let gone = self.store.begin_delete(id, closed.into_iter().collect())?;
         self.deletes.push(gone.clone());
         self.store.documents().owe(gone);
         Ok(())
@@ -2265,9 +2268,10 @@ impl Engine {
         if self.bootstraps.contains_key(&id) {
             return;
         }
-        let reserved = self.threads.remove(&id).and_then(|state| state.reserved_worktree);
+        let state = self.threads.remove(&id).map(|state| (state.reserved_worktree, state.desk));
+        let (reserved, desk) = state.unzip();
         self.open.retain(|open| *open != id);
-        self.undo_new(id, reserved);
+        self.undo_new(id, reserved.flatten(), desk);
     }
 
     /// A worktree a new Thread registered whose tree never came to stand is
@@ -2356,9 +2360,9 @@ impl Engine {
     }
 
     fn rollback_bootstrap(&mut self, id: ThreadId) -> io::Result<()> {
-        self.threads.remove(&id);
+        let desk = self.threads.remove(&id).map(|state| state.desk);
         self.open.retain(|open| *open != id);
-        self.delete_log(id)
+        self.delete_log(id, desk)
     }
 
     // Legacy #24 fixtures exercise persisted `session_project_root` loading.
@@ -2666,7 +2670,8 @@ impl Engine {
                 .writer
                 .commit_handover(replacement.provider, replacement.model.clone(), exchanges)
                 .map_err(|error| ProvisionError::Store(error.into()))?;
-            replacement.stage = Replacing::Saving(Some(saved), Some((handover, heard)));
+            state.activity.hear_committed(heard, saved.clone());
+            replacement.stage = Replacing::Saving(Some(saved), Some(handover));
         }
         if let Replacing::Saving(Some(saved), _) = &replacement.stage {
             match saved.poll() {
@@ -2702,14 +2707,13 @@ impl Engine {
         let state = self.threads.get_mut(&thread).expect("checked");
         match kind {
             ReplacementKind::Fresh => {
-                state.activity.replace();
+                state.activity.replace(Reader::starting(state.writer.end()));
                 state.resume = None;
                 state.resume_lost = false;
                 state.carry = None;
             }
             ReplacementKind::Handover => {
-                let (handover, heard) = handover.expect("committed with header");
-                state.activity.apply_logged(heard);
+                let handover = handover.expect("committed with header");
                 state.carry = Some(carry_digest(handover.from, &handover.exchanges));
                 state.resume = None;
                 state.resume_lost = false;
@@ -2803,6 +2807,7 @@ impl Engine {
             .get(&thread)
             .is_some_and(|state| state.session.is_some());
 
+        let mut desk = None;
         let deleted = (|| {
             if let Some((repo, path)) = legacy {
                 // A worktree already gone by hand leaves nothing to check or
@@ -2815,7 +2820,7 @@ impl Engine {
                     // whose cwd is the directory being removed holds it open on
                     // Windows, and the dirty check above already ruled out any
                     // work that Session had in flight.
-                    self.threads.remove(&thread);
+                    desk = self.threads.remove(&thread).map(|state| state.desk);
                     self.open.retain(|open| *open != thread);
                     workspace::remove_worktree(&repo, &path).map_err(DeleteError::Git)?;
                 }
@@ -2824,11 +2829,11 @@ impl Engine {
                     .remove_worktree(&path)
                     .map_err(DeleteError::Io)?;
             }
-            self.threads.remove(&thread);
+            desk = self.threads.remove(&thread).map(|state| state.desk).or(desk.take());
             self.visible_subjects.remove(&thread);
             self.open.retain(|open| *open != thread);
             self.notifications.forget(thread);
-            self.delete_log(thread).map_err(DeleteError::Io)
+            self.delete_log(thread, desk.take()).map_err(DeleteError::Io)
         })();
         // A refused delete may still have ended the Session (see above).
         if live && !self.threads.contains_key(&thread) {
@@ -3993,8 +3998,9 @@ impl Engine {
             thread.state_changed |= thread.wait_moved();
             // Fold answers from the previous frame before asking the Lexer
             // for new work; highlighted Blocks remain an explicit next-frame wake.
-            let highlighted = thread.activity.apply_unlogged(ActivityInput::DrainHighlights);
-            update.absorb(highlighted, false);
+            let coloured = thread.activity.colour();
+            update.absorb(coloured, false);
+            thread.activity.read_on(&thread.desk, thread.writer.end());
             update.activity_changed |= thread.heed_store();
             if thread.waits_to_hear() {
                 if update.activity_changed {
@@ -4009,6 +4015,7 @@ impl Engine {
                 allowance_warnings: &mut self.allowance_warnings,
                 model_cache: &mut self.model_cache,
                 models_changed: &mut self.models_changed,
+                most_children: self.store.activity_limits().max_children,
                 history_reloads: &mut history_reloads,
             };
             for _ in 0..256 {
@@ -4526,7 +4533,7 @@ impl Engine {
         if !self.suggestions_enabled || thread.native_queue.pending() {
             return;
         }
-        let Some(context) = crate::suggest::context(thread.transcript()) else {
+        let Some(context) = crate::suggest::context(thread.transcript(), thread.prompt_history.latest()) else {
             return;
         };
         let request = crate::suggest::Request {

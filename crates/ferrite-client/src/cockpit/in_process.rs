@@ -9,7 +9,7 @@
 //! the forge, the GitHub login, the Factory, the disk — with what a
 //! fixture world says of them.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
@@ -92,13 +92,16 @@ pub(super) struct InProcess {
     changes_watched: std::sync::Arc<ferrite_core::changes::Watches>,
     /// What its Server said besides its Engine, for the next `poll`.
     heard: Vec<ServerMessage>,
+    /// The Threads its window was told of from their start, or was given the
+    /// history of (`stream`).
+    told: BTreeSet<ThreadId>,
 }
 
 impl InProcess {
     /// What was asked is done by the time it is answered: no other window
     /// waits on this one's disk.
     fn await_changes(&mut self) {
-        while self.engine.saves_a_change() {
+        while self.engine.saves_a_change() || self.engine.reads_a_log() {
             std::thread::sleep(std::time::Duration::from_millis(1));
             self.engine.pump();
         }
@@ -126,6 +129,7 @@ impl InProcess {
             factory: Default::default(),
             changes_watched: Default::default(),
             heard: Vec::new(),
+            told: BTreeSet::new(),
         }
     }
 
@@ -180,6 +184,17 @@ impl Link for InProcess {
                 .map(Arrival::Started),
         );
         arrived.extend(self.heard.drain(..).map(Arrival::Message));
+        for arrival in &arrived {
+            match arrival {
+                Arrival::Message(ServerMessage::HistoryEnd { thread, .. }) => {
+                    self.told.insert(*thread);
+                }
+                Arrival::Message(ServerMessage::Roster { roster, .. }) => {
+                    self.told.retain(|thread| roster.open.contains(thread));
+                }
+                _ => {}
+            }
+        }
         arrived
     }
 
@@ -265,13 +280,14 @@ impl Link for InProcess {
     fn stream(&mut self, watched: &[ThreadId], mirrors: &mut mirror::Mirrors) {
         let fresh: Vec<ThreadId> = watched
             .iter()
-            .filter(|thread| !mirrors.watched(**thread))
+            .filter(|thread| !self.told.contains(thread) || !mirrors.watched(**thread))
             .copied()
             .collect();
         mirrors.watch_only(watched);
         let boot = self.engine.boot();
         for thread in fresh {
             if let Some(history) = self.engine.history(thread) {
+                self.told.insert(thread);
                 let _ = history.send(&mut |message| {
                     mirrors.receive(message, boot);
                     Ok(())
@@ -1269,7 +1285,7 @@ mod parity {
 
     /// What a window could read of one Thread, as text.
     macro_rules! seen {
-        ($view:expr) => {{
+        ($view:expr, $rows:expr) => {{
             let view = $view;
             format!(
                 "generation={} provider={:?} model={:?} effort={:?} title={:?} \
@@ -1300,19 +1316,26 @@ mod parity {
                 view.permission_mode(),
                 view.permission_modes(),
                 view.store_error(),
-                crate::cockpit::in_process::parity::activity(view.activity()),
+                crate::cockpit::in_process::parity::activity(view.activity(), $rows),
             )
         }};
     }
     pub(super) use seen;
 
-    pub(super) fn activity(view: ActivityView<'_>) -> String {
+    /// Main's last `rows`, and the rest but for the rows of Subagents, of
+    /// which the Engine holds none, and what a row is called: the Engine
+    /// names it by its line in the log.
+    pub(super) fn activity(view: ActivityView<'_>, rows: usize) -> String {
         let main = view.main();
         let transcript = main.transcript();
+        let blocks = transcript.blocks();
+        let blocks = &blocks[blocks.len().saturating_sub(rows)..];
+        let calls: std::collections::BTreeSet<_> = blocks.iter().filter_map(|block| block.body.call()).collect();
         let mut out = String::new();
         let mut timings: Vec<String> = main
             .tool_timings()
             .iter()
+            .filter(|(id, _)| calls.contains(id))
             .map(|(id, timing)| format!("{id}={timing:?}"))
             .collect();
         timings.sort();
@@ -1329,24 +1352,20 @@ mod parity {
             transcript.rate_limits(),
         )
         .unwrap();
-        for block in transcript.blocks() {
-            writeln!(out, "  {:?} {:?}", block.id, block.body).unwrap();
+        for block in blocks {
+            writeln!(out, "  {:?}", block.body).unwrap();
         }
         writeln!(out, "decisions={:?}", view.decisions()).unwrap();
         for child in view.children() {
             writeln!(
                 out,
-                "child {} {:?} status={:?} coverage={:?} retained={}",
+                "child {} {:?} status={:?} coverage={:?}",
                 child.key().as_str(),
                 child.info(),
                 child.status(),
                 child.coverage(),
-                child.retained(),
             )
             .unwrap();
-            for block in child.transcript().blocks() {
-                writeln!(out, "    {:?} {:?}", block.id, block.body).unwrap();
-            }
         }
         out
     }
@@ -1394,9 +1413,15 @@ impl HeldMachine {
                 .mirrors
                 .view(thread)
                 .unwrap_or_else(|| panic!("thread {thread} has no mirror"));
+            // Each lets go of the oldest rows by a measure of its own.
+            let main = [mirror.activity(), engine.activity()].map(|it| it.main().transcript());
+            let rows = match main.iter().any(|main| main.earlier_dropped()) {
+                true => main.map(|main| main.blocks().len()).into_iter().min().unwrap_or(0),
+                false => usize::MAX,
+            };
             assert_eq!(
-                parity::seen!(mirror),
-                parity::seen!(engine),
+                parity::seen!(mirror, rows),
+                parity::seen!(engine, rows),
                 "thread {thread}: the mirror drifted from the Engine"
             );
         }

@@ -19,11 +19,10 @@ use ferrite_engine::store::Owing;
 use ferrite_engine::api::schema::{PrParams, PrWatchParams};
 use ferrite_engine::api::{unknown_thread, ApiError, CallerId, Code};
 use ferrite_engine::pr_watch::{
-    self, Change, CheckStatus, Closes, End, Fingerprint, Mergeable, ReadError, Reading, Report,
+    self, Change, CheckStatus, Commands, End, Fingerprint, Mergeable, ReadError, Reading, Report,
 };
 use ferrite_core::pull_request::{self, Cursor, PrState, Stamp, Target, Until, Watch};
 use ferrite_engine::github::GitHub;
-use ferrite_core::transcript::{tools, Body, ToolState};
 use ferrite_core::wake::Wake;
 use ferrite_engine::connection::ClientId;
 use ferrite_core::protocol::{Done, ErrorCode, WireError};
@@ -190,31 +189,6 @@ enum Commit {
     Advance(Cursor),
     /// The watch ends: keeping what its final read saw, or as it stands.
     End(Option<Cursor>),
-}
-
-/// A Thread's merge and close commands (`pr_watch::closed_by`). One counts
-/// as the agent's own end of the PRs it names while it runs and, if it
-/// succeeded, until the read at its end is done.
-#[derive(Default)]
-struct Commands {
-    /// The transcript revision and length last scanned; `None` before the
-    /// first scan, which takes the commands already ended as old.
-    revision: Option<u64>,
-    scanned: usize,
-    /// By call, with the block each is.
-    running: BTreeMap<String, (usize, Closes)>,
-    succeeded: BTreeMap<String, Closes>,
-    ended: HashSet<String>,
-}
-
-impl Commands {
-    fn closes(&self, number: u64) -> bool {
-        self.running
-            .values()
-            .map(|(_, closes)| closes)
-            .chain(self.succeeded.values())
-            .any(|closes| closes.names(number))
-    }
 }
 
 /// A `pr.watch` call or a window's `watch_pr` waiting on its fresh read.
@@ -486,55 +460,13 @@ impl Server {
             .retain(|thread, _| open.contains(thread));
         let mut ended = Vec::new();
         for thread in open {
-            let Some(view) = self.engine.thread(thread) else {
+            // Let go, it has no rows, and none new.
+            let Some(view) = self.engine.thread(thread).filter(|view| view.held()) else {
                 continue;
             };
-            let transcript = view.transcript();
             let commands = self.watcher.commands.entry(thread).or_default();
-            let revision = transcript.revision();
-            if commands.revision == Some(revision) {
-                continue;
-            }
-            let first = commands.revision.is_none();
-            let blocks = transcript.blocks();
-            let from = match blocks.len() < commands.scanned {
-                // Rebuilt: every block again, the ended ones known by call.
-                true => 0,
-                false => commands
-                    .running
-                    .values()
-                    .map(|(at, _)| *at)
-                    .fold(commands.scanned, usize::min),
-            };
-            for (at, block) in blocks.iter().enumerate().skip(from) {
-                let Body::Tool(tool) = &block.body else {
-                    continue;
-                };
-                if tools::policy(&tool.name).kind != tools::ToolKind::Command
-                    || commands.ended.contains(&tool.call)
-                {
-                    continue;
-                }
-                let Some(closes) = pr_watch::closed_by(&tool.summary) else {
-                    continue;
-                };
-                if tool.state == ToolState::Running {
-                    commands.running.insert(tool.call.clone(), (at, closes));
-                    continue;
-                }
-                commands.running.remove(&tool.call);
-                commands.ended.insert(tool.call.clone());
-                if first {
-                    continue;
-                }
-                let call = (tool.state == ToolState::Ok).then(|| {
-                    commands.succeeded.insert(tool.call.clone(), closes);
-                    tool.call.clone()
-                });
-                ended.push((thread, call));
-            }
-            commands.scanned = blocks.len();
-            commands.revision = Some(revision);
+            let calls = commands.scan(view.activity().main()).into_iter();
+            ended.extend(calls.map(|call| (thread, call)));
         }
         for (thread, call) in ended {
             self.read_thread_watches(thread, call);
@@ -563,7 +495,7 @@ impl Server {
     fn release(&mut self, commands: &[(ThreadId, String)]) {
         for (thread, call) in commands {
             if let Some(commands) = self.watcher.commands.get_mut(thread) {
-                commands.succeeded.remove(call);
+                commands.release(call);
             }
         }
     }

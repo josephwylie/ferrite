@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Value};
 
 use super::*;
+use ferrite_core::activity::ActivityLimits;
 use crate::providers::handoff::{CliHandoff, Held, SessionHandoff, Transferred};
 use ferrite_core::activity::{AgentInfo, AgentKey, AgentStatus, ExecutionEvent, TranscriptCoverage};
 use ferrite_core::clock::ThreadFixture;
@@ -294,7 +295,20 @@ impl Run {
             clock,
         };
         run.hear();
+        let history = run.history();
+        run.mirror.hear(&history, run.engine.boot);
         run
+    }
+
+    /// What a window that opens the Thread now is given of it.
+    fn history(&mut self) -> Vec<ServerMessage> {
+        let mut messages = Vec::new();
+        let mut send = |message| {
+            messages.push(message);
+            Ok(())
+        };
+        self.engine.history(self.thread).unwrap().send(&mut send).unwrap();
+        messages
     }
 
     fn hear(&mut self) {
@@ -349,8 +363,8 @@ impl Run {
         json!({
             "state": normal(serde_json::to_value(engine.thread_state(self.thread)).unwrap()),
             "digest": normal(serde_json::to_value(&published.digest).unwrap()),
-            "activity": dump(&engine.threads[&self.thread].activity.activity),
-            "mirror": dump(&self.mirror.activity),
+            "activity": held(&engine.threads[&self.thread]),
+            "mirror": mirrored(&self.mirror),
             "log": log(&self.dir, self.thread),
         })
     }
@@ -643,16 +657,12 @@ fn a_question_that_waits_is_drawn_once_by_a_window_that_opens() {
             suggestions: vec![],
         },
     });
+    // What is said after it parts it from the end of the log.
+    run.say(0, SessionEvent::TextDelta { text: "Meanwhile".into() });
     run.tick();
 
     let mut opened = Mirror::new(thread, run.engine.store.activity_limits());
-    let mut messages = Vec::new();
-    let mut send = |message| {
-        messages.push(message);
-        Ok(())
-    };
-    run.engine.history(thread).unwrap().send(&mut send).unwrap();
-    opened.hear(&messages, run.engine.boot);
+    opened.hear(&run.history(), run.engine.boot);
     for mirror in [&run.mirror, &opened] {
         let view = mirror.activity.view();
         let rows = view.main().transcript().blocks().iter();
@@ -812,12 +822,12 @@ fn a_thread_left_out_ends_within_the_freeze_heard_to_its_last_word() {
             .all(|managed| managed.session.is_none() && managed.status.is_terminal()),
         "and its managed Subagent's"
     );
-    let heard = dump(&state.activity.activity);
+    let heard = held(state);
     assert!(heard["main"].to_string().contains("the crate"), "{heard}");
     assert!(heard["children"].to_string().contains("the build"), "{heard}");
     assert!(!state.activity.view().main().busy(), "it heard its Session close");
     assert!(!run.mirror.activity.view().main().busy(), "and so did its window");
-    let told = dump(&run.mirror.activity);
+    let told = mirrored(&run.mirror);
     assert!(told["main"].to_string().contains("the crate"), "{told}");
 
     assert!(run.engine.thaw(handoff).is_empty());
@@ -835,7 +845,7 @@ fn a_thread_left_out_ends_within_the_freeze_heard_to_its_last_word() {
     let mut engine = Engine::try_new(Store::open(&dir).unwrap(), Box::new(spawn)).unwrap();
     engine.revive(thread, None).unwrap();
     engine.await_openings();
-    let logged = dump(&engine.threads[&thread].activity.activity);
+    let logged = held(&engine.threads[&thread]);
     assert!(logged["main"].to_string().contains("the crate"), "its log holds it: {logged}");
     assert!(logged["children"].to_string().contains("the build"), "{logged}");
 }
@@ -897,7 +907,7 @@ fn an_idle_thread_with_no_session_keeps_its_seq_and_activity() {
     });
     run.tick();
     assert!(run.engine.threads[&thread].session.is_none());
-    let before = dump(&run.engine.threads[&thread].activity.activity);
+    let before = held(&run.engine.threads[&thread]);
 
     let Frozen { handoff, left } = run.engine.freeze();
     assert!(left.is_empty());
@@ -934,7 +944,7 @@ fn an_idle_thread_with_no_session_keeps_its_seq_and_activity() {
     };
     run.hear();
     assert_eq!(run.mirror.seq, carried);
-    assert_eq!(dump(&run.engine.threads[&thread].activity.activity), before);
+    assert_eq!(held(&run.engine.threads[&thread]), before);
 
     assert_eq!(run.engine.send(thread, "again".into()), Admission::Delivered);
     run.tick();
@@ -1224,8 +1234,20 @@ fn log(dir: &Path, thread: ThreadId) -> Value {
 }
 
 /// What an Activity holds, as a window would read it.
-fn dump(activity: &Activity) -> Value {
-    let view = activity.view();
+fn mirrored(mirror: &Mirror) -> Value {
+    let runtime = serde_json::to_value(mirror.activity.runtime()).unwrap();
+    dump(mirror.activity.view(), runtime)
+}
+
+/// What the Engine holds of `thread`: of its Subagents, no row.
+fn held(thread: &Thread) -> Value {
+    let mut live = serde_json::to_value(thread.activity.live(thread.writer.end())).unwrap();
+    // How long its log is says what it logged of ids of any length.
+    live.as_object_mut().unwrap().remove("end");
+    dump(thread.activity.view(), live)
+}
+
+fn dump(view: ActivityView, runtime: Value) -> Value {
     let blocks = |transcript: &Transcript| -> Vec<String> {
         transcript
             .blocks()
@@ -1241,6 +1263,7 @@ fn dump(activity: &Activity) -> Value {
                 "key": child.key().as_str(),
                 "status": format!("{:?}", child.status()),
                 "blocks": blocks(child.transcript()),
+                "last": view.subject(&child.subject()).and_then(|child| child.last_words()),
             })
         })
         .collect();
@@ -1248,7 +1271,7 @@ fn dump(activity: &Activity) -> Value {
         "main": blocks(view.main().transcript()),
         "status": format!("{:?}", view.main().status()),
         "children": children,
-        "runtime": normal(serde_json::to_value(activity.runtime()).unwrap()),
+        "runtime": normal(runtime),
     })
 }
 

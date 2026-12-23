@@ -462,14 +462,11 @@ type Search = (
 type Read = (ClientId, u64, Receiver<Result<Option<Done>, WireError>>);
 
 /// An API request answered off the pump: who asked, under which id, and
-/// the reply with the Activity it read back, for the Engine to hold.
+/// the reply.
 type ApiRead = (
     ferrite_engine::api::CallerId,
     String,
-    Receiver<(
-        Result<serde_json::Value, ferrite_engine::api::ApiError>,
-        Option<ferrite_engine::engine::ReadThread>,
-    )>,
+    Receiver<Result<serde_json::Value, ferrite_engine::api::ApiError>>,
 );
 
 /// The doorbell as the pump hears it. Rung past what a pass saw as it

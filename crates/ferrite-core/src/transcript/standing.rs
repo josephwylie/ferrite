@@ -311,6 +311,11 @@ impl Runtime {
     pub(crate) fn run_calls_of(&mut self, transcript: &Transcript) {
         self.running_calls = transcript.runtime().running_calls;
     }
+
+    /// Take them beside those it knows.
+    pub(crate) fn run_calls_of_too(&mut self, transcript: &Transcript) {
+        self.running_calls.extend(transcript.runtime().running_calls);
+    }
 }
 
 fn unfinished(visual: &visual::Visual) -> bool {

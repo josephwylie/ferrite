@@ -1,14 +1,15 @@
-//! A bounded revive shows what a full replay shows (ADR 0009): the same
-//! Main transcript and runtime, the same children (those known from before
-//! the replay base evicted, their content left on disk), the same resume
-//! target, recall and provider lock — from a read that stops at the base.
+//! A window told of a log from a base on shows what a full replay shows
+//! (ADR 0009): the same Main transcript and runtime, the same children (those
+//! known from before the base evicted, their content left on disk).
 
 use super::compat_tests::{render_activity, scratch};
 use super::*;
 use ferrite_core::activity::{
     Activity, ActivityEvent, ActivityInput, ActivityLimits, AgentInfo, AgentKey, AgentStatus,
-    ExecutionEvent, Subject,
+    ExecutionEvent, Reader, Subject,
 };
+use ferrite_core::thread_log::heard::Heard;
+use ferrite_core::thread_log::page::Place;
 use ferrite_core::progress::{
     BackgroundTask, Phase, PlanStep, PlanTask, ProgressEvent, StepStatus, TaskStatus,
 };
@@ -377,169 +378,73 @@ fn seen(activity: &Activity, evicted: &[&str]) -> String {
     out
 }
 
-/// The property: for seeded long Threads, the bounded revive and a full
-/// replay show the same Thread, and the bounded one replays far less.
+/// What a window that opens is told of a log: some of its lines, from a base
+/// on, or all of them where there is none.
+fn told(store: &Store, id: ThreadId) -> Vec<ActivityInput> {
+    let mut pages = store.log_pages(id, &store.writer(id).unwrap());
+    let mut replay = pages.replay(Place::LAST).unwrap();
+    let mut inputs = Vec::new();
+    while !replay.is_over() {
+        inputs.extend(pages.replay_on(&mut replay).unwrap());
+    }
+    inputs
+}
+
+/// Whose content is left for the window to ask for.
+fn evicted(inputs: &[ActivityInput]) -> Vec<String> {
+    let evicted = inputs.iter().filter_map(|input| match input {
+        ActivityInput::Evict(Subject::Subagent(key)) => Some(key.as_str().to_owned()),
+        _ => None,
+    });
+    evicted.collect()
+}
+
+/// The property: for seeded long Threads, what a window is told and a full
+/// replay show the same Thread, and the window is told far less.
 #[test]
-fn a_bounded_revive_shows_what_a_full_replay_shows() {
-    bounded_revives_show_what_full_replays_show(6);
+fn a_window_told_from_a_base_shows_what_a_full_replay_shows() {
+    windows_told_from_a_base_show_what_full_replays_show(6);
 }
 
 /// The same property over four times the seeds, for rarer interleavings.
 #[test]
 #[ignore = "soak: the full seed sweep"]
-fn a_bounded_revive_shows_what_a_full_replay_shows_across_many_seeds() {
-    bounded_revives_show_what_full_replays_show(24);
+fn a_window_told_from_a_base_shows_what_a_full_replay_shows_across_many_seeds() {
+    windows_told_from_a_base_show_what_full_replays_show(24);
 }
 
-fn bounded_revives_show_what_full_replays_show(seeds: u64) {
-    let mut bounded_reads = 0;
+fn windows_told_from_a_base_show_what_full_replays_show(seeds: u64) {
+    let mut bounded = 0;
     for seed in 0..seeds {
         let dir = scratch(&format!("revive-equivalence-{seed}"));
         let store = Store::open(&dir).unwrap().scaled(16 * 1024, limits());
         let id = write_thread(&store, seed, 300 + (seed as usize % 5) * 100);
 
-        let full = store.load(id).unwrap();
-        let revival = store.revive(id).unwrap();
-        if revival.snapshot().records.len() < full.records.len() / 2 {
-            bounded_reads += 1;
-        }
+        let full = store.load(id).unwrap().activity_inputs();
+        let told = told(&store, id);
+        bounded += usize::from(told.len() < full.len() / 2);
 
-        let evicted: Vec<&str> = revival.replay.evict.iter().map(String::as_str).collect();
-        let expected = seen(&replayed(full.activity_inputs()), &evicted);
-        let actual = seen(&replayed(revival.activity_inputs()), &evicted);
+        let evicted = evicted(&told);
+        let evicted: Vec<&str> = evicted.iter().map(String::as_str).collect();
+        let expected = seen(&replayed(full), &evicted);
+        let actual = seen(&replayed(told), &evicted);
         if expected != actual {
             let diverged = expected
                 .lines()
                 .zip(actual.lines())
                 .position(|(a, b)| a != b);
             panic!(
-                "seed {seed}: the bounded revive shows a different Thread at line {diverged:?}\n\
-                 --- full\n{expected}\n--- bounded\n{actual}"
+                "seed {seed}: the window shows a different Thread at line {diverged:?}\n\
+                 --- full\n{expected}\n--- told\n{actual}"
             );
         }
-        let snapshot = revival.snapshot();
-        assert_eq!(
-            snapshot.resume_target(),
-            full.resume_target(),
-            "seed {seed}"
-        );
-        assert_eq!(snapshot.prompt_texts(), full.prompt_texts(), "seed {seed}");
-        assert_eq!(
-            revival.prompted(),
-            full.records
-                .iter()
-                .any(|record| matches!(record, Record::Prompt { .. })),
-            "seed {seed}"
-        );
-        assert_eq!(snapshot.provider(), full.provider(), "seed {seed}");
-        assert_eq!(snapshot.model(), full.model(), "seed {seed}");
-        assert_eq!(
-            revival
-                .owed_handover()
-                .map(|h| (h.from, h.exchanges.clone())),
-            full.last_handover()
-                .filter(|h| !h.delivered)
-                .map(|h| (h.from, h.exchanges)),
-            "seed {seed}"
-        );
         let _ = fs::remove_dir_all(&dir);
     }
     // Five in six: a short seeded Thread may fit its window whole.
     assert!(
-        bounded_reads * 6 >= seeds * 5,
-        "only {bounded_reads} of {seeds} revives replayed less than half the log"
+        bounded * 6 >= seeds as usize * 5,
+        "only {bounded} of {seeds} windows were told less than half the log"
     );
-}
-
-/// A long Thread shaped like real ones — big turns, few prompts — revives
-/// from its tail: a few windows' worth of the log, not all of it.
-#[test]
-fn a_long_thread_revives_from_its_tail() {
-    let dir = scratch("revive-tail");
-    let store = Store::open(&dir).unwrap().scaled(64 * 1024, limits());
-    let binding = WorkspaceBinding::Main {
-        checkout: "/fixture/repo".into(),
-    };
-    let (id, mut writer) = store.create(Provider::Claude, None, binding).unwrap();
-    for turn in 0..400 {
-        writer.record_prompt(&format!("turn {turn}"));
-        writer.record_event(
-            &SessionEvent::TextDelta {
-                text: "w".repeat(10_000),
-            },
-            None,
-        );
-        writer.record_event(
-            &SessionEvent::TurnEnded {
-                outcome: ferrite_core::TurnOutcome::Completed,
-                cost_usd: None,
-            },
-            None,
-        );
-    }
-    writer.write_fully().unwrap();
-    drop(writer);
-    let size = fs::metadata(dir.join(id.to_string()).join("log.jsonl"))
-        .unwrap()
-        .len();
-    let read = store.bytes_read();
-    let revival = store.revive(id).unwrap();
-    let read = store.bytes_read() - read;
-    assert!(size > 4_000_000);
-    assert!(read < 512 * 1024, "the revive read {read} of {size} bytes");
-    assert_eq!(
-        revival.snapshot().prompt_texts().len(),
-        400,
-        "recall is whole"
-    );
-    let _ = fs::remove_dir_all(&dir);
-}
-
-/// A watch reads an open Thread's log as a revive does (ADR 0032): from
-/// its tail, a few windows' worth, not all of it — while its writer is
-/// still appending.
-#[test]
-fn a_watch_reads_an_open_threads_log_from_its_tail() {
-    let dir = scratch("watch-tail");
-    let store = Store::open(&dir).unwrap().scaled(64 * 1024, limits());
-    let binding = WorkspaceBinding::Main {
-        checkout: "/fixture/repo".into(),
-    };
-    let (id, mut writer) = store.create(Provider::Claude, None, binding).unwrap();
-    for turn in 0..400 {
-        writer.record_prompt(&format!("turn {turn}"));
-        writer.record_event(
-            &SessionEvent::TextDelta {
-                text: "w".repeat(10_000),
-            },
-            None,
-        );
-        writer.record_event(
-            &SessionEvent::TurnEnded {
-                outcome: ferrite_core::TurnOutcome::Completed,
-                cost_usd: None,
-            },
-            None,
-        );
-    }
-    writer.write_now().unwrap();
-    let through = fs::metadata(store.log_path(id)).unwrap().len();
-
-    let read = store.bytes_read();
-    let replay = store.log_at(id, &mut writer).load().unwrap();
-    let read = store.bytes_read() - read;
-
-    assert!(through > 4_000_000);
-    assert!(
-        read < 512 * 1024,
-        "the watch read {read} of {through} bytes"
-    );
-    assert_eq!(
-        replay.snapshot().prompt_texts().len(),
-        400,
-        "recall is whole"
-    );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A log that ends inside a turn — the Server crashed, was killed, or
@@ -565,13 +470,14 @@ fn a_log_ending_mid_turn_revives_as_interrupted() {
     let log = dir.join(id.to_string()).join("log.jsonl");
     let before = fs::read(&log).unwrap();
 
-    let mut activity = replayed(store.revive(id).unwrap().activity_inputs());
-    activity.apply(ActivityInput::Main {
+    let writer = store.writer(id).unwrap();
+    let mut reader = Reader::open(store.log_pages(id, &writer).opening(None).unwrap());
+    reader.hear(Heard::unlogged(ActivityInput::Main {
         input: ferrite_core::transcript::Input::Revived,
         at: ferrite_core::clock::instant(),
-    });
+    }));
 
-    let main = activity.view().main().transcript();
+    let main = reader.view().main().transcript();
     assert_eq!(main.turn_outcome(), Some(&ferrite_core::TurnOutcome::Interrupted));
     assert_eq!(main.status(), ferrite_core::transcript::Status::Idle);
     assert!(main.blocks().iter().any(|block| matches!(
@@ -579,62 +485,5 @@ fn a_log_ending_mid_turn_revives_as_interrupted() {
         ferrite_core::transcript::Body::TurnEnd(end) if end.outcome == ferrite_core::TurnOutcome::Interrupted
     )));
     assert_eq!(fs::read(&log).unwrap(), before, "the revive wrote nothing");
-    let _ = fs::remove_dir_all(&dir);
-}
-
-/// The property on a real log: set `LAB_LOG` to a log to copy (an APFS
-/// clone). Its first revive upgrades it, and the upgrade's mark names the
-/// base the bounded read starts from.
-#[test]
-#[ignore = "needs LAB_LOG, a copy of a real Thread log; run in release"]
-fn a_real_log_revives_bounded_and_identical() {
-    use std::time::Instant;
-    let Ok(source) = std::env::var("LAB_LOG") else {
-        return;
-    };
-    let dir = scratch("lab-revive");
-    fs::create_dir_all(dir.join("3")).unwrap();
-    fs::copy(&source, dir.join("3").join("log.jsonl")).unwrap();
-    let store = Store::open(&dir).unwrap();
-    let id = ThreadId::new(3);
-    let ms = |since: Instant| since.elapsed().as_secs_f64() * 1000.0;
-
-    let started = Instant::now();
-    drop(store.revive(id).unwrap());
-    eprintln!(
-        "LAB first revive (upgrade + bounded read) ms={:.1}",
-        ms(started)
-    );
-    let started = Instant::now();
-    let read = store.bytes_read();
-    let revival = store.revive(id).unwrap();
-    eprintln!(
-        "LAB revive read ms={:.1} bytes={} records={}",
-        ms(started),
-        store.bytes_read() - read,
-        revival.snapshot().records.len()
-    );
-    let started = Instant::now();
-    let bounded = {
-        let mut activity = Activity::default();
-        activity.apply(ActivityInput::disconnect());
-        for input in revival.activity_inputs() {
-            activity.apply(input);
-        }
-        activity
-    };
-    eprintln!("LAB bounded replay ms={:.1}", ms(started));
-    let started = Instant::now();
-    let full = {
-        let mut activity = Activity::default();
-        activity.apply(ActivityInput::disconnect());
-        for input in store.load(id).unwrap().activity_inputs() {
-            activity.apply(input);
-        }
-        activity
-    };
-    eprintln!("LAB full load + replay ms={:.1}", ms(started));
-    let evicted: Vec<&str> = revival.replay.evict.iter().map(String::as_str).collect();
-    assert_eq!(seen(&bounded, &evicted), seen(&full, &evicted));
     let _ = fs::remove_dir_all(&dir);
 }

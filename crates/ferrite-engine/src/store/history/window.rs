@@ -460,7 +460,7 @@ impl Paged {
 }
 
 /// What a Thread is now that its log does not say.
-fn beside(view: ActivityView) -> Vec<(&'static str, String)> {
+pub(super) fn beside(view: ActivityView) -> Vec<(&'static str, String)> {
     let main = view.main().transcript();
     vec![
         ("generation", format!("{:?}", view.generation())),

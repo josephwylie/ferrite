@@ -1,6 +1,7 @@
 //! What an Activity shows.
 
 use super::*;
+use crate::thread_log::page::Place;
 
 #[derive(Clone, Copy)]
 pub struct ActivityView<'a> {
@@ -10,6 +11,14 @@ impl<'a> ActivityView<'a> {
     /// Resolve durable provider aliases without exposing their representation.
     pub fn canonical_subject(self, subject: &Subject) -> Subject {
         self.activity.resolve_subject(subject)
+    }
+    /// The line that first told of `subject`, a Subagent.
+    pub fn met_at(self, subject: &Subject) -> Option<Place> {
+        let Subject::Subagent(key) = self.canonical_subject(subject) else {
+            return None;
+        };
+        let agent = self.activity.agents.get(&key)?;
+        Some(Place::at(agent.discovered))
     }
     /// Whether a prompt went out under `id` (its `prompt_id`): one whose row
     /// was let go of, and one a rewind took back since, among them.
@@ -273,9 +282,6 @@ impl<'a> SubjectView<'a> {
             self.state.transcript.revision(),
             self.state.timings_revision,
         )
-    }
-    pub fn alias_needs_history(self) -> bool {
-        !self.state.retained || self.state.rehydrated
     }
     pub fn retained(self) -> bool {
         self.state.retained && !self.state.hidden

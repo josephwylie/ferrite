@@ -5,6 +5,7 @@
 use super::{history, ActivityInput, Engine, Subject};
 use crate::store::Store;
 use crate::suggest::Suggestion;
+use ferrite_core::thread_log::heard::Heard;
 use ferrite_core::ThreadId;
 
 impl Engine {
@@ -32,13 +33,14 @@ impl Engine {
         self.threads[&thread].suggestion_revision
     }
 
-    /// Drop a subject's loaded history, as memory pressure does.
+    /// Have the windows drop a subject's loaded history, as memory pressure
+    /// does.
     pub fn evict_history(&mut self, thread: ThreadId, subject: &Subject) {
         self.threads
             .get_mut(&thread)
             .unwrap()
             .activity
-            .apply_unlogged(ActivityInput::Evict(subject.clone()));
+            .tell(Heard::unlogged(ActivityInput::Evict(subject.clone())));
     }
 
     /// A prediction arriving from the suggester, as its worker sends one.

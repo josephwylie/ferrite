@@ -3,11 +3,12 @@
 
 use std::io;
 
-use ferrite_core::activity::RewindTarget;
+use ferrite_core::activity::{Reader, RewindTarget, Subject};
 use ferrite_core::thread_log::page::Place;
 use ferrite_core::thread_log::{LogRecord, Record};
+use ferrite_core::transcript::{Block, TurnResult};
 
-use super::{LogPages, Run, END};
+use super::{LogPages, Run, Unread, END};
 use crate::store::resumption::{Exchanges, Handover, ResumePoint, Switch};
 
 /// How a Thread that opens goes on with its provider.
@@ -44,8 +45,8 @@ impl LogPages {
         &mut self,
         id: &str,
         end: Place,
-    ) -> io::Result<Option<(RewindTarget, String)>> {
-        self.read_on(end)?;
+    ) -> Result<Option<(RewindTarget, String)>, Unread> {
+        self.read_to(end)?;
         let main = self.index.pass.view().main();
         let Some(target) = main.rewind_target(id) else {
             return Ok(None);
@@ -55,6 +56,35 @@ impl LogPages {
             Record::Prompt { text } | Record::Wake { text, .. } => Some((target, text)),
             _ => None,
         }))
+    }
+
+    /// How its latest turn ended, and the answer it ended on.
+    pub fn turn_result(&mut self) -> Result<TurnResult, Unread> {
+        let reader = Reader::open(self.opening(None)?);
+        let main = reader.view().main();
+        Ok(TurnResult {
+            outcome: main.transcript().turn_result().outcome,
+            reply: main.reply(),
+        })
+    }
+
+    /// Main's last rows as the log before `end` has them: as few pages of them
+    /// as are `enough`, or all there are.
+    pub fn last_rows(
+        &mut self,
+        end: Place,
+        mut enough: impl FnMut(&[Block]) -> bool,
+    ) -> Result<Vec<Block>, Unread> {
+        self.read_to(end)?;
+        let main = &self.index.tracks.main;
+        let (mut rows, mut before) = (Vec::new(), main.pieces.len());
+        while before > 0 && !enough(&rows) {
+            let start = self.start_of(main, before);
+            let page = self.page(&Subject::Main, main, start..before)?;
+            rows.splice(0..0, page.rows().0);
+            before = start;
+        }
+        Ok(rows)
     }
 
     fn prompts(&self) -> io::Result<Vec<String>> {
@@ -73,10 +103,9 @@ impl LogPages {
     fn carry(&self, owed: Switch) -> io::Result<Handover> {
         let mut exchanges = Exchanges::default();
         for piece in &self.index.tracks.main.pieces {
-            let end = piece
-                .lines
-                .partition_point(|line| line.at < owed.at.offset());
-            for line in self.index.log.lines(&piece.lines[..end])? {
+            let lines = piece.lines.iter().copied();
+            let spoken = lines.filter(|line| line.spoken && line.at < owed.at.offset());
+            for line in self.index.log.lines(&spoken.collect::<Vec<_>>())? {
                 exchanges.observe(line.record.as_ref());
             }
         }

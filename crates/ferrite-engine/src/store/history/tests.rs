@@ -11,7 +11,7 @@ use super::world::World;
 use super::*;
 use crate::store::compat_tests::scratch;
 use crate::store::revive_tests::write_thread;
-use crate::store::Store;
+use crate::store::{Store, ThreadWriter};
 
 /// The ways a log is cut: how long a piece is, and a page.
 pub(super) const WAYS: [(u64, u64); 4] = [(1, 1), (300, 1), (300, 2_000), (2_000, 9_000)];
@@ -133,7 +133,9 @@ fn kinds_in(store: &Store, id: ThreadId) -> Vec<String> {
 }
 
 pub(super) fn read(store: &Store, id: ThreadId, cuts: Cuts) -> LogPages {
-    LogPages::read(&store.log_path(id), Weak::new(), cuts).unwrap()
+    let mut pages = LogPages::of(store.log_file(id), Weak::new(), store.base_cost(), cuts);
+    pages.read_on(END).unwrap();
+    pages
 }
 
 /// However much of its last lines a read finds, the next goes on from there.
@@ -219,4 +221,11 @@ fn a_reopen_takes_from_the_index_what_all_the_records_say() {
 #[ignore = "soak: the full seed sweep"]
 fn pages_loaded_newest_first_show_what_a_full_replay_shows_across_many_seeds() {
     pages_show_the_whole_log(0..500);
+}
+
+impl Store {
+    /// `log_pages`, cut otherwise.
+    pub(super) fn log_pages_cut(&self, id: ThreadId, writer: &ThreadWriter, cuts: Cuts) -> LogPages {
+        LogPages::of(self.log_file(id), writer.follow(), self.base_cost(), cuts)
+    }
 }

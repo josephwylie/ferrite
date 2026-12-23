@@ -25,7 +25,7 @@ use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::{
-    Activity, ActivityInput, ActivityLimits, ActivityUpdate, ActivityView, AgentKey, Subject,
+    Activity, ActivityInput, ActivityLimits, ActivityUpdate, ActivityView, AgentKey, Live, Subject,
     SubjectView, ToolTiming,
 };
 use crate::thread_log::heard::{lines, Heard};
@@ -90,16 +90,28 @@ struct Drawn {
 }
 
 impl Reader {
+    /// A Thread that nothing happened in since its log ended at `end`.
+    pub fn starting(end: Place) -> Self {
+        let mut activity = Activity::unheard();
+        // Within the last line: where the next will stand is for that to name.
+        activity.said = end.offset().saturating_sub(2);
+        Self::showing(activity, Place::at(0), end)
+    }
+
     /// The Thread as `opening` has it, showing Main's newest page.
     pub fn open(opening: Opening) -> Self {
-        let span = opening.newest.span;
+        let Span { start, read, .. } = opening.newest.span;
+        Self::showing(Activity::open(opening), start, read)
+    }
+
+    fn showing(activity: Activity, start: Place, read: Place) -> Self {
         let main = Shown {
-            read: Some(span.read),
-            from: Some(span.start),
+            read: Some(read),
+            from: Some(start),
             ..Shown::default()
         };
         Self {
-            activity: Activity::open(opening),
+            activity,
             shown: [(Subject::Main, main)].into(),
             most: ActivityLimits::default().blocks_per_subject,
             asked: None,
@@ -111,6 +123,22 @@ impl Reader {
     /// shown, its newest page's rows are its Transcript's; `rows` has all.
     pub fn view(&self) -> ActivityView<'_> {
         self.activity.view()
+    }
+
+    /// What the Thread is beside its log, which ends at `end`: for an
+    /// `Opening` of it as it is now.
+    pub fn live(&self, end: Place) -> Live {
+        Live::of(&self.activity, end)
+    }
+
+    /// `Activity::set_watching`.
+    pub fn set_watching(&mut self, watching: crate::pull_request::Watching) -> bool {
+        self.activity.set_watching(watching)
+    }
+
+    /// `Activity::set_delegating`.
+    pub fn set_delegating(&mut self, delegating: crate::delegate::Delegating) -> bool {
+        self.activity.set_delegating(delegating)
     }
 
     /// Hear what the Thread did. The update names rows of `rows`: those
@@ -126,27 +154,63 @@ impl Reader {
             self.due = true;
         }
         let input = heard.input().clone();
+        let mut update = self.hear_by(&input, |activity| activity.hear(heard));
+        self.heard(place, &input, &mut update);
+        update
+    }
+
+    /// Hear `input` as it happens, in the process that logs it. The log ends
+    /// at `end`, and `log` has it say what came of this (`Activity::happen`).
+    pub fn happen(
+        &mut self,
+        input: ActivityInput,
+        end: Place,
+        log: impl FnOnce(ActivityInput, &ActivityUpdate) -> Heard,
+    ) -> (Heard, ActivityUpdate) {
+        if let Some(subject) = self.reached_back(&input) {
+            self.activity.set_stale(&subject);
+            self.due = true;
+        }
+        let mut heard = None;
+        let mut update = self.hear_by(&input, |activity| {
+            let (told, update) = activity.happen(input.clone(), end, log);
+            heard = Some(told);
+            update
+        });
+        let heard = heard.expect("it was logged");
+        self.heard(heard.place(), &input, &mut update);
+        (heard, update)
+    }
+
+    fn hear_by(
+        &mut self,
+        input: &ActivityInput,
+        hear: impl FnOnce(&mut Activity) -> ActivityUpdate,
+    ) -> ActivityUpdate {
         let resets = matches!(
-            &input,
+            input,
             ActivityInput::Main {
                 input: Input::Event(SessionEvent::ConversationReset { .. }),
                 ..
             }
         );
-        let mut update = match resets {
-            true => self.start_over(heard),
-            false => self.hear_on(heard),
-        };
-        self.note(place, &input, &update);
+        match resets {
+            true => self.start_over(hear),
+            false => self.hear_on(hear),
+        }
+    }
+
+    /// `input`, at `place`, came to `update`.
+    fn heard(&mut self, place: Option<Place>, input: &ActivityInput, update: &mut ActivityUpdate) {
+        self.note(place, input, update);
         let grew = update.changed.iter().any(|subject| {
             let shown = self.shown.get(subject);
             shown.is_some_and(|shown| self.is_long(subject, shown))
         });
         self.due |= grew;
         if let Some(late) = self.early() {
-            follow(&mut update, late);
+            follow(update, late);
         }
-        update
     }
 
     /// The Subject whose rows, here or gone, may say otherwise than `input`
@@ -177,8 +241,8 @@ impl Reader {
             .extend(lines.map(|record| (update.changed.clone(), Line { place, record })));
     }
 
-    fn hear_on(&mut self, heard: Heard) -> ActivityUpdate {
-        let mut update = self.activity.hear(heard);
+    fn hear_on(&mut self, hear: impl FnOnce(&mut Activity) -> ActivityUpdate) -> ActivityUpdate {
+        let mut update = hear(&mut self.activity);
         for (from, to) in update.redirects.clone() {
             self.join(&from, &to, &mut update);
         }
@@ -201,16 +265,16 @@ impl Reader {
 
     /// Have the colours that code got since last asked.
     pub fn colour(&mut self) -> ActivityUpdate {
-        self.hear_on(Heard::unlogged(ActivityInput::DrainHighlights))
+        self.hear_on(|activity| activity.hear(Heard::unlogged(ActivityInput::DrainHighlights)))
     }
 
     /// One conversation ends and another begins: nothing of the first shows.
-    fn start_over(&mut self, heard: Heard) -> ActivityUpdate {
+    fn start_over(&mut self, hear: impl FnOnce(&mut Activity) -> ActivityUpdate) -> ActivityUpdate {
         let shown = self.shown.keys().cloned();
         let had: Vec<_> = shown
             .map(|subject| (self.names(&subject), subject))
             .collect();
-        let mut update = self.activity.hear(heard);
+        let mut update = hear(&mut self.activity);
         self.shown.retain(|subject, _| *subject == Subject::Main);
         for shown in self.shown.values_mut() {
             shown.older.clear();
@@ -318,6 +382,19 @@ impl Reader {
         })
     }
 
+    /// A line of Main's it heard says nothing after all: its row goes as the
+    /// page that had it is read again.
+    pub fn take_back(&mut self) {
+        let main = self.shown.get_mut(&Subject::Main).expect("it always shows");
+        main.read = None;
+        self.void();
+    }
+
+    /// Whether it lacks something: it is to be asked, or was.
+    pub fn is_lacking(&self) -> bool {
+        self.due || self.asked.is_some()
+    }
+
     /// The answer on its way will not come: its link went, or the log could
     /// not be read. It asks again: a caller whose log cannot be read waits
     /// before it does.
@@ -384,7 +461,11 @@ impl Reader {
 
     /// The pages whose rows it is to have, counted back from the newest:
     /// those that show, and on either side as many as it takes to have a row.
+    /// The newest alone while no window looks.
     fn near(&self, subject: &Subject, shown: &Shown) -> RangeInclusive<usize> {
+        let Some(looks) = &shown.looks else {
+            return 0..=0;
+        };
         let newest = self.activity.starts_at(subject);
         let page_of = |row: BlockId| match newest {
             Some(start) if start <= row.line() => 0,
@@ -394,10 +475,7 @@ impl Reader {
                 at.map_or(shown.older.len(), |at| at + 1)
             }
         };
-        let looks = shown.looks.as_ref();
-        let (first, last) = looks.map_or((0, 0), |rows| {
-            (page_of(*rows.start()), page_of(*rows.end()))
-        });
+        let (first, last) = (page_of(*looks.start()), page_of(*looks.end()));
         let has_rows = |page: &usize| !shown.older[page - 1].rows.is_empty();
         let above = (first + 1..=shown.older.len()).find(has_rows);
         let below = (1..last).rev().find(has_rows);

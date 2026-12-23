@@ -15,6 +15,8 @@ pub(super) struct Hearing<'a> {
     pub(super) allowance_warnings: &'a mut Vec<ferrite_core::allowance::AllowanceWarning>,
     pub(super) model_cache: &'a mut crate::providers::model_cache::ModelCache,
     pub(super) models_changed: &'a mut bool,
+    /// How many Subagents a window holds what they said of.
+    pub(super) most_children: usize,
     /// The Subagents an alias left without their history, to read back
     /// once the Threads are walked.
     pub(super) history_reloads: &'a mut Vec<(ThreadId, Subject)>,
@@ -103,8 +105,7 @@ impl Hearing<'_> {
                 let view = thread.activity.view();
                 [from, to].iter().any(|key| {
                     let subject = Subject::Subagent((*key).clone());
-                    view.subject(&subject)
-                        .is_some_and(|subject| subject.alias_needs_history())
+                    thread.windows_may_lack(&subject, self.most_children)
                         || thread.history.keys().any(|pending| {
                             view.canonical_subject(&Subject::Subagent(pending.clone()))
                                 == view.canonical_subject(&subject)
@@ -163,10 +164,7 @@ impl Hearing<'_> {
                     view.canonical_subject(&Subject::Subagent(key.clone())) != subject
                 });
                 thread.history_errors.remove(canonical);
-                update.absorb(
-                    thread.activity.apply_unlogged(ActivityInput::Evict(subject.clone())),
-                    true,
-                );
+                thread.activity.tell(super::Heard::unlogged(ActivityInput::Evict(subject.clone())));
                 self.history_reloads.push((id, subject));
             }
         }
@@ -179,6 +177,16 @@ impl Hearing<'_> {
 }
 
 impl Thread {
+    /// Whether a window may have let go of what `subject`, a Subagent, said:
+    /// it holds `most` of them, and may hold none of those its history began
+    /// with (`Engine::history`). What it took back since it holds apart from
+    /// the rest, in no order with it.
+    fn windows_may_lack(&self, subject: &Subject, most: usize) -> bool {
+        let view = self.activity.view();
+        let met = view.met_at(subject);
+        met.is_some_and(|met| met < self.activity.told_from || view.children().len() > most)
+    }
+
     /// Its agent read `text` with nobody here to hear it.
     fn read_unheard(&mut self, text: String) -> ActivityUpdate {
         self.prompt_history.append(text.clone());

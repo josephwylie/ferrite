@@ -8,13 +8,12 @@
 //! the log is cut.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::File;
-use std::io::{self, BufRead, BufReader};
+use std::fmt;
+use std::io::{self, BufRead};
 use std::ops::Range;
-use std::path::Path;
-use std::sync::{Arc, Weak};
+use std::sync::Weak;
 
-use ferrite_core::activity::{Activity, Live, Subject};
+use ferrite_core::activity::{Live, Subject};
 use ferrite_core::header::LoadError;
 use ferrite_core::thread_log::page::{
     Answer, Held, Lacked, Older, Opening, Page, Place, Question, Rows, Span,
@@ -26,16 +25,19 @@ use log::{next, Log};
 use track::Track;
 
 use super::waiting::Unwritten;
-use super::{log::Log as Writer, ThreadWriter};
+use super::{log::Log as Writer, LogFile};
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod check;
+mod base;
 mod index;
 mod log;
 mod reopening;
+mod replay;
 mod track;
 
 pub use reopening::Reopening;
+pub use replay::Replay;
 
 /// How much of a Subject's log one page aims to hold.
 const PAGE_BYTES: u64 = 512 * 1024;
@@ -49,12 +51,12 @@ const END: Place = Place::LAST;
 
 /// How finely a log is cut.
 #[derive(Debug, Clone, Copy)]
-struct Cuts {
+pub(super) struct Cuts {
     page: u64,
     piece: u64,
 }
 
-const CUTS: Cuts = Cuts {
+pub(super) const CUTS: Cuts = Cuts {
     page: PAGE_BYTES,
     piece: PIECE_BYTES,
 };
@@ -64,6 +66,8 @@ const CUTS: Cuts = Cuts {
 struct Run {
     at: u64,
     len: u32,
+    /// Whether a provider switch carries what it says (`Exchanges`).
+    spoken: bool,
 }
 
 impl Run {
@@ -73,7 +77,8 @@ impl Run {
 }
 
 /// One log, indexed as far as it was read, ready to read a page of. It may
-/// be read on any thread, one at a time.
+/// be read on any thread, one at a time, and reads nothing before it is asked
+/// something.
 ///
 /// Each reading names the place it goes to (`ThreadWriter::end`), and has
 /// every line before that, written yet or not. Nobody waits for a disk that
@@ -81,7 +86,8 @@ impl Run {
 pub struct LogPages {
     index: Index,
     page_bytes: u64,
-    /// Where the first line after the header stands, and the first not read.
+    /// Where the first line after the header stands, `0` until that is read,
+    /// and the first not read.
     start: u64,
     end: u64,
     /// What writes the log. Nothing does once its Thread is parked, and all
@@ -92,53 +98,73 @@ pub struct LogPages {
     refused: u64,
 }
 
-impl ThreadWriter {
-    /// Index the log this writes, holding of it only what later lines still
-    /// touch.
-    pub fn log_pages(&self) -> Result<LogPages, LoadError> {
-        self.log_pages_cut(CUTS)
-    }
+/// Why a log was not read to where it was asked.
+#[derive(Debug)]
+pub enum Unread {
+    /// Lines from after that place were read already: ask with one of now.
+    Passed,
+    /// The log ends before that place, whoever asks.
+    Ends,
+    Disk(io::Error),
+}
 
-    fn log_pages_cut(&self, cuts: Cuts) -> Result<LogPages, LoadError> {
-        LogPages::read(self.log.path(), Arc::downgrade(&self.log), cuts)
+impl fmt::Display for Unread {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::Passed => write!(f, "the log was read past there"),
+            Self::Ends => write!(f, "the log ends before there"),
+            Self::Disk(error) => write!(f, "{error}"),
+        }
     }
+}
 
-    /// What `activity`, its Thread's, is beside the log as that ends now: for
-    /// `LogPages::opening`.
-    pub fn live(&self, activity: &Activity) -> Live {
-        Live::of(activity, self.end())
+impl std::error::Error for Unread {}
+
+impl From<io::Error> for Unread {
+    fn from(error: io::Error) -> Self {
+        Self::Disk(error)
+    }
+}
+
+impl From<Unread> for LoadError {
+    fn from(unread: Unread) -> Self {
+        Self::Io(match unread {
+            Unread::Disk(error) => error,
+            unread => io::Error::other(unread),
+        })
     }
 }
 
 impl LogPages {
-    fn read(path: &Path, writer: Weak<Writer>, cuts: Cuts) -> Result<Self, LoadError> {
-        let file = File::open(path)?;
-        let mut line = Vec::new();
-        BufReader::new(&file).read_until(b'\n', &mut line)?;
-        let header: Header = serde_json::from_slice(&line).map_err(|_| LoadError::Corrupt {
-            detail: format!("{} has no readable header", path.display()),
-        })?;
-        if header.schema > SCHEMA_VERSION {
-            return Err(LoadError::FutureSchema {
-                found: header.schema,
-                supported: SCHEMA_VERSION,
-            });
-        }
-        let start = line.len() as u64;
-        let mut history = Self {
-            index: Index::new(Log::new(file), cuts.piece),
+    /// The log at `file`. `base_cost`: what a replay of it has of Main after
+    /// its base (`Bases`).
+    pub(super) fn of(file: LogFile, writer: Weak<Writer>, base_cost: u64, cuts: Cuts) -> Self {
+        Self {
+            index: Index::new(Log::new(file), cuts.piece, base_cost),
             page_bytes: cuts.page,
-            start,
-            end: start,
+            start: 0,
+            end: 0,
             writer,
             refused: 0,
-        };
-        history.read_on(END)?;
-        Ok(history)
+        }
     }
 
-    /// Read the lines before `end`, which its writer took by now. The first
-    /// that does not parse is where the log ends.
+    /// Let go of all that was read: it is read again once it is asked for.
+    pub fn let_go(&mut self) {
+        self.forget();
+        self.index.log.close();
+    }
+
+    /// Read the lines before `end`, and no fewer.
+    fn read_to(&mut self, end: Place) -> Result<(), Unread> {
+        self.read_on(end)?;
+        match end == END || self.end >= end.offset() {
+            true => Ok(()),
+            false => Err(Unread::Ends),
+        }
+    }
+
+    /// Read the lines before `end`, which its writer took by now.
     fn read_on(&mut self, end: Place) -> io::Result<()> {
         let read = self.read_lines(end);
         if read.is_err() {
@@ -154,18 +180,7 @@ impl LogPages {
     }
 
     fn read_lines(&mut self, end: Place) -> io::Result<()> {
-        let unwritten = self.writer.upgrade().map(|writer| writer.unwritten());
-        let Unwritten { bytes, at, refused } = unwritten.unwrap_or(Unwritten {
-            bytes: Vec::new(),
-            at: u64::MAX,
-            refused: self.refused,
-        });
-        self.index.log.hold(bytes, at);
-        if refused != self.refused {
-            // A line it may have read says something else now.
-            self.refused = refused;
-            self.forget();
-        }
+        self.meet_writer()?;
         let mut bytes = Vec::new();
         let mut taken = Vec::new();
         loop {
@@ -184,10 +199,54 @@ impl LogPages {
                 return Ok(());
             }
             for (line, record) in taken.drain(..) {
-                self.index.take(line, record)?;
+                if let Some(record) = record {
+                    self.index.take(line, record)?;
+                }
                 self.end = line.end();
             }
         }
+    }
+
+    /// Have the lines its writer still holds, and the file open once there is
+    /// one.
+    fn meet_writer(&mut self) -> io::Result<()> {
+        // What is not there yet is in the file by the time that is read.
+        let unwritten = self.writer.upgrade().map(|writer| writer.unwritten());
+        let Unwritten { bytes, at, refused, unmade } = unwritten.unwrap_or(Unwritten {
+            bytes: Vec::new(),
+            at: u64::MAX,
+            refused: self.refused,
+            unmade: false,
+        });
+        if !unmade {
+            self.index.log.open()?;
+        }
+        self.index.log.hold(bytes, at);
+        if refused != self.refused {
+            // A line it may have read says something else now.
+            self.refused = refused;
+            self.forget();
+        }
+        if self.start == 0 {
+            self.start = if unmade { at } else { self.header()? };
+            self.end = self.start;
+        }
+        Ok(())
+    }
+
+    /// Read the header, and answer where the first line after it stands.
+    fn header(&self) -> io::Result<u64> {
+        let mut line = Vec::new();
+        self.index.log.lines_from(0)?.read_until(b'\n', &mut line)?;
+        let header: Header = serde_json::from_slice(&line)
+            .map_err(|_| io::Error::other("it has no readable header"))?;
+        if header.schema > SCHEMA_VERSION {
+            return Err(io::Error::other(LoadError::FutureSchema {
+                found: header.schema,
+                supported: SCHEMA_VERSION,
+            }));
+        }
+        Ok(line.len() as u64)
     }
 
     /// What opens the Thread (`Reader::open`): as it was at `live`, or, where
@@ -196,11 +255,11 @@ impl LogPages {
     /// The lines `live` was made after have to be asked for in the order the
     /// Thread took them: one from before a line read already is refused, and
     /// its caller asks with one of now.
-    pub fn opening(&mut self, live: Option<Live>) -> io::Result<Opening> {
+    pub fn opening(&mut self, live: Option<Live>) -> Result<Opening, Unread> {
         let end = live.as_ref().map_or(END, Live::end);
-        self.read_on(end)?;
+        self.read_to(end)?;
         if live.is_some() && self.end != end.offset() {
-            return Err(io::Error::other("the log was read to another line"));
+            return Err(Unread::Passed);
         }
         let main = &self.index.tracks.main;
         let rest = |subject| self.index.rest(&subject, self.end);
@@ -212,8 +271,8 @@ impl LogPages {
     /// What `question` lacks of the log before `end`, or before a later line
     /// if one was read already. Its `Reader` takes the answer whenever it
     /// comes.
-    pub fn answer(&mut self, question: &Question, end: Place) -> io::Result<Answer> {
-        self.read_on(end)?;
+    pub fn answer(&mut self, question: &Question, end: Place) -> Result<Answer, Unread> {
+        self.read_to(end)?;
         let lacked = question.held.iter().map(|held| self.lacked(held));
         let lacked: Vec<_> = lacked.collect::<io::Result<_>>()?;
         let lacked = lacked.into_iter().flatten().collect();

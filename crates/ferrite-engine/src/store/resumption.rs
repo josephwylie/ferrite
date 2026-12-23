@@ -100,7 +100,7 @@ impl Resumption {
 /// (`ThreadSnapshot::resume_at`): `session`, at its entry `at` when not at
 /// its end (Claude's `--resume-session-at`), forked into a conversation of
 /// its own when `fork` (`--fork-session`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ResumePoint {
     pub session: String,
     pub at: Option<String>,
@@ -229,6 +229,28 @@ pub(super) struct Exchanges {
 }
 
 impl Exchanges {
+    /// Whether `record` says any of it.
+    pub fn hears(record: &Record) -> bool {
+        match record {
+            Record::ConversationReset { .. }
+            | Record::Prompt { .. }
+            | Record::Wake { .. }
+            | Record::PromptObservation { .. }
+            | Record::Rewind { .. }
+            | Record::Text { .. } => true,
+            Record::Activity { observation: PersistedActivity::MainContent { event, .. }, .. } => {
+                matches!(
+                    event,
+                    PersistedExecution::Retract { .. }
+                        | PersistedExecution::TextDelta { .. }
+                        | PersistedExecution::Text { .. }
+                        | PersistedExecution::TextSnapshot { .. }
+                )
+            }
+            _ => false,
+        }
+    }
+
     pub fn observe(&mut self, record: &Record) {
         match record {
             Record::ConversationReset { .. } => *self = Self::default(),
