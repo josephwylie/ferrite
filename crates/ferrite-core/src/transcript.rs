@@ -2183,9 +2183,6 @@ impl Transcript {
             .iter()
             .position(|block| block.prompt_id.as_deref() == Some(prompt))
             .unwrap_or(0);
-        if start == self.blocks.len() {
-            return Update::default();
-        }
         let evicted = self.drop_blocks(start..self.blocks.len());
         self.rewound();
         // What replaced the last visual left went with the rest.

@@ -1116,6 +1116,7 @@ impl Activity {
                     agent.state.fresh = false;
                     agent.state.busy = false;
                     agent.state.coverage = TranscriptCoverage::Unavailable;
+                    agent.state.stop_timings(at, Timings::All);
                     let blocks = agent.state.retire(Input::Retired, self.sequence).update;
                     update.blocks.push((Subject::Subagent(key.clone()), blocks));
                     update.changed.push(Subject::Subagent(key));
@@ -1158,7 +1159,16 @@ impl Activity {
                 self.main.past = false;
                 self.pending = pending;
                 if let Some(runtime) = runtime {
+                    let stopped = std::mem::take(&mut self.main.stopped);
                     runtime.restore(&mut self.main);
+                    // A call it ended all the same runs no longer.
+                    for (call, ran) in stopped {
+                        let tool = self.main.transcript.tool(&call);
+                        if !tool.is_some_and(|tool| tool.state == transcript::ToolState::Running) {
+                            self.main.timings.insert(call.clone(), ToolTiming::Done(ran));
+                            self.main.stopped.push((call, ran));
+                        }
+                    }
                     update.main_settled = false;
                 }
                 update.attention_changed = false;

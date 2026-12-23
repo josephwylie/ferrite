@@ -260,27 +260,65 @@ impl Activity {
         Some(back)
     }
 
+    /// Have `subject`, a Subagent nobody reads, go on from `page`, as `show`
+    /// does.
+    pub(super) fn refresh(&mut self, page: Page, since: Vec<Line>) -> Option<bool> {
+        let subject = self.resolve_subject(&page.subject);
+        let back = self.show(page, since)?;
+        let state = self.state_mut(&subject)?;
+        (state.hidden, state.stale) = (true, back);
+        Some(back)
+    }
+
+    /// Whether what `subject`, a Subagent nobody reads, has of its rows may
+    /// not be what its log says.
+    pub(super) fn is_stale(&self, subject: &Subject) -> bool {
+        let state = self.state(subject);
+        state.is_some_and(|state| state.hidden && state.stale)
+    }
+
+    pub(super) fn set_stale(&mut self, subject: &Subject) {
+        if let Some(state) = self.state_mut(subject) {
+            state.stale = true;
+        }
+    }
+
+    /// Every Subagent that `is_stale`.
+    pub(super) fn stale(&self) -> impl Iterator<Item = Subject> + '_ {
+        let subjects = self.agents.keys().cloned().map(Subject::Subagent);
+        subjects.filter(|subject| self.is_stale(subject))
+    }
+
     /// Whether the rows here of `effect`'s Subject may not be what it leaves:
     /// it rewrites or takes back words, or says more of a call, that is not
     /// on the page held, or it goes back to before that page. What lands on a
     /// call that ran as the page began is none of these: its row is here,
     /// unseen (`unseen`).
     pub(super) fn reaches_back(&self, effect: &Effect) -> bool {
-        let state = self.state(&effect.subject).filter(|state| !state.hidden);
-        let Some((state, start)) = state.and_then(|state| Some((state, state.start.as_ref()?.at)))
-        else {
+        let state = self.state(&effect.subject);
+        let Some((state, page)) = state.and_then(|state| Some((state, state.start.as_ref()?))) else {
             return false;
         };
+        let start = page.at;
         // What the page begins with parts it from the one before.
         let within = |record: Option<&Record>| record.is_some_and(|it| it.sequence > start);
         let item = |change: &String| {
-            let (_, id) = change.split_once(':').unwrap_or_default();
+            let (kind, id) = change.split_once(':').unwrap_or_default();
+            // A thought that is gone says nothing (`Gist`).
+            if state.hidden && (kind == "thinking" || kind.starts_with("part")) {
+                return true;
+            }
             if let Some(Input::Event(SessionEvent::ReasoningSummaryPart {
                 summary_index, ..
             })) = &effect.input
             {
                 let row = state.transcript.reasoning_part(id, *summary_index);
                 return row.is_some_and(|row| row.line().offset() > start);
+            }
+            // One that goes on from before the page has rows on both.
+            let said = page.standing.last_item.as_ref();
+            if said.is_some_and(|(item, _)| item == id) {
+                return false;
             }
             let mut records = state.records.iter();
             within(records.find(|record| record.content_id.as_deref() == Some(id)))

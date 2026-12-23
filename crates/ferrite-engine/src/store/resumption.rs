@@ -180,8 +180,8 @@ impl AnswerText {
 /// them: where a rewind cuts. It cuts at the *first* prompt sent under its
 /// id — an older log can hold one prompt twice under the same id (its echo
 /// taken for a queued prompt starting, fixed in a779f0e3), and the
-/// rewind's own count then names only the echo. A prompt it cannot find
-/// (no id kept) falls back to the count.
+/// rewind's own count then names only the echo. A prompt it cannot find came
+/// before all there is, as the Transcript has it (`truncate_from`).
 #[derive(Default)]
 pub(super) struct PromptIds(Vec<Option<String>>);
 
@@ -198,12 +198,12 @@ impl PromptIds {
     }
 
     /// How many prompts stay after the rewind to `prompt`.
-    pub(super) fn cut(&mut self, prompt: &str, dropped: u64) -> usize {
+    pub(super) fn cut(&mut self, prompt: &str) -> usize {
         let keep = self
             .0
             .iter()
             .position(|id| id.as_deref() == Some(prompt))
-            .unwrap_or_else(|| self.0.len().saturating_sub(dropped as usize));
+            .unwrap_or(0);
         self.0.truncate(keep);
         keep
     }
@@ -227,9 +227,7 @@ impl Exchanges {
                 self.exchanges.push((text.clone(), AnswerText::default()))
             }
             Record::PromptObservation { prompt_id, .. } => self.ids.observe(prompt_id),
-            Record::Rewind { prompt, dropped } => {
-                self.exchanges.truncate(self.ids.cut(prompt, *dropped))
-            }
+            Record::Rewind { prompt, .. } => self.exchanges.truncate(self.ids.cut(prompt)),
             Record::Text { text } => {
                 if let Some((_, answer)) = self.exchanges.last_mut() {
                     answer.parts.push(text.clone());

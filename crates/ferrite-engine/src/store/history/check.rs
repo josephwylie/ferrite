@@ -575,7 +575,7 @@ impl LogPages {
 
         report.states("roster", roster(whole.view()), roster(reader.view()));
         // As it opens, and below with a page of each Subject here.
-        report.facts(whole, reader.view(), &BTreeSet::new());
+        report.facts(whole, reader.view());
         self.check_reopening(whole, &mut report)?;
         let subjects = subjects(reader.view());
         report.subjects = subjects.len();
@@ -604,7 +604,7 @@ impl LogPages {
             }
             report.pages += reader.starts(subject).len();
         }
-        report.facts(whole, reader.view(), &BTreeSet::new());
+        report.facts(whole, reader.view());
         Ok(report)
     }
 }

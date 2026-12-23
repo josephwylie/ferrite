@@ -2780,7 +2780,7 @@ impl ThreadSnapshot {
                     prompts.push(None)
                 }
                 Record::PromptObservation { prompt_id, .. } => ids.observe(prompt_id),
-                Record::Rewind { prompt, dropped } => prompts.truncate(ids.cut(prompt, *dropped)),
+                Record::Rewind { prompt, .. } => prompts.truncate(ids.cut(prompt)),
                 _ => {}
             }
         }

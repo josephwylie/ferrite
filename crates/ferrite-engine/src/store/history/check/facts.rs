@@ -1,7 +1,6 @@
 //! What is asked of a whole Thread and shows on no row, read off its pages
 //! and its index, against one replay of all of its log.
 
-use std::collections::BTreeSet;
 use std::io::{self, Read};
 
 use ferrite_core::activity::{Activity, ActivityView, Subject};
@@ -24,22 +23,17 @@ fn digest(view: ActivityView, subject: &Subject, boot: std::time::Instant) -> Di
 
 impl Report {
     /// The digest `view` makes, whichever Subject shows, and what each said
-    /// last, against what `whole` makes of them. Of those in `unsaid` the last
-    /// words are not known.
+    /// last, against what `whole` makes of them.
     pub(in crate::store::history) fn facts(
         &mut self,
         whole: &Activity,
         view: ActivityView,
-        unsaid: &BTreeSet<Subject>,
     ) {
         let boot = ferrite_core::clock::instant();
         for subject in subjects(whole.view()) {
             let [all, paged] = [whole.view(), view].map(|view| digest(view, &subject, boot));
             if all != paged {
                 self.differ(format!("{}: the digest", who(&subject)), all, paged);
-            }
-            if unsaid.contains(&subject) {
-                continue;
             }
             let [all, paged] = [whole.view(), view].map(|view| {
                 let subject = view.subject(&subject);

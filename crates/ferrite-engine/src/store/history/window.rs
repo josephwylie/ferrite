@@ -108,9 +108,6 @@ pub(super) struct Paged {
     /// For each Subject that shows, how many rows were not here then. Whatever
     /// it hears later, no more than those may be missing.
     pub missing: BTreeMap<Subject, usize>,
-    /// Each Subagent that was two until this window was there, by the name it
-    /// was given.
-    pub joined: Vec<Subject>,
 }
 
 impl Paged {
@@ -136,7 +133,6 @@ impl Paged {
             asked: 0,
             answers: Answers::default(),
             missing: BTreeMap::new(),
-            joined: Vec::new(),
         };
         paged.opened(opening).unwrap();
         paged
@@ -166,7 +162,6 @@ impl Paged {
         self.window.clear();
         self.looks.clear();
         self.missing.clear();
-        self.joined.clear();
         self.stale = self.under_way();
         self.jobs.push_back((self.link.worker, Job::Open(live)));
         self.work();
@@ -427,11 +422,7 @@ impl Paged {
         let reader = self.reader.as_ref().expect("it opened");
         report.states("roster", roster(whole.view()), roster(reader.view()));
         report.states("beside the log", beside(whole.view()), beside(reader.view()));
-        // One line orders two histories anew, which only a page of the two
-        // tells: nobody reads the rows it puts between their last words.
-        let joined = self.joined.iter().map(|name| whole.view().canonical_subject(name));
-        let unread = joined.filter(|subject| !reader.shown().contains(subject));
-        report.facts(whole, reader.view(), &unread.collect());
+        report.facts(whole, reader.view());
         let reopens = self.history.check_reopening(reloaded, &mut report);
         reopens.expect("a log that reads");
         for subject in subjects(whole.view()) {

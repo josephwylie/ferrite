@@ -128,6 +128,9 @@ pub(super) struct SubjectState {
     /// Nobody reads it: it goes on from the end of its history, and what it
     /// draws is cut away again (`Activity::hide`).
     pub(super) hidden: bool,
+    /// What it has of the rows let go of (`gone`) may not be what its log
+    /// says: a line changed one, or two histories are one now.
+    pub(super) stale: bool,
     /// Whether its sequences are places in a log, which name its rows.
     pub(super) placed: bool,
 }
@@ -163,6 +166,7 @@ impl SubjectState {
             start: None,
             gone: gone::Gone::default(),
             hidden: false,
+            stale: false,
             placed,
         }
     }

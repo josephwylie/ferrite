@@ -584,3 +584,55 @@ fn a_subagent_known_by_two_names_keeps_the_last_words_of_both() {
         })
         .lives();
 }
+
+/// Its rows are not here, and what they say changed.
+#[test]
+fn a_call_of_a_subagent_nobody_reads_that_fails_is_known_to_have_failed() {
+    let tests = ExecutionEvent::ToolStarted {
+        id: "tests".into(),
+        name: "Bash".into(),
+        input: serde_json::json!({ "command": "cargo test" }),
+    };
+    Story::new()
+        .prompt("ask")
+        .agent(None, tests)
+        .agent(None, settled("tests", false))
+        .then([Step::Open, Step::Connect])
+        .agent(None, settled("tests", true))
+        .lives();
+}
+
+#[test]
+fn a_message_told_whole_that_goes_on_from_a_page_not_loaded_keeps_its_last_words() {
+    let says = |text: &str| ExecutionEvent::TextDelta { text: text.into() };
+    let whole = ExecutionEvent::TextSnapshot {
+        text: "found it".into(),
+    };
+    Story::new()
+        .then([Step::Open, Step::Connect])
+        .agent(Some("found"), says("found"))
+        .then([Step::Ask(1, DecisionDelivery::Async), Step::Attach(1)])
+        .agent(None, phase(Phase::Thinking))
+        .agent(Some("found"), says(" more"))
+        .agent(Some("found"), whole)
+        .lives();
+}
+
+#[test]
+fn a_rewind_to_a_prompt_no_line_names_leaves_nothing() {
+    let ended = ExecutionEvent::TurnEnded {
+        outcome: TurnOutcome::Interrupted,
+        cost_usd: None,
+    };
+    let rewind = Input::Rewind {
+        prompt: "unknown".into(),
+        dropped: 1,
+    };
+    Story::new()
+        .turns(3)
+        .main(None, ended)
+        .then([Step::Open, Step::Connect])
+        .input(rewind.clone())
+        .input(rewind)
+        .lives();
+}

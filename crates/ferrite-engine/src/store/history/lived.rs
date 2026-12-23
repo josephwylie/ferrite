@@ -195,10 +195,6 @@ impl Lives {
             // One history ends, or two become one in another order.
             self.paged.iter_mut().for_each(|it| it.missing.clear());
         }
-        if let Input::Event(SessionEvent::Activity(ActivityEvent::Alias { to, .. })) = &input {
-            let joined = Subject::Subagent(to.clone());
-            self.paged.iter_mut().for_each(|it| it.joined.push(joined.clone()));
-        }
         self.hear(as_heard(input))
     }
 
@@ -374,10 +370,10 @@ impl Lives {
             paged.load(subject);
             paged.settle().map_err(differs)?;
             while !paged.reader().starts_the_log(subject) {
-                let pages = paged.reader().starts(subject).len();
+                let first = paged.reader().starts(subject).pop();
                 paged.look(subject, 0);
                 paged.settle().map_err(differs)?;
-                if paged.reader().starts(subject).len() == pages {
+                if paged.reader().starts(subject).pop() >= first {
                     return Err(differs("no more pages come".into()));
                 }
             }

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::gone::Gone;
 use super::paged::Roster;
 use super::{
-    says, Activity, ActivityEvent, ActivityLimits, ActivityView, AgentKey, AgentStatus,
+    Activity, ActivityEvent, ActivityLimits, ActivityView, AgentKey, AgentStatus,
     ExecutionEvent, Record, Start, Subject, SubjectState,
 };
 use crate::thread_log::page::{Line, Page, Place};
@@ -97,6 +97,8 @@ pub struct Took {
 pub struct Standing {
     pub(super) status: AgentStatus,
     pub(super) last_status: Option<AgentStatus>,
+    /// What it said last, which it may go on with (`SubjectState::last_item`).
+    pub(super) last_item: Option<(String, bool)>,
     pub(super) transcript: transcript::Standing,
 }
 
@@ -341,6 +343,7 @@ impl SubjectState {
             standing: Standing {
                 status: self.status,
                 last_status: self.last_status,
+                last_item: self.last_item.clone(),
                 transcript: self.transcript.standing(open),
             },
             lines: self
@@ -367,13 +370,18 @@ impl SubjectState {
             }
         }
         kept.extend(clock);
-        // A Session that ended parts a thought it left open from the next.
+        // A Session that ended within a thought, or after it, says whether
+        // the next one goes on with it.
         let over = |record: &Record| {
             record.reach.is_none() && matches!(record.input, Input::Retired | Input::Revived)
         };
-        let thinks = self.transcript.thinks().is_some_and(|row| open.rows.contains(&row));
-        let last = self.records.iter().rposition(says).filter(|_| thinks);
-        kept.extend(last.filter(|at| over(&self.records[*at])));
+        let thought = self.transcript.thinks().filter(|row| open.rows.contains(row));
+        if let Some(thought) = thought {
+            let since = thought.line().offset();
+            let records = self.records.iter().enumerate();
+            let ends = records.filter(|(_, record)| record.sequence > since && over(record));
+            kept.extend(ends.map(|(at, _)| at));
+        }
         kept
     }
 

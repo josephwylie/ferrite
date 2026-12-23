@@ -214,6 +214,13 @@ impl LogPages {
             None if self.index.pass.knows(&subject) => &met,
             None => return Ok(None),
         };
+        if held.unread {
+            return Ok(Some(Lacked {
+                newest: Some(self.index.rest(&subject, self.end)?),
+                older: Vec::new(),
+                subject,
+            }));
+        }
         let page = |pieces| self.page(&subject, track, pieces);
 
         let last = self.newest_of(track);

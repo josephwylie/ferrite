@@ -17,7 +17,8 @@
 //!
 //! It asks only where it may lack something: rows near where the window
 //! looks, a shorter newest page once that grows long, or what a line changed
-//! that is not on the pages here (`Activity::reaches_back`).
+//! that is not on the pages here (`Activity::reaches_back`). Of a Subagent
+//! nobody reads that is what its rows say, and none of them.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::RangeInclusive;
@@ -120,7 +121,10 @@ impl Reader {
         if place.is_some_and(|place| place.offset() <= self.activity.said) {
             return ActivityUpdate::default();
         }
-        self.due |= self.reaches_back(heard.input());
+        if let Some(subject) = self.reached_back(heard.input()) {
+            self.activity.set_stale(&subject);
+            self.due = true;
+        }
         let input = heard.input().clone();
         let resets = matches!(
             &input,
@@ -145,19 +149,18 @@ impl Reader {
         update
     }
 
-    /// Whether a page here may show otherwise than `input` leaves it.
-    fn reaches_back(&self, input: &ActivityInput) -> bool {
+    /// The Subject whose rows, here or gone, may say otherwise than `input`
+    /// leaves them.
+    fn reached_back(&self, input: &ActivityInput) -> Option<Subject> {
         let input = match input {
             ActivityInput::Main { input, .. } | ActivityInput::Replay(input) => input.clone(),
             ActivityInput::Observe { event, .. } => {
                 Input::Event(SessionEvent::Activity(event.clone()))
             }
-            _ => return false,
+            _ => return None,
         };
-        let effect = self.activity.effect(input);
-        effect.is_some_and(|effect| {
-            self.shown.contains_key(&effect.subject) && self.activity.reaches_back(&effect)
-        })
+        let effect = self.activity.effect(input)?;
+        self.activity.reaches_back(&effect).then_some(effect.subject)
     }
 
     /// Keep the lines of `input` for an answer read to before them.
@@ -232,6 +235,9 @@ impl Reader {
         let [from, to] = [from, to].map(|key| Subject::Subagent(key.clone()));
         let was = [&from, &to].map(|name| self.shown.remove(name));
         if was.iter().all(Option::is_none) {
+            if self.activity.is_stale(&to) {
+                self.void();
+            }
             return;
         }
         self.void();
@@ -254,6 +260,10 @@ impl Reader {
     /// comes with it has every row.
     pub fn show(&mut self, subject: &Subject) {
         let subject = self.now(subject);
+        if self.activity.is_stale(&subject) {
+            // What is on its way may be of one nobody reads.
+            self.void();
+        }
         self.shown.entry(subject).or_default();
         self.due = true;
     }
@@ -263,6 +273,9 @@ impl Reader {
         let subject = self.now(subject);
         if subject != Subject::Main && self.shown.remove(&subject).is_some() {
             self.activity.hide(&subject);
+            if self.due || self.asked.is_some() {
+                self.activity.set_stale(&subject);
+            }
             self.void();
         }
     }
@@ -341,9 +354,21 @@ impl Reader {
                 older: older.collect(),
                 from: shown.from,
                 more: self.wants_more(subject, shown),
+                unread: false,
             }
         });
-        held.collect()
+        let stale = self.activity.stale();
+        let unread = stale.filter(|subject| !self.shown.contains_key(subject));
+        let unread = unread.map(|subject| Held {
+            subject,
+            newest: None,
+            long: false,
+            older: Vec::new(),
+            from: None,
+            more: false,
+            unread: true,
+        });
+        held.chain(unread).collect()
     }
 
     /// Whether its newest page is to start later, where it can. Where a call is
@@ -455,6 +480,10 @@ impl Reader {
     /// heard after it was read. `None` when it names a page not held.
     fn fill(&mut self, lacked: Lacked, read: Place, since: Vec<Line>) -> Option<Update> {
         let subject = lacked.subject;
+        if !self.shown.contains_key(&subject) {
+            self.due |= self.activity.refresh(lacked.newest?, since)?;
+            return Some(Update::default());
+        }
         let had = self.names(&subject);
         let mut dirty = Vec::new();
         let shown = self.shown.get_mut(&subject)?;

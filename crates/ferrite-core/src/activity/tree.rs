@@ -144,6 +144,7 @@ impl Activity {
                 target.state.start = target.state.start.take().or(source.state.start.take());
                 target.state.gone.join(source.state.gone);
                 target.state.hidden &= source.state.hidden;
+                target.state.stale = true;
                 if target.state.coverage == TranscriptCoverage::Unavailable {
                     target.state.coverage = source.state.coverage;
                 }

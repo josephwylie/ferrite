@@ -39,7 +39,8 @@ open at any moment (`store/history/window.rs`).
 - **A row that is let go of leaves its gist.** The digest, a rewind and a
   Subagent's last words read a whole history and draw none of it. A
   Subject's newest page says what the rows before it say (`Gone`), and
-  `SubjectView::rows` has every row, here or gone.
+  `SubjectView::rows` has every row, here or gone. A line that changes a
+  gone row of a Subagent nobody reads has the Reader ask what it says now.
 - **The index says how a Thread goes on.** Which conversation to resume,
   where in it, and what a provider switch still owes are followed line by
   line (`Resumption`), so a reopen asks `LogPages::reopening` and replays

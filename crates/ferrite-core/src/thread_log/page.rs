@@ -74,6 +74,8 @@ pub struct Held {
     pub from: Option<Place>,
     /// One page more, before all of these.
     pub more: bool,
+    /// Nobody reads it: it lacks what its rows say, and none of them.
+    pub unread: bool,
 }
 
 /// An older page a `Reader` knows.
