@@ -3,7 +3,11 @@
 //! each as it arrives; a restart's freeze takes what a frozen Session had
 //! sent the same way (`handoff`), so nothing is folded twice or apart.
 
+use std::sync::mpsc::TryRecvError;
+
 use super::*;
+use crate::providers::{files_what_it_read, prompts_read};
+use ferrite_core::thread_log::Handed;
 
 /// What a Session's event reaches beyond its Thread: its account's limits
 /// and label, which every Thread on that account shares, the models each
@@ -236,13 +240,52 @@ impl Thread {
         self.activity.apply(ActivityInput::Replay(Input::Prompt(text)))
     }
 
-    /// Its Session went, and what its provider had queued with it
-    /// (`Queue::disconnect`).
+    /// Whom a prompt sent now goes to: its Session, by the conversation that
+    /// has said it is on.
+    pub(super) fn addressee(&self) -> Handed {
+        Handed { provider: self.provider, session: self.resume.clone().filter(|_| self.resume_said) }
+    }
+
+    /// Its Session went, and what its provider had queued with it.
     pub(super) fn queue_gone(&mut self) -> Vec<ActivityUpdate> {
-        let (provider, session) = (self.provider, self.resume.as_deref());
-        let unheard = self
-            .native_queue
-            .disconnect(provider == Provider::Codex, |ids| crate::providers::prompts_read(provider, session, ids));
+        self.native_queue.disconnect();
+        self.ask_what_was_read()
+    }
+
+    /// Find out what became of the prompts a Session that is gone was handed.
+    /// A provider that keeps its queue says so once it runs again. Another's
+    /// file is read on a thread of its own (`hear_what_was_read`), and
+    /// nothing else is sent before that is over.
+    pub(super) fn ask_what_was_read(&mut self) -> Vec<ActivityUpdate> {
+        if self.native_queue.next_session_says(self.provider, self.resume.as_deref()) {
+            return Vec::new();
+        }
+        let handed = self.native_queue.handed_over();
+        let now = Handed { provider: self.provider, session: self.resume.clone() };
+        if handed.iter().any(|(_, to)| files_what_it_read(to.provider)) {
+            self.unread = Some(reopen::read_apart(move || prompts_read(&handed, &now)));
+            return Vec::new();
+        }
+        let unheard = self.native_queue.settle_gone(prompts_read(&handed, &now));
+        self.read_all_unheard(unheard)
+    }
+
+    /// Take what was found out (`ask_what_was_read`), once it is.
+    pub(super) fn hear_what_was_read(&mut self) -> Vec<ActivityUpdate> {
+        let unheard = match self.unread.as_ref().map(Receiver::try_recv) {
+            None | Some(Err(TryRecvError::Empty)) => return Vec::new(),
+            Some(Ok(readings)) => self.native_queue.settle_gone(readings),
+            Some(Err(TryRecvError::Disconnected)) => {
+                self.native_queue.settle_unasked("the read of what it says stopped");
+                Vec::new()
+            }
+        };
+        self.unread = None;
+        self.state_changed = true;
+        self.read_all_unheard(unheard)
+    }
+
+    fn read_all_unheard(&mut self, unheard: Vec<queue::Held>) -> Vec<ActivityUpdate> {
         unheard.into_iter().map(|held| self.read_unheard(held)).collect()
     }
 
@@ -375,6 +418,7 @@ fn fold(state: &mut Thread, event: &SessionEvent) {
         | SessionEvent::McpServers { .. } => state.announced.hear(event),
         SessionEvent::Init { session_id, .. } => {
             state.resume = Some(session_id.clone());
+            state.resume_said = true;
             // A fork's resume point is taken by the conversation it made.
             if state.resume_at.as_ref().is_some_and(|point| point.fork) {
                 state.resume_at = None;
@@ -383,6 +427,7 @@ fn fold(state: &mut Thread, event: &SessionEvent) {
         SessionEvent::ScheduledWork { pending } => state.scheduled_work = *pending,
         SessionEvent::ConversationReset { session_id } => {
             state.resume = Some(session_id.clone());
+            state.resume_said = true;
             state.history.clear();
             state.history_errors.clear();
             state.carry = None;

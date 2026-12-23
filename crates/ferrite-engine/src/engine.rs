@@ -66,6 +66,8 @@ mod history;
 mod probe;
 mod launch_args;
 mod parked;
+#[cfg(test)]
+mod prompt_tests;
 mod queue;
 mod read_back;
 mod reopen;
@@ -465,6 +467,10 @@ const TUNE_TIMEOUT: Duration = Duration::from_secs(5);
 struct Asked {
     thread: ThreadId,
     id: String,
+    /// Its line's save, which alone answers once the Thread is let go of or
+    /// deleted.
+    saved: Receipt,
+    since: Instant,
     taken: Settles,
 }
 
@@ -621,6 +627,12 @@ struct Thread {
     /// the provider announced. Held here rather than read back from the log,
     /// which has not necessarily flushed when the watchdog acts.
     resume: Option<String>,
+    /// Whether its Session said that it is on `resume`: one that has just
+    /// started may be on another it makes of that, a fork's.
+    resume_said: bool,
+    /// What became of the prompts a Session that is gone was handed, being
+    /// read (`ask_what_was_read`).
+    unread: Option<Receiver<crate::providers::Readings>>,
     /// The checkout this Thread works in — what the Pane's chrome shows and
     /// what every replacement Session spawns into. `None` only for a Thread
     /// from before bindings were recorded.
@@ -842,6 +854,8 @@ impl Thread {
             resend_held_on_turn_end: false,
             prompt_history: PromptHistory::new(Vec::new()),
             resume,
+            resume_said: false,
+            unread: None,
             workspace: workspace.as_ref().map(PersistedBinding::live),
             session_project_root,
             branch: None,
@@ -1099,6 +1113,7 @@ impl Thread {
         ferrites
             .map(|held| held.text.as_str())
             .chain(self.native_queue.items.iter().rev().map(|item| item.text.as_str()))
+            .chain(self.native_queue.unsettled().rev().map(|(_, text)| text.as_str()))
     }
 
     /// Whether what is sent while its turn runs can join that turn.
@@ -1167,9 +1182,10 @@ impl Thread {
     }
 
     /// The Session, once it can take what is asked of it: started, not
-    /// being replaced, and no rewind before it.
+    /// being replaced, and no rewind before it. Nor is one while what the
+    /// Session before it read is not known: that comes first in the history.
     fn ready_session(&mut self) -> Option<&mut (dyn Session + 'static)> {
-        if self.behind_a_rewind() {
+        if self.behind_a_rewind() || self.unread.is_some() {
             return None;
         }
         self.started_session()
@@ -1192,11 +1208,17 @@ impl Thread {
 
     /// Take `text` from the operator, under the client id its agent will be
     /// handed it by: the window's (`id`), else a new one. It goes on once
-    /// the receipt is settled (`Engine::settle_prompts`).
-    fn hold(&mut self, text: String, id: Option<&str>, until: queue::Until) -> io::Result<(String, Receipt)> {
+    /// the disk has it (`Engine::settle_prompts`), and its line says at once
+    /// whom to, where it has nothing else to wait for.
+    fn hold(&mut self, text: String, id: Option<&str>, until: queue::Until) -> io::Result<String> {
         let id = id.map_or_else(|| client_id(self.generation), str::to_string);
         let held = queue::Held { id: id.clone(), text };
-        Ok((id, self.native_queue.accept(held, until, &mut self.writer)?))
+        let goes = until == queue::Until::SessionTakes
+            && self.native_queue.awaiting().is_empty()
+            && self.ready_session().is_some();
+        let to = goes.then(|| self.addressee());
+        self.native_queue.accept(held, until, to, &mut self.writer)?;
+        Ok(id)
     }
 
     /// What became of the prompt the window sent under `id`, when this
@@ -1290,7 +1312,7 @@ impl Thread {
     /// runs it.
     fn at_work_unattended(&self) -> bool {
         let view = self.activity.view();
-        let turn = self.turn_ahead() || (self.starting() && !self.native_queue.awaiting().is_empty());
+        let turn = self.turn_ahead() || !self.native_queue.awaiting().is_empty();
         (turn && !self.main_stopped()) || view.working_descendants() > 0
     }
 
@@ -1356,6 +1378,7 @@ impl Thread {
     /// has scheduled nothing yet.
     fn begin_session(&mut self, session: SessionLifecycle) {
         self.session = Some(session);
+        self.resume_said = false;
         self.preface_pending = true;
         self.scheduled_work = false;
     }
@@ -1751,8 +1774,9 @@ impl Engine {
         self.log_prompts();
         let mut moved = Vec::new();
         for (&id, thread) in self.threads.walk_mut() {
-            if thread.native_queue.saves() {
-                let settled = thread.native_queue.settle();
+            if thread.native_queue.waits_for_the_disk() {
+                let failing = thread.writer.failure();
+                let settled = thread.native_queue.settle(failing.as_deref());
                 if settled.moved {
                     moved.push((id, settled.refused));
                 }
@@ -1760,38 +1784,44 @@ impl Engine {
         }
         for (id, refused) in moved {
             self.threads.mark_changed(id);
-            if let Some(why) = refused.filter(|_| self.bootstraps.contains_key(&id)) {
-                self.settle_bootstrap(id, Err(io::Error::other(why)));
-            } else {
+            for (prompt, why) in refused {
+                if self.bootstraps.contains_key(&id) {
+                    self.settle_bootstrap(id, Err(io::Error::other(why)));
+                } else if let Some(asked) = self.asked.extract_if(.., |asked| asked.thread == id && asked.id == prompt).next() {
+                    asked.taken.settle(Err(why));
+                }
+            }
+            if self.threads.contains_key(&id) {
                 self.serve_awaiting(id);
             }
         }
-        let threads = &self.threads;
-        let over = |asked: &mut Asked| {
-            let queue = threads.get(&asked.thread).map(|state| &state.native_queue);
-            queue.is_none_or(|queue| queue.saving(&asked.id).is_none())
-        };
-        for Asked { taken, .. } in self.asked.extract_if(.., over) {
-            taken.settle(Ok(()));
+        for asked in std::mem::take(&mut self.asked) {
+            let over = match self.threads.get(&asked.thread) {
+                Some(state) => state.native_queue.saving(&asked.id).is_none().then_some(Ok(())),
+                None => asked.saved.poll().or_else(|| queue::overdue(asked.since).then(|| Err(queue::late(None)))),
+            };
+            match over {
+                Some(over) => asked.taken.settle(over),
+                None => self.asked.push(asked),
+            }
         }
     }
 
-    /// Whoever asked for prompt `id` waits for `saved`, and to hear whether
-    /// its agent refused it then.
-    fn owe_prompt(&mut self, thread: ThreadId, id: String, saved: Receipt) {
+    /// Whoever asked for prompt `id` waits until the disk has it, and to
+    /// hear whether its agent refused it then (`settle_prompts`).
+    fn owe_prompt(&mut self, thread: ThreadId, id: String) {
+        let state = self.threads.get(&thread).expect("it holds the prompt");
+        let saved = state.native_queue.saving(&id).expect("just handed to the disk").clone();
         let (taken, told) = Settles::pending();
-        self.store.documents().owe(saved);
         self.store.documents().owe(told);
-        self.asked.push(Asked { thread, id, taken });
+        self.asked.push(Asked { thread, id, saved, since: ferrite_core::clock::instant(), taken });
     }
 
     /// Wait until the prompts asked for are taken or refused.
     fn await_asked(&mut self) {
-        while let Some(Asked { thread, id, .. }) = self.asked.first() {
+        while let Some(Asked { thread, id, saved, .. }) = self.asked.first() {
             let saving = self.threads.get(thread).and_then(|state| state.native_queue.saving(id));
-            if let Some(saving) = saving.cloned() {
-                let _ = saving.wait();
-            }
+            let _ = saving.unwrap_or(saved).wait();
             self.settle_saves();
         }
     }
@@ -3183,8 +3213,8 @@ impl Engine {
         }
         let state = self.threads.get_mut(&thread).expect("checked");
         match state.hold(text, id, queue::Until::SessionTakes) {
-            Ok((id, saved)) => {
-                self.owe_prompt(thread, id, saved);
+            Ok(id) => {
+                self.owe_prompt(thread, id);
                 Admission::Held
             }
             Err(error) => {
@@ -3200,8 +3230,7 @@ impl Engine {
     fn took_already(&self, thread: ThreadId, id: &str) -> Option<Admission> {
         let state = self.threads.get(&thread)?;
         let asked = self.asked.iter().find(|asked| asked.thread == thread && asked.id == id);
-        if let Some((asked, saving)) = asked.zip(state.native_queue.saving(id)) {
-            self.store.documents().owe(saving.clone());
+        if let Some(asked) = asked {
             self.store.documents().owe(asked.taken.receipt());
         }
         state.took(id)
@@ -3327,6 +3356,11 @@ impl Engine {
         }
         let _ = self.keep_session(thread);
         let state = self.threads.get_mut(&thread).expect("checked");
+        // With no turn to stop, what has not gone out yet is what Escape
+        // stops. Behind a turn it is what the operator wants done next.
+        if !state.turn_ahead() {
+            state.native_queue.give_back_awaiting();
+        }
         if let Some(session) = state
             .session
             .as_mut()
@@ -4114,7 +4148,6 @@ impl Engine {
                         let notice = match ResumeFailure::of(&error) {
                             Some(ResumeFailure::SessionGone) => {
                                 state.resume_lost = true;
-                                state.native_queue.give_back_unsettled();
                                 let back = if returned { " Your prompt is back in the Composer." } else { "" };
                                 format!("could not start: {error}.{back}")
                             }
@@ -4131,6 +4164,9 @@ impl Engine {
                             None => format!("could not start: {error}"),
                         };
                         state.apply(Input::Notice(notice));
+                        if state.unread.is_none() {
+                            state.native_queue.settle_unasked(&could_not_start(state.provider));
+                        }
                         state.give_up_awaiting();
                     }
                 }
@@ -4208,6 +4244,10 @@ impl Engine {
             let highlighted = thread.activity.apply(ActivityInput::DrainHighlights);
             update.absorb(highlighted, false);
             update.activity_changed |= thread.heed_store();
+            for applied in thread.hear_what_was_read() {
+                update.absorb(applied, true);
+                update.activity_changed = true;
+            }
             if thread.waits_to_hear() {
                 if update.activity_changed {
                     frame.push(update);
@@ -4418,8 +4458,8 @@ impl Engine {
         };
         state.invalidate_suggestion();
         match state.hold(text, id, until) {
-            Ok((id, saved)) => {
-                self.owe_prompt(thread, id, saved);
+            Ok(id) => {
+                self.owe_prompt(thread, id);
                 true
             }
             Err(error) => {
@@ -4507,8 +4547,9 @@ impl Engine {
             if state.ready_session().is_none() {
                 return released;
             }
+            let to = state.addressee();
             let front = state.native_queue.awaiting().front().cloned();
-            let Some(held) = front.filter(|held| state.native_queue.saved(&held.id)) else {
+            let Some(held) = front.filter(|held| state.native_queue.handed(&held.id, &to, &mut state.writer)) else {
                 return released;
             };
             if state.turn_ahead() {
@@ -4626,6 +4667,20 @@ impl Engine {
             }
             return;
         }
+        if state.unread.is_none() && state.native_queue.items.is_empty() {
+            // Its provider sends it itself once it runs, if it has it still.
+            if then == queue::Then::Resend {
+                self.start_or_say(thread, "send failed");
+                return;
+            }
+            let prepend = match then {
+                queue::Then::Restore { prepend } => Some(prepend),
+                _ => None,
+            };
+            if state.native_queue.take_unsettled(target, prepend) {
+                return;
+            }
+        }
         let Some(id) = state.native_queue.cancellation(target, then) else {
             return;
         };
@@ -4644,7 +4699,11 @@ impl Engine {
     }
 
     pub fn take_retrieved_prompt(&mut self, thread: ThreadId) -> Option<(String, bool)> {
-        let back = self.threads.get_mut(&thread)?.native_queue.take_recovered()?;
+        let state = self.threads.get_mut(&thread)?;
+        let back = state.native_queue.take_recovered()?;
+        if let Some(notice) = back.notice {
+            state.apply(Input::Notice(notice));
+        }
         Some((back.text, back.prepend))
     }
 
@@ -5340,8 +5399,8 @@ impl Engine {
     /// Decision waiting, any work running or in the provider's queue, an
     /// unseen Notice, else idle. A prompt not yet answered counts as work —
     /// sent before the provider streams a byte, the provider's queued one,
-    /// or one held for a starting Session: until it runs, the agent is not
-    /// at rest.
+    /// or one Ferrite holds for its Session or the disk: until it runs, the
+    /// agent is not at rest.
     pub fn attention(&self, thread: ThreadId) -> Option<ferrite_core::Attention> {
         use ferrite_core::Attention;
         let view = self.thread(thread)?;
@@ -5352,7 +5411,7 @@ impl Engine {
             || view.queue_pending()
             || view.background_work()
             || view.state.delegates.holding()
-            || (view.starting() && self.holds_prompt(thread))
+            || self.holds_prompt(thread)
         {
             Attention::Working
         } else if self.notifications.attention(thread) {
@@ -6329,6 +6388,11 @@ fn client_id(generation: u64) -> String {
             .as_nanos()
             & 0xffffffffffff
     )
+}
+
+/// Why nobody can say what a Session of `provider` that is gone has read.
+fn could_not_start(provider: Provider) -> String {
+    format!("{} could not start to say so", provider.cli_name())
 }
 
 /// The #24 guard: a session project root that no longer exists on disk

@@ -249,6 +249,10 @@ impl Queue {
                     self.supported = false;
                     self.listing = false;
                     self.page.clear();
+                    let error = error.unwrap_or_else(|| "its answer has no list".into());
+                    events.push(SessionEvent::Queue(QueueEvent::Unlisted {
+                        error: format!("Codex did not say what its queue holds: {error}"),
+                    }));
                 } else {
                     self.supported = true;
                     self.page

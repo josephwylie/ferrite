@@ -437,11 +437,9 @@ pub struct ClaudeCapabilities {
 }
 
 /// `super::prompts_read`, of Claude's own session file.
-pub(super) fn prompts_read(session: &str, ids: &[String]) -> std::collections::HashSet<String> {
-    queue::read_in(&rewind::projects_root(), session, ids).unwrap_or_else(|error| {
-        ferrite_core::log!("claude: what session {session} read is not known: {error}");
-        Default::default()
-    })
+pub(super) fn prompts_read(session: &str, ids: &[String]) -> io::Result<queue::FileRead> {
+    queue::read_in(&rewind::projects_root(), session, ids)
+        .inspect_err(|error| ferrite_core::log!("claude: what session {session} read is not known: {error}"))
 }
 
 /// `get_usage` reads the CLI sign-in's windows with no model call. Where it

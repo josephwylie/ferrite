@@ -158,6 +158,9 @@ struct ThreadLive {
     native_queue: queue::Queue,
     resend_held_on_turn_end: bool,
     resume: Option<String>,
+    /// An earlier Server does not say.
+    #[serde(default)]
+    resume_said: bool,
     branch: Option<String>,
     follow: Follow,
     preface_pending: bool,
@@ -672,6 +675,7 @@ impl Engine {
             native_queue: thread.native_queue.clone(),
             resend_held_on_turn_end: thread.resend_held_on_turn_end,
             resume: thread.resume.clone(),
+            resume_said: thread.resume_said,
             branch: thread.branch.clone(),
             follow: thread.follow.clone(),
             preface_pending: thread.preface_pending,
@@ -852,6 +856,7 @@ impl Engine {
         state.preface_pending = live.preface_pending;
         state.carry = live.carry;
         state.first_prompt_sent = live.first_prompt_sent;
+        state.resume_said = live.resume_said;
         // A title being written there is asked again here: the answer
         // would come back to a process that is gone.
         state.titling = match live.titling {
@@ -867,6 +872,10 @@ impl Engine {
         // What the Server holds of it, as its Activity told it there.
         if state.held {
             state.sync_server_holds();
+        }
+        // What the Server before was still finding out.
+        if state.native_queue.unsettled().next().is_some() {
+            state.ask_what_was_read();
         }
         self.threads.insert(id, state);
         self.note_open(id);

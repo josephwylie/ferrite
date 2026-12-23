@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-10-07
-amended: 2026-12-23
+amended: 2026-12-24
 ---
 
 # The Store writes off the pump, to logs that only grow
@@ -134,35 +134,59 @@ file access belongs in one of them.
 A prompt is a line in its Thread's log from before any agent has it. No other
 file holds it.
 
-| State | What the disk has | What the window was told | What a crash there leaves |
+| State | What the disk has | What the window shows | What a crash there leaves |
 |---|---|---|---|
-| accepted | nothing | nothing | no agent had it, and the window keeps its text as unsent |
-| held | a `prompt_held` line, synced: its id and its text | "taken" | it comes back to the Composer |
-| handed to the agent | the same line | "taken" | the agent's own history says whether it read this id. If so the prompt is recorded, once. If not it comes back to the Composer |
-| recorded | a `prompt` line with the same id, perhaps not synced | "taken" | as handed to the agent, if a power cut took the line. Else as on disk |
-| on disk | both lines, synced | "taken" | the agent had it, and the log has it once |
-| taken back, or dropped | a `prompts_let_go` line with its id | its text is in a Composer | if a crash took the line, the text comes back once more |
+| accepted | nothing | the text, as unsent | no agent had it, and the window keeps its text |
+| held | a `prompt_held` line, synced: its id and its text | it waits in the queue | it comes back to the Composer. No agent had it |
+| handed over | whom it goes to, synced: a provider, and the conversation once that has a name | it is sending, queued at its provider, or steering | what that agent read is asked of its provider (below) |
+| recorded | a `prompt` line with the same id, perhaps not synced | it is history | as handed over, if a power cut took the line. Else as on disk |
+| on disk | both lines, synced | it is history | the agent had it, and the log has it once |
+| taken back, or dropped | a `prompts_let_go` line with its id | its text is in a Composer, or nowhere | if a crash took the line, the text comes back once more |
 
-**An agent gets a prompt only after the disk has its held line**
-(`Queue::saved`). So no agent acts on a prompt that a crash can lose. It costs
-one sync before each prompt is delivered. A disk that refuses the line refuses
-the prompt, and the window keeps the draft.
+**An agent gets a prompt only after the disk has that it goes there**
+(`Queue::handed`). So no agent acts on a prompt that a crash can lose, and the
+log never calls a prompt unsent that an agent may have. A prompt that can go
+at once says whom to in its held line, and costs one sync. One that waited
+first, for a turn's end or a Session to start, says so in a `prompt_handed`
+line of its own, and costs a second. Saying it in the held line all the same
+was rejected: a crash while an agent starts would then warn of a prompt that
+no agent ever had, and an agent takes seconds to start.
+
+**What was handed over is asked of its provider** once its Session is gone:
+
+| Provider | Who says what it read | When nobody can |
+|---|---|---|
+| Claude | its session file, read on a thread of its own. A line that cannot be read is passed over | the file is missing, damaged, or of a conversation Claude never named |
+| Codex | its next Session on that conversation: its history, then its queue | Codex cannot start, cannot list its queue, or the Thread left the conversation |
+| Grok, Antigravity | nobody | always |
+
+Until it is known the prompt stands in the queue. What the agent read is
+recorded, once. What it did not comes back to the Composer. What nobody can
+say comes back too, and as the Composer takes it a Notice says that the agent
+may already have it, and why nobody knows.
+
+**A save has 30 s.** After that the prompt is not sent, whoever sent it has
+the text again, and they hear why (`Queue::settle`). A sync that fails is
+tried again for as long as the log is open, so without a bound a prompt would
+wait on it with no end. A drive that recovers needs less: the longest a prompt
+waited for one and was then saved is 13.2 s (the save bench, Windows). Escape
+gives a prompt back sooner, while no turn runs ahead of it.
 
 **The id makes a replay safe.** The held line, the agent's history and the
 `prompt` line share it. A held line is open until a `prompt` or a
 `prompts_let_go` line names its id (`HeldPrompts`). A rewind or a reset does
 not close one.
 
-**A prompt that comes back is not sent by Ferrite.** The operator sends it. A
-provider that cannot be asked what it read (ACP) may therefore give back a
-prompt its agent had read. An idle agent's prompt is recorded when it is
-written to the agent's pipe, so a power cut before the agent reads the pipe
-leaves it in the log and unread.
+**A prompt that comes back is not sent by Ferrite.** The operator sends it.
+An idle agent's prompt is recorded when it is written to the agent's pipe, so
+a power cut before the agent reads the pipe leaves it in the log and unread.
 
 A `queue.json` beside the log, as before schema 21, was rejected. Two files
 have no order between them, so a crash could lose a prompt from both. The
 upgrade moves what that file held into the log with the same rename. One that
-cannot be read stays where it is, and a Notice names it.
+cannot be read stays where it is, and a Notice names it. The file does not say
+which conversation its prompts were handed to, so neither does the log of
+those.
 
 ## The log
 

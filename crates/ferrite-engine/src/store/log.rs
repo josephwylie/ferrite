@@ -13,7 +13,7 @@ use super::worker::lock;
 use super::{line, Shared, Store, SyncLevel, Tail, OPEN_MARKER, OPEN_STATE_MARKER};
 use ferrite_core::disk::pump;
 use ferrite_core::thread_log::activity::PersistedActivity;
-use ferrite_core::thread_log::{Base, Facts, Record, Summary};
+use ferrite_core::thread_log::{Base, Facts, Handed, Record, Summary};
 use ferrite_core::SessionEvent;
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
@@ -105,7 +105,8 @@ enum Settled {
     Written,
     /// Once a sync covers it, which a power cut cannot undo either. A sync
     /// that fails refuses nothing: the line may be on the drive, so it is
-    /// tried until one covers it.
+    /// tried until one covers it, however long that is. Whoever waits says
+    /// how long it does (`Queue::settle`).
     Synced,
 }
 
@@ -239,17 +240,32 @@ impl ThreadWriter {
     }
 
     /// Hold a prompt the operator sent, in place of the held ones `replaces`
-    /// names. The receipt is settled once a power cut cannot lose it: no
-    /// agent is handed it, and no window told it is taken, before that.
-    pub fn hold_prompt(&mut self, id: &str, text: &str, replaces: Vec<String>) -> io::Result<Receipt> {
+    /// names, for `to` if it goes there at once. The receipt is settled once
+    /// a power cut cannot lose it: no agent is handed it, and no window told
+    /// it is taken, before that.
+    pub fn hold_prompt(
+        &mut self,
+        id: &str,
+        text: &str,
+        replaces: Vec<String>,
+        to: Option<Handed>,
+    ) -> io::Result<Receipt> {
         self.log.commit(
             Record::PromptHeld {
                 id: id.into(),
                 text: text.into(),
                 replaces,
+                to,
             },
             Settled::Synced,
         )
+    }
+
+    /// Say that the prompt held under `id` goes to `to`: it is handed over
+    /// once the receipt is settled, so no crash finds an agent with a prompt
+    /// its log calls unread by any.
+    pub fn hand_prompt(&mut self, id: &str, to: Handed) -> io::Result<Receipt> {
+        self.log.commit(Record::PromptHanded { id: id.into(), to }, Settled::Synced)
     }
 
     /// Accept that an agent has the prompt held under `id`: it is history,

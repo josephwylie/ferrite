@@ -5,6 +5,7 @@
 use super::compat_tests::{plant, scratch};
 use super::*;
 use ferrite_core::activity::ActivityLimits;
+use ferrite_core::thread_log::Handed;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 fn main() -> WorkspaceBinding {
@@ -17,12 +18,24 @@ fn main() -> WorkspaceBinding {
 fn held(store: &Store, id: ThreadId) -> Vec<String> {
     let revival = store.revive(id).unwrap();
     let held = revival.snapshot().held_prompts();
-    held.into_iter().map(|(id, text)| format!("{id}: {text}")).collect()
+    held.into_iter().map(|held| format!("{}: {}", held.id, held.text)).collect()
 }
 
 fn hold(writer: &mut ThreadWriter, id: &str, replaces: &[&str]) {
     let replaces = replaces.iter().map(ToString::to_string).collect();
-    writer.hold_prompt(id, &format!("text of {id}"), replaces).unwrap().wait().unwrap();
+    writer.hold_prompt(id, &format!("text of {id}"), replaces, None).unwrap().wait().unwrap();
+}
+
+/// Turns enough that a revive reads from a base, past what is before them.
+fn long_turns(writer: &mut ThreadWriter) {
+    for turn in 0..200 {
+        writer.record_prompt(&format!("turn {turn}"));
+        writer.record_event(&SessionEvent::TextDelta { text: "w".repeat(10_000) }, None);
+        writer.record_event(
+            &SessionEvent::TurnEnded { outcome: ferrite_core::TurnOutcome::Completed, cost_usd: None },
+            None,
+        );
+    }
 }
 
 /// Each prompt is held until the record that says what became of it.
@@ -85,23 +98,20 @@ fn a_held_prompt_outlives_a_short_replay_a_rewind_and_a_reset() {
     writer.record_prompt("cut");
     writer.record_prompt_observation("7:31 pm", Some("cut"));
     hold(&mut writer, "early", &[]);
+    hold(&mut writer, "later", &[]);
     hold(&mut writer, "read", &[]);
+    let to = Handed { provider: Provider::Codex, session: Some("conversation".into()) };
+    writer.hand_prompt("early", to.clone()).unwrap().wait().unwrap();
     writer.record_rewind("cut", 1).wait().unwrap();
     writer.record_event(&SessionEvent::ConversationReset { session_id: "next".into() }, None);
     writer.record_sent("read", "text of read");
-    for turn in 0..200 {
-        writer.record_prompt(&format!("turn {turn}"));
-        writer.record_event(&SessionEvent::TextDelta { text: "w".repeat(10_000) }, None);
-        writer.record_event(
-            &SessionEvent::TurnEnded { outcome: ferrite_core::TurnOutcome::Completed, cost_usd: None },
-            None,
-        );
-    }
+    long_turns(&mut writer);
     writer.park();
     store.settle_all();
 
     let before = store.bytes_read();
-    assert_eq!(held(&store, id), ["early: text of early"]);
+    let both = ["early: text of early", "later: text of later"];
+    assert_eq!(held(&store, id), both, "in the order they were sent, not handed");
     let whole = fs::metadata(store.log_path(id)).unwrap().len();
     assert!(store.bytes_read() - before < whole / 2, "the revive read the whole log");
 
@@ -110,7 +120,10 @@ fn a_held_prompt_outlives_a_short_replay_a_rewind_and_a_reset() {
     writer.record_event(&SessionEvent::TextDelta { text: "w".repeat(100_000) }, None);
     writer.park();
     store.settle_all();
-    assert_eq!(held(&store, id), ["early: text of early"]);
+    assert_eq!(held(&store, id), both);
+    let revival = store.revive(id).unwrap();
+    let handed: Vec<_> = revival.snapshot().held_prompts().into_iter().map(|held| held.to).collect();
+    assert_eq!(handed, [Some(to), None], "and whom each went to");
 }
 
 /// A fork is another conversation: what its source holds is still its
@@ -136,7 +149,7 @@ fn a_held_prompt_is_told_of_once_a_sync_has_it() {
     let store = Store::open(scratch("held-synced")).unwrap();
     let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
     store.faults().fail_sync.store(true, Ordering::SeqCst);
-    let receipt = writer.hold_prompt("slow", "text", Vec::new()).unwrap();
+    let receipt = writer.hold_prompt("slow", "text", Vec::new(), None).unwrap();
     writer.write_now().unwrap();
     std::thread::sleep(std::time::Duration::from_millis(50));
     assert_eq!(receipt.poll(), None, "written, and no sync has it");
@@ -144,7 +157,7 @@ fn a_held_prompt_is_told_of_once_a_sync_has_it() {
     receipt.wait().unwrap();
 
     store.faults().fail_commit.store(true, Ordering::SeqCst);
-    let refused = writer.hold_prompt("refused", "text", Vec::new()).unwrap();
+    let refused = writer.hold_prompt("refused", "text", Vec::new(), None).unwrap();
     assert!(refused.wait().is_err());
     store.faults().fail_commit.store(false, Ordering::SeqCst);
     writer.park();
@@ -161,26 +174,72 @@ fn planted(name: &str, queue: &str) -> (Store, ThreadId) {
     (Store::open(&dir).unwrap(), ThreadId::new(4))
 }
 
+/// Every place a prompt stood in `queue.json`.
+const QUEUED: &str = r#"{"pending":{"b":"handed over"},"consumed":["x"],
+    "after_turn":[{"id":"d","text":"after the turn"}],
+    "awaiting":[{"id":"b","text":"handed over"},{"id":"c","text":"for the Session"}],
+    "recovered":[["came back",false]]}"#;
+const MOVED: [&str; 4] = ["came back", "handed over", "for the Session", "after the turn"];
+
+fn texts(store: &Store, id: ThreadId) -> Vec<String> {
+    let revival = store.revive(id).unwrap();
+    revival.snapshot().held_prompts().into_iter().map(|held| held.text).collect()
+}
+
 /// The upgrade moves what `queue.json` held into the log, in the order it
 /// was to go, and the file is gone.
 #[test]
 fn an_upgrade_moves_queue_json_into_the_log() {
-    let (store, id) = planted(
-        "held-upgrade",
-        r#"{"pending":{"b":"handed over"},"consumed":["x"],
-            "after_turn":[{"id":"d","text":"after the turn"}],
-            "awaiting":[{"id":"b","text":"handed over"},{"id":"c","text":"for the Session"}],
-            "recovered":[["came back",false]]}"#,
-    );
-    let texts = |held: Vec<String>| -> Vec<String> {
-        held.into_iter().map(|held| held.split_once(": ").unwrap().1.to_string()).collect()
-    };
-    let moved = ["came back", "handed over", "for the Session", "after the turn"];
-    assert_eq!(texts(held(&store, id)), moved);
+    let (store, id) = planted("held-upgrade", QUEUED);
+    let revival = store.revive(id).unwrap();
+    let held = revival.snapshot().held_prompts();
+    let handed: Vec<_> = held.iter().filter(|held| held.to.is_some()).map(|held| held.text.as_str()).collect();
+    assert_eq!(handed, ["handed over"], "the one an agent may have");
+    drop(revival);
+    assert_eq!(texts(&store, id), MOVED);
     assert_eq!(store.unread_queue(id), None);
     assert!(!store.dir().join("4").join("queue.json").exists());
     store.settle_all();
-    assert_eq!(texts(held(&store, id)), moved, "once");
+    assert_eq!(texts(&store, id), MOVED, "once");
+}
+
+/// What the upgrade moved is carried past a long Thread's short replay, as
+/// what was sent since is.
+#[test]
+fn what_an_upgrade_moved_outlives_a_short_replay() {
+    let limits = ActivityLimits {
+        max_children: 3,
+        blocks_per_subject: 40,
+        content_bytes_per_subject: 4096,
+        dedup_ids_per_subject: 256,
+    };
+    let (store, id) = planted("held-upgrade-carried", QUEUED);
+    let store = store.scaled(64 * 1024, limits);
+    let mut writer = store.writer(id).unwrap();
+    long_turns(&mut writer);
+    writer.park();
+    store.settle_all();
+    assert_eq!(texts(&store, id), MOVED);
+}
+
+/// An upgrade a crash cuts short is made again by the next: at every step
+/// each prompt is there once.
+#[test]
+fn an_upgrade_cut_short_moves_each_prompt_once() {
+    for step in [ReplaceStep::Write, ReplaceStep::Sync, ReplaceStep::Rename, ReplaceStep::Durable] {
+        let (store, id) = planted(&format!("held-upgrade-{step:?}"), QUEUED);
+        store.faults().fail_replace_at(Some(step));
+        let _ = store.revive(id);
+        store.faults().fail_replace_at(None);
+        assert_eq!(texts(&store, id), MOVED, "{step:?}");
+        assert_eq!(texts(&store, id), MOVED, "{step:?}, read again");
+    }
+    // Between the rename and the end of `queue.json`.
+    let (store, id) = planted("held-upgrade-both", QUEUED);
+    drop(store.revive(id).unwrap());
+    fs::write(store.dir().join("4").join("queue.json"), QUEUED).unwrap();
+    assert_eq!(texts(&store, id), MOVED, "the log has them");
+    assert_eq!(store.unread_queue(id), None);
 }
 
 /// A `queue.json` nobody can read is left where it is, for the operator.

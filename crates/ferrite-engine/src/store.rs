@@ -21,7 +21,7 @@ use ferrite_core::project::ProjectId;
 use ferrite_core::provider::Provider;
 use ferrite_core::thread_log::activity::{Execution as PersistedExecution, PersistedActivity};
 use ferrite_core::thread_log::{
-    Base, Facts, Header, HeldPrompts, PersistedBinding, Record, Summary, SCHEMA_VERSION,
+    Base, Facts, Header, HeldPrompt, HeldPrompts, PersistedBinding, Record, Summary, SCHEMA_VERSION,
 };
 use ferrite_core::SessionEvent;
 use ferrite_core::{transcript::Input, ThreadId};
@@ -1098,7 +1098,7 @@ impl Store {
     pub fn unread_queue(&self, id: ThreadId) -> Option<PathBuf> {
         let log = self.log_path(id);
         // One that reads was moved, and a crash kept it from going.
-        queue_file::read(&log).is_err().then(|| queue_file::path(&log))
+        queue_file::read(&log, Provider::Claude).is_err().then(|| queue_file::path(&log))
     }
 
     /// Write what the writers of this store hold, as a panic would.
@@ -2129,10 +2129,17 @@ impl Store {
             tracker.observe(at - old_header + new_header, record);
         }
         let log = self.log_path(id);
-        let queued = queue_file::read(&log).inspect_err(|error| {
+        let queued = queue_file::read(&log, facts.provider).inspect_err(|error| {
             ferrite_core::log!("thread {id}: queue.json could not be read: {error}");
         });
         let base = tracker.base();
+        // What comes after them (`rewrite_from`): a later base carries it.
+        let torn = !bytes[..parsed.readable].ends_with(b"\n");
+        let mut at = parsed.readable as u64 - old_header + new_header + u64::from(torn);
+        for record in queued.iter().flatten() {
+            tracker.observe(at, record);
+            at += line(record)?.len() as u64;
+        }
         let mark = |summary: &Summary| Record::Mark {
             facts: facts.clone(),
             prev: None,
@@ -2964,12 +2971,12 @@ impl ThreadSnapshot {
     }
 
     /// The prompts no agent is known to have read, the first held first.
-    pub fn held_prompts(&self) -> HeldPrompts<String> {
+    pub fn held_prompts(&self) -> Vec<HeldPrompt> {
         let mut held = HeldPrompts::default();
         for record in &self.records {
-            held.observe(record, str::to_string);
+            held.observe(record, record);
         }
-        held
+        held.prompts()
     }
 
     /// The ids its prompts were sent under.

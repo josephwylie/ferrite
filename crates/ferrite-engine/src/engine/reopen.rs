@@ -9,6 +9,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 
 use super::*;
 use crate::store::{LogAt, ResumePoint, Revival};
+use ferrite_core::thread_log::Handed;
 
 pub type Reading = Receiver<Result<Reopened, LoadError>>;
 
@@ -159,14 +160,14 @@ impl Reopen {
                 kept.display()
             ));
         }
-        // With no conversation to go back to, Codex keeps no queue either.
-        let provider_keeps = provider == Provider::Codex && resume.is_some();
-        let unheard = start.native_queue.disconnect(provider_keeps, |ids| {
-            crate::providers::prompts_read(provider, resume.as_deref(), ids)
-        });
-        for queue::Held { id, text } in unheard {
-            revival.writer().record_sent(&id, &text);
-            start.activity.apply(ActivityInput::Replay(Input::Prompt(text)));
+        if !start.native_queue.next_session_says(provider, resume.as_deref()) {
+            let now = Handed { provider, session: revival.snapshot().resume_target().map(str::to_string) };
+            let handed = start.native_queue.handed_over();
+            let unheard = start.native_queue.settle_gone(crate::providers::prompts_read(&handed, &now));
+            for queue::Held { id, text } in unheard {
+                revival.writer().record_sent(&id, &text);
+                start.activity.apply(ActivityInput::Replay(Input::Prompt(text)));
+            }
         }
         start.activity.apply(ActivityInput::Connect {
             generation: start.generation,
@@ -183,13 +184,14 @@ impl Reopen {
     }
 }
 
-fn read_apart(read: impl FnOnce() -> Result<Reopened, LoadError> + Send + 'static) -> Reading {
-    let (told, reopened) = ferrite_core::doorbell::channel();
+/// What `read` gives, on a thread of its own: it may wait for the disk.
+pub(super) fn read_apart<T: Send + 'static>(read: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
+    let (told, over) = ferrite_core::doorbell::channel();
     std::thread::spawn(move || {
         ferrite_core::spawn::serve_the_operator();
         let _ = told.send(read());
     });
-    reopened
+    over
 }
 
 fn stopped() -> LoadError {
@@ -358,12 +360,13 @@ impl Engine {
         // It is not let go again for a while.
         state.read_back_at = Some(ferrite_core::clock::instant());
 
-        let owes_delivery = state.native_queue.holds_unsent();
+        let asks = state.native_queue.unsettled().next().is_some();
         self.threads.insert(thread, state);
         self.note_open(thread);
-        // Queued prompts the provider keeps are sent only by a running agent.
-        if owes_delivery {
-            self.start_or_say(thread, "the queued prompts could not be sent");
+        // Only a running agent says which it still has, and sends those.
+        if asks && !self.start_or_say(thread, "the queued prompts could not be sent") {
+            let state = self.threads.get_mut(&thread).expect("inserted");
+            state.native_queue.settle_unasked(&could_not_start(state.provider));
         }
         Ok(first_args)
     }

@@ -2,12 +2,15 @@
 //! (process + protocol + quirks). No shared transport middle layer unless
 //! real duplication demands one.
 
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::sync::mpsc::{sync_channel, Receiver};
 
 use ferrite_core::activity::AgentKey;
 use ferrite_core::endpoint::GivenBack;
 use ferrite_core::prompt_files::FileSuggestion;
+use ferrite_core::provider::Provider;
+use ferrite_core::thread_log::Handed;
 use ferrite_core::{ControlKind, DecisionAnswer, PermissionModeChoice, SessionControl, SessionEvent};
 
 pub(crate) mod acp;
@@ -635,18 +638,56 @@ pub fn usage_read(provider: ferrite_core::provider::Provider) -> Option<UsageRea
     }
 }
 
-/// Which of the prompts handed over under `ids` conversation `session` shows
-/// its agent read, once its Session is gone. Only Claude keeps a file that
-/// says so and no queue of its own.
-pub(crate) fn prompts_read(
-    provider: ferrite_core::provider::Provider,
-    session: Option<&str>,
-    ids: &[String],
-) -> std::collections::HashSet<String> {
-    match (provider, session) {
-        (ferrite_core::provider::Provider::Claude, Some(session)) => claude::prompts_read(session, ids),
-        _ => Default::default(),
+/// What is known of prompts handed to Sessions that are gone, by id. One in
+/// neither was not read.
+#[derive(Debug, Default)]
+pub(crate) struct Readings {
+    /// The ones an agent read.
+    pub read: HashSet<String>,
+    /// The ones an agent may have read, and why nobody can say.
+    pub unknown: HashMap<String, String>,
+}
+
+/// Whether `prompts_read` waits for the disk to say what `provider`'s agents
+/// read: only Claude keeps a file that does.
+pub(crate) fn files_what_it_read(provider: Provider) -> bool {
+    provider == Provider::Claude
+}
+
+/// Which of the prompts `handed` over an agent read, once their Sessions
+/// are gone. `now` is the conversation the Thread is on: where one that had
+/// not said its name yet may have gone on.
+pub(crate) fn prompts_read(handed: &[(String, Handed)], now: &Handed) -> Readings {
+    let mut sessions: HashMap<&Handed, Vec<String>> = HashMap::new();
+    for (id, to) in handed {
+        sessions.entry(to).or_default().push(id.clone());
     }
+    let mut readings = Readings::default();
+    for (to, ids) in sessions {
+        let session = to.session.as_ref().or(now.session.as_ref().filter(|_| to.provider == now.provider));
+        let unsure = match (to.provider, session) {
+            (Provider::Claude, Some(session)) => match claude::prompts_read(session, &ids) {
+                Ok(file) => {
+                    readings.read.extend(file.read);
+                    if file.damaged {
+                        Some("part of Claude's own record of the conversation cannot be read".into())
+                    } else {
+                        to.session.is_none().then(|| "Claude had not said which conversation it was on".into())
+                    }
+                }
+                Err(error) => Some(format!("Claude's own record of the conversation cannot be read: {error}")),
+            },
+            (Provider::Claude, None) => Some("Claude had not said which conversation it was on".into()),
+            (Provider::Codex, _) => Some("Codex keeps its queue with a conversation this Thread is no longer on".into()),
+            (provider, _) => Some(format!("{} does not say what it has read", provider.cli_name())),
+        };
+        if let Some(why) = unsure {
+            let unread = ids.into_iter().filter(|id| !readings.read.contains(id));
+            let unread: Vec<_> = unread.map(|id| (id, why.clone())).collect();
+            readings.unknown.extend(unread);
+        }
+    }
+    readings
 }
 
 pub use claude::discovery::list as claude_sessions;

@@ -244,8 +244,10 @@ pub(super) fn projects_root() -> PathBuf {
         .unwrap_or_default()
 }
 
-/// Session `session`'s file under `root`.
+/// Session `session`'s file under `root`, for a caller about to read it:
+/// it may be large, on a disk that is slow.
 pub(super) fn session_file(root: &Path, session: &str) -> io::Result<PathBuf> {
+    ferrite_core::disk::pump::waits();
     let name = format!("{session}.jsonl");
     std::fs::read_dir(root)?
         .filter_map(Result::ok)

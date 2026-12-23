@@ -308,9 +308,15 @@ impl Run {
         self.hear();
     }
 
-    /// A second of the run passes, and the Engine takes what it was told.
+    /// A second of the run passes, and the Engine takes what it was told,
+    /// and what the disk saves in that time.
     fn tick(&mut self) {
         self.clock.advance(Duration::from_secs(1));
+        self.pump();
+        while self.engine.threads[&self.thread].native_queue.saves() {
+            std::thread::sleep(Duration::from_millis(1));
+            self.engine.settle_saves();
+        }
         self.pump();
     }
 

@@ -96,7 +96,8 @@ use activity::PersistedActivity;
 /// - **21** — the operator's prompts are in the log from the moment they are
 ///   accepted (`HeldPrompts`): a `prompt_held` record, closed by the `prompt`
 ///   that carries its id, a `prompts_let_go`, or the held prompt that takes
-///   its place. A v1–v20 log's prompts are its `prompt` records, and those
+///   its place. It or a later `prompt_handed` says which agent it is for,
+///   before that agent has it. A v1–v20 log's prompts are its `prompt` records, and those
 ///   no agent had read were in `queue.json` beside it, which the upgrade
 ///   moves into the log.
 pub const SCHEMA_VERSION: u32 = 21;
@@ -418,12 +419,21 @@ pub enum Record {
     },
     /// Schema 21: a prompt the operator sent that no agent is known to have
     /// read (`HeldPrompts`), under the id its agent is handed it by.
-    /// `replaces` are the held prompts it goes out in place of.
+    /// `replaces` are the held prompts it goes out in place of, and `to` whom
+    /// it is handed to once this is on disk. Without one no agent has it.
     PromptHeld {
         id: String,
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         replaces: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<Handed>,
+    },
+    /// Schema 21: the prompt held under `id` is handed to `to` once this is
+    /// on disk.
+    PromptHanded {
+        id: String,
+        to: Handed,
     },
     /// Schema 21: these held prompts are the operator's again, or dropped.
     PromptsLetGo {
@@ -616,18 +626,46 @@ impl Record {
         !self.is_bookkeeping()
             && !matches!(
                 self,
-                Record::ResumeAt { .. } | Record::PromptHeld { .. } | Record::PromptsLetGo { .. }
+                Record::ResumeAt { .. }
+                    | Record::PromptHeld { .. }
+                    | Record::PromptHanded { .. }
+                    | Record::PromptsLetGo { .. }
             )
     }
+}
+
+/// Whom a held prompt was handed to: a provider's Session, by the
+/// conversation it had said it is on, if it had said so.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Handed {
+    pub provider: Provider,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 /// The prompts a log holds for its operator: sent, and not known to have
 /// been read by an agent. Each is in the log from its `PromptHeld` until a
 /// record closes it, whatever a rewind or a reset takes of the conversation
 /// meanwhile, so a replay cut short must still carry it. `T` is what is
-/// kept of each.
+/// kept of each record that says where one stands.
 #[derive(Debug, Clone)]
-pub struct HeldPrompts<T>(IndexMap<String, T>);
+pub struct HeldPrompts<T>(IndexMap<String, Lines<T>>);
+
+/// The record that holds a prompt, and the newest one that hands it over.
+#[derive(Debug, Clone)]
+struct Lines<T> {
+    held: T,
+    handed: Option<T>,
+}
+
+/// A prompt a log holds, and whom it was handed to. With nobody, no agent
+/// has it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldPrompt {
+    pub id: String,
+    pub text: String,
+    pub to: Option<Handed>,
+}
 
 impl<T> Default for HeldPrompts<T> {
     fn default() -> Self {
@@ -636,13 +674,17 @@ impl<T> Default for HeldPrompts<T> {
 }
 
 impl<T> HeldPrompts<T> {
-    /// Take in `record`, the log's next. `held` makes what is kept of a
-    /// prompt from its text.
-    pub fn observe(&mut self, record: &Record, held: impl FnOnce(&str) -> T) {
+    /// Take in `record`, the log's next, of which `kept` is kept.
+    pub fn observe(&mut self, record: &Record, kept: T) {
         match record {
-            Record::PromptHeld { id, text, replaces } => {
+            Record::PromptHeld { id, replaces, .. } => {
                 self.0.retain(|held, _| !replaces.contains(held));
-                self.0.insert(id.clone(), held(text));
+                self.0.insert(id.clone(), Lines { held: kept, handed: None });
+            }
+            Record::PromptHanded { id, .. } => {
+                if let Some(lines) = self.0.get_mut(id) {
+                    lines.handed = Some(kept);
+                }
             }
             Record::Prompt { id: Some(id), .. } => {
                 self.0.shift_remove(id);
@@ -652,19 +694,26 @@ impl<T> HeldPrompts<T> {
         }
     }
 
-    /// What is kept of each, the first held first.
+    /// What is kept of every record that says where a held prompt stands.
     pub fn values(&self) -> impl Iterator<Item = &T> {
-        self.0.values()
+        self.0.values().flat_map(|lines| std::iter::once(&lines.held).chain(&lines.handed))
     }
 }
 
-impl IntoIterator for HeldPrompts<String> {
-    type Item = (String, String);
-    type IntoIter = indexmap::map::IntoIter<String, String>;
-
-    /// Each prompt's id and text, the first held first.
-    fn into_iter(self) -> Self::IntoIter {
-        self.0.into_iter()
+impl HeldPrompts<&Record> {
+    /// Each prompt, the first held first.
+    pub fn prompts(&self) -> Vec<HeldPrompt> {
+        let prompts = self.0.values().filter_map(|lines| {
+            let Record::PromptHeld { id, text, to, .. } = lines.held else {
+                return None;
+            };
+            let to = match lines.handed {
+                Some(Record::PromptHanded { to, .. }) => Some(to),
+                _ => to.as_ref(),
+            };
+            Some(HeldPrompt { id: id.clone(), text: text.clone(), to: to.cloned() })
+        });
+        prompts.collect()
     }
 }
 
@@ -1665,6 +1714,7 @@ impl Record {
             | Record::Mark { .. }
             | Record::ResumeAt { .. }
             | Record::PromptHeld { .. }
+            | Record::PromptHanded { .. }
             | Record::PromptsLetGo { .. } => unreachable!("it is never replayed (`replays`)"),
         }
     }

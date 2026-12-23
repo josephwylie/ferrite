@@ -398,10 +398,10 @@ fn what_quitting_cannot_write_is_kept_and_reported() {
     let (mut cockpit, fake) = cockpit("quit-pending");
     let thread = cockpit.open(cockpit.first_machine(), Provider::Claude, main_choice()).unwrap();
     let _ = cockpit.send(thread, "one".into());
-    live(&fake).send(text("unsaved words")).unwrap();
-    cockpit.pump();
     // A descriptor that cannot write: every append fails.
     cockpit.engine().break_writes(thread.thread());
+    live(&fake).send(text("unsaved words")).unwrap();
+    cockpit.pump();
     cockpit.halt_sessions();
     let kept = cockpit.engine().store().pending_records(thread.thread());
     assert_eq!(kept.len(), 1);

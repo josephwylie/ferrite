@@ -150,7 +150,7 @@ pub(super) struct Tracker {
     slots: BTreeMap<Slot, u64>,
     identity: Vec<u64>,
     prompts: Vec<u64>,
-    /// Where each prompt no agent has read is held.
+    /// Where each prompt no agent has read is held, and handed over.
     held: HeldPrompts<u64>,
     snapshots: BTreeMap<&'static str, u64>,
     deltas: BTreeMap<&'static str, Vec<u64>>,
@@ -233,7 +233,7 @@ impl Tracker {
     }
 
     fn note(&mut self, at: u64, record: &Record) {
-        self.held.observe(record, |_| at);
+        self.held.observe(record, at);
         match classify(record) {
             Carry::Slot(slot) => {
                 self.slots.insert(slot, at);

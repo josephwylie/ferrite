@@ -955,4 +955,8 @@ pub enum QueueEvent {
         client_id: String,
         error: String,
     },
+    /// The provider could not say what its queue holds.
+    Unlisted {
+        error: String,
+    },
 }
