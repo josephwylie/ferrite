@@ -948,14 +948,16 @@ fn cache_restores_historical_failure_rows_without_replacing_matching_live_status
         ..Default::default()
     });
     activity.apply(ActivityInput::Connect { generation: 7 });
-    activity.apply(ActivityInput::Observe {
-        generation: 7,
-        at: std::time::Instant::now(),
-        event: ActivityEvent::Status {
-            key: key("child"),
-            state: AgentStatus::Failed,
-        },
-    });
+    for state in [AgentStatus::Working, AgentStatus::Failed] {
+        activity.apply(ActivityInput::Observe {
+            generation: 7,
+            at: std::time::Instant::now(),
+            event: ActivityEvent::Status {
+                key: key("child"),
+                state,
+            },
+        });
+    }
     let subject = Subject::Subagent(key("child"));
     assert!(!activity.view().subject(&subject).unwrap().retained());
     for input in store.agent_inputs(thread, &key("child")).unwrap() {

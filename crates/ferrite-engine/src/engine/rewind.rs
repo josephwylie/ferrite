@@ -434,7 +434,8 @@ impl Engine {
 
 impl Rewinding {
     /// Whether what is asked of the agent from here on waits until this is
-    /// over: a prompt sent before the cut would go with it.
+    /// over: a prompt sent before the cut would go with it. A fork leaves
+    /// this Thread whole.
     pub(super) fn holds(&self) -> bool {
         matches!(self.ask, Ask::Rewind(_))
     }

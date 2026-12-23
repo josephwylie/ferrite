@@ -1191,7 +1191,7 @@ impl Thread {
     /// The Session, once it can take what is asked of it: started, not
     /// being replaced, and no rewind before it.
     fn ready_session(&mut self) -> Option<&mut (dyn Session + 'static)> {
-        if self.rewinding.as_ref().is_some_and(rewind::Rewinding::holds) {
+        if self.behind_a_rewind() {
             return None;
         }
         self.started_session()
@@ -1204,6 +1204,12 @@ impl Thread {
         self.session
             .as_mut()
             .and_then(SessionLifecycle::session_mut)
+    }
+
+    /// Whether a rewind waits on its agent: a prompt sent before the answer
+    /// would be cut away with the rest, so it waits for it too.
+    fn behind_a_rewind(&self) -> bool {
+        self.rewinding.as_ref().is_some_and(rewind::Rewinding::holds)
     }
 
     /// Hold `text` until the Session can take it, under the client id it
@@ -4355,11 +4361,12 @@ impl Engine {
             return false;
         }
         let state = self.threads.get_mut(&thread).expect("checked");
-        let ready = state
-            .session
-            .as_mut()
-            .and_then(SessionLifecycle::session_mut)
-            .is_some();
+        let ready = !state.behind_a_rewind()
+            && state
+                .session
+                .as_mut()
+                .and_then(SessionLifecycle::session_mut)
+                .is_some();
         let id = id.map_or_else(|| client_id(state.generation), str::to_string);
         if follow_up == FollowUp::Queue && (state.turn_ahead() || !state.native_queue.awaiting().is_empty()) {
             state.invalidate_suggestion();

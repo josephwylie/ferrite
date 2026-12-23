@@ -211,6 +211,12 @@ impl Window {
             .unwrap_or_default()
     }
 
+    pub fn draws(&mut self) -> usize {
+        self.cx
+            .update_window(self.window, |_, window, _| window.debug_draws())
+            .expect("the off-screen window stands")
+    }
+
     pub fn answer_shows(&mut self, words: &str) -> bool {
         self.text("transcript-answer")
             .iter()

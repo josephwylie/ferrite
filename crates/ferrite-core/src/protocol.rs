@@ -644,6 +644,12 @@ pub enum Op {
         url: String,
         write: crate::pull_request::PrWrite,
     },
+    /// The end of the log of the failed check whose run `url` opens, read
+    /// from the checkout at `path`. Replied `check_log`.
+    ReadCheckLog {
+        path: PathBuf,
+        url: String,
+    },
     /// The pull requests of the repository the checkout at `path` belongs
     /// to, the newest first, as `filter` admits them. Replied
     /// `review_pull_requests`.
@@ -796,6 +802,7 @@ impl Op {
             | Op::ReadFile { .. }
             | Op::ReviewPullRequest { .. }
             | Op::WritePullRequest { .. }
+            | Op::ReadCheckLog { .. }
             | Op::ListPullRequests { .. }
             | Op::ListFiles { .. }
             | Op::ListBases { .. }
@@ -2289,6 +2296,9 @@ pub enum Done {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unread: Option<review::WirePrUnread>,
     },
+    CheckLog {
+        log: String,
+    },
     /// A `list_pull_requests`' rows, or the note in their place.
     ReviewPullRequests {
         #[serde(default)]
@@ -2950,6 +2960,10 @@ pub enum Live {
         generation: u64,
     },
     Disconnect,
+    /// The turn that runs in `subject` has its prompt.
+    Prompted {
+        subject: WireSubject,
+    },
     AnswerSubmitted {
         handle: WireHandle,
     },
@@ -3405,6 +3419,9 @@ pub fn outgoing(input: &ActivityInput, duration: Option<Duration>) -> Outgoing {
             generation: *generation,
         }),
         ActivityInput::Disconnect => live(Live::Disconnect),
+        ActivityInput::Prompted(subject) => live(Live::Prompted {
+            subject: subject.into(),
+        }),
         ActivityInput::AnswerSubmitted { handle } => live(Live::AnswerSubmitted {
             handle: handle.into(),
         }),
@@ -3451,6 +3468,7 @@ fn main_outgoing(input: &Input, duration: Option<Duration>) -> Outgoing {
             replayed: false,
         },
         Input::Revived => Live::Revived,
+        Input::Retired | Input::Joined { .. } => return Outgoing::Local,
         Input::Event(SessionEvent::ToolDraft { id, name, input }) => {
             return Outgoing::ToolDraft {
                 id: id.clone(),
@@ -3612,6 +3630,7 @@ pub fn incoming(
                     generation: *generation,
                 },
                 Live::Disconnect => ActivityInput::Disconnect,
+                Live::Prompted { subject } => ActivityInput::Prompted(subject.try_into().ok()?),
                 Live::AnswerSubmitted { handle } => ActivityInput::AnswerSubmitted {
                     handle: handle.into(),
                 },

@@ -275,6 +275,12 @@ impl Facts {
         self.get(thread)?.pr.reading.as_ref()
     }
 
+    /// Whether an answer about the Thread's PR is on its way.
+    #[cfg(test)]
+    pub fn asking_pr(&self, thread: ThreadKey) -> bool {
+        self.get(thread).is_some_and(|facts| facts.pr.checking)
+    }
+
     /// The watch on the Thread's PR (`pr`), while the Server watches it.
     pub fn watched_pr(&self, thread: ThreadKey) -> Option<&WatchedPr> {
         let pr = self.pr(thread)?;

@@ -17,6 +17,7 @@ target/release/ferrite-bench.exe server-start   # suspect 3
 target/release/ferrite-bench.exe nav-parked     # suspect 4
 target/release/ferrite-bench.exe stamp          # suspect 5
 target/release/ferrite-bench.exe pump-disk      # the Server pump and the disk
+target/release/ferrite-bench.exe provider-lines
 ```
 
 Run it with no arguments for the metrics and their cases (`METRICS` in
@@ -46,6 +47,7 @@ together with its `ferrited`.
 | `nav-parked` | `parked500` and `parked0` parked Threads | The `stream-delta` measurement on the easy transcript. Work done once at window start is timed apart, as `settle_ms`. |
 | `stamp` | `files100k` and `files10` tracked files | One `git_read::checkout_stamp` on a warm cache. `git status` is timed alongside it for scale. |
 | `pump-disk` | `stream`: `stream-delta heavy`. `turns`: 50 prompts, each its own turn of 40 words, 25 ms apart. `steers`: the same prompts sent into one running turn | Each call the Server's pump makes into the disk (`sync`, `rename`, `create`, `log_write`, and `look`, a file asked its time or length): count, median, p95, worst, and how many passed 100 ms (`_stalls`). Also the disk's share of the pump's busy time and of the wall clock, and the longest pump pass. Each call also goes to stderr as `DISKCALL <pump or worker> <call> <ms> <whether a sync of the same log was running>`, and each pass over 100 ms as `SLOWPASS` with how much of it was disk. |
+| `provider-lines` | `claude-stream`, `codex-stream`: 4,000 text deltas of a word each. `claude-tool`, `codex-tool`: 60 tool results of 16 KB to 1.5 MB of text, the median 64 KB | One line as the CLI prints it, taken in by the Session's reader up to the events it sends (`us_per_line_*`), with the allocations that took. The lines are the providers' own captures (`crates/ferrite-engine/tests/fixtures`) with other words, ids and outputs. |
 
 How each metric checks that the work really ran:
 - `stream-delta` and `nav-parked`: every delta must be drawn (read from the frame's text).
@@ -53,6 +55,7 @@ How each metric checks that the work really ran:
 - `server-start`: the API must list N Threads.
 - `stamp`: moving a file's mtime back must change the stamp.
 - `pump-disk`: every delta must be drawn (`stream`), or every prompt must be in the Thread's log at the end (`turns`, `steers`).
+- `provider-lines`: every timed line must send one event. The work line has a digest of every event sent, so two builds that decode alike print the same one.
 
 A miss counts as an error.
 
@@ -69,7 +72,7 @@ What differs from the shipped app:
 - The test clock moves only when the bench steps the window, every 0.5 to 1 ms. The Cockpit's 8 ms pump timer (`PUMP_MS`) fires on the first step after it is due, so a pump can run up to one step late.
 - A test-support build records each frame's debug bounds and text.
 - Nothing is presented to a GPU.
-- Provider JSON parsing is skipped.
+- Provider JSON parsing is skipped (`provider-lines` times it alone).
 - The titlebar has no menus.
 - The fixture Stores are written by the production Engine in one sitting, turn after turn, so a mark (the log checkpoint that can name where a revive starts reading) falls at a turn's end, not on an agent's pace.
 - A cold click is cold for the Server, not for the disk: the run has just copied the log, so the system's file cache holds it.

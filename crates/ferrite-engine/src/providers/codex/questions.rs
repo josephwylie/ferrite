@@ -632,11 +632,11 @@ mod tests {
                 {"title":"Any constraints?"}
             ]
         }}});
-        for event in decoder.parse(&frame.to_string()) {
+        for event in decoder.parse(&frame) {
             apply(&mut activity, event);
         }
         frame["method"] = "item/completed".into();
-        assert!(decoder.parse(&frame.to_string()).is_empty());
+        assert!(decoder.parse(&frame).is_empty());
         assert_eq!(activity.view().main().status(), AgentStatus::Working);
         assert_eq!(
             activity.view().main().transcript().status(),

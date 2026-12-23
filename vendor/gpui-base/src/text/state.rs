@@ -1,7 +1,9 @@
 use futures::Stream as _;
 use std::{
+    cell::RefCell,
     ops::RangeInclusive,
     pin::Pin,
+    rc::Rc,
     sync::{Arc, Mutex},
     task::Poll,
 };
@@ -24,6 +26,7 @@ use crate::{
         fresh::{FreshTally, TextFresh},
         format,
         node::{self, NodeContext},
+        seen_blocks::{Blocks, SeenAs, SeenBlocks},
         selection_adapter::TextViewSelectionAdapter,
     },
     v_flex,
@@ -32,9 +35,10 @@ use crate::{
 const CONTEXT: &'static str = "TextView";
 // Keep coalescing bounded so sustained streams still render intermediate updates.
 const MAX_COALESCED_UPDATES_PER_PARSE: usize = 64;
-// Preserve exact first-layout height for small documents while bounding the
-// amount of source parsed synchronously on the UI thread.
-const MAX_SYNC_FULL_REPLACE_BYTES: usize = 4 * 1024;
+// Preserve exact first-layout height for small documents, and draw appended
+// text in the frame that carried it, while bounding the amount of source
+// parsed synchronously on the UI thread.
+const MAX_SYNC_PARSE_BYTES: usize = 4 * 1024;
 
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys(vec![
@@ -117,6 +121,9 @@ pub struct TextViewState {
     pub(super) fresh: Option<TextFresh>,
     pub(super) fresh_tally: std::cell::RefCell<FreshTally>,
 
+    // Ferrite: the blocks that can stand unbuilt while off screen.
+    seen_blocks: Rc<RefCell<SeenBlocks>>,
+
     pub(super) is_selecting: bool,
     multi_click_selection: Option<TextViewMultiClickSelection>,
     selected_text_override: Option<String>,
@@ -125,6 +132,8 @@ pub struct TextViewState {
     pub(super) selection_adapter: TextViewSelectionAdapter,
 
     pub(super) parsed_content: ParsedContent,
+    /// The revision `parsed_content` holds.
+    parsed_revision: usize,
     /// Content format (markdown / html), used for bounded synchronous parsing
     /// of small full-replace updates.
     format: TextViewFormat,
@@ -164,13 +173,13 @@ impl TextViewState {
                             return;
                         }
                         if parsed_update.baseline_ack {
-                            debug_assert!(parsed_update.full_parse);
                             return;
                         }
 
                         match parsed_update.result {
                             Ok(content) => {
                                 state.parsed_content = *content;
+                                state.parsed_revision = parsed_update.revision;
                                 state.parsed_error = None;
                                 state.compatible_layout_update = parsed_update.selection_compatible;
                             }
@@ -222,10 +231,12 @@ impl TextViewState {
             find_tally: Default::default(),
             fresh: None,
             fresh_tally: Default::default(),
+            seen_blocks: Default::default(),
             is_selecting: false,
             auto_scroll: AutoScroll::default(),
             selection_adapter,
             parsed_content: Default::default(),
+            parsed_revision: 0,
             format,
             parsed_error: None,
             text: text.to_string(),
@@ -324,6 +335,18 @@ impl TextViewState {
         self.increment_update(new_text, true, cx);
     }
 
+    /// The bytes an append of `new_text` parses: it and the last block, which
+    /// it may continue. `None` while the background parser holds text this
+    /// document has not caught up with.
+    fn append_parse_len(&self, new_text: &str) -> Option<usize> {
+        (self.parsed_revision == self.revision).then(|| {
+            let document = &self.parsed_content.document;
+            let parsed = document.source.len();
+            let open = document.blocks.last().and_then(|block| block.span());
+            parsed - open.map_or(parsed, |span| span.start) + new_text.len()
+        })
+    }
+
     pub(crate) fn set_markdown_extensions(
         &mut self,
         markdown_extensions: Arc<MarkdownExtensions>,
@@ -395,18 +418,23 @@ impl TextViewState {
     }
 
     fn increment_update(&mut self, text: &str, append: bool, cx: &mut Context<Self>) {
+        let parse_len = if append {
+            self.append_parse_len(text)
+        } else {
+            Some(text.len())
+        };
         self.revision += 1;
         if !append {
             self.selection_revision = self.selection_revision.wrapping_add(1);
         }
-        let parse_synchronously = !append && text.len() <= MAX_SYNC_FULL_REPLACE_BYTES;
+        let parse_synchronously = parse_len.is_some_and(|len| len <= MAX_SYNC_PARSE_BYTES);
         let update_options = UpdateOptions {
             revision: self.revision,
             append,
-            mode: if append {
-                ParseMode::Compatible
-            } else if parse_synchronously {
+            mode: if parse_synchronously {
                 ParseMode::BaselineAck
+            } else if append {
+                ParseMode::Compatible
             } else {
                 ParseMode::Replace
             },
@@ -414,15 +442,24 @@ impl TextViewState {
             markdown_extensions: self.markdown_extensions.clone(),
         };
 
-        // Keep small full replacements synchronous so their first layout has
-        // the exact content height. Larger replacements use the existing
-        // background parser, bounding synchronous parser input on the UI thread.
+        // Keep small parses synchronous: a full replacement's first layout has
+        // the exact content height, and an append is drawn once, not again
+        // when a background parse lands. Larger ones use the background
+        // parser, bounding synchronous parser input on the UI thread.
         if parse_synchronously {
-            match parse_content(self.format, ParsedContent::default(), &update_options) {
+            let extended = if append {
+                std::mem::take(&mut self.parsed_content)
+            } else {
+                ParsedContent::default()
+            };
+            match parse_content(self.format, extended, &update_options) {
                 Ok(content) => {
                     self.parsed_content = content;
+                    self.parsed_revision = self.revision;
                     self.parsed_error = None;
-                    if !self.is_selecting {
+                    if append {
+                        self.compatible_layout_update = true;
+                    } else if !self.is_selecting {
                         self.reset_selection_and_adapter(cx);
                     }
                 }
@@ -499,6 +536,17 @@ impl TextViewState {
         self.select_all
             || self.multi_click_selection.is_some()
             || self.selected_text_override.is_some()
+    }
+
+    /// Whether something reads the text from what paints, so every block has
+    /// to: a find's marks, a selection, or a range kept from one.
+    fn reads_every_block(&self, cx: &App) -> bool {
+        self.find.is_some()
+            || self.is_selecting
+            || self.select_all
+            || self.multi_click_selection.is_some()
+            || self.selection_adapter.has_selection_snapshot(cx)
+            || !self.selection_adapter.handle().retained_ranges(cx).is_empty()
     }
 
     pub(super) fn stop_auto_scroll(&mut self) {
@@ -628,7 +676,7 @@ pub(crate) enum TextViewMultiClickKind {
 }
 
 impl Render for TextViewState {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = cx.entity();
         let document = self.parsed_content.document.clone();
         let mut node_cx = self.parsed_content.node_cx.clone();
@@ -642,6 +690,7 @@ impl Render for TextViewState {
         node_cx.image_renderer = self.image_renderer.clone();
         node_cx.markdown_extensions = self.markdown_extensions.clone();
         node_cx.style = self.text_view_style.clone();
+        let whole = self.reads_every_block(cx);
 
         v_flex()
             .w_full()
@@ -649,16 +698,20 @@ impl Render for TextViewState {
             // the capped box would hide the overflow the clamp has to measure.
             .when(self.max_lines.is_none(), |this| this.h_full())
             .map(|this| match &mut self.parsed_error {
-                None => this.child(document.render_root(
-                    if self.scrollable {
-                        Some(self.list_state.clone())
-                    } else {
-                        None
+                None if self.scrollable => {
+                    this.child(document.render_list(self.list_state.clone(), &node_cx))
+                }
+                None => this.child(Blocks {
+                    blocks: document.blocks,
+                    node_cx,
+                    seen: self.seen_blocks.clone(),
+                    seen_as: SeenAs {
+                        revision: self.selection_revision,
+                        whole,
+                        counts_fresh: self.fresh.is_some(),
+                        counts_sources: self.selectable,
                     },
-                    &node_cx,
-                    window,
-                    cx,
-                )),
+                }),
                 Some(err) => this.child(
                     v_flex()
                         .gap_1()
@@ -750,7 +803,6 @@ impl Future for UpdateFuture {
                     }
                     _ = self.tx_result.try_send(ParsedUpdate {
                         revision: options.revision,
-                        full_parse: !options.append,
                         selection_compatible: options.mode == ParseMode::Compatible,
                         baseline_ack: options.mode == ParseMode::BaselineAck,
                         result: res.map(Box::new),
@@ -782,7 +834,7 @@ impl UpdateOptions {
         if next.append {
             self.pending_text.push_str(&next.pending_text);
             self.revision = next.revision;
-            if self.mode != ParseMode::Replace {
+            if self.mode != ParseMode::Replace && next.mode == ParseMode::Compatible {
                 self.mode = ParseMode::Compatible;
             }
         } else {
@@ -793,7 +845,6 @@ impl UpdateOptions {
 
 struct ParsedUpdate {
     revision: usize,
-    full_parse: bool,
     selection_compatible: bool,
     baseline_ack: bool,
     // Ferrite (vendor/README.md): boxed. The style knobs made `ParsedContent`
@@ -909,10 +960,10 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         cx.update(crate::init);
-        let markdown = "# x\n\n".repeat(MAX_SYNC_FULL_REPLACE_BYTES / 5 + 1);
-        let html = format!("<p>{}</p>", "x".repeat(MAX_SYNC_FULL_REPLACE_BYTES + 1));
-        assert!(markdown.len() > MAX_SYNC_FULL_REPLACE_BYTES);
-        assert!(html.len() > MAX_SYNC_FULL_REPLACE_BYTES);
+        let markdown = "# x\n\n".repeat(MAX_SYNC_PARSE_BYTES / 5 + 1);
+        let html = format!("<p>{}</p>", "x".repeat(MAX_SYNC_PARSE_BYTES + 1));
+        assert!(markdown.len() > MAX_SYNC_PARSE_BYTES);
+        assert!(html.len() > MAX_SYNC_PARSE_BYTES);
 
         let (markdown_state, html_state) = cx.update(|cx| {
             (
@@ -945,12 +996,54 @@ mod tests {
     }
 
     #[gpui::test]
+    fn append_parses_before_background_executor_runs(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let state = cx.update(|cx| cx.new(|cx| TextViewState::markdown("one\n\ntwo", cx)));
+        cx.run_until_parked();
+        let notified = std::rc::Rc::new(std::cell::Cell::new(0));
+        let _observed = cx.update(|cx| {
+            let notified = notified.clone();
+            cx.observe(&state, move |_, _| notified.set(notified.get() + 1))
+        });
+
+        state.update(cx, |state, cx| {
+            state.push_str(" words", cx);
+            state.push_str(" more", cx);
+            assert_eq!(state.source().as_str(), "one\n\ntwo words more");
+            assert_eq!(state.parsed_content.document.blocks.len(), 2);
+        });
+        cx.run_until_parked();
+
+        assert_eq!(notified.get(), 1, "the background parse asked for a second draw");
+    }
+
+    /// The old text is as long as the new one, so its length does not tell
+    /// that the replacement is still being parsed.
+    #[gpui::test]
+    fn append_waits_for_a_replacement_of_the_same_length(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let paragraphs = |word: &str| format!("{word}\n\n").repeat(MAX_SYNC_PARSE_BYTES / 5 + 1);
+        let state = cx.update(|cx| cx.new(|cx| TextViewState::markdown(&paragraphs("old"), cx)));
+        cx.run_until_parked();
+
+        state.update(cx, |state, cx| {
+            state.set_text(&paragraphs("new"), cx);
+            state.push_str("tail", cx);
+            assert!(state.source().as_str() == paragraphs("old"), "neither has been parsed");
+        });
+        cx.run_until_parked();
+        state.read_with(cx, |state, _| {
+            assert!(state.source().as_str() == paragraphs("new") + "tail");
+        });
+    }
+
+    #[gpui::test]
     fn async_full_replace_then_push_str_preserves_complete_source(cx: &mut TestAppContext) {
         cx.update(crate::init);
         let state = cx.update(|cx| cx.new(|cx| TextViewState::markdown("old", cx)));
         cx.run_until_parked();
 
-        let replacement = "x".repeat(MAX_SYNC_FULL_REPLACE_BYTES + 1);
+        let replacement = "x".repeat(MAX_SYNC_PARSE_BYTES + 1);
         let expected = format!("{replacement} tail");
         state.update(cx, |state, cx| {
             state.set_text(&replacement, cx);

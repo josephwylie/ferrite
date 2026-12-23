@@ -641,6 +641,17 @@ pub fn bindings(platform: Platform) -> Vec<Binding> {
         ("shift-enter".into(), "find::Next", Some(TERMINAL_FIND)),
         ("escape".into(), "find::Close", Some("FindBar")),
         ("escape".into(), "cockpit::CloseDetails", Some("ThreadDetails")),
+        // Words for a pull request, public once sent: ⏎ is a new line, ⌘⏎
+        // sends them and esc gives a reply up, from their buttons too. On
+        // one, ⏎ presses it.
+        ("enter".into(), NO_ACTION, Some("PrWordsCard")),
+        (with_primary("enter"), "pr_words::Send", Some("PrWordsCard")),
+        ("escape".into(), "pr_words::Cancel", Some("PrWordsCard")),
+        ("tab".into(), "pr_words::Next", Some("PrWordsCard")),
+        ("shift-tab".into(), "pr_words::Previous", Some("PrWordsCard")),
+        ("enter".into(), "composer::Newline", Some("PrWords")),
+        (with_primary("enter"), "pr_words::Send", Some("PrWords")),
+        ("escape".into(), "pr_words::Cancel", Some("PrWords")),
     ];
     // The file editor edits as the Composer does: every key of the
     // Composer's own grammar, in its own context, then the keys only a

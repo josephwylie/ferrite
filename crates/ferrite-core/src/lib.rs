@@ -37,6 +37,10 @@ pub mod folder;
 pub mod followup;
 pub mod git_read;
 pub mod header;
+// The Win32 calls are cfg(windows); the pid-selection logic inside is pure
+// and part of the host suite.
+#[cfg(any(windows, test))]
+pub mod job;
 pub mod layout;
 pub mod link;
 pub mod local_server;

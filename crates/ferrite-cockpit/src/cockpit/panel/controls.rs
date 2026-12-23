@@ -373,7 +373,7 @@ impl CockpitView {
     }
 
     pub(in crate::cockpit) fn panel_keys_held(&self, window: &Window, cx: &gpui::App) -> bool {
-        self.panel.keys.contains_focused(window, cx)
+        self.panel.keys.contains_focused(window, cx) || self.pull_request.read(cx).words_hold_keyboard(window, cx)
     }
 
     /// A step along the row from the stop in focus; the ends stop.

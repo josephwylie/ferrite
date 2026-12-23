@@ -22,6 +22,8 @@ mod elicitation;
 pub mod endpoint;
 pub mod handoff;
 pub mod limits;
+#[cfg(any(test, feature = "test-support"))]
+pub mod line_probe;
 mod lines;
 pub(crate) mod listeners;
 pub mod local_servers;
@@ -34,10 +36,6 @@ mod readers;
 mod resume;
 pub mod sign_in;
 pub mod update;
-// The Win32 calls are cfg(windows); the pid-selection logic inside is pure
-// and part of the host suite, like `spawn::cmd_shim`.
-#[cfg(any(windows, test))]
-mod job;
 
 /// The most a provider's line buffer keeps between lines (`lines`), and
 /// the size it returns to once a rare huge line (a large tool result) has

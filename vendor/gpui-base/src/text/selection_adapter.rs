@@ -76,6 +76,7 @@ pub(super) struct TextViewSelectionAdapter {
     text_bounds: Vec<Bounds<Pixels>>,
     projections: Rc<RefCell<Vec<InlineSelectionProjection>>>,
     source_ordinals: HashMap<usize, usize>,
+    next_ordinal: usize,
     layout_revision: Option<usize>,
 }
 
@@ -227,6 +228,7 @@ impl TextViewSelectionAdapter {
             text_bounds: Vec::new(),
             projections,
             source_ordinals: HashMap::new(),
+            next_ordinal: 0,
             layout_revision: None,
         }
     }
@@ -252,6 +254,17 @@ impl TextViewSelectionAdapter {
         // for an offscreen retained document endpoint.
         self.projections.borrow_mut().clear();
         self.source_ordinals.clear();
+        self.next_ordinal = 0;
+    }
+
+    /// The source runs this frame has passed so far.
+    pub(super) fn sources(&self) -> usize {
+        self.next_ordinal
+    }
+
+    /// Pass `count` source runs that do not paint this frame.
+    pub(super) fn skip_sources(&mut self, count: usize) {
+        self.next_ordinal += count;
     }
 
     pub(super) fn register_inline(&mut self, bounds: Vec<Bounds<Pixels>>) {
@@ -259,11 +272,14 @@ impl TextViewSelectionAdapter {
     }
 
     pub(super) fn register_projection(&mut self, mut projection: InlineSelectionProjection) {
-        let next_ordinal = self.source_ordinals.len();
         let ordinal = *self
             .source_ordinals
             .entry(projection.source_root())
-            .or_insert(next_ordinal);
+            .or_insert_with(|| {
+                let ordinal = self.next_ordinal;
+                self.next_ordinal += 1;
+                ordinal
+            });
         projection.set_document_ordinal(ordinal);
         self.projections.borrow_mut().push(projection);
     }
@@ -314,7 +330,7 @@ impl TextViewSelectionAdapter {
         self.source_ordinals
             .get(&source_root)
             .copied()
-            .unwrap_or(self.source_ordinals.len())
+            .unwrap_or(self.next_ordinal)
     }
 
     pub(super) fn set_local_selection(&self, active: bool, cx: &mut App) {

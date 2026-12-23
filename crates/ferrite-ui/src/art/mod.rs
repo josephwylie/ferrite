@@ -18,11 +18,12 @@ mod layer;
 
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
+    rc::Rc,
     sync::{Arc, LazyLock, Mutex},
 };
 
-use field::{Canvas, Field, STREAM};
+use field::{Canvas, Cell, Field, STREAM};
 use gpui::{
     font, px, rgb, AtlasTextureId, AtlasTextureKind, AtlasTile, Bounds, ContentMask, CustomShader,
     DevicePixels, Font, FontId, GlyphId, Hsla, Pixels, Point, SharedString, Styled, TextRun,
@@ -144,7 +145,9 @@ impl GlyphArt {
         true
     }
 
-    /// The field on the CPU, one glyph sprite per lit cell.
+    /// The field on the CPU, one glyph sprite per lit cell, in one layer:
+    /// the glyphs of a canvas need no order among themselves, and finding
+    /// each one's costs more than painting it.
     fn paint_sprites(&self, bounds: Bounds<Pixels>, window: &mut Window) {
         let font_size = px(self.canvas.glyph);
         let (font_id, glyphs) = stream_glyphs(window, font_size);
@@ -153,14 +156,41 @@ impl GlyphArt {
         let baseline = baseline(grid.glyph);
         let inks: [Hsla; 3] = theme::ART.inks.map(|ink| rgb(ink).into());
         let opacity = self.opacity();
-        for cell in field::cells(self.field, grid, self.time) {
-            let origin = Point::new(
-                bounds.origin.x + px((cell.col as f64 * cw) as f32),
-                bounds.origin.y + px((cell.row as f64 * ch + baseline) as f32),
-            );
-            let color = inks[cell.tone as usize].opacity(cell.alpha as f32 * opacity);
-            let _ = window.paint_glyph(origin, font_id, glyphs[cell.glyph], font_size, color);
+        let cells = self.cells(grid);
+        window.paint_layer(bounds, |window| {
+            for cell in cells.iter() {
+                let origin = Point::new(
+                    bounds.origin.x + px((cell.col as f64 * cw) as f32),
+                    bounds.origin.y + px((cell.row as f64 * ch + baseline) as f32),
+                );
+                let color = inks[cell.tone as usize].opacity(cell.alpha as f32 * opacity);
+                let _ = window.paint_glyph(origin, font_id, glyphs[cell.glyph], font_size, color);
+            }
+        });
+    }
+
+    /// The lit cells over `grid`. The last few used are kept: a still wash
+    /// asks for the same ones every frame.
+    fn cells(&self, grid: Canvas) -> Rc<[Cell]> {
+        type Key = (Field, Canvas, f64);
+        const KEPT: usize = 8;
+        thread_local! {
+            static MEMO: RefCell<VecDeque<(Key, Rc<[Cell]>)>> = RefCell::default();
         }
+        let key = (self.field, grid, self.time);
+        MEMO.with_borrow_mut(|memo| {
+            let cells = memo
+                .iter()
+                .position(|(kept, _)| *kept == key)
+                .and_then(|at| memo.remove(at))
+                .map_or_else(
+                    || field::cells(self.field, grid, self.time).collect(),
+                    |(_, cells)| cells,
+                );
+            memo.push_front((key, cells.clone()));
+            memo.truncate(KEPT);
+            cells
+        })
     }
 }
 
