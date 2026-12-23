@@ -27,7 +27,7 @@ struct Speaker {
 
 /// What it makes up: results that land long after their call, work in the background, retractions,
 /// repeated messages, Subagents renamed halfway, rewinds and resets.
-pub(super) struct World {
+pub(crate) struct World {
     writer: ThreadWriter,
     rng: Rng,
     minted: u64,
@@ -37,7 +37,7 @@ pub(super) struct World {
 }
 
 impl World {
-    pub(super) fn write(store: &Store, seed: u64, turns: usize) -> ThreadId {
+    pub(crate) fn write(store: &Store, seed: u64, turns: usize) -> ThreadId {
         let binding = WorkspaceBinding::Main {
             checkout: "/fixture/repo".into(),
         };

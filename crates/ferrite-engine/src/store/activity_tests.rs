@@ -461,6 +461,7 @@ fn handover_excludes_child_prompts_and_text_and_reconciles_main_item_snapshots()
 fn schema_eight_upgrade_retains_main_history_before_new_attributed_facts() {
     let (store, thread, writer) = store();
     drop(writer);
+    store.settle_all();
     let old = concat!(
         "{\"schema\":8,\"provider\":\"claude\",\"effort\":\"high\"}\n",
         "{\"type\":\"init\",\"session_id\":\"old-main\",\"model\":\"model\"}\n",

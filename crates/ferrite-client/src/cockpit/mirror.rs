@@ -1,4 +1,4 @@
-//! One open Thread as a window holds it (ADR 0025, ADR 0060): the newest page
+//! One open Thread as a window holds it (ADR 0025, ADR 0061): the newest page
 //! of its history and whatever older ones its Panes look at, and the Thread's
 //! state from its latest `thread` message. What `ThreadView` reads, the window
 //! draws.

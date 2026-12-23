@@ -10,7 +10,7 @@ use ferrite_core::{SessionEvent, ThreadId, ToolResult};
 
 use crate::fixture::{self, Built, Feeds};
 use crate::window::{self, Served, ServerProcess, Window};
-use crate::{median, Sample};
+use crate::{median, threads, Sample};
 
 pub fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1_000.0
@@ -575,8 +575,11 @@ pub fn switch(kept: PathBuf, before: Before) -> Sample {
         sample.errors += 1;
     }
     window.shot("switch-before");
-    let opened = (before == Before::Parked).then(|| std::thread::spawn(move || first_open(witness, long)));
     let this = std::process::id();
+    let opened = (before == Before::Parked).then(|| {
+        let load = threads::Load::of(server.id());
+        std::thread::spawn(move || (first_open(witness, long), load.busiest_ms()))
+    });
     sample.set("server_before_ws_mb", server.working_set_mb("WorkingSet64"));
     sample.set("window_before_ws_mb", window::working_set_mb(this, "WorkingSet64"));
     let started = Instant::now();
@@ -591,8 +594,12 @@ pub fn switch(kept: PathBuf, before: Before) -> Sample {
         sample.set("window_after_ws_mb", window::working_set_mb(this, "WorkingSet64"));
         sample.set("server_peak_ws_mb", server.working_set_mb("PeakWorkingSet64"));
         if let Some(opened) = opened {
-            match opened.join().expect("the witness").and_then(|at| at.checked_duration_since(started)) {
-                Some(load) => sample.set("server_load_ms", ms(load)),
+            let (at, busiest) = opened.join().expect("the witness");
+            match at.and_then(|at| at.checked_duration_since(started)) {
+                Some(load) => {
+                    sample.set("server_load_ms", ms(load));
+                    sample.set("server_load_thread_cpu_ms", busiest);
+                }
                 None => {
                     eprintln!("bench: the Server did not open the long Thread after the click");
                     sample.errors += 1;
@@ -730,6 +737,106 @@ pub fn link_bytes(behind: bool) -> Sample {
     sample
 }
 
+/// How soon after the last a key of a search is typed.
+const SEARCH_PACE: Duration = Duration::from_millis(120);
+
+/// Step `window` until `done` or a minute passes: how long that took, and
+/// the longest step.
+fn until(window: &mut Window, mut done: impl FnMut(&mut Window) -> bool) -> Option<(Duration, Duration)> {
+    let (started, mut longest) = (Instant::now(), Duration::ZERO);
+    while started.elapsed() < Duration::from_secs(60) {
+        longest = longest.max(window.step().busy());
+        if done(window) {
+            return Some((started.elapsed(), longest));
+        }
+        std::thread::sleep(Duration::from_micros(500));
+    }
+    None
+}
+
+pub fn search(kept: PathBuf) -> Sample {
+    let built = Built::load(&kept);
+    let log_bytes: u64 = built.threads.iter().map(|(_, _, bytes)| bytes).sum();
+    let (long, ..) = *built.threads.last().unwrap();
+    let store = fixture::scratch("search").join("threads");
+    fixture::copy_dir(&kept.join("threads"), &store);
+    let server = ServerProcess::start(&store);
+    window_welcome(&store, Instant::now()).expect("the Server never answered");
+    let mut core = window::attach(&store);
+    let shown = core
+        .open(core.first_machine(), Provider::Claude, WorkspaceChoice::Main { checkout: fixture::checkout() })
+        .expect("open the shown Thread");
+    core.focus_thread(shown);
+    let mut other = window::attach(&store);
+    let mut window = Window::open(core);
+    window.run_for(Duration::from_millis(1_500));
+    let mut sample = Sample::default();
+    sample.set("server_before_ws_mb", server.working_set_mb("WorkingSet64"));
+    // What only the long Thread's middle says.
+    let words = fixture::marker(100).to_lowercase();
+    let lists = |window: &mut Window| !window.text("palette-section-messages").is_empty();
+
+    window.press(if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" });
+    window.run_for(Duration::from_millis(300));
+    window.press(&words[..1]);
+    window.press(&words[1..2]);
+    let Some((first, mut longest)) = until(&mut window, lists) else {
+        eprintln!("bench: the first search listed nothing");
+        sample.errors += 1;
+        return sample;
+    };
+    sample.set("first_answer_ms", ms(first));
+    sample.set("first_longest_step_ms", ms(longest));
+    window.shot("search-first");
+
+    // Each later key, as a window typing sees it and as another client's ask
+    // of the same words does.
+    let mut answers = Vec::new();
+    for at in 2..words.len() {
+        window.press(&words[at..=at]);
+        let typed = Instant::now();
+        while typed.elapsed() < SEARCH_PACE {
+            longest = longest.max(window.step().busy());
+            std::thread::sleep(Duration::from_micros(500));
+        }
+        let asked = Instant::now();
+        let request = ferrite_core::search::Request::Find { query: words[..=at].into() };
+        let mut ask = other.search(other.first_machine(), request);
+        ferrite_core::doorbell::until("a search was never answered", || {
+            other.pump();
+            ask.answer().is_some_and(|answer| {
+                answer.expect("an answer");
+                true
+            })
+        });
+        answers.push(ms(asked.elapsed()));
+    }
+    sample.set("later_answer_ms", crate::median(&answers));
+    sample.set("later_worst_answer_ms", answers.iter().copied().fold(0., f64::max));
+    sample.set("typing_longest_step_ms", ms(longest));
+    window.shot("search-typed");
+    sample.set("server_after_ws_mb", server.working_set_mb("WorkingSet64"));
+
+    window.press("enter");
+    // The marked answer has another under it, so the whole Pane is read, once
+    // the palette, which says the words too, is off it.
+    let (pane, marker) = (format!("pane-body-{long}"), fixture::marker(100));
+    let landed = until(&mut window, |window| {
+        window.text("palette").is_empty() && window.text(&pane).iter().any(|line| line.contains(&marker))
+    });
+    match landed {
+        Some((landed, longest)) => {
+            sample.set("jump_ms", ms(landed));
+            sample.set("jump_longest_step_ms", ms(longest));
+        }
+        None => sample.errors += 1,
+    }
+    window.run_for(Duration::from_millis(500));
+    window.shot("search-landed");
+    sample.work = format!("{} Threads, {log_bytes} bytes, {} keys, went to {words} in Thread {long}", built.threads.len(), words.len());
+    sample
+}
+
 /// When the Server first tells `witness` of `thread` as an open Thread: its
 /// log is read and replayed by then.
 fn first_open(witness: ferrite_core::link::Attached, thread: ThreadId) -> Option<Instant> {
@@ -825,7 +932,7 @@ pub fn server_start(kept: PathBuf) -> Sample {
     )
     .expect("an Engine");
     sample.set("inproc_engine_new_ms", ms(made.elapsed()));
-    let revived = Instant::now();
+    let (revived, busy) = (Instant::now(), threads::own_ms());
     engine.set_watched(Default::default());
     let mut each = Vec::new();
     for thread in &reopen {
@@ -838,6 +945,7 @@ pub fn server_start(kept: PathBuf) -> Sample {
         each.push(ms(one.elapsed()));
     }
     sample.set("inproc_revive_all_ms", ms(revived.elapsed()));
+    sample.set("inproc_revive_cpu_ms", threads::own_ms() - busy);
     if !each.is_empty() {
         sample.set("inproc_revive_each_ms", median(&each));
     }

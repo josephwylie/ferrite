@@ -45,7 +45,7 @@ impl handoff::Successor for InProcess {
     }
 
     fn taken(&mut self, file: &Path) -> io::Result<()> {
-        let taken = handoff::take(file, None);
+        let taken = handoff::take(file, Some(std::process::id()))?;
         self.relaunched
             .send(Relaunched {
                 executable: self.executable.clone(),
@@ -293,6 +293,132 @@ fn a_restart_that_cannot_relaunch_carries_on_here() {
     assert!(handoffs(&harness.dir).is_empty(), "no hand-off is left behind");
     window.command(5, Op::Stop { when: When::Now });
     assert_eq!(harness.server.join().unwrap(), 0);
+}
+
+/// A hand-off as the build before the Server opened a Thread by pages wrote
+/// it (`main` at 4bf08d4aa): the first test above run there to its restart,
+/// its file and its Store copied as its successor was given it. The Store's
+/// path reads `@STORE@`.
+const HANDED_OVER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/tests/fixtures/handoff-v1");
+
+/// An update to this build from that one hands over the turn that runs: the
+/// window opens the Thread there, the question asked there is answered here,
+/// and the turn goes on to its end.
+#[test]
+fn a_server_before_pages_hands_its_running_turn_to_this_one() {
+    let dir = scratch("handover-before-pages");
+    let (store, written) = (dir.join("threads"), Path::new(HANDED_OVER));
+    std::fs::create_dir_all(store.join("1")).unwrap();
+    for file in ["log.jsonl", "queue.json", "announced.json"] {
+        let file = Path::new("1").join(file);
+        std::fs::copy(written.join("store").join(&file), store.join(file)).unwrap();
+    }
+    let path = serde_json::to_string(&store).unwrap();
+    let handoff = std::fs::read_to_string(written.join("handoff.json")).unwrap();
+    let file = dir.join("handoff.json");
+    std::fs::write(&file, handoff.replace("@STORE@", path.trim_matches('"'))).unwrap();
+    let taken = handoff::take(&file, Some(std::process::id())).unwrap();
+    assert!(!file.exists(), "it says it took it");
+
+    let (spawn, sessions) = Spawn::new(None);
+    let (provider, pipe) = doorbell::channel();
+    spawn.parked.pipes.lock().unwrap().insert(0, pipe);
+    let peers = Arc::new(crate::peers::Peers::new(dir.clone()));
+    let base = store.clone();
+    let harness = launch(dir.clone(), &base, (spawn, sessions), peers, taken, Tuning::default(), Box::new(|_| {}));
+
+    let thread = ThreadId::new(1);
+    let mut window = attach(&harness.address);
+    window.watch(thread);
+    window.until(heard(thread, "BEFORE-RESTART"));
+    provider.send(text("AFTER-RESTART ")).unwrap();
+    window.until(heard(thread, "AFTER-RESTART"));
+    let handle = pending_handle(&mut window, thread, None);
+    let answered = window.command(2, allow(thread, &handle));
+    assert!(matches!(answered, ServerMessage::Reply { error: None, .. }), "{answered:?}");
+    assert_eq!(harness.answers.lock().unwrap().len(), 1, "it reached the provider");
+    provider.send(turn_ended()).unwrap();
+    window.command(3, Op::Send { thread, text: "again".into(), prompt_id: None });
+    assert_eq!(told_prompts(&harness, 1), ["again"], "the same agent goes on");
+    window.command(4, Op::Stop { when: When::Now });
+    assert_eq!(harness.server.join().unwrap(), 0);
+    for text in ["BEFORE-RESTART", "AFTER-RESTART", "\"type\":\"turn_ended\""] {
+        assert_eq!(logged(&dir, thread, text), 1, "{text} logged once");
+    }
+}
+
+/// A successor that changes the hand-off to `written` before it reads it.
+struct Refusing {
+    written: fn(&mut serde_json::Value),
+    process: InProcess,
+}
+
+impl handoff::Successor for Refusing {
+    fn transfer(&self, handoff: &EngineHandoff) -> io::Result<EngineHandoff<Transferred>> {
+        self.process.transfer(handoff)
+    }
+    fn predecessor(&self) -> io::Result<Option<Transferred>> {
+        Ok(None)
+    }
+    fn taken(&mut self, file: &Path) -> io::Result<()> {
+        let mut handoff = serde_json::from_slice(&std::fs::read(file)?)?;
+        (self.written)(&mut handoff);
+        std::fs::write(file, serde_json::to_vec(&handoff)?)?;
+        self.process.taken(file)
+    }
+    fn replace(&mut self, _: &EngineHandoff) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A successor that cannot read all of what it is handed takes nothing on:
+/// not a version it does not know, nor logs of a schema after its own, nor a
+/// Thread's record or its agent's that does not read. The Server it would replace carries
+/// on, and no agent stops.
+#[test]
+fn a_hand_off_its_successor_cannot_read_ends_no_agent() {
+    let unreadable: [(&str, fn(&mut serde_json::Value)); 4] = [
+        ("version", |it| it["version"] = 99.into()),
+        ("schema", |it| it["log_schema"] = 9_999.into()),
+        ("record", |it| {
+            it["engine"]["threads"][0]["carried"]["live"]["held"] = "?".into();
+        }),
+        ("adapter", |it| {
+            let process = serde_json::json!({ "pid": 0, "process": 0, "job": 0, "stdin": 0, "stdout": 0, "stderr": 0 });
+            let cli = serde_json::json!({ "provider": "codex", "process": process, "unread": [], "adapter": { "queue": 7 } });
+            it["engine"]["threads"][0]["session"] = serde_json::json!({ "Cli": cli });
+        }),
+    ];
+    for (name, written) in unreadable {
+        let (relaunches, relaunched) = mpsc::channel();
+        let harness = serve_configured(
+            scratch(&format!("handover-unread-{name}")),
+            None,
+            Tuning::default(),
+            Box::new(move |server| {
+                server.relaunch = Box::new(move |executable: &Path, _: &Path| {
+                    let process = InProcess {
+                        executable: executable.to_owned(),
+                        relaunched: relaunches.clone(),
+                    };
+                    Ok(Box::new(Refusing { written, process }) as Box<dyn handoff::Successor>)
+                });
+            }),
+        );
+        let mut window = attach(&harness.address);
+        let (thread, provider) = open(&mut window, &harness);
+        window.watch(thread);
+        window.command(2, Op::Send { thread, text: "go".into(), prompt_id: None });
+        told_prompts(&harness, 1);
+        window.command(3, Op::Restart { when: When::Now });
+        window.until(|window| !window.notices.is_empty());
+        assert!(relaunched.try_recv().is_err(), "{name}: nothing was taken on");
+        assert!(handoffs(&harness.dir).is_empty(), "{name}: no hand-off is left behind");
+        provider.send(text("STILL HERE")).unwrap();
+        window.until(heard(thread, "STILL HERE"));
+        window.command(4, Op::Stop { when: When::Now });
+        assert_eq!(harness.server.join().unwrap(), 0);
+    }
 }
 
 /// A Thread that still cannot be frozen when the quiesce runs out is left

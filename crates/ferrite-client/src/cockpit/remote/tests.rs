@@ -286,9 +286,9 @@ fn said(thread: ThreadId, seq: u64, text: &str) -> ServerMessage {
     ServerMessage::Input { thread, heard: WireHeard::new(seq, 0, place, input) }
 }
 
-/// A window on the Server for `store`, and the Thread it serves.
+/// A window on the Server for `store`, which draws the Thread it serves.
 fn window_on(store: &std::path::Path) -> (super::super::Cockpit, ThreadKey) {
-    let window = super::super::Cockpit::attach(Attach {
+    let mut window = super::super::Cockpit::attach(Attach {
         store: store.to_path_buf(),
         server: Endpoint::Local {
             executable: "/bin/false".into(),
@@ -308,6 +308,7 @@ fn window_on(store: &std::path::Path) -> (super::super::Cockpit, ThreadKey) {
             thread: ThreadId::new(1),
         })
         .unwrap();
+    window.draws_transcripts([thread]);
     (window, thread)
 }
 
@@ -1930,6 +1931,43 @@ fn a_server_no_machine_reached_says_a_start_command_waits_for_its_add() {
 
     let (kept, _) = walk("endpoint-walk-off-plain", ON_THE_NETWORK, None, elsewhere_unreached, elsewhere_unreached);
     assert_eq!(kept.unwrap_err().to_string(), "gpu did not answer at http://127.0.0.1:8080: connection refused.", "no start command, nothing more");
+}
+
+/// A Server from before search refuses the ask, and holds up no other's
+/// answer.
+#[test]
+fn a_search_asks_each_machine_and_an_older_server_refuses() {
+    use ferrite_core::search::{Reply, Request};
+    fn searches(op: &Op) -> Option<Result<Done, WireError>> {
+        matches!(op, Op::Search { .. }).then(|| Ok(Done::Search { reply: Reply::Found(Default::default()) }))
+    }
+    fn older(op: &Op) -> Option<Result<Done, WireError>> {
+        matches!(op, Op::Search { .. }).then(|| {
+            Err(WireError {
+                code: ErrorCode::Unsupported,
+                message: "unsupported".into(),
+            })
+        })
+    }
+    let (mut window, _taken, stores) = two_machines("search-older", searches, older);
+    let machines: Vec<_> = window.machines().collect();
+    let mut answers = machines.into_iter().map(|machine| {
+        let mut ask = window.search(machine, Request::Find { query: "port".into() });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(Instant::now() < deadline, "timed out");
+            window.pump();
+            if let Some(answer) = ask.answer() {
+                return answer;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    assert_eq!(answers.next().unwrap().unwrap(), Reply::Found(Default::default()));
+    assert_eq!(answers.next().unwrap().unwrap_err().kind(), io::ErrorKind::Unsupported);
+    for store in stores {
+        let _ = std::fs::remove_dir_all(store);
+    }
 }
 
 /// A Server that found one model server listening on its computer, and

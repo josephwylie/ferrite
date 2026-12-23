@@ -68,6 +68,7 @@ pub mod replies;
 pub mod repository;
 pub mod roster;
 pub mod runtime_mode;
+pub mod search;
 pub mod self_update;
 pub mod server;
 pub mod session_file;

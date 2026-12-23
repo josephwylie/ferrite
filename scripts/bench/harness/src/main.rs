@@ -2,6 +2,7 @@ mod fixture;
 mod pump_disk;
 mod lines;
 mod scenarios;
+mod threads;
 mod window;
 
 use std::collections::BTreeMap;
@@ -253,6 +254,15 @@ const METRICS: &[Metric] = &[
                 run: || scenarios::idle(10),
             },
         ],
+    },
+    Metric {
+        name: "search",
+        what: "words typed into the palette to the messages that say them, and the jump to one",
+        cases: &[Case {
+            name: "400mb",
+            what: "`switch child180mb`'s Thread and 200 parked ones, 400 MB of logs; the Server just started",
+            run: || scenarios::search(fixture::many_histories()),
+        }],
     },
     Metric {
         name: "provider-lines",

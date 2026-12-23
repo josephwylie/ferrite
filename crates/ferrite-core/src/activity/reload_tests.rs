@@ -409,3 +409,45 @@ fn a_prompt_to_an_opened_subagent_begins_a_turn_only_once_it_finished() {
         asked(&[("compile", false), ("quickly", true)])
     );
 }
+
+fn delta(text: &str) -> ExecutionEvent {
+    ExecutionEvent::TextDelta { text: text.into() }
+}
+
+/// What Main says, a row each, and its Markdown.
+#[track_caller]
+fn said(thread: &Lived) -> Vec<String> {
+    thread.rows(&Subject::Main);
+    let subject = thread.live.view().subject(&Subject::Main).unwrap();
+    let blocks = subject.transcript().blocks().iter();
+    blocks.filter_map(|block| block.markdown.clone()).collect()
+}
+
+/// The blank lines after a paragraph are its own until something else is said,
+/// so a cut leaves it the row they land on. They never land on one before.
+#[test]
+fn blank_lines_go_to_the_paragraph_they_follow_and_no_other() {
+    let mut thread = Lived::new();
+    let unfinished = |thread: &Lived| {
+        let main = thread.live.view().subject(&Subject::Main).unwrap();
+        main.transcript().unfinished()
+    };
+    thread.event(says("one", delta("- Built.\n\n")));
+    assert!(unfinished(&thread));
+    thread.event(says("one", delta("\n")));
+    assert_eq!(said(&thread), ["- Built.\n\n\n"]);
+    thread.event(SessionEvent::ContentBoundary);
+    assert!(!unfinished(&thread));
+    thread.event(says("one", delta("\n\n")));
+    assert_eq!(said(&thread), ["- Built.\n\n\n"]);
+}
+
+/// A line of no item between two is not what parts them, nor what joins them.
+#[test]
+fn what_a_call_leaves_between_two_items_does_not_join_them() {
+    let mut thread = Lived::new();
+    thread.event(says("one", delta("Built.")));
+    thread.event(SessionEvent::FileChanges { id: "gone".into(), edits: Vec::new() });
+    thread.event(says("two", delta("Tested.")));
+    assert_eq!(said(&thread), ["Built.", "Tested."]);
+}

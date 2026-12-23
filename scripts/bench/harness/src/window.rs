@@ -70,6 +70,10 @@ impl ServerProcess {
         let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
     }
 
+    pub fn id(&self) -> u32 {
+        self.0.id()
+    }
+
     pub fn working_set_mb(&self, counter: &str) -> f64 {
         working_set_mb(self.0.id(), counter)
     }

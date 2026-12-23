@@ -593,6 +593,142 @@ fn a_thread_continued_by_another_engine_reads_as_one_that_never_stopped() {
     assert_eq!(told.answers.len(), 1);
 }
 
+/// Where the hand-off of the last build before this Thread was opened from
+/// pages lies (`tests/fixtures/handoff-v1`), as `main` at 4bf08d4aa wrote
+/// it: `before` run there on a Codex Thread with two turns behind it (1),
+/// beside an idle one let go to its digest (2), then frozen, transferred and
+/// written down. Its Store's path reads `@STORE@`.
+const HANDED_OVER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/handoff-v1");
+
+/// That hand-off, taken in from the Store in `dir`, its two processes
+/// running on.
+fn taken_in(dir: PathBuf) -> Run {
+    let at = chrono::DateTime::parse_from_rfc3339("2026-12-24T12:00:10+11:00").unwrap();
+    let clock = ThreadFixture::install(at.with_timezone(&chrono::Local));
+    let written = fs::read_to_string(format!("{HANDED_OVER}/handoff.json")).unwrap();
+    let store = serde_json::to_string(&dir).unwrap();
+    let written = written.replace("@STORE@", store.trim_matches('"'));
+    serde_json::from_str::<EngineHandoff<Transferred>>(&written).unwrap().check().unwrap();
+    let handoff = adopted(&written);
+
+    let processes = Processes::default();
+    let (spawn, gate) = Spawn::new(&processes);
+    for _ in 0..2 {
+        let mut started = spawn.started();
+        started.freeze().unwrap();
+    }
+    let (mut engine, failures) =
+        Engine::try_continue(Store::open(&dir).unwrap(), Box::new(spawn), Box::new(handoff::RefuseGiven), handoff)
+            .unwrap();
+    assert!(failures.is_empty(), "every Session thaws: {failures:?}");
+    let thread = ThreadId::new(1);
+    let told = engine.take_messages();
+    let input = |message: &ServerMessage| matches!(message, ServerMessage::Input { .. });
+    assert!(!told.iter().any(input), "nothing of the hand-over is told");
+    let mirror = Mirror::of(thread, &mut engine);
+    assert_eq!(mirror.seq, 33, "what the old Server told its windows last");
+    Run { engine, processes, gate, dir, thread, mirror, clock }
+}
+
+/// Its agents run on in the Engine that took them: nothing was cut short,
+/// all it held is held, and the turn goes on to its end.
+fn runs_on(mut run: Run) {
+    let idle = ThreadId::new(2);
+    let held = |run: &Run, thread| run.engine.threads[&thread].prompt_history.entries().to_vec();
+    assert_eq!(held(&run, run.thread), ["first prompt", "second prompt", "build it"]);
+    assert_eq!(held(&run, idle), ["asked long ago"]);
+    assert!(!run.engine.threads[&idle].held, "still let go to its digest");
+    let state = &run.engine.threads[&run.thread];
+    assert!(state.session.is_some() && state.managed_subagents["sub-1"].session.is_some());
+    let view = state.activity.view();
+    assert!(view.main().busy(), "mid-turn");
+    let working = view.children().iter().filter(|child| child.status() == AgentStatus::Working).count();
+    assert_eq!(working, 2);
+
+    let decision = run.decision();
+    after(&mut run, &decision);
+    assert_eq!(run.mirror.inputs[0].0, 34, "what follows follows what was told");
+    let (_, _, answers) = run.processes.told(0);
+    assert_eq!(answers.len(), 1, "the answer reached the provider that asked");
+    let view = run.engine.threads[&run.thread].activity.view();
+    assert_eq!(view.main().reply().as_deref(), Some(" done."));
+    assert_eq!(view.main().transcript().turn_outcome(), Some(&TurnOutcome::Completed));
+    let settled = view.children().iter().all(|child| child.status() == AgentStatus::Idle);
+    assert!(settled, "what its Subagents said since is heard");
+    let log = fs::read_to_string(log_path(&run.dir, run.thread)).unwrap();
+    assert_eq!(log.matches("\"type\":\"turn_ended\"").count(), 3, "each turn ends once: {log}");
+}
+
+/// An update to this build from the last one that knew no pages loses no
+/// agent: what it does not say is read off the log.
+#[test]
+fn a_hand_off_of_the_build_before_pages_is_taken_in_with_its_agents_running() {
+    let dir = scratch("before-pages");
+    copy_dir(&Path::new(HANDED_OVER).join("store"), &dir);
+    runs_on(taken_in(dir));
+}
+
+/// So does one over logs this build rewrites as it opens them: no place in
+/// the old file is one in the new.
+#[test]
+fn a_hand_off_over_logs_of_the_schema_before_is_taken_in_with_its_agents_running() {
+    let dir = scratch("before-schema");
+    copy_dir(&Path::new(HANDED_OVER).join("store"), &dir);
+    let of = |schema: u32| format!("{{\"schema\":{schema},");
+    let now = ferrite_core::thread_log::SCHEMA_VERSION;
+    for thread in [1, 2] {
+        let log = log_path(&dir, ThreadId::new(thread));
+        let text = fs::read_to_string(&log).unwrap();
+        let (_, rest) = text.split_once(',').unwrap();
+        fs::write(&log, of(now - 1) + rest).unwrap();
+    }
+    let run = taken_in(dir);
+    let log = fs::read_to_string(log_path(&run.dir, run.thread)).unwrap();
+    assert!(log.starts_with(&of(now)), "it was rewritten");
+    runs_on(run);
+}
+
+/// The build before pages takes in what this one hands over, so a rollback
+/// loses no agent either: all it reads is there, each as what it was. What
+/// this build added it passes over.
+#[test]
+fn the_build_before_pages_reads_what_this_one_hands_over() {
+    let (origin, thread) = parked_thread("rollback");
+    let mut run = Run::open(&origin, scratch("rollback-run"), thread, chrono::Local::now());
+    before(&mut run);
+    let ours: Value = serde_json::from_str(&written(&run.engine.freeze().handoff)).unwrap();
+    let theirs = fs::read_to_string(format!("{HANDED_OVER}/handoff.json")).unwrap();
+    let theirs: Value = serde_json::from_str(&theirs).unwrap();
+    lacks_nothing("handoff", &ours, &theirs);
+}
+
+/// Every key of `theirs` is in `ours`, over a value of the same kind.
+fn lacks_nothing(path: &str, ours: &Value, theirs: &Value) {
+    match (ours, theirs) {
+        (Value::Object(ours), Value::Object(theirs)) => {
+            for (key, theirs) in theirs {
+                // By call, Thread and client id, and the one field it defaults.
+                let named = key.starts_with("earlier-") || key.starts_with(char::is_numeric) || key == "went_on";
+                match ours.get(key) {
+                    Some(ours) => lacks_nothing(&format!("{path}.{key}"), ours, theirs),
+                    None => assert!(named, "{path}.{key} is missing"),
+                }
+            }
+        }
+        (Value::Array(ours), Value::Array(theirs)) => {
+            for (at, (ours, theirs)) in ours.iter().zip(theirs).enumerate() {
+                lacks_nothing(&format!("{path}[{at}]"), ours, theirs);
+            }
+        }
+        (Value::Null, _) | (_, Value::Null) => {}
+        _ => assert_eq!(
+            std::mem::discriminant(ours),
+            std::mem::discriminant(theirs),
+            "{path}: {ours} for {theirs}"
+        ),
+    }
+}
+
 /// A restart that fails continues here: the Engine thaws what it froze,
 /// and its Thread reads as one that never stopped.
 #[test]
@@ -625,7 +761,7 @@ fn a_thread_continued_by_its_own_engine_reads_as_one_that_never_stopped() {
 fn a_question_that_waits_is_drawn_once_by_a_window_that_opens() {
     let (origin, thread) = parked_thread("asks");
     let mut run = Run::open(&origin, scratch("asks-watched"), thread, chrono::Local::now());
-    run.engine.send(thread, "build it".into());
+    let _ = run.engine.send(thread, "build it".into());
     run.started();
     run.say(0, SessionEvent::DecisionRequested {
         decision: Decision {
@@ -849,8 +985,8 @@ fn left_out_alone(run: &mut Run, thread: ThreadId, beside: ThreadId) {
         matches!(left[..], [(id, Unfreezable::Record(_))] if id == thread),
         "{left:?}"
     );
-    let handoff = through_json(handoff);
-    assert_eq!(handoff.threads().collect::<Vec<_>>(), vec![beside]);
+    let read = adopted(&written(&handoff));
+    assert_eq!(read.threads().collect::<Vec<_>>(), vec![beside]);
     assert!(run.engine.thaw(handoff).is_empty(), "it thaws");
 }
 
@@ -993,6 +1129,15 @@ fn same(path: &str, actual: &Value, expected: &Value) {
 /// The hand-off as a successor reads it: transferred, written down, read
 /// and adopted.
 fn through_json(handoff: EngineHandoff) -> EngineHandoff {
+    let written = written(&handoff);
+    // The same descriptors, which `exec` would have left open.
+    #[cfg(unix)]
+    std::mem::forget(handoff);
+    adopted(&written)
+}
+
+/// `handoff` as this process, its successor, reads it.
+pub(super) fn written(handoff: &EngineHandoff) -> String {
     #[cfg(windows)]
     let transferred = {
         use std::os::windows::io::BorrowedHandle;
@@ -1003,14 +1148,12 @@ fn through_json(handoff: EngineHandoff) -> EngineHandoff {
         handoff.transfer(this).unwrap()
     };
     #[cfg(unix)]
-    let transferred = {
-        let transferred = handoff.transfer();
-        // The same descriptors, which `exec` would have left open.
-        std::mem::forget(handoff);
-        transferred
-    };
-    let written = serde_json::to_string(&transferred).unwrap();
-    let read: EngineHandoff<Transferred> = serde_json::from_str(&written).unwrap();
+    let transferred = handoff.transfer();
+    serde_json::to_string(&transferred).unwrap()
+}
+
+pub(super) fn adopted(written: &str) -> EngineHandoff {
+    let read: EngineHandoff<Transferred> = serde_json::from_str(written).unwrap();
     // SAFETY: every handle it names was transferred into this process for
     // it, and nothing else here owns one.
     unsafe { read.adopt() }.unwrap()
@@ -1191,7 +1334,7 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-fn copy_dir(from: &Path, to: &Path) {
+pub(super) fn copy_dir(from: &Path, to: &Path) {
     fs::create_dir_all(to).unwrap();
     for entry in fs::read_dir(from).unwrap() {
         let entry = entry.unwrap();

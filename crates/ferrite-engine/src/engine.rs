@@ -22,8 +22,8 @@ use ferrite_core::doorbell::Sender;
 use ferrite_core::git_read;
 
 use ferrite_core::activity::{
-    Reader,     Activity, ActivityEvent, ActivityInput, ActivityUpdate, ActivityView, AgentKey,
-    DecisionHandle, PendingDecision, Subject, ToolTiming,
+    Activity, ActivityEvent, ActivityInput, ActivityUpdate, ActivityView, AgentKey, DecisionHandle,
+    PendingDecision, Reader, Subject, ToolTiming,
 };
 use ferrite_core::digest::{title_from_prompt, Digest};
 use ferrite_core::header::LoadError;
@@ -61,6 +61,8 @@ mod handoff;
 mod disk_tests;
 #[cfg(test)]
 mod handoff_tests;
+#[cfg(test)]
+mod paged_tests;
 mod history_desk;
 mod journaled;
 #[cfg(any(test, feature = "test-support"))]
@@ -1518,9 +1520,12 @@ impl Engine {
         over
     }
 
-    /// Whether a Thread lacks rows its log is being read for.
+    /// Whether a Thread lacks rows, or a rewind its prompt's words, that a log
+    /// is being read for.
     pub fn reads_a_log(&self) -> bool {
-        self.threads.values().any(|state| state.activity.is_lacking())
+        self.threads.values().any(|state| {
+            state.activity.is_lacking() || state.rewinding.as_ref().is_some_and(rewind::Rewinding::reads_its_prompt)
+        })
     }
 
     /// Whether a provider switch or a rewind waits for its log alone.

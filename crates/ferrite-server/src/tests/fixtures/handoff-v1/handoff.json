@@ -1,0 +1,458 @@
+{
+  "version": 1,
+  "predecessor": null,
+  "processes": [],
+  "left": [],
+  "engine": {
+    "boot": {
+      "boot_id": "6284-18f3f98993cc5d94",
+      "boot": {
+        "secs_since_epoch": 1798055045,
+        "nanos_since_epoch": 536438400
+      },
+      "revision": 13,
+      "next_generation": 4
+    },
+    "notifications": {
+      "notices": [],
+      "decisions": [
+        {
+          "id": {
+            "thread": 1,
+            "handle": {
+              "generation": 1,
+              "serial": 1,
+              "request_id": "perm_01"
+            }
+          },
+          "subject": "Main",
+          "kind": "Permission",
+          "read": false,
+          "at": {
+            "secs_since_epoch": 1798055045,
+            "nanos_since_epoch": 551615500
+          },
+          "seq": 1,
+          "dismissed": false
+        }
+      ],
+      "phases": {
+        "1": "Working"
+      },
+      "next": 0,
+      "raised": 1,
+      "grace": {
+        "secs": 3,
+        "nanos": 0
+      }
+    },
+    "attention": {
+      "seq": 2,
+      "threads": {
+        "1": {
+          "attention": "blocked",
+          "seq": 2,
+          "completed": null
+        }
+      }
+    },
+    "threads": [
+      {
+        "thread": 1,
+        "carried": {
+          "generation": 1,
+          "published": {
+            "seq": 7,
+            "state": {
+              "thread": 1,
+              "generation": 1,
+              "provider": "claude",
+              "project": 1,
+              "workspace": {
+                "kind": "main",
+                "checkout": "/work/ferrite"
+              },
+              "first_prompt_sent": true,
+              "has_prompt_history": true,
+              "starting": false,
+              "working": true,
+              "tuning": false,
+              "native_queue_pending": true,
+              "steers": false,
+              "queued": [],
+              "queue": [
+                {
+                  "id": "00006284-0001-4000-8003-f989951d647c",
+                  "text": "QUEUED-PROMPT",
+                  "delivery": "sending"
+                }
+              ],
+              "commands": [],
+              "models": [],
+              "permission_modes": [
+                {
+                  "value": "default",
+                  "label": "default"
+                },
+                {
+                  "value": "plan",
+                  "label": "plan"
+                }
+              ],
+              "controls": [
+                "refresh_mcp",
+                "background_tasks"
+              ]
+            },
+            "digest": {
+              "status": "blocked",
+              "turn_started_ms": 15,
+              "working": true,
+              "operator_turn": true,
+              "working_descendants": 0,
+              "background_work": false,
+              "at_work": true,
+              "pending": [
+                {
+                  "thread": 1,
+                  "subject": {
+                    "kind": "main"
+                  },
+                  "handle": {
+                    "generation": 1,
+                    "serial": 1,
+                    "request_id": "perm_01"
+                  },
+                  "decision": {
+                    "id": "perm_01",
+                    "delivery": "blocking",
+                    "kind": {
+                      "kind": "approval"
+                    },
+                    "policy": {
+                      "allow": true,
+                      "deny": true,
+                      "prefer_deny": false,
+                      "interaction_required": false
+                    },
+                    "tool_use_id": "toolu_01",
+                    "tool_name": "Write",
+                    "description": "ferrite-perm.txt",
+                    "input": {},
+                    "suggestions": []
+                  }
+                }
+              ],
+              "wall": {
+                "tests_failing": false,
+                "failing_count": null,
+                "working": "Working",
+                "context": "Write · ferrite-perm.txt",
+                "done_after": null,
+                "lines": []
+              },
+              "prompt_title": "go",
+              "active_ms": 1798055045000,
+              "written_ms": 1798055045550,
+              "turns": 1,
+              "subagents": 0,
+              "changed_files": [],
+              "finish": {}
+            },
+            "digest_owed": false
+          },
+          "runtime": {
+            "generation": 1,
+            "connected": true,
+            "next_decision": 1,
+            "main": {
+              "transcript": {
+                "progress": {
+                  "phase": "Answering",
+                  "detail": "",
+                  "plan": [],
+                  "explanation": "",
+                  "has_plan": false,
+                  "before_settling": null,
+                  "summary": "",
+                  "tools": {},
+                  "latest_tool": null,
+                  "task_ids": [],
+                  "tasks": []
+                },
+                "output_tails": {},
+                "running_calls": [],
+                "status": "Blocked",
+                "prompted": true,
+                "model": null,
+                "session_id": null,
+                "last_cost": null,
+                "turn_outcome": null,
+                "usage": null,
+                "turn_started": {
+                  "secs_since_epoch": 1798055045,
+                  "nanos_since_epoch": 550929600
+                },
+                "turn_output_tokens": 0,
+                "last_report": 0,
+                "live": {
+                  "chars": 15,
+                  "thinking_chars": 0,
+                  "thought_before": 0,
+                  "thinking": 0,
+                  "snap": 0,
+                  "snapped_at": 0
+                },
+                "turn_input_tokens": 0,
+                "last_input_report": 0,
+                "settled_at": {},
+                "test_counts": {},
+                "turn_diff": null,
+                "usage_details": null,
+                "context_details": null,
+                "mcp_servers": [],
+                "mcp_authorizations": {},
+                "rate_limits": {},
+                "plan": null
+              },
+              "status": "Waiting",
+              "fresh": true,
+              "busy": true,
+              "went_on": true,
+              "outcome": null,
+              "timings": {}
+            },
+            "agents": [],
+            "pending": [
+              {
+                "handle": {
+                  "generation": 1,
+                  "serial": 1,
+                  "request_id": "perm_01"
+                },
+                "subject": "Main",
+                "decision": {
+                  "delivery": "Blocking",
+                  "kind": "Approval",
+                  "policy": {
+                    "allow": true,
+                    "deny": true,
+                    "prefer_deny": false,
+                    "interaction_required": false
+                  },
+                  "id": "perm_01",
+                  "tool_use_id": "toolu_01",
+                  "tool_name": "Write",
+                  "description": "ferrite-perm.txt",
+                  "input": {},
+                  "suggestions": []
+                },
+                "submitting": false,
+                "reply_error": null
+              }
+            ]
+          },
+          "live": {
+            "resume_lost": false,
+            "history_errors": {},
+            "wake_waiting": false,
+            "awaiting": [],
+            "woken": false,
+            "settled_at": null,
+            "scheduled_work": false,
+            "held": true,
+            "read_back_at": null,
+            "native_queue": {
+              "items": [],
+              "metadata": {
+                "pending": {
+                  "00006284-0001-4000-8003-f989951d647c": "QUEUED-PROMPT"
+                },
+                "consumed": [
+                  "00006284-0001-4000-8002-f98994a7dcfc"
+                ],
+                "after_turn": []
+              },
+              "admitting": [
+                "00006284-0001-4000-8003-f989951d647c"
+              ],
+              "path": "@STORE@/1/queue.json",
+              "cancel": null,
+              "recovered": [],
+              "resend": [],
+              "dropped": [],
+              "unsettled": []
+            },
+            "resend_held_on_turn_end": false,
+            "resume": null,
+            "branch": null,
+            "follow": {
+              "known": [],
+              "watched": [],
+              "evidence": null,
+              "origin": null
+            },
+            "preface_pending": false,
+            "carry": null,
+            "first_prompt_sent": true,
+            "titling": "Idle",
+            "suggestion": null,
+            "suggestion_revision": 2,
+            "agent_args": null,
+            "managed_subagents": {},
+            "next_subagent": 0,
+            "visible_subject": null,
+            "stale": false,
+            "account": {
+              "kind": "cli"
+            }
+          }
+        },
+        "resend": false,
+        "session": {
+          "Processless": {
+            "provider": "claude",
+            "state": {
+              "session": 0
+            }
+          }
+        },
+        "subagents": []
+      }
+    ],
+    "ephemeral": [],
+    "active_accounts": []
+  },
+  "server": {
+    "rings": [
+      [
+        1,
+        {
+          "floor": 2,
+          "entries": [
+            [
+              3,
+              {
+                "type": "input",
+                "thread": 1,
+                "seq": 3,
+                "at_ms": 15,
+                "input": {
+                  "record": {
+                    "type": "prompt",
+                    "text": "go"
+                  }
+                }
+              },
+              96
+            ],
+            [
+              4,
+              {
+                "type": "input",
+                "thread": 1,
+                "seq": 4,
+                "at_ms": 15,
+                "input": {
+                  "record": {
+                    "type": "prompt_observation",
+                    "sent_at": "2026-12-24T06:14:05+10:30",
+                    "prompt_id": "00006284-0001-4000-8002-f98994a7dcfc"
+                  }
+                }
+              },
+              185
+            ],
+            [
+              5,
+              {
+                "type": "input",
+                "thread": 1,
+                "seq": 5,
+                "at_ms": 15,
+                "input": {
+                  "record": {
+                    "type": "clock",
+                    "at": "2026-12-24T06:14:00+10:30"
+                  }
+                }
+              },
+              116
+            ],
+            [
+              6,
+              {
+                "type": "input",
+                "thread": 1,
+                "seq": 6,
+                "at_ms": 16,
+                "input": {
+                  "record": {
+                    "type": "text",
+                    "text": "BEFORE-RESTART "
+                  }
+                }
+              },
+              107
+            ],
+            [
+              7,
+              {
+                "type": "input",
+                "thread": 1,
+                "seq": 7,
+                "at_ms": 16,
+                "input": {
+                  "live": {
+                    "kind": "decision_requested",
+                    "decision": {
+                      "id": "perm_01",
+                      "delivery": "blocking",
+                      "kind": {
+                        "kind": "approval"
+                      },
+                      "policy": {
+                        "allow": true,
+                        "deny": true,
+                        "prefer_deny": false,
+                        "interaction_required": false
+                      },
+                      "tool_use_id": "toolu_01",
+                      "tool_name": "Write",
+                      "description": "ferrite-perm.txt",
+                      "input": {},
+                      "suggestions": []
+                    }
+                  }
+                }
+              },
+              362
+            ]
+          ],
+          "bytes": 866
+        }
+      ]
+    ],
+    "decisions": [
+      [
+        1,
+        {
+          "generation": 1,
+          "serial": 1,
+          "request_id": "perm_01"
+        }
+      ]
+    ],
+    "wakes": {},
+    "factory": [],
+    "numbering": {
+      "drives": 0,
+      "renders": 0,
+      "browser": 0
+    },
+    "subagents": {
+      "hosted": {},
+      "next_hosted": 0
+    }
+  }
+}

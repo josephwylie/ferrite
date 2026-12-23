@@ -39,6 +39,7 @@ use ferrite_core::protocol::{
 use ferrite_core::protocol::{ReviewPullRequest, ReviewPullRequests, WirePrFilter, WirePrList};
 use ferrite_core::pull_request::{parse_pr_json, PrWrite, PullRequest};
 use ferrite_core::roster::{BootstrapResult, Bootstrapped, DraftId};
+use ferrite_core::search;
 use ferrite_core::server::ServerId;
 use ferrite_core::visual::{RenderRequest, Renderer};
 use ferrite_reviewr::ferrite::{Bases, FileSides, Read};
@@ -1680,6 +1681,13 @@ impl Link for Remote {
     ) -> io::Result<Receiver<io::Result<Option<String>>>> {
         self.ask(Op::Changes { request }, |done| match done {
             Done::Changes { reply: ferrite_core::changes::Reply::Revision { revision } } => Some(revision),
+            _ => None,
+        })
+    }
+
+    fn search(&mut self, request: search::Request) -> io::Result<Receiver<io::Result<search::Reply>>> {
+        self.ask(Op::Search { request }, |done| match done {
+            Done::Search { reply } => Some(reply),
             _ => None,
         })
     }

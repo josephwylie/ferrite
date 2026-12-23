@@ -42,6 +42,9 @@ mod owing;
 mod receipt;
 pub use owing::Owing;
 pub use receipt::{poll_all, wait_all, Receipt, Saved, Settles};
+mod read_mark;
+mod said;
+pub use said::Said;
 use resumption::{Exchanges, PromptIds};
 pub use resumption::{Handover, ResumePoint};
 mod waiting;
@@ -58,9 +61,11 @@ pub(crate) mod compat_tests;
 #[cfg(test)]
 mod durability_tests;
 #[cfg(test)]
-mod revive_tests;
+pub(crate) mod revive_tests;
 #[cfg(test)]
 mod rewind_tests;
+#[cfg(test)]
+mod said_tests;
 
 /// How far apart the store's marks sit, at least: what a peek or a reopen
 /// reads back from the end of a log to find its facts.
@@ -143,6 +148,8 @@ pub struct Store {
     full_sync_interval: std::time::Duration,
     /// How far apart marks sit, at least.
     mark_spacing: u64,
+    /// How finely a log is cut into pages.
+    cuts: history::Cuts,
     shared: std::sync::Arc<Shared>,
     documents: Documents,
     #[cfg(any(test, feature = "test-support"))]
@@ -755,6 +762,7 @@ impl Store {
             unwritten_limit: UNWRITTEN_LIMIT,
             full_sync_interval: FULL_SYNC_INTERVAL,
             mark_spacing: MARK_SPACING,
+            cuts: history::CUTS,
             documents: Documents::new(shared.clone()),
             shared,
             #[cfg(any(test, feature = "test-support"))]
@@ -1018,6 +1026,13 @@ impl Store {
     /// Open one Thread's log for reading.
     fn read_log(&self, id: ThreadId) -> io::Result<LogRead> {
         self.log_file(id).open()
+    }
+
+    /// How long one Thread's log is and when it was last written: the same
+    /// while nothing was added to it.
+    fn log_stat(&self, id: ThreadId) -> io::Result<(u64, SystemTime)> {
+        let log = fs::metadata(self.log_path(id))?;
+        Ok((log.len(), log.modified()?))
     }
 
     /// One Thread's whole log, as bytes.
@@ -2075,7 +2090,7 @@ impl Store {
     }
 
     fn pages(&self, id: ThreadId, writer: std::sync::Weak<Log>) -> LogPages {
-        LogPages::of(self.log_file(id), writer, history::CUTS)
+        LogPages::of(self.log_file(id), writer, self.cuts)
     }
 
     /// Thread `id`'s log, to be opened for reading when it is read.

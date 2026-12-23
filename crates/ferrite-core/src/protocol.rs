@@ -200,6 +200,9 @@ pub enum Op {
     /// connection of its own. Only a Server answers. Replied `tree`.
     Tree { request: crate::tree::Request },
     Changes { request: crate::changes::Request },
+    /// Search this Server's past Threads (ADR 0060). Replied `search`. A
+    /// Server from before it answers `unsupported`.
+    Search { request: crate::search::Request },
     FileOperation {
         request: crate::file_operations::Request,
     },
@@ -804,6 +807,7 @@ impl Op {
             | Op::Attachment { .. }
             | Op::Tree { .. }
             | Op::Changes { .. }
+            | Op::Search { .. }
             | Op::ListRepo { .. }
             | Op::MachineLoad
             | Op::Repositories
@@ -2177,6 +2181,7 @@ pub enum Done {
     Attachment { reply: crate::attachment_transfer::Reply },
     Tree { reply: crate::tree::Reply },
     Changes { reply: crate::changes::Reply },
+    Search { reply: crate::search::Reply },
     FileOperation {
         reply: crate::file_operations::Reply,
     },

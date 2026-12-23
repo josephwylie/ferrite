@@ -292,7 +292,7 @@ pub struct AcpSession {
 /// wrote still thaws once a field is added.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
-struct Carried {
+pub(super) struct Carried {
     wire: Wire,
     /// `None` at spawn, and from a hand-off that lacks it: a fresh one is
     /// made, the router having no default of its own.
@@ -303,6 +303,11 @@ struct Carried {
     watcher: Option<Value>,
     /// Stderr read and not yet a line.
     stderr_unread: Vec<u8>,
+}
+
+/// What `freeze` wrote down of a Session, read back.
+pub(super) fn carried(adapter: &Value) -> io::Result<Carried> {
+    Carried::deserialize(adapter).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
 impl AcpSession {
@@ -366,8 +371,7 @@ impl AcpSession {
                 format!("a {} hand-off is not {}'s", handoff.provider, config.provider),
             ));
         }
-        let carried: Carried = serde_json::from_value(handoff.adapter)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let carried = carried(&handoff.adapter)?;
         let pipes = (stdin.into(), stdout.into(), stderr.into());
         Self::run(process, pipes, handoff.unread, carried, &config)
     }

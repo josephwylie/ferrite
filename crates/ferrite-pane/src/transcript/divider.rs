@@ -31,9 +31,10 @@ pub(super) fn note_line(text: &str) -> gpui::Div {
 /// and why, `Copy full history` under them when the Thread's log can give it
 /// back, and a hairline between it and the history that is shown.
 pub(super) fn earlier_boundary(earlier: Option<Earlier>, view: Option<Entity<TranscriptView>>) -> AnyElement {
-    let says = match earlier.is_some_and(|earlier| earlier.unread) {
-        true => "Earlier messages couldn\u{2019}t be read from this Thread\u{2019}s log.",
-        false => "Earlier messages aren\u{2019}t shown here. This view keeps the latest.",
+    let says = match earlier {
+        Some(Earlier { unread: true, .. }) => "Earlier messages couldn\u{2019}t be read from this Thread\u{2019}s log.",
+        Some(Earlier { latest: false, .. }) => "Earlier messages aren\u{2019}t shown here.",
+        _ => "Earlier messages aren\u{2019}t shown here. This view keeps the latest.",
     };
     let copy = earlier.filter(|earlier| earlier.copyable).and(view).map(|view| {
         pane::inline_button("earlier-copy", "Copy full history")
@@ -61,6 +62,35 @@ pub(super) fn earlier_boundary(earlier: Option<Earlier>, view: Option<Entity<Tra
         .child(says)
         .children(copy)
         .child(div().w_full().h(px(theme::HAIRLINE_W)).bg(divider_line()))
+        .into_any_element()
+}
+
+/// What stands under a passage's last row: `earlier_boundary` from the
+/// other side when the Thread goes on (`later`), then a waiting `decision`.
+pub(crate) fn passage_end(later: bool, decision: Option<AnyElement>) -> AnyElement {
+    let boundary = div()
+        .debug_selector(|| "later-boundary".into())
+        .flex()
+        .flex_col()
+        .gap(px(theme::S2))
+        .w_full()
+        .pt(px(theme::S2))
+        .font_family(theme::FONT_UI)
+        .text_size(px(theme::T_SM))
+        .line_height(px(theme::LH_SM))
+        .text_color(gpui::rgb(theme::TEXT_2))
+        .text_center()
+        .child(div().w_full().h(px(theme::HAIRLINE_W)).bg(divider_line()))
+        .child("Later messages aren\u{2019}t shown here.");
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(theme::S4))
+        .w_full()
+        // Scroll to end stands under it, not over it.
+        .pb(px(theme::S6 + theme::S6 + theme::S4))
+        .when(later, |end| end.child(boundary))
+        .children(decision)
         .into_any_element()
 }
 

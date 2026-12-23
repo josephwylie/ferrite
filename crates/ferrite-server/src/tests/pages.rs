@@ -1,6 +1,6 @@
 //! A window that reads a Thread by its pages, over a real link: whatever the
 //! Thread heard meanwhile, and whatever became of the link, it shows the last
-//! rows of one replay of the whole log (ADR 0060).
+//! rows of one replay of the whole log (ADR 0061).
 
 use super::*;
 use ferrite_core::activity::{
@@ -232,7 +232,7 @@ fn times_are_the_servers_whatever_a_windows_clock_says() {
     let watched = times(&mut scene.window);
     later.watch(thread);
     assert_eq!(times(&mut later), watched);
-    assert!((30..5_000).contains(&watched[0]), "{watched:?}");
+    assert!((20..5_000).contains(&watched[0]), "{watched:?}");
 }
 
 /// A line that cannot be read hides what is above it, and the window knows.

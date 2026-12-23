@@ -307,13 +307,15 @@ impl Engine {
         self.reopen_with(thread, None)
     }
 
-    /// Take in a Thread read with no window to watch it: it is let go to its
-    /// digest as soon as that is published, for a launch holds only the
-    /// Threads it is reading.
+    /// Take in a Thread read with no window to watch it: what was read of its
+    /// log is let go here, and the rest, to its digest, as soon as that is
+    /// published. A launch holds only the Threads it is reading.
     pub fn take_unwatched(&mut self, reopened: Reopened) -> Result<(), LoadError> {
         let thread = reopened.thread;
         self.take_in(reopened)?;
-        self.threads.get_mut(&thread).expect("taken in").read_back_at = None;
+        let state = self.threads.get_mut(&thread).expect("taken in");
+        state.read_back_at = None;
+        state.desk.let_go_unused(Duration::ZERO);
         Ok(())
     }
 

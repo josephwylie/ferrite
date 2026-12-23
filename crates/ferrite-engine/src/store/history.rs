@@ -419,4 +419,4 @@ mod tests;
 #[cfg(test)]
 mod window;
 #[cfg(test)]
-mod world;
+pub(crate) mod world;

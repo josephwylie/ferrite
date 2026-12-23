@@ -155,4 +155,13 @@ impl<'a> ThreadView<'a> {
         let activity = &self.state.activity;
         self.state.held.then(|| activity.last_rows(enough)).flatten()
     }
+
+    /// What Main last answered, if anything, where that is held; else its log
+    /// says (`LogPages::turn_result`).
+    pub fn last_reply(&self) -> Option<Option<String>> {
+        let activity = &self.state.activity;
+        let reply = activity.view().main().reply();
+        let known = self.state.held && (reply.is_some() || !activity.is_lacking());
+        known.then_some(reply)
+    }
 }

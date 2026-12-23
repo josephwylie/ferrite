@@ -2,7 +2,7 @@
 
 use std::sync::mpsc::TryRecvError;
 
-use ferrite_core::activity::Live;
+use ferrite_core::activity::{ActivityRuntime, Live};
 use ferrite_core::protocol::{instant_at, ms_since};
 use ferrite_core::thread_log::page::{Answer, Place};
 use ferrite_core::transcript::Block;
@@ -122,11 +122,21 @@ impl Journaled {
         (enough(rows) || self.reader.starts_the_log(&Subject::Main)).then_some(rows)
     }
 
+    #[cfg(test)]
+    pub(super) fn reader(&self) -> &Reader {
+        &self.reader
+    }
+
     pub(super) fn view(&self) -> ActivityView<'_> {
         self.reader.view()
     }
 
-    /// What it is beside its log, which ends at `end`.
+    /// What it is beside its log.
+    pub(super) fn runtime(&self) -> ActivityRuntime {
+        self.reader.runtime()
+    }
+
+    /// `Reader::live`.
     pub(super) fn live(&self, end: Place) -> Live {
         self.reader.live(end)
     }

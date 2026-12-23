@@ -28,7 +28,11 @@ pub struct Live {
 impl Live {
     /// `activity`, which heard every line before `end` and none after.
     pub fn of(activity: &Activity, end: Place) -> Self {
-        let mut runtime = activity.runtime();
+        Self::new(activity.runtime(), end)
+    }
+
+    /// One whose Activity held `runtime` where the log ended at `end`.
+    pub fn new(mut runtime: ActivityRuntime, end: Place) -> Self {
         // How long the others took is on their lines.
         let agents = runtime.agents.iter_mut().map(|(_, agent)| agent);
         for state in agents.chain([&mut runtime.main]) {
@@ -445,6 +449,12 @@ impl Activity {
     pub(super) fn here(&self, subject: &Subject) -> &[Block] {
         let state = self.state(subject).filter(|state| !state.hidden);
         state.map_or(&[], |state| state.transcript.blocks())
+    }
+
+    /// How many bytes the page `subject` lives on from was drawn from.
+    pub(super) fn weighs(&self, subject: &Subject) -> usize {
+        let state = self.state(subject).filter(|state| !state.hidden);
+        state.map_or(0, |state| state.bytes)
     }
 
     /// The rows of older pages that lines may still land on, as they are now.

@@ -55,6 +55,9 @@ toml_edit = "0.25"
 # the tree via gpui and ferrite-reviewr.
 notify.workspace = true
 ignore = "0.4.33"
+# Past Threads searched whatever a letter's case (`search`). Already in the
+# tree via gpui.
+regex = "1"
 
 # Stopping an operator's command ends its process group (`user_commands`).
 [target.'cfg(unix)'.dependencies]

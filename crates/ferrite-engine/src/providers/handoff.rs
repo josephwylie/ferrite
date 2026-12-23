@@ -151,6 +151,19 @@ impl<H: Clone> SessionHandoff<H> {
 }
 
 impl SessionHandoff<Transferred> {
+    /// Whether its provider's adapter here can read what it holds, as it
+    /// does when it thaws. A Session with no process answers for itself then.
+    pub fn check(&self) -> io::Result<()> {
+        let Self::Cli(cli) = self else {
+            return Ok(());
+        };
+        match cli.provider {
+            Provider::Claude => super::claude::carried(&cli.adapter).map(drop),
+            Provider::Codex => super::codex::carried(&cli.adapter).map(drop),
+            _ => super::acp::carried(&cli.adapter).map(drop),
+        }
+    }
+
     /// Own the handles a predecessor transferred into this process
     /// (`CliHandoff::adopt`).
     ///

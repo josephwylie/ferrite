@@ -12,7 +12,7 @@ use ferrite_core::progress::{
 };
 use ferrite_core::TurnOutcome;
 
-pub(super) struct Rng(pub u64);
+pub(crate) struct Rng(pub u64);
 
 impl Rng {
     pub fn next(&mut self) -> u64 {

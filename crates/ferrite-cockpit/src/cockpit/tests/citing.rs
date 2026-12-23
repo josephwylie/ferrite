@@ -38,9 +38,7 @@ fn conversation_sent<'a>(
     &'a mut gpui::VisualTestContext,
 ) {
     let (core, fake) = cockpit(name, 1);
-    bind_production_keys(cx);
-    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
-    cx.simulate_resize(gpui::size(px(1000.), px(700.)));
+    let (view, cx) = operated(core, cx);
     fake.streams.borrow()[0]
         .send(SessionEvent::TextDelta { text: text.into() })
         .unwrap();

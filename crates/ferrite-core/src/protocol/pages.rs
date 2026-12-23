@@ -1,4 +1,4 @@
-//! A Thread's history as a window reads it (ADR 0060): what opens it, each
+//! A Thread's history as a window reads it (ADR 0061): what opens it, each
 //! input by the place of its line, and the pages it asks for. The two ends read
 //! one shape of it (`HistoryShape`) or do not meet at all, so an `Opening`, a
 //! `Question` and an `Answer` cross as they are, with no words of their own.

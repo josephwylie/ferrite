@@ -1,0 +1,5 @@
+{"schema":20,"provider":"claude","workspace":{"kind":"main","checkout":"/work/ferrite"},"session_project_root":null,"model":null,"project_id":1,"title":null,"effort":null}
+{"type":"prompt","text":"go"}
+{"type":"prompt_observation","sent_at":"2026-12-24T06:14:05+10:30","prompt_id":"00006284-0001-4000-8002-f98994a7dcfc"}
+{"type":"clock","at":"2026-12-24T06:14:00+10:30"}
+{"type":"text","text":"BEFORE-RESTART "}

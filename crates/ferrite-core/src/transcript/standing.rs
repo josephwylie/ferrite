@@ -296,7 +296,7 @@ impl Transcript {
             ("thinking_open", format!("{:?}", self.thinking_open)),
             (
                 "open section",
-                format!("{:?}", self.section.block().is_some()),
+                format!("{:?}", self.section.last().is_some()),
             ),
             (
                 "cut_off",

@@ -55,8 +55,14 @@ open at any moment (`store/history/window.rs`).
   the `LogPages`, takes one reading after another on a thread that lives
   while there are any, and answers off the pump. The log's own writing lane
   does not do it, because a first pass of a long log would hold back its
-  writes. The desk gives up the open file before a park or a delete, and lets
-  go of the index once nobody has watched the Thread for a minute.
+  writes. A delete waits for the desk to close the file. A park does not:
+  the desk closes it once its last read is answered, so a history being sent
+  is sent whole.
+- **What was read is let go once its Thread rests.** The desk lets go of the
+  index and the file a minute after the last question to a Thread at rest,
+  watched or not, and at once for one a Server's start took in. A Thread at
+  work asks again and again, so its index stays and reads on from where it
+  stopped.
 
 - **The link carries it as it is.** A window sends `watch` and is sent one
   `opening`, then every input after it with a `seq` one above the last
@@ -79,9 +85,12 @@ open at any moment (`store/history/window.rs`).
 
 ## Tradeoffs
 
-- The Server holds an index per Thread that a window reads: 37 MB for the
-  log of 181 MB, built in under a second. It is built anew by each Server and
-  after it was let go of, so a hand-off reads every held log once.
+- The Server holds an index per Thread that works or was read in the last
+  minute: 37 MB for the log of 181 MB, built in under a second. It is not
+  stored, so it is built anew after it was let go of: for the first question
+  to a Thread that rested, for each open Thread at a Server's start, and for
+  each held one at a hand-off. Those are read side by side, one per core, so
+  the longest log sets how long the windows wait: about a second for 220 MB.
 - A Server's own Transcript may start within a turn. What it draws from that
   (a suggestion after a very long answer) has the end of the turn and the
   prompt the index names.
