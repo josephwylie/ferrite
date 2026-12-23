@@ -388,8 +388,14 @@ impl World {
                 ExecutionEvent::TextDelta { text }
             };
             self.put(who, Some(item.clone()), delta);
-            if self.chance(40) {
-                self.phase(who, Phase::Thinking, "");
+            match self.rng.below(20) {
+                0..8 => self.phase(who, Phase::Thinking, ""),
+                8 => {
+                    for phase in [Phase::Working, Phase::Thinking].repeat(8) {
+                        self.phase(who, phase, "");
+                    }
+                }
+                _ => {}
             }
         }
         if self.chance(30) {

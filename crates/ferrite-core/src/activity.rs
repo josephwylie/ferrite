@@ -917,11 +917,13 @@ impl SubjectState {
         content_id: &Option<String>,
         sequence: u64,
     ) -> Option<usize> {
+        if reports(input) {
+            return None;
+        }
         let between = self
             .records
             .iter()
             .rev()
-            .take(REPORTS_BETWEEN_DELTAS)
             .take_while(|record| record.reach.is_none() && reports(&record.input))
             .count();
         let at = self.records.len().checked_sub(between + 1)?;
@@ -3429,9 +3431,6 @@ fn adopt_orphans(records: &mut VecDeque<Record>, at: usize) {
         }
     }
 }
-
-/// How many reports a streamed delta may fold past into its item's record.
-const REPORTS_BETWEEN_DELTAS: usize = 8;
 
 /// What a live Session says and no log keeps, that draws no row. It is no
 /// record either: a rebuild goes on without it, as a reload does.
