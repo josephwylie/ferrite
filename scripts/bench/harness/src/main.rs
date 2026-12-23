@@ -171,12 +171,12 @@ const METRICS: &[Metric] = &[
             Case {
                 name: "singly",
                 what: "each heard before the next is said",
-                run: || scenarios::link_bytes(1),
+                run: || scenarios::link_bytes(false),
             },
             Case {
-                name: "joined",
-                what: "100 at a time, which wait together",
-                run: || scenarios::link_bytes(100),
+                name: "behind",
+                what: "none heard before all are said",
+                run: || scenarios::link_bytes(true),
             },
         ],
     },

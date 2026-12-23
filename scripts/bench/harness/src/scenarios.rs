@@ -647,42 +647,47 @@ pub fn open_subagent(kept: PathBuf) -> Sample {
     sample
 }
 
-/// The messages of a watched Thread's inputs, as the link carried them.
-#[derive(Default)]
-struct Carried {
+/// A window's end of the link, which reads a line only when told to.
+struct Line {
+    server: std::io::BufReader<ferrite_core::link::Stream>,
+    /// What the messages that carried deltas came to.
     bytes: usize,
     messages: usize,
     /// The deltas' own words.
     said: String,
 }
 
-impl Carried {
-    /// Everything that comes until `patience` passes without a message.
-    fn hear(&mut self, link: &ferrite_core::link::Attached, patience: Duration) {
-        while let Ok(message) = link.client.messages.recv_timeout(patience) {
-            if matches!(message, ferrite_core::protocol::ServerMessage::Input { .. }) {
-                let line = ferrite_core::protocol::encode(&message);
-                self.bytes += line.len();
-                self.messages += 1;
-                self.read(&serde_json::from_slice(&line).expect("a message is JSON"));
-            }
+impl Line {
+    fn watching(store: &Path, thread: ThreadId) -> Self {
+        use std::io::Write;
+        let mut stream = ferrite_core::link::connect(&ferrite_core::link::address(store)).expect("reach the Server");
+        let watch = ferrite_core::protocol::ClientMessage::Watch { thread, resume: None };
+        for message in [hello(), watch] {
+            stream.write_all(&ferrite_core::protocol::encode(&message)).expect("speak to the Server");
         }
+        Self { server: std::io::BufReader::new(stream), bytes: 0, messages: 0, said: String::new() }
     }
-}
 
-impl Carried {
-    fn read(&mut self, message: &serde_json::Value) {
+    fn read(&mut self) -> serde_json::Value {
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut self.server, &mut line).expect("hear the Server");
+        let message: serde_json::Value = serde_json::from_str(&line).expect("a message is JSON");
         let first = message.pointer("/input/record/observation/event/text");
         let more = message["then"].as_array().into_iter().flatten().map(|more| &more[2]);
-        for words in first.into_iter().chain(more) {
-            self.said.push_str(words.as_str().unwrap_or_default());
+        let words: String = first.into_iter().chain(more).filter_map(|words| words.as_str()).collect();
+        if !words.is_empty() {
+            self.bytes += line.len();
+            self.messages += 1;
+            self.said.push_str(&words);
         }
+        message
     }
 }
 
 /// 1,000 deltas of one answer as a window that watches the Thread is sent
-/// them, `at_once` at a time: the Server joins those that wait together.
-pub fn link_bytes(at_once: usize) -> Sample {
+/// them: it hears each before the next is said, or, `behind`, none before all
+/// are, so that those that wait for it are sent as one.
+pub fn link_bytes(behind: bool) -> Sample {
     const DELTAS: usize = 1_000;
     let store = fixture::scratch("link").join("threads");
     let mut served = Served::start(&store);
@@ -694,33 +699,34 @@ pub fn link_bytes(at_once: usize) -> Sample {
         .expect("open the streaming Thread");
     let thread = key.thread();
     served.await_session(thread);
-    let _ = served.core.send(key, "Say it.".into());
-    let (_, mut link) = window_welcome(&store, Instant::now()).expect("the Server never answered");
-    link.client
-        .send(&ferrite_core::protocol::ClientMessage::Watch { thread, resume: None })
-        .expect("watch the Thread");
-    Carried::default().hear(&link, Duration::from_millis(500));
+    let mut line = Line::watching(&store, thread);
+    while line.read()["type"] != "opening" {}
 
     let text: String = (0..20).map(fixture::answer_paragraph).collect();
     let deltas = fixture::deltas(&text, 5);
-    assert!(deltas.len() >= DELTAS, "the answer is too short");
-    let mut carried = Carried::default();
-    for together in deltas[..DELTAS].chunks(at_once) {
-        for text in together {
-            let event = ExecutionEvent::TextDelta { text: text.clone() };
-            Served::feed(&served.feeds, thread, fixture::main_content(STREAMED_ID, event));
+    let mut said = 0;
+    for text in &deltas[..DELTAS] {
+        said += text.len();
+        let event = ExecutionEvent::TextDelta { text: text.clone() };
+        Served::feed(&served.feeds, thread, fixture::main_content(STREAMED_ID, event));
+        while !behind && line.said.len() < said {
+            line.read();
         }
-        carried.hear(&link, Duration::from_millis(5));
+        if behind {
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
-    carried.hear(&link, Duration::from_millis(500));
+    while line.said.len() < said {
+        line.read();
+    }
     let mut sample = Sample::default();
-    if carried.said != deltas[..DELTAS].concat() {
-        eprintln!("bench: the link carried other words: {} letters", carried.said.len());
+    if line.said != deltas[..DELTAS].concat() {
+        eprintln!("bench: the link carried other words");
         sample.errors += 1;
     }
-    sample.set("link_bytes", carried.bytes as f64);
-    sample.set("messages", carried.messages as f64);
-    sample.work = format!("{DELTAS} deltas of 5 letters, {at_once} at a time");
+    sample.set("link_bytes", line.bytes as f64);
+    sample.set("messages", line.messages as f64);
+    sample.work = format!("{DELTAS} deltas of 5 letters");
     sample
 }
 
@@ -844,22 +850,25 @@ pub fn server_start(kept: PathBuf) -> Sample {
     sample
 }
 
+fn hello() -> ferrite_core::protocol::ClientMessage {
+    ferrite_core::protocol::ClientMessage::Hello {
+        generation: ferrite_core::protocol::GENERATION,
+        client: ferrite_core::protocol::Peer {
+            name: "ferrite-bench".into(),
+            version: "0".into(),
+        },
+        capabilities: Vec::new(),
+        history: None,
+    }
+}
+
 fn window_welcome(
     store: &Path,
     started: Instant,
 ) -> Option<(Duration, ferrite_core::link::Attached)> {
     let address = ferrite_core::link::address(store);
     while started.elapsed() < Duration::from_secs(120) {
-        let hello = ferrite_core::protocol::ClientMessage::Hello {
-            generation: ferrite_core::protocol::GENERATION,
-            client: ferrite_core::protocol::Peer {
-                name: "ferrite-bench".into(),
-                version: "0".into(),
-            },
-            capabilities: Vec::new(),
-            history: None,
-        };
-        if let Ok(attached) = ferrite_core::link::Client::attach(&address, hello) {
+        if let Ok(attached) = ferrite_core::link::Client::attach(&address, hello()) {
             return Some((started.elapsed(), attached));
         }
         std::thread::sleep(Duration::from_millis(1));
