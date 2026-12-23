@@ -1,6 +1,7 @@
 //! What is asked of a Subject's whole history, however few of its rows are
 //! here: of a row that was let go of its `Gist` stays.
 
+use std::borrow::Cow;
 use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
@@ -194,7 +195,7 @@ impl Gone {
 impl SubjectState {
     /// All its rows are about to be let go of.
     pub(super) fn let_go(&mut self) {
-        self.gone.closing = self.closing();
+        self.gone.closing = self.closing().into_owned();
         self.gone.take(self.transcript.held());
     }
 
@@ -205,7 +206,7 @@ impl SubjectState {
         let before = gone.gists.partition_point(|gist| gist.row().line() < start);
         gone.gists.truncate(before);
         gone.changed.take();
-        gone.closing = self.closing().before(start);
+        gone.closing = self.closing().into_owned().before(start);
         gone
     }
 
@@ -219,13 +220,14 @@ impl SubjectState {
         rows
     }
 
-    fn closing(&self) -> Closing {
-        let mut closing = self.gone.closing.clone();
+    /// Read of every Subagent each time a Pane syncs, and few hold rows.
+    fn closing(&self) -> Cow<'_, Closing> {
+        let mut closing = Cow::Borrowed(&self.gone.closing);
         for row in self.transcript.held() {
             let line = row.id.line().offset();
             let begun = self.records.binary_search_by_key(&line, |it| it.sequence);
             let item = begun.ok().and_then(|at| self.records[at].content_id.clone());
-            closing.hear(row, item);
+            closing.to_mut().hear(row, item);
         }
         closing
     }
