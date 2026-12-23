@@ -520,7 +520,7 @@ impl CockpitView {
             MenuTarget::FilesMore(thread) => rows = files_rows(self.tools.files.read(cx).more_rows(thread)),
             MenuTarget::ChangesScope(diff) => {
                 use ferrite_tools::changes::Row;
-                rows = (self.tools.changes.read(cx).menu_rows(diff).into_iter())
+                rows = (self.tools.changes.read(cx).menu_rows(diff, cx).into_iter())
                     .map(|row| {
                         row.map(|(item, row)| match row {
                             Row::Verb(verb) => (item, MenuVerb::Changes(verb)),
@@ -530,7 +530,7 @@ impl CockpitView {
                     .collect()
             }
             MenuTarget::ChangesBase(diff) => {
-                rows = (self.tools.changes.read(cx).branch_rows(diff).into_iter())
+                rows = (self.tools.changes.read(cx).sub_rows(diff, ferrite_tools::changes::Sub::Branches).into_iter())
                     .map(|(item, verb)| Some((item, MenuVerb::Changes(verb))))
                     .collect()
             }
@@ -741,7 +741,7 @@ impl CockpitView {
                 .map(|(item, verb)| (item, MenuVerb::Files(verb)))
                 .collect(),
             (Submenu::Files(_), _) => Vec::new(),
-            (Submenu::Changes(_), MenuTarget::ChangesScope(diff)) => (self.tools.changes.read(cx).branch_rows(diff).into_iter())
+            (Submenu::Changes(sub), MenuTarget::ChangesScope(diff)) => (self.tools.changes.read(cx).sub_rows(diff, sub).into_iter())
                 .map(|(item, verb)| (item, MenuVerb::Changes(verb)))
                 .collect(),
             (Submenu::Changes(_), _) => Vec::new(),
@@ -765,8 +765,27 @@ impl CockpitView {
         self.submenu_rows(target, kind, cx)
     }
 
+    /// What `target`'s menu lists has changed: its rows are read again if it
+    /// is up, and those of its open submenu.
+    pub(super) fn refresh_context_menu(&mut self, target: MenuTarget, cx: &mut Context<Self>) {
+        let Some(open) = self.context_menu().filter(|open| open.target == target) else {
+            return;
+        };
+        let parent = open.sub.as_ref().map(|(at, _)| *at);
+        let rows = self.context_rows(target, cx);
+        let sub = parent.and_then(|at| match rows.get(at)? {
+            Some((item, MenuVerb::Submenu(kind))) if !item.disabled => Some((at, self.submenu_rows(target, *kind, cx))),
+            _ => None,
+        });
+        if let Some(open) = self.context_menu_mut() {
+            open.rows = rows;
+            open.sub = sub;
+            cx.notify();
+        }
+    }
+
     /// Open row `parent`'s submenu beside it (a second press on the parent
-    /// keeps it open).
+    /// keeps it open). A disabled row opens none.
     pub(super) fn open_submenu(&mut self, parent: usize, kind: Submenu, cx: &mut Context<Self>) {
         let Some(target) = self.context_menu().map(|open| open.target) else {
             return;
@@ -776,8 +795,9 @@ impl CockpitView {
             if open.sub.as_ref().is_some_and(|(at, _)| *at == parent) {
                 return;
             }
+            let live = open.rows.get(parent).and_then(Option::as_ref).is_some_and(|(item, _)| !item.disabled);
             open.armed = None;
-            open.sub = Some((parent, rows));
+            open.sub = live.then_some((parent, rows));
             cx.notify();
         }
     }
@@ -1092,7 +1112,7 @@ impl CockpitView {
             }
             (MenuTarget::Review { thread, line }, MenuVerb::OpenAtLine) => {
                 let place = self.review_of(thread).and_then(|review| {
-                    let (path, number) = review.read(cx).place(line)?;
+                    let (path, number) = review.read(cx).place(line, cx)?;
                     Some((self.thread_path(thread, cx)?.join(path), number))
                 });
                 if let (Some((path, number)), Some(index)) = (place, self.pane_for(thread)) {
@@ -1103,7 +1123,7 @@ impl CockpitView {
             (MenuTarget::Review { thread, .. }, MenuVerb::CopySelection) => {
                 if let Some(text) = self
                     .review_of(thread)
-                    .and_then(|review| review.read(cx).picked_text())
+                    .and_then(|review| review.read(cx).picked_text(cx))
                 {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }

@@ -25,7 +25,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use ferrite_core::activity::{ActivityEvent, AgentInfo, AgentKey, AgentStatus, Subject};
 use ferrite_client::cockpit::Cockpit;
-use ferrite_core::checkout::{BranchStatus, WorkspaceChoice};
+use ferrite_core::checkout::WorkspaceChoice;
 use ferrite_core::provider::Provider;
 use ferrite_engine::store::Store;
 use ferrite_core::{Hunk, RunState, SessionEvent, ThreadKey, ToolResult, TurnOutcome};
@@ -113,22 +113,9 @@ pub(crate) struct World {
     /// launched.
     pub launch: PathBuf,
     pub cast: Cast,
-    /// What each open Thread's checkout says (branch, upstream drift,
-    /// dirt): what git reads there, for a scene to seed the nav with
-    /// before its own reads land.
-    pub branches: Vec<(ThreadKey, BranchStatus)>,
-}
-
-/// A checkout's branch, and its drift against `origin/main`.
-fn status(branch: &str, ahead: u32, behind: u32, dirty: u32) -> BranchStatus {
-    BranchStatus {
-        branch: Some(branch.into()),
-        upstream: (ahead + behind > 0).then(|| "origin/main".into()),
-        ahead,
-        behind,
-        dirty,
-        changes: None,
-    }
+    /// The branch each open Thread's checkout is on, for a scene to seed
+    /// the nav with before its own reads land.
+    pub branches: Vec<(ThreadKey, gpui::SharedString)>,
 }
 
 /// Build the world for `look` under `root` (which must exist; it is made
@@ -344,14 +331,15 @@ pub(crate) fn build(root: &Path, look: Look, pr: Pr, clock: Clock) -> World {
     }
     core.pump();
 
-    // Recency is the log's mtime: each Thread was last written when it
-    // last acted on the fixture clock, not when the world was built. An
-    // open Thread's digest says that time, so each folds again.
+    // Each Thread was last written when it last acted on the fixture clock,
+    // not when the world was built.
     let store = root.join("store");
     for (thread, at) in last {
-        last_used(&store, thread, clock.instant(at));
+        let at = clock.instant(at);
         if core.thread(thread).is_some() {
-            core.fixture_refold_digest(thread);
+            core.fixture_written(thread, at);
+        } else {
+            last_used(&store, thread, at);
         }
     }
     core.pump();
@@ -361,19 +349,12 @@ pub(crate) fn build(root: &Path, look: Look, pr: Pr, clock: Clock) -> World {
     // The bar's `7.5 GB free`: under 20 GB it shows, over 5 GB it is calm.
     core.fixture_free_disk(FREE_DISK);
 
-    let agenticos = status("main", 715, 0, 0);
-    let invoicemate = status("main", 1, 5, 0);
-    let mut branches = vec![
-        (hedr, status("main", 0, 0, 0)),
-        // The fix is not committed: its one file is the dirt.
-        (memory, status(BRANCH, 0, 0, 1)),
-        (recipes, status("main", 0, 0, 0)),
-        (permission, status("main", 0, 0, 0)),
-        (workmate, status("main", 0, 0, 0)),
-        (tempo, status("overnight/coach", 0, 0, 0)),
+    let on_main = [
+        hedr, recipes, permission, workmate, chess, supplier, calls, epicurean, bb, customers,
+        business, redesign,
     ];
-    branches.extend([chess, supplier, calls, epicurean, bb].map(|t| (t, agenticos.clone())));
-    branches.extend([customers, business, redesign].map(|t| (t, invoicemate.clone())));
+    let mut branches = vec![(memory, BRANCH.into()), (tempo, "overnight/coach".into())];
+    branches.extend(on_main.map(|thread| (thread, "main".into())));
 
     World {
         core,

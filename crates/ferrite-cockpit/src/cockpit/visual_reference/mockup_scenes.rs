@@ -7,7 +7,6 @@
 //! then does only what the operator would have done on the way to that
 //! view: open the panel, or the palette with a query.
 
-use ferrite_core::checkout::BranchStatus;
 use ferrite_core::ThreadKey;
 use gpui::{Context, Window};
 
@@ -161,7 +160,7 @@ pub(super) fn build(state: &str) -> (Scene, Setup) {
 /// window opened, and a window that has the keyboard.
 fn prepare(
     view: &mut CockpitView,
-    branches: Vec<(ThreadKey, BranchStatus)>,
+    branches: Vec<(ThreadKey, gpui::SharedString)>,
     window: &mut Window,
     cx: &mut Context<CockpitView>,
 ) {
@@ -176,7 +175,7 @@ fn prepare(
     view.facts.set_branches(
         branches
             .into_iter()
-            .map(|(thread, status)| (thread, Some(status)))
+            .map(|(thread, branch)| (thread, Some(branch)))
             .collect(),
     );
     use gpui::component::WindowExt as _;

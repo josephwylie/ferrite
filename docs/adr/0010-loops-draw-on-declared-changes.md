@@ -35,10 +35,10 @@ adapter is `motion`'s pulse clock):
 - A live tool call's trail second wakes its transcript on the same grid
   whatever else runs (a clock is no motion).
 - An `on_hover` listener learns the view that painted it (a vendored gpui
-  patch, `Window::hover_source`) and notifies that view instead of
+  patch, `Window::hover_listener_view`) and notifies that view instead of
   refreshing the window; a blend mid-flight in a cached view is drawn again
-  with the root's next frame. A blend lives as long as the element under
-  the pointer is drawn, afresh or from a cache, so a cached view's hovered
+  with the root's next frame. A blend ends with its element's listener,
+  which gpui carries along with a reused view, so a cached view's hovered
   control keeps its face however long nothing redraws it.
 
 Reduced motion and held captures keep their semantics: a loop holds its

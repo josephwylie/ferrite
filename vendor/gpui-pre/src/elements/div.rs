@@ -18,8 +18,8 @@
 use crate::{
     Action, AnyDrag, AnyElement, AnyTooltip, AnyView, App, Bounds, ClickEvent, DispatchPhase,
     Display, Element, ElementId, Entity, EntityId, ExternalDragPayload, ExternalDragPayloadSource,
-    FocusHandle, Global, GlobalElementId, Hitbox, HitboxBehavior, HitboxId, HoverSource,
-    InspectorElementId, IntoElement, IsZero, KeyContext, KeyDownEvent, KeyUpEvent, KeyboardButton, KeyboardClickEvent,
+    FocusHandle, Global, GlobalElementId, Hitbox, HitboxBehavior, HitboxId, InspectorElementId,
+    IntoElement, IsZero, KeyContext, KeyDownEvent, KeyUpEvent, KeyboardButton, KeyboardClickEvent,
     LayoutId, ModifiersChangedEvent, MouseButton, MouseClickEvent, MouseDownEvent, MouseExitEvent,
     MouseMoveEvent, MousePressureEvent, MouseUpEvent, OngoingScroll, Overflow, ParentElement,
     PinchEvent, Pixels, Point, Render, ScrollWheelEvent, SharedString, Size, Style,
@@ -2494,14 +2494,6 @@ impl Interactivity {
                 let mut element_state =
                     element_state.map(|element_state| element_state.unwrap_or_default());
 
-                // Ferrite's patch: an element that stopped listening for the
-                // pointer hears no leave, so it is not under it any more.
-                if self.hover_listener.is_none()
-                    && let Some(element_state) = element_state.as_mut()
-                {
-                    element_state.hover_listener_state = None;
-                }
-
                 let style = self.compute_style_internal(hitbox, element_state.as_mut(), window, cx);
 
                 #[cfg(any(feature = "test-support", test))]
@@ -3141,20 +3133,17 @@ impl Interactivity {
                     .clone();
                 let hover_listener = Rc::new(hover_listener);
                 let hover_listener_state = was_hovered.clone();
-                // Ferrite's patch: the listener runs knowing the element it
-                // is on (`Window::hover_source`).
-                let source = HoverSource {
-                    view: window.current_view(),
-                    element: Rc::downgrade(&was_hovered),
-                };
+                // Ferrite's patch: the listener runs knowing the view that
+                // painted it (`Window::hover_listener_view`).
+                let painted_by = window.current_view();
                 let update_hover = move |is_hovered: bool, window: &mut Window, cx: &mut App| {
                     let mut was_hovered = hover_listener_state.borrow_mut();
                     if is_hovered != *was_hovered {
                         *was_hovered = is_hovered;
                         drop(was_hovered);
-                        let outer = window.hover_source.replace(source.clone());
+                        let outer = window.hover_listener_view.replace(painted_by);
                         hover_listener(&is_hovered, window, cx);
-                        window.hover_source = outer;
+                        window.hover_listener_view = outer;
                     }
                 };
                 let hover_listener_mode = self.hover_listener_mode;

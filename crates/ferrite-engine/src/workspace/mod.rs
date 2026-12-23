@@ -804,30 +804,30 @@ mod tests {
         let vs_origin = || DiffBase::Branch("origin/main".into());
 
         assert_eq!(
-            branch_diff(&clone, false),
+            branch_diff(&clone),
             diff(vs_origin(), 0, 0),
             "no changes: the base is still named"
         );
 
         fs::write(clone.join("added.txt"), "a\nb\n").unwrap();
         commit(&clone, "insertions only");
-        assert_eq!(branch_diff(&clone, false), diff(vs_origin(), 2, 0));
+        assert_eq!(branch_diff(&clone), diff(vs_origin(), 2, 0));
 
         fs::write(clone.join("file.txt"), "one\n").unwrap();
         commit(&clone, "deletions only");
-        assert_eq!(branch_diff(&clone, false), diff(vs_origin(), 2, 2));
+        assert_eq!(branch_diff(&clone), diff(vs_origin(), 2, 2));
 
         fs::write(clone.join("file.txt"), "one\nuncommitted\n").unwrap();
         fs::write(clone.join("untracked.txt"), "u\n").unwrap();
         assert_eq!(
-            branch_diff(&clone, false),
+            branch_diff(&clone),
             diff(vs_origin(), 4, 2),
             "uncommitted edits and untracked files count with the branch"
         );
 
         git(&clone, &["checkout", "-q", "--detach"]).unwrap();
         assert_eq!(
-            branch_diff(&clone, true),
+            branch_diff(&clone),
             diff(DiffBase::Uncommitted, 2, 0),
             "detached: the uncommitted work against HEAD alone"
         );
@@ -837,7 +837,7 @@ mod tests {
         fs::write(origin.join("local.txt"), "l\n").unwrap();
         commit(&origin, "local");
         assert_eq!(
-            branch_diff(&origin, false),
+            branch_diff(&origin),
             diff(DiffBase::Branch("main".into()), 1, 0)
         );
     }

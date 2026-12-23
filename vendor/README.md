@@ -253,6 +253,8 @@ Patches (each change marked "Ferrite's patch"):
   view, so a kit button wears Ferrite's measured tooltip
   (`ferrite_ui::menu::tooltip`) rather than the kit's default. Upstream keeps
   the field but sets it only from `tooltip(text)`.
+- `notify` is the workspace's 9.0.0-rc.8 where upstream asks for 7
+  (`Cargo.toml`), so the tree holds one.
 
 Cargo applies them through the root `[patch.crates-io]`. Remove a patch when
 upstream lets an app set the card's motion, tell an operator's close from a
@@ -359,14 +361,11 @@ browser does, so the same CSS geometry lands on the same device pixels:
   fallback written `postscript:<name>` names one face exactly (the braille
   spinner's `AppleBraille-Outline6Dot`, whose family's faces share one
   weight).
-- **Hover listener's element** (`elements/div.rs`, `window.rs`). An `on_hover`
-  listener runs with `Window::hover_source` naming the element it is on. Its
-  view lets a hover blend notify that view alone instead of
+- **Hover listener's view** (`elements/div.rs`, `window.rs`). An `on_hover`
+  listener runs with `Window::hover_listener_view` naming the view that
+  painted it, so a hover blend can notify that view alone instead of
   `Window::refresh`, which re-renders every cached view in the window (every
-  transcript) on each pointer crossing. `HoverSource::is_mounted` says
-  whether the last frame still held the element, drawn or reused from a
-  cache, so a blend whose leave never comes is forgotten. An element drawn
-  without its listener forgets that the pointer was on it.
+  transcript) on each pointer crossing.
 - **A cached view that behaves like its parent's redraw** (`view.rs`,
   `window.rs`, `app.rs`). `ViewElement::tracking_reads` (on a cached
   `AnyView`) also redraws the view when any entity it read while it last
