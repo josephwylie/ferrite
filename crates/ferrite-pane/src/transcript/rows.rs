@@ -54,6 +54,16 @@ pub(crate) enum RowId {
     Parent,
 }
 
+impl RowId {
+    /// The prompt a date line or a fold's row stands beside.
+    pub(super) fn beside(&self) -> Option<BlockId> {
+        match self {
+            Self::Divider(prompt) | Self::TurnFold(prompt) => Some(*prompt),
+            _ => None,
+        }
+    }
+}
+
 /// What a row is, for the gap table: derived once in `project`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RowKind {
@@ -195,9 +205,9 @@ pub(crate) struct RowShape {
     /// their turn's prompt came: the work keeps the spacing it had without
     /// one.
     pub held_open: HashSet<DisclosureId>,
-    /// The folds that draw no row yet, as it would come between rows in view
-    /// (`TranscriptView::unmarked`).
-    pub unmarked: HashSet<DisclosureId>,
+    /// The date lines and folds' rows that are not drawn yet, as they would
+    /// come between rows in view (`TranscriptView::draw_withheld`).
+    pub withheld: HashSet<RowId>,
     /// The messages on their way to the agent, oldest first: under the
     /// running turn that is to take them, over a line that says an agent is
     /// starting.

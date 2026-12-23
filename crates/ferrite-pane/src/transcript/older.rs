@@ -7,7 +7,8 @@ use std::sync::Arc;
 use ferrite_core::transcript::{Block, BlockId};
 use gpui::Context;
 
-use super::rows::{RowId, TranscriptRows};
+use super::rows::{RowId, RowKind, TranscriptRows};
+use super::texts::TextChange;
 use super::{Runway, TranscriptEvent, TranscriptView};
 use crate::pane::DisclosureId;
 
@@ -24,13 +25,17 @@ impl TranscriptView {
     pub(super) fn project(&mut self, pages: Vec<Arc<[Block]>>, continues: bool, cx: &mut Context<Self>) -> Option<Vec<usize>> {
         let before = self.rows.clone();
         let mut delta = self.rows.reconcile(pages.clone(), &self.row_shape(), self.grid().size);
-        let folds = if continues { self.folds_over_view(&before) } else { Vec::new() };
-        if !folds.is_empty() {
+        if continues && self.reaches_further_back(&before) {
+            let folds = self.folds_over_view(&before);
             self.input.expanded.extend(folds.iter().cloned());
             self.held_open.extend(folds.iter().cloned());
-            folds.into_iter().for_each(|fold| cx.emit(TranscriptEvent::HoldOpen(fold)));
-            self.rows = before.clone();
-            delta = self.rows.reconcile(pages, &self.row_shape(), self.grid().size);
+            let between = self.rows_between_read(&before);
+            if !(folds.is_empty() && between.is_empty()) {
+                self.withheld.extend(between);
+                folds.into_iter().for_each(|fold| cx.emit(TranscriptEvent::HoldOpen(fold)));
+                self.rows = before.clone();
+                delta = self.rows.reconcile(pages, &self.row_shape(), self.grid().size);
+            }
         }
         // Rows above the one a prompt jump sizes its room from move it.
         let runway = self.runway.get();
@@ -42,16 +47,17 @@ impl TranscriptView {
         (in_view && delta.splices.is_empty()).then_some(delta.remeasure)
     }
 
+    /// Whether history came over what was held, all of which still is. A
+    /// rewind shows older Blocks too, as the newest go.
+    fn reaches_further_back(&self, before: &TranscriptRows) -> bool {
+        let holds = |id: Option<BlockId>| id.is_some_and(|id| self.rows.blocks().any(|block| block.id == id));
+        let newest = before.blocks().next_back().map(|block| block.id);
+        before.oldest() != self.rows.oldest() && holds(before.oldest()) && holds(newest)
+    }
+
     /// The folds older pages just brought that would shut over work in view: a
     /// turn's, whose prompt came, and those of the steers held under it.
     fn folds_over_view(&self, before: &TranscriptRows) -> Vec<DisclosureId> {
-        // History over what was held, all of which still is. A rewind
-        // shows older Blocks too, as the newest go.
-        let holds = |id: Option<BlockId>| id.is_some_and(|id| self.rows.blocks().any(|block| block.id == id));
-        let newest = before.blocks().next_back().map(|block| block.id);
-        if before.oldest() == self.rows.oldest() || !holds(before.oldest()) || !holds(newest) {
-            return Vec::new();
-        }
         let in_view = self.scroll.rows_in_view(before);
         let read: HashSet<BlockId> = in_view.flat_map(|(_, row)| row.blocks()).map(|block| block.id).collect();
         // A turn that ran until now folds because it ended.
@@ -67,23 +73,43 @@ impl TranscriptView {
             .collect()
     }
 
-    /// The folds held open whose row would come under a prompt in view, a
-    /// steer's, and move what is read below it. It comes with the first change
-    /// after the steer has left the view.
-    pub(super) fn unmarked(&self) -> HashSet<DisclosureId> {
-        if self.held_open.is_empty() {
-            return HashSet::new();
-        }
-        let in_view = self.scroll.rows_in_view(&self.rows).map(|(_, row)| row.id());
+    /// The rows older pages just brought beside a prompt in view, which would
+    /// move what is read below them: its date line, and the row of a steer's
+    /// fold held open.
+    fn rows_between_read(&self, before: &TranscriptRows) -> Vec<RowId> {
+        let came = |row: &RowId| before.position(row).is_none() && self.rows.position(row).is_some();
+        self.prompts_in_view(before)
+            .into_iter()
+            .flat_map(|prompt| {
+                let fold = self.held_open.contains(&DisclosureId::Turn(prompt)).then_some(RowId::TurnFold(prompt));
+                [Some(RowId::Divider(prompt)), fold]
+            })
+            .flatten()
+            .filter(came)
+            .collect()
+    }
+
+    fn prompts_in_view(&self, rows: &TranscriptRows) -> HashSet<BlockId> {
+        let in_view = self.scroll.rows_in_view(rows);
         in_view
-            .filter_map(|id| match id {
-                RowId::Block(prompt) if self.rows.position(&RowId::TurnFold(*prompt)).is_none() => {
-                    Some(DisclosureId::Turn(*prompt))
-                }
+            .filter_map(|(_, row)| match (row.kind(), row.id()) {
+                (RowKind::Prompt | RowKind::Wake, RowId::Block(prompt)) => Some(*prompt),
                 _ => None,
             })
-            .filter(|fold| self.held_open.contains(fold))
             .collect()
+    }
+
+    /// Draw the rows withheld whose prompt has left the view as last laid out:
+    /// they move nothing that is read any more.
+    pub(super) fn draw_withheld(&mut self, cx: &mut Context<Self>) {
+        let in_view = self.prompts_in_view(&self.rows);
+        let withheld = self.withheld.len();
+        self.withheld.retain(|row| row.beside().is_some_and(|prompt| in_view.contains(&prompt)));
+        if self.withheld.len() < withheld {
+            self.reproject(cx);
+            self.sync_texts(&TextChange::default(), cx);
+            cx.notify();
+        }
     }
 
     /// The Blocks of the pages over the newest, which core does not hold.
@@ -95,7 +121,6 @@ impl TranscriptView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transcript::rows::RowKind;
     use crate::transcript::tests::{finish, linking_view, read, say};
     use crate::transcript::{Earlier, ScrollTarget, TranscriptBody, TranscriptPresentation};
     use crate::pane::{AgentFace, AgentRun};
@@ -161,13 +186,12 @@ mod tests {
                 let at = row_ending(&view.rows, *block);
                 let now = at.and_then(|at| list.bounds_for_item(at));
                 let expected = was.bottom() + gpui::px(by);
-                match now {
-                    Some(now) => {
-                        let off = now.bottom() - expected;
-                        assert!(off.abs() < gpui::px(0.01), "{case}: {block:?} is {off} off");
-                    }
-                    None => assert!(expected - was.size.height >= gpui::px(600.), "{case}: {block:?} left the view"),
+                let view = list.viewport_bounds();
+                if expected - was.size.height >= view.bottom() || expected <= view.top() {
+                    continue;
                 }
+                let off = now.unwrap_or_else(|| panic!("{case}: {block:?} left the view")).bottom() - expected;
+                assert!(off.abs() < gpui::px(0.01), "{case}: {block:?} is {off} off");
             }
         });
     }
@@ -286,7 +310,7 @@ mod tests {
         let (first, later) = (blocks[prompts[3]].id, blocks[prompts[5]].id);
         let edge = prompts[3] - 5;
         let pages: [Arc<[Block]>; 2] = [blocks[..edge].into(), blocks[edge..].into()];
-        for (away, to) in [("up", first), ("down", later)] {
+        for away in ["up", "down"] {
             let (view, cx) = linking_view("dated-transcript", cx);
             let dated = |cx: &mut gpui::VisualTestContext, prompt| {
                 view.read_with(cx, |view, _| view.rows.position(&RowId::Divider(prompt)).is_some())
@@ -303,22 +327,11 @@ mod tests {
             assert!(!dated(cx, first), "{away}: its date line waits");
             assert!(dated(cx, later), "{away}: a prompt out of view has its own");
 
-            // Under the prompt, or a view's height over it.
-            view.update(cx, |view, cx| {
-                let list = view.scroll.list_state();
-                let item_ix = row_ending(&view.rows, to).expect("its row");
-                let offset_in_item = gpui::px(0.);
-                list.scroll_to(gpui::ListOffset { item_ix, offset_in_item });
-                if away == "up" {
-                    list.scroll_by(gpui::px(-700.));
-                }
-                cx.notify();
-            });
-            cx.update(|window, cx| window.draw(cx).clear(cx));
-            let before = ends_in_view(&view, cx);
+            let by = if away == "up" { 700. } else { -500. };
+            wheel_up(by, cx);
             cx.run_until_parked();
             assert!(dated(cx, first), "{away}: its date line has come");
-            assert_ends(&view, &before, 0., away, cx);
+            assert_ends(&view, &before, by, away, cx);
         }
     }
 

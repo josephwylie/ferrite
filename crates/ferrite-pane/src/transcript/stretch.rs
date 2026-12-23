@@ -386,8 +386,9 @@ impl Stretch {
                     // A turn on another day than the one before it opens
                     // under its date.
                     if let Some(sent) = block.sent_at.as_deref().and_then(day_of) {
-                        if day.is_some_and(|day| day != sent) {
-                            rows.push(alone(RowId::Divider(block.id), RowKind::Divider));
+                        let line = RowId::Divider(block.id);
+                        if day.is_some_and(|day| day != sent) && !shape.withheld.contains(&line) {
+                            rows.push(alone(line, RowKind::Divider));
                         }
                         day = Some(sent);
                     }
@@ -396,7 +397,7 @@ impl Stretch {
                         if block.wake.is_some() { RowKind::Wake } else { RowKind::Prompt },
                     ));
                     let fold = self.folds.iter().find(|fold| fold.prompt == block.id);
-                    if let Some(fold) = fold.filter(|_| !shape.unmarked.contains(&DisclosureId::Turn(block.id))) {
+                    if let Some(fold) = fold.filter(|_| !shape.withheld.contains(&RowId::TurnFold(block.id))) {
                         let face = Fold {
                             prompt: fold.prompt,
                             label: fold.label.clone(),

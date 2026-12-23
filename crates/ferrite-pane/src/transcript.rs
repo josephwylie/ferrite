@@ -386,7 +386,7 @@ impl TranscriptInput {
             agents: self.presentation.agents.clone(),
             workspace: self.presentation.workspace.clone(),
             held_open: Default::default(),
-            unmarked: Default::default(),
+            withheld: Default::default(),
             spent: Default::default(),
         }
     }
@@ -452,6 +452,8 @@ pub struct TranscriptView {
     /// The folds that stand open because older pages brought them over work
     /// being read (`older`).
     held_open: HashSet<DisclosureId>,
+    /// The rows older pages brought that are not drawn yet (`older`).
+    withheld: HashSet<RowId>,
     /// A turn's work folding away under its fold at its end.
     fold_away: Option<fold_away::FoldAway>,
     /// When the streaming answer last grew: its new words fade in by the
@@ -591,6 +593,7 @@ impl TranscriptView {
             rows,
             arrivals: HashMap::new(),
             held_open: HashSet::new(),
+            withheld: HashSet::new(),
             fold_away: None,
             streamed_at: None,
             landed_at: None,
@@ -724,6 +727,12 @@ impl TranscriptView {
         }
         let before = std::mem::replace(&mut self.input, input);
         self.held_open.retain(|fold| self.input.expanded.contains(fold));
+        // A shut fold is opened from its row.
+        self.withheld.retain(|row| match row {
+            _ if namespace_changed => false,
+            RowId::TurnFold(prompt) => self.held_open.contains(&DisclosureId::Turn(*prompt)),
+            _ => true,
+        });
         self.selection_source = selection_source;
         if namespace_changed {
             self.register_scope(cx);
@@ -1202,7 +1211,7 @@ impl TranscriptView {
             open.insert(DisclosureId::Turn(fold.prompt));
         }
         shape.held_open = self.held_open.clone();
-        shape.unmarked = self.unmarked();
+        shape.withheld = self.withheld.clone();
         shape.spent = self.used_steps.clone();
         shape
     }
@@ -1354,6 +1363,7 @@ impl Render for TranscriptView {
         let list_w = self.list_w.clone();
         let list_h = self.list_h.clone();
         let groups_open = !self.group_lists.borrow().is_empty();
+        let withholds = !self.withheld.is_empty();
         let reading = self.input.presentation.reading_size;
         let pad_b = theme::body_pad_b(solo);
         let list = div()
@@ -1487,6 +1497,12 @@ impl Render for TranscriptView {
                     let had_visuals = !gaps.visual_rows().is_empty();
                     list_w.set(f32::from(width));
                     again |= had_visuals;
+                }
+                if withholds {
+                    let weak = weak.clone();
+                    window.defer(cx, move |_, cx| {
+                        let _ = weak.update(cx, |view, cx| view.draw_withheld(cx));
+                    });
                 }
                 if again {
                     let weak = weak.clone();

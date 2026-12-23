@@ -1,4 +1,4 @@
-use std::{rc::Rc, sync::Arc};
+use std::{collections::HashSet, rc::Rc, sync::Arc};
 
 use ferrite_core::transcript::{Block, Body, Input, Transcript};
 use ferrite_core::SessionEvent;
@@ -7,7 +7,7 @@ use crate::pane::{AgentFace, AgentFaces, AgentRun, DisclosureId, WorkingTail};
 use crate::transcript::rows::tests::{
     bash, complete, decision, open, prompt, running, settle, shape, text, READING,
 };
-use crate::transcript::rows::{Open, RowKind, RowShape, TranscriptRow, TranscriptRows};
+use crate::transcript::rows::{Open, RowId, RowKind, RowShape, TranscriptRow, TranscriptRows};
 use crate::transcript::stretch::Stretch;
 
 /// The next of a fixed run of numbers: the same histories every time.
@@ -153,9 +153,7 @@ fn cut(blocks: &[Block], seed: &mut u64) -> Vec<Arc<[Block]>> {
     pages
 }
 
-/// The rows but for an answer's links: an answer held keeps those it had
-/// when older pages come (`an_older_page_changes_no_link`).
-fn unlinked(rows: &TranscriptRows) -> Vec<TranscriptRow> {
+fn without_links_that_depend_on_load_order(rows: &TranscriptRows) -> Vec<TranscriptRow> {
     rows.rows()
         .iter()
         .map(|row| TranscriptRow {
@@ -175,7 +173,7 @@ fn the_rows_do_not_depend_on_where_the_pages_are_cut() {
         let mut seed = nth.wrapping_mul(0x9e37_79b9_7f4a_7c15);
         let (blocks, agents) = history(&mut seed, 90);
         let blocks = &blocks[..];
-        let every = |nth: usize| {
+        let every = |nth: usize| -> HashSet<DisclosureId> {
             let prompts = blocks.iter().filter(|block| matches!(block.body, Body::Prompt(_)));
             prompts.step_by(nth).map(|block| DisclosureId::Turn(block.id)).collect()
         };
@@ -206,7 +204,13 @@ fn the_rows_do_not_depend_on_where_the_pages_are_cut() {
             RowShape {
                 open: Open::These(every(2)),
                 held_open: every(4),
-                unmarked: every(8),
+                withheld: every(8)
+                    .into_iter()
+                    .flat_map(|fold| match fold {
+                        DisclosureId::Turn(prompt) => [RowId::Divider(prompt), RowId::TurnFold(prompt)],
+                        other => panic!("no fold: {other}"),
+                    })
+                    .collect(),
                 live: Some(WorkingTail::starting(2)),
                 agents: agents.clone(),
                 ..shape()
@@ -227,7 +231,7 @@ fn the_rows_do_not_depend_on_where_the_pages_are_cut() {
             let whole = TranscriptRows::new(blocks, shape, READING);
             visuals += whole.visual_rows().len();
             kept.reconcile(pages.clone(), shape, READING);
-            assert_eq!(unlinked(&kept), unlinked(&whole), "{case}, from the shape before");
+            assert_eq!(kept.rows(), whole.rows(), "{case}, from the shape before");
             let paged = TranscriptRows::new(pages.clone(), shape, READING);
             assert_eq!(paged.rows(), whole.rows(), "{case}");
             for rows in [&kept, &paged] {
@@ -240,7 +244,11 @@ fn the_rows_do_not_depend_on_where_the_pages_are_cut() {
             for from in (0..pages.len()).rev() {
                 held.reconcile(pages[from..].to_vec(), shape, READING);
                 let whole = TranscriptRows::new(&*pages[from..].concat(), shape, READING);
-                assert_eq!(unlinked(&held), unlinked(&whole), "{case}, from page {from}");
+                assert_eq!(
+                    without_links_that_depend_on_load_order(&held),
+                    without_links_that_depend_on_load_order(&whole),
+                    "{case}, from page {from}"
+                );
             }
         }
     }

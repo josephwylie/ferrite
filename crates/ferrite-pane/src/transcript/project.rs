@@ -180,6 +180,8 @@ struct ShapeChange<'a> {
     all: bool,
     /// Folds, and the running turn's trailing work.
     folds: HashSet<&'a DisclosureId>,
+    /// Prompts whose date line or fold's row is drawn in one alone.
+    prompts: HashSet<BlockId>,
     /// Calls whose agent or whose next-steps box stands otherwise.
     calls: HashSet<&'a str>,
     pending: Vec<&'a str>,
@@ -192,7 +194,6 @@ impl<'a> ShapeChange<'a> {
             (before, after) => (before != after, HashSet::new()),
         };
         folds.extend(before.held_open.symmetric_difference(&after.held_open));
-        folds.extend(before.unmarked.symmetric_difference(&after.unmarked));
         let pending = match before.pending_call == after.pending_call {
             true => Vec::new(),
             false => before.pending_call.iter().chain(&after.pending_call).map(String::as_str).collect(),
@@ -200,6 +201,7 @@ impl<'a> ShapeChange<'a> {
         Self {
             all: all_opened || before.workspace != after.workspace,
             folds,
+            prompts: before.withheld.symmetric_difference(&after.withheld).filter_map(RowId::beside).collect(),
             calls: before
                 .agents
                 .differ(&after.agents)
@@ -214,13 +216,18 @@ impl<'a> ShapeChange<'a> {
         let anchor = stretch.live.as_ref().and_then(|live| live.anchor.as_ref());
         self.all
             || anchor.is_some_and(|anchor| self.folds.contains(anchor))
-            || !(self.folds.is_empty() && self.calls.is_empty() && self.pending.is_empty())
+            || !(self.folds.is_empty()
+                && self.prompts.is_empty()
+                && self.calls.is_empty()
+                && self.pending.is_empty())
                 && stretch.source.iter().any(|block| self.touches(block))
     }
 
     fn touches(&self, block: &Block) -> bool {
         match &block.body {
-            Body::Prompt(_) => self.folds.contains(&DisclosureId::Turn(block.id)),
+            Body::Prompt(_) => {
+                self.folds.contains(&DisclosureId::Turn(block.id)) || self.prompts.contains(&block.id)
+            }
             Body::Tool(tool) => {
                 self.calls.contains(tool.call.as_str())
                     || self.pending.iter().any(|pending| gated(&tool.call, pending))
