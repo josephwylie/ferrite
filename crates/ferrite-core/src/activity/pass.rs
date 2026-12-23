@@ -255,13 +255,12 @@ impl Pass {
     }
 
     /// Hold `page`, its Subject's newest, in place of what was held of it.
-    pub fn resume(&mut self, page: Page) {
+    pub fn resume(&mut self, mut page: Page) {
         let limits = self.0.limits;
         let subject = self.0.resolve_subject(&page.subject);
-        let told = page.told.clone();
+        let told = page.told.take();
         let page = Activity::alone(page);
-        if let (Some(told), Some((page, _)), Some(held)) =
-            (told, page, self.0.state_mut(&subject))
+        if let (Some(told), Some((page, _)), Some(held)) = (told, page, self.0.state_mut(&subject))
         {
             held.adopt(page, told, limits);
             // The lines of the page landed when they were first heard.

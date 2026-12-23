@@ -59,7 +59,8 @@ impl Run {
     }
 }
 
-/// One log, indexed as far as it was read, ready to read a page of.
+/// One log, indexed as far as it was read, ready to read a page of. Reading
+/// moves its place in the file, so one reads at a time.
 pub struct History {
     index: Index,
     page_bytes: u64,
@@ -112,7 +113,7 @@ impl History {
     }
 
     /// What opens the Thread.
-    pub fn opening(&self) -> io::Result<Opening> {
+    pub fn opening(&mut self) -> io::Result<Opening> {
         let main = &self.index.tracks.main;
         let rest = |subject| self.index.rest(&subject, self.end);
         let outline = Outline {
@@ -124,7 +125,7 @@ impl History {
     }
 
     /// What `held` lacks of the log as read so far, or `None` when nothing.
-    pub fn answer(&self, held: &Held) -> io::Result<Option<Answer>> {
+    pub fn answer(&mut self, held: &Held) -> io::Result<Option<Answer>> {
         let subject = self.resolve(&held.subject);
         let met = Track::new(subject.clone());
         let track = match self.index.tracks.of(&subject) {

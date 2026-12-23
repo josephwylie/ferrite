@@ -90,7 +90,7 @@ struct Paged {
 
 impl Paged {
     fn open(store: &Store, id: ThreadId, cuts: Cuts, most: usize) -> Self {
-        let history = read(store, id, cuts);
+        let mut history = read(store, id, cuts);
         let mut reader = Reader::open(history.opening().unwrap());
         reader.grow_to(most);
         Self {
@@ -318,7 +318,9 @@ impl Lives {
             Step::Ask(at, delivery) => {
                 let subject = Some(self.subject(*at));
                 // It holds a call that runs.
-                let view = subject.as_ref().and_then(|it| self.whole.view().subject(it));
+                let view = subject
+                    .as_ref()
+                    .and_then(|it| self.whole.view().subject(it));
                 let runs = view.is_some_and(|view| view.transcript().status() == Status::Streaming);
                 if *delivery == DecisionDelivery::Blocking && !runs {
                     return Ok(());

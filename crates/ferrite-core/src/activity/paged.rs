@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Activity, ActivityInput, ActivityLimits, ActivityUpdate, AgentInfo, AgentKey, AgentRan,
-    AgentState, Record, RowKey, RuntimeState, Start, Subject, SubjectState, ToolTiming, TranscriptCoverage,
+    AgentState, Record, RowKey, RuntimeState, Start, Subject, SubjectState, ToolTiming,
+    TranscriptCoverage,
 };
 use crate::thread_log::page::{Line, Opening, Page, Place, Span, Stretch};
 use crate::transcript::{Block, BlockId};
@@ -163,10 +164,10 @@ impl Activity {
         self.said = place.map_or(self.said, Place::offset);
         self.sequence = place.map_or(self.unsaid(), Place::offset);
         let mut update = self.take(input);
-        if place.is_some() && !update.rejected {
+        if let Some(place) = place.filter(|_| !update.rejected) {
             for subject in &update.changed {
                 if let Some(state) = self.state_mut(subject) {
-                    state.heard = place.map_or(state.heard, Place::offset);
+                    state.heard = place.offset();
                 }
             }
         }
@@ -184,10 +185,10 @@ impl Activity {
     /// Live on from `page`, the newest of its Subject. Whatever rows it had
     /// go. Refused when the Subject has heard a line after the last that
     /// `page` was read from, which it would lose.
-    pub fn show(&mut self, page: Page) -> ActivityUpdate {
+    pub fn show(&mut self, mut page: Page) -> ActivityUpdate {
         let subject = self.resolve_subject(&page.subject);
         let (limits, read) = (self.limits, page.span.read.offset());
-        let told = page.told.clone();
+        let told = page.told.take();
         let late = |held: &&mut SubjectState| held.heard <= read;
         let page = Self::alone(page);
         let (Some(told), Some((page, _)), Some(held)) =
@@ -222,9 +223,9 @@ impl Activity {
     /// Cut away what the Subagents nobody reads drew, and say nothing of it.
     fn cut_hidden(&mut self, mut update: ActivityUpdate) -> ActivityUpdate {
         for subject in &update.changed {
-            let long = self.state_mut(subject).is_some_and(|state| {
-                state.hidden && state.transcript.blocks().len() > UNREAD_ROWS
-            });
+            let long = self
+                .state_mut(subject)
+                .is_some_and(|state| state.hidden && state.transcript.blocks().len() > UNREAD_ROWS);
             if long {
                 self.hide(subject);
             }
@@ -314,16 +315,10 @@ impl Activity {
         for line in owed {
             alone.line(line);
         }
-        let mut state = match alone.resolve_subject(&page.known_as) {
+        let state = match alone.resolve_subject(&page.known_as) {
             Subject::Main => alone.main,
             Subject::Subagent(key) => alone.agents.remove(&key)?.state,
         };
-        if let Some(told) = page.told {
-            state.seen = told.seen.iter().cloned().collect();
-            state.seen_order = told.seen;
-            state.retracted = told.retracted.iter().cloned().collect();
-            state.retracted_order = told.retracted;
-        }
         Some((state, shown))
     }
 
@@ -375,6 +370,10 @@ impl SubjectState {
         runtime.timings.extend(std::mem::take(&mut self.timings));
         runtime.restore(self);
         self.coverage = told.coverage;
+        self.seen = told.seen.iter().cloned().collect();
+        self.seen_order = told.seen;
+        self.retracted = told.retracted.iter().cloned().collect();
+        self.retracted_order = told.retracted;
         self.revision = held.revision.wrapping_add(1);
         let evicted: Vec<_> = held
             .transcript
@@ -396,9 +395,7 @@ impl SubjectState {
             ..Default::default()
         }
     }
-}
 
-impl SubjectState {
     /// Draw again the calls still being written, `drafts` among `records`,
     /// where they stood: no page has them.
     fn redraw(
@@ -415,7 +412,9 @@ impl SubjectState {
             call.is_some_and(|call| drafts.contains(call))
         };
         for draft in records.into_iter().filter(of_a_draft) {
-            let at = self.records.partition_point(|it| it.sequence < draft.sequence);
+            let at = self
+                .records
+                .partition_point(|it| it.sequence < draft.sequence);
             self.bytes += draft.bytes;
             self.records.insert(at, draft);
         }

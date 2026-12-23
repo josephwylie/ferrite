@@ -18,7 +18,7 @@ fn check(store: &Store, id: ThreadId, seed: u64) -> usize {
     let mut pages = 0;
     let mut whole = None;
     for (piece, page) in WAYS {
-        let history = read(store, id, Cuts { page, piece });
+        let mut history = read(store, id, Cuts { page, piece });
         let whole = whole.get_or_insert_with(|| history.reload().unwrap());
         for most in [usize::MAX, 12] {
             let report = history.compare(whole, most).unwrap();

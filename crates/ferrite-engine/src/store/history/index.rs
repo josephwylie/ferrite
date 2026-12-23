@@ -155,12 +155,7 @@ impl Index {
     }
 
     /// Pieces `pieces` of `subject`, whose track is `track`.
-    pub fn page(
-        &self,
-        subject: &Subject,
-        track: &Track,
-        pieces: Range<usize>,
-    ) -> io::Result<Page> {
+    pub fn page(&self, subject: &Subject, track: &Track, pieces: Range<usize>) -> io::Result<Page> {
         let next = track.pieces.get(pieces.end).map(|piece| piece.start);
         self.page_of(subject, track, &track.pieces[pieces], next)
     }
@@ -225,7 +220,13 @@ impl Index {
             read: self.last,
         };
         let known_as = track.known_as(first.start).clone();
-        Ok(Page::new(subject.clone(), known_as, span, stretch, told.flatten()))
+        Ok(Page::new(
+            subject.clone(),
+            known_as,
+            span,
+            stretch,
+            told.flatten(),
+        ))
     }
 
     /// Hold the last piece of `subject` whole again.

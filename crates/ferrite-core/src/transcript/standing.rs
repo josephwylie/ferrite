@@ -7,8 +7,8 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Block, BlockId, Body, Compacted, Input, Progress, Runtime, Status, Stood, ToolState, Transcript,
-    TurnOutcome, VISUAL_UNFINISHED,
+    Block, BlockId, Body, Compacted, Input, Progress, Runtime, Status, Stood, ToolState,
+    Transcript, TurnOutcome, VISUAL_UNFINISHED,
 };
 use crate::progress::Phase;
 use crate::visual;

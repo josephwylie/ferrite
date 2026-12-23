@@ -76,7 +76,10 @@ impl Reader {
     pub fn hear(&mut self, place: Option<Place>, input: ActivityInput) -> ActivityUpdate {
         let starts_over = matches!(
             &input,
-            ActivityInput::Main { input: Input::Event(SessionEvent::ConversationReset { .. }), .. }
+            ActivityInput::Main {
+                input: Input::Event(SessionEvent::ConversationReset { .. }),
+                ..
+            }
         );
         let mut update = self.activity.hear(place, input);
         if starts_over {

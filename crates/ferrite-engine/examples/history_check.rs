@@ -71,7 +71,7 @@ fn print(what: &str, mut took: Vec<Duration>) {
 fn compare(log: &Path) -> Result<bool, Box<dyn Error>> {
     let before = HELD.load(Relaxed);
     PEAK.store(before, Relaxed);
-    let (history, took) = check::index(log)?;
+    let (mut history, took) = check::index(log)?;
     println!(
         "index           {:.0} ms, {:.1} MB held, {:.1} MB at most",
         took.as_secs_f64() * 1e3,
@@ -117,7 +117,7 @@ fn live(log: &Path, copy: &Path, share: f64, pages: usize) -> Result<(), Box<dyn
             history.serve(&mut reader)?;
         }
     }
-    reread(&history, &mut reader)?;
+    reread(&mut history, &mut reader)?;
     reader.hear(None, ActivityInput::Connect { generation: 1 });
     let [mut heard, mut indexed, mut asked, mut newest, mut older] = [const { Vec::new() }; 5];
     loop {
@@ -169,7 +169,10 @@ fn live(log: &Path, copy: &Path, share: f64, pages: usize) -> Result<(), Box<dyn
             asked.push(lacked);
         }
     }
-    println!("Subjects shown  {}, {pages} older pages each", agents.len() + 1);
+    println!(
+        "Subjects shown  {}, {pages} older pages each",
+        agents.len() + 1
+    );
     print("hear a line", heard);
     print("index a line", indexed);
     print("ask, for none", asked);
@@ -179,7 +182,7 @@ fn live(log: &Path, copy: &Path, share: f64, pages: usize) -> Result<(), Box<dyn
 }
 
 /// Read each older page again, as when a line had changed it.
-fn reread(history: &History, reader: &mut Reader) -> Result<(), Box<dyn Error>> {
+fn reread(history: &mut History, reader: &mut Reader) -> Result<(), Box<dyn Error>> {
     let mut took = Vec::new();
     for mut held in reader.held() {
         for at in 0..held.older.len() {

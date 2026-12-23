@@ -11,7 +11,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use ferrite_core::activity::{
-    Activity, ActivityInput, ActivityLimits, ActivityView, Reader, RowKey, Subject, SubjectView, ToolTiming,
+    Activity, ActivityInput, ActivityLimits, ActivityView, Reader, RowKey, Subject, SubjectView,
+    ToolTiming,
 };
 use ferrite_core::header::LoadError;
 use ferrite_core::thread_log::page::Place;
@@ -449,12 +450,13 @@ pub(super) struct Reloaded {
 
 impl History {
     /// Fold every page of every Subject and compare with one whole replay.
-    pub fn check(&self) -> Result<Report, LoadError> {
+    pub fn check(&mut self) -> Result<Report, LoadError> {
         let whole = self.reload()?;
+        let compared = self.compare(&whole, usize::MAX)?;
         Ok(Report {
             bytes: self.end,
             longest_piece: self.pieces().map(Piece::bytes).max().unwrap_or_default(),
-            ..self.compare(&whole, usize::MAX)?
+            ..compared
         })
     }
 
@@ -529,7 +531,7 @@ impl History {
     }
 
     /// Give `reader` what it lacks.
-    pub fn serve(&self, reader: &mut Reader) -> io::Result<()> {
+    pub fn serve(&mut self, reader: &mut Reader) -> io::Result<()> {
         for held in reader.held() {
             if let Some(answer) = self.answer(&held)? {
                 let taken = reader.take(answer);
@@ -542,7 +544,7 @@ impl History {
     /// Open the Thread in a Reader that holds `most` Blocks of a newest page,
     /// read every page, and compare all it shows and all it goes on from
     /// with `whole`.
-    pub(super) fn compare(&self, whole: &Reloaded, most: usize) -> Result<Report, LoadError> {
+    pub(super) fn compare(&mut self, whole: &Reloaded, most: usize) -> Result<Report, LoadError> {
         let mut report = Report::default();
         let reloaded = whole;
         let whole = &reloaded.activity;

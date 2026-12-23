@@ -164,7 +164,9 @@ fn one_log() {
     let store = Store::open(scratch("made-up")).unwrap();
     let id = World::write(&store, seed, 4 + seed as usize % 24);
     let log = std::fs::read_to_string(store.log_path(id)).unwrap();
-    let lines = log.split_inclusive('\n').map(|line| Step::Line(line.into()));
+    let lines = log
+        .split_inclusive('\n')
+        .map(|line| Step::Line(line.into()));
     let steps: Vec<_> = lines.chain([Step::Open]).collect();
     let what = outcome(&steps).err().expect("differs").what;
     let steps = shrink(steps, &what);
