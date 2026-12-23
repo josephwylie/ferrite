@@ -7,10 +7,13 @@ use std::io::{BufRead, BufReader};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use ferrite_core::attachment_transfer::file_name_any;
 use ferrite_core::clock;
+use ferrite_core::prompt_files;
 use ferrite_core::protocol::WireRecord;
 use ferrite_core::search::{self, Found, Hit, Passage, Query, Reply, Request, Who};
 use ferrite_core::thread_log::LogRecord;
+use ferrite_core::transcript::plain_answer;
 
 use super::read_mark::ReadMark;
 use super::*;
@@ -148,7 +151,7 @@ impl Kept {
                 thread: hit.thread,
                 at: hit.message.at,
                 who: hit.message.who,
-                line: search::line(&hit.message.text, hit.at),
+                line: hit.message.line(query, hit.at),
                 said_ms: hit.message.said_ms,
                 together: hit.rank.0 .0,
             })
@@ -368,6 +371,18 @@ struct Message {
 }
 
 impl Message {
+    /// Its words round the match `at`: an answer's as they read on screen,
+    /// unless what was looked for is in its markup.
+    fn line(&self, query: &Query, at: std::ops::Range<usize>) -> String {
+        if self.who == Who::Agent {
+            let plain = plain_answer(&self.text);
+            if let Some(found) = query.find(&plain) {
+                return search::line(&plain, found.at);
+            }
+        }
+        search::line(&self.text, at)
+    }
+
     /// The same for a message and its copy in a fork's log, and for no
     /// other: said at one time, as long, and beginning alike.
     fn likeness(&self) -> (Option<i64>, Who, usize, &str) {
@@ -492,6 +507,13 @@ impl Conversation {
 
     fn prompt(&mut self, at: u64, id: Option<String>, text: String) {
         self.turn();
+        // A file sent with it goes by its name: where the Store keeps it is
+        // nothing the operator said.
+        let (mut text, files) = prompt_files::split(text);
+        for name in files.iter().filter_map(|file| file_name_any(file)) {
+            text.push('\n');
+            text.push_str(name);
+        }
         self.message(at, Who::You, id, text);
     }
 

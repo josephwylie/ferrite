@@ -79,6 +79,22 @@ impl Passage {
         same.next().is_none().then(|| live[at..].iter().take(self.message.len()).map(|block| block.id).collect())
     }
 
+    /// Its last row: that the Thread goes on, over a `decision` that waits
+    /// on the operator all the same.
+    fn tail(&self, decision: Option<TranscriptTail>) -> Option<TranscriptTail> {
+        if !self.later && decision.is_none() {
+            return None;
+        }
+        let later = self.later;
+        Some(TranscriptTail {
+            key: decision.as_ref().map_or(0, |decision| decision.key.rotate_left(1)),
+            render: Rc::new(move |window, cx| {
+                let decision = decision.as_ref().map(|decision| (decision.render)(window, cx));
+                crate::transcript::divider::passage_end(later, decision)
+            }),
+        })
+    }
+
     /// `presentation` of the Thread's live rows, as this passage's: what
     /// tells of the live end, or acts on a live Block, is left out.
     pub fn present<'a>(&self, presentation: TranscriptPresentation<'a>) -> TranscriptPresentation<'a> {
@@ -88,13 +104,7 @@ impl Passage {
             signal_status: None,
             working: None,
             unread: Vec::new(),
-            // A Decision that waits is still the last row.
-            tail: presentation.tail.filter(|_| presentation.pending_call.is_some()).or_else(|| {
-                self.later.then(|| TranscriptTail {
-                    key: 0,
-                    render: Rc::new(|_, _| crate::transcript::divider::later_boundary()),
-                })
-            }),
+            tail: self.tail(presentation.tail.filter(|_| presentation.pending_call.is_some())),
             rewind: None,
             earlier: self.earlier.then_some(Earlier { copyable: true, latest: false }),
             parent: presentation.parent.filter(|_| !self.earlier),

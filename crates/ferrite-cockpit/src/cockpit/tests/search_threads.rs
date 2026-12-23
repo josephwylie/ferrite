@@ -185,6 +185,21 @@ fn a_message_the_transcript_no_longer_holds_is_still_read(cx: &mut TestAppContex
     settled(&view, cx);
     assert_eq!(fake.sent.borrow().as_slice(), ["carry on"]);
     assert!(!in_passage(&view, cx));
+
+    // A Decision that comes up over a passage stands under the word that
+    // the Thread goes on, not in its place.
+    look_for("harbour gate", cx);
+    go(&view, cx);
+    assert_landed(&view, cx);
+    fake.streams.borrow().last().unwrap().send(decision("over-a-passage")).unwrap();
+    until(cx, |cx| {
+        shown(&view, cx).update(cx, |transcript, cx| transcript.page(ferrite_pane::transcript::Page::Down, cx));
+        settled(&view, cx);
+        cx.debug_bounds("decision-actions").is_some()
+    });
+    assert!(in_passage(&view, cx));
+    let (end, card) = (cx.debug_bounds("later-boundary").unwrap(), cx.debug_bounds("decision-actions").unwrap());
+    assert!(end.bottom() <= card.top(), "{end:?} over {card:?}");
 }
 
 /// An answer longer than the window is opened where it says the words, not
@@ -204,6 +219,43 @@ fn a_long_answer_is_opened_where_it_says_the_words(cx: &mut TestAppContext) {
     go(&view, cx);
     assert_landed(&view, cx);
     assert!(in_passage(&view, cx));
+}
+
+/// Going from one message of a Thread to another: the rows between are not
+/// measured, or were measured where the reader stood before.
+#[gpui::test]
+fn a_second_message_of_the_same_thread_is_gone_to_as_the_first(cx: &mut TestAppContext) {
+    let words = [(100, "The lighthouse keeper sleeps."), (150, "The copper kettle boils."), (390, "The paper boat sinks.")];
+    let turns = (0..400).map(|turn| {
+        let said = words.iter().find(|(at, _)| *at == turn).map(|(_, words)| words.to_string());
+        (format!("question {turn}"), said.unwrap_or_else(|| format!("answer {turn}")))
+    });
+    let (view, _fake, _dir, cx) = over("search-again", &[log("Long ago", turns)], cx);
+    cx.simulate_resize(gpui::size(px(1920.), px(1080.)));
+    for (words, passage) in [
+        ("lighthouse keeper", true),
+        ("copper kettle", true),
+        ("paper boat", false),
+        ("lighthouse keeper", true),
+        ("paper boat", false),
+        ("copper kettle", true),
+        ("lighthouse keeper", true),
+    ] {
+        look_for(words, cx);
+        go(&view, cx);
+        until(cx, |cx| {
+            settled(&view, cx);
+            let drawn = cx.update(|window, _| window.debug_text("view-thread-1")).unwrap_or_default();
+            drawn.iter().any(|line| line.contains(words))
+        });
+        assert_landed(&view, cx);
+        assert_eq!(in_passage(&view, cx), passage, "{words}");
+        shown(&view, cx).read_with(cx, |transcript, _| {
+            let (at, area) = (transcript.cited_painted().unwrap().top(), transcript.scroll().bounds());
+            let line = area.top() + area.size.height / 3.;
+            assert!((at - line).abs() < px(2.), "{words} at {at:?}, read at {line:?}");
+        });
+    }
 }
 
 #[gpui::test]

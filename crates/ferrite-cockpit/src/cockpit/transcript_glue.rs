@@ -921,7 +921,9 @@ impl CockpitView {
             // source; the focus pump hands the Composer the keyboard.
             ferrite_pane::transcript::TranscriptEvent::Reply(reply, block, anchor) => {
                 let mut reply = reply.clone();
-                if let Some((thread, block)) = self.panes[index].thread().zip(*block) {
+                // A passage's Blocks are gone with it: they name no source.
+                let block = block.filter(|_| self.panes[index].read(cx).shown_passage().is_none());
+                if let Some((thread, block)) = self.panes[index].thread().zip(block) {
                     reply = reply.cited_from(ferrite_core::replies::Source { thread: thread.thread(), block });
                 }
                 self.focus_pane(index, cx);

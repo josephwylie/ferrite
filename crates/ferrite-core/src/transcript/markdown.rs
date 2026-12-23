@@ -557,6 +557,24 @@ fn heading(line: &str) -> Option<(u8, &str)> {
     Some((hashes as u8, trimmed.trim()))
 }
 
+/// An answer's Markdown as it reads on screen, a line for a line: without
+/// its markers, link addresses, fences and table rules.
+pub fn plain_answer(markdown: &str) -> String {
+    let mut plain = String::with_capacity(markdown.len());
+    for line in markdown.lines().map(str::trim).filter(|line| fence(line).is_none()) {
+        let cells = line.starts_with('|').then(|| line.replace('|', " "));
+        let line = cells.as_deref().unwrap_or(line).trim();
+        if line.chars().all(|c| matches!(c, '-' | ':' | ' ')) {
+            continue;
+        }
+        let line = line.strip_prefix("> ").unwrap_or(line);
+        let line = heading(line).map(|(_, text)| text).or_else(|| bullet(line)).unwrap_or(line);
+        plain.extend(spans(line).iter().map(|span| span.text.as_str()));
+        plain.push('\n');
+    }
+    plain
+}
+
 /// Fold a line into spans.
 pub(super) fn spans(text: &str) -> Vec<Span> {
     Inline::read(text)

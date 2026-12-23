@@ -236,6 +236,27 @@ fn a_thread_lists_three_and_the_count_says_all() {
 }
 
 #[test]
+fn a_file_sent_along_goes_by_its_name() {
+    let file = std::env::temp_dir().join("attachments").join("map.png");
+    let sent = ferrite_core::prompt_files::compose("Look at the treasure", &[file]);
+    let searched = one("said-attached", &[prompt(&sent)]);
+    assert_eq!(searched.lines("treasure"), ["Look at the treasure map.png"]);
+    assert_eq!(searched.lines("map.png").len(), 1);
+    assert!(searched.lines("attachments").is_empty());
+}
+
+/// Words that stand only in the markup show the markup.
+#[test]
+fn an_answers_line_reads_as_it_does_on_screen() {
+    let answer = "## Plan\n\n- the **harbour** `gate` in [the plan](notes/plan.md)\n\n| when | who |\n| --- | --- |\n| dawn | keeper |\n\n```rust\nfn tide() {}\n```\n";
+    let searched = one("said-plain", &[prompt("go"), text(answer)]);
+    let whole = "Plan the harbour gate in the plan when who dawn keeper fn tide() {}";
+    assert_eq!(searched.lines("harbour gate"), [whole]);
+    assert_eq!(searched.lines("keeper").len(), 1);
+    assert!(searched.lines("notes/plan.md")[0].contains("(notes/plan.md)"));
+}
+
+#[test]
 fn a_forks_copy_is_listed_once() {
     let copied = [prompt("needle"), sent("2026-01-01T10:00:00Z", "p")];
     let searched = Searched::new("said-fork", &[(1, log(&copied)), (2, log(&copied))]);

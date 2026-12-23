@@ -45,6 +45,10 @@ struct ReadingPlace {
     along: f32,
     line: Pixels,
     width: Pixels,
+    /// How far off its line it still is, while it is being brought there: a
+    /// layout measures only the rows near the viewport, so a way through
+    /// unmeasured ones takes several.
+    due: Option<Pixels>,
 }
 
 /// What a layout did to the viewport (`TranscriptScroll::settle_layout`).
@@ -330,6 +334,7 @@ impl TranscriptScroll {
                 along: depth / bounds.size.height.max(px(1.)),
                 line: self.reading_line(),
                 width: self.list.viewport_bounds().size.width,
+                due: None,
             })
         })
     }
@@ -340,10 +345,35 @@ impl TranscriptScroll {
     /// rewraps the row before the move shows (a column sliding in or out)
     /// would land that distance on another passage.
     pub(crate) fn settle_at_reading_line(&self, y: Pixels, rows: &TranscriptRows) {
-        let place = self.place_at(y, rows);
-        let line = self.list.viewport_bounds().top() + self.reading_line();
-        self.list.scroll_by(y - line);
-        *self.reading.borrow_mut() = place;
+        let Some(place) = self.place_at(y, rows) else {
+            return;
+        };
+        let place = ReadingPlace { due: Some(Pixels::MAX), ..place };
+        self.reading.replace(self.bring_nearer(place, rows));
+    }
+
+    /// Move `place` toward its line as far as the measured rows go, and
+    /// answer with it while it is still due there. `None` once it stands on
+    /// its line, or the last move brought it no nearer: an end of the rows
+    /// is in the way.
+    fn bring_nearer(&self, place: ReadingPlace, rows: &TranscriptRows) -> Option<ReadingPlace> {
+        let index = rows.position(&place.row)?;
+        let viewport = self.list.viewport_bounds();
+        let Some(bounds) = self.list.bounds_for_item(index) else {
+            // Reflow can move the held row beyond native overdraw. Measure
+            // it before restoring the original place.
+            self.list.scroll_to_reveal_item(index);
+            return Some(place);
+        };
+        let into = bounds.size.height * place.along - place.line;
+        let left = (bounds.top() + into - viewport.top()).abs();
+        if left <= px(0.5) || place.due.is_some_and(|last| left > last - px(0.5)) {
+            return None;
+        }
+        // From its own row: a distance from the top of the list would count
+        // the unmeasured rows between as nothing.
+        self.list.scroll_to(ListOffset { item_ix: index, offset_in_item: into });
+        Some(ReadingPlace { due: Some(left), width: viewport.size.width, ..place })
     }
 
     /// Put the passage the reader holds back where it was when wrapping
@@ -351,13 +381,11 @@ impl TranscriptScroll {
     /// offset, measurement and tail-follow transition.
     fn hold_reading_place(&self, rows: &TranscriptRows) -> bool {
         let viewport = self.list.viewport_bounds();
-        let reflowed = self
-            .reading
-            .borrow()
-            .clone()
-            .filter(|place| place.width != viewport.size.width);
+        let place = self.reading.borrow().clone();
+        let reflowed = place.as_ref().is_some_and(|place| place.width != viewport.size.width);
+        let away = place.filter(|place| reflowed || place.due.is_some());
         if self.list.is_following_tail() {
-            if reflowed.is_none() {
+            if away.is_none() {
                 self.reading.take();
                 return false;
             }
@@ -365,31 +393,17 @@ impl TranscriptScroll {
             // to its end and took that as the reader returning to it.
             self.list.pause_following_tail();
         }
-        let mut adjusted = false;
-        if let Some(place) = reflowed {
-            if let Some(index) = rows.position(&place.row) {
-                if let Some(bounds) = self.list.bounds_for_item(index) {
-                    let delta = bounds.top() + bounds.size.height * place.along
-                        - viewport.top()
-                        - place.line;
-                    if delta.abs() > px(0.5) {
-                        self.list.scroll_by(delta);
-                        adjusted = true;
-                    }
-                } else {
-                    // Reflow can move the held row beyond native overdraw.
-                    // Measure it before restoring the original place.
-                    self.list.scroll_to_reveal_item(index);
-                    return true;
-                }
-            }
+        let away = away.map(|place| ReadingPlace { due: place.due.filter(|_| !reflowed), ..place });
+        if let Some(place) = away.and_then(|place| self.bring_nearer(place, rows)) {
+            self.reading.replace(Some(place));
+            return true;
         }
         let top = self.list.logical_scroll_top();
         let place = (top.item_ix != 0 || top.offset_in_item > px(0.))
             .then(|| self.place_at(viewport.top() + self.reading_line(), rows))
             .flatten();
-        *self.reading.borrow_mut() = place;
-        adjusted
+        self.reading.replace(place);
+        false
     }
 
     /// Freeze tail following while retaining its automatic re-engagement rule.
@@ -482,6 +496,7 @@ mod tests {
             along: 0.5,
             line: px(100.),
             width: px(320.),
+            due: None,
         });
         scroll.land(None);
         assert!(scroll.is_following_tail(), "the premise: at the end");
