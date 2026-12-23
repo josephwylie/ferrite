@@ -8,7 +8,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::progress::{Phase, Progress, ProgressEvent};
-use crate::{Hunk, RateLimitWindow, SessionEvent, ToolResult, TurnOutcome};
+use crate::{Hunk, RateLimits, SessionEvent, ToolResult, TurnOutcome};
 
 mod highlight;
 mod markdown;
@@ -308,8 +308,6 @@ pub struct ToolBlock {
 pub struct Background {
     /// The provider's id for the work, which a stop names.
     pub task: String,
-    /// When the launch was acknowledged: the live row's clock counts from it.
-    pub launched: std::time::Instant,
 }
 
 /// A running test suite's count, folded from its streamed output. `total`
@@ -992,15 +990,6 @@ pub struct Usage {
     pub context_window: Option<u64>,
 }
 
-/// Latest live account windows. These are deliberately not restored from the
-/// transcript log: a persisted percentage becomes misleading as soon as its
-/// rolling window resets.
-#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct RateLimits {
-    pub five_hour: Option<RateLimitWindow>,
-    pub weekly: Option<RateLimitWindow>,
-}
-
 /// What the Session is doing, as the transcript last saw it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Status {
@@ -1042,6 +1031,8 @@ pub struct Transcript {
     context_details: Option<crate::ContextDetails>,
     mcp_servers: Vec<crate::McpServer>,
     mcp_authorizations: std::collections::BTreeMap<String, String>,
+    /// Deliberately not restored from the transcript log: a persisted
+    /// percentage becomes misleading as soon as its rolling window resets.
     rate_limits: RateLimits,
     /// The account's plan, as the provider names it (`SessionEvent::AccountLabel`).
     plan: Option<String>,
@@ -1523,7 +1514,7 @@ impl Transcript {
             context_details: self.context_details.clone(),
             mcp_servers: self.mcp_servers.clone(),
             mcp_authorizations: self.mcp_authorizations.clone(),
-            rate_limits: self.rate_limits,
+            rate_limits: self.rate_limits.clone(),
             plan: self.plan.clone(),
         }
     }
@@ -1638,8 +1629,8 @@ impl Transcript {
         &self.mcp_authorizations
     }
 
-    pub fn rate_limits(&self) -> RateLimits {
-        self.rate_limits
+    pub fn rate_limits(&self) -> &RateLimits {
+        &self.rate_limits
     }
 
     /// The account's plan (`Max`), when the provider named it.
@@ -2310,8 +2301,8 @@ impl Transcript {
                 self.usage_details = Some(details);
                 Update::default()
             }
-            Input::Event(SessionEvent::RateLimits { five_hour, weekly }) => {
-                self.rate_limits = RateLimits { five_hour, weekly };
+            Input::Event(SessionEvent::RateLimits(limits)) => {
+                self.rate_limits = limits;
                 Update::default()
             }
             Input::Event(SessionEvent::AccountLabel(label)) => {
@@ -2422,6 +2413,20 @@ impl Transcript {
             {
                 Update::default()
             }
+            // Effort stepped a rung at a time says only where it came to.
+            Input::Notice(line)
+                if crate::models::is_effort_notice(&line)
+                    && matches!(self.blocks.last(), Some(Block { body: Body::Notice(last), .. }) if crate::models::is_effort_notice(last)) =>
+            {
+                let clock = self.clock.clone();
+                let last = self.blocks.last_mut().expect("matched above");
+                last.body = Body::Notice(line);
+                last.at = clock;
+                Update {
+                    dirty: vec![last.id],
+                    ..Update::default()
+                }
+            }
             Input::Notice(line) => Update {
                 dirty: vec![self.push(Body::Notice(line))],
                 ..Update::default()
@@ -2523,10 +2528,7 @@ impl Transcript {
                     else {
                         return Update::default();
                     };
-                    tool.background.get_or_insert_with(|| Background {
-                        task,
-                        launched: crate::clock::instant(),
-                    });
+                    tool.background.get_or_insert(Background { task });
                     return Update {
                         dirty: vec![*block],
                         ..Update::default()
@@ -2963,6 +2965,29 @@ impl Transcript {
                 _ => None,
             })
             .collect()
+    }
+
+    /// A replay retires every call its log leaves open (`retire_tools`):
+    /// `call` runs on where the log is written. None for one that has settled.
+    pub(crate) fn resume_tool(&mut self, call: &str) -> Option<BlockId> {
+        let (id, tool) = self.blocks.iter_mut().rev().find_map(|block| match &mut block.body {
+            Body::Tool(tool) if tool.call == call => Some((block.id, tool)),
+            _ => None,
+        })?;
+        if !matches!(tool.state, ToolState::Running | ToolState::Unavailable) {
+            return None;
+        }
+        tool.state = ToolState::Running;
+        self.advance_revision();
+        Some(id)
+    }
+
+    /// The turn that runs began at `since`, before this Transcript heard of it.
+    pub(crate) fn resume_turn(&mut self, since: std::time::Instant) {
+        if self.turn_started.is_some() {
+            self.turn_started = Some(since);
+            self.advance_revision();
+        }
     }
 
     /// Thinking streams like prose but never shares a Block with the answer.
@@ -4960,6 +4985,27 @@ mod tests {
     }
 
     #[test]
+    fn effort_changes_in_a_row_show_as_the_latest() {
+        let effort = |level| Input::Notice(crate::models::effort_notice(Some(level)));
+        let notices = |transcript: &Transcript| {
+            transcript.blocks().iter().filter_map(|block| match &block.body {
+                Body::Notice(line) => Some(line.clone()),
+                _ => None,
+            }).collect::<Vec<_>>()
+        };
+        let mut transcript = Transcript::default();
+        transcript.apply(effort("medium"));
+        transcript.apply(effort("high"));
+        let last = transcript.apply(effort("xhigh"));
+
+        assert_eq!(notices(&transcript), ["effort changed to Extra high"]);
+        assert_eq!(last.dirty, [transcript.blocks()[0].id], "the line is drawn again");
+        transcript.apply(Input::Notice("model changed to Opus 5.6".into()));
+        transcript.apply(effort("low"));
+        assert_eq!(notices(&transcript).len(), 3, "one after something else is its own line");
+    }
+
+    #[test]
     fn a_refused_permission_mode_change_becomes_a_notice() {
         let mut transcript = Transcript::default();
         let refusal = || {
@@ -5207,26 +5253,13 @@ mod tests {
     #[test]
     fn live_rate_limits_are_kept_separately_from_persisted_token_usage() {
         let mut transcript = Transcript::default();
-        let five_hour = RateLimitWindow {
-            used_fraction: 0.52,
-            resets_at: Some(11),
-        };
-        let weekly = RateLimitWindow {
-            used_fraction: 0.08,
-            resets_at: Some(22),
-        };
-        transcript.apply(Input::Event(SessionEvent::RateLimits {
-            five_hour: Some(five_hour),
-            weekly: Some(weekly),
-        }));
+        let limits = RateLimits::from([
+            crate::RateLimitWindow::new(crate::LimitWindow::five_hour(), 0.52, Some(11)),
+            crate::RateLimitWindow::new(crate::LimitWindow::weekly().of("Opus"), 0.08, Some(22)),
+        ]);
+        transcript.apply(Input::Event(SessionEvent::RateLimits(limits.clone())));
 
-        assert_eq!(
-            transcript.rate_limits(),
-            RateLimits {
-                five_hour: Some(five_hour),
-                weekly: Some(weekly),
-            }
-        );
+        assert_eq!(transcript.rate_limits(), &limits);
         assert_eq!(transcript.usage(), None, "limits do not invent token usage");
     }
 

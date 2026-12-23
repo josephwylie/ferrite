@@ -2,15 +2,15 @@
 //! calls a Thread launched into the background (`ToolBlock::background`,
 //! HD64), read off its transcript's rows, the one source of truth.
 //!
-//! - **The Overview's group**, last: each piece of work still running, its
-//!   title over what it runs and its clock from the launch. A row opens
-//!   the Surface.
+//! - **The Overview's group**: each piece of work still running, its title
+//!   over what it runs and its clock from the launch, its stop at its end.
+//!   A row opens the Surface.
 //! - **The Surface**: a tab of the Thread's Panel (ADR 0039),
 //!   `Background`. `Running N`, a row per piece of work, its stop under
 //!   the pointer, a command's opening on its output in mono (`$ command`,
 //!   the lines so far, or `No output yet`); then `Finished N`, a row each
-//!   with how long it took, opening on its output and
-//!   `[exited with code 0]`.
+//!   with how long it took, opening on its output and, where it did not end
+//!   well, how (`[exited with code 3]`, `[cut off when the session ended]`).
 //!
 //! There is no shelf over the Composer: running work lives here, in the
 //! line under the transcript, and a command's own row (`pane::background_link`,
@@ -21,11 +21,13 @@ use super::*;
 use ferrite_ui::group::{group, group_row, groups};
 use ferrite_ui::status_mark::Mark;
 use ferrite_ui::theme::*;
-use crate::cockpit::background_work::{BackgroundEvent, BackgroundInputs, BackgroundView, StopTarget, Work};
+use crate::cockpit::background_work::{
+    BackgroundEvent, BackgroundInputs, BackgroundView, Ended, StopControl, StopTarget, Work,
+};
 use crate::cockpit::surfaces::SurfaceId;
 use ferrite_core::ThreadKey;
 use ferrite_pane::pane::WorkKind;
-use ferrite_core::transcript::{ToolBlock, ToolState};
+use ferrite_core::transcript::ToolBlock;
 use ferrite_core::transcript::tools::{policy, ToolKind};
 
 /// How many of a running command's last output lines its card shows.
@@ -50,10 +52,18 @@ impl BackgroundView {
         let count = Some(inputs.running.len().to_string());
         Some(group("panel-background", "Background tasks", count).children(
             inputs.running.iter().enumerate().map(|(index, work)| {
-                running_row(SharedString::from(format!("panel-background-{index}")), inputs, work, cx)
+                let id = SharedString::from(format!("panel-background-{index}"));
+                let stop = stop_square(inputs, work, cx);
+                let row = self
+                    .running_row(id, inputs, work, cx)
+                    // Its words end before the stop laid over its end.
+                    .when(stop.is_some(), |row| row.pr(px(S4 + CTL_XS + S4)))
                     .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                         cx.emit(BackgroundEvent::Open(thread));
-                    }))
+                    }));
+                div().relative().child(row).children(stop.map(|stop| {
+                    div().absolute().top_0().bottom_0().right(px(S4)).flex().items_center().child(stop)
+                }))
             }),
         ))
     }
@@ -73,7 +83,7 @@ impl BackgroundView {
                     let call = work.call.clone();
                     let agent = work.task.kind == WorkKind::Subagent;
                     let open = call.as_ref().is_some_and(|call| !agent && self.is_turned(thread, call));
-                    let row = running_row(id.clone(), inputs, work, cx).on_click(cx.listener(
+                    let row = self.running_row(id.clone(), inputs, work, cx).on_click(cx.listener(
                         move |view, _: &ClickEvent, _, cx| match (&call, agent) {
                             (Some(call), true) => cx.emit(BackgroundEvent::OpenAgent { thread, call: call.clone() }),
                             (Some(call), false) => view.turn(thread, call.clone(), cx),
@@ -85,7 +95,7 @@ impl BackgroundView {
                         .as_ref()
                         .and_then(|call| inputs.calls.get(call))
                         .filter(|_| open)
-                        .map(|call| output_block(call, false, true));
+                        .map(|call| output_block(call, true));
                     with_stop(id, row, stop_square(inputs, work, cx), output)
                 }),
             ));
@@ -95,35 +105,56 @@ impl BackgroundView {
             list = list.child(group("background-finished", "Finished", count).children(
                 inputs.finished.iter().rev().enumerate().map(|(index, finished)| {
                     let call = inputs.calls.get(&finished.call);
-                    let failed = call.and_then(|call| match &call.state {
-                        ToolState::Failed(reason) => Some(reason.clone()),
-                        _ => None,
-                    });
-                    let mark = Mark::Dot(if failed.is_some() { DANGER } else { OK });
-                    let sub = failed.or_else(|| finished.took.clone()).unwrap_or_default();
+                    let (hue, sub) = match finished.ended {
+                        Ended::Done => (OK, None),
+                        Ended::Failed(_) => (DANGER, Some("Failed".into())),
+                        Ended::Stopped => (TEXT_3, Some("Stopped".into())),
+                        Ended::CutOff => (TEXT_3, Some("Cut off".into())),
+                    };
+                    let mark = Mark::Dot(hue);
+                    let sub = sub.or_else(|| finished.took.clone()).unwrap_or_default();
                     let id = SharedString::from(format!("background-finished-{index}"));
                     let key = finished.call.clone();
                     let open = self.is_turned(thread, &key);
                     let row = group_row(id.clone(), Some(mark), finished.title.clone(), sub, cx).on_click(
                         cx.listener(move |view, _: &ClickEvent, _, cx| view.turn(thread, key.clone(), cx)),
                     );
-                    let output = call.filter(|_| open).map(|call| output_block(call, true, true));
+                    let output = call.filter(|_| open).map(|call| output_block(call, true));
                     with_stop(id, row, None, output)
                 }),
             ));
         }
         list
     }
+
+    /// A running piece of work's row: the working ring, its title, and
+    /// under it what it runs and how long it has (`npm run dev · 14m`), or
+    /// where its stop stands once one is sent.
+    fn running_row(
+        &self,
+        id: SharedString,
+        inputs: &BackgroundInputs,
+        work: &Work,
+        cx: &mut Context<Self>,
+    ) -> gpui::component::button::Button {
+        let stop = self.stop_control(inputs, std::slice::from_ref(work));
+        let sub = match stop {
+            Some(StopControl { refused: Some(why), .. }) => div()
+                .debug_selector(|| "background-row-refused".into())
+                .truncate()
+                .text_color(rgb(DANGER))
+                .child(SharedString::from(format!("Couldn\u{2019}t stop: {why}"))),
+            Some(StopControl { stopping: true, .. }) => {
+                div().debug_selector(|| "background-row-stopping".into()).child("Stopping...")
+            }
+            _ => running_sub(inputs, work),
+        };
+        group_row(id, Some(Mark::Working), work_title(work), sub, cx)
+    }
 }
 
-/// A running piece of work's row: the working ring, its title, and under
-/// it what it runs and how long it has (`npm run dev · 14m`).
-fn running_row(
-    id: SharedString,
-    inputs: &BackgroundInputs,
-    work: &Work,
-    cx: &mut Context<BackgroundView>,
-) -> gpui::component::button::Button {
+/// What a piece of work runs and how long it has.
+fn running_sub(inputs: &BackgroundInputs, work: &Work) -> Div {
     let title = work_title(work);
     let what = work
         .call
@@ -132,7 +163,7 @@ fn running_row(
         .map(|call| SharedString::from(call.summary.clone()))
         .filter(|what| !what.is_empty() && *what != title);
     let between = what.is_some();
-    let sub = div()
+    div()
         .flex()
         .min_w_0()
         .children(what.map(|what| div().min_w_0().truncate().child(what)))
@@ -142,8 +173,7 @@ fn running_row(
                 .flex_shrink_0()
                 .when(between, |clock| clock.child(" \u{b7} "))
                 .child(ferrite_pane::pane::background_clock(launched).text_color(rgb(TEXT_3)))
-        }));
-    group_row(id, Some(Mark::Working), title, sub, cx)
+        }))
 }
 
 /// A row with what it holds: its stop laid over its end under the pointer,
@@ -214,28 +244,33 @@ pub(in crate::cockpit) fn label(call: &ToolBlock) -> SharedString {
 }
 
 /// A command's output in mono, as Claude's pane has it: `$ command`, its
-/// last lines (`No output yet` while it has printed nothing), and once it
-/// ended, how. An agent's block is its report.
-pub(in crate::cockpit) fn output_block(call: &ToolBlock, settled: bool, command: bool) -> Div {
+/// last lines (`No output yet` while it has printed nothing), and how it
+/// ended where that was not well. An agent's block is its report.
+pub(in crate::cockpit) fn output_block(call: &ToolBlock, command: bool) -> Div {
     use ferrite_ui::theme::*;
     let agent = policy(&call.name).kind == ToolKind::Agent;
+    let ended = Ended::of(call);
     let mut lines: Vec<SharedString> = Vec::new();
     if command && !agent && !call.summary.is_empty() {
         lines.push(format!("$ {}", call.summary).into());
     }
-    let text = call.output.as_ref().map(|output| output.text.as_str()).unwrap_or("");
+    let text = match ended {
+        // Less the code, which the last line says.
+        Some(Ended::Failed(_)) => pane::shell(call).output,
+        _ => call.output.as_ref().map(|output| output.text.as_str()),
+    }
+    .unwrap_or("");
     let shown: Vec<&str> = text.lines().collect();
     let tail = &shown[shown.len().saturating_sub(TAIL_LINES)..];
-    if tail.is_empty() && !settled {
-        lines.push("No output yet".into());
+    if tail.is_empty() {
+        match ended {
+            None => lines.push("No output yet".into()),
+            Some(Ended::Done) => lines.push("No output".into()),
+            Some(_) => {}
+        }
     }
     lines.extend(tail.iter().map(|line| SharedString::from(line.to_string())));
-    if settled && !agent {
-        lines.push(match &call.state {
-            ToolState::Failed(reason) => reason.clone().into(),
-            _ => "[exited with code 0]".into(),
-        });
-    }
+    lines.extend(ended.filter(|_| !agent).and_then(|ended| ended.line()));
     div()
         .debug_selector(|| "background-output".into())
         .flex()

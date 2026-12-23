@@ -40,8 +40,10 @@ window.
   because `visual-reference` also turns off the window's `gh` reads, its
   free-disk check and its chimes, and a headless window must behave as
   the production one does.
+- **A question is drawn.** The window has no system dialog to ask with, so
+  gpui's own card asks in it, and a click answers it.
 - **Driven through the API.** `window.key`, `window.type`, `window.click`,
-  `window.find` and `window.shot` are API operations like the others.
+  `window.scroll`, `window.find` and `window.shot` are API operations like the others.
   Their parameters are `ferrite_core::drive`'s action types, so the CLI
   reads them from the schema. The Server hands each one to the one
   attached window whose hello declared the `driven` capability, as a
@@ -56,6 +58,15 @@ window.
   outside the temp directory, the operator's included. A driven window on
   their Server would let any API caller type into their Threads and answer
   their Decisions.
+- **Its credentials stay in its Store.** In a `headless` build, a process
+  whose Store passes that same rule keeps each credential as a file in
+  `<store>/credentials/`: the window, its Server and every CLI call. So a
+  run can link a machine or hold an account, and leaves nothing in the
+  operator's credential store. `keyring` makes all entries of a process
+  through one builder, which `ferrite` replaces before anything else runs
+  (`run_credentials`), so its callers know nothing of it. The file code is
+  behind `headless` and `debug_assertions`: a release has neither, and a
+  headless build in a release profile holds credentials in memory alone.
 - `window.shot` names a path on the window's computer, and the window
   writes the PNG. Its answer carries the path, the size and the scale, not
   the image.
@@ -67,6 +78,9 @@ window.
   commands, without disturbing the operator.
 - The headless window is the production window, with its throwaway
   Store's settings. It chimes and posts notifications only as those say.
+- A second machine is a Server and a gateway on this computer, each on the
+  run's own Stores (`fv machine`), so what only a linked machine shows,
+  such as an upload, is checked the same way.
 - Each new kind of input is a `drive::Action` variant, an operation, and a
   case in `headless::act`.
 - A `debug_selector` is the stable handle for a click. An element without

@@ -140,7 +140,7 @@ fn a_restart_hands_a_turn_over_and_the_window_resumes_as_if_never_gone() {
     provider.send(text("BEFORE-RESTART ")).unwrap();
     provider.send(decision()).unwrap();
     let handle = pending_handle(&mut window, thread, None);
-    let queued = window.command(3, Op::Queue { thread, text: "QUEUED-PROMPT".into(), prompt_id: None });
+    let queued = window.command(3, Op::Queue { thread, text: "QUEUED-PROMPT".into(), prompt_id: None, follow_up: Default::default() });
     assert!(matches!(queued, ServerMessage::Reply { error: None, .. }), "{queued:?}");
     let client_id = harness.queued.lock().unwrap()[0].clone();
     window.until(heard(thread, "BEFORE-RESTART"));
@@ -223,6 +223,7 @@ fn what_a_window_sends_again_across_a_restart_is_taken_once() {
         thread,
         text: "ONCE-QUEUED".into(),
         prompt_id: Some("6a1b3c5d-7e9f-4012-8345-6789abcdef01".into()),
+        follow_up: Default::default(),
     };
     let sent = window.command(2, send.clone());
     assert!(matches!(sent, ServerMessage::Reply { error: None, .. }), "{sent:?}");
@@ -502,4 +503,61 @@ fn stop_now_still_ends_every_session() {
     assert!(provider.send(text("UNHEARD")).is_err(), "its Session ended");
     assert!(harness.relaunched.try_recv().is_err(), "nothing was handed over");
     assert!(handoffs(&harness.dir).is_empty());
+}
+
+/// A Server that dies takes its agents with it. A steer no agent had read
+/// comes back to the Composer when the next one reopens the Thread, ahead of
+/// what waited for the turn.
+#[test]
+fn a_steer_not_read_when_the_server_dies_comes_back() {
+    use ferrite_core::prompt_queue::FollowUp;
+    let dir = scratch("steer-crash");
+    let store = dir.join("threads");
+    let (spawner, providers) = spawn();
+    let mut dead = engine(&store, spawner);
+    let thread = open_in(&mut dead, &dir);
+    let provider = providers.recv().unwrap();
+    let _ = dead.send(thread, "go".into());
+    provider.send(text("working")).unwrap();
+    pump_engine_until(&mut dead, "the turn never ran", |engine| {
+        engine.thread(thread).unwrap().busy()
+    });
+    for (text, follow_up) in [("wait for it", FollowUp::Queue), ("now this", FollowUp::Steer)] {
+        assert!(dead.queue_as(thread, text.into(), None, follow_up));
+    }
+    dead.pump();
+    drop(dead);
+
+    // The next Server dies too, with no window there to take them.
+    drop(reopened(&store, thread));
+    assert_eq!(given_back(&mut reopened(&store, thread), thread), ["now this", "wait for it"]);
+    assert_eq!(given_back(&mut reopened(&store, thread), thread), [""; 0], "given back once");
+}
+
+/// A prompt sent while its agent still starts is in no log and no queue of
+/// a provider's: the Server that dies then gives it back too.
+#[test]
+fn a_prompt_held_for_a_starting_agent_comes_back_when_the_server_dies() {
+    let dir = scratch("starting-crash");
+    let store = dir.join("threads");
+    let (_shut, opens) = std::sync::mpsc::channel();
+    let (spawner, _providers) = Spawn::new(Some(Arc::new(Mutex::new(opens))));
+    let mut dead = engine(&store, Box::new(spawner));
+    let thread = open_in(&mut dead, &dir);
+    assert_eq!(dead.send(thread, "say hi".into()), ferrite_core::prompt_queue::Admission::Held);
+    dead.pump();
+    drop(dead);
+
+    assert_eq!(given_back(&mut reopened(&store, thread), thread), ["say hi"]);
+}
+
+fn reopened(store: &Path, thread: ThreadId) -> Engine {
+    let (spawner, _providers) = spawn();
+    let mut engine = engine(store, spawner);
+    engine.revive_unwatched(thread).unwrap();
+    engine
+}
+
+fn given_back(engine: &mut Engine, thread: ThreadId) -> Vec<String> {
+    std::iter::from_fn(|| engine.take_retrieved_prompt(thread)).map(|(text, _)| text).collect()
 }

@@ -48,7 +48,7 @@ struct RunningCapture {
     request: CaptureRequest,
     native_generation: u64,
     epoch: u64,
-    viewport: BrowserViewport,
+    viewport: ferrite_core::browser_annotations::Viewport,
     url: String,
     manual: Rc<RefCell<manual::Manual>>,
     answer: std::sync::mpsc::Receiver<ferrite_pane::visual::browser_control::native::Event>,
@@ -170,7 +170,7 @@ impl Controls {
                             && !page.native.state().loading
                             && page.native.state().url == running.url
                             && page.native.state().document_generation == running.native_generation
-                            && page.native.browser_viewport() == Some(running.viewport)
+                            && page.native.css_viewport().as_ref() == Some(&running.viewport)
                             && page.native.control_epoch() == running.epoch
                     })
             };
@@ -196,11 +196,7 @@ impl Controls {
                                     .and_then(serde_json::Value::as_str)
                                     .unwrap_or(&running.url)
                                     .to_string(),
-                                viewport: ferrite_core::browser_annotations::Viewport {
-                                    width_css: running.viewport.width as f64,
-                                    height_css: running.viewport.height as f64,
-                                    device_scale: running.viewport.scale as f64,
-                                },
+                                viewport: running.viewport.clone(),
                                 png,
                                 // Without exact hit-tested DOM evidence the
                                 // editor offers region feedback explicitly.
@@ -261,7 +257,7 @@ impl Controls {
             ));
             return;
         };
-        let Some(viewport) = page.native.browser_viewport() else {
+        let Some(viewport) = page.native.css_viewport() else {
             let _ = request
                 .reply
                 .send(Err("The exact browser viewport is unavailable".into()));

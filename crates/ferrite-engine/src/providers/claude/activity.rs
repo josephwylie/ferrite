@@ -86,10 +86,7 @@ pub(super) struct Decoder {
     /// Main's last provider-reported occupancy. Result aggregates account for
     /// a turn but do not always carry a new occupancy snapshot.
     usage: Usage,
-    rate_limits: (
-        Option<ferrite_core::RateLimitWindow>,
-        Option<ferrite_core::RateLimitWindow>,
-    ),
+    rate_limits: ferrite_core::RateLimits,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -214,22 +211,13 @@ impl Decoder {
                 self.root = root.to_owned();
             }
         }
-        if let Some(SessionEvent::RateLimits { five_hour, weekly }) = wire::parse_rate_limits(line)
-        {
+        if let Some(limits) = wire::parse_rate_limits(line) {
             if value["rate_limit_info"]["unifiedWindows"].is_object() {
-                self.rate_limits = (five_hour, weekly);
+                self.rate_limits = limits;
             } else {
-                if five_hour.is_some() {
-                    self.rate_limits.0 = five_hour;
-                }
-                if weekly.is_some() {
-                    self.rate_limits.1 = weekly;
-                }
+                self.rate_limits.merge(limits);
             }
-            events.push(SessionEvent::RateLimits {
-                five_hour: self.rate_limits.0,
-                weekly: self.rate_limits.1,
-            });
+            events.push(SessionEvent::RateLimits(self.rate_limits.clone()));
         }
         if wire::schedules_work(&value) {
             events.push(SessionEvent::ScheduledWork { pending: true });
@@ -426,7 +414,13 @@ impl Decoder {
         if extras.is_empty() {
             return;
         }
-        let owner = string(value, "tool_use_id").and_then(|id| self.tool_owner(id));
+        let heartbeat = wire::heartbeat_call(value);
+        let owner = heartbeat
+            .or_else(|| string(value, "tool_use_id"))
+            .and_then(|id| self.tool_owner(id));
+        if heartbeat.is_some() && owner.is_none() {
+            return;
+        }
         if value["owned_by_subagent"] == true
             && owner.is_none()
             && matches!(value.get("parent_tool_use_id"), None | Some(Value::Null))
@@ -1576,12 +1570,15 @@ impl Decoder {
                 .filter(|path| !path.is_empty())
                 .and_then(super::shell_output::read_output)
                 .unwrap_or_default();
-            let exit_code = exit_code(&summary);
-            // A failure with nothing printed says why in the CLI's words.
-            let output = if stdout.is_empty() && is_error {
-                summary
-            } else {
-                stdout.clone()
+            let named = exit_code(&summary);
+            let (stdout, said) = exit_line(stdout, named.or((!is_error).then_some(0)));
+            let exit_code = named.or(said);
+            let output = match exit_code {
+                // As a foreground Bash call reports it.
+                Some(code) if is_error => format!("Exit code {code}\n{stdout}"),
+                // A failure with nothing printed says why in the CLI's words.
+                _ if stdout.is_empty() && is_error => summary,
+                _ => stdout.clone(),
             };
             (
                 output,
@@ -1669,6 +1666,22 @@ fn exit_code(summary: &str) -> Option<i64> {
         .take_while(|ch| ch.is_ascii_digit() || *ch == '-')
         .collect();
     digits.parse().ok()
+}
+
+/// A background command's output without the `[exited with code 7]` line
+/// the CLI may end it with, and that code. Where `ended` says the code, a
+/// line that names another is the command's own.
+fn exit_line(stdout: String, ended: Option<i64>) -> (String, Option<i64>) {
+    let printed = stdout.trim_end();
+    let (before, last) = printed.rsplit_once('\n').unwrap_or(("", printed));
+    match last
+        .strip_prefix("[exited with code ")
+        .and_then(|rest| rest.strip_suffix(']')?.parse().ok())
+        .filter(|code| ended.is_none_or(|ended| ended == *code))
+    {
+        Some(code) => (before.trim_end().to_owned(), Some(code)),
+        None => (stdout, None),
+    }
 }
 
 /// The identity of one part of a frame: its `uuid`. A frame with none gets
@@ -1773,6 +1786,8 @@ mod tests {
         include_str!("../../../tests/fixtures/subagents/claude-reuse-2.1.261.jsonl");
     const DECISIONS: &str =
         include_str!("../../../tests/fixtures/subagents/claude-decisions-2.1.261.jsonl");
+    const HEARTBEAT: &str =
+        include_str!("../../../tests/fixtures/subagents/claude-heartbeat-2.1.354.jsonl");
 
     fn replay(fixture: &str) -> (Decoder, Vec<SessionEvent>) {
         let mut decoder = Decoder::default();
@@ -1966,7 +1981,7 @@ mod tests {
                 .flat_map(|line| {
                     wire::parse_usage(line)
                         .into_iter()
-                        .chain(wire::parse_rate_limits(line))
+                        .chain(wire::parse_rate_limits(line).map(SessionEvent::RateLimits))
                         .chain(wire::parse_line(line))
                 })
                 .collect();
@@ -2051,6 +2066,71 @@ mod tests {
             .values()
             .all(|state| *state == AgentStatus::Idle));
         assert!(decoder.tools.is_empty());
+    }
+
+    /// A call's elapsed time in `events`, as its Subject's transcript has it.
+    fn elapsed(events: &[SessionEvent], call: &str) -> Vec<(Subject, Option<u64>)> {
+        use ferrite_core::progress::ProgressEvent;
+        events
+            .iter()
+            .filter_map(|event| match event {
+                SessionEvent::Progress {
+                    event: ProgressEvent::Tool { id, elapsed_ms, .. },
+                } if id == call => Some((Subject::Main, *elapsed_ms)),
+                SessionEvent::Activity(ActivityEvent::Content {
+                    key,
+                    event:
+                        ExecutionEvent::Progress {
+                            event: ProgressEvent::Tool { id, elapsed_ms, .. },
+                        },
+                    ..
+                }) if id == call => Some((Subject::Subagent(key.clone()), *elapsed_ms)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_long_calls_heartbeat_times_the_call_and_is_no_agent() {
+        let (_, events) = replay(HEARTBEAT);
+        assert_eq!(
+            elapsed(&events, "toolu_01EcN8yhhGQaWqbKvbvp7vNm"),
+            [
+                (Subject::Main, Some(30_000)),
+                (Subject::Main, Some(60_000))
+            ]
+        );
+        let observed: Vec<_> = events
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    SessionEvent::Activity(
+                        ActivityEvent::Discovered(_)
+                            | ActivityEvent::Content { .. }
+                            | ActivityEvent::Status { .. }
+                    )
+                )
+            })
+            .collect();
+        assert!(observed.is_empty(), "{observed:?}");
+    }
+
+    #[test]
+    fn a_heartbeat_belongs_to_the_agent_whose_call_it_times() {
+        let heartbeat = |call: &str| {
+            json!({"type":"tool_progress","tool_use_id":format!("{call}-heartbeat-0"),"tool_name":"Bash","parent_tool_use_id":call,"elapsed_time_seconds":30,"heartbeat":true,"session_id":"root","uuid":format!("beat-{call}")}).to_string()
+        };
+        let mut decoder = Decoder::default();
+        decoder.decode(&json!({"type":"assistant","session_id":"root","uuid":"one","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"agent","name":"Agent","input":{"description":"Look"}}]}}).to_string());
+        decoder.decode(&json!({"type":"assistant","session_id":"root","uuid":"two","parent_tool_use_id":"agent","message":{"content":[{"type":"tool_use","id":"shell","name":"Bash","input":{"command":"sleep 40"}}]}}).to_string());
+        let agent = Subject::Subagent(decoder.native_key("agent"));
+
+        let events = decoder.decode(&heartbeat("shell"));
+        assert_eq!(elapsed(&events, "shell"), [(agent, Some(30_000))]);
+        let events = decoder.decode(&heartbeat("agent"));
+        assert_eq!(elapsed(&events, "agent"), [(Subject::Main, Some(30_000))]);
+        assert!(decoder.decode(&heartbeat("unseen")).is_empty());
     }
 
     #[test]
@@ -2163,6 +2243,56 @@ mod tests {
         assert_eq!(children[0].key(), &original);
         assert_eq!(children[0].status(), AgentStatus::Idle);
         assert_eq!(children[0].info().parent, Some(Subject::Main));
+    }
+
+    /// A failed background command hands back its code once, whether the
+    /// CLI's summary says it or the last line of its output, and what it
+    /// printed. A last line that names another code is the command's own.
+    #[test]
+    fn a_failed_background_command_hands_back_its_code_and_output() {
+        let file = std::env::temp_dir().join(format!("ferrite-exit-{}.output", std::process::id()));
+        let handed_back = |printed: &str, status: &str, summary: &str| {
+            std::fs::write(&file, printed).unwrap();
+            let mut decoder = Decoder::default();
+            [
+                json!({"type":"assistant","session_id":"s1","parent_tool_use_id":null,"uuid":"m1",
+                    "message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"call",
+                    "name":"Bash","input":{"command":"x","run_in_background":true}}]}}),
+                json!({"type":"user","session_id":"s1","parent_tool_use_id":null,"uuid":"m2",
+                    "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call",
+                    "content":"Command running in background with ID: b1."}]},
+                    "tool_use_result":{"backgroundTaskId":"b1"}}),
+                json!({"type":"system","subtype":"task_notification","session_id":"s1","uuid":"t1",
+                    "task_id":"b1","tool_use_id":"call","status":status,
+                    "output_file":file.to_str().unwrap(),"summary":summary}),
+            ]
+            .iter()
+            .flat_map(|frame| decoder.decode(&frame.to_string()))
+            .filter_map(|event| match event {
+                SessionEvent::Activity(ActivityEvent::MainContent {
+                    event: ExecutionEvent::ToolCompleted { output, result, .. },
+                    ..
+                }) => Some((output, result)),
+                _ => None,
+            })
+            .last()
+            .expect("a handback")
+        };
+        let summary = "Background command \"x\" failed with exit code 3";
+        for (printed, summary, output) in [
+            ("oops\n", summary, "Exit code 3\noops\n"),
+            ("\n[exited with code 3]\n", summary, "Exit code 3\n"),
+            ("oops\n[exited with code 3]\n", "Background command \"x\" failed", "Exit code 3\noops"),
+            ("[exited with code 4]\n", summary, "Exit code 3\n[exited with code 4]\n"),
+        ] {
+            let (said, result) = handed_back(printed, "failed", summary);
+            assert_eq!(said, output);
+            assert!(matches!(result, ferrite_core::ToolResult::Command { exit_code: Some(3), .. }));
+        }
+        let done = |printed| handed_back(printed, "completed", "Background command \"x\" completed").0;
+        assert_eq!(done("fine\n[exited with code 0]\n"), "fine");
+        assert_eq!(done("fine\n[exited with code 4]\n"), "fine\n[exited with code 4]\n");
+        let _ = std::fs::remove_file(file);
     }
 
     /// A stop as the CLI sends it: the kill and the handback, then what the

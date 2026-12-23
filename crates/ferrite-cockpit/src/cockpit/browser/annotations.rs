@@ -32,6 +32,18 @@ impl CockpitView {
             .native
             .browser_viewport()
     }
+    #[cfg(feature = "browser-smoke")]
+    pub(in crate::cockpit) fn browser_smoke_page(&self, thread: ThreadKey) -> Option<super::SmokePage> {
+        let browser = self.browsers.threads.get(&thread)?;
+        let page = browser.pages.get(&browser.state.active?)?;
+        Some(super::SmokePage {
+            title: page.native.state().title,
+            zoom: page.native.zoom(),
+            found: page.native.state().found,
+            dev_tools: page.native.dev_tools_open(),
+            web: page.web.clone(),
+        })
+    }
     /// The active page's gesture and view as this window holds them, for the
     /// boundaries trace: whether a gesture is active, and whether the page's
     /// view is on screen.
@@ -103,7 +115,7 @@ impl CockpitView {
     }
 
     fn annotation_send_enabled(&self, thread: ThreadKey, cx: &gpui::App) -> bool {
-        self.focused_thread(cx) == Some(thread)
+        self.board_thread(cx) == Some(thread)
             && self.cockpit.read(cx).thread(thread).is_some()
             && self.pane_for(thread).is_some_and(|index| {
                 self.panes[index].read(cx).is_main() && self.panes[index].read(cx).composer.read(cx).comment_valid(cx)
@@ -282,6 +294,7 @@ impl CockpitView {
     ) -> AnyElement {
         if let Some(editor) = self.browsers.review.read(cx).editor(thread) {
             div()
+                .track_focus(&self.browsers.threads[&thread].keyboard.over)
                 .flex_1()
                 .min_h_0()
                 .child(editor)

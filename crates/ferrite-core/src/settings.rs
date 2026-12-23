@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::prompt_queue::FollowUp;
 use crate::provider::Provider;
 use crate::sound::Sound;
 use crate::{MachineKey, SavedThread, ThreadId};
@@ -82,6 +83,9 @@ pub struct Settings {
     /// machine's titler, and in this window's lists before a title lands.
     /// Default: true.
     pub auto_title: bool,
+    /// What Enter does with a message while a turn runs; ⌘Enter does the
+    /// other. Default: steer.
+    pub follow_up: FollowUp,
     /// Whether Ferrite predicts a follow-up prompt in the empty Composer.
     /// Default: true.
     pub placeholder_suggestions: bool,
@@ -103,6 +107,9 @@ pub struct Settings {
     /// Whether the Server starts at login (ADR 0025): a LaunchAgent on
     /// macOS, the Run key on Windows. Default: true.
     pub start_at_login: bool,
+    /// Whether the Server keeps its computer awake while an agent works
+    /// there. Default: true.
+    pub keep_awake: bool,
     /// Whether agents may show interactive visuals inline (Ferrite's own
     /// `show_visual` tool), and how readily: Off (not offered), When asked,
     /// or Automatic. Applies to Sessions started after it changes; a Codex
@@ -191,6 +198,10 @@ pub struct ServerDefaults {
     /// before it says what it said.
     #[serde(skip_serializing_if = "is_on")]
     pub auto_title: bool,
+    /// Whether the machine stays awake while an agent works there
+    /// (`keep_awake`), written only when off as `auto_title` is.
+    #[serde(skip_serializing_if = "is_on")]
+    pub keep_awake: bool,
     pub factory_tasks_at_once: usize,
     /// Settings › Labs › Linked machines (`Labs::linked_machines`): the
     /// machine's own, as T3 Code scopes Linked environments to its server.
@@ -334,16 +345,18 @@ pub enum ContextCardItem {
     Changes,
     Lineage,
     Context,
+    Load,
 }
 
 impl ContextCardItem {
     /// The details card's groups, in its order.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Environment,
         Self::Branch,
         Self::Changes,
         Self::Lineage,
         Self::Context,
+        Self::Load,
     ];
 
     pub fn id(self) -> &'static str {
@@ -353,6 +366,7 @@ impl ContextCardItem {
             Self::Changes => "changes",
             Self::Lineage => "lineage",
             Self::Context => "context",
+            Self::Load => "load",
         }
     }
 
@@ -363,11 +377,12 @@ impl ContextCardItem {
             Self::Changes => "Changes",
             Self::Lineage => "Lineage",
             Self::Context => "Context window",
+            Self::Load => "Machine load",
         }
     }
 
     pub fn default_visible(self) -> bool {
-        self != Self::Context
+        !matches!(self, Self::Context | Self::Load)
     }
 }
 
@@ -418,11 +433,13 @@ impl Default for Settings {
             open_shelves: Vec::new(),
             confirm_delete: true,
             auto_title: true,
+            follow_up: FollowUp::Steer,
             placeholder_suggestions: true,
             reading_size: ReadingSize::STANDARD,
             auto_update_clis: true,
             check_for_updates: true,
             start_at_login: true,
+            keep_awake: true,
             visuals: crate::visual::Level::WhenAsked,
             commands: Vec::new(),
             keys: BTreeMap::new(),
@@ -501,6 +518,7 @@ impl Settings {
             codex_sandbox: self.codex_sandbox.clone(),
             placeholder_suggestions: self.placeholder_suggestions,
             auto_title: self.auto_title,
+            keep_awake: self.keep_awake,
             factory_tasks_at_once: self.factory_tasks_at_once,
             linked_machines: self.labs.linked_machines,
         }
@@ -514,6 +532,7 @@ impl Settings {
         self.codex_sandbox = defaults.codex_sandbox;
         self.placeholder_suggestions = defaults.placeholder_suggestions;
         self.auto_title = defaults.auto_title;
+        self.keep_awake = defaults.keep_awake;
         self.factory_tasks_at_once = defaults.factory_tasks_at_once;
         self.labs.linked_machines = defaults.linked_machines;
     }
@@ -771,11 +790,13 @@ mod tests {
             open_shelves: vec![NavShelf::Working, NavShelf::Parked],
             confirm_delete: false,
             auto_title: false,
+            follow_up: FollowUp::Queue,
             placeholder_suggestions: false,
             reading_size: ReadingSize(18),
             auto_update_clis: false,
             check_for_updates: false,
             start_at_login: false,
+            keep_awake: false,
             visuals: crate::visual::Level::Automatic,
             commands: vec![crate::user_commands::UserCommand {
                 name: "run tests".to_string(),
@@ -916,6 +937,7 @@ mod tests {
         assert!(settings.open_shelves.is_empty(), "every shelf starts folded");
         assert!(settings.confirm_delete);
         assert!(settings.auto_title);
+        assert!(settings.keep_awake);
         assert!(settings.placeholder_suggestions);
         assert_eq!(settings.reading_size, ReadingSize::STANDARD);
         assert!(settings.sounds);
@@ -1185,7 +1207,7 @@ mod tests {
         let mut prefs = ContextCardPreferences::default();
         assert!(prefs.is_default());
         for item in ContextCardItem::ALL {
-            assert_eq!(prefs.visible(item), item != ContextCardItem::Context);
+            assert_eq!(prefs.visible(item), !matches!(item, ContextCardItem::Context | ContextCardItem::Load));
         }
         prefs.set(ContextCardItem::Environment, false);
         prefs.set(ContextCardItem::Context, true);

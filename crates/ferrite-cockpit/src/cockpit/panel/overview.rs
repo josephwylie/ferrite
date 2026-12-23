@@ -1,6 +1,7 @@
 //! The Overview Surface in a view of its own (ADR 0041): `OverviewView`
-//! owns what the Overview keeps for every Thread, its groups' scroll. It
-//! has no render of its own: the root draws it as the Overview's body,
+//! owns what the Overview keeps for every Thread: its groups' scroll, its
+//! agent's servers as last read (`servers`) and whether its MCP servers are
+//! listed. It has no render of its own: the root draws it as the Overview's body,
 //! handing it what it shows of the window with `OverviewInputs`, and the
 //! Overview's Background tasks drawn by the background work's own view.
 //! What it asks of the window it says as an `OverviewEvent`.
@@ -8,7 +9,8 @@
 use super::*;
 use ferrite_core::docview::FileChange;
 use ferrite_core::pull_request::PullRequest;
-use std::collections::HashMap;
+use ferrite_core::local_server::LocalServer;
+use std::collections::{HashMap, HashSet};
 
 /// What the Overview keeps, by Thread.
 #[derive(Default)]
@@ -16,6 +18,11 @@ pub(crate) struct OverviewView {
     /// Each Thread's groups' scroll, so a Thread's Overview comes back
     /// where it was left. The Background Surface scrolls with it.
     scrolls: HashMap<ThreadKey, ScrollHandle>,
+    pub(super) servers: HashMap<ThreadKey, Vec<LocalServer>>,
+    /// The Thread whose servers are being read, while its Overview shows.
+    pub(super) reading: Option<(ThreadKey, gpui::Task<()>)>,
+    /// The Threads whose MCP servers are listed under their line.
+    pub(super) mcp_open: HashSet<ThreadKey>,
 }
 
 /// What the Overview asks of the window.
@@ -28,6 +35,8 @@ pub(in crate::cockpit) enum OverviewEvent {
     Review,
     /// The pull request's row.
     OpenPr(ThreadKey),
+    /// A server's row: its page, in the Thread's Browser.
+    OpenServer(ThreadKey, String),
 }
 
 impl EventEmitter<OverviewEvent> for OverviewView {}
@@ -35,22 +44,11 @@ impl EventEmitter<OverviewEvent> for OverviewView {}
 /// What the Overview draws of the window for one Thread.
 pub(in crate::cockpit) struct OverviewInputs<'a> {
     pub(super) thread: ThreadKey,
-    /// The machine the Thread runs on, as the Environment names it.
-    pub(super) machine: String,
-    /// Whether that machine is this computer, for its icon.
-    pub(super) on_this_computer: bool,
-    /// The Thread's checkout.
-    pub(super) folder: Option<std::path::PathBuf>,
-    /// The branch the checkout is on (`thread_branch`).
-    pub(super) branch: Option<SharedString>,
+    /// The other machine the Thread runs on, when it does.
+    pub(super) elsewhere: Option<&'a str>,
     pub(super) files: &'a [FileChange],
     pub(super) pr: Option<&'a PullRequest>,
-    pub(super) usage: Option<ferrite_core::transcript::Usage>,
-    pub(super) context_details: Option<&'a ferrite_core::ContextDetails>,
-    /// Why the Session refused the last context refresh, while it is this
-    /// Session's.
-    pub(super) session_error: Option<String>,
-    pub(super) servers: &'a [ferrite_core::McpServer],
+    pub(super) mcp_servers: &'a [ferrite_core::McpServer],
     /// The Background tasks group, as the background work draws it.
     pub(super) background: Option<Div>,
 }
@@ -64,11 +62,21 @@ impl OverviewView {
     /// Every Thread `keep` refuses takes its scroll with it.
     pub(in crate::cockpit) fn retain_threads(&mut self, keep: impl Fn(ThreadKey) -> bool) {
         self.scrolls.retain(|thread, _| keep(*thread));
+        self.servers.retain(|thread, _| keep(*thread));
+        self.mcp_open.retain(|thread| keep(*thread));
+        self.reading.take_if(|(thread, _)| !keep(*thread));
     }
 
     #[cfg(test)]
     pub(in crate::cockpit) fn held_for_test(&self, thread: ThreadKey) -> usize {
-        usize::from(self.scrolls.contains_key(&thread))
+        [
+            self.scrolls.contains_key(&thread),
+            self.servers.contains_key(&thread),
+            self.mcp_open.contains(&thread),
+        ]
+        .into_iter()
+        .map(usize::from)
+        .sum()
     }
 }
 
@@ -79,14 +87,13 @@ impl CockpitView {
         if self.cockpit.read(cx).thread(thread).is_none() {
             return div().into_any_element();
         }
-        let folder = self.thread_path(thread, cx);
         let background = self
             .background_inputs(thread, false, cx)
             .and_then(|inputs| self.background.update(cx, |background, cx| background.section(&inputs, cx)));
         // The model is lent, not written: the Overview draws what it
         // borrows of it under its own update.
         self.cockpit.update(cx, |model, cx| {
-            match self.overview_inputs(model, thread, folder, background) {
+            match self.overview_inputs(model, thread, background) {
                 Some(inputs) => self
                     .panel
                     .overview
@@ -101,30 +108,16 @@ impl CockpitView {
         &'a self,
         model: &'a Cockpit,
         key: ThreadKey,
-        folder: Option<std::path::PathBuf>,
         background: Option<Div>,
     ) -> Option<OverviewInputs<'a>> {
         let open = model.thread(key)?;
-        let transcript = open.transcript();
         let facts = self.facts.get(key);
         Some(OverviewInputs {
             thread: key,
-            machine: model.bridge(key.machine()).map_or_else(
-                || "This computer".to_string(),
-                |bridge| bridge.name().to_string(),
-            ),
-            on_this_computer: model.bridge(key.machine()).is_none(),
-            folder,
-            branch: self.thread_branch(key),
+            elsewhere: model.bridge(key.machine()).map(|bridge| bridge.name()),
             files: facts.map(|facts| facts.changed_files.as_slice()).unwrap_or_default(),
             pr: self.facts.pr(key),
-            usage: transcript.usage(),
-            context_details: transcript.context_details(),
-            session_error: self
-                .session_control_error
-                .of(key, open.generation())
-                .map(str::to_string),
-            servers: transcript.mcp_servers(),
+            mcp_servers: open.transcript().mcp_servers(),
             background,
         })
     }
@@ -145,6 +138,9 @@ impl CockpitView {
                 cx,
             ),
             OverviewEvent::OpenPr(thread) => self.open_pr_surface(*thread, cx),
+            OverviewEvent::OpenServer(thread, url) => {
+                self.open_listed_page(*thread, url, window, cx)
+            }
         }
     }
 

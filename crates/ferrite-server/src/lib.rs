@@ -41,6 +41,7 @@ use ferrite_core::server::{settings_dir, store_dir, ServerId};
 use ferrite_core::settings::{ServerDefaults, SessionDefaults, Settings};
 use ferrite_engine::spawner::{ProcessRss, Spawn, RSS_LIMIT};
 use ferrite_engine::store::Store;
+use ferrite_engine::usage_history;
 use ferrite_core::ThreadId;
 
 mod accounts;
@@ -55,6 +56,8 @@ mod drive;
 mod factory;
 mod github;
 mod handoff;
+mod keep_awake;
+mod machine_load;
 pub mod peers;
 mod places;
 mod pr_watch;
@@ -275,6 +278,8 @@ pub fn run(options: Options) -> i32 {
     server.browser_requests = browser_requests;
     server.tools = tools;
     server.accepting = accepting;
+    server.loads = machine_load::Loads::new(machine_load::system());
+    server.keep_awake = keep_awake::KeepAwake::new(Box::new(keep_awake::take));
     server.apply_settings(&settings);
     // What it runs on, before any Thread it reopens starts.
     server.accounts_to_engine();
@@ -557,6 +562,7 @@ struct Server {
     /// starts one that listens.
     deaf: bool,
     attachments: HashMap<ClientId, Arc<Mutex<ferrite_core::attachment_transfer::Session>>>,
+    usage_history: usage_history::History,
     trees: HashMap<ClientId, tree::Lane>,
     api_reads: Vec<ApiRead>,
     /// First sends still starting, by the tag the Engine knows them by:
@@ -648,6 +654,10 @@ struct Server {
     delegation: delegates::Delegation,
     /// Ephemeral hosted remote subagent Sessions and pending MCP tool calls.
     subagents: subagents::SubagentRuntime,
+    /// This computer's load.
+    loads: machine_load::Loads,
+    /// Holds this computer awake while its agents work.
+    keep_awake: keep_awake::KeepAwake,
     /// How long the pump sleeps when nothing wakes it: [`PACE`], or a
     /// test's.
     pace: Pace,
@@ -674,6 +684,7 @@ impl Server {
         let browser_disk = browser::Disk::new(engine.browser_store().clone());
         let factory = factory::load(engine.browser_store().dir());
         let tools = Tools::new(heard.clone());
+        let usage_history = usage_history::History::new(engine.browser_store().dir(), usage_history::roots());
         // A machine run for a test keeps no token in the operator's
         // credential store: `run` gives the system's.
         let held = Arc::new(accounts::Accounts::open(&settings_dir, accounts::Vault::Files, id.clone()));
@@ -704,6 +715,7 @@ impl Server {
             heard,
             deaf: false,
             attachments: HashMap::new(),
+            usage_history,
             trees: HashMap::new(),
             api_reads: Vec::new(),
             starting: HashMap::new(),
@@ -744,6 +756,10 @@ impl Server {
             delegation: delegates::Delegation::new(Arc::new(peers::Peers::new(settings_dir.clone()))),
             subagents: Default::default(),
             settings_dir,
+            // Nor does it read the operator's computer.
+            loads: machine_load::Loads::new(Box::new(|_| ferrite_core::machine_load::MachineLoad::default().judged())),
+            // Nor does it hold the operator's computer awake.
+            keep_awake: keep_awake::KeepAwake::new(Box::new(|| Err(io::Error::other("a test's machine")))),
             pace: PACE,
             #[cfg(test)]
             passes: Arc::default(),
@@ -799,7 +815,10 @@ impl Server {
             self.serve_delegates();
             self.serve_subagents();
             self.serve_wakes();
+            let at_work = self.at_work();
+            self.keep_awake.step(at_work);
             self.warn_expiring();
+            self.warn_of_load();
             self.places.rest();
             self.tell_resting();
             if self.swept.elapsed() >= SWEEP_INTERVAL {
@@ -1166,6 +1185,14 @@ impl Server {
                 }
                 None => Err(failed("no such Project")),
             },
+            Op::MachineLoad => {
+                let load = self.loads.ask(self.load_subject(false));
+                self.read_off_pump(id, request, move || {
+                    let load = load.recv().map_err(failed)?;
+                    Ok(Some(Done::MachineLoad { load }))
+                });
+                return;
+            }
             Op::Repositories => {
                 let read = self.engine.repositories();
                 self.read_off_pump(id, request, move || Ok(Some(read().into())));
@@ -1199,6 +1226,7 @@ impl Server {
                     None => Err(failed("this server lists no sessions")),
                 }
             }
+            Op::UsageHistory => Ok(Some(Done::UsageHistory { history: self.usage_history.count() })),
             Op::Attachment { request: operation } => {
                 if !self.attachments.contains_key(&id) && self.attachments.len() >= 16 {
                     self.reply(id, request, Err(failed("Too many attachment transfers are active. Retry shortly.")));
@@ -1342,18 +1370,28 @@ impl Server {
                 });
                 return;
             }
-            Op::ReviewPullRequest { path, number } => {
-                let (path, number, forge) = (path.clone(), *number, self.forge.clone());
+            Op::ReviewPullRequest { path, number, url } => {
+                let (path, number, url, forge) =
+                    (path.clone(), *number, url.clone(), self.forge.clone());
                 self.read_off_pump(id, request, move || {
                     let (view, noun) = match number {
                         Some(number) => {
-                            ferrite_reviewr::ferrite::pull_request_numbered(&path, &forge, number)
+                            ferrite_reviewr::ferrite::pull_request_numbered(&path, &forge, number, url.as_deref())
                         }
                         None => ferrite_reviewr::ferrite::pull_request(&path, &forge),
                     };
                     Ok(Some(
                         ferrite_core::protocol::ReviewPullRequest::of(view, noun).into(),
                     ))
+                });
+                return;
+            }
+            Op::WritePullRequest { path, url, write } => {
+                let (path, url, write) = (path.clone(), url.clone(), write.clone());
+                self.read_off_pump(id, request, move || {
+                    write.run(&path, &url)
+                        .map(|()| Some(Done::Changed { changed: true }))
+                        .map_err(failed)
                 });
                 return;
             }
@@ -1402,7 +1440,7 @@ impl Server {
                 let path = path.clone();
                 self.read_off_pump(id, request, move || {
                     Ok(Some(Done::PullRequest {
-                        json: ferrite_engine::workspace::pr_view(&path),
+                        json: ferrite_engine::workspace::pr_view(&path).map_err(failed)?,
                     }))
                 });
                 return;
@@ -1413,6 +1451,14 @@ impl Server {
                 watching: true,
             } => {
                 self.window_watch_pr(id, request, *thread, url);
+                return;
+            }
+            Op::LocalServers { thread } => {
+                let owner = self.engine.local_servers(*thread);
+                self.read_off_pump(id, request, move || {
+                    let servers = owner.servers().map_err(failed)?;
+                    Ok(Some(Done::LocalServers { servers }))
+                });
                 return;
             }
             // The operator's cancel is the agent's `delegate.cancel`.
@@ -1580,6 +1626,7 @@ impl Server {
         self.forge = settings.forge_hosts.review_config();
         self.factory_agent = factory::default_agent(settings);
         self.factory.set_limit(settings.factory_tasks_at_once);
+        self.keep_awake.on = settings.keep_awake;
     }
 
     /// A first send that settled answers the command that started it.
@@ -1657,6 +1704,40 @@ impl Server {
                 .unwrap_or_else(|_| Err(failed("the read ended")));
             let _ = heard.send(Heard::Answered(client, request, answer));
         });
+    }
+
+    /// What this computer's load is read for: the volumes of the Store, the
+    /// temp folder and every open Thread, and with `named` the agents to
+    /// name the heaviest of.
+    fn load_subject(&self, named: bool) -> machine_load::Subject {
+        let mut places = vec![self.engine.browser_store().dir().to_path_buf(), std::env::temp_dir()];
+        places.extend(self.engine.checkouts().into_iter().map(|(_, cwd)| cwd));
+        let agents = named.then(|| self.engine.agent_processes()).unwrap_or_default();
+        machine_load::Subject {
+            places,
+            agents: agents
+                .into_iter()
+                .map(|(thread, title, pid)| machine_load::Process { thread, title, pid })
+                .collect(),
+        }
+    }
+
+    /// Look for severe pressure while there are agents to make it and a
+    /// window to say it in.
+    fn warn_of_load(&mut self) {
+        if self.loads.due() && self.windows() > 0 {
+            let subject = self.load_subject(true);
+            self.loads.check(subject);
+        }
+        for (title, body) in self.loads.warnings() {
+            ferrite_core::log!("server: {title}: {body}");
+            self.say(ServerMessage::Notification {
+                title,
+                body: Some(body),
+                sound: Default::default(),
+                important: true,
+            });
+        }
     }
 
     /// Reply to each browser capture's image read that finished.

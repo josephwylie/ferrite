@@ -56,13 +56,15 @@ pub(super) enum MenuTarget {
     SurfaceMenu(ThreadKey),
     /// A Panel tab's right-click, by its place in the strip.
     SurfaceTab { thread: ThreadKey, at: usize },
+    /// The pull request Surface's Merge: a row for each method.
+    PrMerge(ferrite_core::pull_request::PrTarget),
     /// The pull request Surface's `⋯`.
     PrMore(ferrite_core::pull_request::PrTarget),
     /// The nav card's PR badge: the PR's own doors, not the Thread's.
     PrLink(ThreadKey),
     /// A Factory picker (#221): its rows are the Factory view's `picks`.
     Factory,
-    /// A right-click on the Thread's web page.
+    /// The Thread's web page, right-clicked or its row's `⋯` pressed.
     BrowserPage(ThreadKey),
     Details(ThreadKey),
     /// A right-click on the lightbox's picture (`lightbox_rows`).
@@ -552,11 +554,13 @@ impl CockpitView {
             }
             MenuTarget::SurfaceMenu(thread) => rows = self.surface_menu_rows(thread, cx),
             MenuTarget::SurfaceTab { thread, at } => rows = self.surface_tab_rows(thread, at),
-            MenuTarget::PrMore(target) => {
-                rows = self
-                    .pull_request
-                    .read(cx)
-                    .menu_rows(target, self.branch_pr(target))
+            MenuTarget::PrMerge(pr) | MenuTarget::PrMore(pr) => {
+                let reader = self.pull_request.read(cx);
+                let actions = match target {
+                    MenuTarget::PrMerge(_) => reader.merge_rows(pr),
+                    _ => reader.menu_rows(pr, self.branch_pr(pr)),
+                };
+                rows = actions
                     .into_iter()
                     .map(|row| row.map(|(item, action)| (item, MenuVerb::Pr(action))))
                     .collect()
@@ -1043,9 +1047,11 @@ impl CockpitView {
                 self.run_opener(thread, opener, cx)
             }
             (MenuTarget::SurfaceTab { thread, at }, verb) => {
-                self.run_surface_tab_verb(thread, at, verb, cx)
+                self.run_surface_tab_verb(thread, at, verb, window, cx)
             }
-            (MenuTarget::PrMore(target), MenuVerb::Pr(action)) => self.run_pr_action(target, action, cx),
+            (MenuTarget::PrMerge(target) | MenuTarget::PrMore(target), MenuVerb::Pr(action)) => {
+                self.run_pr_action(target, action, cx)
+            }
             (MenuTarget::PrLink(key), MenuVerb::PrOpen(how)) => {
                 self.open_pr_as(key, how, window, cx)
             }
@@ -1070,7 +1076,7 @@ impl CockpitView {
                 .tools.changes
                 .update(cx, |changes, cx| changes.run_verb(diff, verb, cx)),
             (MenuTarget::BrowserPage(thread), MenuVerb::Browser(verb)) => {
-                self.run_browser_page_verb(thread, verb, window, cx)
+                self.run_browser_verb(thread, verb, window, cx)
             }
             (
                 MenuTarget::Terminal(thread),
@@ -1138,6 +1144,7 @@ impl CockpitView {
                     | MenuTarget::Terminal(_)
                     | MenuTarget::SurfaceMenu(_)
                     | MenuTarget::SurfaceTab { .. }
+                    | MenuTarget::PrMerge(_)
                     | MenuTarget::PrMore(_)
                     | MenuTarget::PrLink(_)
                     | MenuTarget::Factory
@@ -1267,8 +1274,14 @@ impl CockpitView {
                         }))
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(move |view, _: &MouseDownEvent, window, cx| {
+                            cx.listener(move |view, press: &MouseDownEvent, window, cx| {
                                 cx.stop_propagation();
+                                // A double click arms a row; it does not
+                                // also confirm it.
+                                let armed = view.context_menu().is_some_and(|open| open.armed == Some(index));
+                                if armed && press.click_count > 1 {
+                                    return;
+                                }
                                 view.press_menu_row(index, window, cx);
                             }),
                         );

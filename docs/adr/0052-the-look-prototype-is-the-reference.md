@@ -21,7 +21,9 @@ with the rules they set while it was made (`docs/design/look/README.md`).
   styles, and `crates/ferrite-ui/src/theme.rs` holds its tokens. The
   screenshots in `docs/design/look/shots/` are a convenience and go stale.
 - Where the prototype contradicts an ADR, the prototype wins and the ADR
-  is updated.
+  is updated. The operator may overrule the prototype after using what it
+  drew; the ADR that records it then wins. The side Panel is one: ADR
+  0039's 2026-12-22 amendment.
 - Where the prototype is silent, the operator's rules in the README hold.
   A surface it does not draw is built from the same tokens and controls,
   as sleek as what is drawn.

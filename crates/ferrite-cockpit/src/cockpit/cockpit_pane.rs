@@ -11,6 +11,7 @@ use ferrite_pane::pane::{self, PaneView};
 use gpui::{AppContext as _, Entity, EntityId};
 
 use super::beside;
+use super::model_picker::EffortSteps;
 
 /// One Pane as the Cockpit holds it: its view, and what the Cockpit keeps
 /// beside it. Kept with the Pane, so a draft's first send — which makes the
@@ -28,6 +29,8 @@ pub(crate) struct CockpitPane {
     view: Entity<PaneView>,
     /// The Review beside this Pane on the board (`beside.rs`).
     pub(crate) review: beside::ReviewSlot,
+    /// The effort its keys stepped to, while a change is on its way.
+    pub(super) effort_steps: Option<EffortSteps>,
     /// The Pane's transcripts whose events the Cockpit hears. Each is
     /// subscribed to once, the first time it is drawn, and forgotten when
     /// the Pane lets it go; they all go with the Pane.
@@ -40,6 +43,7 @@ impl CockpitPane {
             identity: view.identity,
             view: cx.new(|_| view),
             review: beside::ReviewSlot::new(cx),
+            effort_steps: None,
             heard: HashSet::new(),
         }
     }

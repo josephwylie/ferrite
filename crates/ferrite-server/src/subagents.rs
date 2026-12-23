@@ -68,6 +68,9 @@ struct HostedSubagent {
     session: Option<SessionLifecycle>,
     pending_prompts: VecDeque<String>,
     turn_active: bool,
+    /// Its turn waits on a Decision its caller's operator owes.
+    #[serde(default)]
+    asking: bool,
     next_steer_seq: u64,
     events: Vec<(u64, WireInput)>,
     next_seq: u64,
@@ -180,6 +183,11 @@ impl SubagentRuntime {
     /// Whether a tool call asked through the API still waits for its answer.
     pub(super) fn answering_tool_calls(&self) -> bool {
         !self.tool_calls.is_empty()
+    }
+
+    /// Whether a Subagent hosted here for another machine works on its turn.
+    pub(super) fn hosted_at_work(&self) -> bool {
+        self.hosted.values().any(|hosted| hosted.turn_active && !hosted.asking)
     }
 
     /// Whether a hosted Subagent's Session cannot be frozen yet, and may
@@ -1165,6 +1173,7 @@ impl Server {
                 session: Some(lifecycle),
                 pending_prompts,
                 turn_active,
+                asking: false,
                 next_steer_seq: 0,
                 events: Vec::new(),
                 next_seq: 0,
@@ -1267,6 +1276,7 @@ impl Server {
         session
             .respond_to_decision(&params.decision, answer)
             .map_err(|err| ApiError::new(Code::Failed, err.to_string()))?;
+        hosted.asking = false;
         Ok(json!({ "ok": true }))
     }
 
@@ -1729,7 +1739,11 @@ fn take_events(hosted: &mut HostedSubagent, now: Instant, at_most: usize) {
         match &event {
             SessionEvent::TurnEnded { .. } => {
                 hosted.turn_active = false;
+                hosted.asking = false;
                 hosted.ended_at = Some(now);
+            }
+            SessionEvent::DecisionRequested { decision } if decision.blocks_execution() => {
+                hosted.asking = true;
             }
             SessionEvent::Closed { .. } => {
                 closed = true;

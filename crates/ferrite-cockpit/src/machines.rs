@@ -27,6 +27,8 @@ pub struct Reach {
     pub executable: PathBuf,
     pub client: Peer,
     pub renderer: Option<Arc<dyn Renderer>>,
+    /// Web pages are drawn here, so its Servers hand the window Browsers.
+    pub browser: bool,
     /// The window takes the API's `window.*` actions: a `ferrite
     /// --headless` one (ADR 0038).
     pub driven: bool,
@@ -312,7 +314,7 @@ impl Machines {
     fn attach(&mut self, index: usize) -> Attach {
         let (store, server) = self.endpoint(index);
         Attach {
-            browser: cfg!(feature = "cef"),
+            browser: self.reach.browser,
             store,
             server,
             saved_as: self.entries[index].key(),

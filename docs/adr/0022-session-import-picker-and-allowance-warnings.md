@@ -39,7 +39,8 @@ search past Claude/Codex sessions and resume one, and warn when the
    its windows, the reading is compared with the one remembered before
    it (`providers/limits.rs`); a window that rises past one of
    `Settings::allowance_warnings` (default 80 and 95 percent; empty is
-   off) toasts once, naming the highest threshold passed. Each window is
+   off) toasts once, naming the window and the highest threshold passed. Each window,
+   a model's own week among them (ADR 0055), is
    remembered on its own (cache schema 2), so a report naming one window
    (Claude's older flat event, a plan with one window) keeps the other
    rather than forgetting it and warning again. Because the remembered

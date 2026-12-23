@@ -31,6 +31,9 @@ pub struct FreshDraft {
 #[derive(Debug, Default, PartialEq)]
 pub struct Drafts {
     threads: BTreeMap<SavedThread, DraftContent>,
+    /// What was sent and no Server has taken yet. Written ahead of its
+    /// Thread's draft, so one that never arrives is a draft again.
+    unsettled: BTreeMap<SavedThread, DraftContent>,
     fresh: BTreeMap<DraftId, FreshDraft>,
 }
 
@@ -108,6 +111,7 @@ impl Drafts {
     ) -> Self {
         Self {
             threads: threads.into_iter().collect(),
+            unsettled: BTreeMap::new(),
             // Ids are minted per launch: the roster knows nothing of these
             // until `take_fresh` hands them back to be reopened.
             fresh: fresh
@@ -126,10 +130,11 @@ impl Drafts {
             version: Self::VERSION,
             threads: self
                 .threads
-                .iter()
-                .map(|(thread, content)| StoredThread {
+                .keys()
+                .chain(self.unsettled.keys().filter(|thread| !self.threads.contains_key(thread)))
+                .map(|thread| StoredThread {
                     thread: thread.clone(),
-                    content: content.clone(),
+                    content: self.whole(thread),
                 })
                 .collect(),
             fresh: self.fresh.values().cloned().collect(),
@@ -138,6 +143,32 @@ impl Drafts {
             &dir.join(Self::FILE),
             &serde_json::to_vec(&stored).map_err(io::Error::other)?,
         )
+    }
+
+    /// All of the Thread's words no Server has, oldest first.
+    fn whole(&self, thread: &SavedThread) -> DraftContent {
+        let draft = self.threads.get(thread).cloned().unwrap_or_default();
+        match self.unsettled.get(thread) {
+            Some(sent) => sent.clone().ahead_of(draft),
+            None => draft,
+        }
+    }
+
+    /// `sent` is everything sent that no Server has taken. Says whether
+    /// anything changed, so a caller saves only then.
+    pub fn keep_unsettled(&mut self, sent: BTreeMap<SavedThread, DraftContent>) -> bool {
+        std::mem::replace(&mut self.unsettled, sent) != self.unsettled
+    }
+
+    /// What was sent to a machine the window let go of is its Thread's
+    /// draft again. `held`: whether the window holds the machine.
+    pub fn draft_unsettled(&mut self, held: impl Fn(&MachineKey) -> bool) {
+        let gone: Vec<_> = self.unsettled.keys().filter(|thread| !held(&thread.machine)).cloned().collect();
+        for thread in gone {
+            let whole = self.whole(&thread);
+            self.unsettled.remove(&thread);
+            self.keep_thread(thread, whole);
+        }
     }
 
     pub fn thread(&self, thread: &SavedThread) -> Option<&DraftContent> {
@@ -208,7 +239,9 @@ fn this_computers(thread: ThreadId) -> SavedThread {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::browser_annotations::{Drawing, Ink, Point};
     use crate::draft::{DraftBinding, DraftTarget};
+    use crate::draft_content::MarkedImage;
     use crate::project::ProjectId;
     use crate::provider::{Provider, ProviderChoice};
     use crate::replies::Reply;
@@ -249,6 +282,17 @@ mod tests {
             chips: vec!["@src/lib.rs".into(), "/review".into()],
             local: Vec::new(),
             uploaded: Vec::new(),
+            marked: vec![MarkedImage {
+                file: "/tmp/a b.png".into(),
+                original: "/repo/a b.png".into(),
+                local: false,
+                under: "/tmp/fetched.png".into(),
+                drawings: vec![Drawing::Text {
+                    at: Point { x: 4., y: 2. },
+                    text: "here".into(),
+                    ink: Ink { color: "#ff0000".into(), width: 3. },
+                }],
+            }],
         }
     }
 
@@ -275,6 +319,31 @@ mod tests {
             !restarted.keep_thread(first, DraftContent::default()),
             "nothing to forget"
         );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// What was sent and not taken is written ahead of the draft, and gone
+    /// from the file once a Server has it. A machine let go of leaves it as
+    /// the draft.
+    #[test]
+    fn what_no_server_has_taken_is_kept_ahead_of_the_draft() {
+        let dir = scratch("unsettled");
+        let mut drafts = Drafts::default();
+        let sent = || BTreeMap::from([(here(1), words("sent")), (on_box(2), words("sent there"))]);
+        drafts.keep_thread(here(1), words("newer"));
+        assert!(drafts.keep_unsettled(sent()));
+        assert!(!drafts.keep_unsettled(sent()), "unchanged: nothing to save");
+        assert_eq!(drafts.thread(&here(1)), Some(&words("newer")), "a Pane opens on its draft alone");
+        drafts.save(&dir).unwrap();
+        let kept = Drafts::load(&dir);
+        assert_eq!(kept.thread(&here(1)), Some(&words("sent\n\nnewer")));
+        assert_eq!(kept.thread(&on_box(2)), Some(&words("sent there")));
+
+        drafts.draft_unsettled(|machine| machine.0.is_none());
+        assert_eq!(drafts.thread(&on_box(2)), Some(&words("sent there")));
+        assert!(drafts.keep_unsettled(BTreeMap::new()));
+        drafts.save(&dir).unwrap();
+        assert_eq!(Drafts::load(&dir).thread(&here(1)), Some(&words("newer")));
         fs::remove_dir_all(&dir).unwrap();
     }
 

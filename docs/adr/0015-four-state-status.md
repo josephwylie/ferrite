@@ -44,9 +44,10 @@ row. Every reading of it reads one fact, `ActivityView::background_work`:
 - Work behind Main outranks an unseen finish: working is working, whatever
   finished before it.
 - A window that starts watching a Thread is told what runs now
-  (`ActivityView::now`): the running turn, its background tasks and each
-  live Subagent's status. A replay reads nothing as running, so without it
-  a window opened mid-shell would read the Thread as at rest.
+  (`ActivityView::now`): the running turn, its background tasks, each
+  live Subagent's status, and how long each one's turn and open calls have
+  run. A replay reads nothing as running, so without it a window opened
+  mid-shell would read the Thread as at rest and the shell as cut off.
 
 **Faces.** A row draws the look prototype's mark (ADR 0052; `ThreadState::mark`,
 drawn by `ferrite_ui::status_mark`): the grey working ring (`WORK`, turning

@@ -3,7 +3,7 @@
 //! Keep disclosure/order rules aligned with the row renderer. The native
 //! rendering tests compare both projections, including hidden tool details.
 use super::*;
-use super::tools::argument_is_path;
+use super::tools::{argument_is_path, named_file};
 use ferrite_core::transcript::tools::{self, ToolKind};
 
 /// What a running turn's live row says of its newest call (T3's
@@ -267,9 +267,11 @@ pub(crate) fn path_link(shown: &str, path: &str) -> String {
         return escape_words(shown);
     }
     format!(
-        "[{}](<{}{path}>)",
+        "[{}](<{}{}>)",
         escape_words(shown),
-        crate::rich::PATH_SCHEME
+        crate::rich::PATH_SCHEME,
+        // A `\` before punctuation (`C:\Users\me\.claude`) is Markdown's escape.
+        path.replace('\\', "\\\\")
     )
 }
 
@@ -280,7 +282,7 @@ pub(crate) fn call_markdown(tool: &ToolBlock) -> String {
 }
 
 /// A call's label as the row draws it. A call on a file (`Read x.rs`) has
-/// the file's name alone (never its path) in a run of its own, a link to
+/// the file's name alone (`FileNames`) in a run of its own, a link to
 /// the file painted over the row's press overlay so that a click opens it
 /// instead of folding the row; the verb before it is chrome (`Read `), not
 /// text a selection takes, so copying the row gives the name. Any other
@@ -294,19 +296,65 @@ pub(crate) enum CallPieces {
     },
 }
 
-pub(crate) fn call_pieces(tool: &ToolBlock) -> CallPieces {
-    if !argument_is_path(tool) {
+pub(crate) fn call_pieces(tool: &ToolBlock, names: &FileNames) -> CallPieces {
+    let Some((path, more)) = named_file(tool) else {
         return CallPieces::Whole(call_markdown(tool));
-    }
-    let line = call_line(tool);
-    let name = std::path::Path::new(&line.argument)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(&line.argument);
+    };
     CallPieces::File {
-        path: path_link(name, &line.argument),
-        verb: line.verb,
+        path: path_link(names.name(path), path) + &escape_words(more),
+        verb: call_line(tool).verb,
     }
+}
+
+/// What the files of one group's calls are called: each by its name, and
+/// those that share one (`SKILL.md`) by as many of their folders as tell
+/// them apart (`principle-x/SKILL.md`).
+pub(crate) struct FileNames(std::collections::BTreeMap<String, String>);
+
+/// A row alone: no other file to tell its own from.
+pub(crate) static LONE_FILE: FileNames = FileNames(std::collections::BTreeMap::new());
+
+impl FileNames {
+    pub(crate) fn of(members: &[Block]) -> Self {
+        let mut named = std::collections::BTreeMap::<&str, Vec<(&str, Vec<&str>)>>::new();
+        for (path, _) in group_tools(members).filter_map(named_file) {
+            let folders = path_parts(path);
+            if let Some(name) = folders.last() {
+                named.entry(name).or_default().push((path, folders));
+            }
+        }
+        let mut told = std::collections::BTreeMap::new();
+        for files in named.into_values() {
+            for (path, folders) in &files {
+                let shown = (1..=folders.len())
+                    .map(|depth| &folders[folders.len() - depth..])
+                    .find(|tail| {
+                        files
+                            .iter()
+                            .all(|(_, other)| other == folders || !other.ends_with(tail))
+                    });
+                if let Some(shown) = shown.filter(|shown| shown.len() > 1) {
+                    told.insert((*path).to_owned(), shown.join("/"));
+                }
+            }
+        }
+        Self(told)
+    }
+
+    fn name<'a>(&'a self, path: &'a str) -> &'a str {
+        self.0
+            .get(path)
+            .map(String::as_str)
+            .or_else(|| path_parts(path).last().copied())
+            .unwrap_or(path)
+    }
+}
+
+/// A path's folders and its name, as either platform spells it.
+fn path_parts(path: &str) -> Vec<&str> {
+    path.split(['/', '\\'])
+        .filter(|part| !part.is_empty())
+        .collect()
 }
 
 
@@ -792,6 +840,7 @@ pub(crate) fn collect_block_text(
     expanded: bool,
     skills: &[ferrite_core::SessionCommand],
     agents: &super::AgentFaces,
+    names: &FileNames,
     selection: &TextRuns,
 ) {
     match &block.body {
@@ -848,7 +897,7 @@ pub(crate) fn collect_block_text(
         | Body::Heading { .. }
         | Body::Bullet { .. }
         | Body::Code { .. } => {}
-        Body::Tool(tool) => collect_tool_text(block.id, tool, expanded, agents, selection),
+        Body::Tool(tool) => collect_tool_text(block.id, tool, expanded, agents, names, selection),
     }
 }
 
@@ -879,8 +928,9 @@ pub(crate) fn collect_group_text(
         group_live(members, agents)
     };
     let live = group_live(members, agents);
+    let names = FileNames::of(members);
     for block in drawn {
-        let collect = || collect_block_text(block, member_expanded(block), &[], agents, selection);
+        let collect = || collect_block_text(block, member_expanded(block), &[], agents, &names, selection);
         if live.iter().any(|working| working.id == block.id) {
             collect();
         } else {
@@ -897,6 +947,7 @@ fn collect_tool_text(
     tool: &ToolBlock,
     expanded: bool,
     agents: &super::AgentFaces,
+    names: &FileNames,
     selection: &TextRuns,
 ) {
     if agents.draws(tool) {
@@ -905,7 +956,7 @@ fn collect_tool_text(
         let _ = selection.line(block, row.detail, Vec::new());
         return;
     }
-    match call_pieces(tool) {
+    match call_pieces(tool, names) {
         CallPieces::Whole(call) => {
             let _ = selection.markdown(block, call);
         }
@@ -1113,6 +1164,78 @@ mod tests {
     fn edit(transcript: &mut Transcript, id: &str, path: &str) {
         call(transcript, id, "Edit", serde_json::json!({ "file_path": path }));
         settle(transcript, id);
+    }
+
+    /// What each file call of one group shows after its verb.
+    fn file_names(calls: &[(&str, serde_json::Value)]) -> Vec<String> {
+        let mut transcript = Transcript::default();
+        for (at, (name, input)) in calls.iter().enumerate() {
+            call(&mut transcript, &format!("f{at}"), name, input.clone());
+        }
+        let names = FileNames::of(transcript.blocks());
+        group_tools(transcript.blocks())
+            .map(|tool| match call_pieces(tool, &names) {
+                CallPieces::File { path, .. } => {
+                    let (shown, rest) = path[1..].split_once("](").unwrap();
+                    let more = rest.split_once(">)").unwrap().1;
+                    format!("{shown}{more}").replace('\\', "")
+                }
+                CallPieces::Whole(whole) => format!("whole: {whole}"),
+            })
+            .collect()
+    }
+
+    /// The Thread's machine may spell its paths another way than the
+    /// window's, so both spellings read the same on every platform.
+    #[test]
+    fn a_file_call_shows_its_files_name_however_the_path_is_spelled() {
+        for path in [
+            r"C:\Users\me\.claude\worker.md",
+            r"\\host\share\worker.md",
+            "C:/Users/me/worker.md",
+            "/Users/me/.claude/worker.md",
+            "docs/worker.md",
+            r"C:\Users\Jo Smith\worker.md",
+            "/Users/me/Library/Application Support/worker.md",
+        ] {
+            for name in ["Read", "Edit", "Write", "read_file"] {
+                let shown = file_names(&[(name, serde_json::json!({ "file_path": path }))]);
+                assert_eq!(shown, ["worker.md"], "{name} {path}");
+            }
+            let patch = serde_json::json!({ "changes": [{ "path": path }, { "path": "b.rs" }] });
+            assert_eq!(file_names(&[("fileChange", patch)]), ["worker.md +1"], "{path}");
+        }
+    }
+
+    #[test]
+    fn files_of_one_name_in_a_group_show_the_folders_that_tell_them_apart() {
+        let read = |path: &str| ("Read", serde_json::json!({ "file_path": path }));
+        let write = |path: &str| ("Write", serde_json::json!({ "file_path": path }));
+        for (root, sep) in [(r"C:\skills", "\\"), ("/skills", "/")] {
+            let path = |tail: &str| format!("{root}/{tail}").replace('/', sep);
+            assert_eq!(
+                file_names(&[
+                    read(&path("tdd/SKILL.md")),
+                    read(&path("tdd/SKILL.md")),
+                    write(&path("why/SKILL.md")),
+                    read(&path("why/worker.md")),
+                    read(&path("a/src/mod.rs")),
+                    read(&path("b/src/mod.rs")),
+                ]),
+                [
+                    "tdd/SKILL.md",
+                    "tdd/SKILL.md",
+                    "why/SKILL.md",
+                    "worker.md",
+                    "a/src/mod.rs",
+                    "b/src/mod.rs"
+                ]
+            );
+        }
+        assert_eq!(
+            file_names(&[read("SKILL.md"), read("tdd/SKILL.md")]),
+            ["SKILL.md", "tdd/SKILL.md"]
+        );
     }
 
     /// T3's grammar: two actions named with `and`, an edit counted by the

@@ -76,6 +76,15 @@ Usage windows and their warnings are a subscription's, not a Thread's
 (ADR 0055).
 _Avoid_: login, profile, user; sign-in (how a CLI keeps its credential).
 
+**Usage**
+The page, in the board's place, with what this computer's Claude and Codex
+spent, in tokens or at API prices (an **estimate**: no subscription charges
+it), and every Account's windows: how much of each is used and when it
+resets. A window is named by its length and, where
+it meters some models alone, by those (`Weekly · Opus`). The **pace mark** on
+its bar stands where even spending would be now.
+_Avoid_: limits, quota (a provider's own words); plan usage.
+
 **Endpoint**
 A model server the operator hosts, held as an Account of Claude: a name,
 an address and a key where a subscription has a token. A model it serves
@@ -204,8 +213,8 @@ Told to the Session where the Provider takes one.
 **Effort**
 A Thread's reasoning depth, one rung of the ladder its model announces
 (Claude and every self-hosted model: low…max; Codex: low…ultra, per
-model). Chosen per Thread by the
-effort chip or `/effort`, defaulting to Settings. A Claude Session starts at
+model). Chosen per Thread by the effort chip, `/effort`, or a rung at a
+time with Ctrl+Shift+`,` and Ctrl+Shift+`.`, defaulting to Settings. A Claude Session starts at
 it (`--effort`, as T3 Code starts one). Changes apply to the next turn on the
 same Session; they never restart it or consume a pending Handover.
 
@@ -230,8 +239,8 @@ Thread's header remains the durable truth about that Thread.
 
 **Sheet**
 A dialog that covers the whole window over a dimmed veil: Settings, the
-Project card, Background work, New task, and a Task's Rework or Direct
-this task. One is up at a time.
+Project card, New task, a Task's Rework or Direct this task, and
+drawing on a draft's image. One is up at a time.
 _Avoid_: modal.
 
 **Popup**
@@ -253,6 +262,24 @@ reads as open and shows no tooltip.
 The prompt box at the bottom of a Pane: text that wraps and
 grows a row per line, keyboard-driven menus, queue-while-busy.
 _Avoid_: chat box, input field.
+
+**Steer**
+A message sent while a turn runs that joins that turn: the agent reads it
+at its next tool round. It stands in the chat at once with a steer mark,
+`Not read yet` under it until the agent takes it, and can be edited or
+removed until then (Codex's cannot: its app-server has no way to take one
+back). One its Session ended without reading (it died, its Server did, or
+the Thread was parked) goes back to the Composer once, as a queued one does.
+Its opposite is a queued message, which waits in the strip over the Composer
+and opens the next turn. Settings picks which one Enter sends;
+Cmd+Enter (Ctrl+Enter) sends the other. (At rest that key sends and goes on
+to the next open Thread that can take a reply, or from a Draft to a fresh
+one. Nothing it goes on to is sent or answered by a held key, or by a press in
+the first half second, except words typed there since.) Grok takes nothing mid-turn, so
+there both queue.
+A message whose files are still uploading to its Machine stands in the
+chat the same way, `Uploading` under it, and its turn starts once they are
+in; what is sent after it waits behind it.
 
 **Decision**
 A live request that only the operator can answer: tool permission, plan
@@ -298,6 +325,11 @@ _Avoid_: agent-private browser.
 **Browser annotation**
 Feedback attached to a selected page element or a marked region of a page,
 using comments, drawings, or both.
+
+**Marked image**
+A draft's image that was drawn on. The draft sends a copy with the marks in
+its pixels; the image it was stays with the draft until the send.
+_Avoid_: annotated image (a Browser annotation is of a page).
 
 **Review**
 A diff of a Thread's changes beside its Pane, the one thing that stands
@@ -393,7 +425,8 @@ until that first prompt: picking another moves it to its Project's
 counterpart there, made by a copy when there is none (ADR 0048). The Draft
 waits on that copy, with no Send, and moves there once it is in; a copy
 that stopped short keeps it waiting until it is resumed or the operator
-picks where the Draft runs.
+picks where the Draft runs. The new thread key walks the Drafts that stand,
+one that failed to start among them with its words and why.
 
 **Current Thread**
 The Thread the operator is in: the focused one, else the open Thread focus
@@ -425,6 +458,12 @@ _Avoid_: session (that is a Provider's process), uptime.
 One Server process, named in its `welcome`. A restart keeps the Boot and
 changes the Instance, so a window can tell a restart from a reconnect.
 _Avoid_: boot (a restart keeps it), Session.
+
+**Awake hold**
+What keeps a Server's computer from idling to sleep while its agents work,
+and for a minute after. Waiting on the operator is not work, and closing
+the lid still sleeps it (ADR 0025).
+_Avoid_: caffeinate, wake lock, Server wake (that starts a turn).
 
 **Hand-off**
 What a restarting Server gives the Instance that replaces it: its frozen
@@ -470,6 +509,13 @@ says so and opens it there. Its own Thread there names the Thread that
 delegated it, over its rows and in its Lineage.
 _Avoid_: child, subagent (a Provider's), task (the Factory's), remote
 thread.
+
+**Machine load**
+How busy a machine's CPU, memory and disks are, read by its own Server, and
+the pressure each is under: none, elevated or severe. A Thread's details
+show its own machine's, agents pick a machine by it, and the Server warns
+of severe pressure, naming the heaviest agents (ADR 0047).
+_Avoid_: health, usage (that is an account's allowance).
 
 **Placement**
 Where a Project of this computer lives on a Machine: the folder its copy

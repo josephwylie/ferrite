@@ -791,6 +791,28 @@ fn f2_renames_the_cursors_row(cx: &mut TestAppContext) {
         )),
         "the row's title is the rename field"
     );
+
+    // What opens over it ends it: what is typed names nothing, and Escape
+    // gives the list its keys back, on the row renamed.
+    for over in ["cmd-k", "cmd-/", "cmd-shift-u", "cmd-,"] {
+        cx.simulate_keystrokes("f2");
+        tick(cx);
+        assert!(view.read_with(cx, |view, _| view.rename.is_open()), "{over}: F2 renames");
+        let name = view.read_with(cx, |view, _| view.facts.name(thread).to_string());
+        cx.simulate_keystrokes(over);
+        assert!(!view.read_with(cx, |view, _| view.rename.is_open()), "{over} ends the rename");
+        cx.simulate_input("zq");
+        cx.simulate_keystrokes("escape");
+        tick(cx);
+        tick(cx);
+        view.update_in(cx, |view, window, cx| {
+            assert!(!view.thread_covered(cx), "{over} is gone");
+            assert_eq!(view.facts.name(thread).to_string(), name, "{over}");
+            let nav = view.nav_view.read(cx);
+            assert!(nav.holds_keys(window), "{over}: the list has the keyboard back");
+            assert_eq!(nav.cursor.clone().map(|c| c.item), Some(nav::NavItem::Thread(thread)), "{over}");
+        });
+    }
 }
 
 /// Claude's `Pinned`: the row menu's `Pin` puts a Thread's row at the
