@@ -6347,11 +6347,6 @@ fn vanished_root_refusal(state: &Thread) -> Option<String> {
     ))
 }
 
-/// One operator prompt onto the wire, into the log, onto the Pane. The
-/// Session's first prompt is prefaced — on the wire only — with the hidden
-/// session-context block when a root is set: the transcript and the log
-/// carry the operator's raw text, displayed ≠ sent. Answers what the
-/// transcript changed.
 /// Who a prompt is from: the operator, held under its id, or the Server on
 /// its own.
 enum Said {
@@ -6359,6 +6354,11 @@ enum Said {
     Server(ferrite_core::wake::Wake),
 }
 
+/// One operator prompt onto the wire, into the log, onto the Pane. The
+/// Session's first prompt is prefaced — on the wire only — with the hidden
+/// session-context block when a root is set: the transcript and the log
+/// carry the operator's raw text, displayed ≠ sent. Answers what the
+/// transcript changed.
 fn deliver(state: &mut Thread, said: Said, suggestions_enabled: bool) -> io::Result<Update> {
     let (text, prompt_id) = match &said {
         Said::Operator(held) => (held.text.clone(), held.id.clone()),

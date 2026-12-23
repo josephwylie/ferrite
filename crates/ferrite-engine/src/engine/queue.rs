@@ -243,7 +243,7 @@ impl Queue {
         self.logged.contains(id) && !self.saving.contains_key(id)
     }
 
-    /// Whether any prompt waits for the disk alone to be over.
+    /// Whether the line of any prompt is still on its way to the disk.
     pub fn saves(&self) -> bool {
         !self.saving.is_empty()
     }
@@ -342,14 +342,13 @@ impl Queue {
     /// Take back the prompt `target` names from those Ferrite holds, for
     /// the turn's end or the Session, else the latest.
     pub fn take_held(&mut self, target: Option<&str>) -> Option<Held> {
-        let held = [&mut self.metadata.after_turn, &mut self.awaiting].into_iter().find_map(|held| {
+        [&mut self.metadata.after_turn, &mut self.awaiting].into_iter().find_map(|held| {
             let at = match target {
                 Some(target) => held.iter().position(|held| held.id == target)?,
                 None => held.len().checked_sub(1)?,
             };
             held.remove(at)
-        })?;
-        Some(held)
+        })
     }
     /// Whether prompt `id` waits here, or goes back to the Composer.
     pub fn holds(&self, id: &str) -> bool {

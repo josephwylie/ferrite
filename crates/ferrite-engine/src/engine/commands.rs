@@ -388,8 +388,9 @@ impl Engine {
     }
 
     /// A window's first send, tagged `tag` so its settling
-    /// (`take_bootstrap_results`) names it, and the Thread it starts. A Group an older window names is not joined. A pin it names
-    /// is the Thread's before its first Session starts, which runs on it.
+    /// (`take_bootstrap_results`) names it: the Thread it starts. A Group an
+    /// older window names is not joined. A pin it names is the Thread's
+    /// before its first Session starts, which runs on it.
     pub fn bootstrap_command(
         &mut self,
         tag: DraftId,
