@@ -11,6 +11,9 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod slow;
+
 /// Free space is worth a look under this, and short under [`SHORT`].
 pub const LOW: u64 = 20 * GB;
 pub const SHORT: u64 = 5 * GB;
@@ -88,8 +91,12 @@ pub fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
     (|| {
+        #[cfg(any(test, feature = "test-support"))]
+        let creating = slow::call(slow::Call::Create);
         let mut file = File::create(&tmp)?;
         file.write_all(bytes)?;
+        #[cfg(any(test, feature = "test-support"))]
+        drop(creating);
         sync_ordered(&file)?;
         rename_over(&tmp, &path)
     })()
@@ -105,6 +112,8 @@ pub fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// Sync a file behind a barrier: its writes reach the drive before any
 /// that follow (ADR 0009). For files beside the logs, like the queue.
 pub fn sync_ordered(file: &File) -> io::Result<()> {
+    #[cfg(any(test, feature = "test-support"))]
+    let _disk = slow::sync(file);
     barrier(file)
 }
 
@@ -141,6 +150,8 @@ pub fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
 /// Windows has no directory sync; the move itself is written through.
 #[cfg(windows)]
 pub fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(any(test, feature = "test-support"))]
+    let _disk = slow::call(slow::Call::Rename);
     use std::os::windows::ffi::OsStrExt;
     const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
     const MOVEFILE_WRITE_THROUGH: u32 = 0x8;

@@ -154,13 +154,14 @@ impl Registry {
 
     /// Add roots to one Project atomically. Paths are canonicalized and no
     /// directory may belong to two Projects; repeats already on this Project
-    /// are harmless.
+    /// are harmless, and alone save nothing.
     pub fn add_directories(&mut self, id: ProjectId, roots: &[PathBuf]) -> io::Result<()> {
         let roots = roots
             .iter()
             .map(|root| canonical_root(root))
             .collect::<io::Result<Vec<_>>>()?;
         let mut next = self.clone();
+        let mut added = false;
         for root in roots {
             if let Some(owner) = next
                 .registered
@@ -178,6 +179,10 @@ impl Registry {
             }
             let project = next.project_mut(id)?;
             project.additional_roots.push(root);
+            added = true;
+        }
+        if !added {
+            return Ok(());
         }
         next.persist()?;
         *self = next;
@@ -821,6 +826,29 @@ mod tests {
         registry.register(&second).unwrap();
         assert_eq!(registry.projects().len(), 2);
         assert_eq!(Registry::open(&store).unwrap().projects().len(), 2);
+    }
+
+    /// Every first send in a known Project names its directory again.
+    #[test]
+    fn a_directory_the_project_has_saves_nothing() {
+        let dir = scratch("directory-again");
+        let (primary, extra) = (dir.join("primary"), dir.join("extra"));
+        for path in [&primary, &extra] {
+            fs::create_dir_all(path).unwrap();
+        }
+        let store = dir.join("store");
+        let mut registry = Registry::open(&store).unwrap();
+        let project = registry.register(&primary).unwrap();
+        let file = store.join(FILE_NAME);
+        let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        fs::File::options().write(true).open(&file).unwrap().set_modified(past).unwrap();
+        let saved = || fs::metadata(&file).unwrap().modified().unwrap();
+
+        assert_eq!(registry.register(&primary).unwrap(), project);
+        assert_eq!(saved(), past);
+
+        registry.add_directories(project, &[primary, extra]).unwrap();
+        assert_ne!(saved(), past, "a new directory is saved");
     }
 
     #[test]

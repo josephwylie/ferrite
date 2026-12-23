@@ -64,8 +64,8 @@ pub struct Digest {
     /// Thread whose log is on another machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_ms: Option<i64>,
-    /// When the Server last wrote the Thread's log: the log's time as the
-    /// Server read it when it folded this digest, in milliseconds since the
+    /// When the Server last wrote the Thread's log: the time its writer
+    /// kept as the Server folded this digest, in milliseconds since the
     /// epoch on its computer's clock. What a window orders a working Thread
     /// by, and its last use. A Server older than it sends none.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -331,14 +331,15 @@ pub(crate) fn build(root: &Path, look: Look, pr: Pr, clock: Clock) -> World {
     }
     core.pump();
 
-    // Recency is the log's mtime: each Thread was last written when it
-    // last acted on the fixture clock, not when the world was built. An
-    // open Thread's digest says that time, so each folds again.
+    // Each Thread was last written when it last acted on the fixture clock,
+    // not when the world was built.
     let store = root.join("store");
     for (thread, at) in last {
-        last_used(&store, thread, clock.instant(at));
+        let at = clock.instant(at);
         if core.thread(thread).is_some() {
-            core.fixture_refold_digest(thread);
+            core.fixture_written(thread, at);
+        } else {
+            last_used(&store, thread, at);
         }
     }
     core.pump();
