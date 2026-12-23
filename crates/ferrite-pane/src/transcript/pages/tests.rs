@@ -96,7 +96,12 @@ fn happen(transcript: &mut Transcript, seed: &mut u64, at: usize) {
             let names = ["Read", "Read", "Read", "Bash", "Agent", "Agent", DELEGATE, "TodoWrite", "AskUserQuestion"];
             let name = names[roll(seed, names.len() as u64)];
             let file = format!("{CHECKOUT}/{}/f{}.rs", ["src", "lib"][roll(seed, 2)], roll(seed, 4));
-            start(transcript, &id, name, serde_json::json!({ "file_path": file, "command": "ls", "subject": "x" }));
+            let input = match name {
+                "Read" => serde_json::json!({ "file_path": file }),
+                "Bash" => serde_json::json!({ "command": "ls" }),
+                _ => serde_json::json!({ "subject": "x" }),
+            };
+            start(transcript, &id, name, input);
             match roll(seed, 6) {
                 0 => {}
                 ends => settle(transcript, &id, ends == 1),
@@ -312,38 +317,39 @@ fn an_older_page_changes_no_link() {
                 // An answer the page brought more of is another answer.
                 let now = held.rows().iter().find(|now| now.id() == was.id() && now.source() == was.source());
                 if let Some(now) = now {
-                    linked += 1;
+                    linked += usize::from(was.linked().is_some_and(|text| Some(text.as_ref()) != was.source()));
                     assert_eq!(now.linked, was.linked, "history {nth}, from page {from}");
                 }
             }
         }
     }
-    assert!(linked > 0, "the histories hold answers");
+    assert!(linked > 0, "the histories hold links");
 }
 
-/// The live row names an agent that still works though the turn that started
-/// it never ended and a later page ended another.
+/// The live row names an agent that still works, though the turn after it on
+/// its page never ended and one on the next page did.
 #[test]
 fn the_live_row_names_an_agent_on_an_older_page() {
     let mut transcript = Transcript::default();
     prompt(&mut transcript, "start one");
     start(&mut transcript, "atlas", "Agent", serde_json::json!({ "description": "Atlas" }));
-    let first = transcript.blocks().len();
+    let agent = transcript.blocks()[1].id;
     prompt(&mut transcript, "and then");
     text(&mut transcript, "Looking.");
-    let second = transcript.blocks().len();
-    text(&mut transcript, "\n\nDone.");
+    let edge = transcript.blocks().len();
+    prompt(&mut transcript, "and last");
+    text(&mut transcript, "Done.");
     complete(&mut transcript, 1_000);
     let mut blocks = transcript.blocks().to_vec();
-    blocks[first].steer = false;
-    let pages: Vec<Arc<[Block]>> = [0..first, first..second, second..blocks.len()].map(|page| blocks[page].into()).into();
+    blocks.iter_mut().for_each(|block| block.steer = false);
+    let pages: Vec<Arc<[Block]>> = vec![blocks[..edge].into(), blocks[edge..].into()];
     let mut agents = AgentFaces::default();
     let run = AgentRun::Running;
     agents.insert("atlas".into(), AgentFace { run, summary: None, result: None, clock: None, on: None });
     let rows = TranscriptRows::new(pages, &RowShape { agents, ..running() }, READING);
     let live = rows.rows().last().expect("a live row");
     assert_eq!(live.kind(), RowKind::LiveTail);
-    assert_eq!(live.blocks().iter().map(|block| block.id).collect::<Vec<_>>(), [blocks[first - 1].id]);
+    assert_eq!(live.blocks().iter().map(|block| block.id).collect::<Vec<_>>(), [agent]);
 }
 
 /// A row is named by its Block, so a page may not bring one that is held.
