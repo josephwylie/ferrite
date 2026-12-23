@@ -121,12 +121,14 @@ enum Follow {
 struct Follows {
     done: std::sync::mpsc::Sender<(Follow, bool)>,
     to_do: std::sync::mpsc::Receiver<(Follow, bool)>,
+    /// The Threads whose delete this window asked for and has not followed.
+    deleting: BTreeSet<ThreadKey>,
 }
 
 impl Default for Follows {
     fn default() -> Self {
         let (done, to_do) = std::sync::mpsc::channel();
-        Self { done, to_do }
+        Self { done, to_do, deleting: BTreeSet::new() }
     }
 }
 
@@ -859,6 +861,9 @@ impl Cockpit {
     }
 
     fn follow(&mut self, follow: Follow, done: bool) {
+        if let Follow::Deleted(thread) = follow {
+            self.follows.deleting.remove(&thread);
+        }
         match follow {
             // A Thread still open is another window's to show.
             Follow::Parked(thread) => {
@@ -1447,6 +1452,7 @@ impl Cockpit {
     /// Delete a Thread for good: an `Err` answer says why not. The window
     /// never waits for it.
     pub fn delete(&mut self, thread: ThreadKey) -> Ask<()> {
+        self.follows.deleting.insert(thread);
         self.ask_on_then(thread, |thread| Op::Delete { thread }, done, Follow::Deleted(thread))
     }
 
@@ -1911,11 +1917,14 @@ impl Cockpit {
     }
 
     /// Every Thread the Servers have, open or parked, owned ones included:
-    /// a Thread in none of them is gone.
+    /// a Thread in none of them is gone. One this window deletes is known
+    /// until that is answered, though its Server lists it no more: what goes
+    /// with it goes on the answer.
     pub fn known_threads(&self) -> std::collections::HashSet<ThreadKey> {
         self.machines
             .values()
             .flat_map(|machine| machine.known().map(|thread| machine.key(thread)))
+            .chain(self.follows.deleting.iter().copied())
             .collect()
     }
 
