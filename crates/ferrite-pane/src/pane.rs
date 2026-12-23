@@ -409,8 +409,6 @@ impl PaneView {
         self.transcripts.get(&self.selected).cloned()
     }
 
-    /// Core evicted this Subject's rendered projection. Drop its heavy view;
-    /// ordinary Subject switches retain their entity and scroll position.
     /// Each Subject keeps one retained transcript entity while hidden. The
     /// entity itself owns scroll/layout state; this map only preserves the
     /// identity across Subject switches and roster redraws.
