@@ -1,6 +1,7 @@
 ---
 status: accepted
 date: 2026-10-07
+amended: 2026-12-23
 ---
 
 # Store IO off the UI thread
@@ -9,9 +10,9 @@ date: 2026-10-07
 > rows became every window's listing, `LogReader` is gone and the parked
 > counts below are read by the Server, once per row.
 
-The [`Store`](../../crates/ferrite-engine/src/store.rs) is a synchronous module
+The [`Store`](../../crates/ferrite-engine/src/store.rs) was a synchronous module
 driven from the pump, so every append, flush, sync, header rewrite, load and
-peek runs on the thread that handles keystrokes. Three roots make that
+peek ran on the thread that handles keystrokes. Three roots made that
 expensive, and this ADR addresses each of them:
 
 1. All file IO runs on the UI thread.
@@ -99,53 +100,71 @@ appends behind a rename, or interleave marks. To prevent that:
   one process shares one lock, one meta cache and, later, one worker.
 - Temporary files carry the process id and a counter, never a shared name.
 
-Each store directory gets one worker per process. `Store::open` hands out
-clones of a shared inner, so `Groups`, the history loader and `LogReader`
-reach the same worker. The worker owns every log handle and runs commands in
-FIFO order. Each log's effects therefore land in the order its callers issued
-them, exactly as the synchronous calls do today. Three threads share the
-work:
+Nothing that writes runs on the pump. The pump changes what it holds in
+memory and hands the save to the Store's writer. Whoever must not act before
+the save is on disk waits for its `Receipt`; nobody else does.
 
-- **The worker** writes and coalesces.
-- **A sync thread** runs `fsync` and F_FULLFSYNC on a handle of its own, so
-  no command ever waits on a drive cache.
-- **The reader** handles long reads: revive tails, hand-over carry and child
-  history. It is the existing ADR-0002 loader, generalized.
+**A lane for each file** (`store/lanes.rs`). A lane saves what it is handed,
+in that order, on a thread of its own while it has any. A Thread's log is one
+file. So is each document beside the logs: the Projects, the settings, the
+accounts, the next id, each part of the Factory. A drive that takes 5 s for
+one Thread's log therefore delays no other Thread's prompt. One queue for the
+whole Store was tried first and rejected for that reason. A fixed pool of
+threads was rejected because enough stuck files fill it.
 
-What callers get:
+**Syncs have a thread of their own**, one per log that has something to
+sync, through a handle that log opened for it. An append never queues behind
+a sync. On NTFS an append through a separate handle did not wait for a
+running sync (0 of 32); through a clone of the syncing handle it did (32 of
+32). On ReFS one run agrees and an earlier one does not (3 of 3 waited), so
+ReFS is not settled. The cost is a second handle and, while a log is busy, a
+second thread. The `ferrite-store` thread is the timer that starts them.
 
-| Caller act | Contract after this ADR |
-|---|---|
-| `record_event`, `record_prompt`, `record_prompt_observation`, `record_completion` | Returns at once. The record is converted to the store's schema on the caller and queued. Coalescing, boundary flushes and the 5 s interval move into the worker unchanged. `Err` reports the writer's current failure. The record is still accepted, as today. |
-| `set_title`, `set_workspace`, `set_provider` | Returns at once. Enqueues only the **change** (a delta). The worker applies it to its own fold of the Thread's facts and appends the full result as a `facts` record. A caller's stale view therefore cannot undo an earlier change, such as a provider switch committed just before a rename. No `writer` parameter is needed, and it is removed. The meta cache that `peek` reads is updated before returning. |
-| `peek` | Served from the in-process meta cache. The worker warms it for every Thread at open. A miss reads the header plus the tail back to the newest facts-bearing record, which section 3 bounds. A miss never waits on the worker: an amended Thread is always cached. |
-| `ThreadWriter::health()` (new) | Answers `Ok`, `Backlogged` or `Failed(message)` without blocking. |
-| child-history checkpoint | Asynchronous. A `Checkpoint` command writes the Thread's buffered records, then forwards the ADR-0002 request to the reader with `through` = committed length. The cockpit inserts its `Pending` buffer when it enqueues. Everything accepted after the barrier lands past `through` and replays once from the buffer, the same contract as today. If the writer is `Failed`, the checkpoint answers `Err` for that serial and the cockpit drops its `Pending`. |
-| `park` | Hands the writer to the worker, which writes, appends a mark, F_FULLFSYNCs and removes `.open`. Park no longer waits. A failure is retained and reported (below). `mark_open` and `mark_parked` travel through the same FIFO with a per-Thread generation, so a park's late marker removal can never delete the marker of a revive that came after it. |
-| `hand_over` | Asynchronous commit (section 2). |
-| `revive` | One call, `Store::revive(id) -> Revival` (section 3). It waits only for a write barrier and a bounded read. |
-| `delete`, `flush` (import, tests), quit | Blocking barriers through the FIFO. `delete` closes the handles before `remove_dir_all`, which Windows needs. `flush` returns when its records are durable. Quit is bounded (E1, below). |
+**What crosses files is written down.** A save may name the receipts it comes
+`after`: a Thread's log after the next id, and after its new Project; a
+Factory Task after its ids and its Worker's Thread. If one is refused, so is
+the save, and nothing of it is written.
 
-**Ordering.** There is one FIFO per store. An amendment, a handover or a mark
-lands between the same two records it would land between today.
+| What is saved | Whoever asked | If the disk refuses |
+|---|---|---|
+| **A Promise**: a new Thread, a rewind, a fork, a Project, a setting, an account, a Factory Task | is answered, and the agent told or started, once it is written and synced | it is withdrawn, never written later, and the asker hears why |
+| **An amendment** (title, model, workspace, pin, watch) or a provider switch | is answered once it is written; its sync follows | the same |
+| **A Record**: streamed words, tool output, a turn's end | waits for nothing: it is shown at once and handed over at each boundary, or within 5 s | it is kept and tried again |
+| **What is learned again**: limits, model catalogs, a digest's summary | waits for nothing; a newer one takes its place unwritten; it is not synced | it is logged |
 
-**Checkpoint barrier.** A barrier makes earlier writes readable, because the
-page cache is coherent after `write(2)`. It does not wait for syncs.
+**One log** has two halves. `pending`, in memory, is what the pump adds to.
+`disk` is the file, its length and its marks. Whoever writes takes `disk`
+first, then empties `pending` into it, and lets go of `disk` while the drive
+syncs. So two writers (the lane, a quit, a panic's rescue) cannot overtake
+one another. Everything handed over lands in that order, amendments, switches
+and marks between the same two records as they were accepted.
+
+**What is bounded.** A log with 16 MiB unwritten stops the draining of its
+own Session, and the provider's channel absorbs the rest. A file with 64
+Promises waiting refuses the next one at once.
+
+**Reads** of a Thread that was handed something still unwritten take those
+records from memory, or wait for the lane off the pump. A history read for a
+window is handed over like a record (`Boundary`), so it ends exactly where
+what is sent live begins.
+
+**A parked Thread opens off the pump** (ADR 0018). `Store::revive` and
+`Store::fork` read and repair on the thread of the opening. `delete` runs in
+the log's lane, after whatever else is saved under the Thread.
+
+**Structure.** The functions that write a Store file are private to `store/`.
+The Engine and the Server hold `ThreadWriter`, `Documents` and `Receipt`,
+none of which writes on the caller's thread.
 
 **Store-error backpressure.** `flush_records`, `PendingFlush` and the
-`DurableWrite` seam move into the worker verbatim. A failed append keeps its
-encoded bytes and the offset it reached. The worker retries with backoff.
+`DurableWrite` seam move into the lane verbatim. A failed append keeps its
+encoded bytes and the offset it reached. The lane tries again.
 Nothing is dropped and nothing is re-encoded.
 
-**How the pump learns of failures.** The pump reads `writer.health()` every
-frame where it calls `writer.flush()` today. While a writer is `Failed`, the
-pump reports the error once (`report_store_error`) and stops draining that
-Session. The bounded provider channel then absorbs events, as it does today.
-`Backlogged` holds draining in the same way: it fires when more than 16 MiB
-of accepted-but-unwritten records are queued, so a slow disk cannot grow
-memory. Failures on parked Threads have no owner to report to. They arrive
-through `Store::take_failures()`, which the pump also polls. The meta cache
-entry is dropped so `peek` re-reads the truth.
+**How the pump learns of failures.** A receipt says why its save was refused.
+A log that cannot be written says so through `ThreadWriter::failure`, which
+the pump reads each pass: it reports the error once and stops draining that
+Session until the log is written again.
 
 **Park and revive after a failure.** A revive waits until the Thread's
 retained records are written. It refuses with the store error while they
@@ -584,56 +603,33 @@ disk:
 The decisions above held. These points differ from the text above or make
 it precise.
 
-**The worker syncs; the caller writes.** The worker described in §1 was to
-perform the writes too. As built, a record is still written (`write(2)`)
-where it is accepted, into the page cache, and the store's worker owns
-everything that waits on a drive:
-
-- every sync: barriers at boundaries, and the 30 s full sync on its own
-  timer;
-- the marks, which are appended only once a sync covers what precedes
-  them (a flush may also place one when that already holds);
-- a park: removing the open marker, writing the final mark, and a full
-  sync.
-
-Every stall this ADR set out to remove was a sync; a write into the page
-cache does not wait on the drive. On Windows that needs the worker to sync
-through a handle it opened itself. On NTFS and on ReFS, an append waited out
-a running sync through a clone of its handle (32 of 32 on each), and did not
-wait for one through a separate handle (0 of 32 on each).
-An earlier run on ReFS saw the separate handle wait too (3 of 3); that
-difference is not explained, so ReFS is not settled.
-Keeping writes on the caller means every reader sees what was accepted at
-once, the write-retry contract (`PendingFlush`) is unchanged, and a write failure reaches its caller
-exactly as before. So there is no `Backlogged` state. A failed sync is
-reported through `ThreadWriter::failure`, and the pump holds the Session's
-events while it says anything.
-
-**The locks have one order.** A writer's owner holds the writer's lock
-and takes the worker's queue lock to wake it. So nothing ever locks a
-writer while holding the queue lock.
+**The caller wrote until 2026-12-23.** As first built, a record was still
+written where it was accepted, and only the syncs had a thread. That held for
+the logs. It left every other save, and every sync that had to come before an
+answer, on the pump: with a drive slowed to 5 s a sync, a first prompt held
+every window for 35 s and a Factory Task for 94 s. §1 above is what replaced
+it.
 
 **Amendments.**
 
-- They write their line at once and leave the sync to the worker.
-- A failed write is taken back off the log, so a refused change never
-  lands later.
-- A parked Thread's amendment hands its writer back to the worker to
-  mark and sync.
+- The lane writes their line; the sync follows on its own schedule.
+- A failed write is taken back off the log and out of the Thread's facts, so
+  a refused change never lands later.
 - `set_tuning` changes model and effort without restating the provider.
 
-**Peek.** There is no meta cache. Every amendment is in the page cache as
-soon as it is made, so `peek` reads the header and then the tail back to
-the newest mark.
+**Peek.** There is no meta cache. `peek` reads the header and then the tail
+back to the newest mark, and a log with facts not yet written answers with
+those.
 
-**Hand-over.** A log of at most 2 MiB has its exchanges read on the
-caller's thread. A larger one is read on a thread of its own: the
+**Hand-over.** The exchanges are read on a thread of their own. The
 replacement stays pending, the pump holds the old Session's events, and
-the switch commits when the read is done.
+the switch is made once its line is written.
 
-**Quit.** `Store::quit` writes every buffer and asks the worker to end
-each log in a mark and fully sync it, waiting at most 500 ms for the
-syncs. `install_panic_rescue` writes every buffer when a panic begins.
+**Quit.** `Store::quit` writes every log's records however long that takes,
+ends each in a mark and fully syncs it, and waits at most 500 ms for the
+syncs and the documents. A document that misses the deadline keeps its old
+version whole, and nobody was told it was saved. `install_panic_rescue`
+writes every buffer when a panic begins.
 
 **The commits** on `perf/store` land as:
 
@@ -689,8 +685,9 @@ above:
 
 ## Consequences
 
-The UI thread no longer performs file IO, except for bounded peek misses and
-`queue.json`. Every operation that rewrote the log is gone.
+The pump no longer writes, syncs or renames a file, except for `queue.json`.
+It still reads: a let-go Thread's log when a window looks at it, and a bounded
+peek of a parked one. Every operation that rewrote the log is gone.
 
 - Revive cost and memory track the retained window, not the age of the
   Thread.
@@ -707,8 +704,8 @@ CONTEXT.md gains a **Header** entry.
 ## Decisions (operator, 2026-10-07)
 
 - **Park** reports a failed write afterwards. It never blocks on a sync.
-- **Revive** stays synchronous but bounded. An asynchronous revive is not
-  planned.
+- **Revive** is bounded, and since 2026-12-23 reads off the pump: what is
+  asked of the Thread meanwhile waits for it, in order.
 - **Subagents** introduced before the replay base load lazily on first
   selection.
 - **Pre-13 parked logs** use a derived summary cache file in the store

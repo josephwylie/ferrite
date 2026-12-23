@@ -189,8 +189,10 @@ then exits 0.
 ### Durability
 
 - The Engine flushes a Thread's writer at turn end (as now), when a Decision
-  is requested, and when one is answered or closed. Everything an agent
-  did before it blocked is on disk while it waits.
+  is requested, and when one is answered or closed. The log's own lane
+  writes it at once, off the pump (ADR 0009, amended 2026-12-23). A crash
+  before that write ends loses those records from the log. An answer the
+  agent already has is not taken back.
 - Decisions are never persisted (unchanged). A Decision pending when its
   Session ends is closed for every client (`session_ended`).
 - `Input::Revived` closes an open turn as interrupted: a Thread whose log
