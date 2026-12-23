@@ -19,7 +19,7 @@ use ferrite_core::header::{LoadError, ThreadMeta, ThreadSummary};
 use ferrite_core::project::ProjectId;
 use ferrite_core::provider::Provider;
 use ferrite_core::thread_log::page::Place;
-use ferrite_core::thread_log::activity::{Execution as PersistedExecution, PersistedActivity};
+use ferrite_core::thread_log::activity::PersistedActivity;
 use ferrite_core::thread_log::{
     Base, Facts, Header, LogRecord, PersistedBinding, Record, Summary, SCHEMA_VERSION,
 };
@@ -30,8 +30,11 @@ use ferrite_core::{transcript::Input, ThreadId};
 mod activity;
 mod base;
 pub mod history;
+mod resumption;
 use base::Tracker;
 pub use history::LogPages;
+use resumption::{Exchanges, PromptIds};
+pub use resumption::{Handover, ResumePoint};
 mod worker;
 #[cfg(any(test, feature = "test-support"))]
 pub use worker::lock as worker_lock;
@@ -77,39 +80,6 @@ const CLAIM: &str = ".lock";
 /// What a process that found the claim taken may still do, in its own words.
 const READ_ONLY: &str = "another Ferrite has this store open, so this window can read \
      its Threads but not open, create or change them";
-
-/// The ids a log's prompts were sent under, in order, as a replay meets
-/// them: where a rewind cuts. It cuts at the *first* prompt sent under its
-/// id — an older log can hold one prompt twice under the same id (its echo
-/// taken for a queued prompt starting, fixed in a779f0e3), and the
-/// rewind's own count then names only the echo. A prompt it cannot find
-/// (no id kept) falls back to the count.
-#[derive(Default)]
-struct PromptIds(Vec<Option<String>>);
-
-impl PromptIds {
-    fn prompt(&mut self) {
-        self.0.push(None);
-    }
-
-    /// The prompt just recorded was sent under `id`.
-    fn observe(&mut self, id: &Option<String>) {
-        if let Some(last) = self.0.last_mut().filter(|last| last.is_none()) {
-            *last = id.clone();
-        }
-    }
-
-    /// How many prompts stay after the rewind to `prompt`.
-    fn cut(&mut self, prompt: &str, dropped: u64) -> usize {
-        let keep = self
-            .0
-            .iter()
-            .position(|id| id.as_deref() == Some(prompt))
-            .unwrap_or_else(|| self.0.len().saturating_sub(dropped as usize));
-        self.0.truncate(keep);
-        keep
-    }
-}
 
 /// How long a writer lets buffered records sit before an append makes them
 /// durable anyway. Bounds what a crash can cost during a long-streaming turn;
@@ -2177,10 +2147,7 @@ impl Store {
             .summary
             .as_ref()
             .is_some_and(|summary| summary.prompted)
-            || snapshot
-                .records
-                .iter()
-                .any(|record| matches!(record, Record::Prompt { .. }));
+            || snapshot.prompted();
         drop(writer);
         Ok(Revival {
             replay: Replay { snapshot, evict },
@@ -2521,86 +2488,6 @@ impl ExchangeRead {
     }
 }
 
-/// Where the next Session takes up a provider conversation
-/// (`ThreadSnapshot::resume_at`): `session`, at its entry `at` when not at
-/// its end (Claude's `--resume-session-at`), forked into a conversation of
-/// its own when `fork` (`--fork-session`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResumePoint {
-    pub session: String,
-    pub at: Option<String>,
-    pub fork: bool,
-    /// A rewind's: the prompt whose turn the cut drops, which the provider
-    /// checks the cut against (`ClaudeConfig::resume_drops`, HD79).
-    pub drops: Option<String>,
-}
-
-/// The last provider switch a log records, and what the next prompt on
-/// the new provider owes it.
-pub struct Handover {
-    /// The provider the conversation before the switch was held with.
-    pub from: Provider,
-    /// Every prompt before the switch with the answer text that followed
-    /// it — the material of the carry digest.
-    pub exchanges: Vec<(String, String)>,
-    /// Whether a prompt has gone out since the switch: the carry travelled
-    /// with it, and a revive must not send it again.
-    pub delivered: bool,
-}
-
-/// The Main-only answer projection used for Handover. An authoritative item
-/// replaces its own accumulated deltas, not the whole answer or another actor.
-#[derive(Default)]
-struct AnswerText {
-    parts: Vec<String>,
-    ids: std::collections::HashMap<String, usize>,
-    settled: std::collections::HashSet<String>,
-    retracted: std::collections::HashSet<String>,
-}
-
-impl AnswerText {
-    fn observe(&mut self, id: Option<&str>, event: &PersistedExecution) {
-        if let PersistedExecution::Retract { ids } = event {
-            for id in ids {
-                self.retracted.insert(id.clone());
-                if let Some(index) = self.ids.get(id) {
-                    self.parts[*index].clear();
-                }
-            }
-            return;
-        }
-        let (text, complete) = match event {
-            PersistedExecution::TextDelta { text } => (text, false),
-            PersistedExecution::Text { text } | PersistedExecution::TextSnapshot { text } => {
-                (text, true)
-            }
-            _ => return,
-        };
-        let Some(id) = id else {
-            self.parts.push(text.clone());
-            return;
-        };
-        if self.retracted.contains(id) {
-            return;
-        }
-        if matches!(event, PersistedExecution::Text { .. }) && self.settled.contains(id) {
-            return;
-        }
-        let index = *self.ids.entry(id.into()).or_insert_with(|| {
-            self.parts.push(String::new());
-            self.parts.len() - 1
-        });
-        if complete {
-            self.parts[index] = text.clone();
-            if matches!(event, PersistedExecution::Text { .. }) {
-                self.settled.insert(id.into());
-            }
-        } else {
-            self.parts[index].push_str(text);
-        }
-    }
-}
-
 impl ThreadSnapshot {
     /// The Thread as its facts and a replay's records say it.
     fn of(id: ThreadId, facts: Facts, records: Vec<Record>) -> Self {
@@ -2780,46 +2667,17 @@ impl ThreadSnapshot {
     /// with the answer text that followed it (tool runs and reasoning left
     /// out).
     fn exchanges_before(&self, at: usize) -> Vec<(String, String)> {
-        let mut exchanges: Vec<(String, AnswerText)> = Vec::new();
-        let mut ids = PromptIds::default();
-        let after_reset = self.records[..at]
-            .iter()
-            .rposition(|record| matches!(record, Record::ConversationReset { .. }))
-            .map(|index| index + 1)
-            .unwrap_or(0);
-        for record in &self.records[after_reset..at] {
-            match record {
-                // A wake is said to the agent as a prompt is, and answered.
-                Record::Prompt { text } | Record::Wake { text, .. } => {
-                    ids.prompt();
-                    exchanges.push((text.clone(), AnswerText::default()))
-                }
-                Record::PromptObservation { prompt_id, .. } => ids.observe(prompt_id),
-                Record::Rewind { prompt, dropped } => exchanges.truncate(ids.cut(prompt, *dropped)),
-                Record::Text { text } => {
-                    if let Some((_, answer)) = exchanges.last_mut() {
-                        answer.parts.push(text.clone());
-                    }
-                }
-                Record::Activity {
-                    observation: PersistedActivity::MainContent { id, event, .. },
-                    ..
-                } => {
-                    if matches!(event, PersistedExecution::Retract { .. }) {
-                        for (_, answer) in &mut exchanges {
-                            answer.observe(id.as_deref(), event);
-                        }
-                    } else if let Some((_, answer)) = exchanges.last_mut() {
-                        answer.observe(id.as_deref(), event);
-                    }
-                }
-                _ => {}
-            }
+        let mut exchanges = Exchanges::default();
+        for record in &self.records[..at] {
+            exchanges.observe(record);
         }
-        exchanges
-            .into_iter()
-            .map(|(prompt, answer)| (prompt, answer.parts.concat()))
-            .collect()
+        exchanges.finish()
+    }
+
+    /// Whether these records have a prompt of the operator's.
+    fn prompted(&self) -> bool {
+        let mut records = self.records.iter();
+        records.any(|record| matches!(record, Record::Prompt { .. }))
     }
 
     /// Legacy Main-only inputs. Child facts and identity-bearing Main content

@@ -695,6 +695,12 @@ impl From<LogRecord> for Record {
     }
 }
 
+impl AsRef<Record> for LogRecord {
+    fn as_ref(&self) -> &Record {
+        &self.0
+    }
+}
+
 impl LogRecord {
     /// The line a live transcript input is logged as, or `None` for what
     /// the log never keeps. `duration` is as `ThreadWriter::record_event`'s.
