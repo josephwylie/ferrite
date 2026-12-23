@@ -6,6 +6,7 @@ use std::sync::mpsc;
 use super::*;
 use crate::providers::{Cut, ForkAck, ForkRequest, Forked, RewindAck, RewindRequest, Rewound};
 use ferrite_core::disk::slow;
+use ferrite_core::protocol::Op;
 
 /// A Session that hears nothing and says what the test sends it.
 struct Talker(mpsc::Receiver<SessionEvent>);
@@ -161,6 +162,49 @@ fn a_fork_during_a_turn_ends_where_it_was_asked() {
     let shown = format!("{:?}", engine.threads[&fork].transcript().blocks());
     assert!(shown.contains("before the fork"), "{shown}");
     assert!(!shown.contains("after the fork"), "{shown}");
+}
+
+/// A fork on disk that has not opened yet is no parked Thread: nobody is
+/// shown it to open or delete, and who names it waits for the one opening.
+#[test]
+fn a_fork_being_written_is_opened_once() {
+    let store = Store::open(scratch("fork-listed")).unwrap();
+    let (mut engine, source, said) = talking(store.clone());
+    said.send(SessionEvent::TextDelta { text: "before the fork".into() }).unwrap();
+    until_shown(&mut engine, source, "before the fork");
+
+    engine.fork(source, None, None).unwrap();
+    engine.pump();
+    let written = || store.thread_ids().unwrap().into_iter().find(|id| *id != source);
+    until(|| written().is_some(), "the fork was never written");
+    let fork = written().unwrap();
+
+    assert_eq!(engine.parked().unwrap(), []);
+    let opened = engine.ready_for(&Op::Revive { thread: fork }).expect("it waits for the opening");
+    assert!(engine.ready_for(&Op::Delete { thread: fork }).is_some());
+    assert!(engine.revive(fork, None).is_err());
+
+    until_shown(&mut engine, source, "forked into a new Thread");
+    assert_eq!(opened.poll(), Some(Ok(())));
+    assert!(engine.threads.contains_key(&fork));
+    assert_eq!(engine.take_messages().iter().filter(|said| matches!(said, ServerMessage::Focus { .. })).count(), 1);
+}
+
+/// A Thread read twice opens once: the second read does not take the place
+/// of the first, nor of the Session it has by then.
+#[test]
+fn a_thread_that_is_open_is_not_taken_in_again() {
+    let store = Store::open(scratch("taken-twice")).unwrap();
+    let (mut engine, thread, _said) = talking(store.clone());
+    engine.saved(io::Error::other, |engine| engine.park(thread)).unwrap();
+    store.settle_all();
+    let [first, second] = [(); 2].map(|()| engine.reopen_later(thread).unwrap().read().unwrap());
+
+    engine.take_in(first).unwrap();
+    engine.saved(io::Error::other, |engine| engine.rename_thread(thread, "the first")).unwrap();
+    assert!(engine.take_in(second).is_err());
+    assert_eq!(engine.threads[&thread].title.as_deref(), Some("the first"));
+    engine.saved(io::Error::other, |engine| engine.rename_thread(thread, "still open")).unwrap();
 }
 
 /// What the agent says after it cut its conversation stays, though the disk

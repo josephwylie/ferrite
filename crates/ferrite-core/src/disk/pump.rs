@@ -1,9 +1,12 @@
 //! The Server's pump, the one thread that serves every window, does not
 //! wait for the disk (ADR 0009). It says that it is the pump ([`serving`]),
 //! whatever waits for the disk says so ([`waits`]), and where the two meet a
-//! debug build panics, so every test that runs a Server checks the rule.
+//! debug build panics, so every test that runs a Server checks the rule. A
+//! release build logs it, once for each place.
 
 use std::cell::Cell;
+use std::panic::Location;
+use std::sync::{Mutex, PoisonError};
 
 /// Everything the pump may still wait for ([`excused`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,7 +59,25 @@ pub fn excused<T>(_: Excuse, work: impl FnOnce() -> T) -> T {
 /// The caller is about to wait for the disk.
 #[track_caller]
 pub fn waits() {
-    debug_assert!(!SERVING.get(), "the pump waits for the disk here, and every window with it");
+    if !SERVING.get() {
+        return;
+    }
+    let place = Location::caller();
+    if first_at(place) {
+        crate::log!("{place}: the pump waits for the disk here, and every window with it");
+    }
+    debug_assert!(false, "the pump waits for the disk here, and every window with it");
+}
+
+/// Whether the pump is found waiting at `place` for the first time.
+fn first_at(place: &'static Location<'static>) -> bool {
+    static FOUND: Mutex<Vec<&'static Location<'static>>> = Mutex::new(Vec::new());
+    let mut found = FOUND.lock().unwrap_or_else(PoisonError::into_inner);
+    let first = !found.contains(&place);
+    if first {
+        found.push(place);
+    }
+    first
 }
 
 #[cfg(test)]
@@ -72,5 +93,14 @@ mod tests {
         assert!(std::panic::catch_unwind(waits).is_err());
         drop(pump);
         waits();
+    }
+
+    #[test]
+    fn a_place_where_the_pump_waits_is_told_once() {
+        let here = Location::caller();
+        let there = Location::caller();
+        assert!(first_at(here));
+        assert!(!first_at(here));
+        assert!(first_at(there));
     }
 }

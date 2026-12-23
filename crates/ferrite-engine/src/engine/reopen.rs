@@ -17,6 +17,8 @@ pub(super) struct Opening {
     read: Reading,
     /// Whether its Session starts with it.
     starts: bool,
+    /// It is a fork, written first: until it opens nobody lists it.
+    forked: bool,
     /// Told once it is taken in, or could not be.
     told: Settles,
 }
@@ -24,6 +26,10 @@ pub(super) struct Opening {
 impl Opening {
     pub(super) fn over(&self) -> Receipt {
         self.told.receipt()
+    }
+
+    pub(super) fn listed(&self) -> bool {
+        !self.forked
     }
 }
 
@@ -190,12 +196,6 @@ fn stopped() -> LoadError {
     LoadError::Io(io::Error::other("its read stopped"))
 }
 
-impl Reopened {
-    pub fn thread(&self) -> ThreadId {
-        self.thread
-    }
-}
-
 impl Engine {
     /// Reopen a parked Thread: its history is replayed from the log into a
     /// fresh Transcript, with nothing running in it (ADR 0032). Its Session
@@ -212,7 +212,7 @@ impl Engine {
         let starts = launch.is_some();
         let read = self.reopen_with(thread, launch)?.begin();
         let (told, opened) = Settles::pending();
-        let opening = Opening { read, starts, told };
+        let opening = Opening { read, starts, forked: false, told };
         self.openings.insert(thread, opening);
         self.store.documents().owe(opened);
         Ok(())
@@ -241,7 +241,7 @@ impl Engine {
     fn open_read(&mut self, opening: Opening, read: Result<Reopened, LoadError>) {
         let opened = read.map_err(|error| error.to_string()).and_then(|reopened| {
             let thread = reopened.thread;
-            let first_args = self.take_in(reopened);
+            let first_args = self.take_in(reopened).map_err(|error| error.to_string())?;
             if !opening.starts {
                 return Ok(());
             }
@@ -250,27 +250,38 @@ impl Engine {
                 Err(error.to_string())
             })
         });
+        if opening.forked && opened.is_err() {
+            // It may be on disk all the same: from here on it is parked.
+            self.parked_listing.moved();
+        }
         opening.told.settle(opened);
     }
 
     /// Write `source`'s conversation before `prompt` as a new Thread
-    /// (`Store::fork`) and read that one to open, on a thread of its own.
+    /// (`Store::write_fork`) and read that one to open, on a thread of its
+    /// own. It is `opening` from here on, though the disk may not have it
+    /// yet: the fork, and the receipt of its opening.
     pub(super) fn fork_apart(
-        &self,
+        &mut self,
         source: LogAt,
         prompt: Option<String>,
         native: Option<ResumePoint>,
         said: impl FnOnce(&Store, ThreadId) + Send + 'static,
-    ) -> Reading {
+    ) -> io::Result<(ThreadId, Receipt)> {
+        let minted = self.store.mint()?;
+        let thread = minted.0;
         let store = self.store.clone();
         let boot = self.boot;
         let registry = (*self.registry).clone();
-        read_apart(move || {
-            let thread = store.fork(source, prompt.as_deref(), native.as_ref())?;
+        let read = read_apart(move || {
+            store.write_fork(minted, source, prompt.as_deref(), native.as_ref())?;
             said(&store, thread);
             let writer = store.take(thread)?;
             Reopen { thread, writer, launch: None, store, boot, registry }.read()
-        })
+        });
+        let (told, opened) = Settles::pending();
+        self.openings.insert(thread, Opening { read, starts: false, forked: true, told });
+        Ok((thread, opened))
     }
 
     /// A parked Thread's reopening, to read on another thread
@@ -283,20 +294,16 @@ impl Engine {
     /// of its history yet, so none of it goes out (`publish`), and it is
     /// let go to its digest as soon as that is published: a launch holds
     /// only the Threads it is reading.
-    pub fn take_unwatched(&mut self, mut reopened: Reopened) {
+    pub fn take_unwatched(&mut self, mut reopened: Reopened) -> Result<(), LoadError> {
         reopened.start.activity.settle();
         let thread = reopened.thread;
-        self.take_in(reopened);
+        self.take_in(reopened)?;
         self.threads.get_mut(&thread).expect("taken in").read_back_at = None;
+        Ok(())
     }
 
     fn reopen_with(&self, thread: ThreadId, launch: Option<Launch>) -> Result<Reopen, LoadError> {
-        // Reopened while open, a Thread would be replaced whole: its live
-        // Session killed mid-turn, the records its log had not taken yet
-        // lost, and a second CLI started on the conversation.
-        if self.threads.contains_key(&thread) {
-            return Err(LoadError::Io(io::Error::other("the Thread is open")));
-        }
+        self.refuse_open(thread)?;
         if self.waits_for(thread).is_some() {
             return Err(LoadError::Io(io::Error::other("the Thread is opening, or its worktree is going")));
         }
@@ -310,8 +317,19 @@ impl Engine {
         })
     }
 
+    /// Reopened while open, a Thread would be replaced whole: its live
+    /// Session killed mid-turn, the records its log had not taken yet lost,
+    /// and a second CLI started on the conversation.
+    fn refuse_open(&self, thread: ThreadId) -> Result<(), LoadError> {
+        match self.threads.contains_key(&thread) {
+            true => Err(LoadError::Io(io::Error::other("the Thread is open"))),
+            false => Ok(()),
+        }
+    }
+
     /// Open the Thread `reopened` read, as its log and the read say it,
-    /// answering the arguments its first Session starts with.
+    /// answering the arguments its first Session starts with. Refused when
+    /// it opened meanwhile.
     pub(super) fn take_in(
         &mut self,
         Reopened {
@@ -322,7 +340,8 @@ impl Engine {
             agent_args,
             first_args,
         }: Reopened,
-    ) -> Option<launch_args::LaunchArgs> {
+    ) -> Result<Option<launch_args::LaunchArgs>, LoadError> {
+        self.refuse_open(thread)?;
         let writer = revival.take_writer();
         let snapshot = revival.snapshot();
         let mut state = Thread::fresh(start, None, writer, resume);
@@ -346,6 +365,6 @@ impl Engine {
         if owes_delivery {
             self.start_or_say(thread, "the queued prompts could not be sent");
         }
-        first_args
+        Ok(first_args)
     }
 }

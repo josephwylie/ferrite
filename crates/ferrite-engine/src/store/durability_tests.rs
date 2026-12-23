@@ -1247,6 +1247,27 @@ fn over(receipt: &Receipt) -> Saved {
     }
 }
 
+/// A parked Thread is renamed at the very moment the worker looks at its
+/// log: the log is opened for it all the same, and the name saved.
+#[test]
+fn a_parked_thread_renamed_while_its_log_is_looked_at_keeps_the_name() {
+    let dir = scratch("amended-looked-at");
+    let store = Store::open(&dir).unwrap();
+    let id = ThreadId::new(4);
+    plant(
+        &dir,
+        4,
+        concat!(
+            r#"{"schema":12,"provider":"claude","workspace":null,"session_project_root":null,"model":null,"project_id":null,"title":null,"effort":null}"#,
+            "\n",
+        ),
+    );
+    let log = store.log(id);
+    let saved = log.looked_at(|| store.amend(id, |facts| facts.title = Some("renamed".into())));
+    assert_eq!(over(&saved.unwrap().unwrap()), Ok(()));
+    assert_eq!(store.peek(id).unwrap().title.as_deref(), Some("renamed"));
+}
+
 /// A save whose thread panics is refused, and the file's later saves are
 /// made: nothing waits for a lane nobody serves.
 #[test]

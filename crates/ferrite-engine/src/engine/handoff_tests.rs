@@ -282,7 +282,7 @@ impl Run {
         let mut engine = Engine::try_new(Store::open(&dir).unwrap(), Box::new(spawn)).unwrap();
         // Read here, on this thread's clock.
         let read = engine.reopen_later(thread).unwrap().read().unwrap();
-        engine.take_in(read);
+        engine.take_in(read).unwrap();
         let mirror = Mirror::new(thread, engine.store.activity_limits());
         let mut run = Run {
             engine,

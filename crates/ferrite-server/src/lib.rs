@@ -430,9 +430,8 @@ fn revive_launch(engine: &mut Engine, threads: Vec<ThreadId>) {
             read.recv()
                 .unwrap_or_else(|_| Err(LoadError::Io(io::Error::other("its read panicked"))))
         });
-        match read {
-            Ok(reopened) => engine.take_unwatched(reopened),
-            Err(error) => ferrite_core::log!("thread {thread} could not be revived: {error:?}"),
+        if let Err(error) = read.and_then(|reopened| engine.take_unwatched(reopened)) {
+            ferrite_core::log!("thread {thread} could not be revived: {error:?}");
         }
         // Nobody to tell: a window attaching reads the snapshot.
         drop(engine.take_messages());
@@ -600,7 +599,8 @@ struct Server {
     /// How many Workers each Task has asked for since boot: only the last
     /// one asked for is opened.
     hires: HashMap<String, u64>,
-    /// Who said something to a Coordinator that is being started.
+    /// Who said something to a Coordinator that is being started, until the
+    /// disk has its Thread.
     hails: BTreeMap<ProjectId, Vec<(ferrite_engine::api::CallerId, String)>>,
     /// The board revision the windows were last told.
     told_factory: Option<u64>,

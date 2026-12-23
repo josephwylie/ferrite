@@ -115,9 +115,10 @@ refuses the next one.
 `ferrite_core::disk::pump` holds the rule. The Server marks its thread as the
 pump when it starts to serve. Each function that waits for the disk or for a
 receipt says so (`pump::waits`). Where the two meet, a debug build panics. So
-each test that runs a Server checks the rule on the paths it takes. The check
-sees only waits that go through those functions. A bare `std::fs` call on the
-pump is not caught, so new file access belongs in one of them.
+each test that runs a Server checks the rule on the paths it takes. A release
+build goes on, and logs each such place once. The check sees only waits that go
+through those functions. A bare `std::fs` call on the pump is not caught, so new
+file access belongs in one of them.
 
 `pump::Excuse` lists what the pump may still wait for:
 
