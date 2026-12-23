@@ -117,7 +117,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use ferrite_core::cadence;
@@ -1968,16 +1968,18 @@ pub fn pulse_parked(cx: &App) -> bool {
 // that view is drawn again each frame ([`hover_fades_active`]).
 //
 // A blend read by a cached view goes unread for as long as that view is
-// reused, so frames say nothing about whether its element is still
-// mounted: an entry is forgotten once it is unread for `HOVER_FORGET` (an
-// element that unmounted mid-hover never hears its leave), or once it has
-// faded back to rest.
+// reused, so an entry's own reads say nothing about whether its element is
+// still mounted; the element's listener does, which gpui keeps for as long
+// as the element is in the window, its view reused or not. An entry is
+// forgotten once its listener is gone and it is unread for `HOVER_FORGET`
+// (an element that unmounted mid-hover never hears its leave), or once it
+// has faded back to rest.
 
-/// How long a blend nobody draws is kept: past any cached view's quiet
-/// spell while it streams, short of a hover anyone would see come back.
+/// How long the blend of an element that is gone is kept: past a row's
+/// coming back into a list, short of a hover anyone would see come back.
 const HOVER_FORGET: Duration = Duration::from_secs(2);
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct FadeEntry {
     origin: f32,
     target: f32,
@@ -1989,6 +1991,8 @@ struct FadeEntry {
     spec: MotionSpec,
     /// The view whose listener set it: drawn again while it fades.
     view: Option<EntityId>,
+    /// Held by its element's listener.
+    mounted: Weak<()>,
 }
 
 impl FadeEntry {
@@ -2062,8 +2066,22 @@ impl HoverFades {
             read: now,
             spec,
             view,
+            mounted: self.entries.get(key).map_or_else(Weak::new, |entry| entry.mounted.clone()),
         };
         self.entries.insert(key.clone(), entry);
+    }
+
+    /// What a listener for `key` holds while it is mounted, the one the
+    /// frame before it held if its blend is not at rest.
+    fn mounted(&self, key: &str) -> Rc<()> {
+        self.entries.get(key).and_then(|entry| entry.mounted.upgrade()).unwrap_or_default()
+    }
+
+    /// `key`'s blend is kept for as long as `mounted` is held.
+    fn keep_while(&mut self, key: &str, mounted: &Rc<()>) {
+        if let Some(entry) = self.entries.get_mut(key) {
+            entry.mounted = Rc::downgrade(mounted);
+        }
     }
 
     /// Hover progress (0..1) for `key` at `now`; stamps it as drawn.
@@ -2074,15 +2092,16 @@ impl HoverFades {
         })
     }
 
-    /// Once per frame: drop entries back at rest or unread for
-    /// `HOVER_FORGET`, note the views whose blend is mid-flight, and say
+    /// Once per frame: drop entries back at rest, or unmounted and unread
+    /// for `HOVER_FORGET`, note the views whose blend is mid-flight, and say
     /// whether any is.
     pub fn tick_at(&mut self, now: Instant) -> bool {
         let mut active = false;
         let fading = &mut self.fading;
         fading.clear();
         self.entries.retain(|_, entry| {
-            if now.saturating_duration_since(entry.read) > HOVER_FORGET {
+            let unread = now.saturating_duration_since(entry.read);
+            if unread > HOVER_FORGET && entry.mounted.strong_count() == 0 {
                 return false;
             }
             let settled = entry.settled(now);
@@ -2171,15 +2190,21 @@ pub fn hover_listener_in(
     leave: MotionSpec,
     painter: Option<EntityId>,
 ) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+    let mounted = HOVER_FADES.with(|fades| {
+        let mut fades = fades.borrow_mut();
+        let mounted = fades.mounted(&key);
+        fades.keep_while(&key, &mounted);
+        mounted
+    });
     move |hovered, window, cx| {
         let reduced = reduced_motion(cx);
         let now = cx.background_executor().now();
         let view = window.hover_listener_view().or(painter);
         let spec = if *hovered { enter } else { leave };
         HOVER_FADES.with(|fades| {
-            fades
-                .borrow_mut()
-                .set_with(&key, *hovered, reduced, now, spec, view)
+            let mut fades = fades.borrow_mut();
+            fades.set_with(&key, *hovered, reduced, now, spec, view);
+            fades.keep_while(&key, &mounted);
         });
         // Only the view that painted the blend draws it: notifying that
         // view (through the one that redraws it most cheaply) redraws it
@@ -2772,6 +2797,16 @@ mod tests {
             1.0,
             "still under the pointer, still underlined"
         );
+
+        // For as long as the pointer rests there, and no longer than the
+        // link does.
+        let mounted = Rc::new(());
+        fades.keep_while("link", &mounted);
+        fades.tick_at(ms(60_000));
+        assert_eq!(fades.value_at("link", ms(60_000)), 1.0, "a minute on");
+        drop(mounted);
+        fades.tick_at(ms(120_000));
+        assert_eq!(fades.value_at("link", ms(120_000)), 0.0, "gone with its link");
     }
 
     /// The views that painted a blend still mid-flight are named, once each,

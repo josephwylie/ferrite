@@ -180,6 +180,32 @@ fn the_stage_button_moves_a_file_into_and_out_of_the_index(cx: &mut TestAppConte
     assert_eq!(staged(&repo), ["a.rs"]);
 }
 
+/// Read over a few seconds, the pointer still on the button, the press can
+/// be taken back.
+#[gpui::test]
+fn the_stage_button_takes_a_second_press_where_the_pointer_rests(cx: &mut TestAppContext) {
+    let (view, thread, cx) = window("changes-stage-again", cx);
+    let repo = repo_of("changes-stage-again");
+    opened(&view, thread, cx);
+    hover_file(0, cx);
+    let button = cx.debug_bounds("diff-stage-0").expect("a stage button on the first file").center();
+    let index = |repo: &std::path::Path| {
+        let out = std::process::Command::new("git").args(["diff", "--cached", "--name-only"]).current_dir(repo).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    cx.simulate_click(button, gpui::Modifiers::none());
+    until(cx, |_| index(&repo) == "a.rs");
+    until(cx, |cx| {
+        view.read_with(cx, |view, cx| {
+            let diff = view.tools.changes.read(cx).view_for_test(Diff::Changes(thread)).unwrap().read(cx);
+            diff.files().iter().any(|file| file.path() == "a.rs" && file.staged)
+        })
+    });
+    leap(cx, Duration::from_secs(5));
+    cx.simulate_click(button, gpui::Modifiers::none());
+    until(cx, |_| index(&repo).is_empty());
+}
+
 fn repo_of(name: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("ferrite-view-{}-{name}", std::process::id())).join("repo")
 }
