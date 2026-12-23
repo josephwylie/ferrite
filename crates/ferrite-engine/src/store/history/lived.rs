@@ -349,10 +349,15 @@ impl Paged {
 
     /// Compare it with `whole`, which lived through the same, and with
     /// `reloaded`, a replay of the log.
-    fn compare(&mut self, whole: &Activity, reloaded: &Activity) -> Report {
+    fn compare(&mut self, whole: &Activity, reloaded: &Activity, joined: &[Subject]) -> Report {
         let mut report = Report::default();
         let reader = &self.reader;
         report.states("roster", roster(whole.view()), roster(reader.view()));
+        // One line orders two histories anew, which only a page of the two
+        // tells: nobody reads the rows it puts between their last words.
+        let joined = joined.iter().map(|name| whole.view().canonical_subject(name));
+        let unread = joined.filter(|subject| !reader.shown().contains(subject));
+        report.facts(whole, reader.view(), &unread.collect());
         for subject in subjects(whole.view()) {
             report.subject(whole, reader, &subject);
             report.reloads(reloaded, reader, &subject);
@@ -400,6 +405,8 @@ struct Lives {
     writer: ThreadWriter,
     whole: Activity,
     paged: Vec<Paged>,
+    /// Each Subagent that was two, by the name it was given.
+    joined: Vec<Subject>,
     /// How many questions the Thread asked.
     asked: usize,
     clock: Rc<ThreadFixture>,
@@ -430,6 +437,7 @@ impl Lives {
         Self {
             whole: whole(&paged[0].history),
             paged,
+            joined: Vec::new(),
             asked: 0,
             id,
             store,
@@ -457,6 +465,9 @@ impl Lives {
         {
             // One history ends, or two become one in another order.
             self.paged.iter_mut().for_each(|it| it.missing.clear());
+        }
+        if let Input::Event(SessionEvent::Activity(ActivityEvent::Alias { to, .. })) = &input {
+            self.joined.push(Subject::Subagent(to.clone()));
         }
         self.hear(as_heard(input))
     }
@@ -597,7 +608,7 @@ impl Lives {
         let cuts = Cuts { page: 1, piece: 1 };
         let reloaded = read(&self.store, self.id, cuts).reload().unwrap();
         for paged in &mut self.paged {
-            let report = paged.compare(&self.whole, &reloaded);
+            let report = paged.compare(&self.whole, &reloaded, &self.joined);
             if let Some(first) = report.differences.into_iter().next() {
                 return Err(Differs {
                     what: first.what,

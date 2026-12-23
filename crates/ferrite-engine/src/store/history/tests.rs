@@ -53,6 +53,7 @@ const KINDS: &[&str] = &[
     "rewind",
     "closed",
     "handover",
+    "resume_at",
     "text",
     "thinking",
     "tool_started",
@@ -177,6 +178,39 @@ fn pages_show_the_whole_log(seeds: std::ops::Range<u64>) {
 #[test]
 fn pages_loaded_newest_first_show_what_a_full_replay_shows() {
     pages_show_the_whole_log(0..10);
+}
+
+/// A Thread goes on with its provider as its whole log says, whichever line
+/// was its last.
+#[test]
+fn a_reopen_takes_from_the_index_what_all_the_records_say() {
+    let _still = ThreadFixture::install(chrono::Local::now());
+    let mut owed = 0;
+    for seed in 0..8 {
+        let store = Store::open(scratch(&format!("history-reopen-{seed}"))).unwrap();
+        let id = World::write(&store, seed, 20);
+        let (path, cuts) = (store.log_path(id), Cuts { page: 1, piece: 300 });
+        let log = std::fs::read_to_string(&path).unwrap();
+        let mut end = 0;
+        for line in log.split_inclusive('\n') {
+            end += line.len();
+            let turns = ["init", "handover", "resume_at", "conversation_reset", "rewind", "prompt"];
+            let tag = |kind| line.starts_with(&format!("{{\"type\":\"{kind}\""));
+            if !turns.into_iter().any(tag) {
+                continue;
+            }
+            std::fs::write(&path, &log[..end]).unwrap();
+            let mut history = read(&store, id, cuts);
+            let whole = history.reload().unwrap();
+            let mut report = check::Report::default();
+            history.check_reopening(&whole, &mut report).unwrap();
+            owed += usize::from(history.reopening().unwrap().owed.is_some());
+            if let Some(first) = report.differences.first() {
+                panic!("seed {seed}, after {line}{}\n{}", first.what, first.detail);
+            }
+        }
+    }
+    assert!(owed > 5, "hardly a switch was owed: {owed}");
 }
 
 /// The same property over more seeds, for rarer interleavings.

@@ -22,6 +22,7 @@ fn made_up(seed: u64) -> Vec<Step> {
     let open = 1 + rng.below(lines.len() as u64 - 1) as usize;
     let mut steps = Vec::new();
     let mut started = BTreeSet::new();
+    let mut running = BTreeSet::new();
     for (at, line) in lines.into_iter().enumerate() {
         if at == open {
             // A crash can lose the last newline, once the header is there.
@@ -37,12 +38,45 @@ fn made_up(seed: u64) -> Vec<Step> {
             let drafts = if at < open { 0 } else { rng.below(3) };
             steps.extend((0..drafts).map(|_| call.draft()));
         }
+        // A provider says what a call changed by the time it ends.
+        let late = edited(line).is_some_and(|call| !running.contains(&call));
+        if at >= open && late {
+            continue;
+        }
+        runs(&mut running, line);
         steps.push(Step::Line(line.to_owned()));
         if at >= open {
             steps.extend(meanwhile(&mut rng));
         }
     }
     steps
+}
+
+/// The call whose files `line` says changed.
+fn edited(line: &str) -> Option<String> {
+    let line: serde_json::Value = serde_json::from_str(line).ok()?;
+    let event = &line["observation"]["event"];
+    let changes = event["kind"] == "file_changes";
+    changes.then(|| event["id"].as_str().map(str::to_owned))?
+}
+
+/// Which calls run after `line`. The end of anyone's turn ends them all.
+fn runs(running: &mut BTreeSet<String>, line: &str) {
+    let line: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
+    let event = &line["observation"]["event"];
+    let call = || event["id"].as_str().unwrap_or_default().to_owned();
+    let ends = |it: &serde_json::Value, at: &str| {
+        let kinds = ["turn_ended", "closed", "rewind", "status", "detached", "background_turn_ended"];
+        it[at].as_str().is_some_and(|kind| kinds.contains(&kind))
+    };
+    match event["kind"].as_str() {
+        Some("tool_started") => drop(running.insert(call())),
+        Some("tool_completed" | "tool_denied") => drop(running.remove(&call())),
+        _ if ends(&line, "type") || ends(&line["observation"], "kind") || ends(event, "kind") => {
+            running.clear();
+        }
+        _ => {}
+    }
 }
 
 struct Call {

@@ -22,6 +22,8 @@ use ferrite_core::ThreadId;
 use super::track::Piece;
 use super::{LogPages, Run, CUTS};
 
+mod facts;
+
 /// What shows on the row of `block` and no Block holds: how long its call
 /// took, and whether it runs on in the background.
 fn on_row(
@@ -573,6 +575,9 @@ impl LogPages {
         reader.grow_to(most);
 
         report.states("roster", roster(whole.view()), roster(reader.view()));
+        // As it opens, and below with a page of each Subject here.
+        report.facts(whole, reader.view(), &BTreeSet::new());
+        self.check_reopening(whole, &mut report)?;
         let subjects = subjects(reader.view());
         report.subjects = subjects.len();
         for subject in &subjects {
@@ -600,6 +605,7 @@ impl LogPages {
             }
             report.pages += reader.starts(subject).len();
         }
+        report.facts(whole, reader.view(), &BTreeSet::new());
         Ok(report)
     }
 }

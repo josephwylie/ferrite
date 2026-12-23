@@ -8,6 +8,7 @@ use ferrite_core::progress::{Phase, ProgressEvent};
 use ferrite_core::provider::Provider;
 use ferrite_core::transcript::{Compacted, Input};
 use ferrite_core::wake::{Outcome, Source, Wake};
+use crate::store::ResumePoint;
 use ferrite_core::{FileEdit, Hunk, SessionEvent, ThreadId, ToolResult, TurnOutcome};
 
 use crate::store::revive_tests::Rng;
@@ -168,6 +169,25 @@ impl World {
             5 => self.event(SessionEvent::Closed {
                 reason: "exited".into(),
             }),
+            6 => {
+                let (from, to) = (Provider::Claude, Provider::Codex);
+                self.writer.record_handover(from, to, None).unwrap();
+            }
+            7 | 8 => {
+                let session = self.mint("session");
+                let point = ResumePoint {
+                    session,
+                    at: self.chance(60).then(|| "entry".into()),
+                    fork: self.chance(50),
+                    drops: None,
+                };
+                self.writer.record_resume_at(&point).unwrap();
+            }
+            9 | 10 => {
+                let session_id = self.mint("session");
+                let model = "m-3".into();
+                self.event(SessionEvent::Init { session_id, model });
+            }
             _ => {}
         }
     }
@@ -333,11 +353,14 @@ impl World {
     fn say(&mut self, who: &mut Speaker) {
         let running = self.pick(&who.running);
         let main = who.key.is_none();
-        match self.rng.below(31) {
+        match self.rng.below(32) {
             0..=4 => self.stream(who),
             5 | 6 => self.message(who),
             7..=11 => {
-                let command = self.rng.text(12);
+                let command = match self.chance(30) {
+                    true => "cargo test".into(),
+                    false => self.rng.text(12),
+                };
                 self.start(who, "Bash", serde_json::json!({ "command": command }));
             }
             12..=15 => self.settle(who, running),
@@ -372,6 +395,7 @@ impl World {
             27 => self.edit(who, running),
             28 => self.reason_as_one(who),
             29 => self.recall(who),
+            30 => self.start(who, "TodoWrite", serde_json::json!({ "todos": [] })),
             _ => self.count(who),
         }
     }
@@ -577,7 +601,7 @@ impl World {
                 section: None,
             };
             let edits = vec![FileEdit {
-                path: "src/lib.rs".into(),
+                path: format!("src/{}.rs", self.rng.below(4)),
                 hunks: vec![hunk],
             }];
             self.put(who, None, ExecutionEvent::FileChanges { id, edits });
@@ -635,9 +659,16 @@ impl World {
         } else {
             ToolResult::Opaque
         };
+        let output = match self.chance(30) {
+            true => {
+                let (passed, failed) = (self.rng.below(90), self.rng.below(3));
+                format!("test result: {passed} passed; {failed} failed; 0 ignored")
+            }
+            false => self.rng.text(60),
+        };
         let finished = ExecutionEvent::ToolCompleted {
             id,
-            output: self.rng.text(60),
+            output,
             is_error: self.chance(20),
             result,
         };

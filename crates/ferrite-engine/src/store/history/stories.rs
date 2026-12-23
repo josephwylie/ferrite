@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use ferrite_core::activity::{ActivityEvent, AgentKey, AgentStatus, ExecutionEvent};
+use ferrite_core::activity::{ActivityEvent, AgentKey, AgentStatus, ExecutionEvent, Subject};
 use ferrite_core::progress::{Phase, ProgressEvent};
 use ferrite_core::provider::Provider;
 use ferrite_core::thread_log::LogRecord;
@@ -527,5 +527,59 @@ fn a_turn_that_compacts_twice_settles_the_second_from_a_page_not_loaded() {
         .main(None, started("after"))
         .then([Step::Open, Step::Load(0), Step::Load(0)])
         .main(None, phase(Phase::Working))
+        .lives();
+}
+
+#[test]
+fn what_a_subagent_nobody_reads_takes_back_is_not_its_last_words() {
+    let text = "found".to_owned();
+    let ids = vec!["found".to_owned()];
+    Story::new()
+        .prompt("ask")
+        .agent(Some("found"), ExecutionEvent::TextDelta { text })
+        .agent(None, ExecutionEvent::ContentBoundary)
+        .then([Step::Open, Step::Connect])
+        .agent(None, ExecutionEvent::Retract { ids })
+        .lives();
+}
+
+#[test]
+fn a_subagent_cut_short_is_told_how_long_it_took_while_nobody_reads_it() {
+    let stopped = ExecutionEvent::TurnEnded {
+        outcome: TurnOutcome::Interrupted,
+        cost_usd: None,
+    };
+    Story::new()
+        .prompt("ask")
+        .agent(None, started("call"))
+        .agent(None, stopped)
+        .then([Step::Open, Step::Connect])
+        .activity(ActivityEvent::CompletionObservation {
+            subject: Subject::Subagent(named("agent")),
+            elapsed_ms: 9_000,
+            completed_at: "7:41 pm".into(),
+            input_tokens: None,
+            output_tokens: None,
+        })
+        .lives();
+}
+
+#[test]
+fn a_subagent_known_by_two_names_keeps_the_last_words_of_both() {
+    let text = "found".to_owned();
+    Story::new()
+        .prompt("ask")
+        .agent(Some("found"), ExecutionEvent::TextDelta { text })
+        .agent(None, ExecutionEvent::ContentBoundary)
+        .activity(ActivityEvent::Content {
+            key: named("same"),
+            id: None,
+            event: phase(Phase::Working),
+        })
+        .then([Step::Open, Step::Connect])
+        .activity(ActivityEvent::Alias {
+            from: named("agent"),
+            to: named("same"),
+        })
         .lives();
 }
