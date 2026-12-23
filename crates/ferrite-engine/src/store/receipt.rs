@@ -48,6 +48,12 @@ impl Receipt {
     }
 }
 
+/// Wait until each of `receipts` in turn is over, or one was refused.
+/// Never on the pump.
+pub fn wait_all(receipts: &[Receipt]) -> Saved {
+    receipts.iter().try_for_each(Receipt::wait)
+}
+
 /// How `receipts` ended together: the first refusal among them, or `None`
 /// while any is pending.
 pub fn poll_all(receipts: &[Receipt]) -> Option<Saved> {

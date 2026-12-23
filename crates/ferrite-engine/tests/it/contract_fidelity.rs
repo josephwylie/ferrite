@@ -96,9 +96,9 @@ fn conversation_reset_clears_child_order_and_persists_the_new_resume_target() {
         )
         .unwrap();
     for event in &events {
-        writer.record_event(event, None).unwrap();
+        writer.record_event(event, None);
     }
-    writer.flush().unwrap();
+    writer.write_now().unwrap();
     let snapshot = store.load(id).unwrap();
     assert_eq!(snapshot.resume_target(), Some("fresh"));
     let mut restored = Activity::default();

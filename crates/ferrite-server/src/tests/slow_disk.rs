@@ -49,18 +49,18 @@ const ROWS: &[Row] = &[
     Row { action: "a prompt, the agent idle", syncs: 0, act: idle_prompt },
     Row { action: "a prompt steers the running turn", syncs: 3, act: steer },
     Row { action: "a prompt waits for the turn's end", syncs: 2, act: queued },
-    Row { action: "first send, known Project", syncs: 3, act: first_send },
-    Row { action: "first send, new Project", syncs: 3, act: first_send_elsewhere },
+    Row { action: "first send, known Project", syncs: 0, act: first_send },
+    Row { action: "first send, new Project", syncs: 0, act: first_send_elsewhere },
     Row { action: "a parked Thread opens", syncs: 1, act: revive },
     Row { action: "a Thread parks and opens again", syncs: 1, act: park_and_revive },
     Row { action: "a Thread parks", syncs: 0, act: park },
-    Row { action: "a rewind", syncs: 2, act: rewind },
+    Row { action: "a rewind", syncs: 0, act: rewind },
     Row { action: "a Thread is renamed", syncs: 0, act: rename },
     Row { action: "an agent says its commands", syncs: 0, act: commands },
     Row { action: "a Project is renamed", syncs: 0, act: rename_project },
     Row { action: "this machine's defaults change", syncs: 0, act: defaults },
     Row { action: "the active account changes", syncs: 0, act: account },
-    Row { action: "a Factory Task starts", syncs: 7, act: task },
+    Row { action: "a Factory Task starts", syncs: 4, act: task },
     Row { action: "a window attaches and watches", syncs: 0, act: attaches },
 ];
 
@@ -199,6 +199,7 @@ impl Stage {
         let store = Store::open(self.harness.dir.join("threads")).unwrap();
         store.settle_all();
         self.rest();
+        self.harness.spawn.apart.store(true, std::sync::atomic::Ordering::SeqCst);
         let pump = self.harness.server.thread().id();
         self.ready.send((self.harness.address.clone(), pump, self.thread)).unwrap();
         self.probed.recv_timeout(PATIENCE).unwrap();

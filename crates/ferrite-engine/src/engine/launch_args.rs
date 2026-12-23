@@ -6,6 +6,7 @@
 //! `launcher`, retired with `thread.start`'s (ADR 0027): read, they are
 //! ignored, and the next save drops them.
 
+use crate::store::Change;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -144,15 +145,12 @@ pub(super) fn path(dir: &Path, thread: ThreadId) -> PathBuf {
     dir.join(thread.to_string()).join("args.json")
 }
 
-/// Saved whole (`disk::replace_file`); nothing saved is no file.
-pub(super) fn save(path: &Path, saved: Option<&LaunchArgs>) -> io::Result<()> {
-    let Some(saved) = saved else {
-        return match std::fs::remove_file(path) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        };
-    };
-    ferrite_core::disk::replace_file(path, &serde_json::to_vec(saved)?)
+/// What their file becomes: `saved` whole, or no file for nothing saved.
+pub(super) fn save(saved: Option<&LaunchArgs>) -> io::Result<Change> {
+    Ok(match saved {
+        Some(saved) => Change::Whole(serde_json::to_vec(saved)?),
+        None => Change::Remove,
+    })
 }
 
 /// The saved arguments; `Ok(None)` for a Thread started without any, and

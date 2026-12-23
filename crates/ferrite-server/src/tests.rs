@@ -277,6 +277,9 @@ struct Spawn {
     placed: Placed,
     installed: Installed,
     parked: Parked,
+    /// Each start is prepared and made on a thread of its own, as the app's
+    /// are, not on the pump.
+    apart: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Spawn {
@@ -299,6 +302,7 @@ impl Spawn {
             placed: Placed::default(),
             installed: Installed::default(),
             parked: Parked::default(),
+            apart: Arc::default(),
         };
         (spawn, started)
     }
@@ -374,6 +378,22 @@ impl Spawner for Spawn {
         SessionLifecycle::background(move |_| {
             let _ = gate.lock().unwrap().recv();
             Ok(Box::new(session) as Box<dyn ferrite_engine::providers::Session + Send>)
+        })
+    }
+    fn start_after(
+        &mut self,
+        prepare: ferrite_engine::engine::Preparation,
+        request: SpawnRequest,
+    ) -> io::Result<ferrite_engine::session::SessionLifecycle> {
+        if !self.apart.load(std::sync::atomic::Ordering::SeqCst) {
+            prepare()?;
+            return self.start(request);
+        }
+        self.launched(&request);
+        let spawn = self.clone();
+        ferrite_engine::session::SessionLifecycle::background(move |_| {
+            prepare()?;
+            Ok(Box::new(spawn.scripted()) as Box<dyn ferrite_engine::providers::Session + Send>)
         })
     }
     fn discover_commands(
@@ -2647,9 +2667,10 @@ fn a_choice_made_without_an_agent_is_the_next_agents() {
             },
         )
         .unwrap();
-    engine.pump();
+    pump_engine_until(&mut engine, "the switch was never made", |engine| {
+        engine.thread(thread).unwrap().provider() == Provider::Codex
+    });
     assert!(started.lock().unwrap().is_empty(), "no agent started");
-    assert_eq!(engine.thread(thread).unwrap().provider(), Provider::Codex);
     let _ = engine.send(thread, "carry on".into());
     engine.pump();
     assert_eq!(*started.lock().unwrap(), vec![Start::bare(Provider::Codex)]);
@@ -2829,9 +2850,7 @@ fn writing_during_a_provider_change_starts_no_other_agent() {
             },
         )
         .unwrap();
-    started
-        .recv_timeout(PATIENCE)
-        .expect("the change started an agent");
+    pump_engine_until(&mut engine, "the change started no agent", |_| started.try_recv().is_ok());
     composing(&mut engine, thread);
     assert!(started.try_recv().is_err(), "and nothing else did");
 }
@@ -5058,6 +5077,8 @@ fn a_digest_says_when_its_log_was_last_written() {
 #[test]
 fn a_digest_says_when_an_earlier_server_last_wrote_its_log() {
     let (store, threads) = left_open("digest-earlier", 1);
+    // The earlier Server's last marks are in, so nothing dates it again.
+    Store::open(&store).unwrap().settle_all();
     let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
     std::fs::File::options()
         .write(true)
@@ -5674,7 +5695,7 @@ fn a_read_of_a_let_go_thread_reads_nothing_on_the_pump() {
     let (mut engine, thread, before, _clock, _providers) = let_go("read-off-pump");
 
     let start = engine.log_bytes_read();
-    let read_back = engine.read_back_later(thread).expect("let go").unwrap();
+    let read_back = engine.read_back_later(thread).expect("let go");
     engine.pump();
     engine.take_messages();
     assert_eq!(engine.log_bytes_read(), start, "the pump read none of the log");
@@ -5700,7 +5721,7 @@ fn a_read_of_a_let_go_thread_reads_nothing_on_the_pump() {
 fn a_thread_read_off_the_pump_is_held_for_the_next_read() {
     let (mut engine, thread, before, _clock, _providers) = let_go("read-then-read");
 
-    let read_back = engine.read_back_later(thread).expect("let go").unwrap();
+    let read_back = engine.read_back_later(thread).expect("let go");
     let read = std::thread::spawn(move || read_back.read().unwrap()).join().unwrap();
     let start = engine.log_bytes_read();
     engine.adopt(read);
@@ -5716,7 +5737,7 @@ fn a_thread_read_off_the_pump_is_held_for_the_next_read() {
 fn a_read_off_the_pump_is_dropped_once_the_thread_is_held() {
     let (mut engine, thread, before, _clock, _providers) = let_go("read-overtaken");
 
-    let read_back = engine.read_back_later(thread).expect("let go").unwrap();
+    let read_back = engine.read_back_later(thread).expect("let go");
     engine.set_watched([thread].into());
     engine.adopt(read_back.read().unwrap());
     assert_eq!(said_in(&engine, thread), before);

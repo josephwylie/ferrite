@@ -10,7 +10,6 @@ use super::*;
 /// provider offers, and the Store a move of the Thread's checkout is
 /// written to.
 pub(super) struct Hearing<'a> {
-    pub(super) store: &'a Store,
     pub(super) limit_cache: &'a mut crate::providers::limits::LimitCache,
     pub(super) allowance_thresholds: &'a [u8],
     pub(super) allowance_warnings: &'a mut Vec<ferrite_core::allowance::AllowanceWarning>,
@@ -45,9 +44,7 @@ impl Hearing<'_> {
         if let SessionEvent::Queue(event) = event {
             let change = thread.native_queue.observe(event);
             if let Some(text) = change.prompt {
-                if let Err(error) = thread.writer.record_prompt(&text) {
-                    thread.report_store_error(error);
-                }
+                thread.writer.record_prompt(&text);
                 thread.prompt_history.append(text.clone());
                 if change.historical {
                     update.absorb(
@@ -60,12 +57,7 @@ impl Hearing<'_> {
                     thread.invalidate_suggestion();
                     let sent_at = ferrite_core::clock::now_stamp();
                     let prompt_id = change.client_id.clone();
-                    if let Err(error) = thread
-                        .writer
-                        .record_prompt_observation(&sent_at, prompt_id.as_deref())
-                    {
-                        thread.report_store_error(error);
-                    }
+                    thread.writer.record_prompt_observation(&sent_at, prompt_id.as_deref());
                     let applied = thread.apply(Input::Prompt(text));
                     update.dirty.extend(applied.dirty);
                     let stamped =
@@ -130,7 +122,7 @@ impl Hearing<'_> {
         let completion = completion_observation(thread, &event);
         fold(thread, &event);
         if let Some(moved) = follow_move(thread, &event) {
-            if apply_move(self.store, id, thread, moved) {
+            if apply_move(thread, moved) {
                 update.activity_changed = true;
             }
         }
@@ -162,22 +154,16 @@ impl Hearing<'_> {
                 }
                 let event = SessionEvent::Activity(accepted.clone());
                 let duration = applied.completed_tool_duration;
-                if let Err(error) = thread.writer.record_event(&event, duration) {
-                    thread.report_store_error(error);
-                }
+                thread.writer.record_event(&event, duration);
             }
         } else {
             let duration = applied.completed_tool_duration;
-            if let Err(error) = thread.writer.record_event(&event, duration) {
-                thread.report_store_error(error);
-            }
+            thread.writer.record_event(&event, duration);
         }
         // An agent blocked on the operator may wait for hours:
         // everything it did before it asked is on disk meanwhile.
         if changes_decisions(&event) {
-            if let Err(error) = thread.writer.flush() {
-                thread.report_store_error(error);
-            }
+            thread.writer.flush();
         }
         let completion_accepted = match &event {
             SessionEvent::Activity(event) => {
@@ -214,11 +200,7 @@ impl Hearing<'_> {
                         at: ferrite_core::clock::instant(),
                     }),
                 };
-                if let Err(error) =
-                    thread.writer.record_completion(&subject, &observed_facts)
-                {
-                    thread.report_store_error(error);
-                }
+                thread.writer.record_completion(&subject, &observed_facts);
                 update.absorb(observed, true);
             }
         }
@@ -284,9 +266,7 @@ fn observe_clock(thread: &mut Thread) {
     if thread.transcript().clock() == Some(at.as_str()) {
         return;
     }
-    if let Err(error) = thread.writer.record_clock(&at) {
-        thread.report_store_error(error);
-    }
+    thread.writer.record_clock(&at);
     thread.apply(Input::ClockObservation { at });
 }
 

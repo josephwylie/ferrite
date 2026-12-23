@@ -1,7 +1,7 @@
 //! Rewind, Edit and Fork: back to before a
 //! prompt, in place, or as a new Thread — which may also take the whole
 //! conversation. The agent is asked; its answer, read on the pump, cuts the
-//! transcript and the log, hands an Edit's prompt back to the Composer, or
+//! log and then the transcript, hands an Edit's prompt back to the Composer, or
 //! opens the fork, focused, with its draft in its Composer.
 
 use super::*;
@@ -22,8 +22,26 @@ pub(super) struct Rewinding {
     /// How many prompts the cut takes, it among them.
     dropped: u64,
     edit: bool,
-    /// What the agent was asked, once it could be.
-    asked: Option<(Answer, Instant)>,
+    stage: Stage,
+}
+
+/// How far a rewind or a fork has come.
+enum Stage {
+    /// Its agent is not ready to be asked.
+    Waiting,
+    Asked(Answer, Instant),
+    /// The agent will cut on its next start, once the log says where that
+    /// takes the conversation up.
+    Moving {
+        saved: Receipt,
+        point: ResumePoint,
+        files: Option<FilesRestored>,
+    },
+    /// The agent cut; the log takes it.
+    Cut {
+        saved: Receipt,
+        files: Option<FilesRestored>,
+    },
 }
 
 /// What the agent is to be asked.
@@ -75,7 +93,7 @@ impl Engine {
                 text: Some(text),
                 dropped,
                 edit,
-                asked: None,
+                stage: Stage::Waiting,
             },
         )
     }
@@ -115,7 +133,7 @@ impl Engine {
                 text,
                 dropped,
                 edit: false,
-                asked: None,
+                stage: Stage::Waiting,
             },
         )
     }
@@ -172,114 +190,155 @@ impl Engine {
             .collect();
         let mut settled = Vec::new();
         for id in waiting {
-            let Some(outcome) = self.poll_rewind(id) else {
-                continue;
-            };
             let mut update = PaneUpdate::new(id);
             update.activity_changed = true;
+            let result = match self.step_rewind(id, &mut update) {
+                Ok(false) => continue,
+                Ok(true) => Ok(()),
+                Err(error) => Err(error),
+            };
             let state = self.threads.get_mut(&id).expect("listed above");
-            let pending = state.rewinding.take().expect("listed above");
-            match outcome {
-                Err(error) => {
-                    state.apply(Input::Notice(format!("{} failed: {error}", pending.noun())));
-                }
-                Ok(Outcome::Rewound(rewound)) => {
-                    self.finish_rewind(id, pending, rewound, &mut update)
-                }
-                Ok(Outcome::Forked(forked)) => self.finish_fork(id, pending, forked),
+            let ended = state.rewinding.take();
+            if let (Err(error), Some(ended)) = (result, ended) {
+                state.apply(Input::Notice(format!("{} failed: {error}", ended.noun())));
             }
             settled.push(update);
         }
         settled
     }
 
-    /// The answer `thread`'s rewind has come to, if it has: asked of its
-    /// agent once that is ready, then read off the ack.
-    fn poll_rewind(&mut self, thread: ThreadId) -> Option<io::Result<Outcome>> {
+    /// Carry `thread`'s rewind or fork as far as it can come now; whether it
+    /// is over.
+    fn step_rewind(&mut self, thread: ThreadId, update: &mut PaneUpdate) -> io::Result<bool> {
         let state = self.threads.get_mut(&thread).expect("checked by caller");
-        let pending = state.rewinding.as_ref().expect("checked by caller");
-        if pending.asked.is_none() {
-            if state.session.is_none() && state.replacement.is_none() {
-                return Some(Err(io::Error::other("its agent stopped")));
-            }
-            let ask = pending.ask.clone();
-            let session = state.ready_session()?;
-            let asked = match ask {
-                Ask::Fork { request, .. } => session.fork(request).map(Answer::Fork),
-                Ask::Rewind(request) => session.rewind(request).map(Answer::Rewind),
-            };
-            match asked {
-                Ok(answer) => {
-                    let pending = state.rewinding.as_mut().expect("checked by caller");
-                    pending.asked = Some((answer, ferrite_core::clock::instant()));
+        let pending = state.rewinding.as_mut().expect("checked by caller");
+        match std::mem::replace(&mut pending.stage, Stage::Waiting) {
+            Stage::Waiting => {
+                if state.session.is_none() && state.replacement.is_none() {
+                    return Err(io::Error::other("its agent stopped"));
                 }
-                Err(error) => return Some(Err(error)),
+                let ask = pending.ask.clone();
+                let Some(session) = state.ready_session() else {
+                    return Ok(false);
+                };
+                let answer = match ask {
+                    Ask::Fork { request, .. } => session.fork(request).map(Answer::Fork),
+                    Ask::Rewind(request) => session.rewind(request).map(Answer::Rewind),
+                }?;
+                let pending = state.rewinding.as_mut().expect("checked by caller");
+                pending.stage = Stage::Asked(answer, ferrite_core::clock::instant());
+                self.step_rewind(thread, update)
             }
-        }
-        let pending = state.rewinding.as_ref().expect("checked by caller");
-        let (answer, asked) = pending.asked.as_ref().expect("asked above");
-        let answered = match answer {
-            Answer::Rewind(ack) => ack.try_recv().map(|answer| answer.map(Outcome::Rewound)),
-            Answer::Fork(ack) => ack.try_recv().map(|answer| answer.map(Outcome::Forked)),
-        };
-        match answered {
-            Ok(answer) => Some(answer),
-            Err(std::sync::mpsc::TryRecvError::Empty)
-                if ferrite_core::clock::instant().duration_since(*asked) < REWIND_TIMEOUT =>
-            {
-                None
+            Stage::Asked(answer, asked) => {
+                let answered = match &answer {
+                    Answer::Rewind(ack) => ack.try_recv().map(|answer| answer.map(Outcome::Rewound)),
+                    Answer::Fork(ack) => ack.try_recv().map(|answer| answer.map(Outcome::Forked)),
+                };
+                match answered {
+                    Ok(outcome) => match outcome? {
+                        Outcome::Rewound(rewound) => self.record_rewind(thread, rewound),
+                        Outcome::Forked(forked) => {
+                            let pending = state.rewinding.take().expect("checked by caller");
+                            self.finish_fork(thread, pending, forked);
+                            Ok(true)
+                        }
+                    },
+                    Err(std::sync::mpsc::TryRecvError::Empty)
+                        if ferrite_core::clock::instant().duration_since(asked) < REWIND_TIMEOUT =>
+                    {
+                        pending.stage = Stage::Asked(answer, asked);
+                        Ok(false)
+                    }
+                    Err(_) => Err(io::Error::other("its agent did not answer")),
+                }
             }
-            Err(_) => Some(Err(io::Error::other("its agent did not answer"))),
+            Stage::Moving { saved, point, files } => match saved.poll() {
+                None => {
+                    pending.stage = Stage::Moving { saved, point, files };
+                    Ok(false)
+                }
+                Some(moved) => {
+                    moved.map_err(io::Error::other)?;
+                    // The next Session takes the conversation up before the
+                    // prompt; this one still holds all of it.
+                    state.resume = Some(point.session.clone());
+                    state.resume_at = Some(point);
+                    state.end_session();
+                    self.record_cut(thread, files);
+                    Ok(false)
+                }
+            },
+            Stage::Cut { saved, files } => match saved.poll() {
+                None => {
+                    pending.stage = Stage::Cut { saved, files };
+                    Ok(false)
+                }
+                Some(cut) => {
+                    cut.map_err(io::Error::other)?;
+                    self.finish_rewind(thread, files, update);
+                    Ok(true)
+                }
+            },
         }
     }
 
-    /// The agent cut, or will on its next start, or refused: the transcript
-    /// and the log follow a cut, recall and the suggestion forget what it
-    /// took, and an Edit's prompt goes back to the Composer.
+    /// The agent cut, or will on its next start, or refused: the log hears
+    /// of a cut before anything shows it. Answers whether the rewind is over.
+    fn record_rewind(&mut self, thread: ThreadId, rewound: Rewound) -> io::Result<bool> {
+        let state = self.threads.get_mut(&thread).expect("checked by caller");
+        let pending = state.rewinding.as_mut().expect("checked by caller");
+        match rewound.cut {
+            Cut::Refused(reason) => {
+                let kept = rewound
+                    .files
+                    .map(|files| format!("; {} stay restored", files_restored(&files)))
+                    .unwrap_or_default();
+                state.apply(Input::Notice(format!("rewind refused: {reason}{kept}")));
+                Ok(true)
+            }
+            Cut::InPlace => {
+                self.record_cut(thread, rewound.files);
+                Ok(false)
+            }
+            Cut::ResumeAt { session, at } => {
+                let point = ResumePoint {
+                    session,
+                    at: Some(at),
+                    fork: false,
+                    drops: Some(pending.request().prompt.clone()),
+                };
+                pending.stage = Stage::Moving {
+                    saved: state.writer.record_resume_at(&point)?,
+                    point,
+                    files: rewound.files,
+                };
+                Ok(false)
+            }
+        }
+    }
+
+    fn record_cut(&mut self, thread: ThreadId, files: Option<FilesRestored>) {
+        let state = self.threads.get_mut(&thread).expect("checked by caller");
+        let pending = state.rewinding.as_mut().expect("checked by caller");
+        let saved = state
+            .writer
+            .record_rewind(&pending.request().prompt, pending.dropped);
+        pending.stage = Stage::Cut { saved, files };
+    }
+
+    /// The log holds the cut: the transcript follows it, recall and the
+    /// suggestion forget what it took, and an Edit's prompt goes back to the
+    /// Composer.
     fn finish_rewind(
         &mut self,
         thread: ThreadId,
-        pending: Rewinding,
-        rewound: Rewound,
+        files: Option<FilesRestored>,
         update: &mut PaneUpdate,
     ) {
-        let Ask::Rewind(request) = &pending.ask else {
-            unreachable!("a rewind's answer");
-        };
         let state = self.threads.get_mut(&thread).expect("checked by caller");
-        let files = rewound.files.as_ref().map(files_restored);
-        match rewound.cut {
-            Cut::Refused(reason) => {
-                let kept = files
-                    .map(|files| format!("; {files} stay restored"))
-                    .unwrap_or_default();
-                state.apply(Input::Notice(format!("rewind refused: {reason}{kept}")));
-                return;
-            }
-            Cut::InPlace => {}
-            Cut::ResumeAt { session, at } => {
-                let point = ResumePoint {
-                    session: session.clone(),
-                    at: Some(at),
-                    fork: false,
-                    drops: Some(request.prompt.clone()),
-                };
-                if let Err(error) = state.writer.record_resume_at(&point) {
-                    state.apply(Input::Notice(format!("rewind failed: {error}")));
-                    return;
-                }
-                // The next Session takes the conversation up before the
-                // prompt; this one still holds all of it.
-                state.resume = Some(session);
-                state.resume_at = Some(point);
-                state.end_session();
-            }
-        }
-        if let Err(error) = state.writer.record_rewind(&request.prompt, pending.dropped) {
-            state.report_store_error(error);
-        }
+        let pending = state.rewinding.take().expect("checked by caller");
         let cut = state.apply(Input::Rewind {
-            prompt: request.prompt.clone(),
+            prompt: pending.request().prompt.clone(),
             dropped: pending.dropped,
         });
         update.dirty.extend(cut.dirty);
@@ -291,7 +350,7 @@ impl Engine {
             state.native_queue.recovered.push((text.clone(), false));
         }
         let restored = files
-            .map(|files| format!(" · {files} restored"))
+            .map(|files| format!(" · {} restored", files_restored(&files)))
             .unwrap_or_default();
         state.apply(Input::Notice(format!(
             "rewound to before \u{201c}{}\u{201d}{restored}",
@@ -321,18 +380,14 @@ impl Engine {
             }),
             Forked::Fresh => None,
         };
-        let flushed = self
-            .threads
+        self.threads
             .get_mut(&thread)
             .expect("checked by caller")
             .writer
             .flush();
-        let made = flushed
-            .map_err(LoadError::Io)
-            .and_then(|()| {
-                self.store
-                    .fork(thread, request.before.as_deref(), native.as_ref())
-            })
+        let made = self
+            .store
+            .fork(thread, request.before.as_deref(), native.as_ref())
             .and_then(|fork| self.revive(fork).map(|()| fork));
         if let Ok(fork) = made {
             if let (Some(draft), Some(state)) = (draft, self.threads.get_mut(&fork)) {
@@ -353,6 +408,19 @@ impl Engine {
 }
 
 impl Rewinding {
+    /// Whether its agent cut, or is about to: what is asked of the agent
+    /// from here on waits until the transcript has followed.
+    pub(super) fn cutting(&self) -> bool {
+        matches!(self.stage, Stage::Moving { .. } | Stage::Cut { .. })
+    }
+
+    fn request(&self) -> &RewindRequest {
+        match &self.ask {
+            Ask::Rewind(request) => request,
+            Ask::Fork { .. } => unreachable!("a fork cuts nothing"),
+        }
+    }
+
     /// How a Notice names this ask.
     fn noun(&self) -> &'static str {
         match self.ask {

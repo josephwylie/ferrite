@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use ferrite_core::git_read::GitError;
 use ferrite_core::project::{Project, ProjectId, Projects, WorktreeEntry};
 
-use crate::store::{Change, Document, Documents, Store};
+use crate::store::{Change, Document, Documents, Receipt, Store};
 
 /// The registered projects and their worktrees, persisted in one file under
 /// the store directory (beside the Thread logs, never inside a repo). It
@@ -413,6 +413,12 @@ impl Registry {
             self.documents.owe(unsaved.clone());
         }
         Ok(())
+    }
+
+    /// What must be on disk before anything that relies on the Projects as
+    /// they are now.
+    pub(crate) fn unsaved(&self) -> Vec<Receipt> {
+        self.kept.unsaved().cloned().into_iter().collect()
     }
 
     /// Take what the disk said of the changes since: one it refused is

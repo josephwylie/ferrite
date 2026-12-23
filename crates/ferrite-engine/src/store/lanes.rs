@@ -2,7 +2,8 @@
 //! handed in order, on a thread of its own while it has any. A slow or
 //! refusing file delays only what is saved to it.
 
-use super::receipt::Receipt;
+use super::log::Log;
+use super::receipt::{wait_all, Receipt, Saved};
 use super::worker::lock;
 use super::Shared;
 use std::collections::{BTreeMap, VecDeque};
@@ -11,9 +12,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Instant;
 
-/// Promises a lane holds before it refuses more: by then the disk is not
-/// slow but stuck, and whoever asks is better told.
-const WAITING: usize = 64;
+/// Promises one file has waiting before it refuses more: by then the disk
+/// is not slow but stuck, and whoever asks is better told.
+pub(super) const WAITING: usize = 64;
+
+pub(super) const BEHIND: &str =
+    "the disk is not keeping up: nothing more can be saved until it does";
 
 /// Every way a document changes on disk.
 pub enum Change {
@@ -26,22 +30,28 @@ pub enum Change {
     Nothing,
 }
 
-pub(super) struct Save {
-    pub(super) change: Change,
-    /// What must be on disk first: refused, this is refused with it.
-    pub(super) after: Vec<Receipt>,
-    pub(super) receipt: Receipt,
+/// What a promise does in its turn, told how what it comes after ended.
+pub(super) type Job = Box<dyn FnOnce(Saved) -> io::Result<()> + Send>;
+
+struct Save {
+    job: Job,
+    /// What must be over first.
+    after: Vec<Receipt>,
+    receipt: Receipt,
 }
 
 #[derive(Default)]
 struct Lane {
     promised: VecDeque<Save>,
+    /// A Thread's log with something to write.
+    log: Option<Arc<Log>>,
     /// What nobody waits for: the newest bytes alone.
     derived: Option<Vec<u8>>,
 }
 
 enum Next {
     Promised(Save),
+    Log(Arc<Log>),
     Derived(Vec<u8>),
 }
 
@@ -54,14 +64,35 @@ pub(super) struct Lanes {
 }
 
 impl Lanes {
-    pub(super) fn promise(&self, shared: &Arc<Shared>, path: PathBuf, save: Save) -> io::Result<()> {
+    /// Do `job` in the turn of the file at `path`, once every one of
+    /// `after` is over.
+    pub(super) fn promise(
+        &self,
+        shared: &Arc<Shared>,
+        path: PathBuf,
+        after: Vec<Receipt>,
+        job: Job,
+    ) -> io::Result<Receipt> {
+        let receipt = Receipt::pending();
+        let save = Save {
+            job,
+            after,
+            receipt: receipt.clone(),
+        };
         self.hand(shared, path, |lane| {
             if lane.promised.len() >= WAITING {
-                return Err(io::Error::other(
-                    "the disk is not keeping up: nothing more can be saved until it does",
-                ));
+                return Err(io::Error::other(BEHIND));
             }
             lane.promised.push_back(save);
+            Ok(())
+        })?;
+        Ok(receipt)
+    }
+
+    /// Write what waits for `log`.
+    pub(super) fn append(&self, shared: &Arc<Shared>, log: &Arc<Log>) -> io::Result<()> {
+        self.hand(shared, log.path().to_path_buf(), |lane| {
+            lane.log = Some(log.clone());
             Ok(())
         })
     }
@@ -99,6 +130,8 @@ impl Lanes {
         while let Some(next) = self.next(path) {
             match next {
                 Next::Promised(save) => save.run(path),
+                // What it could not write it keeps, and tries again.
+                Next::Log(log) => drop(log.write()),
                 Next::Derived(bytes) => {
                     if let Err(error) = replace_unsynced(path, &bytes) {
                         ferrite_core::log!("{} could not be kept: {error}", path.display());
@@ -112,10 +145,12 @@ impl Lanes {
     fn next(&self, path: &Path) -> Option<Next> {
         let mut lanes = lock(&self.lanes);
         let lane = lanes.get_mut(path)?;
-        let next = match lane.promised.pop_front() {
-            Some(save) => Some(Next::Promised(save)),
-            None => lane.derived.take().map(Next::Derived),
-        };
+        let next = lane
+            .promised
+            .pop_front()
+            .map(Next::Promised)
+            .or_else(|| lane.log.take().map(Next::Log))
+            .or_else(|| lane.derived.take().map(Next::Derived));
         if next.is_none() {
             lanes.remove(path);
             self.moved.notify_all();
@@ -149,8 +184,7 @@ impl Lanes {
         true
     }
 
-    /// Refuse what waits to be saved under `dir`, a Thread's that is going,
-    /// and wait for what is being saved there.
+    /// Refuse what waits to be saved under `dir`, a Thread's that is going.
     pub(super) fn forget(&self, dir: &Path) {
         let gone: Vec<Save> = lock(&self.lanes)
             .iter_mut()
@@ -163,17 +197,13 @@ impl Lanes {
         for save in gone {
             save.receipt.settle(Err("its Thread was deleted".into()));
         }
-        self.wait(|path| path.starts_with(dir), None);
     }
 }
 
 impl Save {
     fn run(self, path: &Path) {
-        let saved = self
-            .after
-            .iter()
-            .try_for_each(Receipt::wait)
-            .and_then(|()| self.change.make(path).map_err(|error| error.to_string()));
+        let ready = wait_all(&self.after);
+        let saved = (self.job)(ready).map_err(|error| error.to_string());
         if let Err(error) = &saved {
             ferrite_core::log!("{} could not be saved: {error}", path.display());
         }
@@ -182,7 +212,7 @@ impl Save {
 }
 
 impl Change {
-    fn make(self, path: &Path) -> io::Result<()> {
+    pub(super) fn make(self, path: &Path) -> io::Result<()> {
         match self {
             Change::Whole(bytes) => {
                 if let Some(dir) = path.parent() {

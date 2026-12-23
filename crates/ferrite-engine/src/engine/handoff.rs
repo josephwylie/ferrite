@@ -535,7 +535,6 @@ impl Engine {
             }
         }
         let mut hearing = events::Hearing {
-            store: &self.store,
             limit_cache: &mut self.limit_cache,
             allowance_thresholds: &self.allowance_thresholds,
             allowance_warnings: &mut self.allowance_warnings,
@@ -592,6 +591,7 @@ impl Engine {
                 .writer
                 .note_subagents(thread.activity.view().children().len());
         }
+        thread.heed_store();
         let kept = match &thread.store_error {
             Some(error) => Some(Unfreezable::Store(error.clone())),
             None => (!reloads.is_empty()).then_some(Unfreezable::ReadingHistory),
@@ -626,10 +626,11 @@ impl Engine {
         taken: Taken,
     ) -> Result<ThreadHandoff, (Taken, Unfreezable)> {
         let thread = self.threads.get_mut(&id).expect("an open Thread");
-        if let Err(error) = thread.writer.flush() {
-            let why = Unfreezable::Store(error.to_string());
-            thread.report_store_error(error);
-            return Err((taken, why));
+        // Its Sessions stopped, and the pump with them: this is the one place
+        // that waits for the disk.
+        if let Err(error) = thread.writer.write_now() {
+            thread.heed_store();
+            return Err((taken, Unfreezable::Store(error.to_string())));
         }
         let thread = &self.threads[&id];
         // A path that is not Unicode, wherever the Thread holds one, has no
@@ -1026,7 +1027,6 @@ impl Engine {
                 // A Session's last word: no alias to read history back for.
                 let mut reloads = Vec::new();
                 let mut hearing = events::Hearing {
-                    store: &self.store,
                     limit_cache: &mut self.limit_cache,
                     allowance_thresholds: &self.allowance_thresholds,
                     allowance_warnings: &mut self.allowance_warnings,

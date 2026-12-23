@@ -679,55 +679,6 @@ fn a_followed_worktree_that_vanishes_returns_the_thread_to_main() {
     );
 }
 
-/// The move rewrites the header, and a longer header shifts every
-/// byte after it: a child-history read already in flight holds a
-/// checkpoint into the old log and would land short. It is dropped
-/// before the rewrite (ADR 0002), like the model and effort setters do.
-#[test]
-fn a_move_drops_child_history_reads_in_flight() {
-    use ferrite_core::activity::{ActivityEvent, AgentKey, ExecutionEvent, Subject};
-    let root = scratch("follow-history");
-    let (mut cockpit, fake) = cockpit("follow-history-store");
-    let repo = init_repo(&root);
-    let thread = cockpit
-        .open(
-            cockpit.first_machine(),
-            Provider::Claude,
-            WorkspaceChoice::Main {
-                checkout: repo.clone(),
-            },
-        )
-        .unwrap();
-    let key = AgentKey::new(Provider::Claude, "root", "child");
-    let subject = Subject::Subagent(key.clone());
-    fake.streams.borrow()[0]
-        .send(SessionEvent::Activity(ActivityEvent::Content {
-            key,
-            id: Some("start".into()),
-            event: ExecutionEvent::Text {
-                text: "Working".into(),
-            },
-        }))
-        .unwrap();
-    cockpit.pump();
-    cockpit
-        .engine_mut()
-        .evict_history(thread.thread(), &subject);
-    let _finish = cockpit.engine_mut().gate_history();
-    assert!(cockpit.ensure_subject_history(thread, &subject).unwrap());
-    assert!(
-        cockpit.engine().history_read_pending(thread.thread()),
-        "a read is pending against the old log"
-    );
-
-    follow_into(&mut cockpit, &fake, thread, &repo, &root.join("wt-history"));
-
-    assert!(
-        !cockpit.engine().history_read_pending(thread.thread()),
-        "the pending read was invalidated before the header rewrite"
-    );
-}
-
 /// A run of Main's edits inside a worktree that already stood moves
 /// the Thread there — but a Subagent's never do, however many: it may
 /// well be working somewhere else on purpose.

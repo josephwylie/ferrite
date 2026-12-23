@@ -81,7 +81,8 @@ impl Reopen {
                 let main = WorkspaceBinding::Main {
                     checkout: repo.clone(),
                 };
-                store.set_workspace(thread, &main, Some(revival.writer()))?;
+                let bound = PersistedBinding::from_live(&main);
+                revival.writer().amend(|facts| facts.workspace = Some(bound))?;
                 workspace = Some(main);
             }
         }
@@ -104,17 +105,18 @@ impl Reopen {
         let agent_args = first_args.clone().and_then(launch_args::LaunchArgs::later);
         let retuned = named.names_any();
         if launch.is_some() || retuned {
-            launch_args::save(&saved, agent_args.as_ref())?;
+            launch_args::save(agent_args.as_ref())
+                .and_then(|change| store.documents().apart().promise(saved, change, Vec::new()))?
+                .wait()
+                .map_err(io::Error::other)?;
         }
         let model = named.model.or(model);
         let effort = named.effort.or(effort);
         if retuned {
-            store.set_tuning(
-                thread,
-                model.clone(),
-                effort.clone(),
-                Some(revival.writer()),
-            )?;
+            let tuned = (model.clone(), effort.clone());
+            revival
+                .writer()
+                .amend(|facts| (facts.model, facts.effort) = tuned)?;
         }
 
         let mut start = Start::new(boot, store.activity_limits(), &store, thread);

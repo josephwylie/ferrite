@@ -168,6 +168,11 @@ impl World {
     fn pick(&mut self, model: &str) {
         self.engine.set_model(self.thread, Some(model.into())).unwrap();
         self.engine.pump();
+        // A switch is made once its line is on disk.
+        while self.engine.threads[&self.thread].replacement.is_some() {
+            std::thread::sleep(Duration::from_millis(1));
+            self.engine.pump();
+        }
     }
 
     fn end_turn(&mut self) {

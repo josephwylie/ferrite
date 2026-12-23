@@ -233,6 +233,27 @@ pub struct Facts {
 }
 
 impl Facts {
+    /// A Thread's with `provider`, everything else unsaid.
+    pub fn of(provider: Provider) -> Self {
+        Facts {
+            provider,
+            workspace: None,
+            session_project_root: None,
+            model: None,
+            project_id: None,
+            title: None,
+            snooze: None,
+            effort: None,
+            owner: None,
+            delegated_from: None,
+            request: None,
+            cap: None,
+            pr_watch: Default::default(),
+            delegates: Default::default(),
+            pin: None,
+        }
+    }
+
     pub fn meta(self) -> ThreadMeta {
         ThreadMeta {
             provider: self.provider,

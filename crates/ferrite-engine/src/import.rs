@@ -133,14 +133,14 @@ fn write_history(writer: &mut crate::store::ThreadWriter, parsed: ParsedSession)
             model: parsed.model,
         },
         None,
-    )?;
+    );
     for entry in &parsed.entries {
         match entry {
-            Entry::Prompt(text) => writer.record_prompt(text)?,
-            Entry::Event(event) => writer.record_event(event, None)?,
+            Entry::Prompt(text) => writer.record_prompt(text),
+            Entry::Event(event) => writer.record_event(event, None),
         }
     }
-    writer.flush_fully()
+    writer.write_fully()
 }
 
 /// Parse the file as whichever vendor's session it is. Detection reads the

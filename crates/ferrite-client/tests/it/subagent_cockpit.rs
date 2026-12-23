@@ -1280,7 +1280,7 @@ fn tool_durations_survive_eviction_and_history_reload() {
 }
 
 #[test]
-fn header_rewrite_invalidates_old_history_read_and_a_fresh_selection_recovers() {
+fn a_rename_leaves_a_history_read_in_flight_whole() {
     let mut h = Harness::new();
     let key = evicted_oldest(&mut h);
     let subject = Subject::Subagent(key.clone());
@@ -1292,23 +1292,11 @@ fn header_rewrite_invalidates_old_history_read_and_a_fresh_selection_recovers() 
     h.content(
         0,
         &key,
-        "after-rewrite",
+        "after-rename",
         ExecutionEvent::Text {
-            text: "AFTER HEADER REWRITE\n\n".to_owned(),
+            text: "AFTER THE RENAME\n\n".to_owned(),
         },
     );
-    h.cockpit.pump();
-    assert!(
-        !h.cockpit
-            .thread(thread)
-            .unwrap()
-            .activity()
-            .subject(&subject)
-            .unwrap()
-            .retained(),
-        "the pre-rewrite result cannot repopulate the cache"
-    );
-    assert!(h.cockpit.ensure_subject_history(thread, &subject).unwrap());
     pump_until(&mut h, |cockpit| {
         let child = cockpit
             .thread(thread)
@@ -1316,7 +1304,7 @@ fn header_rewrite_invalidates_old_history_read_and_a_fresh_selection_recovers() 
             .activity()
             .subject(&subject)
             .unwrap();
-        child.retained() && text(child.transcript()).contains("AFTER HEADER REWRITE")
+        child.retained() && text(child.transcript()).contains("AFTER THE RENAME")
     });
     let child = h
         .cockpit
@@ -1327,7 +1315,7 @@ fn header_rewrite_invalidates_old_history_read_and_a_fresh_selection_recovers() 
         .unwrap();
     assert_eq!(
         text(child.transcript()),
-        "FROZEN PREFIX 0\nAFTER HEADER REWRITE"
+        "FROZEN PREFIX 0\nAFTER THE RENAME"
     );
 }
 

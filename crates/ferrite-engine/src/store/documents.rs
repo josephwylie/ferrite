@@ -2,8 +2,8 @@
 //! settings, the accounts, and what Ferrite can learn again. Handing one
 //! to its lane never waits for the disk.
 
-use super::lanes::{read_file, Change, Save};
-use super::receipt::Receipt;
+use super::lanes::{read_file, Change};
+use super::receipt::{Receipt, Saved};
 use super::worker::lock;
 use super::Shared;
 use std::collections::VecDeque;
@@ -36,13 +36,12 @@ impl Documents {
     /// Refused at once where this process may not write the store.
     pub fn promise(&self, path: PathBuf, change: Change, after: Vec<Receipt>) -> io::Result<Receipt> {
         self.shared.writable()?;
-        let receipt = Receipt::pending();
-        let save = Save {
-            change,
-            after,
-            receipt: receipt.clone(),
-        };
-        self.shared.lanes.promise(&self.shared, path, save)?;
+        let document = path.clone();
+        let job = Box::new(move |ready: Saved| {
+            ready.map_err(io::Error::other)?;
+            change.make(&document)
+        });
+        let receipt = self.shared.lanes.promise(&self.shared, path, after, job)?;
         self.owe(receipt.clone());
         Ok(receipt)
     }
@@ -123,19 +122,19 @@ impl<T> Document<T> {
         Ok(())
     }
 
-    /// Take what the disk said since: whether it refused a change, and the
-    /// document went back to what the disk holds.
-    pub fn settle(&mut self) -> bool {
+    /// Take what the disk said since: why it refused a change, if it did, and
+    /// the document went back to what the disk holds.
+    pub fn settle(&mut self) -> Option<String> {
         while let Some((_, receipt)) = self.pending.front() {
             match receipt.poll() {
-                None => return false,
+                None => return None,
                 Some(Ok(())) => self.saved = self.pending.pop_front().expect("the front").0,
-                Some(Err(_)) => {
+                Some(Err(why)) => {
                     self.pending.clear();
-                    return true;
+                    return Some(why);
                 }
             }
         }
-        false
+        None
     }
 }

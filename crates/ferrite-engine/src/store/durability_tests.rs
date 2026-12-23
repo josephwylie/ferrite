@@ -1,7 +1,7 @@
 //! ADR 0009's mechanics: one writing process per store, how syncs order
 //! the log, and how repair and upgrade keep every committed byte.
 
-use super::compat_tests::{plant, scratch};
+use super::compat_tests::{amend, amend_parked, plant, scratch};
 use super::*;
 use ferrite_core::thread_log::LogRecord;
 
@@ -51,7 +51,7 @@ fn a_second_process_reads_the_store_but_never_writes_it() {
     assert_eq!(store.load(id).unwrap().prompt_texts(), vec!["hello"]);
     assert!(store.create(Provider::Claude, None, main()).is_err());
     assert!(store.writer(id).is_err());
-    assert!(store.set_title(id, "renamed".into(), None).is_err());
+    assert!(amend_parked(&store, id, |facts| facts.title = Some("renamed".into())).is_err());
     assert!(store.mark_open(id).is_err());
     assert!(store.delete(id).is_err());
     assert_eq!(fs::read(&log).unwrap(), before, "a read-only store wrote");
@@ -158,7 +158,7 @@ fn a_replaced_log_is_written_under_a_name_of_its_own() {
     drop(writer);
     // Someone else's temp file, in the way of a shared name.
     fs::create_dir(dir.join(id.to_string()).join("log.jsonl.tmp")).unwrap();
-    store.set_title(id, "renamed".into(), None).unwrap();
+    amend_parked(&store, id, |facts| facts.title = Some("renamed".into())).unwrap();
     assert_eq!(store.peek(id).unwrap().title.as_deref(), Some("renamed"));
 }
 
@@ -185,8 +185,8 @@ fn a_boundary_orders_the_log_without_a_full_sync() {
     let store = Store::open(scratch("sync-boundary")).unwrap();
     let (_, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
     let (barriers, full) = store.syncs();
-    writer.record_prompt("go").unwrap();
-    writer.record_event(&turn_end(), None).unwrap();
+    writer.record_prompt("go");
+    writer.record_event(&turn_end(), None);
     store.settle_all();
     assert_eq!(store.syncs(), (barriers + 1, full));
 }
@@ -200,7 +200,7 @@ fn a_written_log_is_fully_synced_within_the_interval() {
         .unwrap()
         .full_sync_every(std::time::Duration::from_millis(50));
     let (_, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
-    writer.record_event(&turn_end(), None).unwrap();
+    writer.record_event(&turn_end(), None);
     let (_, full) = store.syncs();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while store.syncs().1 == full {
@@ -216,12 +216,12 @@ fn a_written_log_is_fully_synced_within_the_interval() {
 fn a_full_flush_covers_what_barriers_only_ordered() {
     let store = Store::open(scratch("sync-park")).unwrap();
     let (_, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
-    writer.record_event(&turn_end(), None).unwrap();
+    writer.record_event(&turn_end(), None);
     store.settle_all();
     let (barriers, full) = store.syncs();
-    writer.flush_fully().unwrap();
+    writer.write_fully().unwrap();
     assert_eq!(store.syncs(), (barriers, full + 1));
-    writer.flush_fully().unwrap();
+    writer.write_fully().unwrap();
     assert_eq!(store.syncs(), (barriers, full + 1), "nothing new to sync");
 }
 
@@ -272,8 +272,8 @@ fn a_torn_tail_is_cut_off_in_place_and_read_once() {
         fs::read_to_string(dir.join("4").join(format!("log.damaged-{readable}.jsonl"))).unwrap(),
         r#"{"type":"text","te"#
     );
-    writer.record_prompt("after the crash").unwrap();
-    writer.flush().unwrap();
+    writer.record_prompt("after the crash");
+    writer.write_now().unwrap();
     assert_eq!(
         store.load(ThreadId::new(4)).unwrap().prompt_texts(),
         vec!["before the crash", "after the crash"]
@@ -418,16 +418,14 @@ fn long_thread(store: &Store, megabytes: usize) -> (ThreadId, ThreadWriter) {
             // Real turns pause; the worker syncs (and marks) in between.
             store.settle_all();
         }
-        writer.record_prompt(&format!("turn {turn}")).unwrap();
-        writer
-            .record_event(
-                &SessionEvent::TextDelta {
-                    text: "w".repeat(10_000),
-                },
-                None,
-            )
-            .unwrap();
-        writer.record_event(&turn_end(), None).unwrap();
+        writer.record_prompt(&format!("turn {turn}"));
+        writer.record_event(
+            &SessionEvent::TextDelta {
+                text: "w".repeat(10_000),
+            },
+            None,
+        );
+        writer.record_event(&turn_end(), None);
     }
     // The worker marks behind its barriers: let it catch up.
     store.settle_all();
@@ -449,18 +447,16 @@ fn an_amendment_appends_and_moves_no_earlier_byte() {
     let dir = scratch("amend-append");
     let store = Store::open(&dir).unwrap();
     let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
-    writer.record_prompt("hello").unwrap();
-    writer.record_event(&turn_end(), None).unwrap();
+    writer.record_prompt("hello");
+    writer.record_event(&turn_end(), None);
     let log = dir.join(id.to_string()).join("log.jsonl");
     let before = fs::read(&log).unwrap();
     #[cfg(unix)]
     let inode_before = inode(&log);
 
-    store
-        .set_title(id, "live".into(), Some(&mut writer))
-        .unwrap();
+    amend(&mut writer, |facts| facts.title = Some("live".into())).unwrap();
     drop(writer);
-    store.set_title(id, "parked".into(), None).unwrap();
+    amend_parked(&store, id, |facts| facts.title = Some("parked".into())).unwrap();
 
     assert!(fs::read(&log).unwrap().starts_with(&before));
     #[cfg(unix)]
@@ -495,7 +491,7 @@ fn peeks_amendments_and_reopens_read_only_the_tail_of_a_long_log() {
     assert!(size > 4_000_000);
     let bound = 2 * MARK_SPACING + 256 * 1024;
     let peek = || drop(store.peek(id).unwrap());
-    let rename = || store.set_title(id, "renamed".into(), None).unwrap();
+    let rename = || amend_parked(&store, id, |facts| facts.title = Some("renamed".into())).unwrap();
     let reopen = || drop(store.writer(id).unwrap());
     let acts: [(&str, &dyn Fn()); 3] = [
         ("peek", &peek),
@@ -522,18 +518,18 @@ fn a_change_after_a_provider_switch_never_undoes_it() {
     let dir = scratch("amend-after-switch");
     let store = Store::open(&dir).unwrap();
     let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
-    writer.record_prompt("hello").unwrap();
-    writer.record_event(&turn_end(), None).unwrap();
+    writer.record_prompt("hello");
+    writer.record_event(&turn_end(), None);
     store
         .hand_over(id, Provider::Codex, Some("gpt-5.4".into()), &mut writer)
         .unwrap();
-    store
-        .set_title(id, "after the switch".into(), Some(&mut writer))
-        .unwrap();
+    amend(&mut writer, |facts| facts.title = Some("after the switch".into())).unwrap();
     drop(writer);
-    store
-        .set_tuning(id, Some("gpt-5.5".into()), Some("high".into()), None)
-        .unwrap();
+    amend_parked(&store, id, |facts| {
+        facts.model = Some("gpt-5.5".into());
+        facts.effort = Some("high".into());
+    })
+    .unwrap();
 
     let meta = store.peek(id).unwrap();
     assert_eq!(meta.provider, Provider::Codex);
@@ -551,8 +547,8 @@ fn a_handover_line_alone_commits_the_switch() {
     let dir = scratch("handover-line");
     let store = Store::open(&dir).unwrap();
     let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
-    writer.record_prompt("hello").unwrap();
-    writer.record_event(&turn_end(), None).unwrap();
+    writer.record_prompt("hello");
+    writer.record_event(&turn_end(), None);
     store
         .hand_over(id, Provider::Codex, None, &mut writer)
         .unwrap();
@@ -581,21 +577,19 @@ fn a_failed_amendment_never_lands_later() {
     let dir = scratch("amend-failed");
     let store = Store::open(&dir).unwrap();
     let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
-    writer.record_prompt("hello").unwrap();
-    writer.record_event(&turn_end(), None).unwrap();
+    writer.record_prompt("hello");
+    writer.record_event(&turn_end(), None);
     let log = dir.join(id.to_string()).join("log.jsonl");
     let before = fs::read(&log).unwrap();
 
     store.faults().fail_commit.store(true, Ordering::SeqCst);
-    assert!(store
-        .set_title(id, "refused".into(), Some(&mut writer))
-        .is_err());
+    assert!(amend(&mut writer, |facts| facts.title = Some("refused".into())).is_err());
     store.faults().fail_commit.store(false, Ordering::SeqCst);
     assert_eq!(fs::read(&log).unwrap(), before, "taken back off the log");
 
-    writer.record_prompt("later").unwrap();
-    writer.record_event(&turn_end(), None).unwrap();
-    writer.flush_fully().unwrap();
+    writer.record_prompt("later");
+    writer.record_event(&turn_end(), None);
+    writer.write_fully().unwrap();
     assert!(!fs::read_to_string(&log).unwrap().contains("refused"));
     assert_eq!(store.peek(id).unwrap().title, None);
 }
@@ -610,17 +604,15 @@ fn a_failed_rollback_closes_the_writer_until_reopened() {
     let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
     store.faults().fail_commit.store(true, Ordering::SeqCst);
     store.faults().fail_rollback.store(true, Ordering::SeqCst);
-    assert!(store
-        .set_title(id, "stuck".into(), Some(&mut writer))
-        .is_err());
+    assert!(amend(&mut writer, |facts| facts.title = Some("stuck".into())).is_err());
     store.faults().fail_commit.store(false, Ordering::SeqCst);
     store.faults().fail_rollback.store(false, Ordering::SeqCst);
-    writer.record_prompt("after").unwrap();
-    assert!(writer.flush().is_err(), "closed to appends");
+    writer.record_prompt("after");
+    assert!(writer.write_now().is_err(), "closed to appends");
     drop(writer);
     let mut reopened = store.writer(id).unwrap();
-    reopened.record_prompt("after the reopen").unwrap();
-    reopened.flush().unwrap();
+    reopened.record_prompt("after the reopen");
+    reopened.write_now().unwrap();
     assert_eq!(
         store.load(id).unwrap().prompt_texts(),
         vec!["after the reopen"]
@@ -634,17 +626,15 @@ fn flushing_the_store_writes_every_log_past_one_that_fails() {
     use std::sync::atomic::Ordering;
     let dir = scratch("flush-past-a-failure");
     let store = Store::open(&dir).unwrap();
-    let (stuck, mut closed) = store.create(Provider::Claude, None, main()).unwrap();
+    let (_, mut closed) = store.create(Provider::Claude, None, main()).unwrap();
     let (id, mut open) = store.create(Provider::Claude, None, main()).unwrap();
     store.faults().fail_commit.store(true, Ordering::SeqCst);
     store.faults().fail_rollback.store(true, Ordering::SeqCst);
-    assert!(store
-        .set_title(stuck, "stuck".into(), Some(&mut closed))
-        .is_err());
+    assert!(amend(&mut closed, |facts| facts.title = Some("stuck".into())).is_err());
     store.faults().fail_commit.store(false, Ordering::SeqCst);
     store.faults().fail_rollback.store(false, Ordering::SeqCst);
-    closed.record_prompt("never written").unwrap();
-    open.record_prompt("buffered").unwrap();
+    closed.record_prompt("never written");
+    open.record_prompt("buffered");
 
     assert!(store.flush().is_err(), "the closed log's failure");
     let log = dir.join(id.to_string()).join("log.jsonl");
@@ -659,25 +649,21 @@ fn marks_restate_the_facts_and_change_nothing_a_reader_sees() {
     let dir = scratch("marks-derived");
     let store = Store::open(&dir).unwrap();
     let (id, mut writer) = long_thread(&store, 2);
-    store
-        .set_title(id, "midway".into(), Some(&mut writer))
-        .unwrap();
+    amend(&mut writer, |facts| facts.title = Some("midway".into())).unwrap();
     for turn in 0..150 {
         if turn % 25 == 0 {
             store.settle_all();
         }
-        writer.record_prompt(&format!("more {turn}")).unwrap();
-        writer
-            .record_event(
-                &SessionEvent::TextDelta {
-                    text: "m".repeat(10_000),
-                },
-                None,
-            )
-            .unwrap();
-        writer.record_event(&turn_end(), None).unwrap();
+        writer.record_prompt(&format!("more {turn}"));
+        writer.record_event(
+            &SessionEvent::TextDelta {
+                text: "m".repeat(10_000),
+            },
+            None,
+        );
+        writer.record_event(&turn_end(), None);
     }
-    writer.flush_fully().unwrap();
+    writer.write_fully().unwrap();
     drop(writer);
     let log = dir.join(id.to_string()).join("log.jsonl");
     let all = lines(&log);
@@ -789,19 +775,17 @@ fn a_parked_thread_s_counts_come_from_its_tail() {
     let store = Store::open(&dir).unwrap();
     let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
     for text in ["one", "two", "three"] {
-        writer.record_prompt(text).unwrap();
+        writer.record_prompt(text);
     }
-    writer
-        .record_event(
-            &SessionEvent::ConversationReset {
-                session_id: "s-2".into(),
-            },
-            None,
-        )
-        .unwrap();
-    writer.record_prompt("four").unwrap();
+    writer.record_event(
+        &SessionEvent::ConversationReset {
+            session_id: "s-2".into(),
+        },
+        None,
+    );
+    writer.record_prompt("four");
     writer.note_subagents(4);
-    writer.flush_fully().unwrap();
+    writer.write_fully().unwrap();
     let summary = store.peek(id).unwrap().summary.unwrap();
     assert_eq!(
         (summary.turns, summary.prompted, summary.subagents),
@@ -809,8 +793,8 @@ fn a_parked_thread_s_counts_come_from_its_tail() {
     );
 
     // After the last mark: counted from the lines that follow it.
-    writer.record_prompt("five").unwrap();
-    writer.record_event(&turn_end(), None).unwrap();
+    writer.record_prompt("five");
+    writer.record_event(&turn_end(), None);
     let summary = store.peek(id).unwrap().summary.unwrap();
     assert_eq!((summary.turns, summary.subagents), (2, Some(4)));
     assert_eq!(store.load(id).unwrap().prompt_texts().len(), 2);
@@ -836,14 +820,13 @@ fn tail_counts_agree_with_a_full_load() {
                             session_id: format!("s-{step}"),
                         },
                         None,
-                    )
-                    .unwrap(),
-                1 => writer.flush_fully().unwrap(),
-                2 => writer.record_event(&turn_end(), None).unwrap(),
-                _ => writer.record_prompt(&format!("p{step}")).unwrap(),
+                    ),
+                1 => writer.write_fully().unwrap(),
+                2 => writer.record_event(&turn_end(), None),
+                _ => writer.record_prompt(&format!("p{step}")),
             }
         }
-        writer.flush().unwrap();
+        writer.write_now().unwrap();
         let summary = store.peek(id).unwrap().summary.unwrap();
         let snapshot = store.load(id).unwrap();
         assert_eq!(summary.turns, snapshot.prompt_texts().len(), "seed {seed}");
@@ -886,7 +869,7 @@ fn an_old_parked_log_is_counted_once_and_the_count_survives_its_upgrade() {
     assert!(dir.join(SUMMARIES).is_file());
 
     // The first rename upgrades the log; its mark keeps the count.
-    store.set_title(id, "renamed".into(), None).unwrap();
+    amend_parked(&store, id, |facts| facts.title = Some("renamed".into())).unwrap();
     let upgraded = store.summary(id, count).unwrap();
     assert_eq!((upgraded.turns, upgraded.subagents), (2, Some(3)));
     assert_eq!(replays.get(), 1);
@@ -899,7 +882,7 @@ fn a_parked_lock_check_reads_only_the_tail() {
     let dir = scratch("summary-lock");
     let store = Store::open(&dir).unwrap();
     let (id, mut writer) = long_thread(&store, 3);
-    writer.flush_fully().unwrap();
+    writer.write_fully().unwrap();
     drop(writer);
     let read = store.bytes_read();
     assert!(store.prompted(id).unwrap());
@@ -917,8 +900,8 @@ fn a_boundary_never_waits_for_its_sync() {
     *worker::lock(&store.faults().sync_delay) = std::time::Duration::from_millis(400);
     let (barriers, _) = store.syncs();
     let started = std::time::Instant::now();
-    writer.record_prompt("go").unwrap();
-    writer.record_event(&turn_end(), None).unwrap();
+    writer.record_prompt("go");
+    writer.record_event(&turn_end(), None);
     assert!(started.elapsed() < std::time::Duration::from_millis(150));
     assert_eq!(
         store.load(id).unwrap().prompt_texts(),
@@ -965,14 +948,12 @@ fn a_panic_rescue_writes_what_writers_hold() {
     let dir = scratch("rescue");
     let store = Store::open(&dir).unwrap();
     let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
-    writer
-        .record_event(
-            &SessionEvent::TextDelta {
-                text: "mid-turn".into(),
-            },
-            None,
-        )
-        .unwrap();
+    writer.record_event(
+        &SessionEvent::TextDelta {
+            text: "mid-turn".into(),
+        },
+        None,
+    );
     assert!(store.load(id).unwrap().inputs().is_empty(), "only buffered");
     store.rescue();
     assert_eq!(
@@ -995,7 +976,7 @@ fn a_flush_writes_what_writers_hold() {
     let said = SessionEvent::TextDelta {
         text: "mid-turn".into(),
     };
-    writer.record_event(&said, None).unwrap();
+    writer.record_event(&said, None);
     assert!(store.load(id).unwrap().inputs().is_empty(), "only buffered");
     let flushing = store.clone();
     let (done, flushed) = std::sync::mpsc::channel();
@@ -1003,7 +984,7 @@ fn a_flush_writes_what_writers_hold() {
     let flushed = flushed.recv_timeout(std::time::Duration::from_secs(10));
     flushed.expect("the flush ends").unwrap();
     assert_eq!(store.load(id).unwrap().inputs(), vec![Input::Event(said)]);
-    writer.record_prompt("again").unwrap();
+    writer.record_prompt("again");
     drop(writer);
 }
 
@@ -1019,10 +1000,8 @@ fn an_amendment_never_waits_for_the_drive() {
     store.settle_all();
     *worker::lock(&store.faults().sync_delay) = std::time::Duration::from_millis(400);
     let started = std::time::Instant::now();
-    store
-        .set_title(id, "live".into(), Some(&mut writer))
-        .unwrap();
-    store.set_title(parked, "parked".into(), None).unwrap();
+    amend(&mut writer, |facts| facts.title = Some("live".into())).unwrap();
+    amend_parked(&store, parked, |facts| facts.title = Some("parked".into())).unwrap();
     assert!(started.elapsed() < std::time::Duration::from_millis(250));
     assert_eq!(store.peek(id).unwrap().title.as_deref(), Some("live"));
     assert_eq!(store.peek(parked).unwrap().title.as_deref(), Some("parked"));
@@ -1050,8 +1029,9 @@ fn reads_on_another_thread_never_deadlock_with_writes() {
     });
     let started = std::time::Instant::now();
     while started.elapsed() < std::time::Duration::from_millis(500) {
-        writer.record_prompt("again").unwrap();
-        writer.record_event(&turn_end(), None).unwrap();
+        writer.record_prompt("again");
+        writer.record_event(&turn_end(), None);
+        writer.write_now().unwrap();
     }
     done.store(true, std::sync::atomic::Ordering::Relaxed);
     reading.join().unwrap();
@@ -1065,8 +1045,8 @@ fn deleting_a_parking_thread_lets_go_of_its_log() {
     let dir = scratch("delete-parking");
     let store = Store::open(&dir).unwrap();
     let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
-    writer.record_prompt("hello").unwrap();
-    writer.record_event(&turn_end(), None).unwrap();
+    writer.record_prompt("hello");
+    writer.record_event(&turn_end(), None);
     *worker::lock(&store.faults().sync_delay) = std::time::Duration::from_millis(300);
     writer.park();
     store.delete(id).unwrap();
@@ -1077,7 +1057,7 @@ fn deleting_a_parking_thread_lets_go_of_its_log() {
         worker
             .held()
             .iter()
-            .all(|writer| worker::lock(writer).path != path),
+            .all(|log| log.path() != path),
         "a writer still holds the deleted Thread's log"
     );
     assert!(!dir.join(id.to_string()).exists());
@@ -1090,12 +1070,12 @@ fn a_thinking_estimate_is_never_logged() {
     let dir = scratch("thinking-estimate");
     let store = Store::open(&dir).unwrap();
     let (id, mut writer) = store.create(Provider::Claude, None, main()).unwrap();
-    writer.record_prompt("think").unwrap();
+    writer.record_prompt("think");
     let thinking = SessionEvent::ThinkingTokens { estimated: 1_400 };
     assert_eq!(LogRecord::of(&Input::Event(thinking.clone()), None), None);
-    writer.record_event(&thinking, None).unwrap();
-    writer.record_event(&turn_end(), None).unwrap();
-    writer.flush_fully().unwrap();
+    writer.record_event(&thinking, None);
+    writer.record_event(&turn_end(), None);
+    writer.write_fully().unwrap();
     drop(writer);
     let log = lines(&dir.join(id.to_string()).join("log.jsonl"));
     assert!(log.iter().all(|line| !line.contains("1400")), "{log:?}");

@@ -342,7 +342,7 @@ impl Run {
     /// generations and client ids made alike (`normal`).
     fn seen(&mut self) -> Value {
         let engine = &mut self.engine;
-        engine.threads.get_mut(&self.thread).unwrap().writer.flush().unwrap();
+        engine.threads.get_mut(&self.thread).unwrap().writer.write_now().unwrap();
         let published = &engine.published[&self.thread];
         json!({
             "state": normal(serde_json::to_value(engine.thread_state(self.thread)).unwrap()),

@@ -29,7 +29,7 @@ use ferrite_core::protocol::{
 };
 use ferrite_core::provider::Provider;
 use ferrite_core::roster::DraftId;
-use ferrite_engine::store::{Receipt, Store};
+use ferrite_engine::store::Store;
 use ferrite_core::transcript::Input;
 use ferrite_core::{MachineId, MachineKey, ThreadId, ThreadKey};
 use ferrite_reviewr::ferrite::{Bases, FileSides, Read};
@@ -85,6 +85,15 @@ pub(super) struct InProcess {
 }
 
 impl InProcess {
+    /// What was asked is done by the time it is answered: no other window
+    /// waits on this one's disk.
+    fn await_changes(&mut self) {
+        while self.engine.saves_a_change() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            self.engine.pump();
+        }
+    }
+
     fn new(engine: Engine) -> Self {
         Self {
             engine,
@@ -194,8 +203,8 @@ impl Link for InProcess {
     fn execute(&mut self, op: Op) -> Executed {
         drop(self.engine.owed());
         let executed = self.engine.execute(&commanded(op));
-        let saved = self.engine.owed().iter().try_for_each(Receipt::wait);
-        self.engine.settle_saves();
+        let saved = self.engine.await_saves();
+        self.await_changes();
         replied(executed.and_then(|done| match saved {
             Ok(()) => Ok(done),
             Err(message) => Err(WireError { code: ErrorCode::Failed, message }),
@@ -276,6 +285,7 @@ impl Link for InProcess {
 
     fn pump(&mut self) {
         self.engine.pump();
+        self.await_changes();
     }
 
     fn sweep(&mut self) -> Vec<ferrite_core::memory::Restart> {

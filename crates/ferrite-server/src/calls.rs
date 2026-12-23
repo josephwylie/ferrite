@@ -21,7 +21,6 @@ use ferrite_engine::api::{
 use ferrite_core::checkout::WorkspaceChoice;
 use ferrite_core::drive::Action;
 use ferrite_engine::engine::{Launch, ReadBack};
-use ferrite_core::header::LoadError;
 use ferrite_core::protocol::{Done, Op, ProjectAction, ServerMessage, WireAnswer};
 use ferrite_core::provider::Provider;
 use ferrite_core::runtime_mode::RuntimeMode;
@@ -838,13 +837,13 @@ impl Server {
         &mut self,
         caller: CallerId,
         request: String,
-        read_back: std::io::Result<ReadBack>,
+        read_back: ReadBack,
         answer_with: impl FnOnce(&ferrite_core::transcript::Transcript) -> Value + Send + 'static,
     ) {
         let (answer, answered) = ferrite_core::doorbell::channel();
         std::thread::spawn(move || {
             ferrite_core::spawn::serve_the_operator();
-            let read = read_back.map_err(LoadError::Io).and_then(ReadBack::read);
+            let read = read_back.read();
             let reply = match &read {
                 Ok(read) => Ok(answer_with(read.view().main().transcript())),
                 Err(error) => Err(ApiError::new(

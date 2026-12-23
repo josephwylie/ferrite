@@ -63,6 +63,7 @@ fn a_thread_whose_log_does_not_read_is_deleted_with_its_directory() {
 
     engine.delete(damaged).unwrap();
     engine.delete(emptied).unwrap();
+    engine.await_saves().unwrap();
 
     assert!(!files(damaged).exists(), "the damaged log's directory is gone");
     assert!(!files(emptied).exists(), "and the emptied one's");
@@ -80,13 +81,15 @@ fn a_thread_whose_files_cannot_go_is_not_deleted() {
     assert_eq!(listed(&mut engine), Some(vec![thread]));
     let held = Pinned::new(&store, thread).unwrap();
 
-    assert!(engine.delete(thread).is_err());
+    engine.delete(thread).unwrap();
+    assert!(engine.await_saves().is_err());
     assert!(log.exists(), "its log stays");
     assert_eq!(engine.store.thread_ids().unwrap(), vec![thread]);
     assert_eq!(listed(&mut engine), None, "its row stands");
 
     drop(held);
     engine.delete(thread).unwrap();
+    engine.await_saves().unwrap();
     assert!(!log.exists());
     assert_eq!(listed(&mut engine), Some(vec![]));
 }
