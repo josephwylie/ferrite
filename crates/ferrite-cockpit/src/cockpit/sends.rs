@@ -16,6 +16,12 @@
 //! again (`send_again`) goes the same way, with no draft to settle: what
 //! follows it hears where it went.
 //!
+//! None overtakes one before it that no agent got: when one comes back,
+//! those behind it come back too, in that order. Escape and Stop, pressed
+//! before the Server says it took one, take back that one, if the Server has
+//! not sent it yet, and all behind it (`stop`). Behind a running turn both
+//! mean "stop, then do these", there as here, and take none back.
+//!
 //! A draft can go while its files upload. It stands in the chat meanwhile
 //! (`Sends::landing`), asked of nobody, and what is sent after it waits
 //! behind it. Once its files land it is asked, once; an upload that fails
@@ -80,9 +86,18 @@ struct Outgoing {
     /// Its id in the chat, when it waits there for files to land: its own,
     /// or those of a draft ahead of it.
     shown: Option<Rc<str>>,
-    /// The Server was asked to take it: it is no longer the window's to
-    /// give back.
-    asked: bool,
+    asked: Asked,
+}
+
+/// Whether the Server was asked to take a prompt: it is no longer the
+/// window's to give back then.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    No,
+    /// To start a turn with it.
+    ToSend,
+    /// To steer the running turn with it, or queue it behind that.
+    ToQueue,
 }
 
 impl Outgoing {
@@ -119,12 +134,32 @@ impl Sends {
     /// `thread`'s oldest prompt on its way, to ask, unless its files are
     /// still landing. With none left, the Thread has none on its way.
     fn next(&mut self, thread: ThreadKey) -> Option<(String, FollowUp)> {
-        let Some(next) = self.on_the_way.get_mut(&thread).and_then(VecDeque::front_mut) else {
+        let Some(next) = self.on_the_way.get(&thread).and_then(VecDeque::front) else {
             self.on_the_way.remove(&thread);
             return None;
         };
-        next.asked = !next.landing();
-        next.asked.then(|| (next.text.clone(), next.follow_up))
+        (!next.landing()).then(|| (next.text.clone(), next.follow_up))
+    }
+
+    /// The Server was asked for `thread`'s oldest prompt on its way.
+    fn ask(&mut self, thread: ThreadKey, asked: Asked) {
+        if let Some(next) = self.on_the_way.get_mut(&thread).and_then(VecDeque::front_mut) {
+            next.asked = asked;
+        }
+    }
+
+    /// Take `thread`'s prompts on their way that no Server was asked for.
+    fn take_unasked(&mut self, thread: ThreadKey) -> Vec<Outgoing> {
+        let Some(waiting) = self.on_the_way.get_mut(&thread) else {
+            return Vec::new();
+        };
+        let asked = waiting.iter().take_while(|outgoing| outgoing.asked != Asked::No).count();
+        waiting.split_off(asked).into()
+    }
+
+    /// Whether `thread`'s oldest prompt on its way is to start a turn.
+    fn starts_a_turn(&self, thread: ThreadKey) -> bool {
+        self.on_the_way.get(&thread).and_then(VecDeque::front).is_some_and(|next| next.asked == Asked::ToSend)
     }
 
     /// `thread`'s drafts that wait for files to land, as its chat shows
@@ -156,7 +191,7 @@ impl Sends {
     /// Whether `thread`'s prompt `at` is a draft not asked of the Server.
     fn can_take_back(&self, thread: ThreadKey, at: usize) -> bool {
         self.on_the_way.get(&thread).and_then(|waiting| waiting.get(at)).is_some_and(|outgoing| {
-            matches!(outgoing.from, Origin::Composer { .. }) && !outgoing.asked
+            matches!(outgoing.from, Origin::Composer { .. }) && outgoing.asked == Asked::No
         })
     }
 
@@ -310,6 +345,14 @@ enum Answered {
     Queued(Admission),
 }
 
+impl Answered {
+    /// Whether the Thread has the prompt, and so what follows it may go.
+    fn taken(&self) -> bool {
+        let (Self::Sent(admission) | Self::Queued(admission)) = self;
+        matches!(admission, Admission::Delivered | Admission::Held)
+    }
+}
+
 /// A send's answer as an admission: a link that went before it answered
 /// leaves the prompt unconfirmed.
 pub(super) fn admission(answer: std::io::Result<Admission>) -> Admission {
@@ -330,7 +373,7 @@ impl CockpitView {
     ) {
         let landing = draft.landing();
         let from = Origin::Composer { draft, cited };
-        self.send_in_turn(thread, Outgoing { text, follow_up, from, shown: None, asked: false }, cx);
+        self.send_in_turn(thread, Outgoing { text, follow_up, from, shown: None, asked: Asked::No }, cx);
         if landing {
             self.keep_draft(PaneIdentity::Thread(thread), cx);
             self.save_drafts(cx);
@@ -444,7 +487,7 @@ impl CockpitView {
             follow_up: self.prefs.settings.follow_up,
             from: Origin::Replay(Box::new(then)),
             shown: None,
-            asked: false,
+            asked: Asked::No,
         };
         self.send_in_turn(thread, outgoing, cx);
     }
@@ -469,6 +512,7 @@ impl CockpitView {
             .thread(thread)
             .is_some_and(|open| open.needs_queue())
         {
+            self.sends.ask(thread, Asked::ToQueue);
             let queued = self.cockpit.update(cx, |cockpit, _| cockpit.follow_up(thread, text, follow_up));
             self.when_answered(
                 queued,
@@ -476,6 +520,7 @@ impl CockpitView {
                 cx,
             );
         } else {
+            self.sends.ask(thread, Asked::ToSend);
             let sent = self.cockpit.update(cx, |cockpit, _| cockpit.send(thread, text));
             self.when_answered(
                 sent,
@@ -491,6 +536,7 @@ impl CockpitView {
         let Some(Outgoing { from, follow_up, .. }) = self.sends.answered(thread) else {
             return;
         };
+        let taken = answered.taken();
         match from {
             Origin::Composer { draft, cited } => {
                 self.sent_draft(thread, draft, cited, follow_up, answered, cx)
@@ -500,11 +546,35 @@ impl CockpitView {
                 then(self, handoff, cx);
             }
         }
+        if !taken {
+            self.return_unasked(thread, cx);
+        }
         // A copy on disk of what the Server has now would come back as unsent.
         if self.keep_unsettled(cx) {
             self.save_drafts(cx);
         }
         self.ask_next_send(thread, cx);
+    }
+
+    /// Stop `thread`'s turn, or the prompt that is to start one.
+    pub(super) fn stop(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
+        self.cockpit.update(cx, |cockpit, _| cockpit.interrupt(thread));
+        if self.sends.starts_a_turn(thread) {
+            self.return_unasked(thread, cx);
+            self.save_drafts(cx);
+        }
+    }
+
+    /// The prompts of `thread` no Server was asked for go to no agent: each
+    /// draft is the Composer's again, in the order sent, and what follows a
+    /// prompt sent again hears that it was not.
+    fn return_unasked(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
+        for Outgoing { from, .. } in self.sends.take_unasked(thread) {
+            match from {
+                Origin::Composer { draft, .. } => self.return_send(thread, draft, cx),
+                Origin::Replay(then) => then(self, Err("The prompt before it was not sent.".into()), cx),
+            }
+        }
     }
 
     /// Settle the Composer's `draft` against its answer, and follow an
@@ -1043,7 +1113,7 @@ impl CockpitView {
             match &selected {
                 ferrite_core::activity::Subject::Main => {
                     if self.cockpit.read(cx).thread(thread).is_some_and(|open| turn_running(&open)) {
-                        self.cockpit.update(cx, |cockpit, _| cockpit.interrupt(thread));
+                        self.stop(thread, cx);
                     }
                 }
                 ferrite_core::activity::Subject::Subagent(key) => {

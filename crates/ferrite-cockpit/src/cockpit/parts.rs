@@ -231,7 +231,7 @@ impl CockpitView {
                 window.focus(&composer.read(cx).focus_handle(cx), cx);
                 match identity.thread() {
                     Some(thread) => {
-                        self.cockpit.update(cx, |cockpit, _| cockpit.interrupt(thread));
+                        self.stop(thread, cx);
                         self.facts.acted(self.cockpit.read(cx), thread);
                     }
                     // A draft's first send, as Escape stops it: the prompt

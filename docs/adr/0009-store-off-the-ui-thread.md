@@ -195,6 +195,10 @@ with no turn running, whether it took a prompt. Those come back with the
 Notice. Escape and Stop take a prompt back sooner, while no turn runs ahead of
 it: whoever sent it hears that it was stopped, and has it as it was.
 
+A window asks for one prompt of a Thread at a time, so more can wait there
+behind a save. They never overtake it: a prompt that comes back brings those
+behind it back too, in order.
+
 **The id makes a replay safe.** The held line, the agent's history and the
 `prompt` line share it. A held line is open until a `prompt` or a
 `prompts_let_go` line names its id (`HeldPrompts`). A rewind or a reset does

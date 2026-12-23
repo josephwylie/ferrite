@@ -4,8 +4,9 @@
 use super::*;
 use ferrite_core::disk::slow;
 
-/// Send a prompt to a Thread on box whose disk does not save it, `stop` it,
-/// and let the disk go on.
+/// Send two prompts to a Thread on box whose disk does not save the first,
+/// `stop`, and let the disk go on. The second waits in the window for the
+/// first, and goes to no agent without it.
 fn stopped_during_its_save(name: &str, cx: &mut TestAppContext, stop: fn(&mut gpui::VisualTestContext)) {
     bind_production_keys(cx);
     let (mut core, _fake, machines, agents) = two_machines(name, 1);
@@ -22,17 +23,21 @@ fn stopped_during_its_save(name: &str, cx: &mut TestAppContext, stop: fn(&mut gp
     until(cx, |cx| {
         view.read_with(cx, |view, cx| view.cockpit.read(cx).thread(theirs).is_some_and(|open| !open.queue().is_empty()))
     });
+    prompt(&view, theirs, "and this", cx);
+    assert_eq!(view.read_with(cx, |view, _| view.sends.on_the_way(theirs)), 2);
     stop(cx);
     let composer = view.read_with(cx, |view, cx| view.panes[view.index_of(PaneIdentity::Thread(theirs)).unwrap()].read(cx).composer.clone());
-    until(cx, |cx| composer.read_with(cx, |composer, _| composer.text() == "stop this"));
+    until(cx, |cx| composer.read_with(cx, |composer, _| composer.text() == "stop this\n\nand this"));
     slow::crash_after(None);
 
     composer.update(cx, |composer, cx| composer.set(String::new(), cx));
     prompt(&view, theirs, "go on", cx);
     until(cx, |_| agents.sent("go on"));
-    assert!(!agents.sent("stop this"), "it was stopped before its agent had it");
+    for stopped in ["stop this", "and this"] {
+        assert!(!agents.sent(stopped), "{stopped:?} was stopped before its agent had it");
+    }
     until(cx, |cx| view.read_with(cx, |view, _| view.sends.held(theirs) == 0));
-    assert_eq!(composer.read_with(cx, |composer, _| composer.text().to_string()), "", "it came back once");
+    assert_eq!(composer.read_with(cx, |composer, _| composer.text().to_string()), "", "they came back once");
 }
 
 #[gpui::test]
