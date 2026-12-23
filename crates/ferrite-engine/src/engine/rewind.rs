@@ -474,6 +474,12 @@ impl Rewinding {
         Ok(true)
     }
 
+    /// Whether the words of its prompt are being read, as `knows_its_prompt`
+    /// last saw it.
+    pub(super) fn reads_its_prompt(&self) -> bool {
+        matches!(self.prompt, Some(Prompt::Read(_)))
+    }
+
     fn text(&self) -> Option<&str> {
         match self.prompt.as_ref()? {
             Prompt::Known(text) => Some(text),
