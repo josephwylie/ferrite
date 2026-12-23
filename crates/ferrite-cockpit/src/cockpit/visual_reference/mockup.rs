@@ -1142,6 +1142,7 @@ impl Pr {
             created_at: ago(age),
             is_resolved: resolved,
             is_outdated: false,
+            thread: None,
             replies: Vec::new(),
         };
         let retries = |age, resolved| finding("89-91", RETRIES, age, resolved);
@@ -1186,6 +1187,7 @@ impl Pr {
                         created_at: ago(4 * MINUTE),
                         is_resolved: false,
                         is_outdated: false,
+                        thread: None,
                         replies: Vec::new(),
                     },
                     popped,
@@ -1243,6 +1245,7 @@ impl Pr {
             base_ref: "main".into(),
             merge,
             merging: Default::default(),
+            viewer_is_author: false,
             sync,
             checks,
             comments,
