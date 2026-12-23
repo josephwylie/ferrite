@@ -408,6 +408,7 @@ impl Activity {
     pub(super) fn alone(page: Page, since: Vec<Line>) -> Alone {
         let goes_on = page.goes_on();
         let mut alone = Self::placed(ActivityLimits::NONE);
+        alone.alone = true;
         let Stretch {
             standing,
             before,

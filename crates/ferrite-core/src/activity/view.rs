@@ -11,12 +11,14 @@ impl<'a> ActivityView<'a> {
     pub fn canonical_subject(self, subject: &Subject) -> Subject {
         self.activity.resolve_subject(subject)
     }
-    /// Whether a prompt went out under `id` (its `prompt_id`), as far back
-    /// as the Activity still holds.
+    /// Whether a prompt went out under `id` (its `prompt_id`): one whose row
+    /// was let go of, and one a rewind took back since, among them.
     pub fn sent_prompt(self, id: &str) -> bool {
-        self.activity.main.records.iter().rev().any(|record| {
+        let main = &self.activity.main;
+        let observed = main.records.iter().rev().any(|record| {
             matches!(&record.input, Input::PromptObservation { prompt_id: Some(sent), .. } if sent == id)
-        })
+        });
+        observed || main.gone.sent(id)
     }
     pub fn main(self) -> SubjectView<'a> {
         SubjectView {

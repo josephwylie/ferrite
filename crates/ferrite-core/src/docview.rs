@@ -4,9 +4,11 @@
 //! A cell's size is the whole input, so resizing the grid re-renders every
 //! Pane at the altitude its cell can carry.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
-use crate::transcript::{Row, ToolBlock, ToolState, Transcript};
+use crate::transcript::{BlockId, Row, ToolBlock, ToolState, Transcript};
 
 /// What L2 shows: the Thread's work, without reading the Thread.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -94,21 +96,82 @@ impl Instruments {
 
 /// Every file `rows` changed, in first-touch order.
 pub fn changed_files(rows: &[Row]) -> Vec<FileChange> {
-    let mut changed: Vec<FileChange> = Vec::new();
-    for (path, added, removed) in rows.iter().flat_map(|row| row.changed()) {
-        match changed.iter_mut().find(|file| file.path == path) {
-            Some(file) => {
-                file.added += added;
-                file.removed += removed;
+    let mut changed = Changed::default();
+    changed.hear(rows.iter().copied());
+    changed.files()
+}
+
+/// The files that rows changed, whatever order the rows come in.
+#[derive(Default)]
+pub(crate) struct Changed<'a> {
+    files: HashMap<&'a str, (Touch, FileStat)>,
+    /// How many of the Thread's Subjects came before the one being told.
+    subject: usize,
+}
+
+/// The first change of a file: whose it is, its row, and which of the row's.
+type Touch = (usize, BlockId, usize);
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct FileStat {
+    added: usize,
+    removed: usize,
+}
+
+/// `Changed`, of rows that are told of again and again.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Tallied(Vec<(String, BlockId, usize, FileStat)>);
+
+impl<'a> Changed<'a> {
+    /// What comes next is of the next Subject, whose files follow.
+    pub(crate) fn next_subject(&mut self) {
+        self.subject += 1;
+    }
+
+    pub(crate) fn hear(&mut self, rows: impl Iterator<Item = Row<'a>>) {
+        for row in rows {
+            for (nth, (path, added, removed)) in row.changed().into_iter().enumerate() {
+                self.add(path, row.id(), nth, FileStat { added, removed });
             }
-            None => changed.push(FileChange {
+        }
+    }
+
+    pub(crate) fn hear_tally(&mut self, tallied: &'a Tallied) {
+        for (path, row, nth, stat) in &tallied.0 {
+            self.add(path, *row, *nth, *stat);
+        }
+    }
+
+    fn add(&mut self, path: &'a str, row: BlockId, nth: usize, more: FileStat) {
+        let touch = (self.subject, row, nth);
+        let (first, stat) = self.files.entry(path).or_insert((touch, FileStat::default()));
+        *first = touch.min(*first);
+        stat.added += more.added;
+        stat.removed += more.removed;
+    }
+
+    fn in_order(self) -> Vec<(&'a str, Touch, FileStat)> {
+        let files = self.files.into_iter();
+        let mut files: Vec<_> = files.map(|(path, (first, stat))| (path, first, stat)).collect();
+        files.sort_unstable_by_key(|(_, first, _)| *first);
+        files
+    }
+
+    pub(crate) fn files(self) -> Vec<FileChange> {
+        let files = self.in_order().into_iter();
+        files
+            .map(|(path, _, FileStat { added, removed })| FileChange {
                 path: path.to_owned(),
                 added,
                 removed,
-            }),
-        }
+            })
+            .collect()
     }
-    changed
+
+    pub(crate) fn tallied(self) -> Tallied {
+        let files = self.in_order().into_iter();
+        Tallied(files.map(|(path, (_, row, nth), stat)| (path.to_owned(), row, nth, stat)).collect())
+    }
 }
 
 /// How the newest test run of `rows` ended. A Pane flying a stale red flag is

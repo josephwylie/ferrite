@@ -486,3 +486,53 @@ fn a_log_that_could_not_be_read_is_read_anew() {
     thread.serve();
     thread.reloads();
 }
+
+/// A Subagent whose turn was cut short waits to hear how long it took, which
+/// is of that turn's end and of nothing it thought before.
+#[test]
+fn a_subagent_cut_short_opens_the_thread_without_what_it_thought() {
+    let mut thread = Thread::of(1, u64::MAX);
+    thread.hear(agent_does(None, ExecutionEvent::ThinkingDelta { text: "word ".repeat(20_000) }));
+    thread.hear(agent_says("so"));
+    let cut_short = ExecutionEvent::TurnEnded {
+        outcome: ferrite_core::TurnOutcome::Interrupted,
+        cost_usd: None,
+    };
+    thread.hear(agent_does(None, cut_short));
+
+    let live = thread.writer.live(&thread.whole);
+    let opening = thread.history.opening(Some(live)).unwrap();
+    let long = serde_json::to_vec(&opening).unwrap().len();
+    assert!(long < 10_000, "{long} bytes");
+
+    thread.reader = Reader::open(opening);
+    let Subject::Subagent(key) = agent() else { unreachable!() };
+    thread.hear(Input::Event(SessionEvent::Activity(ActivityEvent::CompletionObservation {
+        subject: Subject::Subagent(key),
+        elapsed_ms: 7_000,
+        completed_at: "7:41 pm".into(),
+        input_tokens: None,
+        output_tokens: None,
+    })));
+    let agent = thread.reader.view().subject(&agent()).unwrap();
+    let ends: Vec<_> = agent.rows().into_iter().filter_map(|row| row.worked_ms()).collect();
+    assert_eq!(ends, [7_000]);
+    assert!(!agent.rows().iter().any(|row| row.completed()), "it is the one cut short");
+}
+
+#[test]
+fn a_prompt_whose_row_was_let_go_of_was_sent_all_the_same() {
+    let mut thread = Thread::of(3, 1);
+    thread.hear(Input::Prompt("once".into()));
+    let observed = Input::PromptObservation { sent_at: "7:31 pm".into(), prompt_id: Some("sent-1".into()) };
+    thread.hear(observed);
+    for turn in 3..9 {
+        thread.hear(Input::Prompt(format!("ask {turn}")));
+        thread.hear(says("answer", turn));
+    }
+    let opened = Reader::open(thread.history.opening(None).unwrap());
+    let rows = opened.rows(&Subject::Main).len();
+    assert!(rows < 4, "its page has the last rows alone, not {rows}");
+    assert!(opened.view().sent_prompt("sent-1"));
+    assert!(!opened.view().sent_prompt("sent-2"));
+}

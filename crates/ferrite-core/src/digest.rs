@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::activity::{ActivityView, Subject};
-use crate::docview::{latest_tests, FileChange, Tests};
+use crate::docview::{latest_tests, Changed, FileChange, Tests};
 use crate::progress::ROW_CHARS;
 use crate::protocol::{PendingEntry, WireHandle, WireOutcome, WireStatus, WireSubject};
 use crate::transcript::{final_answer, Block, Body, Row, Span, Status, Tally, Transcript};
@@ -378,11 +378,12 @@ fn active_ms(rows: &[Row]) -> Option<i64> {
 fn changed_files(activity: ActivityView<'_>) -> Vec<FileChange> {
     let agents = activity.children().into_iter();
     let agents = agents.filter_map(|agent| activity.subject(&agent.subject()));
-    let rows: Vec<Row> = std::iter::once(activity.main())
-        .chain(agents)
-        .flat_map(|subject| subject.rows())
-        .collect();
-    crate::docview::changed_files(&rows)
+    let mut changed = Changed::default();
+    for subject in std::iter::once(activity.main()).chain(agents) {
+        subject.changed(&mut changed);
+        changed.next_subject();
+    }
+    changed.files()
 }
 
 /// The wall tile's folded reading — rebuilt only when the Thread changed,

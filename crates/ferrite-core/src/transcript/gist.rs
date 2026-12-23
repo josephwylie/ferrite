@@ -268,10 +268,16 @@ impl Transcript {
         })
     }
 
-    /// Whether the next line may finish the last row without naming it: the
-    /// paragraph being written, or the end of a turn that was cut short, which
-    /// is told how long it took (`Input::CompletionObservation`).
+    /// Whether the next line may go on with the last row: the paragraph being
+    /// written.
     pub(crate) fn unfinished(&self) -> bool {
-        self.section.block().is_some() || self.blocks.last().is_some_and(Block::is_untimed)
+        self.section.block().is_some()
+    }
+
+    /// The end of a turn that was cut short, if nothing came after it. The
+    /// next line may say how long the turn took
+    /// (`Input::CompletionObservation`).
+    pub(crate) fn untimed_end(&self) -> Option<BlockId> {
+        self.blocks.last().filter(|block| block.is_untimed()).map(|block| block.id)
     }
 }

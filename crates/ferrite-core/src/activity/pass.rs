@@ -201,8 +201,8 @@ impl Pass {
         self.state(subject).map(|state| state.gone_before(start))
     }
 
-    /// Whether the next line may finish the last row of `subject`, which only
-    /// its page goes on with.
+    /// Whether the next line may go on with the last row of `subject`, which
+    /// only its page does.
     pub fn unfinished(&self, subject: &Subject) -> bool {
         let state = self.state(subject);
         state.is_some_and(|state| state.transcript.unfinished())
@@ -335,6 +335,7 @@ impl SubjectState {
     pub(super) fn unread(&self) -> Open {
         let mut open = self.open();
         open.rows.extend(self.transcript.thinks());
+        open.rows.extend(self.transcript.untimed_end());
         open
     }
 
@@ -404,8 +405,8 @@ impl SubjectState {
                 let row = self.transcript.captioned(ids);
                 row.is_some_and(|row| open.rows.contains(&row))
             }
-            // A compaction's row.
-            Input::Event(SessionEvent::Progress { .. }) => {
+            // A compaction's row, and that of a turn cut short.
+            Input::Event(SessionEvent::Progress { .. } | SessionEvent::TurnEnded { .. }) => {
                 authors().any(|(_, last)| last == record.serial)
             }
             // A thought, which more than one may have written.

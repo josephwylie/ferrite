@@ -455,6 +455,9 @@ pub struct Activity {
     limited: bool,
     /// It lives on from pages (`Activity::open`).
     paged: bool,
+    /// It folds one page by itself (`Activity::alone`), whose lines the
+    /// whole Thread took.
+    alone: bool,
     /// Where the last line it was told of stands in the log (`hear`).
     said: u64,
     /// What the Server's PR watching holds of the Thread (ADR 0046): not
@@ -490,6 +493,7 @@ impl Activity {
             connected: false,
             limited: false,
             paged: false,
+            alone: false,
             said: 0,
             watching: Default::default(),
             delegating: Default::default(),
@@ -1431,7 +1435,7 @@ impl Activity {
             } => key,
             _ => return false,
         };
-        !self.agents.contains_key(&self.resolve(key)) && key.is_claudes()
+        !self.alone && !self.agents.contains_key(&self.resolve(key)) && key.is_claudes()
     }
 
     fn ensure_agent(&mut self, key: AgentKey) -> bool {

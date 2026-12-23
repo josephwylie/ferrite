@@ -1,9 +1,12 @@
 //! What is asked of a Subject's whole history, however few of its rows are
 //! here: of a row that was let go of its `Gist` stays.
 
+use std::sync::OnceLock;
+
 use serde::{Deserialize, Serialize};
 
 use super::{SubjectState, SubjectView};
+use crate::docview::{Changed, Tallied};
 use crate::thread_log::page::Place;
 use crate::transcript::{Block, BlockId, Body, Gist, Row, Transcript};
 
@@ -13,6 +16,10 @@ pub struct Gone {
     /// In row order, and none of a row that is here.
     gists: Vec<Gist>,
     closing: Closing,
+    /// The files they changed, once asked for: a digest asks as often as the
+    /// Thread speaks, and they change when a page does.
+    #[serde(skip)]
+    changed: OnceLock<Tallied>,
 }
 
 /// The prose that closes a run of rows. They may be told in any order, and a
@@ -88,6 +95,7 @@ impl Gone {
     }
 
     fn take(&mut self, rows: &[Block]) {
+        self.changed.take();
         for gist in rows.iter().filter_map(Gist::of) {
             match self.find(gist.row()) {
                 Ok(at) => self.gists[at] = gist,
@@ -100,9 +108,23 @@ impl Gone {
     pub(super) fn has_back(&mut self, rows: &[Block]) {
         for row in rows {
             if let Ok(at) = self.find(row.id) {
+                self.changed.take();
                 self.gists.remove(at);
             }
         }
+    }
+
+    pub(super) fn sent(&self, prompt: &str) -> bool {
+        let mut rows = self.gists.iter().map(Row::Gone);
+        rows.any(|row| row.prompt_id() == Some(prompt))
+    }
+
+    fn changed(&self) -> &Tallied {
+        self.changed.get_or_init(|| {
+            let mut changed = Changed::default();
+            changed.hear(self.gists.iter().map(Row::Gone));
+            changed.tallied()
+        })
     }
 
     /// A rewind to before `prompt` is about to cut `held`. One that is not
@@ -112,6 +134,7 @@ impl Gone {
         let cut = self.gists.iter().map(Row::Gone).find(named);
         if let Some(cut) = cut.map(|row| row.id()) {
             self.take(held.unseen());
+            self.changed.take();
             let stays = self.gists.partition_point(|gist| gist.row() < cut);
             self.gists.truncate(stays);
             self.closing = Closing::default();
@@ -128,6 +151,7 @@ impl Gone {
 
     /// Two names are one Subject, and `other` is what the rows of one said.
     pub(super) fn join(&mut self, other: Self) {
+        self.changed.take();
         self.gists.extend(other.gists);
         self.gists.sort_by_key(Gist::row);
         self.closing.join(other.closing);
@@ -147,6 +171,7 @@ impl SubjectState {
         gone.take(self.transcript.held());
         let before = gone.gists.partition_point(|gist| gist.row().line() < start);
         gone.gists.truncate(before);
+        gone.changed.take();
         // What a page begins with ends whatever was said before it.
         let closing = self.closing();
         let begun = closing.last().is_some_and(|row| row.line() >= start);
@@ -191,6 +216,12 @@ impl<'a> SubjectView<'a> {
     /// all that are here, oldest first.
     pub fn rows(self) -> Vec<Row<'a>> {
         self.state.rows()
+    }
+
+    /// Have `changed` hear of every file its history changed.
+    pub(crate) fn changed(self, changed: &mut Changed<'a>) {
+        changed.hear_tally(self.state.gone.changed());
+        changed.hear(self.state.transcript.rows());
     }
 
     /// What a Thread with no title is called: its first prompt, shortened.
