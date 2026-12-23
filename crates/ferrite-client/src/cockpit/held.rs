@@ -23,6 +23,7 @@ use ferrite_core::protocol::{
     WirePrFilter,
 };
 use ferrite_core::provider::Provider;
+use ferrite_core::pull_request::PrWrite;
 use ferrite_core::roster::{BootstrapResult, Bootstrapped, DraftId, Roster};
 use ferrite_core::{MachineId, MachineKey, ProjectKey, ThreadId, ThreadKey};
 use ferrite_reviewr::ferrite::{Bases, FileSides, Read};
@@ -385,7 +386,7 @@ impl HeldMachine {
         self.mirrors
             .threads()
             .into_iter()
-            .chain(self.parked.thread_ids())
+            .chain(self.parked.named().into_iter().flatten().copied())
     }
 
     /// Its Server, for what only a Server does.
@@ -440,6 +441,10 @@ pub(super) trait Link {
     /// (`Capability::Endpoints`). One that does not is never given one:
     /// it would keep it as a subscription.
     fn holds_endpoints(&self) -> bool;
+
+    /// Whether its Engine gives back the prompts of a parked Thread that no
+    /// agent read (`Capability::GivesBack`).
+    fn gives_back(&self) -> bool;
 
     /// Whether an act is carried out by the time it returns, so what it
     /// changed is the window's to take in at once (`Cockpit::settle`). A
@@ -567,7 +572,15 @@ pub(super) trait Link {
         &mut self,
         path: &Path,
         number: Option<u64>,
+        url: Option<&str>,
     ) -> io::Result<Receiver<io::Result<ReviewPullRequest>>>;
+
+    fn write_pull_request(
+        &mut self,
+        path: &Path,
+        url: &str,
+        write: PrWrite,
+    ) -> io::Result<Receiver<io::Result<()>>>;
 
     fn list_pull_requests(
         &mut self,

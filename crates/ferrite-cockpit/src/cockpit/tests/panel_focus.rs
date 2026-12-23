@@ -745,6 +745,58 @@ fn command_arrows_go_to_the_ends_of_a_prose_file(cx: &mut TestAppContext) {
     assert_eq!(offset(&view, cx), px(0.), "⌘↑ goes back to the start");
 }
 
+/// The paging keys move the table a CSV file reads as and the pages of a
+/// PDF, as they do the source: all four once it is pressed, and PageUp and
+/// PageDown from the Panel's tabs too, where Home and End are the tabs' own.
+#[gpui::test]
+fn the_paging_keys_move_a_table_and_a_pdf(cx: &mut TestAppContext) {
+    let (view, thread, file, cx) = with_marked_file("focus-page-files", cx);
+    // Taller than the lists measure ahead.
+    cx.simulate_resize(gpui::size(px(1400.), px(2000.)));
+    let root = file.parent().unwrap().parent().unwrap();
+    let rows: String = (0..500).map(|row| format!("{row},x\n")).collect();
+    std::fs::write(root.join("rows.csv"), format!("id,x\n{rows}")).unwrap();
+    let mut files = vec![("rows.csv", "files-table-row-", 500)];
+    if cfg!(any(windows, target_os = "macos")) {
+        std::fs::write(root.join("pages.pdf"), ferrite_tools::files::sample_pdf(&[(300, 400); 20])).unwrap();
+        files.push(("pages.pdf", "files-pdf-page-", 20));
+    }
+    for (name, item, count) in files {
+        let item = |at: usize| -> &'static str { format!("{item}{at}").leak() };
+        let (first, last) = (item(0), item(count - 1));
+        view.update(cx, |view, cx| view.open_in_files(thread, root.join(name), None, true, cx));
+        tick(cx);
+        tick(cx);
+        let body = cx.debug_bounds("files-editor").unwrap();
+        cx.simulate_click(body.center(), gpui::Modifiers::none());
+        tick(cx);
+        let view_of = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+            cx.debug_bounds(selector).filter(|row| row.intersects(&body)).map(|row| row.top())
+        };
+        let start = view_of(first, cx).expect("it opens at its start");
+        press("pagedown", cx);
+        assert_eq!(view_of(first, cx), None, "{name}: PageDown leaves the start behind");
+        assert_eq!(view_of(last, cx), None, "{name}: by a page, not to the end");
+        press("pageup", cx);
+        assert_eq!(view_of(first, cx), Some(start), "{name}: PageUp goes back");
+        press("end", cx);
+        assert!(view_of(last, cx).is_some(), "{name}: End");
+        let mut top = (0..count).find(|at| view_of(item(*at), cx).is_some()).unwrap();
+        for _ in 0..3 {
+            press("pageup", cx);
+            let shown: Vec<usize> = (0..count).filter(|at| view_of(item(*at), cx).is_some()).collect();
+            assert!(shown[0] < top, "{name}: PageUp moves up");
+            assert!(shown.last().unwrap() + 1 >= top, "{name}: PageUp passes over nothing: {shown:?} from {top}");
+            top = shown[0];
+        }
+        press("home", cx);
+        assert_eq!(view_of(first, cx), Some(start), "{name}: Home");
+        press("f6", cx);
+        press("pagedown", cx);
+        assert_eq!(view_of(first, cx), None, "{name}: PageDown from the tabs");
+    }
+}
+
 /// ⌘↓ and ⌘↑ in the open Markdown preview read it to its end and back, and
 /// PageDown pages it: the same paging keys the transcript answers.
 #[gpui::test]

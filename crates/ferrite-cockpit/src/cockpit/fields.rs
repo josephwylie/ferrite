@@ -2,6 +2,7 @@
 //! keyboard from a field the operator is typing in. A new field needs no
 //! word in the pump; being a Composer is enough.
 
+use super::popups::Back;
 use super::*;
 
 /// What the rule remembers from the frame before. Private to this module,
@@ -12,9 +13,143 @@ pub(super) struct FieldWatch {
     seen: Option<FocusHandle>,
     /// What the pump wanted the keyboard on then.
     handed: Option<FocusHandle>,
+    /// The layers that had the keyboard, from the board up to the last
+    /// frame's topmost.
+    held: Vec<Held>,
+}
+
+/// The board, or what stands over it.
+#[derive(Clone, Copy, PartialEq)]
+enum Layer {
+    Board(Option<PaneIdentity>),
+    Cover(gpui::EntityId),
+}
+
+/// The keyboard as a layer had it while it was the topmost.
+struct Held {
+    layer: Layer,
+    keyboard: Back,
 }
 
 impl CockpitView {
+    /// The Pane the board shows, by its index in this window's mirror; with
+    /// none, one no Pane has. A core act can receive roster changes before
+    /// the next pump reconciles the Panes; another Thread's old index must
+    /// never receive this one's input.
+    pub(super) fn board_pane(&self, cx: &gpui::App) -> usize {
+        match self.cockpit.read(cx).roster().focused() {
+            Some(identity) => self.index_of(identity).unwrap_or(0),
+            None => self.panes.len(),
+        }
+    }
+
+    /// The Thread the board shows: the window's own, whose nav row, head
+    /// and Panel it draws.
+    pub(super) fn board_thread(&self, cx: &gpui::App) -> Option<ThreadKey> {
+        self.cockpit.read(cx).roster().focused_thread()
+    }
+
+    /// The Panes there should be, in their order: the roster's, then the
+    /// side chats'.
+    pub(super) fn wanted_panes<'a>(&'a self, cx: &'a gpui::App) -> impl Iterator<Item = PaneIdentity> + 'a {
+        let forks = self.panel.side_chat.read(cx).settled();
+        let roster = self.cockpit.read(cx).roster().panes().iter().copied();
+        // One parked when its Server restarted has none until it is back.
+        let open = forks.into_iter().filter(|fork| self.cockpit.read(cx).thread(*fork).is_some());
+        roster.chain(open.map(PaneIdentity::Thread))
+    }
+
+    /// The Pane the operator types in, whose Composer, requests and turn
+    /// the keys act on: the board's, or while they are in it the side
+    /// chat's beside it. None has the keys while its fork is on its way.
+    pub(super) fn focused(&self, cx: &gpui::App) -> usize {
+        if self.in_side_chat(cx) {
+            return self.side_chat_pane(cx).unwrap_or(self.panes.len());
+        }
+        self.board_pane(cx)
+    }
+
+    /// `focused`'s Thread.
+    pub(super) fn focused_thread(&self, cx: &gpui::App) -> Option<ThreadKey> {
+        if self.in_side_chat(cx) {
+            return self.panes.get(self.focused(cx))?.thread();
+        }
+        self.board_thread(cx)
+    }
+
+    /// Whether Pane `index` draws as the one in use: the board's does
+    /// beside a side chat with the keys, and the side chat's with them.
+    pub(super) fn in_use(&self, index: usize, cx: &gpui::App) -> bool {
+        index == self.board_pane(cx) || index == self.focused(cx)
+    }
+
+    /// The window's layers from the board up: the destination in its place,
+    /// the sheet over that, the float over both.
+    fn layers(&self, cx: &gpui::App) -> Vec<Layer> {
+        let pane = self.panes.get(self.board_pane(cx)).map(|pane| pane.identity);
+        let destination = self.destination.as_ref().map(|destination| match &destination.shows {
+            destination::Shows::Factory(_, view) => view.entity_id(),
+            destination::Shows::Prs => self.prs.entity_id(),
+            destination::Shows::Usage(view, _) => view.entity_id(),
+        });
+        let sheet = self.sheets.read(cx).up().map(sheets::Sheet::id);
+        let palette = self.floats.palette.as_ref().map(Entity::entity_id);
+        let float = palette.or(self.floats.shortcuts.as_ref().map(Entity::entity_id));
+        let covers = [destination, sheet, float].into_iter().flatten().map(Layer::Cover);
+        std::iter::once(Layer::Board(pane)).chain(covers).collect()
+    }
+
+    /// What comes over the Thread ends a line being edited in the sidebar,
+    /// and as it closes the keyboard goes back where the layer now topmost
+    /// had it, however many covers came between. Tended once a frame, before
+    /// the focus rule.
+    pub(super) fn tend_covered_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let layers = self.layers(cx);
+        let top = layers[layers.len() - 1];
+        let now = self.keyboard(window, cx);
+        // The list's cursor walks without a frame of the window's, and is
+        // gone once the list has let go of the keyboard.
+        let cursor = self.nav_view.read(cx).cursor.clone();
+        let held = &mut self.field_watch.held;
+        if let Some(Held { keyboard: Back::Nav(at), .. }) = held.last_mut() {
+            *at = cursor.or(at.take());
+        }
+        if let Some(last) = held.last().filter(|last| last.layer != top) {
+            // A command run from the palette may have moved the keyboard on.
+            let moved_on = last.keyboard != now;
+            held.retain(|held| layers.contains(&held.layer));
+            // What it goes back to may not have been in the last frame:
+            // `field_holds_keyboard` leaves it be for the one that draws it.
+            if let Some(held) = held.last().filter(|held| held.layer == top && !moved_on) {
+                let back = held.keyboard.clone();
+                self.give_back(back, window, cx);
+            }
+        }
+        let opened = matches!(top, Layer::Cover(_))
+            && self.field_watch.held.iter().all(|held| held.layer != top);
+        if opened {
+            self.finish_rename(false, cx);
+            self.nav_view.update(cx, |nav, cx| nav.finish_snooze(false, cx));
+        }
+    }
+
+    /// Keep where the topmost layer has the keyboard, once the focus rule
+    /// has placed it. A popup and a line edited in the sidebar have it only
+    /// until they close, so it stays as they found it.
+    pub(super) fn note_keyboard(&mut self, window: &Window, cx: &gpui::App) {
+        let editing = self.rename.is_open() || self.nav_view.read(cx).snooze_line().is_some();
+        if self.popup_up() || editing {
+            return;
+        }
+        let Some(layer) = self.layers(cx).pop() else {
+            return;
+        };
+        let keyboard = self.keyboard(window, cx);
+        let held = &mut self.field_watch.held;
+        held.retain(|held| held.layer != layer);
+        held.push(Held { layer, keyboard });
+    }
+
     /// Whether a text field holds the keyboard the pump must leave alone:
     /// the focused node sits inside a Composer the last frame drew, and that
     /// Composer is none of the pump's own, a Pane's prompt or the field it
@@ -72,7 +207,10 @@ impl CockpitView {
     /// to take it back: the window asks for one. The notify waits for the
     /// draw to end, since one inside it marks nothing dirty.
     pub(super) fn watch_lost_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        cx.on_focus_lost(window, |_, window, cx| cx.defer_in(window, |_, _, cx| cx.notify()))
-            .detach();
+        cx.on_focus_lost(window, |view, window, cx| {
+            view.keep_keyboard_in_browser(window, cx);
+            cx.defer_in(window, |_, _, cx| cx.notify())
+        })
+        .detach();
     }
 }

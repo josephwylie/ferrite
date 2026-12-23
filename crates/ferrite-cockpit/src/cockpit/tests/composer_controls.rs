@@ -804,6 +804,9 @@ fn wrapped_composer_draft_lands_and_stops_animating(cx: &mut TestAppContext) {
     ferrite_ui::motion::testing::drive();
     view.update(cx, |_, cx| cx.notify());
     cx.run_until_parked();
+    // The Panel's tabs ask for a frame as each new width reaches them.
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
     assert_eq!(
         cx.update(|window, cx| window.simulate_next_frame(cx)),
         0,

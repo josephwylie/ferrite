@@ -16,6 +16,7 @@ ferrite-core = { path = "../ferrite-core" }
 # herdr-reviewr's review core, vendored: the Review slot's reads (ADR 0021).
 ferrite-reviewr = { path = "../ferrite-reviewr" }
 serde = { workspace = true }
+indexmap = { version = "2", features = ["serde"] }
 serde_json = { workspace = true }
 base64 = "0.22"
 chrono = { version = "0.4.45", features = ["serde"] }

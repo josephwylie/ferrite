@@ -11,7 +11,8 @@ impl Cards {
     /// <pattern>` with what that covers, `Allow and switch to …`, and
     /// `Deny, and tell … what to do instead`). The compact inspector's
     /// narrow column (`narrow`) stacks the answers. ⌘⏎, ⇧⌘⏎, esc, 1–3, ↑↓
-    /// and ⏎ still act.
+    /// and ⏎ still act; the answer ⏎ gives wears the primary face, and its
+    /// row's ground in the menu.
     pub(super) fn approval_card(&self, request: PendingDecision, cx: &gpui::App) -> AnyElement {
         let thread = self.thread;
         let handle = request.handle.clone();
@@ -58,6 +59,13 @@ impl Cards {
         let enabled = |choice: decision::ApprovalChoice| {
             !request.submitting && rows.iter().any(|row| row.choice == choice && row.enabled)
         };
+        let cursor = self
+            .forms
+            .cursor(&handle)
+            .unwrap_or_else(|| decision::first_enabled(&rows));
+        let chosen = |choice: decision::ApprovalChoice| {
+            choice.index() == cursor && rows.iter().any(|row| row.choice == choice && row.enabled)
+        };
         if let Some(note) = self.forms.note(&handle) {
             children.push(self.note_field(&handle, note));
         }
@@ -74,7 +82,7 @@ impl Cards {
         let stacked = self.narrow;
         let deny = components::text_button(
             id("deny"),
-            ButtonKind::Plain,
+            answer_kind(chosen(decision::ApprovalChoice::DenyAndSteer)),
             "Deny",
             !enabled(decision::ApprovalChoice::DenyAndSteer),
             cx,
@@ -92,7 +100,8 @@ impl Cards {
                 .absolute()
                 .inset_0()
                 .debug_selector(|| "decision-deny".into()),
-        );
+        )
+        .children(chosen(decision::ApprovalChoice::DenyAndSteer).then(chosen_mark));
         let open = self.forms.menu(&handle);
         let submitting = request.submitting;
         // Where the `⌄` was laid out: a press there is its own, which shuts
@@ -124,6 +133,7 @@ impl Cards {
             if submitting { "Sending\u{2026}" } else { "Allow once" },
             more,
             stacked,
+            answer_kind(chosen(decision::ApprovalChoice::Allow)),
             !enabled(decision::ApprovalChoice::Allow),
             cx,
         )
@@ -131,7 +141,9 @@ impl Cards {
             let id = id("allow");
             move || id.to_string()
         })
-        .on_click(answer(decision::ApprovalChoice::Allow));
+        .on_click(answer(decision::ApprovalChoice::Allow))
+        .relative()
+        .children(chosen(decision::ApprovalChoice::Allow).then(chosen_mark));
         let menu = open.then(|| {
             let mut items: Vec<AnyElement> = Vec::new();
             if enabled(decision::ApprovalChoice::Allow) {
@@ -141,7 +153,7 @@ impl Cards {
                         "Allow once",
                         decision::decision_chord("cockpit::CommandEnter"),
                         None,
-                        true,
+                        chosen(decision::ApprovalChoice::Allow),
                         shutting(&self.forms, &handle, answer(decision::ApprovalChoice::Allow)),
                     )
                     .debug_selector({
@@ -152,23 +164,22 @@ impl Cards {
                 );
             }
             if enabled(decision::ApprovalChoice::AllowForThread) {
-                let (label, note) = decision::always_allow_words(&decision::option_two_pattern(
-                    &request.decision,
-                    self.workspace.as_deref(),
-                ));
+                let (label, note) = decision::lasting_words(&request.decision, self.workspace.as_deref());
                 items.push(
                     decision::allow_menu_row(
                         id("always"),
                         label,
                         None,
-                        Some(note),
-                        false,
+                        note,
+                        chosen(decision::ApprovalChoice::AllowForThread),
                         shutting(&self.forms, &handle, answer(decision::ApprovalChoice::AllowForThread)),
                     )
                     .debug_selector({
                         let id = id("always");
                         move || id.to_string()
                     })
+                    .relative()
+                    .children(chosen(decision::ApprovalChoice::AllowForThread).then(chosen_mark))
                     .into_any_element(),
                 );
             }
@@ -212,7 +223,7 @@ impl Cards {
                         steer.label.clone(),
                         None,
                         None,
-                        false,
+                        chosen(decision::ApprovalChoice::DenyAndSteer),
                         shutting(&self.forms, &handle, answer(decision::ApprovalChoice::DenyAndSteer)),
                     )
                     .debug_selector({
@@ -338,6 +349,16 @@ impl Cards {
         letter!(PickOption4, "4");
         field.child(decision::note_row(note)).into_any_element()
     }
+}
+
+/// The face of an answer's button: the one ⏎ gives stands out.
+fn answer_kind(chosen: bool) -> ButtonKind {
+    if chosen { ButtonKind::Primary } else { ButtonKind::Plain }
+}
+
+/// Names, for the tests, where the card shows the answer ⏎ gives.
+fn chosen_mark() -> Div {
+    div().absolute().inset_0().debug_selector(|| "decision-chosen".into())
 }
 
 /// A menu row's press: the menu shuts, then `act` answers.

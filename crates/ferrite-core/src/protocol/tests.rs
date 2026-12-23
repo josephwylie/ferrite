@@ -13,6 +13,7 @@ use serde_json::json;
 use super::*;
 use crate::activity::{ActivityInput, AgentKey, ExecutionEvent};
 use crate::prompt_queue::{Delivery, QueueItem};
+use crate::pull_request::{MergeMethod, Merging, PrWrite};
 use crate::server::ServerId;
 use crate::usage_history::{Kind, Speed, Spent, Tokens, UsageHistory};
 
@@ -1592,6 +1593,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                         ],
                         unread: 3,
                         reading: true,
+                        origin: 7,
                     },
                 }),
                 error: None,
@@ -2251,6 +2253,24 @@ fn samples() -> Vec<(&'static str, Sample)> {
             }),
         ),
         (
+            "welcome_gives_back",
+            Sample::Server(ServerMessage::Welcome {
+                generation: 1,
+                server: ServerInfo {
+                    version: "0.9.0".into(),
+                    executable: "/Applications/Ferrite.app/Contents/MacOS/ferrite".into(),
+                },
+                boot_id: "b-1".into(),
+                capabilities: vec![Capability::Endpoints, Capability::GivesBack],
+                error: None,
+                uptime_ms: Some(61_000),
+                server_id: Some(ServerId::new("0123456789abcdef0123456789abcdef")),
+                now_ms: Some(1_790_000_000_000),
+                instance: Some("4f2c-18b0a6e1d2c3f400".into()),
+                instance_uptime_ms: Some(4_000),
+            }),
+        ),
+        (
             "command_accounts_put_changed",
             command(
                 260,
@@ -2511,6 +2531,33 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 Op::ReviewPullRequest {
                     path: "/home/me/src/ferrite".into(),
                     number: None,
+                    url: None,
+                },
+            ),
+        ),
+        (
+            "command_write_pull_request_merge",
+            command(
+                47,
+                Op::WritePullRequest {
+                    path: "/home/me/src/ferrite".into(),
+                    url: "https://github.com/o/r/pull/118".into(),
+                    write: PrWrite::Merge {
+                        method: MergeMethod::Squash,
+                        auto: true,
+                        head: "9f3c1e07".into(),
+                    },
+                },
+            ),
+        ),
+        (
+            "command_write_pull_request_close",
+            command(
+                47,
+                Op::WritePullRequest {
+                    path: "/home/me/src/ferrite".into(),
+                    url: "https://github.com/o/r/pull/118".into(),
+                    write: PrWrite::Close,
                 },
             ),
         ),
@@ -2994,9 +3041,11 @@ fn samples() -> Vec<(&'static str, Sample)> {
                         deletions: None,
                         state: WirePrState::Open,
                         draft: false,
+                        head_oid: None,
                         head: "vendor/reviewr".into(),
                         base: "main".into(),
                         merge: WireMerge::Clean,
+                        merging: Default::default(),
                         sync: WireSync::Unpushed { commits: 2 },
                         checks: vec![WireCheck {
                             name: "macOS (Metal)".into(),
@@ -3024,6 +3073,48 @@ fn samples() -> Vec<(&'static str, Sample)> {
                                 created_at: "2026-10-15T10:00:00Z".into(),
                             }],
                         }],
+                        truncated: false,
+                        checks_truncated: false,
+                        comments_truncated: false,
+                    }),
+                    note: None,
+                    unread: None,
+                }),
+                error: None,
+            }),
+        ),
+        (
+            "reply_review_pull_request_merging",
+            Sample::Server(ServerMessage::Reply {
+                id: 46,
+                ok: Some(Done::ReviewPullRequest {
+                    noun: "PR".into(),
+                    pr: Some(WirePr {
+                        number: 118,
+                        title: "Merge from the Panel".into(),
+                        url: "https://github.com/o/r/pull/118".into(),
+                        body: String::new(),
+                        author: None,
+                        author_avatar_url: None,
+                        updated_at: None,
+                        changed_files: None,
+                        additions: None,
+                        deletions: None,
+                        state: WirePrState::Open,
+                        draft: false,
+                        head_oid: Some("9f3c1e07".into()),
+                        head: "feat/merge".into(),
+                        base: "main".into(),
+                        merge: WireMerge::Blocked,
+                        merging: Merging {
+                            methods: vec![MergeMethod::Squash, MergeMethod::Rebase],
+                            auto_allowed: true,
+                            auto: Some(MergeMethod::Squash),
+                            queued: false,
+                        },
+                        sync: WireSync::InSync,
+                        checks: Vec::new(),
+                        comments: Vec::new(),
                         truncated: false,
                         checks_truncated: false,
                         comments_truncated: false,
@@ -3486,6 +3577,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                             label: crate::account::AccountLabel::default(),
                             limits: crate::RateLimits::from([crate::RateLimitWindow { saved_at: Some(1_760_000_000), ..crate::RateLimitWindow::new(crate::LimitWindow::five_hour(), 0.5, Some(1_760_003_600)) }]),
                             reading: false,
+                            sign_in_expired: false,
                         },
                         WireAccountState {
                             account: held_account(),
@@ -3495,6 +3587,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                             },
                             limits: crate::RateLimits::from([crate::RateLimitWindow { saved_at: Some(1_760_000_100), ..crate::RateLimitWindow::new(crate::LimitWindow::weekly(), 0.9, None) }]),
                             reading: false,
+                            sign_in_expired: false,
                         },
                     ],
                 }],
@@ -3514,6 +3607,26 @@ fn samples() -> Vec<(&'static str, Sample)> {
                         label: crate::account::AccountLabel::default(),
                         limits: crate::RateLimits::default(),
                         reading: true,
+                        sign_in_expired: false,
+                    }],
+                }],
+            }),
+        ),
+        (
+            "providers_account_expired",
+            Sample::Server(ServerMessage::Providers {
+                revision: 21,
+                providers: vec![ProviderState {
+                    provider: Provider::Codex,
+                    live_sessions: 0,
+                    models: vec![],
+                    limits: Some(crate::RateLimits::default()),
+                    accounts: vec![WireAccountState {
+                        account: WireAccount::Cli,
+                        label: crate::account::AccountLabel::default(),
+                        limits: crate::RateLimits::default(),
+                        reading: false,
+                        sign_in_expired: true,
                     }],
                 }],
             }),
@@ -3610,6 +3723,25 @@ fn samples() -> Vec<(&'static str, Sample)> {
                     to_x: 900.0,
                     to_y: 400.0,
                 }),
+                error: None,
+            }),
+        ),
+        (
+            "drive_scroll",
+            Sample::Server(ServerMessage::Drive {
+                request: 9,
+                action: crate::drive::Action::Scroll(crate::drive::Scroll {
+                    at: crate::drive::Target::Selector("terminal".into()),
+                    lines: 6,
+                    up: true,
+                }),
+            }),
+        ),
+        (
+            "driven_scrolled",
+            Sample::Client(ClientMessage::Driven {
+                request: 9,
+                ok: Some(crate::drive::Answer::Scrolled { x: 1100.0, y: 400.0 }),
                 error: None,
             }),
         ),

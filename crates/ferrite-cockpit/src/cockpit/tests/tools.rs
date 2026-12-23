@@ -607,7 +607,7 @@ fn an_agents_reveal_does_not_undo_a_hide_or_a_maximize(cx: &mut TestAppContext) 
     view.update(cx, |view, cx| view.toggle_panel_now(cx));
     tick(cx);
     assert!(cx.debug_bounds("panel").is_none(), "the operator hid the Panel");
-    let revealed = view.update(cx, |view, _| view.reveal_surface(thread, SurfaceId::Browser, seen));
+    let revealed = view.update(cx, |view, cx| view.reveal_surface(thread, SurfaceId::Browser, seen, cx));
     tick(cx);
     assert!(!revealed, "the reveal is refused");
     assert!(cx.debug_bounds("panel").is_none(), "the Panel stays hidden");
@@ -616,7 +616,7 @@ fn an_agents_reveal_does_not_undo_a_hide_or_a_maximize(cx: &mut TestAppContext) 
     tick(cx);
     let seen = view.read_with(cx, |view, _| view.surface_revision(thread));
     view.update(cx, |view, cx| view.toggle_panel_maximized(thread, cx));
-    let revealed = view.update(cx, |view, _| view.reveal_surface(thread, SurfaceId::Browser, seen));
+    let revealed = view.update(cx, |view, cx| view.reveal_surface(thread, SurfaceId::Browser, seen, cx));
     assert!(!revealed, "a maximize is acting too");
 }
 

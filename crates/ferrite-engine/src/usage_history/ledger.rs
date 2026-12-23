@@ -153,7 +153,7 @@ impl Ledger {
         UsageHistory {
             spent: spent.into_iter().map(|((at, kind), tokens)| Spent { at, kind, tokens }).collect(),
             unread,
-            reading: false,
+            ..UsageHistory::default()
         }
     }
 }

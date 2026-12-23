@@ -664,14 +664,15 @@ pub fn pull_request(repo: &Path, config: &PluginConfig) -> (PrView, &'static str
     }
 }
 
-/// Pull request `number` of the repository `repo` is a checkout of, read as `pull_request` reads
-/// the branch's, and the forge's noun for one.
+/// Pull request `number` of the repository its address `url` names, else of the one `repo` is a
+/// checkout of, read as `pull_request` reads the branch's, and the forge's noun for one.
 pub fn pull_request_numbered(
     repo: &Path,
     config: &PluginConfig,
     number: u64,
+    url: Option<&str>,
 ) -> (PrView, &'static str) {
-    (crate::forge::fetch_numbered(repo, config, number), git::Forge::GitHub.noun())
+    (crate::forge::fetch_numbered(repo, config, number, url), git::Forge::GitHub.noun())
 }
 
 /// What a PR read with no snapshot says, `noun` naming the forge's: the remedy for a

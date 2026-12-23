@@ -92,6 +92,18 @@ their openers. Two of the five had no Escape.
   kind's text and choices apart from the other's, and a send taken spends
   its own kind's only. Whether a send was tried is not kept.
 
+## Amendment (2026-12-22): a draft's image is drawn on in a sheet
+
+`ImageDrawingView` (`cockpit/image_drawing.rs`) is the drawing tools over
+one image of a draft, opened by the pencil on its chip. It owns the marks
+until Done and the copy being written. It takes the draft's Composer and
+hands it the marked copy (`Composer::mark_image`), then says it is closed.
+Once the draft no longer holds the image, it closes. A press on the veil
+does not close it while it holds marks the draft does not; Escape and
+Cancel do. The tools, the marks and their undo are the `Board`
+(`ferrite_pane::drawing_board`), which the browser annotation editor draws
+with too.
+
 ## Precedent
 
 The shape is Zed's modal layer. One slot holds the one modal that is up.

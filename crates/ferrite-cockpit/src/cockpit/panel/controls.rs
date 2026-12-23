@@ -52,7 +52,12 @@ pub(crate) enum PanelControl {
     PrNumber,
     PrPrimary,
     PrMore,
+    /// The PR notice's Retry, and its Dismiss.
+    PrRetry,
+    PrDismiss,
     PrView(PrTab),
+    /// A failed read's Retry.
+    PrReadAgain,
 }
 
 /// The Panel's row of stops and the keyboard's memory of them, shared by
@@ -293,10 +298,10 @@ impl CockpitView {
         cx: &mut Context<Self>,
         switch: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>),
     ) {
-        let shown = self.focused_thread(cx);
+        let shown = self.board_thread(cx);
         let on_stop = self.panel_control_focused(window, cx);
         switch(self, window, cx);
-        if on_stop && self.focused_thread(cx) != shown {
+        if on_stop && self.board_thread(cx) != shown {
             window.blur(cx);
         }
     }
@@ -432,8 +437,8 @@ impl CockpitView {
     }
 
     /// ⌘W while the Panel holds the keyboard closes what the keyboard is on:
-    /// the tab in focus, else the Surface shown (the empty Panel, the
-    /// Panel itself), never the Thread under it.
+    /// the tab in focus, else the shell of a split tab, else the Surface shown
+    /// (the empty Panel, the Panel itself), never the Thread under it.
     pub(in crate::cockpit) fn close_panel_in_focus(
         &mut self,
         window: &mut Window,
@@ -445,7 +450,7 @@ impl CockpitView {
         let held = self.panel_control_focused(window, cx)
             || self.panel_keys_held(window, cx)
             || self.terminal_holds_focus(window, cx)
-            || self.side_chat_holds_focus(window, cx);
+            || self.in_side_chat(cx);
         if !held {
             return false;
         }
@@ -457,15 +462,21 @@ impl CockpitView {
         }
         let closing = match focused {
             Some(PanelControl::Tab(id)) => Some(id),
+            _ if !on_control && self.close_shell_in_focus(thread, window, cx) => return true,
             _ => self.active_surface(thread),
         };
         match closing {
-            Some(id) => {
-                self.close_surface(thread, &id, cx);
-                if on_control {
-                    self.focus_after_close(thread, window, cx);
-                }
-            }
+            Some(id) => self.request_close_then(
+                thread,
+                CloseSelection::One(id),
+                window,
+                cx,
+                move |view, window, cx| {
+                    if on_control {
+                        view.focus_after_close(thread, window, cx);
+                    }
+                },
+            ),
             None => self.toggle_panel_now(cx),
         }
         true
@@ -534,10 +545,13 @@ impl CockpitView {
             return;
         };
         match self.panel.focus.focused(window) {
-            Some(PanelControl::Tab(id)) => {
-                self.close_surface(thread, &id, cx);
-                self.focus_after_close(thread, window, cx);
-            }
+            Some(PanelControl::Tab(id)) => self.request_close_then(
+                thread,
+                CloseSelection::One(id),
+                window,
+                cx,
+                move |view, window, cx| view.focus_after_close(thread, window, cx),
+            ),
             Some(PanelControl::FileTab(path)) => self.close_file_tab(thread, &path, window, cx),
             _ => {}
         }
@@ -572,6 +586,15 @@ impl CockpitView {
             PanelControl::PrNumber => {
                 let number = self.pull_request.read(cx).number_bounds();
                 return self.open_menu_under(number, MenuTarget::PrLink(thread), cx);
+            }
+            PanelControl::PrPrimary => {
+                let Some(target) = self.shown_pr(cx) else {
+                    return;
+                };
+                if self.pull_request.read(cx).offers_merge(target) {
+                    self.toggle_door(super::pull_request::pr_merge_door(target), cx);
+                }
+                return;
             }
             PanelControl::PrMore => {
                 let Some(number) = self.pr_snapshot(thread, cx).map(|pr| pr.number) else {

@@ -21,7 +21,7 @@
 
 use super::*;
 use crate::cockpit::menu_button::{Door, Edge};
-use ferrite_ui::tab_scroll::{self, Side};
+use ferrite_ui::tab_scroll::{self, Shown, Side};
 use ferrite_ui::components::{IconSize, Tip as _};
 use ferrite_ui::icons;
 
@@ -175,12 +175,14 @@ impl CockpitView {
             return;
         }
         match opener {
-            Opener::Browser => self.open_browser(thread, cx),
+            Opener::Browser => self.enter_browser(thread, cx),
             Opener::Terminal => self.new_terminal_surface(thread, cx),
             Opener::Files => self.upsert_surface(thread, SurfaceId::Files, cx),
             Opener::Changes => self.upsert_surface(thread, SurfaceId::Changes, cx),
             Opener::PullRequest => self.open_pr_surface(thread, cx),
-            Opener::SideChat => self.open_side_chat(thread, cx),
+            Opener::SideChat => {
+                self.open_side_chat(thread, cx);
+            }
             Opener::Background => self.open_background(thread, cx),
             Opener::Overview => self.open_panel(thread, cx),
         }
@@ -261,6 +263,7 @@ impl CockpitView {
         thread: ThreadKey,
         at: usize,
         verb: MenuVerb,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(id) = self
@@ -272,17 +275,12 @@ impl CockpitView {
         else {
             return;
         };
+        let mut close = |close| self.request_close(thread, close, window, cx);
         match verb {
-            MenuVerb::CloseSurface => self.close_surface(thread, &id, cx),
-            MenuVerb::CloseOtherSurfaces => {
-                self.close_surfaces(thread, CloseSelection::Others(id), cx)
-            }
-            MenuVerb::CloseSurfacesRight => {
-                self.close_surfaces(thread, CloseSelection::Right(id), cx)
-            }
-            MenuVerb::CloseAllSurfaces => {
-                self.close_surfaces(thread, CloseSelection::All, cx)
-            }
+            MenuVerb::CloseSurface => close(CloseSelection::One(id)),
+            MenuVerb::CloseOtherSurfaces => close(CloseSelection::Others(id)),
+            MenuVerb::CloseSurfacesRight => close(CloseSelection::Right(id)),
+            MenuVerb::CloseAllSurfaces => close(CloseSelection::All),
             MenuVerb::TogglePanelMaximized => self.toggle_panel_maximized(thread, cx),
             MenuVerb::CopyPath => {
                 if let SurfaceId::File(path) = &id {
@@ -294,8 +292,8 @@ impl CockpitView {
     }
 
     /// A tab's title (T3's `surfaceTitle`): the singletons' names, a file's
-    /// name (a command's own), the first shell's `Terminal` and the later
-    /// ones' `Terminal N`, the side chat's title.
+    /// name (a command's own), what a terminal's shell names itself, the side
+    /// chat's title.
     fn surface_title(&self, thread: ThreadKey, id: &SurfaceId, cx: &gpui::App) -> SharedString {
         match id {
             SurfaceId::Overview => "Overview".into(),
@@ -304,8 +302,7 @@ impl CockpitView {
             SurfaceId::Background => "Background".into(),
             SurfaceId::Browser => "Browser".into(),
             SurfaceId::File(path) => self.file_surface_title(thread, path, cx),
-            SurfaceId::Terminal(1) => "Terminal".into(),
-            SurfaceId::Terminal(number) => format!("Terminal {number}").into(),
+            SurfaceId::Terminal(number) => self.tools.terminals.read(cx).title(thread, *number),
             SurfaceId::SideChat(tab) => self.panel.side_chat.read(cx).title(thread, *tab),
             SurfaceId::PullRequest(number) => format!("#{number}").into(),
         }
@@ -355,7 +352,8 @@ impl CockpitView {
                 view.toggle_panel_maximized(thread, cx);
             }));
         let scroll = &self.panel.tabs_scroll;
-        let tail = scroll.settle(cx);
+        let shown = shown.map(|at| Shown { thread, at, tabs: tabs.len() });
+        let tail = scroll.settle(shown, cx);
         let chevron = |side: Side| {
             tab_scroll::chevron(
                 "panel-tabs",
@@ -407,7 +405,7 @@ impl CockpitView {
                                 },
                             ))
                             .children(strip)
-                            .children(tail),
+                            .child(tail),
                     )
                     .children(chevron(Side::Right))
                     .child(plus),
@@ -506,9 +504,9 @@ impl CockpitView {
             )
             .on_mouse_down(
                 MouseButton::Middle,
-                cx.listener(move |view, _: &MouseDownEvent, _, cx| {
+                cx.listener(move |view, _: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    view.close_surface(thread, &middle, cx);
+                    view.request_close(thread, CloseSelection::One(middle.clone()), window, cx);
                 }),
             )
             .context_press(move |position, _, cx| {
@@ -540,11 +538,11 @@ impl CockpitView {
                     format!("Close {title}"),
                     cx,
                 )
-                .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
+                .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
                     cx.stop_propagation();
                     // Its first click may have put this × under the pointer.
                     if event.click_count() == 1 {
-                        view.close_surface(thread, &closed, cx);
+                        view.request_close(thread, CloseSelection::One(closed.clone()), window, cx);
                     }
                 })),
             )
@@ -566,7 +564,7 @@ impl CockpitView {
     /// The `+ menu` command: the focused Thread's Panel opens with its
     /// opener menu up under the head's left end.
     pub(in crate::cockpit) fn open_surface_menu(&mut self, cx: &mut Context<Self>) {
-        let Some(thread) = self.focused_thread(cx) else {
+        let Some(thread) = self.board_thread(cx) else {
             return;
         };
         if !self.panel_open(thread) {

@@ -79,6 +79,33 @@ fn a_sweep_across_long_disclosed_output_copies_prose_output_and_prose(cx: &mut T
     );
 }
 
+/// Copy takes the message line's own selection while it has one, and the
+/// transcript's while it has none.
+#[gpui::test]
+fn copy_takes_the_lines_selection_then_the_transcripts(cx: &mut TestAppContext) {
+    let (core, fake) = cockpit("copy-line", 1);
+    bind_production_keys(cx);
+    let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
+    cx.simulate_resize(gpui::size(px(1000.), px(800.)));
+    fake.streams.borrow()[0]
+        .send(SessionEvent::TextDelta { text: "an answer\n\n".into() })
+        .unwrap();
+    tick(cx);
+    cx.simulate_input("my line");
+    cx.simulate_keystrokes("cmd-a cmd-c");
+    assert_eq!(clipboard(cx).as_deref(), Some("my line"));
+
+    cx.simulate_keystrokes("right");
+    let from = caret(&view, cx, 0, 0);
+    let mut to = caret(&view, cx, 0, "an answer".len() - 1);
+    to.x += px(40.);
+    cx.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(to, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_keystrokes("cmd-c");
+    assert_eq!(clipboard(cx).as_deref(), Some("an answer"));
+}
+
 /// UI-14 in the new grammar: an answer that opens with a heading starts
 /// on the row's top edge, with no margin above it.
 #[gpui::test]

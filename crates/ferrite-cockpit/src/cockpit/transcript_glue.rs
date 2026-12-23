@@ -15,7 +15,7 @@ use ferrite_core::transcript::BlockId;
 use ferrite_core::ThreadKey;
 use ferrite_pane::pane::{AgentClock, AgentFace, AgentFaces, AgentRun};
 use ferrite_pane::transcript::{ScrollTarget, TranscriptTail};
-use gpui::{App, ClipboardItem, Context, SharedString, Window};
+use gpui::{App, ClipboardItem, Context, ListOffset, ListState, SharedString, Window};
 
 use super::*;
 
@@ -67,6 +67,7 @@ pub(super) fn unread(
             takes_back: pane::queued_takes_back(item),
             // Codex's, by stopping its turn; the others are due next already.
             sends_now: running && item.delivery == Delivery::Steering,
+            uploading: false,
         })
         .collect()
 }
@@ -519,11 +520,28 @@ impl CockpitView {
     }
 }
 
-/// A read-only body the paging keys move: a scrolled document, or the Files
-/// editor's lines.
+/// A read-only body the paging keys move: a scrolled document, or a list of
+/// what Files shows: lines, a table's rows or pages.
 pub(super) enum Reader {
     Document(ScrollHandle),
-    Code(Entity<tools::Editor>),
+    List(ListState),
+}
+
+/// Move `list` up by `height`, or by as much of it as is measured: a row never
+/// laid out counts as no height, and `scroll_by` would pass over any number.
+fn page_up(list: &ListState, height: Pixels) {
+    let mut top = list.logical_scroll_top();
+    let mut left = height - top.offset_in_item;
+    while left > px(0.) && top.item_ix > 0 {
+        let above = ListOffset { item_ix: top.item_ix - 1, offset_in_item: px(0.) };
+        list.scroll_to(above);
+        let Some(row) = list.bounds_for_item(above.item_ix) else {
+            break;
+        };
+        top = above;
+        left -= row.size.height;
+    }
+    list.scroll_to(ListOffset { offset_in_item: (-left).max(px(0.)), ..top });
 }
 
 impl CockpitView {
@@ -539,7 +557,7 @@ impl CockpitView {
                         thread,
                         pane.read(cx).selected.clone(),
                         pane.read(cx).text_namespace(),
-                        index == self.focused(cx),
+                        self.in_use(index, cx),
                         pane.read(cx).selection_scope,
                         pane.read(cx).disclosure_revision(),
                     )
@@ -558,7 +576,11 @@ impl CockpitView {
         };
         // What the root's own reads give, before the model is lent to the
         // transcript's update below.
-        let earlier = Self::earlier_history(subject_view.transcript(), self.panes[index].read(cx).is_main());
+        // A side chat shows none of the Thread's history its fork began
+        // with, and what only the Thread's own Pane can act on is left out.
+        let began = self.panel.side_chat.read(cx).began(thread).cloned();
+        let earlier = Self::earlier_history(subject_view.transcript(), self.panes[index].read(cx).is_main())
+            .filter(|_| began.is_none());
         let delegates = self.delegate_faces(thread, subject_view.transcript(), cx);
         let parent = self.delegator_link(index, cx);
         let tail = self.transcript_tail(index, cx);
@@ -612,15 +634,18 @@ impl CockpitView {
                 focused,
                 reduce_motion,
             });
-            let mut agents = transcript_glue::agent_faces(open.activity());
+            let mut agents = match began {
+                Some(_) => Default::default(),
+                None => transcript_glue::agent_faces(open.activity()),
+            };
             for (call, face) in delegates {
                 agents.insert(call, face);
             }
-            let rewind = transcript_glue::rewind_gate(&open);
+            let rewind = transcript_glue::rewind_gate(&open).filter(|_| began.is_none());
             // A subagent's tab draws no Composer to quote into.
             let quotes = pane.read(cx).is_main();
             let unread = match quotes {
-                true => transcript_glue::unread(&open),
+                true => transcript_glue::unread(&open).into_iter().chain(self.sends.landing(thread)).collect(),
                 false => Vec::new(),
             };
             let queued = open.waiting_turns().count();
@@ -660,8 +685,12 @@ impl CockpitView {
                 view.reconcile(
                     presentation,
                     move || {
+                        let blocks = pane::rendered_window(transcript.blocks());
+                        let before = transcript.blocks().len() - blocks.len();
+                        let inherited = began.map_or(0, |began| began.inherited(transcript.blocks()));
+                        let hidden = inherited.saturating_sub(before);
                         ferrite_pane::transcript::TranscriptBody {
-                            blocks: pane::rendered_window(transcript.blocks()).to_vec(),
+                            blocks: blocks[hidden..].to_vec(),
                             preview,
                             expanded: disclosure.0,
                             target: disclosure.1,
@@ -690,9 +719,9 @@ impl CockpitView {
 
     /// Whether `thread`'s Pane is the window's plane, on its black ground,
     /// rather than drawn by the Factory, which draws a Worker or a
-    /// Coordinator on its own ground.
+    /// Coordinator on its own ground, or in the Panel, as a side chat is.
     pub(super) fn on_plane(&self, thread: ThreadKey, cx: &gpui::App) -> bool {
-        self.factory_worker_drawn(cx) != Some(thread)
+        self.factory_worker_drawn(cx) != Some(thread) && !self.panel.side_chat.read(cx).owns(thread)
     }
 
     pub(super) fn sync_visible_transcripts(&mut self, cx: &mut Context<Self>) {
@@ -704,8 +733,8 @@ impl CockpitView {
                 .and_then(|thread| self.pane_for(thread))
                 .filter(|index| !shown.contains(index)),
         );
+        shown.extend(self.side_chat_pane(cx));
         shown.into_iter().for_each(|index| self.sync_transcript(index, cx));
-        self.sync_side_chat_transcript(cx);
     }
 
     /// Core's child-retention budget evicted these Subjects. Release only
@@ -744,7 +773,7 @@ impl CockpitView {
             return;
         }
         if let Some(reader) = self.reader(window, cx) {
-            Self::scroll_reader(&reader, page, cx);
+            Self::scroll_reader(&reader, page);
             cx.notify();
             return;
         }
@@ -758,9 +787,17 @@ impl CockpitView {
     }
 
     /// Move a read-only body by `page`, the way the transcript's own paging does.
-    pub(super) fn scroll_reader(reader: &Reader, page: Page, cx: &mut Context<Self>) {
+    pub(super) fn scroll_reader(reader: &Reader, page: Page) {
         let scroll = match reader {
-            Reader::Code(editor) => return editor.read(cx).scroll_page(page),
+            Reader::List(list) => {
+                let height = list.viewport_bounds().size.height;
+                return match page {
+                    Page::Top => list.scroll_to(ListOffset::default()),
+                    Page::Bottom => list.scroll_to_end(),
+                    Page::Up => page_up(list, height),
+                    Page::Down => list.scroll_by(height),
+                };
+            }
             Reader::Document(scroll) => scroll,
         };
         let max = scroll.max_offset().y;
@@ -795,7 +832,7 @@ impl CockpitView {
         files
             .prose_scroll(thread)
             .map(Reader::Document)
-            .or_else(|| files.shown_editor(thread).map(Reader::Code))
+            .or_else(|| files.shown_list(thread, cx).map(Reader::List))
     }
 
     /// A send in Pane `index`: its prompt, once it arrives, scrolls to the
@@ -836,6 +873,7 @@ impl CockpitView {
             }
             ferrite_pane::transcript::TranscriptEvent::OpenReader { path, line } => {
                 // ⌘-click on a path: the Thread's preview, in the Panel.
+                let index = self.panel_owner_of(index, cx);
                 self.focus_pane(index, cx);
                 self.open_preview_from(index, path.clone(), *line, cx);
             }
@@ -866,6 +904,11 @@ impl CockpitView {
                     .update(cx, |composer, cx| composer.cite_with_comment(reply, anchor.clone(), cx));
                 cx.notify();
             }
+            ferrite_pane::transcript::TranscriptEvent::AskAside(reply) => {
+                if let Some(thread) = self.panes[index].thread() {
+                    self.ask_in_side_chat(thread, reply.clone(), cx);
+                }
+            }
             ferrite_pane::transcript::TranscriptEvent::CopyFullHistory => {
                 if let Some(thread) = self.panes[index].thread() {
                     self.copy_transcript(thread, cx);
@@ -878,6 +921,10 @@ impl CockpitView {
                 {
                     self.open_elsewhere(&from.server, from.thread, cx);
                 }
+            }
+            ferrite_pane::transcript::TranscriptEvent::FindPressed => {
+                self.focus_pane(index, cx);
+                cx.notify();
             }
             // A next step: its words go as the next prompt.
             ferrite_pane::transcript::TranscriptEvent::Send(words) => {
@@ -893,14 +940,23 @@ impl CockpitView {
                 }
             }
             ferrite_pane::transcript::TranscriptEvent::OpenPullRequest { number, url } => {
+                let index = self.panel_owner_of(index, cx);
                 self.focus_pane(index, cx);
                 if let Some(thread) = self.panes[index].thread() {
                     self.open_named_pr(thread, *number, url.clone(), cx);
                 }
             }
             ferrite_pane::transcript::TranscriptEvent::OpenBackground => {
-                self.focus_pane(index, cx);
-                if let Some(thread) = self.panes[index].thread() {
+                let Some(thread) = self.panes[index].thread() else {
+                    return;
+                };
+                // The Background tab lists its Thread's work, not a side
+                // chat's, whose own line does.
+                if self.panel.side_chat.read(cx).owns(thread) {
+                    self.background.update(cx, |background, cx| background.open_line(thread, cx));
+                    self.scroll_transcript_to_bottom(index, cx);
+                } else {
+                    self.focus_pane(index, cx);
                     self.open_background(thread, cx);
                 }
             }
@@ -919,7 +975,9 @@ impl CockpitView {
             .thread(thread)
             .into_iter()
             .flat_map(|open| open.queue())
-            .map(|item| pane::DisclosureId::Unread(item.id.as_str().into()))
+            .map(|item| item.id.as_str().into())
+            .chain(self.sends.landing(thread).into_iter().map(|landing| landing.id))
+            .map(pane::DisclosureId::Unread)
             .collect();
         let mut read = Vec::new();
         if let Some(transcript) = self
@@ -1095,7 +1153,8 @@ impl CockpitView {
     }
 
     /// ⌘F: find in the focused Pane's transcript — or in its preview, when
-    /// the preview took the last press or holds the keyboard
+    /// the preview took the last press or holds the keyboard, or in the
+    /// Panel's Files or Terminal with the keyboard there
     /// (`ferrite_pane::find`).
     pub(super) fn open_find(
         &mut self,
@@ -1105,7 +1164,9 @@ impl CockpitView {
     ) {
         if let Some(thread) = self.panel_thread(cx) {
             let on_controls = self.panel_control_focused(window, cx);
-            if self.open_files_find(thread, on_controls, window, cx) {
+            if self.open_files_find(thread, on_controls, window, cx)
+                || self.open_terminal_find(thread, on_controls, window, cx)
+            {
                 return;
             }
         }
@@ -1131,16 +1192,22 @@ impl CockpitView {
 
     /// Copy the active native selection. Its retained document keeps logical
     /// transcript fragments available even while their rows are offscreen.
+    /// With none the key goes on: ctrl-c is a shell's interrupt.
     pub(super) fn copy_selection(&mut self, _: &CopySelection, window: &mut Window, cx: &mut Context<Self>) {
         let text = gpui::base::TextSelection::selected_text(window, cx);
         let text = text.strip_suffix('\n').unwrap_or(&text).to_string();
-        if !text.is_empty() {
+        if text.is_empty() {
+            cx.propagate();
+        } else {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
 
     /// Cite the selection from the keyboard, as the button beside it does.
     pub(super) fn cite_selection(&mut self, _: &CiteSelection, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cite_open_file(window, cx) {
+            return;
+        }
         if let Some(transcript) = self.panes.get(self.focused(cx)).and_then(|pane| pane.read(cx).transcript()) {
             transcript.update(cx, |transcript, cx| transcript.cite_selection(window, cx));
         }

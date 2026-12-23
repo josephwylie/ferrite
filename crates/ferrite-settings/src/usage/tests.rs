@@ -171,6 +171,61 @@ fn a_window_name_is_cut_only_when_the_meter_is_at_its_least(cx: &mut TestAppCont
     assert!(text(cx, "tooltip").contains(group));
 }
 
+/// An account with no reading since its sign-in expired says what to do,
+/// and a press or the keyboard asks for where.
+#[gpui::test]
+fn an_expired_sign_in_says_to_sign_in_again(cx: &mut TestAppContext) {
+    let mut here = machine("here", RateLimits::default());
+    here.sign_ins[1].1 = SignIn::Expired;
+    let (view, cx) = open(vec![here], cx);
+    assert!(text(cx, "usage-claude-0").contains("Not reported"));
+    assert_eq!(text(cx, "usage-codex-0-sign-in"), "Sign in again");
+    let heard = record(cx, &view, |event: &UsageEvent| event.clone());
+    click(cx, "usage-codex-0-sign-in");
+    cx.update(|window, cx| {
+        window.focus(&view.read(cx).focus().clone(), cx);
+        window.focus_next(cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    let sign_in = UsageEvent::SignIn(Key::Cli(Provider::Codex, None));
+    assert_eq!(heard.take(), [sign_in.clone(), sign_in]);
+}
+
+/// What an account had left before its sign-in expired stays, every line
+/// where it was, with the way to sign in under its name; a reading by
+/// another computer whose sign-in works needs none.
+#[gpui::test]
+fn an_expired_sign_in_with_old_readings_says_so_too(cx: &mut TestAppContext) {
+    let limits = || RateLimits::from([read(LimitWindow::weekly(), 0.41, 3 * DAY, 60)]);
+    let mut here = machine("here", limits());
+    let (_view, cx) = open(vec![here.clone()], cx);
+    let line = bounds(cx, "usage-claude-0-weekly");
+    here.sign_ins[0].1 = SignIn::Expired;
+    let (_view, cx) = open(vec![here.clone()], cx);
+    assert_eq!(text(cx, "usage-claude-0-sign-in"), "Sign in again");
+    assert_eq!(bounds(cx, "usage-claude-0-weekly"), line);
+    let under = |cx: &mut VisualTestContext| {
+        let (name, sign_in) = (
+            bounds(cx, "usage-claude-0"),
+            bounds(cx, "usage-claude-0-sign-in"),
+        );
+        assert_eq!(sign_in.left(), name.left());
+        assert!(sign_in.top() > name.top() + px(LH_LG));
+        sign_in
+    };
+    under(cx);
+    cx.simulate_resize(size(px(520.), px(700.)));
+    cx.run_until_parked();
+    assert!(under(cx).bottom() <= bounds(cx, "usage-claude-0-weekly").top());
+
+    let (_view, cx) = open(vec![here, machine("box", limits())], cx);
+    assert!(!shows(cx, "usage-claude-0-sign-in"));
+}
+
 /// The mark says its share under the pointer, and the reset time its
 /// date and what is left.
 #[gpui::test]
@@ -226,7 +281,7 @@ fn a_narrow_page_puts_the_windows_under_the_name(cx: &mut TestAppContext) {
 #[gpui::test]
 fn back_asks_for_the_board(cx: &mut TestAppContext) {
     let (view, cx) = open(Vec::new(), cx);
-    let heard = record(cx, &view, |event: &UsageEvent| *event);
+    let heard = record(cx, &view, |event: &UsageEvent| event.clone());
     let focus = view.read_with(cx, |view, _| view.focus().clone());
     cx.update(|window, cx| window.focus(&focus, cx));
     cx.dispatch_action(Back);
@@ -255,26 +310,47 @@ fn spent(model: &str, output: u64, ago: u64) -> Spent {
     }
 }
 
+/// Each computer answers what it is given; one named again is the same one.
+fn tell(
+    cx: &mut VisualTestContext,
+    view: &gpui::Entity<UsageView>,
+    said: Vec<(&'static str, Result<UsageHistory, &'static str>)>,
+) {
+    view.update(cx, |view, cx| {
+        let known = |name: &str| {
+            let count = view.counts.iter().find(|count| count.name == name);
+            count.map_or_else(MachineId::mint, |count| count.machine)
+        };
+        let machines: Vec<_> = said
+            .iter()
+            .map(|(name, _)| (known(name), (*name).into()))
+            .collect();
+        let mut said = said.into_iter();
+        view.ask(machines, |_| {
+            let (answer, asked) = std::sync::mpsc::channel();
+            let (_, said) = said.next().expect("an answer for each");
+            answer.send(said.map_err(std::io::Error::other)).unwrap();
+            Ask::of(asked)
+        });
+        view.poll(cx);
+    });
+    cx.run_until_parked();
+}
+
 /// The page with `spent` counted and `unread` files left, on Cost.
 fn counted(
     spent: Vec<Spent>,
     unread: usize,
     cx: &mut TestAppContext,
 ) -> (gpui::Entity<UsageView>, &mut VisualTestContext) {
+    let count = UsageHistory {
+        spent,
+        unread,
+        ..UsageHistory::default()
+    };
     let (view, cx) = open(Vec::new(), cx);
-    let (answer, asked) = std::sync::mpsc::channel();
-    answer
-        .send(Ok(UsageHistory {
-            spent,
-            unread,
-            reading: false,
-        }))
-        .unwrap();
-    view.update(cx, |view, cx| {
-        view.listen(Ask::of(asked));
-        view.poll(cx);
-        view.show(Shown::Cost, cx);
-    });
+    tell(cx, &view, vec![("this computer", Ok(count))]);
+    view.update(cx, |view, cx| view.show(Shown::Cost, cx));
     cx.run_until_parked();
     (view, cx)
 }
@@ -315,18 +391,13 @@ fn a_model_without_a_price_shows_its_tokens_and_no_cost(cx: &mut TestAppContext)
 #[gpui::test]
 fn a_page_asks_again_as_the_count_says(cx: &mut TestAppContext) {
     let (view, cx) = counted(vec![spent("claude-opus-5-6", 1_000_000, 60)], 0, cx);
-    let heard = record(cx, &view, |event: &UsageEvent| *event);
+    let heard = record(cx, &view, |event: &UsageEvent| event.clone());
     let mut asks_after = |reading, wait| {
-        let (answer, asked) = std::sync::mpsc::channel();
         let count = UsageHistory {
             reading,
             ..UsageHistory::default()
         };
-        answer.send(Ok(count)).unwrap();
-        view.update(cx, |view, cx| {
-            view.listen(Ask::of(asked));
-            view.poll(cx);
-        });
+        tell(cx, &view, vec![("this computer", Ok(count))]);
         cx.executor().advance_clock(wait - Duration::from_millis(1));
         cx.run_until_parked();
         assert_eq!(heard.take(), []);
@@ -344,7 +415,7 @@ fn a_page_asks_again_as_the_count_says(cx: &mut TestAppContext) {
 fn limits_asks_for_no_more_than_the_first_count(cx: &mut TestAppContext) {
     let (view, cx) = counted(vec![spent("claude-opus-5-6", 1_000_000, 60)], 0, cx);
     view.update(cx, |view, cx| view.show(Shown::Limits, cx));
-    let heard = record(cx, &view, |event: &UsageEvent| *event);
+    let heard = record(cx, &view, |event: &UsageEvent| event.clone());
     cx.executor().advance_clock(3 * REDRAW_EVERY);
     cx.run_until_parked();
     assert_eq!(heard.take(), []);
@@ -352,6 +423,50 @@ fn limits_asks_for_no_more_than_the_first_count(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_millis(1));
     cx.run_until_parked();
     assert_eq!(heard.take(), [UsageEvent::Count]);
+}
+
+/// Every linked computer's spending is in the total, one that two Servers
+/// count once, and one that gave no answer is named.
+#[gpui::test]
+fn every_computer_is_in_the_total_once(cx: &mut TestAppContext) {
+    let count = |origin| UsageHistory {
+        spent: vec![spent("claude-opus-5-6", 1_000_000, 60)],
+        origin,
+        ..UsageHistory::default()
+    };
+    let (view, cx) = counted(Vec::new(), 0, cx);
+    tell(
+        cx,
+        &view,
+        vec![
+            ("this computer", Ok(count(1))),
+            ("again", Ok(count(1))),
+            ("box", Ok(count(2))),
+            ("mini", Err("no route to host")),
+        ],
+    );
+    assert_eq!(text(cx, "usage-total"), "$40.00");
+    assert_eq!(text(cx, "usage-missing"), "Without mini");
+    tell(
+        cx,
+        &view,
+        vec![
+            ("this computer", Ok(count(1))),
+            ("box", Err("no route to host")),
+        ],
+    );
+    assert_eq!(
+        text(cx, "usage-total"),
+        "$40.00",
+        "what it last said stands"
+    );
+    assert!(!shows(cx, "usage-missing"));
+    tell(cx, &view, vec![("this computer", Ok(count(1)))]);
+    assert_eq!(
+        text(cx, "usage-total"),
+        "$20.00",
+        "one unlinked is left out"
+    );
 }
 
 /// A page with nothing without a price says nothing of it.

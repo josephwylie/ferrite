@@ -341,9 +341,9 @@ pub(crate) fn prompt_row(
     let visible = ferrite_core::prompt_files::compose(&words, &other_files);
     let (text, files) = prompt_text(&visible, row_cx.skills);
     // The passages it replied to, as their Quote rows (Claude's).
-    let quotes = quote_rows(line, face.sources);
+    let quotes = quote_rows(line, face.sources, 1.);
     let bubble = prompt_words(block, text, row_cx)
-        .map(|words| clamping_bubble("transcript-prompt", words, face.clamp.as_ref()));
+        .map(|words| clamping_bubble("transcript-prompt", words, face.clamp.as_ref(), 1.));
     let tray = (!files.is_empty() || !annotations.is_empty()).then(|| {
         crate::attachments::Attachments::new(
             SharedString::from(format!("sent-files-{:?}", block.id)),
@@ -353,7 +353,7 @@ pub(crate) fn prompt_row(
         .annotations(annotations)
         .sent()
     });
-    let message = message(tray.map(IntoElement::into_any_element), quotes, bubble, face.clamp, block.steer);
+    let message = message(tray.map(IntoElement::into_any_element), quotes, bubble, face.clamp, block.steer, 1.);
     // Its actions hang from the bubble's foot on its right edge (`.hact`),
     // over the gap to the next block.
     let foot = div().relative().w_full().h(px(face.foot)).children(
@@ -373,38 +373,47 @@ pub(crate) fn prompt_row(
 }
 
 /// A prompt's bubble, called `name`, over its `words`: a long one's cut under
-/// a fade while its `clamp` is shut.
-fn clamping_bubble(name: &'static str, words: AnyElement, clamp: Option<&PromptClamp>) -> AnyElement {
+/// a fade while its `clamp` is shut. All of it is drawn at `opacity` but the
+/// fade, which must cover the words whole.
+fn clamping_bubble(
+    name: &'static str,
+    words: AnyElement,
+    clamp: Option<&PromptClamp>,
+    opacity: f32,
+) -> AnyElement {
     let clamped = clamp.is_some_and(|clamp| !clamp.open);
+    let ground = theme::HOVER.hsla().opacity(opacity);
     prompt_bubble()
+        .bg(ground)
         .debug_selector(move || name.into())
-        .when(clamped, |bubble| bubble.relative())
         .child(
             div()
                 .min_w_0()
+                .child(div().min_w_0().opacity(opacity).child(words))
                 .when(clamped, |words| {
                     words
                         .debug_selector(move || format!("{name}-clamped"))
+                        .relative()
                         .max_h(px(theme::PROMPT_CLAMP_H))
                         .overflow_hidden()
-                })
-                .child(words),
+                        .child(
+                            div()
+                                .debug_selector(move || format!("{name}-fade"))
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .bottom_0()
+                                .child(ferrite_ui::components::fade(
+                                    // The bubble as it shows, for its ground
+                                    // is a tint and covers no words.
+                                    gpui::Hsla::from(rgb(theme::GROUND)).blend(ground),
+                                    true,
+                                    theme::PROMPT_CLAMP_FADE,
+                                    &[(0., 1.), (1., 0.)],
+                                )),
+                        )
+                }),
         )
-        .when(clamped, |bubble| {
-            bubble.child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom(px(theme::S5))
-                    .child(ferrite_ui::components::fade(
-                        theme::HOVER.into(),
-                        true,
-                        theme::PROMPT_CLAMP_FADE,
-                        &[(0., 0.), (1., 1.)],
-                    )),
-            )
-        })
         .into_any_element()
 }
 
@@ -412,6 +421,7 @@ fn clamping_bubble(name: &'static str, words: AnyElement, clamp: Option<&PromptC
 fn quote_rows(
     line: &str,
     sources: Vec<Option<crate::attachments::QuoteSource>>,
+    opacity: f32,
 ) -> Vec<AnyElement> {
     let mut sources = sources.into_iter();
     ferrite_core::replies::split(line)
@@ -422,6 +432,7 @@ fn quote_rows(
             div()
                 .max_w(relative(theme::PROMPT_BUBBLE_MAX_W))
                 .min_w_0()
+                .opacity(opacity)
                 .child(crate::attachments::quote_row(index, reply, sources.next().flatten()))
                 .into_any_element()
         })
@@ -430,19 +441,21 @@ fn quote_rows(
 
 /// A prompt's files, quotes, bubble and its clamp's toggle, `S3` apart on the
 /// column's right edge. A `steer` has its mark at the bubble's left, or at its files' when
-/// it is only files.
+/// it is only files. Its mark and toggle are drawn at `opacity`.
 fn message(
     tray: Option<AnyElement>,
     quotes: Vec<AnyElement>,
     bubble: Option<AnyElement>,
     clamp: Option<PromptClamp>,
     steer: bool,
+    opacity: f32,
 ) -> Div {
     let mark = steer.then(|| {
         div()
             .id("prompt-steer")
             .debug_selector(|| "prompt-steer".into())
             .flex_shrink_0()
+            .opacity(opacity)
             .tooltip(ferrite_ui::menu::tooltip("Steer"))
             .child(icon(icons::CORNER_UP_RIGHT, theme::ICON_SM, theme::TEXT_3))
     });
@@ -470,11 +483,12 @@ fn message(
                 .children(mark)
                 .children(marked),
         )
-        .children(clamp.map(|clamp| clamp.toggle))
+        .children(clamp.map(|clamp| div().opacity(opacity).child(clamp.toggle)))
 }
 
 /// A message on its way to the agent, as the prompt it becomes but dimmed,
-/// its `foot` standing under it (`TranscriptView::render_unread`).
+/// its `foot` standing under it (`TranscriptView::render_unread`). Each part
+/// is dimmed by itself: over them all it would thin the bubble's fade too.
 pub(crate) fn unread_row(
     unread: &crate::transcript::Unread,
     sources: Vec<Option<crate::attachments::QuoteSource>>,
@@ -485,17 +499,18 @@ pub(crate) fn unread_row(
     let words = ferrite_core::replies::split(&unread.text).1;
     let (words, files, annotations) = ferrite_core::browser_annotations::split(String::from(words));
     let tray = (!files.is_empty() || !annotations.is_empty()).then(|| {
-        crate::attachments::Attachments::new(
+        let files = crate::attachments::Attachments::new(
             SharedString::from(format!("unread-files-{}", unread.id)),
             files,
             preview,
         )
         .annotations(annotations)
-        .sent()
-        .into_any_element()
+        .sent();
+        div().min_w_0().max_w_full().opacity(theme::QUIET_OPACITY).child(files).into_any_element()
     });
     let bubble = (!words.is_empty()).then(|| {
-        clamping_bubble("transcript-unread", SharedString::from(words).into_any_element(), clamp.as_ref())
+        let words = SharedString::from(words).into_any_element();
+        clamping_bubble("transcript-unread", words, clamp.as_ref(), theme::QUIET_OPACITY)
     });
     div()
         .id(SharedString::from(format!("unread-{}", unread.id)))
@@ -504,15 +519,19 @@ pub(crate) fn unread_row(
         .items_end()
         .w_full()
         .min_w_0()
-        .child(
-            message(tray, quote_rows(&unread.text, sources), bubble, clamp, unread.steer)
-                .opacity(theme::QUIET_OPACITY),
-        )
+        .child(message(
+            tray,
+            quote_rows(&unread.text, sources, theme::QUIET_OPACITY),
+            bubble,
+            clamp,
+            unread.steer,
+            theme::QUIET_OPACITY,
+        ))
         .child(foot)
         .into_any_element()
 }
 
-/// The prompt's bubble (T3's): `HOVER` at
+/// The prompt's bubble (T3's) without its ground: at
 /// `R_CARD`, shrinking to its words in `FONT_UI` `TEXT` at body
 /// weight, never wider than `PROMPT_BUBBLE_MAX_W` of the column.
 fn prompt_bubble() -> Div {
@@ -521,7 +540,6 @@ fn prompt_bubble() -> Div {
         .min_w_0()
         .py(px(theme::S4))
         .px(px(theme::S5))
-        .bg(theme::HOVER)
         .rounded(px(theme::R_CARD))
         .font_family(theme::FONT_UI)
         .font_weight(theme::W_BODY)

@@ -240,12 +240,14 @@ impl CockpitView {
         for machine in &gone {
             self.tools.terminals.update(cx, |terminals, cx| terminals.let_go(*machine, cx));
         }
+        self.draft_unsettled(&gone, cx);
         self.forget_projects_of(&gone, cx);
         let reheld = self.panel.hold(self.cockpit.read(cx));
         for rehold in &reheld {
             self.tools.terminals.update(cx, |terminals, cx| terminals.held_again(*rehold, cx));
             self.panel.side_chat.update(cx, |chat, cx| chat.held_again(*rehold, cx));
         }
+        self.panel.restore_side_chats(cx);
         if !reheld.is_empty() {
             self.reopen_put_away_drafts(cx);
         }
@@ -288,9 +290,11 @@ impl CockpitView {
     }
 
     /// `thread`'s title as the Inbox and a toast say it: after its
-    /// machine's name when that is not this computer.
+    /// machine's name when that is not this computer. A side chat's fork
+    /// has no title of its own, so it is its Thread's.
     pub(super) fn row_title(&self, thread: ThreadKey, cx: &App) -> SharedString {
-        let title = self.facts.name(thread);
+        let titled = self.panel_owner(thread, cx);
+        let title = self.facts.name(titled);
         match self.machine_label(thread.machine(), cx) {
             Some(machine) => ferrite_nav::notifications::machine_title(&machine, &title),
             None => title,

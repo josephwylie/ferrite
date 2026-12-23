@@ -278,7 +278,7 @@ fn nav_inputs(
             ))
         })
         .collect();
-    let shown = view.focused_thread(cx);
+    let shown = view.board_thread(cx);
     let update = match view.ferrite_update.state() {
         State::Ready { version, .. } => Some(format!("Restart to update to {version}").into()),
         State::HandedOver { version } => Some(format!("Install Ferrite {version}").into()),
@@ -417,6 +417,13 @@ fn nav_state(
     state
 }
 
+/// Whether `open` works on its own, with no request for the operator: what
+/// the Working shelf lists.
+pub(super) fn works(open: ThreadView<'_>) -> bool {
+    open.pending_decisions().is_empty()
+        && (open.needs_queue() || open.background_work() || !open.queue().is_empty())
+}
+
 /// Every open Thread the nav lists, on every machine, the Project
 /// filter's or not, with the section it is in and its last activity: what
 /// `nav::Arrivals` notes.
@@ -433,7 +440,9 @@ pub(super) fn listed_threads(
         .iter()
         .filter_map(|pane| pane.thread())
         .filter(|thread| {
-            model.thread(*thread).is_some() && model.operators(*thread)
+            model.thread(*thread).is_some()
+                && model.operators(*thread)
+                && !view.panel.side_chat.read(cx).owns(*thread)
         })
         .collect();
     threads.sort();
@@ -449,10 +458,7 @@ pub(super) fn listed_threads(
                 Section::Snoozed
             } else if pins.contains(&thread) {
                 Section::Pinned
-            } else if open.is_some_and(|open| {
-                open.pending_decisions().is_empty()
-                    && (open.needs_queue() || open.background_work() || !open.queue().is_empty())
-            }) {
+            } else if open.is_some_and(works) {
                 Section::Working
             } else {
                 Section::Active
@@ -601,13 +607,13 @@ impl CockpitView {
 
     /// The Threads the Parked shelf lists and counts: every parked
     /// Thread the Project filter admits; a parked Thread on screen is still
-    /// a parked Thread.
+    /// a parked Thread, and a side chat's fork is its Thread's.
     pub(super) fn parked_threads(&self, cx: &gpui::App) -> Vec<ThreadKey> {
         self.facts
             .parked()
             .iter()
             .copied()
-            .filter(|thread| self.admitted(*thread, cx))
+            .filter(|thread| self.admitted(*thread, cx) && !self.panel.side_chat.read(cx).owns(*thread))
             .collect()
     }
 
@@ -625,6 +631,7 @@ impl CockpitView {
             | MenuTarget::Terminal(_)
             | MenuTarget::SurfaceMenu(_)
             | MenuTarget::SurfaceTab { .. }
+            | MenuTarget::PrMerge(_)
             | MenuTarget::PrMore(_)
             | MenuTarget::PrLink(_)
             | MenuTarget::BrowserPage(_) => None,
@@ -697,11 +704,10 @@ impl CockpitView {
     pub(crate) fn choose_nav_filter(&mut self, project: Option<ProjectKey>, cx: &mut Context<Self>) {
         self.nav_filter = project;
         if let Some(project) = project {
-            let standing = self.panes.iter().position(|pane| {
-                pane.identity
-                    .draft()
-                    .is_some_and(|draft| !self.cockpit.read(cx).draft_starting(draft))
-            });
+            let standing = self
+                .panes
+                .iter()
+                .position(|pane| pane.identity.draft().is_some_and(|draft| self.draft_start(draft, cx).is_none()));
             if let Some(index) = standing {
                 // The same move the Project chip makes, so the workspace
                 // choice under it cannot outlive the repo it named.
@@ -791,15 +797,12 @@ impl CockpitView {
             .read(cx)
             .notifications(key.machine())
             .attention(key.thread());
-        let status = match open {
-            None => nav::ThreadState::Parked,
-            Some(open) => {
-                let asking = self
-                    .waiting_side_chat(key, cx)
-                    .and_then(|fork| self.cockpit.read(cx).thread(fork));
-                nav::ThreadState::of(asking.unwrap_or(open), unread)
-            }
-        };
+        let asking = self
+            .waiting_side_chat(key, cx)
+            .and_then(|fork| self.cockpit.read(cx).thread(fork));
+        let status = asking
+            .or(open)
+            .map_or(nav::ThreadState::Parked, |open| nav::ThreadState::of(open, unread));
         let row = nav::ThreadRow {
             key,
             name: self.facts.name(key),
@@ -900,7 +903,7 @@ impl CockpitView {
     /// wherever the nav row's own click would land. A Thread already
     /// shown stays put.
     pub(super) fn show_thread(&mut self, thread: ThreadKey, cx: &mut Context<Self>) {
-        if self.focused_thread(cx) != Some(thread) || self.destination_shown() {
+        if self.board_thread(cx) != Some(thread) || self.destination_shown() {
             self.land_on_thread(thread, cx);
         }
     }

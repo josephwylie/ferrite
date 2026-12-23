@@ -5,7 +5,7 @@ fn running(fake: &Fake, tasks: &[(&str, &str)]) {
     running_in(fake, 0, tasks);
 }
 
-fn running_in(fake: &Fake, thread: usize, tasks: &[(&str, &str)]) {
+pub(super) fn running_in(fake: &Fake, thread: usize, tasks: &[(&str, &str)]) {
     fake.streams.borrow()[thread]
         .send(SessionEvent::Progress {
             event: ProgressEvent::BackgroundSnapshot {
@@ -101,7 +101,7 @@ fn launch_command(fake: &Fake, call: &str, command: &str, title: &str) {
     launch_command_in(fake, 0, call, command, title);
 }
 
-fn launch_command_in(fake: &Fake, thread: usize, call: &str, command: &str, title: &str) {
+pub(super) fn launch_command_in(fake: &Fake, thread: usize, call: &str, command: &str, title: &str) {
     let send = |event: SessionEvent| fake.streams.borrow()[thread].send(event).unwrap();
     send(SessionEvent::ToolStarted {
         id: call.into(),

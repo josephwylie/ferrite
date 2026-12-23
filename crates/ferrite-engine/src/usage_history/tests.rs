@@ -306,10 +306,10 @@ fn codex_requests_named_one_by_one_are_counted_by_name() {
     assert_eq!(fast, 1100);
 }
 
-/// A page that asks a minute after its last ask is told that the files are
+/// A page that asks some seconds after its last ask is told that the files are
 /// being looked at, and as it asks again what they came to.
 #[test]
-fn new_work_is_counted_a_minute_after_the_last_ask() {
+fn new_work_is_counted_soon_after_the_last_ask() {
     let clock = ferrite_core::clock::ThreadFixture::install(chrono::Local::now());
     let home = Home::new("minute");
     home.add("claude/project/a.jsonl", &[claude("1", 0, 10)]);
@@ -331,6 +331,45 @@ fn new_work_is_counted_a_minute_after_the_last_ask() {
     clock.advance(FRESH_FOR);
     assert!(history.count().reading);
     assert_eq!(whole(), 20);
+}
+
+/// Two Servers that count the same folders say so; another's are another's.
+#[test]
+fn a_count_says_whose_files_it_is_of() {
+    let home = Home::new("origin");
+    // Two computers' folders are not made in one millisecond.
+    std::thread::sleep(Duration::from_millis(5));
+    let other = Home::new("origin-other");
+    assert_ne!(origin(&home.roots()), 0);
+    assert_eq!(origin(&home.roots()), origin(&home.roots()));
+    assert_ne!(origin(&home.roots()), origin(&other.roots()));
+    assert_eq!(origin(&[(Provider::Claude, home.dir.join("never-made"))]), 0);
+}
+
+/// A folder made while a Server runs changes whose files its count is of,
+/// though no file in them changed.
+#[test]
+fn a_count_says_whose_files_it_is_of_once_a_folder_is_made() {
+    let clock = ferrite_core::clock::ThreadFixture::install(chrono::Local::now());
+    let home = Home::new("folder-made");
+    home.add("claude/project/a.jsonl", &[claude("1", 0, 10)]);
+    let later = home.dir.join("later");
+    let roots = [home.roots(), vec![(Provider::Codex, later.clone())]].concat();
+    let history = History::new(&home.dir, roots.clone());
+    let whole = || {
+        let started = Instant::now();
+        while history.count().reading {
+            assert!(started.elapsed() < Duration::from_secs(20), "never read");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        history.count()
+    };
+    let before = whole().origin;
+    assert_eq!(before, origin(&roots));
+    std::fs::create_dir(&later).unwrap();
+    assert_ne!(before, origin(&roots));
+    clock.advance(FRESH_FOR);
+    assert_eq!(whole().origin, origin(&roots));
 }
 
 /// A page asking while the first read runs gets what there is at once.

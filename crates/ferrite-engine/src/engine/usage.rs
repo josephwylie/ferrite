@@ -11,7 +11,8 @@
 //! again then once its last try is five minutes old, whatever that brought:
 //! a turn does not report every window, a window resets, a failed read may
 //! work now. Only an account's first try may cost a turn, and only while
-//! it has no reading.
+//! it has no reading. One whose sign-in expired is read each time: the
+//! operator may have signed in again since.
 
 use std::collections::HashMap;
 use std::time::SystemTime;
@@ -35,6 +36,13 @@ pub(super) struct UsageReads {
     tried: HashMap<(Provider, Account), SystemTime>,
 }
 
+/// What a read came to.
+enum Read {
+    /// Its windows, none of them where it found nothing.
+    Limits(RateLimits),
+    SignInExpired,
+}
+
 /// One account's read, under way.
 struct Reading {
     provider: Provider,
@@ -56,9 +64,9 @@ enum Asked {
 }
 
 impl Reading {
-    /// Where it got to: `None` while under way, else what it read.
-    fn step(&mut self, now: Instant) -> Option<RateLimits> {
-        let ended = Some(RateLimits::default());
+    /// Where it got to: `None` while under way, else what it came to.
+    fn step(&mut self, now: Instant) -> Option<Read> {
+        let ended = Some(Read::Limits(RateLimits::default()));
         if now >= self.until {
             ferrite_core::log!("usage read of {:?}: gave up", self.provider);
             return ended;
@@ -81,7 +89,12 @@ impl Reading {
         }
         while let Ok(event) = session.events().try_recv() {
             match event {
-                SessionEvent::RateLimits(limits) if !limits.is_empty() => return Some(limits),
+                SessionEvent::RateLimits(limits) if !limits.is_empty() => {
+                    return Some(Read::Limits(limits));
+                }
+                SessionEvent::RateLimits(_) if session.sign_in_expired() => {
+                    return Some(Read::SignInExpired);
+                }
                 SessionEvent::RateLimits(_) if self.asked == Asked::Read => {
                     let Some(prompt) = self.read.turn else {
                         return ended;
@@ -108,8 +121,16 @@ impl Engine {
         self.start_usage_read(provider, account, true)
     }
 
+    /// `provider`'s CLI was signed in here: read its usage now.
+    pub fn signed_in(&mut self, provider: Provider) -> bool {
+        self.limit_cache
+            .set_sign_in_expired(provider, &Account::Cli, false);
+        self.start_usage_read(provider, Account::Cli, false)
+    }
+
     /// Read the usage of each of `accounts` whose last try is no longer
-    /// fresh, for a page that opens. Whether any read started.
+    /// fresh, or whose sign-in had expired, for a page that opens. Whether
+    /// any read started.
     pub fn refresh_usage(
         &mut self,
         accounts: impl IntoIterator<Item = (Provider, Account)>,
@@ -119,7 +140,7 @@ impl Engine {
         let mut started = false;
         for (provider, account) in accounts {
             let tried = self.usage_reads.tried.get(&(provider, account.clone()));
-            if tried.is_some_and(fresh) {
+            if tried.is_some_and(fresh) && !self.limit_cache.sign_in_expired(provider, &account) {
                 continue;
             }
             let turn = tried.is_none() && self.limit_cache.get(provider, &account).is_empty();
@@ -188,13 +209,19 @@ impl Engine {
         let running = &mut self.usage_reads.running;
         running.retain_mut(|reading| match reading.step(now) {
             None => true,
-            Some(limits) => {
-                read.push((reading.provider, reading.account.clone(), limits));
+            Some(came_to) => {
+                read.push((reading.provider, reading.account.clone(), came_to));
                 false
             }
         });
         let thresholds = &self.allowance_thresholds;
-        for (provider, account, limits) in read {
+        for (provider, account, came_to) in read {
+            let (limits, expired) = match came_to {
+                Read::Limits(limits) => (limits, false),
+                Read::SignInExpired => (RateLimits::default(), true),
+            };
+            self.limit_cache
+                .set_sign_in_expired(provider, &account, expired);
             let warnings = self
                 .limit_cache
                 .hear(provider, &account, limits, thresholds);
@@ -208,24 +235,38 @@ impl Engine {
     }
 
     /// What a window shows of `provider`'s accounts: each one's readings,
-    /// and each being read, which may have none yet.
+    /// and each being read or whose sign-in expired, which may have none.
     pub(super) fn account_states(&self, provider: Provider) -> Vec<WireAccountState> {
         let mut states = self.limit_cache.wire(provider);
-        let reading = self.usage_reads.running.iter();
-        for reading in reading.filter(|read| read.provider == provider) {
-            let account = (&reading.account).into();
-            match states.iter_mut().find(|state| state.account == account) {
-                Some(state) => state.reading = true,
-                None => states.push(WireAccountState {
-                    account,
-                    label: Default::default(),
-                    limits: RateLimits::default(),
-                    reading: true,
-                }),
-            }
+        let running = self.usage_reads.running.iter();
+        for read in running.filter(|read| read.provider == provider) {
+            state_of(&mut states, &read.account).reading = true;
+        }
+        for account in self.limit_cache.expired_sign_ins(provider) {
+            state_of(&mut states, account).sign_in_expired = true;
         }
         states
     }
+}
+
+/// `account`'s state among `states`, added where it has none.
+fn state_of<'a>(
+    states: &'a mut Vec<WireAccountState>,
+    account: &Account,
+) -> &'a mut WireAccountState {
+    let account = account.into();
+    let at = states.iter().position(|state| state.account == account);
+    let at = at.unwrap_or_else(|| {
+        states.push(WireAccountState {
+            account,
+            label: Default::default(),
+            limits: RateLimits::default(),
+            reading: false,
+            sign_in_expired: false,
+        });
+        states.len() - 1
+    });
+    &mut states[at]
 }
 
 #[cfg(test)]
@@ -244,11 +285,13 @@ mod tests {
     struct Clis {
         started: Arc<Mutex<Vec<mpsc::Sender<SessionEvent>>>>,
         turns: Arc<Mutex<Vec<String>>>,
+        expired: Arc<Mutex<bool>>,
     }
 
     struct Cli {
         events: Receiver<SessionEvent>,
         turns: Arc<Mutex<Vec<String>>>,
+        expired: Arc<Mutex<bool>>,
     }
 
     impl Session for Cli {
@@ -257,6 +300,9 @@ mod tests {
         }
         fn read_limits(&mut self) -> io::Result<()> {
             Ok(())
+        }
+        fn sign_in_expired(&self) -> bool {
+            *self.expired.lock().unwrap()
         }
         fn send(&mut self, text: &str) -> io::Result<()> {
             self.turns.lock().unwrap().push(text.into());
@@ -277,6 +323,7 @@ mod tests {
             Ok(Box::new(Cli {
                 events,
                 turns: self.turns.clone(),
+                expired: self.expired.clone(),
             }))
         }
     }
@@ -331,6 +378,18 @@ mod tests {
             limits
                 .get(&LimitWindow::weekly())
                 .map(|weekly| weekly.used_fraction)
+        }
+
+        /// The latest read finds nothing, since the sign-in expired or not.
+        fn find_nothing(&mut self, expired: bool) {
+            *self.clis.expired.lock().unwrap() = expired;
+            self.say(SessionEvent::RateLimits(RateLimits::default()));
+        }
+
+        /// Whether a page says the account must sign in again.
+        fn says_expired(&self) -> bool {
+            let states = self.engine.account_states(Provider::Claude);
+            states.iter().any(|state| state.sign_in_expired)
         }
 
         fn turns(&self) -> usize {
@@ -397,5 +456,55 @@ mod tests {
             world.say(SessionEvent::RateLimits(RateLimits::default()));
         }
         assert_eq!(world.turns(), 1);
+    }
+
+    /// An account whose sign-in expired says so, costs no turn, and is read
+    /// each time a page opens, until a read is not refused for that.
+    #[test]
+    fn an_expired_sign_in_says_so_until_a_read_works() {
+        let mut world = World::new("expired");
+        assert!(world.open_page());
+        world.find_nothing(true);
+        assert!(world.says_expired());
+
+        assert!(world.open_page(), "the operator may have signed in since");
+        world.find_nothing(true);
+        assert!(world.says_expired());
+        assert_eq!(world.turns(), 0);
+
+        assert!(world.open_page());
+        world.find_nothing(false);
+        assert!(!world.says_expired());
+        assert!(!world.open_page(), "its last try is fresh");
+    }
+
+    /// A Thread's reading on the account says its sign-in works.
+    #[test]
+    fn a_threads_reading_ends_an_expired_sign_in() {
+        let mut world = World::new("thread");
+        assert!(world.open_page());
+        world.find_nothing(true);
+
+        let SessionEvent::RateLimits(limits) = weekly(0.2, Duration::from_secs(3_600)) else {
+            unreachable!()
+        };
+        let cache = &mut world.engine.limit_cache;
+        cache.hear(Provider::Claude, &Account::Cli, limits, &[]);
+        assert!(!world.says_expired());
+    }
+
+    /// Signing in takes the word away at once and reads the account.
+    #[test]
+    fn signing_in_reads_an_expired_account_again() {
+        let mut world = World::new("signed-in");
+        assert!(world.open_page());
+        world.find_nothing(true);
+
+        assert!(world.engine.signed_in(Provider::Claude));
+        assert!(!world.says_expired());
+        world.engine.pump();
+        world.say(weekly(0.2, Duration::from_secs(3_600)));
+        assert_eq!(world.weekly(), Some(0.2));
+        assert_eq!(world.turns(), 0);
     }
 }

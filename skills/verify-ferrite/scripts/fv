@@ -38,7 +38,7 @@ RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,40}")
 SHOT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,80}")
 NO_RENDERER = ("no HeadlessRenderer", "render_to_image not available")
 READY_SELECTOR = "nav-search"
-HEADLESS_ONLY = ("find", "text", "focus", "resize", "drag")
+HEADLESS_ONLY = ("find", "text", "focus", "resize", "drag", "scroll")
 # A run's processes, in the order stop ends them. The `machine_` ones are the
 # second Server `fv machine` links.
 ROLES = ("window", "server", "machine_wire", "machine_gateway", "machine_server")
@@ -624,7 +624,7 @@ COMMANDS = {
     "machine": machine,
     "doctor": doctor,
     "cli": cli,
-    **{verb: drive(verb) for verb in ("key", "type", "click", "find", "text", "focus", "resize", "drag")},
+    **{verb: drive(verb) for verb in ("key", "type", "click", "find", "text", "focus", "resize", "drag", "scroll")},
     "shot": shot,
     "stop": stop,
 }
@@ -645,6 +645,7 @@ USAGE = """usage: fv launch [--window] [--operator-home] [run-id]
        fv resize <width> <height>       headless only; window points
        fv drag --from-selector <s> | --from-x <n> --from-y <n>
                --to-selector <s> | --to-x <n> --to-y <n>   headless only
+       fv scroll <lines> [--up] --selector <s> | --x <n> --y <n>   headless only
        fv shot <name>                   macOS only for now"""
 
 
