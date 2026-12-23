@@ -483,8 +483,19 @@ pub enum Before {
     Parked,
 }
 
-pub fn switch(kept: PathBuf, before: Before) -> Sample {
-    let built = Built::load(&kept);
+/// A window beside `kept`'s long Thread, which it does not show yet.
+struct Beside {
+    window: Window,
+    server: ServerProcess,
+    witness: ferrite_core::link::Attached,
+    long: ThreadId,
+    /// The words that end its last answer, and that answer's turn.
+    marker: String,
+    log_bytes: u64,
+}
+
+fn beside(kept: &Path, before: Before) -> Beside {
+    let built = Built::load(kept);
     let (long, marker, log_bytes) = built.threads[0].clone();
     let dir = fixture::scratch("switch");
     let store = dir.join("threads");
@@ -509,43 +520,75 @@ pub fn switch(kept: PathBuf, before: Before) -> Sample {
         window.click("nav-shelf-parked");
         window.run_for(Duration::from_millis(1_000));
     }
+    Beside { window, server, witness, long, marker, log_bytes }
+}
+
+/// What a click took until what it asks for was drawn.
+struct Click {
+    drawn: Option<Duration>,
+    busy: Duration,
+    longest: Duration,
+    steps: usize,
+}
+
+impl Click {
+    /// Click `selector` and step the window until `met`. `None`: it draws no
+    /// such thing.
+    fn on(window: &mut Window, selector: &str, mut met: impl FnMut(&mut Window) -> bool) -> Option<Self> {
+        let started = Instant::now();
+        if !window.click(selector) {
+            eprintln!("bench: nothing drawn as {selector}");
+            return None;
+        }
+        let mut click = Self { drawn: None, busy: Duration::ZERO, longest: Duration::ZERO, steps: 0 };
+        while started.elapsed() < Duration::from_secs(60) {
+            let step = window.step();
+            click.busy += step.busy();
+            click.longest = click.longest.max(step.busy());
+            click.steps += 1;
+            if met(window) {
+                click.drawn = Some(started.elapsed());
+                break;
+            }
+            std::thread::sleep(Duration::from_micros(500));
+        }
+        Some(click)
+    }
+
+    fn report(&self, sample: &mut Sample) {
+        let Some(drawn) = self.drawn else {
+            eprintln!("bench: what was clicked was never drawn");
+            sample.errors += 1;
+            return;
+        };
+        sample.set("click_to_drawn_ms", ms(drawn));
+        sample.set("window_busy_ms", ms(self.busy));
+        sample.set("longest_step_ms", ms(self.longest));
+    }
+}
+
+pub fn switch(kept: PathBuf, before: Before) -> Sample {
+    let Beside { mut window, server, witness, long, marker, log_bytes } = beside(&kept, before);
     let mut sample = Sample::default();
     if window.answer_shows(&marker) {
         eprintln!("bench: the long Thread was drawn before the switch");
         sample.errors += 1;
     }
     window.shot("switch-before");
-    let selector = format!("nav-thread-{long}");
     let opened = (before == Before::Parked).then(|| std::thread::spawn(move || first_open(witness, long)));
+    let this = std::process::id();
     sample.set("server_before_ws_mb", server.working_set_mb("WorkingSet64"));
+    sample.set("window_before_ws_mb", window::working_set_mb(this, "WorkingSet64"));
     let started = Instant::now();
-    if !window.click(&selector) {
-        eprintln!("bench: nothing drawn as {selector}");
+    let selector = format!("nav-thread-{long}");
+    let Some(click) = Click::on(&mut window, &selector, |window| window.answer_shows(&marker)) else {
         sample.errors += 1;
         return sample;
-    }
-    let mut busy = Duration::ZERO;
-    let mut steps = 0;
-    let mut longest = Duration::ZERO;
-    let drawn = loop {
-        let step = window.step();
-        busy += step.busy();
-        longest = longest.max(step.busy());
-        steps += 1;
-        if window.answer_shows(&marker) {
-            break true;
-        }
-        if started.elapsed() > Duration::from_secs(60) {
-            break false;
-        }
-        std::thread::sleep(Duration::from_micros(500));
     };
-    let ready = started.elapsed();
     window.shot("switch-after");
-    if drawn {
-        sample.set("click_to_drawn_ms", ms(ready));
-        sample.set("window_busy_ms", ms(busy));
-        sample.set("longest_step_ms", ms(longest));
+    click.report(&mut sample);
+    if click.drawn.is_some() {
+        sample.set("window_after_ws_mb", window::working_set_mb(this, "WorkingSet64"));
         sample.set("server_peak_ws_mb", server.working_set_mb("PeakWorkingSet64"));
         if let Some(opened) = opened {
             match opened.join().expect("the witness").and_then(|at| at.checked_duration_since(started)) {
@@ -556,13 +599,112 @@ pub fn switch(kept: PathBuf, before: Before) -> Sample {
                 }
             }
         }
-    } else {
-        eprintln!("bench: the long Thread's last answer was never drawn");
-        sample.errors += 1;
     }
     sample.work = format!(
-        "log {log_bytes} bytes, last answer {marker} drawn: {drawn}, {steps} window steps"
+        "log {log_bytes} bytes, last answer {marker} drawn: {}, {} window steps",
+        click.drawn.is_some(),
+        click.steps
     );
+    sample
+}
+
+/// The long Thread shows; a click on the row of the Subagent its last turn
+/// had opens that one, which finished long ago.
+pub fn open_subagent(kept: PathBuf) -> Sample {
+    let Beside { mut window, server: _server, long, marker, log_bytes, .. } = beside(&kept, Before::Revived);
+    let mut sample = Sample::default();
+    let turn = fixture::turn_of(&marker);
+    let (row, report) = (format!("agent-row-{}", fixture::agent_call(turn, 0)), fixture::report(turn, 0));
+    let shown = Click::on(&mut window, &format!("nav-thread-{long}"), |window| window.answer_shows(&marker));
+    window.run_for(Duration::from_millis(500));
+    let found = shown.is_some()
+        && window.scroll_to("turn-fold-shut")
+        && window.click("turn-fold-shut")
+        && window.scroll_to(&row);
+    if !found {
+        eprintln!("bench: no row of the last turn's Subagent");
+        window.shot("subagent-lost");
+        sample.errors += 1;
+        return sample;
+    }
+    window.shot("subagent-before");
+    let words: String = report.chars().take(40).collect();
+    let opened = |window: &mut Window| window.answer_shows(&words) && !window.answer_shows(&marker);
+    if opened(&mut window) {
+        eprintln!("bench: the Subagent was drawn before the click");
+        sample.errors += 1;
+    }
+    let Some(click) = Click::on(&mut window, &row, opened) else {
+        sample.errors += 1;
+        return sample;
+    };
+    window.shot("subagent-after");
+    click.report(&mut sample);
+    sample.work = format!(
+        "log {log_bytes} bytes, Subagent {row}'s report drawn: {}, {} window steps",
+        click.drawn.is_some(),
+        click.steps
+    );
+    sample
+}
+
+/// The messages of a watched Thread's inputs, as the link carried them.
+#[derive(Default)]
+struct Carried {
+    bytes: usize,
+    messages: usize,
+}
+
+impl Carried {
+    /// Everything that comes until `patience` passes without a message.
+    fn hear(&mut self, link: &ferrite_core::link::Attached, patience: Duration) {
+        while let Ok(message) = link.client.messages.recv_timeout(patience) {
+            if matches!(message, ferrite_core::protocol::ServerMessage::Input { .. }) {
+                self.bytes += ferrite_core::protocol::encode(&message).len();
+                self.messages += 1;
+            }
+        }
+    }
+}
+
+/// 1,000 deltas of one answer as a window that watches the Thread is sent
+/// them, `at_once` at a time: the Server joins those that wait together.
+pub fn link_bytes(at_once: usize) -> Sample {
+    const DELTAS: usize = 1_000;
+    let store = fixture::scratch("link").join("threads");
+    let mut served = Served::start(&store);
+    let machine = served.core.first_machine();
+    let checkout = fixture::checkout();
+    let key = served
+        .core
+        .open(machine, Provider::Claude, WorkspaceChoice::Main { checkout })
+        .expect("open the streaming Thread");
+    let thread = key.thread();
+    served.await_session(thread);
+    let _ = served.core.send(key, "Say it.".into());
+    let (_, mut link) = window_welcome(&store, Instant::now()).expect("the Server never answered");
+    link.client
+        .send(&ferrite_core::protocol::ClientMessage::Watch { thread, resume: None })
+        .expect("watch the Thread");
+    Carried::default().hear(&link, Duration::from_millis(500));
+
+    let text: String = (0..20).map(fixture::answer_paragraph).collect();
+    let deltas = fixture::deltas(&text, 5);
+    assert!(deltas.len() >= DELTAS, "the answer is too short");
+    let mut carried = Carried::default();
+    for together in deltas[..DELTAS].chunks(at_once) {
+        for text in together {
+            let event = ExecutionEvent::TextDelta { text: text.clone() };
+            Served::feed(&served.feeds, thread, fixture::main_content(STREAMED_ID, event));
+        }
+        carried.hear(&link, Duration::from_millis(5));
+    }
+    carried.hear(&link, Duration::from_millis(500));
+    let mut sample = Sample::default();
+    sample.errors += u64::from(carried.messages == 0);
+    sample.set("link_bytes", carried.bytes as f64);
+    sample.set("messages", carried.messages as f64);
+    sample.work = format!("{DELTAS} deltas of 5 letters, {at_once} at a time");
     sample
 }
 

@@ -148,6 +148,36 @@ const METRICS: &[Metric] = &[
                 what: "180 MB log, 90% Subagent content, no replay base; cold: parked until the click",
                 run: || scenarios::switch(fixture::delegating_history(), Before::Parked),
             },
+            Case {
+                name: "child180mb-warm",
+                what: "the same log, warm: the Server has its index",
+                run: || scenarios::switch(fixture::delegating_history(), Before::Revived),
+            },
+        ],
+    },
+    Metric {
+        name: "open-subagent",
+        what: "time from a click on a finished Subagent's row to its transcript drawn",
+        cases: &[Case {
+            name: "child180mb",
+            what: "the last turn's, in `switch child180mb`'s log",
+            run: || scenarios::open_subagent(fixture::delegating_history()),
+        }],
+    },
+    Metric {
+        name: "link-bytes",
+        what: "bytes a watching window is sent for 1,000 stream deltas",
+        cases: &[
+            Case {
+                name: "singly",
+                what: "each heard before the next is said",
+                run: || scenarios::link_bytes(1),
+            },
+            Case {
+                name: "joined",
+                what: "100 at a time, which wait together",
+                run: || scenarios::link_bytes(100),
+            },
         ],
     },
     Metric {
