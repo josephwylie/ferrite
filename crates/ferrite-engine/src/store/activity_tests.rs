@@ -1033,6 +1033,7 @@ fn streaming_child_reader_recovers_torn_tail_and_refuses_future_header() {
         2
     );
     drop(writer);
+    store.settle_all();
     fs::write(
         store.log_path(thread),
         "{\"schema\":999,\"provider\":\"claude\"}\n",
@@ -1116,6 +1117,7 @@ fn streaming_reader_filters_large_unrelated_history_and_late_aliases_in_two_pass
 fn schema_eight_child_scan_remains_empty_then_reads_appended_schema_nine() {
     let (store, thread, writer) = store();
     drop(writer);
+    store.settle_all();
     fs::write(
         store.log_path(thread),
         concat!(
