@@ -1242,6 +1242,7 @@ impl Pr {
             head_oid: "5be1c0d4a1f2e3b4c5d6e7f8091a2b3c4d5e6f70".into(),
             base_ref: "main".into(),
             merge,
+            merging: Default::default(),
             sync,
             checks,
             comments,

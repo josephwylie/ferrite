@@ -137,7 +137,7 @@ fn the_details_card_reads_the_window_and_the_ring_the_plan(cx: &mut TestAppConte
         view.panes[view.focused(cx)]
             .composer(cx)
             .update(cx, |composer, cx| composer.set("on the studio account".into(), cx));
-        view.bootstrap_draft(cx);
+        view.bootstrap_draft(view.focused(cx), cx);
     });
     tick(cx);
     assert_eq!(fake.spawned_accounts.borrow()[started..], [studio()], "the first Session, on the pin");

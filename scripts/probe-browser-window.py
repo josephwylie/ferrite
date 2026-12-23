@@ -76,6 +76,28 @@ border:0;background:rgb(213,37,59);color:white;font:24px sans-serif}
 </style><button onclick="fetch('/clicked',{method:'POST'}).then(()=>{this.dataset.clicks=Number(this.dataset.clicks||0)+1;this.style.background=this.dataset.clicks==='1'?'rgb(23,173,91)':'rgb(29,97,219)'})">Window fixture</button>'''
 
 
+# Says in its title what it holds: its field, the last key, its pixel ratio.
+KEYS_PAGE = b'''<!doctype html><meta charset="utf-8"><title>keys</title>
+<input id="field" autofocus><p>needle needle needle</p><script>
+let last='';const field=document.getElementById('field');
+const say=()=>document.title=[field.value,last,devicePixelRatio.toFixed(3)].join('|');
+field.oninput=window.onresize=say;
+onkeydown=event=>{last=(event.ctrlKey||event.metaKey?'mod-':'')+event.key.toLowerCase();say();
+fetch('/key',{method:'POST',body:last})};say()</script>'''
+
+
+def check_keys(keys, loads):
+    """The page got the keys that are its own and never one of the Browser's."""
+    missing = {'a','mod-a','mod-c','arrowright','mod-v','mod-b','z'} - set(keys)
+    leaked = {'mod-'+key for key in 'lftrw[]=0'} | {'escape','f6','f12'}
+    if missing or leaked & set(keys):
+        raise RuntimeError(f'The page missed {sorted(missing)} and was given {sorted(leaked & set(keys))} of {keys}')
+    if keys.count('arrowright') != 1:
+        raise RuntimeError(f'One press of the right arrow reached the page more than once: {keys}')
+    if loads < 2:
+        raise RuntimeError(f'Reload did not load the page again: {loads} loads')
+
+
 def restart_annotation_history(executable,env,root,output,server_process,server_log,flags,resources):
     stopped=subprocess.run([executable,'--browser-window-stop'],env=env,cwd=root,stdout=server_log,stderr=subprocess.STDOUT,timeout=20,creationflags=flags)
     if stopped.returncode:raise RuntimeError('Could not stop the first annotation Server before restart')
@@ -123,6 +145,7 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--provider', choices=['claude','codex'])
     parser.add_argument('--boundaries',action='store_true',help='actual manual/stale/uncertain/recovery boundary scenario')
+    parser.add_argument('--keys',action='store_true',help="the operator's keys, find, zoom and developer tools, then the ordinary clicks while zoomed")
     parser.add_argument('--tasks',type=int,default=3,help='bounded work-order repetitions; first remains correctness-only warmup')
     parser.add_argument('--annotations',action='store_true',help='capture, edit, batch/send and restore real Browser annotations')
     parser.add_argument('--held-screenshot', action='store_true', help='request the first screenshot while a real pointer gesture remains held')
@@ -133,7 +156,7 @@ def main():
     args = parser.parse_args()
     if args.mock_keychain and platform.system() != 'Darwin':parser.error('--mock-keychain requires macOS')
     if not 1 <= args.tasks <= 10:parser.error('--tasks must be between 1 and10')
-    if sum((args.held_screenshot,args.work_orders,args.annotations,args.boundaries))>1:
+    if sum((args.held_screenshot,args.work_orders,args.annotations,args.boundaries,args.keys))>1:
         parser.error('Choose one feature scenario per isolated launch')
     if args.boundaries and not args.provider:parser.error('--boundaries requires a provider')
     if args.annotations and not args.provider:
@@ -150,10 +173,10 @@ def main():
                  'provider-result.tmp', 'provider-trace.json', 'provider-definitions.json',
                  'provider-host.jsonl', 'provider-requests.jsonl', 'startup-comparison.json', 'oracle.json',
                  'work-order-oracle.json', 'work-order-oracle-at-exit.json', 'work-order-trace.json', 'work-order-results.json',
-                 'phase.json', 'phase-events.jsonl', 'controller-phases.jsonl', 'boundary-results.json', 'boundary-trace.json', 'boundary-ui-request.json', 'boundary-ui-answer.json', 'boundary-hold-trace.jsonl', 'completion-gate-arm', 'completion-gate-dispatched', 'completion-gate-release', 'dispatch-gate-arm', 'dispatch-gate-waiting', 'dispatch-gate-release', 'resources-raw.json', 'resources-report.json', 'annotation-before-send.json', 'window-annotations-sent.png', 'annotation-collected.png', 'annotation-review.png', 'browser-viewport.json',
+                 'phase.json', 'phase-events.jsonl', 'controller-phases.jsonl', 'boundary-results.json', 'boundary-trace.json', 'boundary-ui-request.json', 'boundary-ui-answer.json', 'boundary-hold-trace.jsonl', 'find-trace.jsonl', 'completion-gate-arm', 'completion-gate-dispatched', 'completion-gate-release', 'dispatch-gate-arm', 'dispatch-gate-waiting', 'dispatch-gate-release', 'resources-raw.json', 'resources-report.json', 'annotation-before-send.json', 'window-annotations-sent.png', 'annotation-collected.png', 'annotation-review.png', 'browser-viewport.json',
                  'window-work-order.png', 'window-work-order-before.png', 'provider-screenshot.png', 'window-held-screenshot.png', 'window-provider-error.png', 'window-boundaries.png', 'boundary-oracle-at-exit.json', 'lifecycle-before-restoration.json', 'lifecycle-restoration.json', 'window-restored.png',
                  'cleanup-error.txt', 'cleanup-processes.json', 'shutdown-samples.json', 'oracle-at-exit.json', 'window-before.png', 'window-after.png',
-                 'window-provider.png', 'window-current.png'):
+                 'window-provider.png', 'window-current.png', 'window-keys-find.png', 'window-keys-start.png', 'window-keys-zoomed.png'):
         (output/name).unlink(missing_ok=True)
     with args.executable.open('rb') as binary:
         executable_digest = hashlib.file_digest(binary, 'sha256').hexdigest()
@@ -183,6 +206,8 @@ def main():
             headers.append(pe_stack(args.compare_executable.resolve()))
         (output/'pe-headers.json').write_text(json.dumps(headers, indent=2), encoding='utf-8')
     clicked = []
+    page_keys = []
+    keys_loads = []
     boundary_fixture=None
     if args.boundaries:
         spec=importlib.util.spec_from_file_location('boundary_fixture',Path(__file__).with_name('browser-window-boundaries.py'))
@@ -197,17 +222,22 @@ def main():
             self.send_response(200)
             self.send_header('Content-Type', 'text/html')
             self.end_headers()
-            self.wfile.write(PAGE)
+            if self.path == '/keys':
+                keys_loads.append(time.monotonic())
+            self.wfile.write(KEYS_PAGE if self.path == '/keys' else PAGE)
 
         def do_POST(self):
             body=self.rfile.read(min(int(self.headers.get('Content-Length','0')),65536))
             response=boundary_fixture.post(self.path,body) if boundary_fixture is not None else None
             if response is not None:
                 status,kind,data=response;self.send_response(status);self.send_header('Content-Type',kind);self.end_headers();self.wfile.write(data);return
-            if self.path != '/clicked':
+            if self.path == '/key':
+                page_keys.append(body.decode())
+            elif self.path == '/clicked':
+                clicked.append(time.monotonic())
+            else:
                 self.send_error(404)
                 return
-            clicked.append(time.monotonic())
             self.send_response(204)
             self.end_headers()
 
@@ -248,6 +278,8 @@ def main():
                 FERRITE_BROWSER_WINDOW_PROBE=uuid.uuid4().hex)
         if args.boundaries:
             env['FERRITE_BROWSER_WINDOW_SCENARIO']='boundaries'
+        elif args.keys:
+            env['FERRITE_BROWSER_WINDOW_SCENARIO']='keys'
         elif args.work_orders:
             env['FERRITE_BROWSER_WINDOW_SCENARIO'] = 'work-orders'
             env['FERRITE_BROWSER_WINDOW_TASKS']=str(args.tasks)
@@ -326,7 +358,7 @@ def main():
                     }, indent=2), encoding='utf-8')
                     return
                 try:
-                    code = process.wait(timeout=max(270,args.tasks*180) if args.work_orders else (270 if (args.annotations or args.boundaries) else 90))
+                    code = process.wait(timeout=max(270,args.tasks*180) if args.work_orders else 420 if args.keys else (270 if (args.annotations or args.boundaries) else 90))
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait()
@@ -346,6 +378,10 @@ def main():
             if not (output/'window-result.json').exists():
                 raise RuntimeError(f'Packaged app exited before the window scenario result: exit={code} ({code & 0xffffffff:#x}); inspect app.log and startup evidence')
             result = json.loads((output/'window-result.json').read_text(encoding='utf-8'))
+            if args.keys:
+                print('page keys', page_keys, 'loads', len(keys_loads))
+                if (output/'find-trace.jsonl').exists():
+                    print((output/'find-trace.jsonl').read_text(encoding='utf-8'), flush=True)
             if code != 0 or result.get('success') is not True:
                 raise RuntimeError(f'Packaged window failed: exit={code}, result={result}')
             if args.provider:
@@ -382,6 +418,8 @@ def main():
                 if peer_result.get('annotations')!=expected_annotations:
                     raise RuntimeError('Native provider delivery changed annotation context')
                 server_process=restart_annotation_history(executable,env,root,output,server_process,server_log,flags,resources)
+            if args.keys:
+                check_keys(page_keys, len(keys_loads))
             if args.held_screenshot:
                 spec = importlib.util.spec_from_file_location('embedded_probe',Path(__file__).with_name('probe-embedded-browser.py'))
                 embedded = importlib.util.module_from_spec(spec)
@@ -473,6 +511,7 @@ def main():
             # Retain independent page activation even when rendering/input or
             # provider setup fails before the success-only oracle is written.
             (output/'oracle-at-exit.json').write_text(json.dumps({
+                'page_keys':page_keys, 'keys_page_loads':len(keys_loads),
                 'clicks':len(clicked), 'click_seconds':[stamp-started for stamp in clicked],
                 'elapsed_seconds':time.monotonic()-started,
             }, indent=2), encoding='utf-8')

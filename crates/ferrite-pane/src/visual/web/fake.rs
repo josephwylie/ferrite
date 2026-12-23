@@ -28,8 +28,7 @@ use std::time::{Duration, Instant};
 
 use super::{
     BrowserDirty, BrowserState, BrowserView, BrowserViewport, Cursor, DialogAnswer, DialogRequest,
-    Engine, Frame, Input, Page, PageContext,
-    Updates, View, Viewport, Wake,
+    Engine, Found, Frame, Input, Page, PageContext, Updates, View, Viewport, Wake,
 };
 
 /// The fake page's height in logical pixels.
@@ -38,6 +37,8 @@ pub const CONTENT_HEIGHT: u32 = 360;
 pub const RELEASE_AFTER: Duration = Duration::from_secs(2);
 /// The highlight square's side, in logical pixels.
 const HOVER_SIDE: f32 = 24.0;
+/// How many times every page holds any text a find looks for.
+pub const FOUND: u32 = 3;
 /// Background when the theme has no parseable `--ferrite-bg`.
 const FALLBACK_BG: [u8; 3] = [0x30, 0x30, 0x34];
 const HOVER: [u8; 3] = [0xff, 0xff, 0xff];
@@ -58,6 +59,8 @@ pub enum Call {
     BrowserOpen(String, BrowserViewport),
     BrowserResize(BrowserViewport),
     BrowserNavigate(String),
+    BrowserBack,
+    BrowserForward,
     AnnotationStarted(u64, bool),
     /// Whether the annotation's Send may send changed.
     AnnotationSendEnabled(bool),
@@ -271,6 +274,10 @@ impl Engine for FakeEngine {
         );
         let navigation = Rc::new(BrowserNavigation {
             url: RefCell::new(url.into()),
+            visited: RefCell::new(vec![url.into()]),
+            at: Cell::new(0),
+            zoom: Cell::new(100),
+            finding: RefCell::default(),
             generation: Cell::new(1),
             pending: RefCell::new(None),
             defer: self.defer_navigation.clone(),
@@ -333,6 +340,12 @@ struct BrowserHandle {
 }
 struct BrowserNavigation {
     url: RefCell<String>,
+    /// The tab's history, and where in it the page is.
+    visited: RefCell<Vec<String>>,
+    at: Cell<usize>,
+    zoom: Cell<u16>,
+    /// The text last looked for, and what it found.
+    finding: RefCell<Option<(String, Found)>>,
     generation: Cell<u64>,
     pending: RefCell<Option<String>>,
     defer: Rc<Cell<bool>>,
@@ -347,12 +360,76 @@ struct BrowserNavigation {
     annotation_events: RefCell<VecDeque<crate::visual::live_annotation::Event>>,
     wake: Rc<dyn Fn()>,
 }
+impl BrowserHandle {
+    /// Load `url` in place: the document is replaced, unless only its
+    /// fragment moves.
+    fn load(&self, url: &str) {
+        if self.navigation.defer.get() {
+            *self.navigation.pending.borrow_mut() = Some(url.into());
+            (self.navigation.wake)();
+            return;
+        }
+        self.navigation.pending.borrow_mut().take();
+        let same_document = url::Url::parse(&self.navigation.url.borrow())
+            .and_then(|mut before| {
+                let mut after = url::Url::parse(url)?;
+                let fragment_changed = before.fragment() != after.fragment();
+                before.set_fragment(None);
+                after.set_fragment(None);
+                Ok(fragment_changed && before == after)
+            })
+            .unwrap_or(false);
+        *self.navigation.url.borrow_mut() = url.into();
+        if !same_document {
+            self.navigation.finding.borrow_mut().take();
+            self.navigation
+                .generation
+                .set(self.navigation.generation.get() + 1);
+        }
+        self.view.set_html("");
+    }
+
+    /// Show the page `by` steps along the history.
+    fn step(&self, by: isize) -> Result<(), String> {
+        let at = self.navigation.at.get().checked_add_signed(by);
+        let url = at.and_then(|at| self.navigation.visited.borrow().get(at).cloned());
+        let (Some(at), Some(url)) = (at, url) else {
+            return Err("No page there in this tab".into());
+        };
+        self.navigation.at.set(at);
+        self.load(&url);
+        Ok(())
+    }
+}
 impl View for BrowserHandle {
     fn resize(&self, viewport: Viewport) {
         self.view.resize(viewport);
     }
     fn input(&self, input: Input) {
+        let page = &self.navigation;
+        match &input {
+            Input::Zoom(zoom) => page.zoom.set(zoom.from(page.zoom.get())),
+            Input::Find { text, .. } if text.is_empty() => {
+                page.finding.borrow_mut().take();
+            }
+            Input::Find { text, forward, .. } => {
+                let mut finding = page.finding.borrow_mut();
+                let active = match &*finding {
+                    Some((last, found)) if last == text => {
+                        let step = if *forward { 1 } else { FOUND - 1 };
+                        (found.active - 1 + step) % FOUND + 1
+                    }
+                    _ => 1,
+                };
+                *finding = Some((text.clone(), Found { count: FOUND, active }));
+            }
+            _ => {}
+        }
+        let told = matches!(input, Input::Zoom(_) | Input::Find { .. });
         self.view.input(input);
+        if told {
+            (page.wake)();
+        }
     }
     fn set_theme(&self, theme: &str) {
         self.view.set_theme(theme);
@@ -373,8 +450,8 @@ impl BrowserView for BrowserHandle {
             url: self.navigation.url.borrow().clone(),
             title: String::new(),
             loading: self.navigation.pending.borrow().is_some(),
-            can_back: false,
-            can_forward: false,
+            can_back: self.navigation.at.get() > 0,
+            can_forward: self.navigation.at.get() + 1 < self.navigation.visited.borrow().len(),
             error: None,
             document_generation: self.navigation.generation.get(),
             dirty: if self.navigation.clean.get() {
@@ -383,7 +460,11 @@ impl BrowserView for BrowserHandle {
                 BrowserDirty::Unknown
             },
             dialog: self.navigation.dialog.borrow().clone(),
+            found: self.navigation.finding.borrow().as_ref().map(|(_, found)| *found),
         }
+    }
+    fn zoom(&self) -> u16 {
+        self.navigation.zoom.get()
     }
     fn target_id(&self) -> Option<String> {
         None
@@ -433,39 +514,29 @@ impl BrowserView for BrowserHandle {
         self.journal
             .borrow_mut()
             .push(Call::BrowserNavigate(url.into()));
-        if self.navigation.defer.get() {
-            *self.navigation.pending.borrow_mut() = Some(url.into());
-            (self.navigation.wake)();
-        } else {
-            self.navigation.pending.borrow_mut().take();
-            let same_document = url::Url::parse(&self.navigation.url.borrow())
-                .and_then(|mut before| {
-                    let mut after = url::Url::parse(url)?;
-                    let fragment_changed = before.fragment() != after.fragment();
-                    before.set_fragment(None);
-                    after.set_fragment(None);
-                    Ok(fragment_changed && before == after)
-                })
-                .unwrap_or(false);
-            *self.navigation.url.borrow_mut() = url.into();
-            if !same_document {
-                self.navigation
-                    .generation
-                    .set(self.navigation.generation.get() + 1);
-            }
-            self.view.set_html("");
-        }
+        let mut visited = self.navigation.visited.borrow_mut();
+        visited.truncate(self.navigation.at.get() + 1);
+        visited.push(url.into());
+        self.navigation.at.set(visited.len() - 1);
+        drop(visited);
+        self.load(url);
         Ok(())
     }
     fn back(&self) -> Result<(), String> {
-        Err("No previous page".into())
+        self.journal.borrow_mut().push(Call::BrowserBack);
+        self.step(-1)
     }
     fn forward(&self) -> Result<(), String> {
-        Err("No next page".into())
+        self.journal.borrow_mut().push(Call::BrowserForward);
+        self.step(1)
     }
     fn reload(&self) -> Result<(), String> {
         let url = self.navigation.url.borrow().clone();
-        self.navigate(&url)
+        self.journal
+            .borrow_mut()
+            .push(Call::BrowserNavigate(url.clone()));
+        self.load(&url);
+        Ok(())
     }
     fn set_protected(&self, _: bool) {}
     fn take_new_windows(&self) -> Vec<String> {

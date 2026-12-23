@@ -139,7 +139,7 @@ impl CockpitView {
             ),
             OverviewEvent::OpenPr(thread) => self.open_pr_surface(*thread, cx),
             OverviewEvent::OpenServer(thread, url) => {
-                self.browser_action(*thread, ferrite_core::browser::Action::Open { url: url.clone() }, cx)
+                self.open_listed_page(*thread, url, window, cx)
             }
         }
     }

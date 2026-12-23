@@ -7,14 +7,23 @@ fn window<'a>(
     name: &str,
     cx: &'a mut TestAppContext,
 ) -> (Entity<CockpitView>, ThreadKey, &'a mut gpui::VisualTestContext) {
-    let (core, _fake, _checkout) = bound_cockpit(name, Provider::Claude);
+    let (view, thread, _fake, cx) = window_of(name, cx);
+    (view, thread, cx)
+}
+
+/// `window`, and the agent of its Thread.
+fn window_of<'a>(
+    name: &str,
+    cx: &'a mut TestAppContext,
+) -> (Entity<CockpitView>, ThreadKey, Fake, &'a mut gpui::VisualTestContext) {
+    let (core, fake, _checkout) = bound_cockpit(name, Provider::Claude);
     bind_production_keys(cx);
     let (view, cx) = add_cockpit_window(cx, |_, cx| CockpitView::new(core, cx));
     hold_nav_open(&view, cx);
     cx.simulate_resize(gpui::size(px(1900.), px(900.)));
     tick(cx);
     let thread = view.read_with(cx, |view, _| view.panes[0].thread().unwrap());
-    (view, thread, cx)
+    (view, thread, fake, cx)
 }
 
 /// How long a real shell gets to answer. A loaded Windows runner has taken
@@ -414,6 +423,42 @@ fn keys_typed_after_the_door_opens_reach_the_shell(cx: &mut TestAppContext) {
     );
 }
 
+/// Where ctrl-c is also copy (Windows), it is the shell's with nothing
+/// selected.
+#[gpui::test]
+fn ctrl_c_reaches_the_shell_where_it_is_also_copy(cx: &mut TestAppContext) {
+    let (view, thread, fake, cx) = window_of("terminal-ctrl-c", cx);
+    cx.update(|_, cx| {
+        let table = ferrite_ui::keymap::bindings(ferrite_ui::keymap::Platform::Windows);
+        let bindings = ferrite_frame::keys::load(table, cx);
+        cx.bind_keys(bindings);
+    });
+    opened(&view, cx);
+    let shell = shown_shell(&view, thread, cx).unwrap();
+    tick(cx);
+    cx.simulate_keystrokes("e c h o space k e y 4 enter");
+    assert!(typed_reaches(&shell, "\nkey4", cx), "the shell is up");
+    // The wait selected what is there.
+    let grid = cx.debug_bounds("terminal").unwrap();
+    cx.simulate_click(grid.center(), gpui::Modifiers::none());
+    assert_eq!(shell.read_with(cx, |shell, _| shell.selection()), None);
+    cx.simulate_keystrokes("n o p e ctrl-c");
+    cx.simulate_keystrokes("e c h o space d o n e 7 enter");
+    assert!(typed_reaches(&shell, "\ndone7", cx), "the half-typed line was left");
+    // Words selected in the conversation are not what a shell given the
+    // keyboard copies.
+    fake.streams.borrow()[0].send(SessionEvent::TextDelta { text: "alpha\n\n".into() }).unwrap();
+    tick(cx);
+    super::transcript_pointer::drag(&view, cx, (0, 0), (0, 5));
+    assert_eq!(cx.update(|window, cx| gpui::base::TextSelection::selected_text(window, cx)).trim_end(), "alpha");
+    cx.simulate_keystrokes("cmd-j");
+    tick(cx);
+    assert_eq!(cx.update(|window, cx| gpui::base::TextSelection::selected_text(window, cx)), "");
+    cx.simulate_keystrokes("n o p e ctrl-c");
+    cx.simulate_keystrokes("e c h o space d o n e 8 enter");
+    assert!(typed_reaches(&shell, "\ndone8", cx), "and so was this one");
+}
+
 #[gpui::test]
 fn a_click_in_the_shell_takes_the_keyboard_back_from_the_composer(cx: &mut TestAppContext) {
     let (view, thread, cx) = window("terminal-click-focus", cx);
@@ -599,3 +644,243 @@ fn cmd_click_opens_what_the_shell_printed(cx: &mut TestAppContext) {
     assert_eq!(text[..caret].matches('\n').count(), 2, "the caret is on line 3");
 }
 
+fn press(selector: &'static str, cx: &mut gpui::VisualTestContext) {
+    let at = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is drawn"));
+    cx.simulate_click(at.center(), gpui::Modifiers::none());
+    tick(cx);
+}
+
+fn running(
+    view: &Entity<CockpitView>,
+    thread: ThreadKey,
+    cx: &mut gpui::VisualTestContext,
+) -> ferrite_tools::terminal::Running {
+    view.read_with(cx, |view, cx| {
+        view.tools.terminals.read(cx).running(thread, 1, None, cx)
+    })
+}
+
+/// A × on a shell at its prompt closes it at once. With a program running
+/// in it the operator is asked first, as they are on leaving Ferrite:
+/// Cancel keeps it, Close ends it.
+#[gpui::test]
+fn closing_a_terminal_asks_first_only_while_a_program_runs_in_it(cx: &mut TestAppContext) {
+    let (view, thread, cx) = window("terminal-close-asks", cx);
+    let tab = |cx: &mut gpui::VisualTestContext| {
+        cx.debug_bounds("panel-tab-Terminal-1").expect("its tab")
+    };
+    let middle_click = |cx: &mut gpui::VisualTestContext| {
+        let at = tab(cx).center();
+        cx.simulate_mouse_down(at, gpui::MouseButton::Middle, gpui::Modifiers::none());
+        cx.simulate_mouse_up(at, gpui::MouseButton::Middle, gpui::Modifiers::none());
+        tick(cx);
+    };
+    opened(&view, cx);
+    let shell = shown_shell(&view, thread, cx).unwrap();
+    run(&view, thread, b"echo at-its-prompt\r", cx);
+    assert!(typed_reaches(&shell, "\nat-its-prompt", cx));
+    let (command, program): (&[u8], _) = if cfg!(windows) {
+        (b"ping -n 120 127.0.0.1\r", "PING")
+    } else {
+        (b"sleep 120\r", "sleep")
+    };
+    run(&view, thread, command, cx);
+    let until = std::time::Instant::now() + SHELL_LOST_AFTER;
+    while running(&view, thread, cx).programs.is_empty() {
+        assert!(
+            std::time::Instant::now() < until,
+            "the program never started"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        tick(cx);
+    }
+    let warning = view
+        .read_with(cx, |view, cx| view.leaving_warning(cx))
+        .expect("leaving stops it");
+    assert!(
+        warning.eq_ignore_ascii_case(&format!(
+            "{program} is still running in a terminal and would stop."
+        )),
+        "{warning}"
+    );
+
+    middle_click(cx);
+    assert!(cx.has_pending_prompt(), "closing asks first");
+    cx.simulate_prompt_answer("Cancel");
+    tick(cx);
+    assert_eq!(numbers(&view, thread, cx), [1], "Cancel keeps it");
+
+    middle_click(cx);
+    cx.simulate_prompt_answer("Close");
+    tick(cx);
+    assert!(numbers(&view, thread, cx).is_empty(), "Close ends it");
+
+    opened(&view, cx);
+    let shell = shown_shell(&view, thread, cx).unwrap();
+    run(&view, thread, b"echo at-its-prompt\r", cx);
+    assert!(typed_reaches(&shell, "\nat-its-prompt", cx));
+    middle_click(cx);
+    assert!(!cx.has_pending_prompt(), "nothing to stop, nothing asked");
+    assert!(numbers(&view, thread, cx).is_empty());
+}
+
+/// The row's Split adds a shell to the tab, which takes the keyboard, and
+/// ⌘W then closes that shell alone; the next ⌘W closes the tab.
+#[gpui::test]
+fn a_split_shell_takes_the_keyboard_and_closes_alone(cx: &mut TestAppContext) {
+    let (view, thread, cx) = window("terminal-split", cx);
+    opened(&view, cx);
+    let first = shown_shell(&view, thread, cx).unwrap();
+    press("terminal-split-right", cx);
+    tick(cx);
+    let second = shown_shell(&view, thread, cx).unwrap();
+    assert_ne!(first, second);
+    let focused = |shell: &Entity<ferrite_terminal::TerminalView>,
+                   cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| shell.focus_handle(cx).is_focused(window))
+    };
+    assert!(focused(&second, cx), "the new shell has the keyboard");
+    cx.simulate_keystrokes("cmd-w");
+    tick(cx);
+    tick(cx);
+    assert_eq!(
+        shown_shell(&view, thread, cx),
+        Some(first.clone()),
+        "the split closed, the tab stays"
+    );
+    assert!(focused(&first, cx), "and its neighbour has the keyboard");
+
+    // The same from its find field.
+    press("terminal-split-right", cx);
+    tick(cx);
+    cx.simulate_keystrokes("cmd-f");
+    tick(cx);
+    assert!(cx.debug_bounds("find-bar").is_some());
+    assert!(!focused(&first, cx));
+    cx.simulate_keystrokes("cmd-w");
+    tick(cx);
+    tick(cx);
+    assert_eq!(shown_shell(&view, thread, cx), Some(first.clone()));
+    assert!(focused(&first, cx), "its neighbour has the keyboard");
+    cx.simulate_keystrokes("cmd-w");
+    tick(cx);
+    assert!(numbers(&view, thread, cx).is_empty());
+}
+
+/// ⌘F in the shell finds over all its scrollback, from the newest match
+/// up, and escape gives the shell the keyboard back.
+#[gpui::test]
+fn cmd_f_in_the_shell_finds_over_its_scrollback(cx: &mut TestAppContext) {
+    let (view, thread, cx) = window("terminal-find", cx);
+    opened(&view, cx);
+    let shell = shown_shell(&view, thread, cx).unwrap();
+    let print: &[u8] = if cfg!(windows) {
+        b"echo need1e; 1..200; echo 'need1e all-out'\r"
+    } else {
+        b"echo need1e; seq 200; echo 'need1e all-out'\r"
+    };
+    run(&view, thread, print, cx);
+    assert!(typed_reaches(&shell, "\nneed1e all-out", cx));
+    shell.update(cx, |shell, cx| shell.select_all(cx));
+    let matches = shell
+        .read_with(cx, |shell, _| shell.selection())
+        .unwrap()
+        .matches("need1e")
+        .count();
+    cx.simulate_keystrokes("cmd-f");
+    tick(cx);
+    assert!(
+        cx.debug_bounds("find-bar").is_some(),
+        "the bar over the shell"
+    );
+    for letter in "NEED1E".chars() {
+        cx.simulate_keystrokes(&letter.to_lowercase().to_string());
+    }
+    tick(cx);
+    let count = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, _| window.debug_text("find-count"))
+            .map(|text| text.join(""))
+    };
+    assert_eq!(
+        count(cx).as_deref(),
+        Some(format!("{matches} of {matches}").as_str()),
+        "from the newest"
+    );
+    cx.simulate_keystrokes("enter");
+    tick(cx);
+    assert_eq!(
+        count(cx).as_deref(),
+        Some(format!("{} of {matches}", matches - 1).as_str()),
+        "up from it"
+    );
+    // Its buttons are the bar's wherever the keyboard is.
+    press("composer-block", cx);
+    press("find-next", cx);
+    assert_eq!(
+        count(cx).as_deref(),
+        Some(format!("{matches} of {matches}").as_str()),
+        "down again"
+    );
+    press("composer-block", cx);
+    press("find-close", cx);
+    assert!(cx.debug_bounds("find-bar").is_none());
+    assert!(cx.update(|window, cx| shell.focus_handle(cx).is_focused(window)));
+    cx.simulate_keystrokes("cmd-f");
+    tick(cx);
+    assert!(cx.debug_bounds("find-bar").is_some());
+    cx.simulate_keystrokes("escape");
+    tick(cx);
+    assert!(cx.debug_bounds("find-bar").is_none());
+    assert!(cx.update(|window, cx| shell.focus_handle(cx).is_focused(window)));
+}
+
+/// Something opened over a Thread takes the keyboard from the shell in its
+/// Panel, so Escape closes it, and gives it back.
+#[gpui::test]
+fn what_opens_over_the_shell_takes_its_keyboard_and_gives_it_back(cx: &mut TestAppContext) {
+    let (view, thread, cx) = window("terminal-covered", cx);
+    opened(&view, cx);
+    let shell = shown_shell(&view, thread, cx).unwrap();
+    cx.update(|window, cx| window.focus(&shell.focus_handle(cx), cx));
+    tick(cx);
+    let held = |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| shell.focus_handle(cx).is_focused(window));
+    let covered = |cx: &mut gpui::VisualTestContext| view.read_with(cx, |view, cx| view.thread_covered(cx));
+    assert!(held(cx), "the shell has the keyboard");
+    for over in ["cmd-,", "cmd-shift-u", "cmd-k", "cmd-/"] {
+        cx.simulate_keystrokes(over);
+        tick(cx);
+        assert!(covered(cx), "{over} covers the Thread");
+        assert!(!held(cx), "{over}: the shell keeps the keyboard");
+        cx.simulate_keystrokes("escape");
+        tick(cx);
+        tick(cx);
+        assert!(!covered(cx), "{over}: Escape closes it");
+        assert!(held(cx), "{over}: the shell has the keyboard back");
+    }
+    // One gives way to the next, from the palette's list, or stands under
+    // or over it, by its key.
+    for (first, next, closes) in [
+        ("cmd-k", "cmd-,", 2),
+        ("cmd-k", "cmd-shift-u", 2),
+        ("cmd-k", "S e t t i n g s enter", 1),
+        ("cmd-k", "N e w space p r o j e c t enter", 1),
+        ("cmd-,", "cmd-k", 2),
+        ("cmd-shift-u", "cmd-k", 2),
+        ("cmd-shift-u", "cmd-,", 2),
+    ] {
+        cx.simulate_keystrokes(first);
+        tick(cx);
+        cx.simulate_keystrokes(next);
+        tick(cx);
+        for _ in 0..closes {
+            assert!(covered(cx) && !held(cx), "{first}, {next}: the shell is covered");
+            cx.simulate_keystrokes("escape");
+            tick(cx);
+            tick(cx);
+        }
+        assert!(!covered(cx), "{first}, {next}: closed");
+        assert!(held(cx), "{first}, {next}: the shell has the keyboard back");
+    }
+}

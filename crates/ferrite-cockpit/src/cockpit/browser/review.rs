@@ -12,7 +12,7 @@ use ferrite_client::cockpit::Ask;
 use std::time::{Duration, Instant};
 
 /// One Thread's review.
-enum Review {
+pub(super) enum Review {
     /// The retained capture's image is being read.
     Loading {
         retained: Annotation,
@@ -142,6 +142,10 @@ impl BrowserReviewView {
             self.close(*thread, cx);
         }
         failed
+    }
+
+    pub(super) fn of(&self, thread: ThreadKey) -> Option<&Review> {
+        self.threads.get(&thread)
     }
 
     /// The editor in the page's place, once the capture is read.

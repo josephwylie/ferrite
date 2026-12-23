@@ -23,7 +23,7 @@ impl OverviewView {
     pub(super) fn sections(&mut self, inputs: OverviewInputs, cx: &mut Context<Self>) -> AnyElement {
         let groups_shown: Vec<Div> = [
             self.changes_section(&inputs, cx),
-            self.servers_section(&inputs, cx),
+            self.servers_section(inputs.thread, inputs.elsewhere, cx),
             inputs.background,
             self.mcp_section(inputs.thread, inputs.mcp_servers, cx),
         ]

@@ -1,14 +1,15 @@
-//! Usage, in the board's place (as the PRs are): what this computer's
-//! Claude and Codex spent, in dollars at API prices or in tokens
+//! Usage, in the board's place (as the PRs are): what the linked
+//! computers' Claude and Codex spent, in dollars at API prices or in tokens
 //! (`spend`), and how much of every account's allowance is used
-//! (`limits`). The spending is a Server's count of its own history files,
-//! asked for as the page opens and again while it still reads them; the
-//! page shows what there is so far.
+//! (`limits`). The spending is each Server's count of its own history
+//! files, asked for as the page opens and again while it still reads them;
+//! the page shows what there is so far and names who has not answered.
 
 use std::time::Duration;
 
 use ferrite_client::cockpit::Ask;
-use ferrite_core::usage_history::UsageHistory;
+use ferrite_core::MachineId;
+use ferrite_core::usage_history::{UsageHistory, distinct};
 use ferrite_core::usage_history::totals::{Range, Totals, totals};
 use ferrite_ui::components::{Tip as _, bound_chord_in};
 use ferrite_ui::controls;
@@ -21,7 +22,7 @@ use gpui::{
     div, px,
 };
 
-use crate::accounts::{AccountsInputs, usages};
+use crate::accounts::{AccountsInputs, Key, usages};
 
 mod limits;
 mod spend;
@@ -61,10 +62,8 @@ pub struct UsageView {
     by: By,
     /// The model whose tokens are told by type under its row.
     open: Option<SharedString>,
-    asked: Option<Ask<UsageHistory>>,
-    count: Option<UsageHistory>,
-    failure: Option<SharedString>,
-    /// `count` summed over `range`.
+    counts: Vec<Count>,
+    /// `counts` summed over `range`.
     totals: Totals,
     focus: FocusHandle,
     scroll: ScrollHandle,
@@ -72,12 +71,24 @@ pub struct UsageView {
     next_ask: Task<()>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What a computer's Server says its CLIs spent.
+struct Count {
+    machine: MachineId,
+    name: SharedString,
+    asked: Option<Ask<UsageHistory>>,
+    /// Its last answer, which a failure since does not take back.
+    history: Option<UsageHistory>,
+    failure: Option<SharedString>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UsageEvent {
     /// Esc: the board comes back.
     Leave,
-    /// The count as it stands now is wanted (`listen`).
+    /// The counts as they stand now are wanted (`ask`).
     Count,
+    /// Show the account in Settings, where it is signed in again.
+    SignIn(Key),
 }
 
 impl EventEmitter<UsageEvent> for UsageView {}
@@ -102,27 +113,25 @@ impl UsageView {
             range: Range::default(),
             by: By::Model,
             open: None,
-            asked: None,
-            count: None,
-            failure: None,
+            counts: Vec::new(),
             totals: Totals::default(),
-            focus: cx.focus_handle(),
+            // A stop itself, so Tab goes on from it to the page's own.
+            focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
             _redraw: redraw,
             next_ask: Self::ask_after(Duration::ZERO, cx),
         }
     }
 
-    /// Ask for the count once `wait` is over, and each minute from then
-    /// until an answer says when to ask next. Limits needs no count: it asks
+    /// Ask for the counts once `wait` is over, and each minute from then
+    /// until an answer says when to ask next. Limits needs none: it asks
     /// for the first, so Cost opens on one, and no more.
     fn ask_after(mut wait: Duration, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |view, cx| {
             loop {
                 cx.background_executor().timer(wait).await;
                 let asked = view.update(cx, |view, cx| {
-                    let needed = view.shown != Shown::Limits || view.count.is_none();
-                    if needed && view.asked.is_none() {
+                    if view.shown != Shown::Limits || view.histories().next().is_none() {
                         cx.emit(UsageEvent::Count);
                     }
                 });
@@ -138,37 +147,70 @@ impl UsageView {
         &self.focus
     }
 
-    /// The answer to `UsageEvent::Count`, on its way.
-    pub fn listen(&mut self, asked: Ask<UsageHistory>) {
-        self.asked = Some(asked);
+    /// Answer `UsageEvent::Count`: `ask` each of `machines` that has no ask
+    /// on its way. One not among them any more is not counted.
+    pub fn ask(
+        &mut self,
+        machines: Vec<(MachineId, SharedString)>,
+        mut ask: impl FnMut(MachineId) -> Ask<UsageHistory>,
+    ) {
+        let mut held = std::mem::take(&mut self.counts);
+        for (machine, name) in machines {
+            let at = held.iter().position(|count| count.machine == machine);
+            let mut count = at.map(|at| held.swap_remove(at)).unwrap_or(Count {
+                machine,
+                name: name.clone(),
+                asked: None,
+                history: None,
+                failure: None,
+            });
+            count.name = name;
+            count.asked.get_or_insert_with(|| ask(machine));
+            self.counts.push(count);
+        }
+        if !held.is_empty() {
+            self.sum();
+        }
     }
 
-    /// Take the count that was asked for, once it came.
+    /// Take the counts that were asked for, as they come.
     pub fn poll(&mut self, cx: &mut Context<Self>) {
-        let Some(answer) = self.asked.as_mut().and_then(Ask::answer) else {
+        let mut answered = false;
+        for count in &mut self.counts {
+            let Some(answer) = count.asked.as_mut().and_then(Ask::answer) else {
+                continue;
+            };
+            answered = true;
+            count.asked = None;
+            match answer {
+                Ok(history) => {
+                    count.history = Some(history);
+                    count.failure = None;
+                }
+                Err(error) => count.failure = Some(error.to_string().into()),
+            }
+        }
+        if !answered {
             return;
-        };
-        self.asked = None;
-        let reading = matches!(&answer, Ok(count) if count.reading || count.unread > 0);
+        }
+        let reading = self.histories().any(|count| count.reading || count.unread > 0);
         let wait = if reading {
             ASK_WHILE_READING_EVERY
         } else {
             REDRAW_EVERY
         };
         self.next_ask = Self::ask_after(wait, cx);
-        match answer {
-            Ok(count) => {
-                self.count = Some(count);
-                self.failure = None;
-                self.sum();
-            }
-            Err(error) => self.failure = Some(error.to_string().into()),
-        }
+        self.sum();
         cx.notify();
     }
 
+    fn histories(&self) -> impl Iterator<Item = &UsageHistory> {
+        self.counts.iter().filter_map(|count| count.history.as_ref())
+    }
+
     fn sum(&mut self) {
-        self.totals = totals(&self.count, self.range, ferrite_core::clock::now());
+        let counts = distinct(self.histories());
+        self.totals = totals(counts, self.range, ferrite_core::clock::now());
     }
 
     pub fn show(&mut self, shown: Shown, cx: &mut Context<Self>) {
@@ -231,7 +273,7 @@ impl Render for UsageView {
             Shown::Limits => {
                 let now = ferrite_core::clock::system_time();
                 let accounts = self.inputs.read(&(), cx).map(|inputs| usages(&inputs, now));
-                limits::limits(&accounts.unwrap_or_default(), window, now)
+                limits::limits(&accounts.unwrap_or_default(), window, now, cx)
             }
             Shown::Cost | Shown::Tokens => self.spend(cx),
         };

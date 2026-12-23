@@ -173,6 +173,8 @@ fn a_question_decision_is_answered_by_its_form(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("question-island").is_none());
 }
 
+/// The operator's own words answer it. Typing them stops at whatever opens
+/// over the Thread, where ⏎ and ⌘⏎ answer nothing, and goes on after.
 #[gpui::test]
 fn a_typed_line_answers_a_question_in_the_operators_words(cx: &mut TestAppContext) {
     let (core, fake) = cockpit("question-typed", 1);
@@ -194,7 +196,21 @@ fn a_typed_line_answers_a_question_in_the_operators_words(cx: &mut TestAppContex
         .unwrap();
     cx.simulate_click(input.center(), gpui::Modifiers::none());
     cx.run_until_parked();
-    cx.simulate_input("neither, wait 2 dayss");
+    cx.simulate_input("neither,");
+    for (over, word) in [("cmd-,", " wait"), ("cmd-shift-u", " 2"), ("cmd-/", " dayss")] {
+        cx.simulate_keystrokes(over);
+        tick(cx);
+        assert!(view.read_with(cx, |view, cx| view.thread_covered(cx)), "{over} covers the Thread");
+        cx.simulate_input("x");
+        cx.simulate_keystrokes("enter cmd-enter");
+        tick(cx);
+        assert!(fake.answered.borrow().is_empty(), "{over}: answered unseen");
+        cx.simulate_keystrokes("escape");
+        tick(cx);
+        tick(cx);
+        assert!(!view.read_with(cx, |view, cx| view.thread_covered(cx)), "{over}: Escape closes it");
+        cx.simulate_input(word);
+    }
     cx.simulate_keystrokes("backspace");
     cx.run_until_parked();
     let submit = cx

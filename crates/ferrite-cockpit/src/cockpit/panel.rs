@@ -43,6 +43,7 @@ pub(in crate::cockpit) mod controls;
 use ferrite_prs::PrTab;
 use super::surfaces::{Close, CloseSelection, Restart, SurfaceAction, SurfaceId, Surfaces, ThreadSurfaces};
 use ferrite_core::Rehold;
+use ferrite_tools::terminal::Running;
 use ferrite_ui::icons;
 use super::*;
 
@@ -58,8 +59,6 @@ pub(crate) struct Panel {
     pub(crate) working_sets: super::tools::WorkingSets,
     /// The head row's tabs' own horizontal scroll.
     pub(crate) tabs_scroll: ferrite_ui::tab_scroll::TabScroll,
-    /// The strip the shown tab was last scrolled into view for.
-    strip: Option<Strip>,
     /// The window's width as of the last frame, what the floors and the
     /// maximized width are reckoned from.
     window_w: f32,
@@ -87,6 +86,9 @@ pub(crate) struct Panel {
     /// Every Thread's side chat (`side_chat_view`), and which Threads are
     /// its forks.
     pub(in crate::cockpit) side_chat: Entity<ferrite_prs::side_chat::SideChatView>,
+    /// The Thread whose side chat has the keys while its Panel shows it
+    /// (`CockpitView::in_side_chat`).
+    pub(in crate::cockpit) side_chat_keys: Option<ThreadKey>,
     /// "Open a surface": the Panel's default focus while no tab shows.
     pub(in crate::cockpit) empty_focus: FocusHandle,
     /// The Panel bodies that take keys of their own (the launcher, Files):
@@ -151,6 +153,14 @@ impl Panel {
         reheld
     }
 
+    /// The side chats the held Panels were saved with are their Threads'
+    /// again; one the window has already stays.
+    pub(crate) fn restore_side_chats(&self, cx: &mut gpui::App) {
+        for (owner, saved) in self.surfaces.side_chats() {
+            self.side_chat.update(cx, |side_chat, cx| side_chat.restore(owner, saved, cx));
+        }
+    }
+
     /// Every Thread `keep` refuses takes what the Panel kept of it: its
     /// Overview and its row's remembered stop.
     fn forget(&mut self, keep: impl Fn(ThreadKey) -> bool + Copy, cx: &mut gpui::App) {
@@ -176,7 +186,6 @@ impl Panel {
             persistence,
             working_sets,
             tabs_scroll: Default::default(),
-            strip: None,
             window_w: 0.,
             shown: None,
             picked: None,
@@ -187,6 +196,7 @@ impl Panel {
             overview: cx.new(|_| overview::OverviewView::default()),
             file_surface: cx.new(|_| preview::FileSurfaceView::default()),
             side_chat,
+            side_chat_keys: None,
             empty_focus: cx.focus_handle(),
             keys: cx.focus_handle(),
             closing_focus: cx.focus_handle(),
@@ -195,16 +205,6 @@ impl Panel {
             deleted: Vec::new(),
         }
     }
-}
-
-/// What decides where the shown tab stands in its strip: whichever changes,
-/// the strip scrolls it back into view.
-#[derive(Clone, Copy, PartialEq)]
-struct Strip {
-    thread: ThreadKey,
-    shown_at: usize,
-    tabs: usize,
-    width: f32,
 }
 
 /// A tab under a held button: where the press began, and whether it has
@@ -284,7 +284,7 @@ impl CockpitView {
         if self.empty_board_shown(cx) || self.destination_shown() {
             return None;
         }
-        let index = self.focused(cx);
+        let index = self.board_pane(cx);
         let pane = self.panes.get(index)?;
         (pane.thread().is_some() || pane.read(cx).preview.is_open()).then_some(index)
     }
@@ -328,11 +328,12 @@ impl CockpitView {
         self.panel.surfaces.apply(thread, self.prefs.settings.panel_shown, action)
     }
 
-    /// The one door (ADR 0039): show `id` in `thread`'s Panel, its tab
-    /// brought forward if it has one, added at the end otherwise, the Panel
-    /// opened. What the Surface needs (the Files tree, the Changes read) is
-    /// made as it opens.
+    /// The one door (ADR 0039): show `id` in `thread`'s Panel (a side
+    /// chat's is its Thread's), its tab brought forward if it has one, added
+    /// at the end otherwise, the Panel opened. What the Surface needs (the
+    /// Files tree, the Changes read) is made as it opens.
     pub(crate) fn upsert_surface(&mut self, thread: ThreadKey, id: SurfaceId, cx: &mut Context<Self>) {
+        let thread = self.panel_owner(thread, cx);
         match &id {
             SurfaceId::Files => {
                 if self.active_surface(thread) != Some(SurfaceId::Files) {
@@ -346,6 +347,7 @@ impl CockpitView {
             }
             _ => {}
         }
+        self.key_side_chat(thread, &id);
         self.apply_surface(thread, SurfaceAction::Open(id));
         cx.notify();
     }
@@ -357,9 +359,12 @@ impl CockpitView {
     }
 
     /// An agent's open (a page it opened): `id` shows, unless the operator
-    /// has acted in the Panel since `seen`. Says whether it showed.
-    pub(super) fn reveal_surface(&mut self, thread: ThreadKey, id: SurfaceId, seen: u64) -> bool {
-        self.apply_surface(thread, SurfaceAction::Reveal { id, seen })
+    /// has acted in the Panel since `seen`. Says whether it showed. A side
+    /// chat's agent has pages of its own, which its Thread's Panel, showing
+    /// the Thread's, does not have.
+    pub(super) fn reveal_surface(&mut self, thread: ThreadKey, id: SurfaceId, seen: u64, cx: &gpui::App) -> bool {
+        !self.panel.side_chat.read(cx).owns(thread)
+            && self.apply_surface(thread, SurfaceAction::Reveal { id, seen })
     }
 
     /// A tab pressed: its Surface shows, Files read afresh as when it opens.
@@ -367,13 +372,29 @@ impl CockpitView {
         if *id == SurfaceId::Files {
             self.tools.files.update(cx, |files, cx| files.refresh(thread, cx));
         }
+        self.key_side_chat(thread, id);
         self.apply_surface(thread, SurfaceAction::Activate(id.clone()));
         cx.notify();
     }
 
+    /// The last tab closed that can come back is shown again.
+    pub(super) fn reopen_surface(&mut self, thread: ThreadKey) {
+        self.apply_surface(thread, SurfaceAction::Reopen);
+        if let Some(id) = self.active_surface(thread) {
+            self.key_side_chat(thread, &id);
+        }
+    }
+
+    /// A side chat the operator opens or goes to takes the keys.
+    fn key_side_chat(&mut self, thread: ThreadKey, id: &SurfaceId) {
+        if matches!(id, SurfaceId::SideChat(_)) {
+            self.panel.side_chat_keys = Some(thread);
+        }
+    }
+
     /// A tab's ×, its middle click, its menu's `Close`: the tab goes, and
-    /// what it held with it (a shell ends, a side chat's fork retires, a
-    /// preview closes).
+    /// what it held with it (a shell ends, a preview closes); a side chat is
+    /// kept.
     pub(super) fn close_surface(&mut self, thread: ThreadKey, id: &SurfaceId, cx: &mut Context<Self>) {
         self.apply_surface(thread, SurfaceAction::Close(CloseSelection::One(id.clone())));
         self.release_surface(thread, id, cx);
@@ -388,15 +409,50 @@ impl CockpitView {
         close: CloseSelection,
         cx: &mut Context<Self>,
     ) {
-        let before = self.panel.surfaces.get(thread)
-            .map_or_else(|| vec![SurfaceId::Overview], |state| state.tabs.clone());
+        let gone = self.panel.surfaces.get(thread).map_or_else(
+            || ThreadSurfaces::new(true).closing(&close),
+            |state| state.closing(&close),
+        );
         self.apply_surface(thread, SurfaceAction::Close(close));
-        let after = &self.panel.surfaces.get(thread).unwrap().tabs;
-        let gone: Vec<_> = before.into_iter().filter(|id| !after.contains(id)).collect();
         for id in gone {
             self.release_surface(thread, &id, cx);
         }
         cx.notify();
+    }
+
+    /// The operator closes the tabs of `thread` that `close` takes away.
+    /// First they are asked, if that would stop a program running in a
+    /// terminal.
+    pub(super) fn request_close(
+        &mut self,
+        thread: ThreadKey,
+        close: CloseSelection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.request_close_then(thread, close, window, cx, |_, _, _| {});
+    }
+
+    /// `request_close`, and `then` once they are closed.
+    pub(super) fn request_close_then(
+        &mut self,
+        thread: ThreadKey,
+        close: CloseSelection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let terminals = self.tools.terminals.read(cx);
+        let mut running = Running::default();
+        for id in self.panel.surfaces.get(thread).map(|state| state.closing(&close)).unwrap_or_default() {
+            if let SurfaceId::Terminal(number) = id {
+                running.add(terminals.running(thread, number, None, cx));
+            }
+        }
+        self.close_shells(running, window, cx, move |view, window, cx| {
+            view.close_surfaces(thread, close, cx);
+            then(view, window, cx);
+        });
     }
 
     /// What a closed tab held goes with it.
@@ -405,13 +461,14 @@ impl CockpitView {
             SurfaceId::Terminal(number) => {
                 self.tools.terminals.update(cx, |terminals, cx| terminals.end(thread, *number, cx))
             }
-            SurfaceId::SideChat(tab) => self.close_side_tab(thread, *tab, cx),
             SurfaceId::File(path) => self.close_preview_of(thread, path, cx),
             SurfaceId::Browser => self.close_preview_of(thread, std::path::Path::new(preview::BROWSER_PATH), cx),
             SurfaceId::Overview
             | SurfaceId::Changes
             | SurfaceId::Files
             | SurfaceId::Background
+            // The chat is kept, for the `+` menu or Reopen to bring back.
+            | SurfaceId::SideChat(_)
             | SurfaceId::PullRequest(_) => {}
         }
     }
@@ -456,15 +513,14 @@ impl CockpitView {
                 && (!heard.contains(&key.machine()) || known.contains(&key))
         };
         for (thread, tabs) in self.panel.surfaces.retain(keep) {
-            // Releasing a side chat deletes its fork, a Thread of its own.
-            // Only a Thread this window deleted takes them with it: one
-            // merely missing from the list is too thin a reason to delete
-            // another.
-            let side_chats_go = deleted.contains(&thread);
             for id in tabs {
-                if side_chats_go || !matches!(id, SurfaceId::SideChat(_)) {
-                    self.release_surface(thread, &id, cx);
-                }
+                self.release_surface(thread, &id, cx);
+            }
+            // A side chat's fork is a Thread of its own. Only a Thread this
+            // window deleted takes them with it: one merely missing from
+            // the list is too thin a reason to delete another.
+            if deleted.contains(&thread) {
+                self.delete_side_chats(thread, cx);
             }
         }
         self.tools.forget(keep, cx);
@@ -551,30 +607,8 @@ impl CockpitView {
         self.panel.shown = shown;
     }
 
-    /// The strip scrolls the shown tab into view as it comes to show, and
-    /// again as the tabs around it or the Panel's width change.
-    fn tend_strip(&mut self, cx: &gpui::App) {
-        let strip = self.panel_thread(cx).and_then(|thread| {
-            let state = self.panel.surfaces.get(thread)?;
-            let shown_at = state.tabs.iter().position(|tab| state.active.as_ref() == Some(tab))?;
-            Some(Strip {
-                thread,
-                shown_at,
-                tabs: state.tabs.len(),
-                width: self.panel_target_w(cx),
-            })
-        });
-        if strip == self.panel.strip {
-            return;
-        }
-        self.panel.strip = strip;
-        if let Some(strip) = strip {
-            self.panel.tabs_scroll.reveal(strip.shown_at);
-        }
-    }
-
     /// Once per frame, before anything measures the board: tend the
-    /// previews (`tend_previews`), disarm a Merge no longer in view, read
+    /// previews (`tend_previews`), read
     /// the diff of the PRs' open PR once Code shows, give the shown
     /// Surface what it needs to draw (a PR tab on Code, its diff).
     pub(super) fn tend_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -583,27 +617,27 @@ impl CockpitView {
             self.tools.files
                 .update(cx, |files, _| files.tend_prose_find(thread, window));
         }
-        let shown = self.shown_pr(cx);
-        self.pull_request.update(cx, |reader, _| reader.disarm_unless(shown));
         let board = self.prs.read(cx).open();
         if let Some((target, PrTab::Code)) = board {
             self.ensure_diff(ferrite_tools::changes::Diff::PullRequest(target), cx);
         }
         self.panel.window_w = f32::from(window.viewport_size().width);
         self.tend_tab_pick(window, cx);
-        self.tend_strip(cx);
-        let overview = self
-            .panel_thread(cx)
-            .filter(|thread| self.active_surface(*thread) == Some(SurfaceId::Overview));
+        let lists_servers = self.panel_thread(cx).filter(|thread| match self.active_surface(*thread) {
+            Some(SurfaceId::Overview) => true,
+            Some(SurfaceId::Browser) => self.browser_start_shown(*thread, cx),
+            _ => false,
+        });
         self.panel
             .overview
-            .update(cx, |view, cx| view.read_servers(overview, &self.cockpit, cx));
+            .update(cx, |view, cx| view.read_servers(lists_servers, &self.cockpit, cx));
         if let Some(thread) = self.panel_thread(cx) {
             let active = self.active_surface(thread);
             match active {
                 Some(SurfaceId::Files) => {
                     self.ensure_files(thread, cx);
                 }
+                Some(SurfaceId::Browser) => self.tend_browser(thread, window, cx),
                 Some(SurfaceId::Changes) => self.ensure_diff(ferrite_tools::changes::Diff::Changes(thread), cx),
                 Some(SurfaceId::PullRequest(number)) => {
                     let target = ferrite_core::pull_request::PrTarget::thread(thread, number);
@@ -760,6 +794,7 @@ impl CockpitView {
             ;
         self.panel.focus.begin(thread, window, cx);
         self.register_prs_stops(cx);
+        self.make_side_chat_cell(window, cx);
         let (index, owner) = (index?, owner?);
         let sliding_out = self.panel_pane(cx).is_none();
         // Inside the panel's left hairline, which the face's first pixel

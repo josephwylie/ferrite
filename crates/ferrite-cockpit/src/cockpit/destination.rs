@@ -4,6 +4,7 @@
 use super::*;
 use ferrite_factory::board::FactoryView;
 use ferrite_settings::usage::{UsageEvent, UsageView};
+use ferrite_ui::frame::settings::PageKey;
 use ferrite_ui::source::Source;
 
 /// A destination over the board, and the Pane focused when it opened:
@@ -87,6 +88,12 @@ impl CockpitView {
         cx.subscribe(&view, |root, view, event, cx| match event {
             UsageEvent::Leave => root.leave_usage(cx),
             UsageEvent::Count => root.count_usage(&view, cx),
+            UsageEvent::SignIn(account) => {
+                let settings = root.show_settings(cx);
+                settings.update(cx, |settings, cx| settings.show(PageKey::Accounts, cx));
+                let accounts = settings.read(cx).accounts().clone();
+                accounts.update(cx, |accounts, cx| accounts.select(account.clone(), cx));
+            }
         })
         .detach();
         let over = self.destination.take().map(Box::new);
@@ -112,19 +119,19 @@ impl CockpitView {
         cx.notify();
     }
 
-    /// Ask this computer's Server what its CLIs spent, for `view`.
+    /// Ask every computer's Server what its CLIs spent, for `view`, this
+    /// one's first.
     fn count_usage(&mut self, view: &Entity<UsageView>, cx: &mut Context<Self>) {
-        let asked = self.cockpit.update(cx, |cockpit, _| {
-            let here = cockpit.this_computer()?;
-            Some(cockpit.usage_history(here))
+        let machines = self.accounts_inputs(cx).machines;
+        let machines = machines.into_iter().map(|machine| (machine.key, machine.name)).collect();
+        let cockpit = self.cockpit.clone();
+        view.update(cx, |view, cx| {
+            view.ask(machines, |machine| cockpit.update(cx, |cockpit, _| cockpit.usage_history(machine)));
         });
-        if let Some(asked) = asked {
-            view.update(cx, |view, _| view.listen(asked));
-            self.poll_usage(cx);
-        }
+        self.poll_usage(cx);
     }
 
-    /// Hand the page the count it asked for, once it came.
+    /// Hand the page the counts it asked for, as they come.
     pub(super) fn poll_usage(&self, cx: &mut Context<Self>) {
         if let Some(Destination { shows: Shows::Usage(view, _), .. }) = &self.destination {
             view.clone().update(cx, |view, cx| view.poll(cx));
@@ -137,7 +144,7 @@ impl CockpitView {
         match &self.destination.as_ref()?.shows {
             Shows::Factory(..) => self.factory_focus(window, cx),
             _ if self.rename.is_open() => None,
-            Shows::Prs => Some(self.prs.read(cx).focus().clone()),
+            Shows::Prs => Some(self.prs.read(cx).focus_target(window, cx)),
             Shows::Usage(view, _) => Some(view.read(cx).focus().clone()),
         }
     }
@@ -158,6 +165,36 @@ impl CockpitView {
     /// A destination (the Factory, the PRs, Usage) stands in the board's place.
     pub(super) fn destination_shown(&self) -> bool {
         self.destination.is_some()
+    }
+
+    /// Something stands over the focused Thread, so the keys that act on it
+    /// or walk it do nothing to it. A Factory drawing that Thread as its
+    /// Worker or Coordinator does not cover it.
+    pub(super) fn thread_covered(&self, cx: &gpui::App) -> bool {
+        self.sheet_up(cx)
+            || self.sheet_float_open()
+            || self.destination_shown()
+                && self
+                    .factory_worker_drawn(cx)
+                    .is_none_or(|drawn| self.focused_thread(cx) != Some(drawn))
+    }
+
+    /// ⇥ and ⇧⇥ with the Thread covered: a step round the controls of what
+    /// covers it, never out of it. A float walks its own, and a select's open
+    /// menu has the keyboard whole, as the window's own menus do.
+    pub(super) fn walk_cover(&self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let in_menu = window.context_stack().iter().any(|context| context.contains("PopupMenu"));
+        if self.sheet_float_open() || in_menu {
+            return;
+        }
+        let sheet = self.sheets.read(cx).up().cloned();
+        let inside = |window: &Window, cx: &gpui::App| match &sheet {
+            Some(sheet) => sheet.holds_focus(window, cx),
+            None => self
+                .destination_focus(window, cx)
+                .is_none_or(|focus| focus.contains_focused(window, cx)),
+        };
+        ferrite_ui::stop::walk_within(back, inside, window, cx);
     }
 
     /// What the destination shown puts at the view head's end: the

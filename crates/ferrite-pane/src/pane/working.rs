@@ -103,6 +103,8 @@ pub enum Start {
     Place { server: String, ahead: u32 },
     /// `Starting gpu`: its server is being started.
     Waking { server: String },
+    /// `Uploading`: its first message's files are on their way.
+    Uploading,
 }
 
 impl Start {
@@ -124,6 +126,7 @@ impl Start {
             Start::Place { server, ahead: 0 } => format!("Waiting for {server}"),
             Start::Place { server, ahead } => format!("Waiting for {server} \u{b7} {ahead} ahead"),
             Start::Waking { server } => format!("Starting {server}"),
+            Start::Uploading => "Uploading".to_owned(),
         }
     }
 }

@@ -93,6 +93,11 @@ pub trait Session {
             "this Session cannot read its account's usage",
         ))
     }
+    /// Whether the last `read_limits` found nothing because the account's
+    /// sign-in expired or was revoked, where the provider says so.
+    fn sign_in_expired(&self) -> bool {
+        false
+    }
     /// The bounded event stream. The pump drains this per frame.
     fn events(&self) -> &Receiver<SessionEvent>;
     fn send(&mut self, text: &str) -> io::Result<()>;
@@ -464,6 +469,9 @@ impl Session for CodexSession {
     fn read_limits(&mut self) -> io::Result<()> {
         CodexSession::read_limits(self)
     }
+    fn sign_in_expired(&self) -> bool {
+        CodexSession::sign_in_expired(self)
+    }
     fn enqueue(&mut self, client_id: &str, text: &str) -> io::Result<()> {
         CodexSession::enqueue(self, client_id, text)
     }
@@ -626,6 +634,20 @@ pub fn usage_read(provider: ferrite_core::provider::Provider) -> Option<UsageRea
         Provider::Codex => Some(read),
         Provider::Grok => grok::DIALECT.fetch_limits.map(|_| read),
         Provider::Gemini => antigravity::DIALECT.fetch_limits.map(|_| read),
+    }
+}
+
+/// Which of the prompts handed over under `ids` conversation `session` shows
+/// its agent read, once its Session is gone. Only Claude keeps a file that
+/// says so and no queue of its own.
+pub(crate) fn prompts_read(
+    provider: ferrite_core::provider::Provider,
+    session: Option<&str>,
+    ids: &[String],
+) -> std::collections::HashSet<String> {
+    match (provider, session) {
+        (ferrite_core::provider::Provider::Claude, Some(session)) => claude::prompts_read(session, ids),
+        _ => Default::default(),
     }
 }
 
