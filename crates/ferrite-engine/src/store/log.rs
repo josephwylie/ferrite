@@ -919,6 +919,7 @@ impl Log {
     }
 
     fn step(&self) -> io::Result<bool> {
+        self.unmark()?;
         let (file, len, level) = {
             let mut slot = lock(&self.disk);
             let Some(disk) = slot.as_mut() else {
@@ -946,6 +947,21 @@ impl Log {
         #[cfg(any(test, feature = "test-support"))]
         self.shared.journal("synced", len);
         Ok(true)
+    }
+
+    /// Parked: the operator's choice is durable first, and the next launch
+    /// reopens nothing it should not.
+    fn unmark(&self) -> io::Result<()> {
+        let unmark = lock(&self.disk).as_ref().and_then(|disk| disk.unmark.clone());
+        let Some((marker, state_marker)) = unmark else {
+            return Ok(());
+        };
+        self.shared.place_marker(&state_marker)?;
+        let _ = std::fs::remove_file(&marker);
+        if let Some(disk) = lock(&self.disk).as_mut() {
+            disk.unmark = None;
+        }
+        Ok(())
     }
 
     /// Whether a log its owner let go of is all on disk.
@@ -1299,15 +1315,6 @@ impl Disk {
 
     /// The syncs' next step: what to sync, how far, or nothing for now.
     fn next_sync(&mut self) -> io::Result<Option<(Arc<File>, u64, SyncLevel)>> {
-        if let Some((marker, state_marker)) = self.unmark.take() {
-            // Parked: the operator's choice is durable first, and the next
-            // launch reopens nothing it should not.
-            if let Err(error) = File::create(&state_marker) {
-                self.unmark = Some((marker, state_marker));
-                return Err(error);
-            }
-            let _ = std::fs::remove_file(&marker);
-        }
         // A mark vouches for every line before it, so it follows their sync.
         if self.synced == self.len && (self.mark_due() || self.ending() && !self.marked()) {
             self.mark()?;

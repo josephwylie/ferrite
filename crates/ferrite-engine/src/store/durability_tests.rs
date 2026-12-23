@@ -107,6 +107,29 @@ fn a_marker_whose_sync_failed_is_synced_at_the_next_try() {
     assert_eq!(store.open_threads().unwrap(), [id]);
 }
 
+/// Whoever is told a Thread is marked open finds it so, whatever becomes
+/// of another's try at the same moment.
+#[test]
+fn a_marker_being_placed_is_told_to_nobody_before_it_is_synced() {
+    use std::sync::atomic::Ordering;
+    let store = Store::open(scratch("marker-raced")).unwrap();
+    let (id, _writer) = store.create(Provider::Claude, None, main()).unwrap();
+    store.mark_parked(id).unwrap();
+    let marker = store.dir().join(id.to_string()).join(OPEN_MARKER);
+
+    store.faults().fail_marker.store(true, Ordering::SeqCst);
+    ferrite_core::disk::slow::delay(std::time::Duration::from_millis(300));
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| store.mark_open(id));
+        while !marker.exists() {
+            std::thread::yield_now();
+        }
+        let second = store.mark_open(id);
+        let first = first.join().unwrap();
+        assert_eq!((first.is_ok(), second.is_ok()), (false, marker.exists()));
+    });
+}
+
 /// An open that may wait takes a claim another process lets go within its
 /// wait; one that may not finds it taken.
 #[test]

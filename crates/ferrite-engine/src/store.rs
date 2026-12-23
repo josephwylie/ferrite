@@ -197,6 +197,8 @@ struct Shared {
     /// Saves what is handed over, file by file.
     lanes: Lanes,
     requests: std::sync::Mutex<Requests>,
+    /// Held while a marker is placed.
+    placing: std::sync::Mutex<()>,
     /// The store's worker, started with its first writer.
     worker: std::sync::OnceLock<std::sync::Arc<Worker>>,
     /// What the worker synced and marked, in order, for tests.
@@ -242,6 +244,29 @@ impl Shared {
     fn synced(&self, _level: SyncLevel) {
         #[cfg(any(test, feature = "test-support"))]
         self.syncs[_level as usize].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Put an empty file at `path`, synced. One already there says all it
+    /// can: nothing is written or synced for it. So one whose sync failed
+    /// is taken away again, and nobody finds it before that is known.
+    fn place_marker(&self, path: &Path) -> io::Result<()> {
+        let _placing = worker::lock(&self.placing);
+        match File::create_new(path) {
+            Ok(marker) => self.sync_marker(&marker).inspect_err(|_| {
+                let _ = fs::remove_file(path);
+            }),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn sync_marker(&self, marker: &File) -> io::Result<()> {
+        self.sync(marker, SyncLevel::Barrier)?;
+        #[cfg(any(test, feature = "test-support"))]
+        if self.faults.fail_marker.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(io::Error::other("injected marker sync failure"));
+        }
+        Ok(())
     }
 
     /// The store's worker, started on first use.
@@ -419,6 +444,7 @@ impl Shared {
             next_id: std::sync::Mutex::new(next_id(dir).map_err(|error| error.to_string())),
             going: Default::default(),
             requests: Default::default(),
+            placing: Default::default(),
             lanes: Lanes::default(),
             worker: std::sync::OnceLock::new(),
             #[cfg(any(test, feature = "test-support"))]
@@ -1464,34 +1490,8 @@ impl Store {
     /// conversation event.
     pub fn mark_open(&self, id: ThreadId) -> io::Result<()> {
         self.writable()?;
-        self.place_marker(&self.dir.join(OPEN_STATE_MARKER))?;
-        self.place_marker(&self.dir.join(id.to_string()).join(OPEN_MARKER))
-    }
-
-    /// Put an empty file at `path`, synced. One already there says all it
-    /// can: nothing is written or synced for it. So one whose sync failed
-    /// is taken away again, and the next try places and syncs it.
-    fn place_marker(&self, path: &Path) -> io::Result<()> {
-        match File::create_new(path) {
-            Ok(marker) => self.sync_marker(&marker).inspect_err(|_| {
-                let _ = fs::remove_file(path);
-            }),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-            Err(error) => Err(error),
-        }
-    }
-
-    fn sync_marker(&self, marker: &File) -> io::Result<()> {
-        #[cfg(any(test, feature = "test-support"))]
-        if self
-            .shared
-            .faults
-            .fail_marker
-            .load(std::sync::atomic::Ordering::Relaxed)
-        {
-            return Err(io::Error::other("injected marker sync failure"));
-        }
-        self.shared.sync(marker, SyncLevel::Barrier)
+        self.shared.place_marker(&self.dir.join(OPEN_STATE_MARKER))?;
+        self.shared.place_marker(&self.dir.join(id.to_string()).join(OPEN_MARKER))
     }
 
     /// Remember an explicit park. Missing markers are also the legacy format,
@@ -1499,7 +1499,7 @@ impl Store {
     #[cfg(test)]
     pub fn mark_parked(&self, id: ThreadId) -> io::Result<()> {
         self.writable()?;
-        self.place_marker(&self.dir.join(OPEN_STATE_MARKER))?;
+        self.shared.place_marker(&self.dir.join(OPEN_STATE_MARKER))?;
         match fs::remove_file(self.dir.join(id.to_string()).join(OPEN_MARKER)) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
