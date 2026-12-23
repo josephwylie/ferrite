@@ -61,6 +61,11 @@ struct ReadingPlace {
     due: Option<Pixels>,
 }
 
+/// How much of the way down a row `height` tall `depth` is.
+fn along(depth: Pixels, height: Pixels) -> f32 {
+    depth / height.max(px(1.))
+}
+
 /// What a layout did to the viewport (`TranscriptScroll::settle_layout`).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Settled {
@@ -341,7 +346,7 @@ impl TranscriptScroll {
             }
             Some(ReadingPlace {
                 row: rows.get(index)?.id().clone(),
-                along: depth / bounds.size.height.max(px(1.)),
+                along: along(depth, bounds.size.height),
                 depth,
                 line: self.reading_line(),
                 width: self.list.viewport_bounds().size.width,
@@ -380,7 +385,7 @@ impl TranscriptScroll {
             return true;
         };
         if place.width == viewport.size.width {
-            place.along = place.depth / bounds.size.height.max(px(1.));
+            place.along = along(place.depth, bounds.size.height);
         } else {
             place.width = viewport.size.width;
             place.depth = bounds.size.height * place.along;
@@ -518,7 +523,7 @@ mod tests {
         *scroll.reading.borrow_mut() = Some(ReadingPlace {
             row: rows.rows()[0].id().clone(),
             along: 0.5,
-            depth: px(10.),
+            depth: px(0.),
             line: px(100.),
             width: px(320.),
             kept: false,
