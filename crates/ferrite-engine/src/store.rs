@@ -269,6 +269,8 @@ pub struct Faults {
     pub sync_delay: std::sync::Mutex<std::time::Duration>,
     /// Fail every sync the worker runs.
     pub fail_sync: std::sync::atomic::AtomicBool,
+    /// Fail syncing a marker once it is made.
+    pub fail_marker: std::sync::atomic::AtomicBool,
 }
 
 /// The steps of putting a rewritten log in place, for fault injection.
@@ -1351,13 +1353,29 @@ impl Store {
     }
 
     /// Put an empty file at `path`, synced. One already there says all it
-    /// can: nothing is written or synced for it.
+    /// can: nothing is written or synced for it. So one whose sync failed
+    /// is taken away again, and the next try places and syncs it.
     fn place_marker(&self, path: &Path) -> io::Result<()> {
         match File::create_new(path) {
-            Ok(marker) => self.shared.sync(&marker, SyncLevel::Barrier),
+            Ok(marker) => self.sync_marker(&marker).inspect_err(|_| {
+                let _ = fs::remove_file(path);
+            }),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
             Err(error) => Err(error),
         }
+    }
+
+    fn sync_marker(&self, marker: &File) -> io::Result<()> {
+        #[cfg(any(test, feature = "test-support"))]
+        if self
+            .shared
+            .faults
+            .fail_marker
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return Err(io::Error::other("injected marker sync failure"));
+        }
+        self.shared.sync(marker, SyncLevel::Barrier)
     }
 
     /// Remember an explicit park. Missing markers are also the legacy format,
@@ -3183,7 +3201,7 @@ struct WriterState {
     file: File,
     /// The same log, opened a second time for the worker's syncs. On
     /// Windows a write waits for a running sync through its own handle or
-    /// a clone of it; NTFS runs one through another handle beside it.
+    /// a clone of it, and not for one through another handle.
     synced_through: std::sync::Arc<File>,
     buffer: Vec<Record>,
     flush_interval: std::time::Duration,

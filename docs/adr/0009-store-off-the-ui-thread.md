@@ -598,11 +598,13 @@ everything that waits on a drive:
 
 Every stall this ADR set out to remove was a sync; a write into the page
 cache does not wait on the drive. On Windows that needs the worker to sync
-through a handle it opened itself: a write waited for the whole of a running
-sync through a clone of its handle (7 of 7), and 0.0 ms for one through a
-separate handle on NTFS (4 of 4), while ReFS waits either way (3 of 3).
-Keeping writes on the caller means every reader sees what was accepted at once, the write-retry contract
-(`PendingFlush`) is unchanged, and a write failure reaches its caller
+through a handle it opened itself. On NTFS and on ReFS, an append waited out
+a running sync through a clone of its handle (32 of 32 on each), and did not
+wait for one through a separate handle (0 of 32 on each).
+An earlier run on ReFS saw the separate handle wait too (3 of 3); that
+difference is not explained, so ReFS is not settled.
+Keeping writes on the caller means every reader sees what was accepted at
+once, the write-retry contract (`PendingFlush`) is unchanged, and a write failure reaches its caller
 exactly as before. So there is no `Backlogged` state. A failed sync is
 reported through `ThreadWriter::failure`, and the pump holds the Session's
 events while it says anything.

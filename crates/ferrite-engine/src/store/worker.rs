@@ -1,6 +1,6 @@
 //! The store's worker (ADR 0009): every sync of every log runs here, on a
 //! handle of its own and outside the writer's lock, so no keystroke waits
-//! for one (on ReFS a write to the same log still does). Records are written where they are accepted — into the page
+//! for one. Records are written where they are accepted — into the page
 //! cache, which every reader sees at once — and synced here: behind a
 //! barrier as soon as they are written, through the drive's cache at least
 //! every 30 s. The marks that vouch for what precedes them are appended
