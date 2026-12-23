@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 
-use ferrite_core::transcript::Body;
+use ferrite_core::transcript::{Block, Body};
 use gpui::Context;
 
 use super::rows::{RowKind, TranscriptRow};
@@ -67,13 +67,12 @@ impl TextChange {
         if self.every || (self.skills && row.kind() == RowKind::Prompt) {
             return true;
         }
-        let disclosed = row.blocks().iter().any(|block| self.disclosures.iter().any(|id| id.named_by(block)));
-        disclosed
-            || !self.agents.is_empty()
-                && row
-                    .blocks()
-                    .iter()
-                    .any(|block| matches!(&block.body, Body::Tool(tool) if self.agents.contains(tool.call.as_str())))
+        // Most changes name no Block: then no row's are looked through.
+        let names = |block: &Block| {
+            self.disclosures.iter().any(|id| id.named_by(block))
+                || matches!(&block.body, Body::Tool(tool) if self.agents.contains(tool.call.as_str()))
+        };
+        !(self.disclosures.is_empty() && self.agents.is_empty()) && row.blocks().iter().any(names)
     }
 }
 

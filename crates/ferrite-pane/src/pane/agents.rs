@@ -13,6 +13,7 @@
 use super::*;
 use super::block::RowCx;
 use super::work_row::StepControl;
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -145,11 +146,28 @@ impl AgentFaces {
         is_agent(tool, |call| self.0.contains_key(call))
     }
 
-    /// The calls whose agent stands otherwise in `other`.
+    /// The calls whose agent stands otherwise in `other`, both read once in
+    /// their order.
     pub(crate) fn differ<'a>(&'a self, other: &'a Self) -> impl Iterator<Item = &'a str> {
-        let gone = self.0.keys().filter(|call| !other.0.contains_key(*call));
-        let changed = other.0.iter().filter(|(call, face)| self.0.get(*call) != Some(face));
-        gone.chain(changed.map(|(call, _)| call)).map(String::as_str)
+        let (mut was, mut is) = (self.0.iter().peekable(), other.0.iter().peekable());
+        std::iter::from_fn(move || loop {
+            let order = match (was.peek(), is.peek()) {
+                (Some((was, _)), Some((is, _))) => was.cmp(is),
+                (Some(_), None) => Ordering::Less,
+                (None, _) => Ordering::Greater,
+            };
+            let (call, same) = match order {
+                Ordering::Less => (was.next()?.0, false),
+                Ordering::Greater => (is.next()?.0, false),
+                Ordering::Equal => {
+                    let ((_, was), (call, is)) = (was.next()?, is.next()?);
+                    (call, was == is)
+                }
+            };
+            if !same {
+                return Some(call.as_str());
+            }
+        })
     }
 
     /// Whether the agent `tool` started still works; without one, whether
