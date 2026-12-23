@@ -169,11 +169,6 @@ pub struct CompletionFacts {
 }
 
 impl ThreadWriter {
-    #[cfg(test)]
-    pub(super) fn record(&mut self, record: Record) {
-        self.log.accept(record);
-    }
-
     /// Accept one Session event, converted to the persisted schema.
     /// `duration` is the wall clock a settled tool call took, where the
     /// caller measured one.
